@@ -252,8 +252,12 @@ def scan(args):
             universe = parse_symbols(config.get("symbols", SYMBOLS))
             budget = Budget.parse(config["budget"], universe) if config else None
             scope = offline_scope(stage, clock, universe, budget)
+            options = {}
+            if radar_v2 and stage == "S3_PLAN_A":
+                from .radar_runtime import collection_cache
+                options["cache"] = collection_cache(state, ORIGIN_FIXTURE)
             payload = collect(BudgetLedger(path, clock=clock, boot="fixture"), scope, FixtureTransport(clock, universe),
-                              origin=ORIGIN_FIXTURE)
+                              origin=ORIGIN_FIXTURE, **options)
             cards = (_evaluate_unlocked(state, payload["scan"], origin=ORIGIN_FIXTURE,
                                         symbols=tuple(payload["fast_age_ms"]))
                      if radar_v2 and stage == "S3_PLAN_A" else [])
@@ -286,7 +290,7 @@ def scan(args):
                     return {"radar_v2": {"scan": "SKIPPED_NO_ACTIVE", "cards": []}, "attempts": 0}
         if wire is None:
             wire = TransportV3(confirm_personal(scope, yes=args.yes))
-        payload = _collect_live(state, scope, wire, scheduler_tick)
+        payload = _collect_live(state, scope, wire, scheduler_tick, incremental=radar_v2)
         cards = (_evaluate_unlocked(state, payload["scan"], origin=ORIGIN_GENUINE,
                                     symbols=tuple(symbol for symbol in symbols if symbol in payload["fast_age_ms"]))
                  if scope.stage == "S3_PLAN_A" else [])
@@ -303,14 +307,19 @@ def _personal_scan_scope(state, stage, config_pin):
     return scope
 
 
-def _collect_live(state, scope, wire, scheduler_tick):
+def _collect_live(state, scope, wire, scheduler_tick, *, incremental=False):
     prior_daily_spend = require_archived_budget_expired(state)
     options = {"prior_daily_spend": prior_daily_spend} if prior_daily_spend and any(prior_daily_spend) else {}
     ledger = BudgetLedger(state / "market_evidence.sqlite", **options)
     with ledger.connection() as db:
         require(not db.execute("SELECT 1 FROM runs WHERE origin<>? LIMIT 1", (ORIGIN_GENUINE,)).fetchone(),
                 "SOURCE_LINEAGE_CONFLICT")
-    payload = collect(ledger, scope, wire, origin=ORIGIN_GENUINE)
+    options = {}
+    if incremental and scope.stage == "S3_PLAN_A":
+        from .radar_runtime import collection_cache
+
+        options["cache"] = collection_cache(state, ORIGIN_GENUINE)
+    payload = collect(ledger, scope, wire, origin=ORIGIN_GENUINE, **options)
     if scheduler_tick is not None:
         require(completed_end("5m", payload["bar_cutoff_ms"]) == scheduler_tick,
                 "RADAR_TICK_VENUE_ALIGNMENT_FAILED")
@@ -428,7 +437,9 @@ def scan_result(payload, cards=()):
         "scan_elapsed_ms",
     )} | {"market_status": "EVALUATED" if cards else "NOT_EVALUATED",
           "cards": len(cards), "card_ids": [card["card_id"] for card in cards]} | {
-        key: payload[key] for key in ("symbols", "symbol_errors") if key in payload}
+        key: payload[key] for key in ("symbols", "symbol_errors", "proxy_breaker_state") if key in payload} | (
+        {"cache_mode": payload["collection"]["mode"]} if "collection" in payload else {}
+    )
 
 
 class ReplayJournal(Journal):
@@ -480,6 +491,31 @@ def _symbol_arg(value):
     return value
 
 
+def account_refresh(args):
+    from .account_context import refresh_account_cache
+    from quant_transport.layer2 import LiveLayer2Policy
+    from quant_transport.layer2_store import Layer2Store
+
+    require(args.live_readonly and args.approval is not None and args.state is not None, "LAYER2_NOT_AUTHORIZED")
+    policy = LiveLayer2Policy.from_path(args.approval)
+    clock = SystemClock()
+    policy.require_approval(clock.sample().wall_ms)
+    try:
+        require_foreground()
+        root = absolute_path(args.state)
+        # Layer 2 state is outside Git and shares Radar's read-only cache layout.
+        with open_directory(root.parent, outside_git=True):
+            path = private_state(root) / "account_context.sqlite"
+        snapshot = refresh_account_cache(policy, Layer2Store(path), clock=clock)
+        return {"layer2": snapshot.context.status}
+    except SourceBlocked as exc:
+        code = exc.code
+    except (OSError, ValueError, sqlite3.Error):
+        code = "LAYER2_CAPTURE_FAILED"
+    raise SourceBlocked(code)
+
+
+
 def parser():
     arg = argparse.ArgumentParser(prog="quant", allow_abbrev=False)
     arg.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -496,6 +532,10 @@ def parser():
     command.add_argument("--state")
     command.add_argument("--yes", action="store_true")
     commands.add_parser("reset-stop", allow_abbrev=False)
+    command = commands.add_parser("account-refresh", allow_abbrev=False)
+    command.add_argument("--live-readonly", action="store_true")
+    command.add_argument("--approval")
+    command.add_argument("--state")
     for name in ("decide", "cards", "inspect", "replay"):
         command = commands.add_parser(name, allow_abbrev=False)
         command.add_argument("--state")
@@ -521,6 +561,8 @@ def main(argv=None):
                       "timing": vars(TIMING_MODEL)}
         elif args.command == "scan":
             result = scan(args)
+        elif args.command == "account-refresh":
+            result = account_refresh(args)
         elif args.command == "reset-stop":
             result = reset_stop(state_path())
         else:

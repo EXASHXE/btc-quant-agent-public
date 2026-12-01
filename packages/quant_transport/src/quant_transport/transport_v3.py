@@ -145,6 +145,20 @@ class TransportV3:
         self._reuse_count = 0
         self._reuse_until = 0.0
 
+    def begin_scan(self, ledger):
+        self._scan_health = None
+        if self.scope.transport_profile.mode != "EXPLICIT_LOCAL_PROXY":
+            return "DISABLED"
+        return ledger.proxy_scan_begin(self.scope.transport_profile)
+
+    def end_scan(self, ledger, breaker_state):
+        if breaker_state == "DISABLED":
+            return breaker_state
+        return ledger.proxy_scan_end(
+            self.scope.transport_profile, breaker_state, failed=self._scan_health == "FAILED",
+            reached_venue=self._scan_health == "REACHED",
+        )
+
     def __enter__(self):
         return self
 
@@ -162,6 +176,7 @@ class TransportV3:
                     sock.close()
 
     def send(self, spend, deadline):
+        wire_started = False
         try:
             require(type(spend) is Spend and type(spend.request) is Request and type(spend.ledger) is BudgetLedger,
                     "SPEND_REQUIRED_OR_ALREADY_SENT")
@@ -175,6 +190,7 @@ class TransportV3:
             request_deadline = min(deadline, start + route_timeout / 1000)
             connect_deadline = min(request_deadline, start + policy.connect_ms / 1000)
             spend.ledger.begin_wire(spend, self.scope)
+            wire_started = True
 
             scan = (spend.ledger, spend.scan)
             if self._tls is not None and (self._scan != scan or self._proxy_reuse_exhausted() or not self._peer_open()):
@@ -189,10 +205,18 @@ class TransportV3:
             if self._tls is not None:
                 self._reuse_count += 1
                 self._reuse_until = time.monotonic() + policy.idle_ms / 1000
+            self._scan_health = "REACHED"
             return reply
         except (OSError, http.client.HTTPException) as exc:
+            if wire_started:
+                self._scan_health = "FAILED"
             self.close()
             raise SourceBlocked("TLS_OR_WIRE_FAILURE", type(exc).__name__) from exc
+        except SourceBlocked as exc:
+            if wire_started and exc.code != "SCOPE_INACTIVE":
+                self._scan_health = "FAILED"
+            self.close()
+            raise
         except BaseException:
             self.close()
             raise

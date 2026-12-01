@@ -3,11 +3,11 @@
 from decimal import DecimalException
 import sqlite3
 
-from quant_core.account_context import AccountContextCache, normalize_account_capture
+from quant_core.account_context import AccountContextCache, LOCKED_RISK, refresh_account_cache
 from quant_core.monitoring_contracts import AccountContextV1, LockedAccountContextProvider
 from quant_transport.budget import boot_id
 from quant_transport.clock import SystemClock
-from quant_transport.layer2 import Layer2Policy, Layer2Transport
+from quant_transport.layer2 import Layer2Policy, LiveLayer2Policy
 from quant_transport.layer2_store import Layer2Store
 from quant_transport.routes import require
 
@@ -23,32 +23,40 @@ class ReadOnlyAccountContextProvider:
         self.store = Layer2Store(path)
         self.cache = AccountContextCache(self.store)
 
-    def read(self) -> AccountContextV1:
-        """Read only the aggregate cache, with no credential or network access."""
+    def read_snapshot(self):
+        """Read both contracts from one cache snapshot without credentials or network."""
         try:
             stamp = self.clock.sample()
             approval = self.policy.require_approval(stamp.wall_ms)
             require(self.symbols is None or self.symbols == approval.symbols, "LAYER2_NOT_AUTHORIZED")
             boot = self.boot if self.boot is not None else boot_id()
             snapshot = self.cache.read(approval, self.clock, boot)
-            self.policy.require_approval(self.clock.sample().wall_ms)
-            return snapshot.context
+            require(self.policy.require_approval(self.clock.sample().wall_ms) == approval, "LAYER2_NOT_AUTHORIZED")
+            return snapshot
         except _CACHE_ERRORS:
-            return LockedAccountContextProvider().read()
+            return None
+
+    def read(self) -> AccountContextV1:
+        snapshot = self.read_snapshot()
+        return snapshot.context if snapshot else LockedAccountContextProvider().read()
+
+    def read_risk(self):
+        snapshot = self.read_snapshot()
+        return snapshot.risk if snapshot and snapshot.risk else LOCKED_RISK
+
+    def read_positions(self):
+        snapshot = self.read_snapshot()
+        return snapshot.position_snapshots if snapshot else ()
 
     def refresh(self) -> AccountContextV1:
-        """Explicit loopback-only fixture capture. Scheduled consumers only call read()."""
-        transport = Layer2Transport(self.policy, self.store, clock=self.clock, boot=self.boot)
+        """Compatibility entry point for the explicit loopback fixture capture."""
+        if isinstance(self.policy, LiveLayer2Policy):
+            return LockedAccountContextProvider().read()
         try:
             stamp = self.clock.sample()
             approval = self.policy.require_approval(stamp.wall_ms)
             require(self.symbols is None or self.symbols == approval.symbols, "LAYER2_NOT_AUTHORIZED")
-            with transport.capture() as capture:
-                try:
-                    self.cache.save(capture, normalize_account_capture(capture))
-                except DecimalException:
-                    # A failed normalization must leave no usable cache entry.
-                    raise ValueError("LAYER2_SNAPSHOT_INVALID") from None
+            refresh_account_cache(self.policy, self.store, clock=self.clock, boot=self.boot)
         except _CACHE_ERRORS:
             return LockedAccountContextProvider().read()
         return self.read()

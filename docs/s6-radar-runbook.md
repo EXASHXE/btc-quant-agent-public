@@ -277,23 +277,11 @@ the 120-second collector deadline. Three OI and three funding calls per cycle
 can overlap at most one neighboring cycle within a rolling five-minute window.
 Live venue/header/shared-IP limits and host behavior must be measured in Field.
 
-This candidate reports `FULL_PLAN_FALLBACK` and
-`INCREMENTAL_NETWORK_NOT_IMPLEMENTED`. Cache reuse is for computation and
-point-in-time history. Cold bootstrap selects up to eight prior verified,
-same-lane publications, in admission order. Uncovered windows and uncertified
-OI remain explicitly unavailable or partial. The first published card sidecar
-is immutable. A later incremental design would need separately approved changes
-to `packages/quant_core/src/quant_core/collector.py` and
-`packages/quant_core/src/quant_core/admission.py` for a versioned publication
-contract, with integration changes in `radar_snapshot.py`,
-`radar_runtime.py` and `infrastructure/s6-radar/cadence_policy.py`.
-It would prove prior timeframe revision references and durable per-window
-lineage before omitting any request. Under otherwise identical observation
-routes, a gap-free 5m/15m/1h/4h/1d close would cost respectively
-27/30/33/36/39 GETs and the same base weights plus three funding debits.
-Missing, revised or unverifiable windows need an explicitly budgeted resync
-with the existing 39/240 limits, or a skip. The frozen collector always
-requires all 15 kline requests in this release.
+The Wave I collector requested all 15 kline windows. Its cold bootstrap
+selects up to eight prior verified, same-lane publications in admission order.
+Uncovered windows and uncertified OI remain explicitly unavailable or partial.
+The first published card sidecar is immutable. See Wave II-A below for
+incremental collection and the retained full-plan reservation.
 
 ### Staged authorization records
 
@@ -383,8 +371,7 @@ Field grant explicitly permits writing the analysis queue. It grants no
 provider call. The receipt reports scan, reserved and observed attempts,
 cache/context, card IDs, render and delivery, and analysis separately.
 
-The collector still uses `FULL_PLAN_FALLBACK` with retry zero and no
-incremental network path. These instructions describe a later Field gate.
+The Wave I Field closeout used a full-plan reservation and retry zero.
 No live Field or recurrence was enabled during closeout.
 
 ## Wave D1 native Runs and Card B
@@ -563,3 +550,104 @@ A missing, corrupt, or insecure cache, clock fault, or transport stop
 returns `UNAVAILABLE_LOCKED`. The scheduled advisory runner only reads the
 cache. It never loads credentials or refreshes the account transport. I-2
 receives `AccountContextV1` and keeps Card A and Core decision values intact.
+
+## Wave II-A collection and local records
+
+Radar V2 plans the 32 finalized bars per symbol and timeframe after the
+opening venue clock witness. A fresh contiguous watermark lets it fetch only
+the new suffix. An unchanged timeframe needs zero kline GETs. A small hole
+uses the exact missing contiguous spans, up to four missing bars per frame.
+Cold, stale, anomalous, corrupt, or unverifiable cache windows use a full
+frame fetch. The plan falls back to the full scan if the sum of kline
+requests would exceed the full-plan envelope. Publications bind every reused
+candle to its earlier durable raw receipt so replay can rebuild the market
+with the cache absent. A reused candle reflects the latest version verified
+from the cache and its receipt. Corrections the venue has yet to expose to
+a subsequent fetch cannot be observed.
+
+The recurrence and Field ledgers still reserve the full-plan maximum.
+The transport debits actual GETs and weight with retry zero. The single
+configured local proxy opens its circuit after two consecutive scans with
+wire failures. A scan arriving during the 60-second cooldown spends zero
+GETs. The next scan can probe in half-open state. A wire failure opens the
+circuit again, and a healthy scan closes it. Venue stop and rate-limit
+guards retain precedence. Direct transport has no proxy circuit.
+
+`prospective_scorecard.sqlite` lives in the Radar V2 state directory with
+mode 0600. `prospective_signals_and_outcomes` captures each bound deterministic
+WATCH or EXECUTABLE evaluation with an active directional episode before
+event or delivery filtering. WATCH levels remain null when the B2 preview
+has no established entry or target. The signal fields are immutable, and
+an outcome can complete once. Expiry processing uses only fully opened and
+closed subsequent five-minute bars. Excursions are observed MFE and MAE.
+Intersecting stop and target within one bar or an incomplete path is
+ambiguous. A hypothetical net-of-cost return requires separate causal
+evidence and explicit completion. The actual-trade reconciliation table
+`actual_trades_reconciliation` accepts separately sourced human-logged or
+Layer 2-reconciled events. Its optional sample link preserves that distinction.
+
+`runtime_telemetry.sqlite` keeps the most recent 512 local cycle records
+with mode 0600. Each row records the tick, duration, request and weight
+debits, cache mode, breaker state, event queue depth and oldest age, advisory
+invocation count, delivery status counts, and host MemAvailable. Unverified
+metrics can be null. Delivery counts omit card IDs, destinations and payloads.
+
+## Wave II-A Layer 2 foreground read-only refresh
+
+Layer 2 remains `UNAVAILABLE_LOCKED` by default. A live refresh requires
+an active owner-supplied `layer2-readonly-approval.json` and access to its
+pinned, independently read-only credential file. The offline loopback
+artifact and scheduled advisory cache policy keep their existing behavior.
+
+The live approval has exactly these JSON fields. Timestamp values are UTC
+epoch milliseconds, the window is start-inclusive and end-exclusive, and
+its maximum length is 24 hours. Set `profile` to the illustrated direct
+profile or use `{"mode":"EXPLICIT_LOCAL_PROXY","proxy_uri":"http://127.0.0.1:3128"}`.
+Both SHA-256 values are lowercase hex digests of exact file bytes.
+
+```json
+{
+  "schema": "QUANT_LAYER2_LIVE_READONLY_APPROVAL_V1",
+  "mode": "LIVE_READONLY",
+  "revoked": false,
+  "not_before_ms": 1796126400000,
+  "expires_ms": 1796130000000,
+  "host": "fapi.binance.com",
+  "port": 443,
+  "allowed_get_routes": ["/fapi/v2/account", "/fapi/v2/balance", "/fapi/v2/positionRisk"],
+  "profile": {"mode": "DIRECT", "proxy_uri": null},
+  "ca_path": "/absolute/path/to/ca-bundle.pem",
+  "ca_sha256": "<64 lowercase hex characters>",
+  "credential_path": "/absolute/private/path/credentials.json",
+  "credential_sha256": "<64 lowercase hex characters>",
+  "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+  "cache_ttl_seconds": 60
+}
+```
+
+Keep both approval and credential files as single-link regular files with
+mode 0600 in owner-only mode 0700 directories outside Git. The credential
+JSON contains exactly `api_key` and `api_secret`, both strings. Use an
+approved CA bundle and a key whose permissions have been verified as
+read-only. Run the command in a foreground terminal. The state directory
+is the private cache root and receives `account_context.sqlite`.
+
+```sh
+quant account-refresh --live-readonly \
+  --approval /absolute/private/path/layer2-readonly-approval.json \
+  --state /absolute/private/path/radar-state
+```
+
+The command reports only the refresh status. It brackets the three signed
+GETs with unsigned venue time witnesses, checks the 5,000 ms receive
+window, verifies the pinned CA and Binance hostname, and honors the
+durable venue stop and cooldown. The cache supplies `AccountContextV1`
+and the new single-asset `AccountRiskSnapshotV1` and `PositionSnapshotV1`
+contracts through an explicitly bound `ReadOnlyAccountContextProvider`.
+Its cache reads require the approval only. They use the TTL to distinguish
+`FRESH` from `STALE` while the approval is valid. Position records contain
+only observed open positions and leave unavailable liquidation references
+null. The three routes provide no fill, realized PnL, or protection-order
+reconciliation evidence. Rotate the approval with the credential digest
+when the key changes. Proactive AI and S9 require their existing separate
+activation.

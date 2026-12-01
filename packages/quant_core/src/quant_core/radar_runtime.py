@@ -24,6 +24,15 @@ def radar_state_path(operator_state: Path) -> Path:
     return operator_state.with_name(operator_state.name + "-radar-v2")
 
 
+def collection_cache(state: Path, origin: str):
+    """Read an existing rolling cache without initializing a cold or damaged lane."""
+    namespace = "LIVE_PUBLIC" if origin == ORIGIN_GENUINE else "RESEARCH_OFFLINE"
+    try:
+        return RollingCache(radar_state_path(state), namespace)
+    except (CacheError, OSError, sqlite3.Error, ValueError):
+        return None
+
+
 def _prior_publications(evidence: Path, scan: int, visible: int, origin: str) -> list[tuple[int, int]]:
     result = []
     limit = visible - 1

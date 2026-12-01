@@ -1,0 +1,308 @@
+"""Local deterministic samples, causal completion, and separate actual trades."""
+
+from contextlib import closing, contextmanager
+from dataclasses import astuple, dataclass
+from decimal import Decimal, InvalidOperation, localcontext
+from pathlib import Path
+import re
+import sqlite3
+
+from quant_transport.budget import secure_database
+from quant_transport.routes import INTERVALS, is_symbol
+
+from .collection_planner import completed_end
+from .model import digest
+from .monitoring_contracts import utc_milliseconds, utc_timestamp
+
+_APP_ID = 0x51573253
+_SHA = re.compile(r"[0-9a-f]{64}")
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_NUMBER = re.compile(r"-?[0-9]{1,36}(?:\.[0-9]{1,24})?")
+SIGNALS = "prospective_signals_and_outcomes"
+TRADES = "actual_trades_reconciliation"
+SIGNAL_FIELDS = (
+    "sample_id symbol tick_utc source_card_id source_publication_sha256 strategy_id market_status "
+    "direction entry_price invalidation_price target_price fee_bps expiry_utc created_utc eligibility_reason"
+).split()
+OUTCOME_FIELDS = "outcome_status completed_utc mfe_bps mae_bps hypothetical_net_return_bps outcome_basis".split()
+TRADE_FIELDS = (
+    "trade_id linked_sample_id symbol side entry_utc exit_utc realized_net_pnl_usdt source notes_redacted"
+).split()
+_DDL = (
+    f"""CREATE TABLE {SIGNALS} (
+        sample_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, tick_utc TEXT NOT NULL, source_card_id TEXT NOT NULL,
+        source_publication_sha256 TEXT NOT NULL, strategy_id TEXT NOT NULL, market_status TEXT NOT NULL,
+        direction TEXT NOT NULL, entry_price TEXT, invalidation_price TEXT, target_price TEXT, fee_bps TEXT,
+        expiry_utc TEXT NOT NULL, created_utc TEXT NOT NULL, eligibility_reason TEXT NOT NULL,
+        outcome_status TEXT NOT NULL DEFAULT 'PENDING'
+            CHECK(outcome_status IN ('PENDING','COMPLETED','EXPIRED','AMBIGUOUS')),
+        completed_utc TEXT, mfe_bps TEXT, mae_bps TEXT, hypothetical_net_return_bps TEXT, outcome_basis TEXT
+    ) WITHOUT ROWID""",
+    f"""CREATE TABLE {TRADES} (
+        trade_id TEXT PRIMARY KEY, linked_sample_id TEXT REFERENCES {SIGNALS}(sample_id),
+        symbol TEXT NOT NULL, side TEXT NOT NULL, entry_utc TEXT NOT NULL, exit_utc TEXT NOT NULL,
+        realized_net_pnl_usdt TEXT NOT NULL, source TEXT NOT NULL, notes_redacted TEXT
+    ) WITHOUT ROWID""",
+    f"""CREATE TRIGGER immutable_signal BEFORE UPDATE OF {','.join(SIGNAL_FIELDS)} ON {SIGNALS}
+        BEGIN SELECT RAISE(ABORT,'IMMUTABLE_SIGNAL'); END""",
+    f"""CREATE TRIGGER complete_once BEFORE UPDATE OF {','.join(OUTCOME_FIELDS)} ON {SIGNALS}
+        WHEN OLD.outcome_status <> 'PENDING' OR NEW.outcome_status = 'PENDING'
+        BEGIN SELECT RAISE(ABORT,'OUTCOME_ALREADY_TERMINAL'); END""",
+    f"""CREATE TRIGGER retain_signal BEFORE DELETE ON {SIGNALS}
+        BEGIN SELECT RAISE(ABORT,'IMMUTABLE_SIGNAL'); END""",
+)
+
+
+def _check(condition, code):
+    if not condition:
+        raise ValueError(code)
+
+
+def _matches(value, pattern):
+    return type(value) is str and pattern.fullmatch(value) is not None
+
+
+def _amount(value, *, optional=False, positive=False):
+    if value is None and optional:
+        return None
+    _check(_matches(value, _NUMBER), "SCORECARD_NUMBER")
+    number = Decimal(value)
+    _check(not positive or number > 0, "SCORECARD_NUMBER")
+    return number
+
+
+@dataclass(frozen=True, slots=True)
+class ProspectiveSignal:
+    sample_id: str
+    symbol: str
+    tick_utc: str
+    source_card_id: str
+    source_publication_sha256: str
+    strategy_id: str
+    market_status: str
+    direction: str
+    entry_price: str | None
+    invalidation_price: str | None
+    target_price: str | None
+    fee_bps: str | None
+    expiry_utc: str
+    created_utc: str
+    eligibility_reason: str
+
+    def __post_init__(self):
+        _check(all(_matches(value, _SHA) for value in (
+            self.sample_id, self.source_card_id, self.source_publication_sha256,
+        )) and is_symbol(self.symbol) and _matches(self.strategy_id, _TOKEN)
+            and _matches(self.eligibility_reason, _TOKEN), "SCORECARD_SIGNAL_IDENTITY")
+        _check(self.market_status in ("WATCH", "EXECUTABLE") and self.direction in ("LONG", "SHORT")
+               and utc_milliseconds(self.tick_utc) <= utc_milliseconds(self.created_utc)
+               < utc_milliseconds(self.expiry_utc), "SCORECARD_SIGNAL_FIELDS")
+        prices = tuple(_amount(price, optional=self.market_status == "WATCH", positive=True)
+                       for price in (self.entry_price, self.invalidation_price, self.target_price))
+        fee = _amount(self.fee_bps, optional=self.market_status == "WATCH")
+        _check(fee is None or fee >= 0, "SCORECARD_FEE")
+        if self.market_status == "EXECUTABLE":
+            entry, invalidation, target = prices
+            _check(invalidation < entry < target if self.direction == "LONG" else target < entry < invalidation,
+                   "SCORECARD_LEVEL_ORDER")
+
+    @classmethod
+    def from_card(cls, card, tick_ms):
+        if card.get("strategy_evaluated") is not True or card.get("market_status") not in ("WATCH", "EXECUTABLE"):
+            return None
+        receipt = card.get("evaluation_receipt") or {}
+        episode = card.get("episode") or {}
+        expiry = episode.get("expires_at_ms")
+        if (type(expiry) is not int or expiry <= card["evaluated_ms"]
+                or episode.get("direction") not in ("LONG", "SHORT")
+                or type(receipt.get("bar_cutoff_venue_ms")) is not int
+                or completed_end("5m", receipt["bar_cutoff_venue_ms"]) != tick_ms):
+            return None
+        plan = card.get("plan") or {}
+        tp1 = next((target.get("price") for target in plan.get("targets", ()) if target.get("label") == "TP1"), None)
+        fee = plan.get("fee_rate_each_side")
+        try:
+            fee_bps = format(Decimal(fee) * 10_000, "f") if fee is not None else None
+        except (InvalidOperation, TypeError):
+            raise ValueError("SCORECARD_FEE") from None
+        return cls(
+            digest([card["card_id"], receipt["source_publication_sha256"], tick_ms]),
+            card["symbol"], utc_timestamp(tick_ms), card["card_id"], receipt["source_publication_sha256"],
+            card["strategy"], card["market_status"], episode["direction"], plan.get("entry_fill"),
+            plan.get("hard_stop"), tp1, fee_bps, utc_timestamp(expiry), utc_timestamp(card["evaluated_ms"]),
+            "MARKET_PLAN_EXECUTABLE" if card["market_status"] == "EXECUTABLE" else "DETERMINISTIC_WATCH",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CausalOutcome:
+    outcome_status: str
+    completed_utc: str
+    mfe_bps: str | None
+    mae_bps: str | None
+    hypothetical_net_return_bps: str | None
+    outcome_basis: str
+
+    def __post_init__(self):
+        utc_milliseconds(self.completed_utc)
+        mfe, mae, net = (_amount(value, optional=True) for value in (
+            self.mfe_bps, self.mae_bps, self.hypothetical_net_return_bps,
+        ))
+        _check((mfe is None) == (mae is None) and (mfe is None or mfe >= 0 >= mae), "SCORECARD_EXCURSION")
+        factors = {
+            "MFE_MAE_OBSERVATION": ("COMPLETED", mfe is not None and net is None),
+            "HYPOTHETICAL_CAUSAL_NET_OF_COST": ("COMPLETED", net is not None),
+            "EXPIRY_WITHOUT_CAUSAL_EXIT": ("EXPIRED", net is None),
+            "AMBIGUOUS_CAUSAL_PATH": ("AMBIGUOUS", net is None),
+        }
+        status, valid = factors.get(self.outcome_basis, (None, False))
+        _check(self.outcome_status == status and valid, "SCORECARD_OUTCOME_BASIS")
+
+
+@dataclass(frozen=True, slots=True)
+class ActualTrade:
+    trade_id: str
+    linked_sample_id: str | None
+    symbol: str
+    side: str
+    entry_utc: str
+    exit_utc: str
+    realized_net_pnl_usdt: str
+    source: str
+    notes_redacted: str | None = None
+
+    def __post_init__(self):
+        _check(_matches(self.trade_id, _TOKEN) and is_symbol(self.symbol) and self.side in ("LONG", "SHORT")
+               and (self.linked_sample_id is None or _matches(self.linked_sample_id, _SHA))
+               and self.source in ("HUMAN_LOGGED", "LAYER2_RECONCILED"), "SCORECARD_TRADE_FIELDS")
+        _check(utc_milliseconds(self.exit_utc) >= utc_milliseconds(self.entry_utc), "SCORECARD_TRADE_CLOCK")
+        _amount(self.realized_net_pnl_usdt)
+        notes = self.notes_redacted
+        _check(notes is None or (type(notes) is str and len(notes) <= 512 and notes.isprintable()),
+               "SCORECARD_NOTES_REDACTED")
+
+
+class ProspectiveScorecard:
+    def __init__(self, path: Path):
+        self.path = Path(path).absolute()
+        secure_database(self.path)
+
+    @contextmanager
+    def _write(self):
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db, db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA synchronous=FULL")
+            _check(db.execute("PRAGMA journal_mode").fetchone()[0] == "delete", "SCORECARD_JOURNAL")
+            db.execute("BEGIN IMMEDIATE")
+            identity = db.execute("PRAGMA application_id").fetchone()[0]
+            if identity == 0 and db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is None:
+                for statement in _DDL:
+                    db.execute(statement)
+                db.execute(f"PRAGMA application_id={_APP_ID}")
+            else:
+                _check(identity == _APP_ID, "SCORECARD_IDENTITY")
+            yield db
+
+    @staticmethod
+    def _insert(db, table, fields, values):
+        columns = ",".join(fields)
+        bindings = ",".join("?" for _ in values)
+        inserted = db.execute(
+            f"INSERT INTO {table} ({columns}) VALUES ({bindings}) ON CONFLICT({fields[0]}) DO NOTHING", values,
+        ).rowcount
+        if not inserted:
+            row = db.execute(f"SELECT {columns} FROM {table} WHERE {fields[0]}=?", (values[0],)).fetchone()
+            _check(row == values, "SCORECARD_IDENTITY_CONFLICT")
+        return bool(inserted)
+
+    def capture(self, signals):
+        with self._write() as db:
+            return sum(self._insert(db, SIGNALS, SIGNAL_FIELDS, astuple(signal)) for signal in signals)
+
+    def capture_cards(self, cards, *, tick_ms):
+        signals = tuple(signal for card in cards if (signal := ProspectiveSignal.from_card(card, tick_ms)) is not None)
+        return self.capture(signals)
+
+    def complete(self, sample_id, outcome: CausalOutcome):
+        with self._write() as db:
+            row = db.execute(
+                f"SELECT created_utc,expiry_utc,entry_price,{','.join(OUTCOME_FIELDS)} FROM {SIGNALS} WHERE sample_id=?",
+                (sample_id,),
+            ).fetchone()
+            _check(row is not None, "SCORECARD_SIGNAL_UNKNOWN")
+            created, expires, entry, *prior = row
+            _check(outcome.completed_utc > created
+                   and (outcome.outcome_status != "EXPIRED" or outcome.completed_utc >= expires)
+                   and (entry is not None or outcome.mfe_bps is outcome.hypothetical_net_return_bps is None),
+                   "SCORECARD_OUTCOME_CAUSAL_ORDER")
+            values = astuple(outcome)
+            if prior[0] != "PENDING":
+                _check(tuple(prior) == values, "SCORECARD_OUTCOME_ALREADY_TERMINAL")
+                return False
+            updates = ",".join(f"{key}=?" for key in OUTCOME_FIELDS)
+            db.execute(f"UPDATE {SIGNALS} SET {updates} WHERE sample_id=?", (*values, sample_id))
+            return True
+
+    def observe_expired(self, *, observed_ms, load_bars):
+        """Complete elapsed samples using only complete subsequent five-minute bars."""
+        observed = utc_timestamp(observed_ms)
+        with self._write() as db:
+            pending = db.execute(
+                f"""SELECT sample_id,symbol,direction,entry_price,invalidation_price,target_price,created_utc,expiry_utc
+                    FROM {SIGNALS} WHERE outcome_status='PENDING' AND expiry_utc<=?
+                    ORDER BY expiry_utc,sample_id LIMIT 512""", (observed,),
+            ).fetchall()
+        loaded = {}
+        count = 0
+        for sample, symbol, direction, entry, stop, target, created, expires in pending:
+            if entry is not None and symbol not in loaded:
+                bars = load_bars(symbol)
+                loaded[symbol] = tuple(bars) if bars is not None else None
+            if entry is not None and loaded[symbol] is None:
+                continue
+            outcome = _observe_window(direction, entry, stop, target, created, expires, observed, loaded.get(symbol, ()))
+            count += self.complete(sample, outcome)
+        return count
+
+    def reconcile(self, trade: ActualTrade):
+        with self._write() as db:
+            if trade.linked_sample_id is not None:
+                link = db.execute(f"SELECT symbol,direction FROM {SIGNALS} WHERE sample_id=?",
+                                  (trade.linked_sample_id,)).fetchone()
+                _check(link == (trade.symbol, trade.side), "SCORECARD_TRADE_LINK")
+            return self._insert(db, TRADES, TRADE_FIELDS, astuple(trade))
+
+
+def _observe_window(direction, entry, stop, target, created, expires, observed, bars):
+    width = INTERVALS["5m"]
+    first = (utc_milliseconds(created) + width - 1) // width * width
+    end = utc_milliseconds(expires) // width * width
+    if entry is None or first >= end:
+        return CausalOutcome("EXPIRED", observed, None, None, None, "EXPIRY_WITHOUT_CAUSAL_EXIT")
+    entry = Decimal(entry)
+    stop = Decimal(stop) if stop is not None else None
+    target = Decimal(target) if target is not None else None
+    selected = {bar.open_ms: bar for bar in bars if first <= bar.open_ms < end}
+    mfe = mae = Decimal(0)
+    sign = 1 if direction == "LONG" else -1
+    ambiguous = False
+    with localcontext() as context:
+        context.prec = 64
+        for opened in range(first, end, width):
+            bar = selected.get(opened)
+            if bar is None or bar.end_ms != opened + width:
+                return CausalOutcome("AMBIGUOUS", observed, None, None, None, "AMBIGUOUS_CAUSAL_PATH")
+            favorable, adverse = (bar.high, bar.low) if sign > 0 else (bar.low, bar.high)
+            mfe = max(mfe, sign * (favorable - entry) / entry * 10_000)
+            mae = min(mae, sign * (adverse - entry) / entry * 10_000)
+            if stop is not None and target is not None:
+                hit_stop = sign * (adverse - stop) <= 0
+                hit_target = sign * (favorable - target) >= 0
+                if hit_stop or hit_target:
+                    ambiguous = hit_stop and hit_target
+                    break
+        mfe_bps, mae_bps = (format(value.quantize(Decimal("0.00000001")), "f") for value in (mfe, mae))
+    if ambiguous:
+        return CausalOutcome("AMBIGUOUS", observed, mfe_bps, mae_bps, None, "AMBIGUOUS_CAUSAL_PATH")
+    return CausalOutcome("COMPLETED", observed, mfe_bps, mae_bps, None, "MFE_MAE_OBSERVATION")

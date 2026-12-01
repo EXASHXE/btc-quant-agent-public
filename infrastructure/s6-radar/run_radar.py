@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import sysconfig
+import time
 from typing import Callable, Sequence
 
 def load_sibling(name):
@@ -1345,6 +1346,58 @@ def _event_advisory_dry_run(bus, policy, root, reader, allowed_cards, universe, 
     return results
 
 
+@contextmanager
+def _cycle_telemetry(root, state, tick, now, result):
+    from quant_core.admission import read_store
+    from quant_core.collection_planner import FULL_FALLBACK
+    from quant_core.monitoring_contracts import utc_timestamp
+    from quant_core.runtime_telemetry import CycleTelemetry, RuntimeTelemetry, delivery_counts, mem_available_mib
+
+    since = int(now().timestamp() * 1000)
+    started = time.monotonic_ns()
+    metrics = {"requests": 0, "weight": 0, "mode": FULL_FALLBACK, "breaker": "UNKNOWN",
+               "queue": None, "collecting": False, "bus_metrics": (0, 0, 0)}
+    try:
+        yield metrics
+    finally:
+        if metrics["collecting"] and metrics["requests"] is None:
+            with suppress(OSError, ValueError, sqlite3.Error):
+                with read_store(state / "market_evidence.sqlite") as db:
+                    row = db.execute(
+                        "SELECT id FROM runs WHERE stage=? AND origin=? AND started_ms BETWEEN ? AND ? "
+                        "ORDER BY id DESC LIMIT 1", (STAGE, "PERSONAL_TRANSPORT_V3", since,
+                                                     int(now().timestamp() * 1000)),
+                    ).fetchone()
+                    if row:
+                        metrics["requests"], metrics["weight"] = db.execute(
+                            "SELECT count(*),coalesce(sum(weight),0) FROM debits WHERE scan=?", (row["id"],),
+                        ).fetchone()
+                        planned = db.execute(
+                            "SELECT detail FROM telemetry WHERE scan=? AND code='collection_plan'", (row["id"],),
+                        ).fetchone()
+                        if planned:
+                            metrics["mode"] = json.loads(planned[0])
+                    if metrics.get("proxy_uri"):
+                        breaker = db.execute("SELECT value FROM settings WHERE key=?",
+                                             ("proxy_breaker:" + metrics["proxy_uri"],)).fetchone()
+                        metrics["breaker"] = json.loads(breaker[0])[0] if breaker else "CLOSED"
+        if metrics["queue"] is not None:
+            with suppress(OSError, ValueError, sqlite3.Error):
+                metrics["bus_metrics"] = metrics["queue"].cycle_metrics(
+                    now_ms=int(now().timestamp() * 1000), since_ms=since,
+                )
+        depth, oldest, calls = metrics["bus_metrics"]
+        try:
+            RuntimeTelemetry(root / "runtime_telemetry.sqlite").record(CycleTelemetry(
+                utc_timestamp(tick), (time.monotonic_ns() - started) // 1_000_000,
+                metrics["requests"], metrics["weight"], metrics["mode"], metrics["breaker"],
+                depth, oldest, calls, delivery_counts(result["delivery"]), mem_available_mib(),
+            ))
+        except (OSError, ValueError, sqlite3.Error):
+            result["telemetry_error"] = "RUNTIME_TELEMETRY_WRITE_FAILED"
+
+
+
 def _run_v2(
     *,
     timer_unit_path=None,
@@ -1415,7 +1468,7 @@ def _run_v2(
         raise ApprovalError("FIELD_TICK_WINDOW_CLOSED")
     tick, kind, summary = tick_info
     result = {"tick_ms": tick, "kind": "FIELD_V2" if field else kind, "summary": summary,
-              "network_plan": "FULL_PLAN_FALLBACK", "incremental_network": "INCREMENTAL_NETWORK_NOT_IMPLEMENTED",
+              "network_plan": "FULL_FALLBACK",
               "analysis": "NOT_AUTHORIZED" if field else "SUPPRESSED_NO_SCAN" if summary else "NOT_PLANNED",
               "attempts": 0, "cards": [], "contexts": [], "delivery": []}
     if field:
@@ -1423,7 +1476,7 @@ def _run_v2(
     activation = read_s9_product_activation(state_dir)
     root = private_state(radar_state_path(state_dir))
 
-    with scan_lock(root):
+    with scan_lock(root), _cycle_telemetry(root, state_dir, tick, now_fn, result) as telemetry:
         if approve() != initial:
             raise ApprovalError("V2 dispatch binding changed")
         if read_s9_product_activation(state_dir) != activation:
@@ -1471,6 +1524,9 @@ def _run_v2(
         if config["status"] != "PASS" or config["config_sha256"] != initial.config_sha256:
             return result | {"scan": "CONFIG_PREFLIGHT_BLOCKED"}
         universe = config.get("symbols", SYMBOLS)
+        telemetry["proxy_uri"] = config.get("proxy_uri")
+        if config.get("transport_mode") == "DIRECT":
+            telemetry["breaker"] = "DISABLED"
         if "layer2_status" in config:
             result["layer2_status"] = config["layer2_status"]
         active = active_symbols(previous, current_ms, symbols=universe) if kind == "ACTIVE" else None
@@ -1503,6 +1559,7 @@ def _run_v2(
             return result | {"scan": state}
         result["reservation"] = {"requests": cost["requests"], "weight": cost["weight"], "retry": 0}
         s9_binding = None
+        telemetry.update(collecting=True, requests=None, weight=None)
         try:
             if activation is None:
                 scan = call("quant", "scan", "--live", "--stage", STAGE, "--yes", "--radar-v2",
@@ -1527,11 +1584,26 @@ def _run_v2(
         if isinstance(radar, dict) and radar.get("scan") == "SKIPPED_NO_ACTIVE":
             return result | {"scan": "SKIPPED_NO_ACTIVE_AT_SCAN_LOCK"}
         card_ids = scan.get("card_ids")
+        from quant_core.collection_planner import CACHE_MODES, FULL_FALLBACK
+
+        mode = scan.get("cache_mode", FULL_FALLBACK)
+        requests, weight = scan.get("attempts"), scan.get("total_weight")
+        source = None
+        if "cache_mode" in scan:
+            try:
+                source = s9_market_publication(state_dir, scan["scan"])
+                if (source["attempts"] != requests or source["total_weight"] != weight
+                        or source["collection"]["mode"] != mode or source["retry"] != 0):
+                    raise ValueError("RADAR_COLLECTION_BINDING")
+            except (ValueError, OSError, KeyError, sqlite3.Error):
+                return result | {"scan": "RESULT_BINDING_FAILED", "attempts": "UNVERIFIED"}
         reported_errors = scan.get("symbol_errors", {})
         partial = kind == "ACTIVE" or activation is not None or bool(reported_errors)
         if (
             scan.get("stage") != STAGE or scan.get("lane") != GENUINE or scan.get("retry") != 0
-            or scan.get("attempts") != cost["requests"] or scan.get("total_weight") != cost["weight"]
+            or mode not in CACHE_MODES or type(requests) is not int or type(weight) is not int
+            or not 0 < requests <= cost["requests"] or not 0 < weight <= cost["weight"]
+            or (source is None and (requests != cost["requests"] or weight != cost["weight"]))
             or not isinstance(radar, dict) or radar.get("scan") != "PUBLISHED" or not isinstance(card_ids, list)
             or not isinstance(reported_errors, dict) or not reported_errors.keys() <= set(universe)
             or not (1 if partial else len(universe)) <= len(card_ids) <= len(universe)
@@ -1542,7 +1614,10 @@ def _run_v2(
             or [entry.get("card_id") for entry in radar["cards"]] != card_ids
         ):
             return result | {"scan": "RESULT_BINDING_FAILED", "attempts": "UNVERIFIED"}
-        result["attempts"] = scan["attempts"]
+        result["attempts"] = requests
+        result["network_plan"] = mode
+        telemetry.update(requests=requests, weight=weight, mode=mode,
+                         breaker=scan.get("proxy_breaker_state", telemetry["breaker"]))
         reader = CoreJournalReader(journal)
         cards = [reader.card(cid) for cid in card_ids]
         if any(card is None or card.get("symbol") not in universe or card["symbol"] in reported_errors
@@ -1552,14 +1627,44 @@ def _run_v2(
         result.update(scan="PUBLISHED", cards=card_ids, contexts=radar["cards"])
         if reported_errors:
             result["symbol_errors"] = reported_errors
+        from quant_core.admission import CausalAdapter
+        from quant_core.model import DecisionError
+        from quant_core.prospective_scorecard import ProspectiveScorecard
+
+        try:
+            if source is not None and any(card["evaluation_receipt"].get("source_publication_sha256")
+                                          != source["publication_sha256"] for card in cards):
+                raise ValueError("SCORECARD_PUBLICATION_BINDING")
+            scorecard = ProspectiveScorecard(root / "prospective_scorecard.sqlite")
+            result["prospective_samples_captured"] = scorecard.capture_cards(cards, tick_ms=tick)
+        except (OSError, ValueError, sqlite3.Error):
+            return result | {"scan": "SCORECARD_CAPTURE_FAILED"}
+        if journal.exists() and (state_dir / "market_evidence.sqlite").exists():
+            adapter = CausalAdapter(state_dir / "market_evidence.sqlite")
+            qualified = {card["symbol"] for card in cards}
+
+            def load_bars(symbol):
+                if symbol not in qualified:
+                    return None
+                return adapter.read(symbol, scan=scan["scan"]).bars["5m"]
+
+            try:
+                observed_ms = scan.get("as_of_ms", int(now_fn().timestamp() * 1000))
+                result["prospective_outcomes_completed"] = scorecard.observe_expired(
+                    observed_ms=observed_ms, load_bars=load_bars,
+                )
+            except (OSError, DecisionError, ValueError, sqlite3.Error):
+                result["prospective_outcomes_error"] = "SCORECARD_OBSERVATION_FAILED"
         event_policy = EventBusPolicy.parse(config.get("event_bus", {}))
+        if event_policy.enabled:
+            telemetry["bus_metrics"] = (None, None, None)
         advisory_policy = EventAdvisoryPolicy.parse(config.get("event_advisory", {}))
         if event_policy.enabled:
             try:
                 if approve() != initial:
                     raise ApprovalError("V2 event bus binding changed")
-                source = s9_market_publication(state_dir, scan["scan"])
-                if (source["attempts"] != cost["requests"] or source["total_weight"] != cost["weight"]
+                source = source if source is not None else s9_market_publication(state_dir, scan["scan"])
+                if (source["attempts"] != requests or source["total_weight"] != weight
                         or source["retry"] != 0 or any(
                             card["evaluation_receipt"].get("source_publication_sha256") != source["publication_sha256"]
                             for card in cards
@@ -1567,6 +1672,7 @@ def _run_v2(
                     raise ApprovalError("V2_EVENT_PUBLICATION_BINDING")
                 events = scan_candidate_events(root, cards, previous, tick_ms=tick, symbols=universe)
                 bus = EventBus(root / "candidate_events.sqlite", event_policy)
+                telemetry["queue"] = bus
                 result["candidate_events"] = bus.publish(events, now_ms=int(now_fn().timestamp() * 1000))
             except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                 result["candidate_events_error"] = getattr(exc, "code", type(exc).__name__)

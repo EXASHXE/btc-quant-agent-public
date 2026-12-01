@@ -26,7 +26,6 @@ from quant_transport.clock import TIMING_MODEL
 from quant_transport.http_entity import json_body
 from quant_transport.routes import (
     FUNDING,
-    KLINES,
     is_symbol,
     SourceBlocked,
     require,
@@ -1031,7 +1030,7 @@ def admit_publication_bars(
                 )
                 basis = "SYNTHETIC"
 
-            first, closing, receipts, cutoff, visible, markets = admission.rebuild_publication(db, row, publication)
+            first, closing, receipts, cutoff, visible, markets, _ = admission.rebuild_publication(db, row, publication)
             _require(symbol in markets, "UNQUALIFIED_SYMBOL", symbol)
 
             resolution = first.reconcile(closing, TIMING_MODEL)
@@ -1045,54 +1044,54 @@ def admit_publication_bars(
             }
 
             kline_receipts = {
-                r.request.params.get("interval"): r
-                for r in receipts
-                if r.request.route == KLINES and r.request.params.get("symbol") == symbol
+                frame: rows
+                for (sym, frame), rows in admission.kline_receipts(receipts).items()
+                if sym == symbol
             }
             write_bars: list[WriteBar] = []
             for frame in FRAME_ORDER:
-                rcpt = kline_receipts[frame]
-                raw_bytes = raw_by_id[rcpt.seq]
-                _require(
-                    isinstance(raw_bytes, bytes)
-                    and hmac.compare_digest(hashlib.sha256(raw_bytes).hexdigest(), rcpt.body_sha),
-                    "RAW_RECEIPT_DIGEST_MISMATCH",
-                    f"{symbol}:{frame}",
-                )
-                parsed_body = json_body(raw_bytes)
-                candle_pairs = normalize.candles(rcpt.request, parsed_body)
-                proj = resolution.projected(rcpt.received, TIMING_MODEL)
-                proj.check_width(TIMING_MODEL)
-                for (candle, row_sha), raw_row in zip(candle_pairs, parsed_body, strict=True):
-                    _require(hmac.compare_digest(row_sha, digest(raw_row)), "ROW_SHA_MISMATCH", frame)
-                    if namespace == "LIVE_PUBLIC":
-                        receipt_ms: int | None = proj.upper_ms
-                        available_ms = max(candle.end_ms_exclusive, proj.upper_ms, visible)
-                    else:
-                        receipt_ms = None
-                        available_ms = candle.end_ms_exclusive
-                    write_bars.append(
-                        WriteBar(
-                            symbol=symbol,
-                            frame=frame,
-                            open_ms=candle.open_ms,
-                            close_ms=candle.end_ms_exclusive,
-                            available_ms=available_ms,
-                            open=candle.open,
-                            high=candle.high,
-                            low=candle.low,
-                            close=candle.close,
-                            volume=candle.base_volume,
-                            quote_volume=candle.quote_volume,
-                            trade_count=candle.trade_count,
-                            taker_buy_volume=candle.taker_base_volume,
-                            taker_buy_quote_volume=candle.taker_quote_volume,
-                            basis=basis,
-                            receipt_ms=receipt_ms,
-                            source_sha=rcpt.body_sha,
-                            row_sha=row_sha,
-                        )
+                for rcpt in kline_receipts.get(frame, ()):
+                    raw_bytes = raw_by_id[rcpt.seq]
+                    _require(
+                        isinstance(raw_bytes, bytes)
+                        and hmac.compare_digest(hashlib.sha256(raw_bytes).hexdigest(), rcpt.body_sha),
+                        "RAW_RECEIPT_DIGEST_MISMATCH",
+                        f"{symbol}:{frame}",
                     )
+                    parsed_body = json_body(raw_bytes)
+                    candle_pairs = normalize.candles(rcpt.request, parsed_body)
+                    proj = resolution.projected(rcpt.received, TIMING_MODEL)
+                    proj.check_width(TIMING_MODEL)
+                    for (candle, row_sha), raw_row in zip(candle_pairs, parsed_body, strict=True):
+                        _require(hmac.compare_digest(row_sha, digest(raw_row)), "ROW_SHA_MISMATCH", frame)
+                        if namespace == "LIVE_PUBLIC":
+                            receipt_ms: int | None = proj.upper_ms
+                            available_ms = max(candle.end_ms_exclusive, proj.upper_ms, visible)
+                        else:
+                            receipt_ms = None
+                            available_ms = candle.end_ms_exclusive
+                        write_bars.append(
+                            WriteBar(
+                                symbol=symbol,
+                                frame=frame,
+                                open_ms=candle.open_ms,
+                                close_ms=candle.end_ms_exclusive,
+                                available_ms=available_ms,
+                                open=candle.open,
+                                high=candle.high,
+                                low=candle.low,
+                                close=candle.close,
+                                volume=candle.base_volume,
+                                quote_volume=candle.quote_volume,
+                                trade_count=candle.trade_count,
+                                taker_buy_volume=candle.taker_base_volume,
+                                taker_buy_quote_volume=candle.taker_quote_volume,
+                                basis=basis,
+                                receipt_ms=receipt_ms,
+                                source_sha=rcpt.body_sha,
+                                row_sha=row_sha,
+                            )
+                        )
 
             funding_points: list[FundingPoint] = []
             funding_shas: list[str] = []

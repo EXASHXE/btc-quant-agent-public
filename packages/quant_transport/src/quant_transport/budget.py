@@ -191,6 +191,34 @@ class BudgetLedger:
                 self._log(db, now, scan, "scope_ceiling_changed", {"prior": prior, "current": version})
             return scan
 
+    def proxy_scan_begin(self, profile):
+        """Admit one scan at a time under the caller's existing scan lock."""
+        key = "proxy_breaker:" + profile.proxy_uri
+        stamp = self.clock.sample()
+        with self.connection(write=True) as db:
+            state, failures, boot, mono, wall, observed = self._get(db, key, ["CLOSED", 0, None, 0, 0, 0])
+            if state in ("OPEN", "HALF_OPEN"):
+                ready = stamp.mono_ms >= mono if boot == self.boot else stamp.wall_ms >= max(wall, observed)
+                require(ready, "PROXY_BREAKER_OPEN")
+            if state != "CLOSED":
+                # A crash during the probe leaves durable cooldown for the next scan.
+                self._set(db, key, ["HALF_OPEN", failures, self.boot, stamp.mono_ms + 60_000,
+                                    stamp.wall_ms + 60_000, stamp.wall_ms])
+            return state if state == "CLOSED" else "HALF_OPEN"
+
+    def proxy_scan_end(self, profile, state, *, failed, reached_venue):
+        key = "proxy_breaker:" + profile.proxy_uri
+        stamp = self.clock.sample()
+        with self.connection(write=True) as db:
+            _, failures, *_ = self._get(db, key, ["CLOSED", 0])
+            failures = min(2, failures + 1) if failed else (0 if reached_venue else failures)
+            if failures >= 2 or (state == "HALF_OPEN" and not reached_venue):
+                self._set(db, key, ["OPEN", failures, self.boot, stamp.mono_ms + 60_000,
+                                    stamp.wall_ms + 60_000, stamp.wall_ms])
+                return "OPEN"
+            self._set(db, key, ["CLOSED", failures, None, 0, 0, 0])
+            return "CLOSED"
+
     def _window(self, db, now, window, *, after=0, family=None):
         sql = """
             SELECT count(*),coalesce(sum(weight),0) FROM debits WHERE id>?
@@ -357,6 +385,10 @@ class BudgetLedger:
     def update_venue_limits(self, limits):
         with self.connection(write=True) as db:
             self._set(db, "venue_limits", limits)
+
+    def record_collection_plan(self, scan, mode):
+        with self.connection(write=True) as db:
+            self._log(db, self.clock.sample(), scan, "collection_plan", mode)
 
     def stage_publication(self, scan, payload):
         encoded = encode(payload)

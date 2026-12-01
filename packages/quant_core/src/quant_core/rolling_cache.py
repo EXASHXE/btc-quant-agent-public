@@ -753,6 +753,25 @@ class SnapshotReader:
             spans.append((run_start, end_ms))
         return tuple(spans)
 
+    def collection_rows(self, symbol, frame, *, end_ms, count, as_of_ms):
+        """Return the newest accepted close and usable rows for one collection window."""
+        db, start, width, selected = self._select_visible(symbol, frame, end_ms, count, as_of_ms)
+        newest = db.execute(
+            "SELECT close_ms,available_ms FROM versions WHERE symbol=? AND frame=? "
+            "ORDER BY open_ms DESC,rev DESC LIMIT 1", (symbol, frame),
+        ).fetchone()
+        if newest is None:
+            return None, ()
+        _require(newest["available_ms"] <= as_of_ms, "COLLECTION_WATERMARK_NOT_VISIBLE")
+        _require(all(row["action"] == "ACCEPT" and start <= opened < end_ms and opened % width == 0
+                     and row["close_ms"] == opened + width and row["available_ms"] >= row["close_ms"]
+                     for opened, row in selected.items()), "COLLECTION_CACHE_ANOMALY")
+        return newest["close_ms"], tuple(
+            (_decode_bar(symbol, frame, row), _check_sha256(row["row_sha"], "row_sha"),
+             _check_sha256(row["source_sha"], "source_sha"))
+            for row in selected.values()
+        )
+
     def version_refs(
         self, symbol: str, frame: str, *, end_ms: int, count: int, as_of_ms: int
     ) -> tuple[tuple[int, int, str, str, str, str], ...]:

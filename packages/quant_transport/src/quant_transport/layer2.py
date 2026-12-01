@@ -1,8 +1,4 @@
-"""Owner-pinned, synthetic-only USD-M signed GET transport.
-
-The address on both direct and tunneled paths is loopback. Binance's API
-hostname is used only for the HTTP Host field and fixture TLS verification.
-"""
+"""Owner-approved USD-M account capture over signed GET only."""
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -11,15 +7,16 @@ import hmac
 import http.client
 from pathlib import Path
 import re
+import sqlite3
 import time
 
 from .budget import boot_id
 from .clock import SystemClock, TIMING_MODEL, VenueTime, check_elapsed
 from .http_entity import BoundedRead, ResponseSocket, WireLimits, entity, json_body, remaining
 from .layer2_store import Layer2Store
-from .routes import HOST, TIME, SYMBOLS, SourceBlocked, parse_symbols, require
+from .routes import HOST, PORT, TIME, SourceBlocked, parse_symbols, require
 from .scope import TransportProfile, absolute_path, bounded_int, fields, protected_file, reject_environment
-from .transport_v3 import pinned_context, proxy_connect, socket_to
+from .transport_v3 import pinned_context, proxy_connect, public_ipv4, resolve_direct, socket_to
 
 BALANCE = "/fapi/v2/balance"
 POSITION_RISK = "/fapi/v2/positionRisk"
@@ -29,6 +26,9 @@ FETCH_ORDER = (ACCOUNT, BALANCE, POSITION_RISK)
 APPROVAL_SCHEMA = "QUANT_LAYER2_READONLY_APPROVAL_V1"
 APPROVAL_FILENAME = "layer2-offline-approval.json"
 OFFLINE_MODE = "OFFLINE_LOOPBACK"
+LIVE_MODE = "LIVE_READONLY"
+LIVE_APPROVAL_FILENAME = "layer2-readonly-approval.json"
+LIVE_APPROVAL_SCHEMA = "QUANT_LAYER2_LIVE_READONLY_APPROVAL_V1"
 MAX_APPROVAL_MS = 86_400_000
 MAX_BODY = 512 * 1024
 CAPTURE_TIMEOUT_MS = 30_000
@@ -43,18 +43,29 @@ def _pin(value):
     return type(value) is str and _SHA.fullmatch(value) is not None
 
 
+def _raise_sanitized(code):
+    # A generator's __exit__ can inject an active exception even after a local
+    # except block has ended. Clear implicit chaining before a bare re-raise.
+    try:
+        raise SourceBlocked(code)
+    except SourceBlocked as failure:
+        failure.__context__ = None
+        raise
+
+
 @dataclass(frozen=True, slots=True)
 class Layer2Approval:
     sha256: str
     not_before_ms: int
     expires_ms: int
     profile: TransportProfile
-    fixture_port: int
+    fixture_port: int | None
     ca_path: Path
     ca_sha256: str
     credential_path: Path
     symbols: tuple[str, ...]
     cache_ttl_seconds: int
+    credential_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +116,7 @@ class Layer2Policy:
             )
         except (OSError, ValueError, TypeError):
             pass
-        raise SourceBlocked("LAYER2_NOT_AUTHORIZED")
+        _raise_sanitized("LAYER2_NOT_AUTHORIZED")
 
     def status(self, now_ms: int, *, symbols=None) -> str:
         if not self.enabled:
@@ -116,6 +127,61 @@ class Layer2Policy:
         except SourceBlocked:
             return "LAYER2_NOT_AUTHORIZED"
         return "LAYER2_OFFLINE_AUTHORIZED"
+
+
+class LiveLayer2Policy(Layer2Policy):
+    """Foreground-only policy. The regular Radar config cannot select it."""
+
+    __slots__ = ()
+
+    @classmethod
+    def from_path(cls, value):
+        try:
+            path = absolute_path(value)
+            require(path.name == LIVE_APPROVAL_FILENAME, "LAYER2_NOT_AUTHORIZED")
+            return cls(True, value, sha256(protected_file(path)).hexdigest())
+        except (OSError, ValueError, TypeError):
+            pass
+        _raise_sanitized("LAYER2_NOT_AUTHORIZED")
+
+    def require_approval(self, now_ms):
+        try:
+            require(self.enabled and self.approval_path is not None, "LAYER2_NOT_AUTHORIZED")
+            path = absolute_path(self.approval_path)
+            require(path.name == LIVE_APPROVAL_FILENAME, "LAYER2_NOT_AUTHORIZED")
+            raw = protected_file(path)
+            require(hmac.compare_digest(sha256(raw).hexdigest(), self.approval_sha256), "LAYER2_NOT_AUTHORIZED")
+            data = fields(
+                json_body(raw),
+                "schema mode revoked not_before_ms expires_ms host port allowed_get_routes profile "
+                "ca_path ca_sha256 credential_path credential_sha256 symbols cache_ttl_seconds",
+                "LAYER2_NOT_AUTHORIZED",
+            )
+            routes = data["allowed_get_routes"]
+            require(data["schema"] == LIVE_APPROVAL_SCHEMA and data["mode"] == LIVE_MODE
+                    and data["revoked"] is False and data["host"] == HOST
+                    and type(data["port"]) is int and data["port"] == PORT
+                    and type(routes) is list and len(routes) == len(READ_ONLY_ROUTES)
+                    and all(type(route) is str for route in routes)
+                    and set(routes) == READ_ONLY_ROUTES, "LAYER2_NOT_AUTHORIZED")
+            started = bounded_int(data["not_before_ms"], 1, 2**63 - 1, "LAYER2_NOT_AUTHORIZED")
+            expires = bounded_int(data["expires_ms"], started + 1, min(started + MAX_APPROVAL_MS, 2**63 - 1),
+                                  "LAYER2_NOT_AUTHORIZED")
+            require(type(now_ms) is int and started <= now_ms < expires
+                    and _pin(data["ca_sha256"]) and _pin(data["credential_sha256"]), "LAYER2_NOT_AUTHORIZED")
+            return Layer2Approval(
+                self.approval_sha256, started, expires, TransportProfile.parse(data["profile"]), None,
+                absolute_path(data["ca_path"]), data["ca_sha256"], absolute_path(data["credential_path"]),
+                parse_symbols(data["symbols"]), bounded_int(data["cache_ttl_seconds"], 1, 300, "LAYER2_NOT_AUTHORIZED"),
+                data["credential_sha256"],
+            )
+        except (OSError, ValueError, TypeError):
+            pass
+        _raise_sanitized("LAYER2_NOT_AUTHORIZED")
+
+    def status(self, now_ms, *, symbols=None):
+        status = super().status(now_ms, symbols=symbols)
+        return "LAYER2_LIVE_READONLY_AUTHORIZED" if status == "LAYER2_OFFLINE_AUTHORIZED" else status
 
 
 def require_read_only(route: str, method: str) -> None:
@@ -137,15 +203,30 @@ class SignedGET:
         self._wire = wire
 
 
-class SyntheticCredentials:
+class _Credentials:
     __slots__ = ("_key", "_secret")
     __reduce_ex__ = _no_private_serialization
+
+    def __init__(self, key, secret):
+        self._key = key.encode("ascii")
+        self._secret = secret.encode("ascii")
+
+    def sign(self, route: str, *, method: str = "GET", timestamp: int, recv_window: int = MAX_RECV_WINDOW_MS):
+        require_read_only(route, method)
+        bounded_int(timestamp, 1, 2**63 - 1, "LAYER2_TIMESTAMP_INVALID")
+        bounded_int(recv_window, 1, MAX_RECV_WINDOW_MS, "LAYER2_RECV_WINDOW_INVALID")
+        query = f"timestamp={timestamp}&recvWindow={recv_window}".encode("ascii")
+        signature = hmac.new(self._secret, query, sha256).hexdigest().encode("ascii")
+        target = route.encode("ascii") + b"?" + query + b"&signature=" + signature
+        return SignedGET(_wire_get(target, api_key=self._key))
+
+class SyntheticCredentials(_Credentials):
+    __slots__ = ()
 
     def __init__(self, key: str, secret: str):
         require(all(type(value) is str and _SYNTHETIC_VALUE.fullmatch(value) for value in (key, secret)),
                 "LAYER2_SYNTHETIC_CREDENTIALS_REQUIRED")
-        self._key = key.encode("ascii")
-        self._secret = secret.encode("ascii")
+        super().__init__(key, secret)
 
     @classmethod
     def load(cls, path: str):
@@ -158,16 +239,21 @@ class SyntheticCredentials:
         except (OSError, ValueError):
             pass
         # Parser exceptions can retain raw documents in their exception chain.
-        raise SourceBlocked("LAYER2_CREDENTIALS_UNAVAILABLE")
+        _raise_sanitized("LAYER2_CREDENTIALS_UNAVAILABLE")
 
-    def sign(self, route: str, *, method: str = "GET", timestamp: int, recv_window: int = MAX_RECV_WINDOW_MS):
-        require_read_only(route, method)
-        bounded_int(timestamp, 1, 2**63 - 1, "LAYER2_TIMESTAMP_INVALID")
-        bounded_int(recv_window, 1, MAX_RECV_WINDOW_MS, "LAYER2_RECV_WINDOW_INVALID")
-        query = f"timestamp={timestamp}&recvWindow={recv_window}".encode("ascii")
-        signature = hmac.new(self._secret, query, sha256).hexdigest().encode("ascii")
-        target = route.encode("ascii") + b"?" + query + b"&signature=" + signature
-        return SignedGET(_wire_get(target, api_key=self._key))
+
+def _live_credentials(approval):
+    try:
+        raw = protected_file(approval.credential_path)
+        require(hmac.compare_digest(sha256(raw).hexdigest(), approval.credential_sha256),
+                "LAYER2_CREDENTIALS_UNAVAILABLE")
+        data = fields(json_body(raw), "api_key api_secret", "LAYER2_CREDENTIALS_UNAVAILABLE")
+        require(all(type(value) is str and re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value)
+                    for value in data.values()), "LAYER2_CREDENTIALS_UNAVAILABLE")
+        return _Credentials(data["api_key"], data["api_secret"])
+    except (OSError, ValueError, TypeError):
+        pass
+    _raise_sanitized("LAYER2_CREDENTIALS_UNAVAILABLE")
 
 
 def _wire_get(target, *, api_key=None):
@@ -199,7 +285,7 @@ class AccountCapture:
 
 
 class Layer2Transport:
-    """Fixed loopback routes, verified clock brackets, and a durable stop guard."""
+    """Fixed origins, verified clock brackets, and a durable stop guard."""
 
     def __init__(self, policy: Layer2Policy, store: Layer2Store, *, clock=None, boot=None, recv_window=5000):
         self.policy = policy
@@ -210,6 +296,19 @@ class Layer2Transport:
 
     @contextmanager
     def capture(self):
+        # File/SQLite/HTTP exceptions can carry private values in their detail or chain.
+        try:
+            with self._capture() as snapshot:
+                yield snapshot
+            return
+        except SourceBlocked as exc:
+            code = exc.code
+        except (OSError, ValueError, TypeError, sqlite3.Error, http.client.HTTPException):
+            code = "LAYER2_CAPTURE_FAILED"
+        _raise_sanitized(code)
+
+    @contextmanager
+    def _capture(self):
         initial = self.clock.sample()
         approval = self.policy.require_approval(initial.wall_ms)
         boot = self.boot if self.boot is not None else boot_id()
@@ -221,7 +320,9 @@ class Layer2Transport:
             try:
                 reject_environment(approval.profile)
                 tls = pinned_context(approval.ca_path, approval.ca_sha256)
-                creds = SyntheticCredentials.load(str(approval.credential_path))
+                self._recheck(approval, self.clock.sample().wall_ms)
+                creds = (SyntheticCredentials.load(str(approval.credential_path))
+                         if approval.fixture_port is not None else _live_credentials(approval))
                 deadline = time.monotonic() + CAPTURE_TIMEOUT_MS / 1000
                 sent, received, body = self._request(db, boot, approval, tls, initial, deadline, TIME)
                 first = VenueTime.bracket(sent, received, self._venue_ms(body))
@@ -239,7 +340,7 @@ class Layer2Transport:
                 self._recheck(approval, completed.wall_ms)
             except SourceBlocked as exc:
                 failure = SourceBlocked(exc.code)
-            except (OSError, ValueError, http.client.HTTPException):
+            except (OSError, ValueError, TypeError, sqlite3.Error, http.client.HTTPException):
                 failure = SourceBlocked("LAYER2_CAPTURE_FAILED")
             finally:
                 bodies.clear()
@@ -270,8 +371,12 @@ class Layer2Transport:
         deadline = min(capture_deadline, started + TIMING_MODEL.request_timeout_ms / 1000)
         conn_deadline = min(deadline, started + TIMING_MODEL.connect_ms / 1000)
         with ExitStack() as stack:
-            port = approval.profile.proxy_port or approval.fixture_port
-            conn = stack.enter_context(socket_to("127.0.0.1", port, conn_deadline))
+            if approval.profile.proxy_port is not None or approval.fixture_port is not None:
+                peer, port = "127.0.0.1", approval.profile.proxy_port or approval.fixture_port
+            else:
+                peer, port = resolve_direct(conn_deadline), PORT
+                require(public_ipv4(peer), "NON_PUBLIC_DIRECT_DNS")
+            conn = stack.enter_context(socket_to(peer, port, conn_deadline))
             if approval.profile.mode == "EXPLICIT_LOCAL_PROXY":
                 terminal = proxy_connect(conn, conn_deadline, TIMING_MODEL.idle_ms, loopback_port=approval.fixture_port)
                 if terminal is not None:

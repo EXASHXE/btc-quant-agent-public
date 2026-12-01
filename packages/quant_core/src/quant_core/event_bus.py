@@ -241,6 +241,17 @@ class EventBus:
         )
         return "ENQUEUED"
 
+    def cycle_metrics(self, *, now_ms, since_ms):
+        with self._transaction() as db:
+            self._maintain(db, now_ms)
+            depth, oldest = db.execute(
+                "SELECT count(*),min(created_utc) FROM candidate_events WHERE status='PENDING'",
+            ).fetchone()
+            calls = db.execute(
+                "SELECT count(*) FROM event_invocations WHERE invoked_ms BETWEEN ? AND ?", (since_ms, now_ms),
+            ).fetchone()[0]
+            return depth, max(0, now_ms - utc_milliseconds(oldest)) // 1000 if oldest else 0, calls
+
     def pending(self, *, now_ms: int, limit: int = 32) -> tuple[CandidateEventV1, ...]:
         if type(limit) is not int or not 1 <= limit <= 1024:
             raise ValueError("INVALID_PENDING_LIMIT")

@@ -19,9 +19,14 @@ from quant_transport.transport_v3 import PROFILE, public_ipv4
 
 from . import normalize
 from .collector import (
-    CANARY, ORIGIN_FIXTURE, ORIGIN_GENUINE, ORIGIN_LOOPBACK, ORIGINS, PUBLICATION, QA,
-    Receipt, bracket, build_markets, initial_limits, plan_a, receipt_body,
+    CANARY, ORIGIN_FIXTURE, ORIGINS, PUBLICATION, QA,
+    Receipt, bracket, build_markets, frame_candles, initial_limits, kline_receipts,
+    observation_plan, plan_a, receipt_body,
 )
+from .collection_planner import (
+    CACHE_MODES, FULL_FALLBACK, WARM_BARS, CollectionPlanner, completed_end, plan_missing, windows,
+)
+from .rolling_cache import CacheError
 from .model import RECEIPT, Bar, DecisionError, Market, digest
 from .usd_m import Candle
 
@@ -125,34 +130,175 @@ def read_receipts(db, row, publication, binding):
         prior = received
     require(len({raw["boot"] for raw in inputs}) == 1, "RECEIPT_BOOT_DOMAIN")
     first = bracket(receipts[0])
-    expected = [*CANARY, *plan_a(first.lower_ms, symbols)]
+    manifest = publication.get("collection")
+    if "collection" in publication:
+        expected, reused = read_collection(db, row, first.lower_ms, symbols, manifest)
+    else:
+        expected, reused = tuple(plan_a(first.lower_ms, symbols)), {}
+    expected = [*CANARY, *expected]
     require(expected == [receipt.request for receipt in receipts], "PLAN_ORDER_MISMATCH")
     weight = sum(receipt.weight for receipt in receipts)
     require(weight == publication["total_weight"] <= binding["budget"]["max_weight"]
             and len(receipts) <= binding["budget"]["max_requests"], "SCAN_BUDGET")
-    return first, receipts
+    return first, receipts, reused
+
+
+_PRIOR_KLINES = """
+    SELECT d.*, p.payload, p.sha256 AS publication_sha, p.visible_ms, r.run_id, r.scope, r.scope_sha
+    FROM debits d JOIN runs r ON r.id=d.scan JOIN publications p ON p.scan=d.scan
+    WHERE d.route=? AND r.state='COMPLETE' AND r.stage='S3_PLAN_A'
+    AND r.origin=? AND p.scan<? AND p.visible_ms<=?
+"""
+
+
+def _prior_kline(item, origin):
+    raw_publication = item["payload"].encode()
+    require(sha256(raw_publication).hexdigest() == item["publication_sha"], "COLLECTION_PRIOR_DIGEST")
+    publication = json_body(raw_publication)
+    binding = json_body(item["scope"].encode())
+    require(publication["schema"] == PUBLICATION and publication["origin"] == origin
+            and publication["lane"] == ORIGINS[origin] and publication["stage"] == "S3_PLAN_A"
+            and publication["scan"] == item["scan"] and publication["scope_sha256"] == item["scope_sha"]
+            and publication["run_id"] == item["run_id"] and publication["retry"] == 0, "COLLECTION_PRIOR_BINDING")
+    request = Request(**json.loads(item["request"]))
+    weight, _ = request.validate(binding["funding"]["assumed_debit_d"], parse_symbols(binding.get("symbols", SYMBOLS)))
+    params = request.params
+    require(request.route == KLINES and weight == item["weight"]
+            and params["symbol"] not in publication.get("symbol_errors", {})
+            and params["endTime"] < completed_end(params["interval"], publication["bar_cutoff_ms"])
+            and item["wire_started"] == int(origin != ORIGIN_FIXTURE), "COLLECTION_PRIOR_REQUEST")
+    response = json_body(item["response"].encode())
+    ref = next((ref for ref in publication["receipts"] if ref["receipt_id"] == item["id"]), None)
+    require(ref is not None and response["status"] == 200, "COLLECTION_PRIOR_RECEIPT")
+    raw = item["raw"]
+    require(type(raw) is bytes and sha256(raw).hexdigest() == response["body_sha256"], "COLLECTION_PRIOR_BODY")
+    proof_valid(response["tls"], binding, origin)
+    sent = Sample(**ref["sent"])
+    reserved = Sample(item["wall"], item["mono"])
+    received = Sample(response["received_wall_ms"], response["received_mono_ms"])
+    check_elapsed(sent, reserved, TIMING_MODEL)
+    check_elapsed(reserved, received, TIMING_MODEL)
+    require(binding["not_before_ms"] <= reserved.wall_ms < binding["expires_ms"]
+            and received.mono_ms - sent.mono_ms <= TIMING_MODEL.request_timeout_ms, "COLLECTION_PRIOR_TIMING")
+    receipt = Receipt(item["id"], request, sent, received, json_body(raw), response["body_sha256"], response["tls"], weight)
+    require(receipt.ref() == ref, "COLLECTION_PRIOR_RECEIPT")
+    candles = {candle.open_ms: (candle, row_sha, receipt)
+               for candle, row_sha in normalize.candles(request, receipt.body)}
+    return (params["symbol"], params["interval"]), candles
+
+
+def _matches_cached(bar, cached_sha, candle, row_sha):
+    return cached_sha == row_sha and (
+        bar.open_ms, bar.close_ms, bar.open, bar.high, bar.low, bar.close, bar.volume,
+        bar.quote_volume, bar.trade_count, bar.taker_buy_volume, bar.taker_buy_quote_volume,
+    ) == (
+        candle.open_ms, candle.end_ms_exclusive, candle.open, candle.high, candle.low, candle.close,
+        candle.base_volume, candle.quote_volume, candle.trade_count, candle.taker_base_volume, candle.taker_quote_volume,
+    )
+
+
+def _bind_cache_rows(db, rows, scan, cutoff, origin, symbol, frame):
+    by_hash = {}
+    hashes = tuple(dict.fromkeys(source_sha for _, _, source_sha in rows))
+    placeholders = ",".join("?" for _ in hashes)
+    candidates = db.execute(
+        _PRIOR_KLINES + f""" AND json_extract(d.request,'$.params.symbol')=?
+        AND json_extract(d.request,'$.params.interval')=?
+        AND json_extract(d.response,'$.body_sha256') IN ({placeholders})
+        ORDER BY p.visible_ms DESC,p.scan DESC""",
+        (KLINES, origin, scan, cutoff, symbol, frame, *hashes),
+    )
+    for item in candidates:
+        source_sha = json_body(item["response"].encode())["body_sha256"]
+        if source_sha not in by_hash:
+            _, by_hash[source_sha] = _prior_kline(item, origin)
+            if len(by_hash) == len(hashes):
+                break
+    result = {}
+    for bar, cached_sha, source_sha in rows:
+        evidence = by_hash.get(source_sha, {}).get(bar.open_ms)
+        require(evidence is not None and _matches_cached(bar, cached_sha, *evidence[:2]), "COLLECTION_CACHE_PROVENANCE")
+        result[bar.open_ms] = evidence
+    return result
+
+
+def prepare_collection(path, cache, scan, cutoff, symbols, origin):
+    """A cache miss or bad cache provenance falls back before kline requests are spent."""
+    try:
+        with cache.snapshot() as snapshot, read_store(path) as db:
+            planner = CollectionPlanner(snapshot)
+            reused, requests, modes = {}, [], []
+            for symbol, frame, start, end in windows(cutoff, symbols):
+                plan = planner.frame(symbol, frame, start, end, cutoff)
+                try:
+                    if plan.cached:
+                        reused[symbol, frame] = _bind_cache_rows(db, plan.cached, scan, cutoff, origin, symbol, frame)
+                except (ValueError, TypeError, KeyError, sqlite3.Error):
+                    mode, full = plan_missing(symbol, frame, start, end, ())
+                    modes.append(mode)
+                    requests.extend(full)
+                else:
+                    modes.append(plan.mode)
+                    requests.extend(plan.requests)
+            if len(requests) <= len(symbols) * len(INTERVALS):
+                references = sorted([evidence[2].seq, opened] for frame in reused.values()
+                                    for opened, evidence in frame.items())
+                manifest = {"mode": min(modes, key=CACHE_MODES.index), "reused": references}
+                return (*requests, *observation_plan(cutoff, symbols)), manifest, reused
+    except (CacheError, OSError, ValueError, sqlite3.Error):
+        pass
+    return tuple(plan_a(cutoff, symbols)), {"mode": FULL_FALLBACK, "reused": []}, {}
+
+
+def read_collection(db, row, cutoff, symbols, manifest):
+    require(type(manifest) is dict and manifest.keys() == {"mode", "reused"}, "COLLECTION_MANIFEST")
+    refs = manifest["reused"]
+    require(type(refs) is list and len(refs) <= len(symbols) * len(INTERVALS) * WARM_BARS
+            and all(type(ref) is list and len(ref) == 2 and all(type(n) is int and n > 0 for n in ref) for ref in refs)
+            and refs == [list(pair) for pair in sorted(set(map(tuple, refs)))], "COLLECTION_MANIFEST")
+    reused, originals = {}, {}
+    for receipt_id, opened in refs:
+        if receipt_id not in originals:
+            item = db.execute(_PRIOR_KLINES + " AND d.id=?",
+                              (KLINES, row["origin"], row["scan"], cutoff, receipt_id)).fetchone()
+            require(item is not None, "COLLECTION_PRIOR_RECEIPT")
+            originals[receipt_id] = _prior_kline(item, row["origin"])
+        key, candles = originals[receipt_id]
+        selected = reused.setdefault(key, {})
+        require(opened in candles and opened not in selected, "COLLECTION_CACHE_PROVENANCE")
+        selected[opened] = candles[opened]
+    requests, modes = [], []
+    for symbol, frame, start, end in windows(cutoff, symbols):
+        opens = reused.get((symbol, frame), {})
+        require(all(start <= opened < end for opened in opens), "COLLECTION_CACHE_WINDOW")
+        mode, span = plan_missing(symbol, frame, start, end, opens)
+        modes.append(mode)
+        requests.extend(span)
+    require(all(key[0] in symbols for key in reused) and manifest["mode"] == min(modes, key=CACHE_MODES.index)
+            and len(requests) <= len(symbols) * len(INTERVALS), "COLLECTION_MANIFEST")
+    return (*requests, *observation_plan(cutoff, symbols)), reused
 
 
 def rebuild_publication(db, row, publication):
     """Verify the durable source and reproduce both qualification passes."""
     binding = json.loads(row["scope"])
     symbols = parse_symbols(binding.get("symbols", SYMBOLS))
-    first, receipts = read_receipts(db, row, publication, binding)
+    first, receipts, reused = read_receipts(db, row, publication, binding)
     initial_limits(receipts[1])
     stamp = Sample(**publication["observed_before_publish"])
     check_elapsed(receipts[-1].received, stamp, TIMING_MODEL)
     require(stamp.mono_ms - receipts[0].sent.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")
     closing = bracket(receipts[-1])
     errors = {}
-    cutoff, earlier, _ = build_markets(receipts, first, closing, stamp, symbols, errors=errors)
+    cutoff, earlier, _ = build_markets(receipts, first, closing, stamp, symbols, errors=errors, reused=reused)
     require(errors == publication.get("symbol_errors", {}), "PUBLICATION_SYMBOL_RESULT")
     durable = Sample(**json.loads(row["durable_stamp"]))
     check_elapsed(stamp, durable, TIMING_MODEL)
     require(durable.mono_ms - receipts[0].sent.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")
-    _, visible, markets = build_markets(receipts, first, closing, durable, symbols, errors={})
+    _, visible, markets = build_markets(receipts, first, closing, durable, symbols, errors={}, reused=reused)
     require(cutoff == publication["bar_cutoff_ms"] and earlier == publication["as_of_ms"]
             and visible == row["visible_ms"], "PUBLICATION_CLOCK")
-    return first, closing, receipts, cutoff, visible, markets
+    return first, closing, receipts, cutoff, visible, markets, reused
 
 
 def advance_revision(prior, row_sha, receipt_id):
@@ -232,7 +378,7 @@ class CausalAdapter:
             row = publication_row(db, scan, None)
             if row is None:
                 raise DecisionError("NO_DURABLE_PUBLICATION_AS_OF")
-            _, (_, _, _, _, _, markets) = self._validated_publication(db, row)
+            _, (_, _, _, _, _, markets, _) = self._validated_publication(db, row)
             return tuple(markets)
 
     def rejected_reference(self, *, scan, as_of_ms):
@@ -268,22 +414,20 @@ class CausalAdapter:
         return publication, rebuild_publication(db, row, publication)
 
     def _market(self, db, row, symbol):
-        publication, (_, _, receipts, cutoff, visible, markets) = self._validated_publication(db, row)
+        publication, (_, _, receipts, cutoff, visible, markets, reused) = self._validated_publication(db, row)
         origin = row["origin"]
         lane = ORIGINS[origin]
         if symbol not in markets:
             raise DecisionError("UNQUALIFIED_SYMBOL", symbol)
         parsed, context = markets[symbol]
-        raw_frames = {(r.request.params.get("symbol"), r.request.params.get("interval")): r
-                      for r in receipts if r.request.route == KLINES}
+        raw_frames = kline_receipts(receipts)
         bars = {}
         for name in INTERVALS:
-            receipt = raw_frames[symbol, name]
-            candles = parsed[name]
-            prior = prior_candle_revisions(db, row, symbol, name, candles)
+            candles = frame_candles(symbol, name, cutoff, raw_frames, reused)
+            prior = prior_candle_revisions(db, row, symbol, name, parsed[name])
             bars[name] = tuple(
                 admit_bar(candle, row_sha, receipt, visible, prior.get(candle.open_ms))
-                for candle, row_sha in candles
+                for candle, row_sha, receipt in candles
             )
         source = {
             "schema": RECEIPT, "adapter": ADAPTER, "source_origin": origin, "source_lane": lane,
@@ -292,4 +436,6 @@ class CausalAdapter:
             "source_lineage": digest([origin, str(self.path)]), "raw_receipts": publication["receipts"],
             "warnings": [QA, "NOT_GENUINE_MARKET"] if lane == QA else [],
         }
+        if "collection" in publication:
+            source["reused_kline_receipts"] = publication["collection"]["reused"]
         return Market(symbol, visible, cutoff, source, bars, context, True)

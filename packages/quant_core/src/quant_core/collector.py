@@ -12,6 +12,9 @@ from quant_transport.routes import (
 )
 
 from . import normalize as norm
+from .collection_planner import (
+    CLOSE_GRACE_MS, WARM_BARS, completed_end, kline_request, windows,
+)
 
 QA = "SYNTHETIC_QA_ONLY"
 GENUINE = "PERSONAL_PUBLIC_MARKET_GENUINE"
@@ -19,8 +22,6 @@ ORIGIN_FIXTURE = "OFFLINE_FIXTURE_V2"
 ORIGIN_LOOPBACK = "LOOPBACK_HTTPS_QA_V2"
 ORIGIN_GENUINE = "PERSONAL_TRANSPORT_V3"
 ORIGINS = {ORIGIN_FIXTURE: QA, ORIGIN_LOOPBACK: QA, ORIGIN_GENUINE: GENUINE}
-WARM_BARS = 32
-CLOSE_GRACE_MS = 2000
 CANARY = (Request(TIME, {}), Request(INSTRUMENTS, {}))
 PUBLICATION = "PERSONAL_PUBLIC_MARKET_CAUSAL_V1"
 
@@ -41,11 +42,6 @@ class Receipt:
                 "received": asdict(self.received), "raw_sha256": self.body_sha, "tls": self.tls, "weight": self.weight}
 
 
-def completed_end(frame, cutoff):
-    width = INTERVALS[frame]
-    return ((cutoff - CLOSE_GRACE_MS) // width) * width
-
-
 def observation_request(name, symbol, cutoff):
     route = norm.OBSERVATIONS[name]
     params = {"symbol": symbol}
@@ -59,11 +55,12 @@ def observation_request(name, symbol, cutoff):
 
 
 def plan_a(cutoff, symbols=SYMBOLS):
-    for symbol in symbols:
-        for frame, width in INTERVALS.items():
-            end = completed_end(frame, cutoff)
-            yield Request(KLINES, {"symbol": symbol, "interval": frame, "limit": WARM_BARS,
-                                   "startTime": end - WARM_BARS * width, "endTime": end - width})
+    for symbol, frame, start, end in windows(cutoff, symbols):
+        yield kline_request(symbol, frame, start, end)
+    yield from observation_plan(cutoff, symbols)
+
+
+def observation_plan(cutoff, symbols):
     for name in ("funding", "oi_history", "ticker", "oi", *norm.FAST):
         for symbol in symbols:
             yield observation_request(name, symbol, cutoff)
@@ -75,15 +72,16 @@ def bracket(receipt):
     return VenueTime.bracket(receipt.sent, receipt.received, receipt.body.get("serverTime"), TIMING_MODEL)
 
 
-def build_markets(receipts, first, closing, visible, symbols=SYMBOLS, *, errors=None):
+def build_markets(receipts, first, closing, visible, symbols=SYMBOLS, *, errors=None, reused=None):
     """Rebuild all Decimal inputs from receipts and the two time witnesses."""
     resolution = first.reconcile(closing, TIMING_MODEL)
     published = resolution.projected(visible, TIMING_MODEL)
     published.check_width(TIMING_MODEL)
     eval_ms = published.upper_ms
     cutoff = first.lower_ms
-    index = {(r.request.route, r.request.params.get("symbol"), r.request.params.get("interval")): r
-             for r in receipts[1:-1]}
+    index = {(r.request.route, r.request.params.get("symbol")): r
+             for r in receipts[1:-1] if r.request.route != KLINES}
+    klines = kline_receipts(receipts)
     # Clock projection is global. A malformed symbol response must never hide
     # an uncertain clock for the rest of the publication.
     projected_receipts = {row.seq: resolution.projected(row.received, TIMING_MODEL)
@@ -93,7 +91,7 @@ def build_markets(receipts, first, closing, visible, symbols=SYMBOLS, *, errors=
     out = {}
     for symbol in symbols:
         try:
-            out[symbol] = _build_symbol(symbol, index, receipts[1], projected_receipts, cutoff, eval_ms)
+            out[symbol] = _build_symbol(symbol, index, klines, reused or {}, receipts[1], projected_receipts, cutoff, eval_ms)
         except SourceBlocked as exc:
             if errors is None:
                 raise
@@ -102,19 +100,38 @@ def build_markets(receipts, first, closing, visible, symbols=SYMBOLS, *, errors=
     return cutoff, eval_ms, out
 
 
-def _build_symbol(symbol, index, instrument, projected_receipts, cutoff, eval_ms):
+def kline_receipts(receipts):
+    frames = {}
+    for row in receipts:
+        if row.request.route == KLINES:
+            params = row.request.params
+            frames.setdefault((params["symbol"], params["interval"]), []).append(row)
+    return frames
+
+
+def frame_candles(symbol, frame, cutoff, klines, reused):
+    selected = dict(reused.get((symbol, frame), {}))
+    for receipt in klines.get((symbol, frame), ()):
+        for candle, row_sha in norm.candles(receipt.request, receipt.body):
+            require(candle.open_ms not in selected, "DUPLICATE_COLLECTION_BAR")
+            selected[candle.open_ms] = (candle, row_sha, receipt)
+    width = INTERVALS[frame]
+    end = completed_end(frame, cutoff)
+    expected = range(end - WARM_BARS * width, end, width)
+    require(len(selected) == WARM_BARS and all(opened in selected for opened in expected), "KLINE_FINALITY")
+    return tuple(selected[opened] for opened in expected)
+
+
+def _build_symbol(symbol, index, klines, reused, instrument, projected_receipts, cutoff, eval_ms):
     bars = {}
     for frame in INTERVALS:
-        row = index[KLINES, symbol, frame]
-        parsed = norm.candles(row.request, row.body)
-        require(len(parsed) == WARM_BARS and parsed[-1][0].end_ms_exclusive == completed_end(frame, cutoff),
-                "KLINE_FINALITY")
+        parsed = frame_candles(symbol, frame, cutoff, klines, reused)
         require(0 <= eval_ms - parsed[-1][0].end_ms_exclusive <= INTERVALS[frame] + CLOSE_GRACE_MS,
                 "STALE_CANDLE_WINDOW", frame)
-        bars[frame] = parsed
+        bars[frame] = tuple((candle, row_sha) for candle, row_sha, _ in parsed)
     context = {}
     for name, route in norm.OBSERVATIONS.items():
-        row = instrument if route == INSTRUMENTS else index[route, symbol, None]
+        row = instrument if route == INSTRUMENTS else index[route, symbol]
         projected = projected_receipts[row.seq]
         context[name] = norm.validated_context(name, row, symbol, projected, eval_ms)
     norm.coherent(context)
@@ -141,16 +158,16 @@ def receipt_body(raw, request, status=200):
         return None
 
 
-def collect(ledger, scope, transport, *, origin):
+def collect(ledger, scope, transport, *, origin, cache=None):
     try:
-        return _collect(ledger, scope, transport, origin=origin)
+        return _collect(ledger, scope, transport, origin=origin, cache=cache)
     finally:
         close = getattr(transport, "close", None)
         if close is not None:
             close()
 
 
-def _collect(ledger, scope, transport, *, origin):
+def _collect(ledger, scope, transport, *, origin, cache):
     require(origin in ORIGINS, "INVALID_ORIGIN")
     clock = ledger.clock
     stage = scope.stage
@@ -180,7 +197,13 @@ def _collect(ledger, scope, transport, *, origin):
         return Receipt(spend.seq, request, sent, received, receipt_body(reply.body, request, reply.status),
                        sha256(reply.body).hexdigest(), reply.tls, spend.weight)
 
+    breaker = None
+    manifest = result = None
+    reused = {}
     try:
+        start_scan = getattr(transport, "begin_scan", None)
+        if start_scan is not None:
+            breaker = start_scan(ledger)
         first_receipt = obtain(CANARY[0])
         first = bracket(first_receipt)
         instruments = obtain(CANARY[1])
@@ -191,14 +214,22 @@ def _collect(ledger, scope, transport, *, origin):
         ledger.update_venue_limits(limits)
         receipts = [first_receipt, instruments]
         if stage == "S3_PLAN_A":
-            receipts.extend(obtain(request) for request in plan_a(first.lower_ms, symbols))
+            requests = plan_a(first.lower_ms, symbols)
+            if cache is not None:
+                from .admission import prepare_collection
+
+                requests, manifest, reused = prepare_collection(
+                    ledger.path, cache, scan, first.lower_ms, symbols, origin,
+                )
+                ledger.record_collection_plan(scan, manifest["mode"])
+            receipts.extend(obtain(request) for request in requests)
         stamp = clock.sample()
         check_elapsed(receipts[-1].received, stamp, TIMING_MODEL)
         require(stamp.mono_ms - begin.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")
         closing = bracket(receipts[-1]) if stage == "S3_PLAN_A" else None
         errors = {}
         if closing:
-            cutoff, effective, markets = build_markets(receipts, first, closing, stamp, symbols, errors=errors)
+            cutoff, effective, markets = build_markets(receipts, first, closing, stamp, symbols, errors=errors, reused=reused)
             fast_ages = {s: {f: contexts[f]["age_ms"] for f in norm.FAST} for s, (_, contexts) in markets.items()}
         else:
             cutoff, effective = first.lower_ms, first.projected(stamp, TIMING_MODEL).upper_ms
@@ -208,8 +239,10 @@ def _collect(ledger, scope, transport, *, origin):
             "run_id": scope.run_id, "stage": stage, "origin": origin, "lane": ORIGINS[origin],
             "bar_cutoff_ms": cutoff, "observed_before_publish": asdict(stamp), "as_of_ms": effective,
             "receipts": [receipt.ref() for receipt in receipts], "attempts": len(receipts),
-            "total_weight": weight, "fast_age_ms": fast_ages, "retry": TIMING_MODEL.retry,
+            "total_weight": sum(row.weight for row in receipts), "fast_age_ms": fast_ages, "retry": TIMING_MODEL.retry,
         }
+        if manifest is not None:
+            payload["collection"] = manifest
         if symbols != SYMBOLS:
             payload["symbols"] = list(symbols)
         if errors:
@@ -219,7 +252,7 @@ def _collect(ledger, scope, transport, *, origin):
         require(durable.mono_ms - begin.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")
         final_errors = {}
         if closing:
-            _, visible, markets = build_markets(receipts, first, closing, durable, symbols, errors=final_errors)
+            _, visible, markets = build_markets(receipts, first, closing, durable, symbols, errors=final_errors, reused=reused)
             ages = {s: {name: context[name]["age_ms"] for name in norm.FAST}
                     for s, (_, context) in markets.items()}
         else:
@@ -234,3 +267,8 @@ def _collect(ledger, scope, transport, *, origin):
     except Exception as exc:
         ledger.fail(scan, exc.code if isinstance(exc, SourceBlocked) else type(exc).__name__)
         raise
+    finally:
+        if breaker is not None:
+            state = transport.end_scan(ledger, breaker)
+            if result is not None:
+                result["proxy_breaker_state"] = state
