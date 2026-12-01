@@ -1,0 +1,91 @@
+# QUANT v1.0 — System Overview
+
+This document describes the technical architecture. Current deployment, acceptance, and permission status is owned by docs/project/PROJECT_STATE.md.
+
+## 1. Product architecture
+
+QUANT separates public-market transport, deterministic market decisions, human/Agent integration, and offline research.
+
+~~~mermaid
+flowchart TD
+  V[Approved public venue endpoints] --> T[quant_transport]
+  T --> C[quant_core]
+  C --> J[Decision journal and evidence]
+  C --> A[Deterministic Card A]
+  C --> R[Radar / MarketContext]
+  A --> B[quant_agent_bridge]
+  R --> B
+  B --> H[Native Hermes Agent Loop]
+  H --> F[Feishu / human-origin interaction]
+  Q[quant_research offline] -. reads approved Core contracts .-> C
+  P[PRIVATE_USER_DATA] -. locked .-> B
+  X[TRADE] -. disabled .-> O[No order execution path]
+~~~
+
+The model is not the market-state authority. quant_core owns deterministic admission and decisions. quant_agent_bridge owns presentation, human-origin interaction, and controlled delivery. Hermes provides the native Agent Loop, session, provider, and tool lifecycle. Do not build a second general-purpose harness.
+
+## 2. Four-package dependency model
+
+| Package | Primary boundary | Key responsibilities |
+|---|---|---|
+| quant_transport | Network | Bounded HTTP/TLS, exact public routes, request budgets, venue clock and scope |
+| quant_core | Deterministic domain | Normalization, causal admission, frozen B2 decisions, risk, MarketContext, Radar and strategy runtime |
+| quant_agent_bridge | Product/integration | Cards, Hermes adapter, Feishu, human feedback, journals, account-overlay contracts and delivery |
+| quant_research | Offline research | Dataset manifests, chronological partitions, replay/simulation, costs, validation, metrics and Track A/B/C |
+
+Dependency direction:
+- quant_transport is consumed by quant_core.
+- quant_agent_bridge consumes Core/Transport contracts.
+- quant_research consumes Core contracts for offline evaluation.
+- quant_core must not depend on quant_research.
+- Hermes is the native host runtime; quant-s5 is the bridge plugin, not a fifth core package.
+
+The detailed package/module inventory and release counts are in docs/project/MODULE_CATALOG.md.
+
+## 3. Three-layer API model
+
+| Layer | Data | Intended interface | Architectural separation |
+|---|---|---|---|
+| Layer 1 — PUBLIC_MARKET | Klines, ticker, order book and approved public derivatives context | Bounded unsigned public transport | Exact route allowlists, request budgets, normalization and causal admission |
+| Layer 2 — PRIVATE_USER_DATA | Positions, fills, PnL, open orders, stops, fees and funding | Future independent read-only client | Separate read-only credential, data store and explicit scope |
+| Layer 3 — TRADE | Order placement, cancellation and position execution | Not implemented as an enabled product path | Separate trade credentials and execution boundary; no inheritance from data layers |
+
+The layer permission states are controlled only by docs/project/PROJECT_STATE.md and docs/governance/AUTHORITY_AND_BOUNDARIES.md. Package presence does not enable a layer.
+
+## 4. Core data and decision flow
+
+1. Transport acquires only approved public data within route and request budgets.
+2. Core normalizes venue payloads and admits closed/causally valid market data.
+3. Frozen B2 evaluates deterministic market state, episode transitions, setup/trigger and action-time repricing.
+4. Core writes append-only decision evidence and builds MarketContext/Radar snapshots.
+5. The bridge renders deterministic Card A and exposes bounded human-origin query and feedback tools.
+6. Optional AI annotation, account overlay and research output remain separate from deterministic market-state authority.
+
+## 5. Product contracts
+
+- Market decisions are deterministic and independently auditable.
+- Card A is not rewritten by model-generated explanations.
+- Human feedback is a separate explicit action and is not silently interpreted as a trade.
+- Account overlays are isolated from public transport and require independent private-data permission.
+- Research output cannot promote a strategy or rewrite Runtime eligibility.
+- Delivery outcomes are recorded separately from market decisions.
+- The system remains decision support; it does not imply autonomous order execution.
+
+## 6. Source identity and change discipline
+
+Use the RC3 release manifest and wheel identities for RC3 claims. The v1.0-rc1 source tree and other workspaces are separate lineages unless a bounded lineage review approves a merge.
+
+Any architectural change must preserve package boundaries, immutable evidence, and the distinction between code presence, offline acceptance, production startup, runtime proof, and Owner authorization.
+
+
+## 7. Wave I v1.1 evolution (in progress; RC3 remains frozen)
+
+Wave I keeps the four-package dependency model and evolves it in a separate v1.1 development tree initialized from the frozen RC3 archive. It is not a fifth package, a live migration, or permission to alter the installed RC3 runtime.
+
+The staged flow is:
+
+1. **I-1 — Monitoring and event infrastructure:** config-driven multi-symbol public-market scans feed unchanged deterministic Core/B2 decisions. Bounded Keep-Alive reduces connection setup overhead without relaxing clock, CA, hostname, request-budget, or retry controls. A local durable Event Bus records deterministic CandidateEventV1 events with deduplication, cooldown, TTL, bounded depth, and restart recovery. Radar scheduling templates remain safe/off until separately authorized.
+2. **I-2 — Event-driven intelligence:** a bounded LLM gate consumes CandidateEventV1 and may produce selective human-facing Feishu cards. It cannot rewrite deterministic B2 market state or promote WATCH/NO_SETUP into EXECUTABLE.
+3. **I-3 — Account-aware context:** AccountContextV1 provides a separate read-only account context boundary. Its default is UNAVAILABLE_LOCKED; live Layer 2 integration requires a separate Owner authorization. TRADE remains disabled.
+
+I-1 is currently an offline engineering task. Its implementation and tests are not accepted yet. No recurring scheduler, live market/Feishu/LLM request, service operation, account read, or production deployment is implied by this architecture plan. Current task status and blockers are owned by PROJECT_STATE.md and ACTIVE_QUEUE.md.
