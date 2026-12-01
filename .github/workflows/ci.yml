@@ -1,0 +1,78 @@
+name: QUANT candidate CI
+on: [push, pull_request, workflow_dispatch]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        install: [editable, wheel]
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      QUANT_INSTALL_MODE: ${{ matrix.install }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Provision build and test tooling
+        run: |
+          python -m pip download --only-binary=:all: --dest "$RUNNER_TEMP/bootstrap" 'setuptools>=65' wheel 'pytest>=8,<10'
+      - name: Validate the packages offline
+        env:
+          PIP_NO_INDEX: '1'
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/quant-venv"
+          source "$RUNNER_TEMP/quant-venv/bin/activate"
+          python -m pip install --find-links "$RUNNER_TEMP/bootstrap" 'setuptools>=65' wheel 'pytest>=8,<10'
+          packages=(packages/quant_transport packages/quant_core packages/quant_agent_bridge packages/quant_research)
+          if [[ "$QUANT_INSTALL_MODE" == editable ]]; then
+            python -m pip install --no-build-isolation --no-deps \
+              -e "${packages[0]}" -e "${packages[1]}" -e "${packages[2]}" -e "${packages[3]}"
+          else
+            python -m pip wheel --no-build-isolation --no-deps --wheel-dir "$RUNNER_TEMP/wheels" "${packages[@]}"
+            python -m pip install --no-deps "$RUNNER_TEMP"/wheels/*.whl
+          fi
+          python -m pip check
+          quant doctor
+          quant-bridge --help
+          quant-research --help
+          python -c 'from quant_research.baseline_b2 import _kernel_digests; assert len(_kernel_digests()) == 4'
+          mkdir "$RUNNER_TEMP/qa"
+          # The Phase 01 setpriv case drops the process capability bounding set.
+          status=0
+          sudo env "PATH=$PATH" "QUANT_QA_DIR=$RUNNER_TEMP/qa" scripts/qa/run_offline.sh || status=$?
+          for log in pytest.xml pytest.log non-loopback-attempt.log; do
+            if [[ -f "$RUNNER_TEMP/qa/$log" ]]; then
+              sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/qa/$log"
+            fi
+          done
+          if [[ "$status" -ne 0 ]]; then
+            exit "$status"
+          fi
+          python - "$RUNNER_TEMP/qa/pytest.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+
+          suites = ET.parse(sys.argv[1]).getroot().findall("testsuite")
+          assert sum(int(suite.get("tests")) for suite in suites) >= 314
+          assert all(int(suite.get(key)) == 0 for suite in suites
+                     for key in ("errors", "failures", "skipped"))
+          PY
+      - name: Retain regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quant-${{ matrix.install }}-regression
+          path: |
+            ${{ runner.temp }}/qa/pytest.xml
+            ${{ runner.temp }}/qa/pytest.log
+            ${{ runner.temp }}/qa/non-loopback-attempt.log
+          if-no-files-found: warn

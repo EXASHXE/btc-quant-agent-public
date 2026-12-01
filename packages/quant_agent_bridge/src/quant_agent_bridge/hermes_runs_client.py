@@ -1,0 +1,212 @@
+"""Bounded client for the source-pinned Hermes native Runs protocol."""
+
+from contextlib import suppress
+from dataclasses import dataclass, field
+from hashlib import sha256
+import http.client
+import os
+from pathlib import Path
+import re
+import socket
+import stat
+from threading import Timer
+from time import monotonic
+
+from quant_core.model import encode
+from quant_transport.http_entity import json_body
+
+HOST = "127.0.0.1"
+PORT = 8642
+DECLARED_SESSION = "quant:proactive:v1"
+SOURCE_REVISION = "8fc0374447313e276f6b9a2764bfc750190c966a"
+CREDENTIAL_NAME = "quant-hermes-runs"
+FEISHU_CREDENTIAL_NAME = "quant-feishu-analysis"
+RUN_ID = re.compile(r"run_[0-9a-f]{32}")
+IDENTITY = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
+SHA = re.compile(r"[0-9a-f]{64}")
+CREDENTIAL = re.compile(rb"[A-Za-z0-9_.~+/=-]{16,512}")
+MAX_WIRE_BYTES = 65_536
+STATES = frozenset({"queued", "running", "waiting_for_approval", "stopping", "completed", "failed",
+                    "cancelled", "interrupted", "unknown"})
+TERMINAL = frozenset({"completed", "failed", "cancelled"})
+STATIC_INSTRUCTIONS = (
+    "Interpret the supplied immutable QUANT observations. Return only JSON with thesis, risks, "
+    "invalidation and missingness from the approved vocabulary. Do not call tools, access memory, "
+    "or invent facts, prices, fills, balances, predictions or eligibility."
+)
+DISPATCH_BLOCKERS = (
+    "PROACTIVE_PRINCIPAL_BINDING_UNVERIFIED",
+    "PROACTIVE_MEMORY_ISOLATION_UNVERIFIED",
+    "UPSTREAM_HARD_BUDGET_UNENFORCEABLE",
+)
+
+
+class RunsError(ValueError):
+    """A bounded protocol error. Carries no raw response or credential."""
+
+
+def scoped_credential(directory: Path, name):
+    limits = {CREDENTIAL_NAME: 513, FEISHU_CREDENTIAL_NAME: 16_384}
+    if name not in limits:
+        raise RunsError("CREDENTIAL_NAME_UNAPPROVED")
+    maximum = limits[name]
+    directory = Path(directory)
+    if not directory.is_absolute() or directory.resolve(strict=True) != directory:
+        raise RunsError("RUNS_CREDENTIAL_DIRECTORY")
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        parent = os.fstat(fd)
+        if parent.st_uid != os.geteuid() or stat.S_IMODE(parent.st_mode) not in {0o500, 0o700}:
+            raise RunsError("RUNS_CREDENTIAL_DIRECTORY")
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                    or stat.S_IMODE(info.st_mode) not in {0o400, 0o600} or not 1 <= info.st_size <= maximum):
+                raise RunsError("RUNS_CREDENTIAL_FILE")
+            raw = stream.read(maximum + 1)
+            if len(raw) != info.st_size or os.fstat(stream.fileno()).st_ctime_ns != info.st_ctime_ns:
+                raise RunsError("RUNS_CREDENTIAL_FILE")
+    finally:
+        os.close(fd)
+    return raw
+
+
+def private_credential(directory: Path):
+    token = scoped_credential(directory, CREDENTIAL_NAME).removesuffix(b"\n")
+    if not CREDENTIAL.fullmatch(token):
+        raise RunsError("RUNS_CREDENTIAL_FORMAT")
+    return token.decode("ascii")
+
+
+@dataclass(frozen=True)
+class RunRequest:
+    key: str
+    fingerprint: str
+    body: bytes = field(repr=False)
+
+
+def make_request(*, observation, vocabulary, provider, model, request_scope):
+    if not all(isinstance(value, str) and IDENTITY.fullmatch(value) for value in (provider, model)):
+        raise RunsError("RUNS_REQUEST_MODEL")
+    body = {"provider": provider, "model": model, "instructions": STATIC_INSTRUCTIONS,
+            "input": encode({"observation": observation, "vocabulary": vocabulary})}
+    raw = encode(body).encode()
+    if len(raw) > 32_768:
+        raise RunsError("RUNS_REQUEST_SIZE")
+    fingerprint = sha256(encode({"body": body, "gateway_session_key": DECLARED_SESSION}).encode()).hexdigest()
+    key = "quant-v1-" + sha256(encode([request_scope, fingerprint]).encode()).hexdigest()
+    return RunRequest(key, fingerprint, raw)
+
+
+def _id(value):
+    return value if isinstance(value, str) and IDENTITY.fullmatch(value) else None
+
+
+def normalized_telemetry(status):
+    """Preserve only recognized counters, with no inference from missing or normalized values."""
+    usage = status.get("usage")
+    usage = usage if type(usage) is dict else {}
+    counters = {
+        name: value if type(value := usage.get(name)) is int and 0 <= value < 2**63 else None
+        for name in ("input_tokens", "output_tokens", "total_tokens", "cache_read_tokens", "cache_write_tokens")
+    }
+    runtime = status.get("runtime")
+    runtime = runtime if type(runtime) is dict else {}
+    return {
+        "declared_session_key": DECLARED_SESSION, "physical_session_id": _id(status.get("session_id")),
+        "provider": _id(runtime.get("provider")), "model": _id(runtime.get("model")),
+        "route_source": _id(runtime.get("route_source")), "native_profile": None,
+        "usage_provenance": "HERMES_NORMALIZED_SESSION_COUNTERS" if usage else "UNKNOWN",
+        "normalized": counters, "raw_usage": None, "reasoning_tokens": None, "latency_ms": None,
+        "physical_attempt_ids": None, "main_requests": None, "retry_requests": None, "auxiliary_requests": None,
+        "cache_billing_benefit": None,
+    }
+
+
+class HermesRunsClient:
+    """Fixed loopback endpoint. The production consumer never instantiates this client."""
+
+    def __init__(self, credentials_directory):
+        self._directory = Path(credentials_directory)
+
+    def _wire(self, method, path, *, body=None, request=None, deadline):
+        left = deadline - monotonic()
+        if left <= 0:
+            raise RunsError("RUNS_WIRE_DEADLINE")
+        connection = http.client.HTTPConnection(HOST, PORT, timeout=min(3, left))
+        timer = None
+        try:
+            headers = {"Authorization": "Bearer " + private_credential(self._directory),
+                       "Accept": "application/json"}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            if request is not None:
+                headers.update({"Idempotency-Key": request.key, "X-Hermes-Session-Key": DECLARED_SESSION})
+            connection.connect()
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise RunsError("RUNS_WIRE_DEADLINE")
+            transport_socket = connection.sock
+
+            def end_exchange():
+                with suppress(OSError):
+                    transport_socket.shutdown(socket.SHUT_RDWR)
+
+            timer = Timer(remaining, end_exchange)
+            timer.daemon = True
+            timer.start()
+            connection.request(method, path, body=body, headers=headers)
+            with connection.getresponse() as reply:
+                if reply.status != (202 if request is not None else 200):
+                    raise RunsError("RUNS_HTTP_UNCONFIRMED")
+                echoed_session = reply.getheader("X-Hermes-Session-Key")
+                replay_header = reply.getheader("Idempotency-Replayed")
+                raw = reply.read(MAX_WIRE_BYTES + 1)
+            if monotonic() >= deadline or len(raw) > MAX_WIRE_BYTES:
+                raise RunsError("RUNS_REPLY_BOUNDED")
+            record = json_body(raw)
+            if type(record) is not dict:
+                raise RunsError("RUNS_REPLY_INVALID")
+            return record, echoed_session, replay_header
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            if isinstance(exc, RunsError):
+                raise
+            raise RunsError("RUNS_EFFECT_UNCONFIRMED") from None
+        finally:
+            if timer is not None:
+                timer.cancel()
+            connection.close()
+
+    def start(self, request, *, deadline):
+        body = json_body(request.body)
+        claimed = sha256(encode({"body": body, "gateway_session_key": DECLARED_SESSION}).encode()).hexdigest()
+        if claimed != request.fingerprint or not re.fullmatch(r"quant-v1-[a-f0-9]{64}", request.key):
+            raise RunsError("RUNS_INTENT_MISMATCH")
+        record, echoed, replay = self._wire("POST", "/v1/runs", body=request.body, request=request, deadline=deadline)
+        run_id, state = record.get("run_id"), record.get("status")
+        replayed = record.get("replayed")
+        if (echoed != DECLARED_SESSION or not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id)
+                or type(replayed) is not bool or (replay == "true") != replayed or replay not in (None, "true")
+                or (state not in STATES if replayed else state != "started")):
+            raise RunsError("RUNS_ADMISSION_UNCONFIRMED")
+        return run_id
+
+    def status(self, run_id, *, deadline):
+        record, _, _ = self._wire("GET", self._run_path(run_id), deadline=deadline)
+        if record.get("run_id") != run_id or record.get("object") != "hermes.run" or record.get("status") not in STATES:
+            raise RunsError("RUNS_STATUS_UNCONFIRMED")
+        return record
+
+    def stop(self, run_id, *, deadline):
+        record, _, _ = self._wire("POST", self._run_path(run_id) + "/stop", body=b"{}", deadline=deadline)
+        if record.get("run_id") != run_id:
+            raise RunsError("RUNS_STOP_UNCONFIRMED")
+        # A separate GET is required to establish a terminal outcome.
+        return "STOP_REQUESTED"
+
+    @staticmethod
+    def _run_path(run_id):
+        if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
+            raise RunsError("RUNS_RUN_ID")
+        return "/v1/runs/" + run_id

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quant-research"
+version = "1.0.0rc3"
+requires-python = ">=3.11"
+dependencies = ["quant-core==1.0.0rc3"]
+description = "Offline point-in-time research and frozen QUANT B2 diagnostics"
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[project.scripts]
+quant-research = "quant_research.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

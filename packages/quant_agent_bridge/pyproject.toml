@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quant-agent-bridge"
+version = "1.0.0rc3"
+requires-python = ">=3.11"
+dependencies = ["quant-core==1.0.0rc3", "quant-transport==1.0.0rc3"]
+description = "Offline-first QUANT journal, card rendering, and Feishu delivery"
+
+[project.scripts]
+quant-bridge = "quant_agent_bridge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

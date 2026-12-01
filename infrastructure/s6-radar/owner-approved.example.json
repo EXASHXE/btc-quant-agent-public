@@ -1,0 +1,16 @@
+{
+  "schema": "QUANT_S5_OWNER_RECURRENCE_V2",
+  "cadence": "15m-5m",
+  "policy": "S5_UTC15_NORMAL_UTC5_ACTIVE_UTC4H_SUMMARY_FULL_PLAN_V1",
+  "normal_minutes": 15,
+  "active_minutes": 5,
+  "summary_hours": 4,
+  "daily_limits": { "cycles": 96, "requests": 3744, "weight": 23040 },
+  "approved_destination": "REPLACE_WITH_OWNER_APPROVED_DESTINATION",
+  "config_sha256": "REPLACE_WITH_MARKET_CONFIG_SHA256",
+  "feishu_config_sha256": "REPLACE_WITH_FEISHU_CONFIG_SHA256",
+  "release_manifest_sha256": "REPLACE_WITH_RELEASE_MANIFEST_SHA256",
+  "valid_from_utc": "2026-01-01T00:00:00Z",
+  "valid_until_utc": "2026-01-02T00:00:00Z",
+  "revoked": true
+}

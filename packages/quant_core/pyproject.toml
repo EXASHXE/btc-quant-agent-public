@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quant-core"
+version = "1.0.0rc3"
+requires-python = ">=3.11"
+dependencies = ["quant-transport==1.0.0rc3"]
+description = "Public market collection and B2 V1 decision journal"
+
+[project.scripts]
+quant = "quant_core.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

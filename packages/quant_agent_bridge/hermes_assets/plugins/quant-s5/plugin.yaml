@@ -1,0 +1,12 @@
+name: quant-s5
+version: "1.0.0rc3"
+description: "QUANT local read-only market, account overlay, manual journal queries and paired Feishu feedback"
+provides_tools:
+  - quant_query
+  - quant_feedback
+  - quant_market_context
+  - quant_account_overlay
+  - quant_manual_journal
+provides_hooks:
+  - pre_gateway_dispatch
+  - pre_tool_call

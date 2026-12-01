@@ -1,0 +1,32 @@
+# Offline diagnostic only. This build has no production dispatch transition.
+# Credentials require separate staging authorization. Neither is accessed by the blocked entrypoint.
+[Unit]
+Description=QUANT S5 Proactive Analysis Consumer
+ConditionPathExists=/etc/quant-s6-radar/owner-analysis-v1.json
+ConditionPathIsDirectory=/root/.quant-v080-radar-v2
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/root/.quant-v080-venv/bin/python -I -B /etc/quant-s6-radar/run_analysis.py
+LoadCredential=quant-hermes-runs:/etc/quant-s6-radar/credentials/hermes-runs
+LoadCredential=quant-feishu-analysis:/etc/quant-s6-radar/credentials/feishu-analysis
+TimeoutStartSec=110s
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/root/.quant-v080-radar-v2
+InaccessiblePaths=/root/.hermes /root/workspace /root/.quant-v080
+PrivateNetwork=yes
+IPAddressDeny=any
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=

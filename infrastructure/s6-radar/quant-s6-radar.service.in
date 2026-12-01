@@ -1,0 +1,40 @@
+# Disabled until separately authorized. Pre-create the private radar sibling directory.
+[Unit]
+Description=QUANT S6 Market Structure Radar
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/quant-s6-radar/owner-recurrence-v2.json
+ConditionPathExists=/etc/quant-s6-radar/RELEASE_MANIFEST.json
+ConditionPathIsDirectory=/root/.quant-v080-radar-v2
+ConditionPathExists=/etc/quant-s6-radar/run_radar.py
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/etc/quant-s6-radar
+ExecStart=/root/.quant-v080-venv/bin/python -I -B /etc/quant-s6-radar/run_radar.py --expected-cadence 15m-5m --timer-unit /etc/systemd/system/quant-s6-radar.timer --verify-systemd-timer
+Environment=PYTHONDONTWRITEBYTECODE=1
+TimeoutStartSec=240s
+TimeoutStopSec=10s
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=/etc/quant-s6-radar /root/.quant-v080-venv
+ReadWritePaths=/root/.quant-v080 /root/.quant-v080-radar-v2
+InaccessiblePaths=/root/.hermes /root/workspace
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+StandardOutput=journal
+StandardError=journal

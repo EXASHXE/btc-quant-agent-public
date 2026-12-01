@@ -1,0 +1,147 @@
+"""UTC grid, durable reservation and exact cost of the frozen Plan A collector."""
+
+from collections import Counter
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+import sqlite3
+
+from quant_core.collector import CANARY, plan_a
+from quant_transport.budget import secure_database
+from quant_transport.routes import FAMILIES
+
+CADENCE = "15m-5m"
+POLICY = "S5_UTC15_NORMAL_UTC5_ACTIVE_UTC4H_SUMMARY_FULL_PLAN_V1"
+CALENDAR = "*-*-* *:00/5:15 UTC"
+TICK_MS = 300_000
+CLOSE_OFFSET_MS = 15_000
+LATE_MS = 45_000
+NORMAL_MS = 900_000
+SUMMARY_MS = 14_400_000
+DAILY_MAX = (288, 11_232, 69_120)
+APP_ID = 0x51533554
+
+
+def current_tick(now: datetime) -> tuple[int, str, bool] | None:
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("UTC_CLOCK_REQUIRED")
+    wall_ms = int(now.timestamp() * 1000)
+    tick = wall_ms // TICK_MS * TICK_MS
+    if wall_ms <= 0 or not CLOSE_OFFSET_MS <= wall_ms - tick <= LATE_MS:
+        return None
+    return tick, "NORMAL" if tick % NORMAL_MS == 0 else "ACTIVE", tick % SUMMARY_MS == 0
+
+
+def plan_cost(cutoff_ms: int, assumed_funding: int) -> dict:
+    routes = (*CANARY, *plan_a(cutoff_ms))
+    weights = Counter()
+    calls = Counter()
+    families = Counter()
+    for request in routes:
+        weights[request.route] += request.validate(assumed_funding)[0]
+        calls[request.route] += 1
+        if request.route in FAMILIES:
+            families[FAMILIES[request.route][0]] += 1
+    return {"requests": len(routes), "weight": sum(weights.values()),
+            "routes": {route: {"gets": calls[route], "weight": weights[route]} for route in calls},
+            "families": dict(families)}
+
+
+class TickLedger:
+    """Reserve before invoking the scanner. Interrupted/unknown effects consume the slot."""
+
+    def __init__(self, path):
+        secure_database(path)
+        self.path = path
+
+    @contextmanager
+    def transaction(self):
+        with closing(sqlite3.connect(self.path, timeout=3)) as db, db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            app = db.execute("PRAGMA application_id").fetchone()[0]
+            if app == 0 and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+                db.execute(f"PRAGMA application_id={APP_ID}")
+                db.execute(
+                    "CREATE TABLE ticks (tick INTEGER PRIMARY KEY, day TEXT NOT NULL, "
+                    "state TEXT NOT NULL, cycles INTEGER NOT NULL, requests INTEGER NOT NULL, weight INTEGER NOT NULL)"
+                )
+                db.execute("CREATE INDEX ticks_day ON ticks (day)")
+            elif app != APP_ID:
+                raise ValueError("RADAR_TICK_LEDGER_IDENTITY")
+            db.execute("CREATE TABLE IF NOT EXISTS field_claims (approval_id TEXT PRIMARY KEY, tick INTEGER NOT NULL)")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS alert_attempts (id INTEGER PRIMARY KEY, destination TEXT NOT NULL,"
+                "card_id TEXT NOT NULL, card_digest TEXT NOT NULL, state TEXT NOT NULL, render TEXT,"
+                "UNIQUE(destination,card_id,card_digest))"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS alert_events (destination TEXT NOT NULL, event_id TEXT NOT NULL,"
+                "attempt INTEGER NOT NULL, PRIMARY KEY(destination,event_id))"
+            )
+            yield db
+
+    def reserve(self, tick, cost, limits, *, skip=None, field_id=None):
+        day = datetime.fromtimestamp(tick / 1000, timezone.utc).date().isoformat()
+        with self.transaction() as db:
+            if field_id is not None and db.execute(
+                "SELECT 1 FROM field_claims WHERE approval_id=?", (field_id,),
+            ).fetchone():
+                return "FIELD_APPROVAL_CONSUMED"
+            latest = db.execute("SELECT max(tick) FROM ticks").fetchone()[0]
+            if latest is not None and latest >= tick:
+                return "ALREADY_PROCESSED" if latest == tick else "CLOCK_REGRESSION"
+            charge = (0, 0, 0)
+            state = skip
+            if state is None:
+                spend = db.execute(
+                    "SELECT coalesce(sum(cycles),0),coalesce(sum(requests),0),coalesce(sum(weight),0) "
+                    "FROM ticks WHERE day=?", (day,),
+                ).fetchone()
+                wanted = (1, cost["requests"], cost["weight"])
+                if field_id is not None:
+                    # Field grants one separately approved full-plan cycle. The
+                    # debit remains visible to a later same-day recurrence cap.
+                    state, charge = "RESERVED", wanted
+                elif all(used + add <= cap for used, add, cap in zip(spend, wanted, limits, strict=True)):
+                    state, charge = "RESERVED", wanted
+                else:
+                    state = "DAILY_BUDGET"
+            db.execute("INSERT INTO ticks VALUES (?,?,?,?,?,?)", (tick, day, state, *charge))
+            if field_id is not None:
+                db.execute("INSERT INTO field_claims VALUES (?,?)", (field_id, tick))
+            return state
+
+    def reserve_alert(self, destination, card_id, card_digest, events):
+        """Reserve semantic effects and the exact immutable outbox identity together."""
+        with self.transaction() as db:
+            fresh = [event for event in events if not db.execute(
+                "SELECT 1 FROM alert_events WHERE destination=? AND event_id=?", (destination, event["id"]),
+            ).fetchone()]
+            if not fresh:
+                return None, []
+            previous = db.execute(
+                "SELECT id FROM alert_attempts WHERE destination=? AND card_id=? AND card_digest=?",
+                (destination, card_id, card_digest),
+            ).fetchone()
+            attempt = previous[0] if previous else db.execute(
+                "INSERT INTO alert_attempts(destination,card_id,card_digest,state) VALUES (?,?,?,'RESERVED')",
+                (destination, card_id, card_digest),
+            ).lastrowid
+            db.executemany("INSERT INTO alert_events VALUES (?,?,?)",
+                           ((destination, event["id"], attempt) for event in fresh))
+            return (None if previous else attempt), fresh
+
+    def uncertain_alerts(self, destination):
+        with self.transaction() as db:
+            return db.execute(
+                "SELECT id,card_id,card_digest FROM alert_attempts WHERE destination=? "
+                "AND state IN ('RESERVED','UNKNOWN_DELIVERY') ORDER BY id", (destination,),
+            ).fetchall()
+
+    def finish_alert(self, attempt, state, render=None):
+        with self.transaction() as db:
+            db.execute(
+                "UPDATE alert_attempts SET state=?,render=coalesce(?,render) WHERE id=? "
+                "AND state IN ('RESERVED','UNKNOWN_DELIVERY')", (state, render, attempt),
+            )

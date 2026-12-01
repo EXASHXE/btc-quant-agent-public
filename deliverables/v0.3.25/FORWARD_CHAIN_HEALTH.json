@@ -1,0 +1,50 @@
+{
+  "aggregate_status": "HEALTHY",
+  "derivatives_chain": {
+    "db_integrity": "ok",
+    "epoch_id": "DERIVATIVES_PIT_EPOCH_V0321_001",
+    "exists": true,
+    "freshness_seconds": 600.924,
+    "latest_observed_ms": 1788757231310,
+    "latest_observed_utc": "2026-09-07T05:00:31.310000+00:00",
+    "reason": "Store verified: 547 snapshots, integrity OK, freshness 600.9s",
+    "rows_recorded": 547,
+    "schema_valid": true,
+    "status": "HEALTHY",
+    "store_path": "/root/workspace/project/Quant-agent/data/forward/BTCUSDT/derivatives.sqlite3",
+    "table_name": "derivative_snapshots"
+  },
+  "generated_at_utc": "2026-09-07T05:10:32.904109+00:00",
+  "microstructure_chain": {
+    "collector_heartbeat_status": "NOT_VERIFIED",
+    "freshness_basis": "LOCAL_RECEIVE_TIME",
+    "freshness_seconds": 0.0,
+    "latest_event_time_ms": 1788757833692,
+    "latest_event_time_utc": "2026-09-07T05:10:33.692000+00:00",
+    "latest_partition": "microstructure-2026-09-07.sqlite3",
+    "latest_partition_exists": true,
+    "latest_partition_integrity": "ok",
+    "latest_partition_schema_valid": true,
+    "latest_receive_time_ms": 1788757832833,
+    "latest_receive_time_utc": "2026-09-07T05:10:32.833000+00:00",
+    "partition_count": 8,
+    "reason": "Partition microstructure-2026-09-07.sqlite3 verified: full schema OK, integrity OK, freshness 0.0s (LOCAL_RECEIVE_TIME)",
+    "root_exists": true,
+    "root_path": "/root/workspace/project/Quant-agent/data/forward/BTCUSDT/microstructure",
+    "status": "HEALTHY",
+    "stream_id": "MICROSTRUCTURE_CAPTURE_V0315_001"
+  },
+  "opportunity_shadow_chain": {
+    "chain_id": "OPPORTUNITY_FORWARD_V0321_20260903T180000Z",
+    "policy": {
+      "active_evaluation_prohibited": true,
+      "resolvable": false,
+      "successor_preregistered": false
+    },
+    "reason": "H38 breached data-quality boundary on 2026-09-04; terminal archive is frozen.",
+    "status": "DATA_QUALITY_TERMINAL_ARCHIVE",
+    "terminal_at_ms": 1788511500000,
+    "terminal_at_utc": "2026-09-04T08:45:00Z"
+  },
+  "schema_version": "1.0.0"
+}

@@ -1,0 +1,316 @@
+"""Verify a committed Wave G RC3 build and emit its canonical release manifest."""
+
+import argparse
+import csv
+import io
+import json
+import os
+import re
+import stat
+import subprocess
+import tomllib
+from base64 import urlsafe_b64encode
+from configparser import ConfigParser
+from email.parser import BytesHeaderParser
+from hashlib import sha256
+from pathlib import Path
+from zipfile import ZipFile
+
+VERSION = "1.0.0rc3"
+SCHEMA = "QUANT_S5_UNIFIED_RELEASE_V1"
+PACKAGES = {
+    "quant_transport": ((), None),
+    "quant_core": (("quant-transport",), "quant"),
+    "quant_agent_bridge": (("quant-core", "quant-transport"), "quant-bridge"),
+    "quant_research": (("quant-core",), "quant-research"),
+}
+SOURCE = {
+    "g1c": "c484d3746fc6cb747e60bec014174207f576a22d",
+    "g1": "fc8fb53a06f23cbb756c84f169d78f44166f8e84",
+    "import": "737be725a1da15e5055701e8e2a71878ef3b26ce",
+    "ux_bridge": "6f2d2ed89aa2d88075b6afbbfad5f0a2d5cf73dc",
+    "s9_source": "1ad3d9a189863037a8036c7d2a35ac9999ac8594",
+}
+HERMES = "packages/quant_agent_bridge/hermes_assets/"
+RADAR = "infrastructure/s6-radar/"
+ASSETS = (
+    *(HERMES + name for name in (
+        "SOUL.md", "local_install.py", "local_upgrade.py", "memories/MEMORY.md", "memories/USER.md",
+        "plugins/quant-s5/__init__.py", "plugins/quant-s5/plugin.yaml", "skills/quant/SKILL.md",
+    )),
+    *(RADAR + name for name in (
+        "cadence_policy.py", "check_hermes_rc2.py", "owner-approved.example.json", "preflight_radar.py",
+        "quant-s5-analysis.service.in", "quant-s5-analysis.timer.in", "quant-s6-radar.service.in",
+        "quant-s6-radar.timer.in", "run_analysis.py", "run_radar.py",
+    )),
+)
+FROZEN = {
+    "packages/quant_core/src/quant_core/cli.py": "c6a7d090a72763c8d713d478a203d9d5045b769c92cbab45c840f5f55e5cf022",
+    HERMES + "plugins/quant-s5/__init__.py": "74263e758920937277be7e3b69b7119024492948d58b27c6f830dbb9321f19ef",
+}
+WRITE_SET = {
+    *(f"packages/{package}/{name}" for package in PACKAGES
+      for name in ("pyproject.toml", f"src/{package}/__init__.py")),
+    HERMES + "local_upgrade.py", HERMES + "plugins/quant-s5/plugin.yaml", RADAR + "check_hermes_rc2.py",
+    "scripts/qa/generate_release_manifest.py",
+    *("tests/phase02/" + name for name in (
+        "test_s6_dependencies.py", "test_s5_release_upgrade.py", "test_s5_runtime_probe.py",
+        "test_release_manifest_generation.py",
+    )),
+}
+INSTALLER_FILES = ("INSTALLER", "RECORD", "REQUESTED", "direct_url.json")
+
+
+def _require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def _digest(raw):
+    return sha256(raw).hexdigest()
+
+
+def _canonical(path):
+    return (not set(path.split("/")) & {"", ".", ".."}
+            and all(32 <= ord(char) < 127 and char not in "\\:" for char in path))
+
+
+def _file(path):
+    info = path.lstat()
+    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and path.resolve(strict=True) == path,
+             f"invalid file identity: {path}")
+    return path.read_bytes()
+
+
+def _records(raw):
+    rows = {}
+    for row in csv.reader(io.StringIO(raw.decode(), newline=""), strict=True):
+        _require(len(row) == 3 and row[0] not in rows, "invalid or duplicate RECORD row")
+        rows[row[0]] = tuple(row[1:])
+    return rows
+
+
+def _verify_row(raw, row):
+    expected = "sha256=" + urlsafe_b64encode(sha256(raw).digest()).rstrip(b"=").decode()
+    _require(row == (expected, str(len(raw))), "RECORD hash or size mismatch")
+
+
+def _distributions(site):
+    candidates = set()
+    for entry in site.iterdir():
+        match = re.fullmatch(r"(.+)\.(?:dist|egg)[-_]info", entry.name, flags=re.IGNORECASE)
+        if match:
+            name = re.sub(r"[-_.]+", "-", match[1]).lower()
+            if name.startswith("quant-"):
+                candidates.add(entry.name)
+    return candidates
+
+
+def _metadata(package, project, contents):
+    deps, command = PACKAGES[package]
+    name = package.replace("_", "-")
+    dist = f"{package}-{VERSION}.dist-info/"
+    requires = [f"{dep}=={VERSION}" for dep in deps]
+    extras = {"test": ["pytest>=8,<10"]} if package == "quant_research" else {}
+    scripts = {command: f"{package}.cli:main"} if command else {}
+    _require(
+        project["name"] == name and project["version"] == VERSION and project["requires-python"] == ">=3.11"
+        and project.get("dependencies", []) == requires and project.get("optional-dependencies", {}) == extras
+        and project.get("scripts", {}) == scripts, f"source package identity mismatch: {package}",
+    )
+    headers = BytesHeaderParser().parsebytes(contents[dist + "METADATA"])
+    requirements = [re.sub(r"\s+", "", value) for value in headers.get_all("Requires-Dist", [])]
+    optional = ["pytest<10,>=8;extra=='test'"] if extras else []
+    _require(not headers.defects and headers.get_all("Name") == [name]
+             and headers.get_all("Version") == [VERSION] and headers.get_all("Requires-Python") == [">=3.11"]
+             and requirements == requires + optional and headers.get_all("Provides-Extra", []) == list(extras),
+             f"invalid wheel METADATA: {package}")
+    wheel = BytesHeaderParser().parsebytes(contents[dist + "WHEEL"])
+    _require(not wheel.defects and wheel.get_all("Wheel-Version") == ["1.0"]
+             and wheel.get_all("Root-Is-Purelib") == ["true"] and wheel.get_all("Tag") == ["py3-none-any"],
+             f"invalid WHEEL metadata: {package}")
+    _require(contents[dist + "top_level.txt"] == (package + "\n").encode(), "wheel top-level mismatch")
+    if command:
+        entry = ConfigParser(interpolation=None)
+        entry.read_string(contents[dist + "entry_points.txt"].decode())
+        _require(entry.sections() == ["console_scripts"] and not entry.defaults()
+                 and dict(entry["console_scripts"]) == scripts, "wheel entrypoint mismatch")
+
+
+def _installed_inventory(root):
+    _require(root.is_dir() and root.resolve(strict=True) == root, f"invalid installed root: {root}")
+    for entry in root.iterdir():
+        if entry.is_symlink():
+            raise ValueError(f"symlink in installed inventory: {entry}")
+        if entry.is_dir():
+            yield from _installed_inventory(entry)
+        else:
+            yield entry
+
+
+def verify_wheel(wheel_path, package, sources, project, site, venv):
+    """Return stable wheel pins and separate path-specific installed RECORD evidence."""
+    _, command = PACKAGES[package]
+    root = f"{package}-{VERSION}.dist-info"
+    record = root + "/RECORD"
+    generated = {root + "/" + filename for filename in INSTALLER_FILES}
+    metadata = {root + "/" + name for name in ("METADATA", "WHEEL", "top_level.txt")}
+    if command:
+        metadata.add(root + "/entry_points.txt")
+    wheel_raw = _file(wheel_path)
+    with ZipFile(io.BytesIO(wheel_raw)) as wheel:
+        entries = wheel.infolist()
+        names = {entry.filename for entry in entries}
+        _require(len(names) == len(entries) and names == sources.keys() | metadata | {record},
+                 "missing, extra or duplicate ZIP members")
+        _require(all(_canonical(entry.filename) and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG)
+                     and not entry.is_dir() and entry.orig_filename == entry.filename for entry in entries),
+                 "noncanonical or nonregular ZIP member")
+        contents = {entry.filename: wheel.read(entry) for entry in entries}
+    _require(all(contents[name] == raw for name, raw in sources.items()), "wheel source mismatch")
+    _metadata(package, project, contents)
+    packed = _records(contents[record])
+    _require(packed.keys() == names and packed[record] == ("", ""), "incomplete ZIP RECORD")
+    for name in names - {record}:
+        _verify_row(contents[name], packed[name])
+        _require(_file(site / name) == contents[name], f"installed payload mismatch: {name}")
+
+    inventory = {path.relative_to(site).as_posix() for directory in (package, root)
+                 for path in _installed_inventory(site / directory)}
+    _require(inventory == (names - {record}) | generated, "incomplete or unexpected installed inventory")
+    raw_record = _file(site / record)
+    installed = _records(raw_record)
+    launcher = venv / "bin" / command if command else None
+    launcher_key = os.path.relpath(launcher, site) if launcher else None
+    _require(installed.keys() == inventory | ({launcher_key} if launcher else set()) and installed[record] == ("", ""),
+             "missing, extra or noncanonical installed RECORD paths")
+    for name in installed.keys() - {record}:
+        path = launcher if launcher and name == launcher_key else site / name
+        raw = _file(path)
+        _verify_row(raw, installed[name])
+        if name == launcher_key:
+            _require(raw.startswith(b"#!" + os.fsencode(venv / "bin/python") + b"\n")
+                     and f"from {package}.cli import main".encode() in raw, "installed CLI launcher mismatch")
+    direct = json.loads(_file(site / root / "direct_url.json"), object_pairs_hook=_unique)
+    archive = direct.get("archive_info", {})
+    expected_wheel_digest = _digest(wheel_raw)
+    _require(direct.get("url") == wheel_path.as_uri()
+             and archive.get("hash") == "sha256=" + expected_wheel_digest
+             and archive.get("hashes") == {"sha256": expected_wheel_digest}, "installed wheel provenance mismatch")
+    result = {"sha256": expected_wheel_digest, "zip_record_sha256": _digest(contents[record]),
+              "zip_record_entries": len(packed),
+              "payload_sha256": {name: _digest(contents[name]) for name in names - {record}}}
+    receipt = {"venv": str(venv), "site": str(site), "wheel_path": str(wheel_path),
+               "installed_record_sha256": _digest(raw_record), "installed_record_entries": len(installed),
+               "installer_generated_sha256": {name: _digest(_file(site / name)) for name in generated}}
+    if launcher:
+        receipt["launcher"] = {"path": str(launcher), "sha256": _digest(_file(launcher))}
+    return result, receipt
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    _require(len(result) == len(pairs), "duplicate JSON fields")
+    return result
+
+
+def canonical_json(document):
+    return (json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False) + "\n").encode()
+
+
+def generate(repo, commit, wheel_dir, venv):
+    def git(*args):
+        return subprocess.check_output(["git", "--no-replace-objects", "-C", repo, *args])
+
+    def resolve(reference):
+        return git("rev-parse", "--verify", reference).decode().strip()
+
+    def delta(old, new):
+        return git("diff", "--no-renames", "--name-only", old, new, "--").decode().splitlines()
+
+    def blob(ref, path):
+        return git("cat-file", "blob", f"{ref}:{path}")
+
+    _require(re.fullmatch(r"[0-9a-f]{40}", commit) and resolve(commit + "^{commit}") == commit,
+             "full candidate commit required")
+    lineage = {}
+    for key, parent in (("g1c", "g1"), ("g1", "import"), ("import", "ux_bridge")):
+        child = SOURCE[key]
+        _require(git("show", "-s", "--format=%P", child).decode().strip() == SOURCE[parent], "accepted ancestry mismatch")
+        lineage[key] = delta(SOURCE[parent], child)
+    _require(git("show", "-s", "--format=%P", commit).decode().strip() == SOURCE["g1c"],
+             "candidate parent mismatch")
+    paths = delta(SOURCE["g1c"], commit)
+    _require(set(paths) == WRITE_SET and len(lineage["import"]) == 9, "release write set mismatch")
+    imported = {}
+    for path in lineage["import"]:
+        identity = resolve(f"{SOURCE['import']}:{path}")
+        _require(identity == resolve(f"{SOURCE['s9_source']}:{path}"), "S9 source blob mismatch")
+        imported[path] = {"blob": identity, "sha256": _digest(blob(SOURCE["import"], path))}
+    assets = {name: _digest(blob(commit, name)) for name in ASSETS}
+    _require(all(_digest(blob(commit, path)) == pin for path, pin in FROZEN.items()), "accepted frozen bytes mismatch")
+    descriptor = blob(commit, HERMES + "plugins/quant-s5/plugin.yaml")
+    _require(re.findall(rb"(?m)^version: (.*)$", descriptor) == [b'"1.0.0rc3"'], "plugin version mismatch")
+    wheel_names = {p: f"{p}-{VERSION}-py3-none-any.whl" for p in PACKAGES}
+    _require(wheel_dir.is_dir() and {p.name for p in wheel_dir.iterdir()} == set(wheel_names.values()),
+             "expected exactly four RC3 wheels")
+    sites = list((venv / "lib").glob("python*/site-packages"))
+    _require(len(sites) == 1 and sites[0].resolve(strict=True) == sites[0], "exact installed site required")
+    site = sites[0]
+    expected_dists = {f"{p}-{VERSION}.dist-info" for p in PACKAGES}
+    _require(_distributions(site) == expected_dists, "unexpected installed distribution identity")
+    wheels, receipts, python_payloads, source_pins = {}, {}, {}, {}
+    for package, name in wheel_names.items():
+        prefix = f"packages/{package}/src/"
+        files = git("ls-tree", "-r", "-z", "--name-only", commit, prefix).decode().strip("\0").split("\0")
+        _require(all(_canonical(path) and path.startswith(prefix + package + "/") for path in files),
+                 "unexpected package source path")
+        sources = {path.removeprefix(prefix): blob(commit, path) for path in files}
+        _require(re.findall(rb'(?m)^__version__ = "(.*)"$', sources[package + "/__init__.py"])
+                 == [VERSION.encode()], "incorrect package import version")
+        project_path = f"packages/{package}/pyproject.toml"
+        project = blob(commit, project_path)
+        source_pins[package] = {project_path: _digest(project)} | {
+            prefix + path: _digest(raw) for path, raw in sources.items()
+        }
+        wheels[name], receipts[name] = verify_wheel(
+            wheel_dir / name, package, sources, tomllib.loads(project.decode())["project"], site, venv,
+        )
+        python_payloads.update(wheels[name]["payload_sha256"])
+    return {
+        "schema": SCHEMA, "release_version": VERSION, "head": commit, "commit": commit,
+        "parent": SOURCE["g1c"], "tree": resolve(commit + "^{tree}"),
+        "source_archive_sha256": _digest(git("archive", "--format=tar", commit)),
+        "accepted_lineage": SOURCE, "accepted_path_deltas": lineage, "s9_import_blobs": imported,
+        "tracked_delta_sha256": {path: _digest(blob(commit, path)) for path in paths},
+        "frozen_source_sha256": FROZEN, "managed_assets": assets, "package_source_sha256": source_pins,
+        "wheels": wheels, "python_payloads": python_payloads,
+    }, receipts
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
+    for name in ("repo", "wheel-dir", "venv", "manifest"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--install-receipt", type=Path)
+    parser.add_argument("--verify", action="store_true")
+    args = parser.parse_args(argv)
+    document, receipts = generate(args.repo.resolve(), args.commit, args.wheel_dir.absolute(), args.venv.absolute())
+    raw = canonical_json(document)
+    if args.verify:
+        actual = _file(args.manifest.absolute())
+        json.loads(actual, object_pairs_hook=_unique)
+        _require(actual == raw, "manifest bytes differ from verified artifacts")
+    else:
+        with args.manifest.open("xb") as stream:
+            stream.write(raw)
+    if args.install_receipt:
+        with args.install_receipt.open("xb") as stream:
+            stream.write(canonical_json({"manifest_sha256": _digest(raw), "installed_wheels": receipts}))
+    print(_digest(raw))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

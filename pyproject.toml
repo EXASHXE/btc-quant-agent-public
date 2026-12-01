@@ -1,0 +1,23 @@
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests/phase01", "tests/phase02", "packages/quant_research/tests"]
+pythonpath = [
+  "tests/phase01",
+  "tests/phase01/oracle",
+  "tests/phase01/qa_hook",
+  "tests/fixtures/v080_oracle",
+  "packages/quant_research/tests",
+]
+addopts = "-q -ra -p no:cacheprovider"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = [
+  "packages/quant_transport/src",
+  "packages/quant_core/src",
+  "packages/quant_agent_bridge/src",
+  "packages/quant_research/src",
+  "tests",
+]
+extend-exclude = ["baseline", "workspaces", "tests/fixtures/v080_oracle"]
