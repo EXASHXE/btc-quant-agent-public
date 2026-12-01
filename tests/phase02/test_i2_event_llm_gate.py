@@ -140,11 +140,12 @@ def test_i1_database_migrates_in_place_and_preserves_pending(bus):
     with sqlite3.connect(bus.path) as db:
         db.execute("DROP TABLE event_claims")
         db.execute("DROP TABLE event_invocations")
+        db.execute("DROP TABLE guardian_deliveries")
         db.execute("PRAGMA user_version=1")
     reopened = EventBus(bus.path, BUS_POLICY)
     assert reopened.claim(now_ms=NOW, lease_ms=100).event == event
     with sqlite3.connect(bus.path) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert db.execute("PRAGMA user_version").fetchone() == (3,)
 
 
 def test_bus_ttl_expires_lease_before_any_invocation(private_state):
@@ -193,13 +194,13 @@ def test_default_off_does_not_claim_charge_or_load_sources(bus):
 def test_per_symbol_cooldown_and_daily_cap_survive_restart(bus):
     calls = Recorder()
     limits = replace(GATE_POLICY, daily_call_cap=1)
-    assert process(bus, candidate(), policy=limits, backend=calls)["status"] == "DISPATCHED"
+    assert process(bus, candidate(), policy=limits, backend=calls)["status"] == "READY_FOR_DELIVERY"
     bus = EventBus(bus.path, BUS_POLICY)
     assert process(bus, candidate(TICK + MS), now=NOW + MS, backend=calls)["reason"] == "SYMBOL_COOLDOWN"
     assert process(bus, candidate(TICK + MS, symbol="ETHUSDT"), now=NOW + MS,
                    policy=limits, backend=calls)["reason"] == "DAILY_CAP"
     assert process(bus, candidate(TICK + DAY), now=NOW + DAY,
-                   policy=limits, backend=calls)["status"] == "DISPATCHED"
+                   policy=limits, backend=calls)["status"] == "READY_FOR_DELIVERY"
     assert len(calls.calls) == 2
 
 
@@ -226,8 +227,8 @@ def test_account_snapshot_contract_and_grounded_advisory(bus, status):
         account = SimpleNamespace(read=lambda: snapshot)
     event, card, context = candidate()
     result = process(bus, (event, card, context), backend=backend, account=account)
-    assert result["status"] == "DISPATCHED" and result["reason"] == "DRY_RUN_VERIFIED"
-    assert (result["advisory_status"], result["delivery_status"]) == ("VERIFIED", "NOT_SENT")
+    assert result["status"] == "READY_FOR_DELIVERY" and result["reason"] == "DRY_RUN_VERIFIED"
+    assert (result["advisory_status"], result["delivery_status"]) == ("VERIFIED", "READY_FOR_DELIVERY")
     advisory = validate_event_advisory_v1(result["advisory"])
     assert set(result["advisory"]) == set(EVENT_ADVISORY_V1_JSON_SCHEMA["required"])
     assert advisory.account_context_status == status and advisory.core_market_status == "WATCH"
@@ -246,8 +247,8 @@ def test_account_snapshot_contract_and_grounded_advisory(bus, status):
     assert 'INTENDED_ACTION' not in json.dumps(result["card_b"])
     reopened = EventBus(bus.path, BUS_POLICY)
     assert reopened.outcome(event.event_id, now_ms=NOW) == {
-        "status": "DISPATCHED", "reason": "DRY_RUN_VERIFIED", "advisory": result["advisory"],
-        "advisory_status": "VERIFIED", "delivery_status": "NOT_SENT",
+        "status": "READY_FOR_DELIVERY", "reason": "DRY_RUN_VERIFIED", "advisory": result["advisory"],
+        "advisory_status": "VERIFIED", "delivery_status": "READY_FOR_DELIVERY",
     }
     assert reopened.claim(now_ms=NOW, lease_ms=100) is None
     assert reopened.publish([event], now_ms=NOW) == {event.event_id: "DUPLICATE"}
@@ -389,8 +390,8 @@ def test_runner_opt_in_fixture_and_default_off(field_fixture, monkeypatch, setti
         assert len(EventBus(path, BUS_POLICY).pending(now_ms=NOW)) == 1
     else:
         receipt, = result["event_advisory_dry_run"]
-        assert receipt["status"] == "DISPATCHED"
-        assert (receipt["advisory_status"], receipt["delivery_status"]) == ("VERIFIED", "NOT_SENT")
+        assert receipt["status"] == "READY_FOR_DELIVERY"
+        assert (receipt["advisory_status"], receipt["delivery_status"]) == ("VERIFIED", "READY_FOR_DELIVERY")
         assert receipt["advisory"]["core_market_status"] == "NO_SETUP"
         assert receipt["advisory"]["account_context_status"] == "UNAVAILABLE_LOCKED"
         assert receipt["card_b"] is not None

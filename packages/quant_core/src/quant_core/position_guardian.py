@@ -27,7 +27,6 @@ _DECIMAL = re.compile(DECIMAL_PATTERN)
 _PROTECTIVE_STOP_TYPES = frozenset({
     "STOP",
     "STOP_MARKET",
-    "TRAILING_STOP_MARKET",
     "CONDITIONAL_STOP",
     "ALGO_STOP",
     "ALGO_STOP_MARKET",
@@ -153,7 +152,7 @@ class GuardianAlertV1:
         "VENUE_HALT_OR_STALE_DATA",
     ]
     severity: Literal["CRITICAL", "HIGH", "WARNING"]
-    protection_status: Literal["EXCHANGE_PROTECTED", "UNPROTECTED_OBSERVED", "PROTECTION_UNKNOWN", "UNKNOWN"]
+    protection_status: Literal["EXCHANGE_PROTECTED", "PARTIAL_PROTECTION", "UNPROTECTED", "PROTECTION_UNKNOWN", "UNKNOWN"]
     delivery_label: Literal["DETERMINISTIC_ALERT_NO_LLM"]
     bypass_llm: bool
     mark_price: str | None
@@ -190,14 +189,16 @@ class GuardianAlertV1:
 class PositionStatusV1:
     symbol: str
     direction: Literal["LONG", "SHORT"]
+    position_side: Literal["BOTH", "LONG", "SHORT"]
     is_off_universe: bool
     position_qty: str
     mark_price: str
     liquidation_price: str | None
-    protection_status: Literal["EXCHANGE_PROTECTED", "UNPROTECTED_OBSERVED", "PROTECTION_UNKNOWN"]
+    protection_status: Literal["EXCHANGE_PROTECTED", "PARTIAL_PROTECTION", "UNPROTECTED", "PROTECTION_UNKNOWN"]
     exchange_observed_stops: tuple[str, ...]
     exchange_observed_order_ids: tuple[str, ...]
     exchange_observed_categories: tuple[str, ...]
+    exchange_observed_orders: tuple[OpenOrderSnapshotV1, ...]
     manual_plan_stop: str | None
     distance_to_stop_pct: str | None
     distance_to_liquidation_pct: str | None
@@ -209,6 +210,7 @@ class PositionStatusV1:
         for key in ("exchange_observed_stops", "exchange_observed_order_ids",
                     "exchange_observed_categories", "observation_notes"):
             data[key] = list(data[key])
+        data["exchange_observed_orders"] = [order.to_json_object() for order in self.exchange_observed_orders]
         return data
 
 
@@ -290,31 +292,38 @@ def _make_alert(
     )
 
 
-def _matching_exchange_protective_orders(
+def assess_exchange_protection(
     position: PositionSnapshotV1,
-    direction: Literal["LONG", "SHORT"],
     open_orders: OpenOrdersSnapshotV1 | None,
     *,
-    normal_fresh: bool,
-    algo_fresh: bool,
-) -> tuple[OpenOrderSnapshotV1, ...]:
+    source_statuses: tuple[str, str],
+) -> tuple[str, tuple[OpenOrderSnapshotV1, ...]]:
+    """Classify coverage while retaining matching observations for diagnostics."""
     if open_orders is None:
-        return ()
+        return "PROTECTION_UNKNOWN", ()
+    direction = _position_direction(position)
     expected_side = "SELL" if direction == "LONG" else "BUY"
-    matched = []
-    for order in open_orders.orders:
-        if order.category == "NORMAL" and not normal_fresh:
-            continue
-        if order.category == "ALGO" and not algo_fresh:
-            continue
-        if (order.symbol == position.symbol
-                and order.side == expected_side
-                and order.reduce_only
-                and order.status in _ACTIVE_ORDER_STATUSES
-                and order.order_type in _PROTECTIVE_STOP_TYPES
-                and order.stop_price is not None):
-            matched.append(order)
-    return tuple(matched)
+    matched = tuple(
+        order for order in open_orders.orders
+        if order.symbol == position.symbol
+        and order.position_side == position.side
+        and order.side == expected_side
+        and (order.close_position or order.reduce_only or position.side != "BOTH")
+        and order.status in _ACTIVE_ORDER_STATUSES
+        and order.order_type in _PROTECTIVE_STOP_TYPES
+        and order.stop_price is not None
+        and (order.close_position or Decimal(order.remaining_qty) > 0)
+    )
+    if source_statuses != ("OK", "OK") or open_orders.has_duplicate_orders():
+        return "PROTECTION_UNKNOWN", matched
+    if not matched:
+        return "UNPROTECTED", matched
+    with localcontext() as ctx:
+        ctx.prec = 80
+        enough = sum(Decimal(order.remaining_qty) for order in matched) >= Decimal(position.position_qty).copy_abs()
+    if enough or any(order.close_position for order in matched):
+        return "EXCHANGE_PROTECTED", matched
+    return "PARTIAL_PROTECTION", matched
 
 
 def _effective_adverse_distance_pct(direction: str, mark: Decimal, level: Decimal) -> Decimal:
@@ -392,29 +401,11 @@ class PositionGuardian:
                 generated_utc=checked_utc,
             ))
 
-        # Open-order source observability (NORMAL + ALGO)
-        if open_orders is None:
-            normal_status = "UNAVAILABLE"
-            algo_status = "UNAVAILABLE"
-        else:
-            normal_status = open_orders.normal_orders_status
-            algo_status = open_orders.algo_orders_status
-            if open_orders.captured_utc is None:
-                if normal_status == "OK":
-                    normal_status = "UNAVAILABLE"
-                if algo_status == "OK":
-                    algo_status = "UNAVAILABLE"
-            else:
-                orders_age = now_ms - utc_milliseconds(open_orders.captured_utc)
-                if orders_age < 0 or orders_age > self.policy.max_open_orders_age_ms:
-                    if normal_status == "OK":
-                        normal_status = "STALE"
-                    if algo_status == "OK":
-                        algo_status = "STALE"
-
-        normal_fresh = normal_status == "OK"
-        algo_fresh = algo_status == "OK"
-        both_order_sources_complete = normal_fresh and algo_fresh
+        source_statuses = (
+            open_orders.source_statuses(now_ms, self.policy.max_open_orders_age_ms)
+            if open_orders is not None else ("UNAVAILABLE", "UNAVAILABLE")
+        )
+        normal_status, algo_status = source_statuses
 
         # Evaluate ALL nonzero positions including off-universe symbols (R01).
         for pos in positions:
@@ -454,24 +445,14 @@ class PositionGuardian:
             manual_plan = plans_map.get(pos.symbol)
             manual_stop_str = manual_plan.stop_price if manual_plan and manual_plan.direction == direction else None
 
-            matched_orders = _matching_exchange_protective_orders(
-                pos, direction, open_orders, normal_fresh=normal_fresh, algo_fresh=algo_fresh,
+            protection_status, matched_orders = assess_exchange_protection(
+                pos, open_orders, source_statuses=source_statuses,
             )
             exchange_stops = tuple(sorted({order.stop_price for order in matched_orders if order.stop_price is not None}))
             exchange_order_ids = tuple(order.order_id for order in matched_orders)
             exchange_categories = tuple(sorted({order.category for order in matched_orders}))
 
-            # Truthfulness Invariant (Roadmap V2.1):
-            # Missing/stale/unavailable/unsupported open-order data NEVER proves
-            # protection AND NEVER proves absence of protection -> PROTECTION_UNKNOWN.
-            if matched_orders:
-                protection_status: Literal["EXCHANGE_PROTECTED", "UNPROTECTED_OBSERVED", "PROTECTION_UNKNOWN"] = (
-                    "EXCHANGE_PROTECTED"
-                )
-                if not both_order_sources_complete:
-                    notes.append(f"PARTIAL_ORDER_VISIBILITY:NORMAL={normal_status},ALGO={algo_status}")
-            elif both_order_sources_complete:
-                protection_status = "UNPROTECTED_OBSERVED"
+            if protection_status == "UNPROTECTED":
                 notes.append("NO_EXCHANGE_PROTECTIVE_STOP_OBSERVED")
                 if manual_stop_str is not None:
                     notes.append("MANUAL_PLAN_ONLY_NOT_ON_EXCHANGE")
@@ -493,13 +474,14 @@ class PositionGuardian:
                     ),
                     generated_utc=checked_utc,
                 ))
-            else:
-                protection_status = "PROTECTION_UNKNOWN"
+            elif protection_status == "PROTECTION_UNKNOWN":
                 unknown_reasons = []
                 if normal_status != "OK":
                     unknown_reasons.append(f"NORMAL_ORDERS_{normal_status}")
                 if algo_status != "OK":
                     unknown_reasons.append(f"ALGO_ORDERS_{algo_status}")
+                if open_orders is not None and open_orders.has_duplicate_orders():
+                    unknown_reasons.append("OPEN_ORDERS_DUPLICATE")
                 notes.extend(unknown_reasons)
                 alerts.append(_make_alert(
                     symbol=pos.symbol,
@@ -509,8 +491,8 @@ class PositionGuardian:
                     protection_status=protection_status,
                     mark_price=mark_str,
                     liquidation_price=pos.liquidation_price,
-                    exchange_observed_stops=(),
-                    exchange_observed_order_categories=(),
+                    exchange_observed_stops=exchange_stops,
+                    exchange_observed_order_categories=exchange_categories,
                     manual_plan_stop=manual_stop_str,
                     reason_codes=tuple(unknown_reasons),
                     message=(
@@ -522,11 +504,8 @@ class PositionGuardian:
 
             # Check exchange-observed vs manual-plan protective stop mismatch & qty coverage
             if matched_orders:
-                pos_qty = abs(Decimal(pos.position_qty))
-                has_close_all = any(Decimal(o.orig_qty) == 0 and o.reduce_only for o in matched_orders)
-                covered_qty = sum(Decimal(o.orig_qty) for o in matched_orders)
                 mismatch_reasons: list[str] = []
-                if not has_close_all and covered_qty < pos_qty:
+                if protection_status == "PARTIAL_PROTECTION":
                     mismatch_reasons.append("PROTECTIVE_QTY_UNDERCOVERED")
                 if manual_stop_str is not None:
                     manual_stop_dec = Decimal(manual_stop_str)
@@ -661,6 +640,7 @@ class PositionGuardian:
             statuses.append(PositionStatusV1(
                 symbol=pos.symbol,
                 direction=direction,
+                position_side=pos.side,
                 is_off_universe=is_off_universe,
                 position_qty=pos.position_qty,
                 mark_price=mark_str,
@@ -669,6 +649,7 @@ class PositionGuardian:
                 exchange_observed_stops=exchange_stops,
                 exchange_observed_order_ids=exchange_order_ids,
                 exchange_observed_categories=exchange_categories,
+                exchange_observed_orders=matched_orders,
                 manual_plan_stop=manual_stop_str,
                 distance_to_stop_pct=dist_stop_str,
                 distance_to_liquidation_pct=dist_liq_str,

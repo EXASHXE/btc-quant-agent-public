@@ -10,8 +10,9 @@ from typing import Literal
 
 from quant_transport.routes import is_symbol
 
-from .account_context import AccountRiskSnapshotV1, OpenOrderSnapshotV1, PositionSnapshotV1
-from .monitoring_contracts import DECIMAL_PATTERN
+from .account_context import AccountRiskSnapshotV1, OpenOrdersSnapshotV1, PositionSnapshotV1
+from .monitoring_contracts import DECIMAL_PATTERN, utc_milliseconds
+from .position_guardian import PositionGuardianPolicy, _position_direction, assess_exchange_protection
 
 SIZING_SCHEMA = "QUANT_POSITION_SIZING_V1"
 MIN_PER_TRADE_RISK_PCT = Decimal("0.02")
@@ -20,15 +21,7 @@ MIN_PORTFOLIO_RISK_PCT = Decimal("0.06")
 MAX_PORTFOLIO_RISK_PCT = Decimal("0.10")
 DEFAULT_CLUSTER = "CRYPTO_USD_M"
 _DECIMAL = re.compile(DECIMAL_PATTERN)
-_PROTECTIVE_STOP_TYPES = frozenset({
-    "STOP",
-    "STOP_MARKET",
-    "TRAILING_STOP_MARKET",
-    "CONDITIONAL_STOP",
-    "ALGO_STOP",
-    "ALGO_STOP_MARKET",
-})
-_ACTIVE_ORDER_STATUSES = frozenset({"NEW", "PARTIALLY_FILLED", "WORKING"})
+_FRESHNESS = PositionGuardianPolicy()
 
 
 def _dec(value: Decimal | str | int) -> Decimal:
@@ -42,7 +35,7 @@ def _dec(value: Decimal | str | int) -> Decimal:
         number = Decimal(value)
     else:
         raise ValueError("RISK_DECIMAL_INVALID")
-    if not number.is_finite():
+    if not number.is_finite() or abs(number.adjusted()) > 40:
         raise ValueError("RISK_DECIMAL_INVALID")
     return number
 
@@ -66,8 +59,6 @@ class OwnerRiskPolicy:
     slippage_bps: Decimal = Decimal("5")
     max_leverage_cap: Decimal = Decimal("5")
     liquidation_buffer_ratio: Decimal = Decimal("1.5")
-    maintenance_margin_rate: Decimal = Decimal("0.005")
-    unprotected_position_risk_pct: Decimal = Decimal("0.05")
 
     def __post_init__(self):
         per_trade = _dec(self.per_trade_risk_pct)
@@ -77,8 +68,6 @@ class OwnerRiskPolicy:
         slip = _dec(self.slippage_bps)
         lev = _dec(self.max_leverage_cap)
         liq_buf = _dec(self.liquidation_buffer_ratio)
-        mmr = _dec(self.maintenance_margin_rate)
-        unprot = _dec(self.unprotected_position_risk_pct)
         if not (MIN_PER_TRADE_RISK_PCT <= per_trade <= MAX_PER_TRADE_RISK_PCT):
             raise ValueError("INVALID_PER_TRADE_RISK_PCT")
         if not (MIN_PORTFOLIO_RISK_PCT <= max_port <= MAX_PORTFOLIO_RISK_PCT):
@@ -91,10 +80,6 @@ class OwnerRiskPolicy:
             raise ValueError("INVALID_MAX_LEVERAGE_CAP")
         if liq_buf < Decimal("1") or liq_buf > Decimal("10"):
             raise ValueError("INVALID_LIQUIDATION_BUFFER_RATIO")
-        if mmr < 0 or mmr >= Decimal("0.25"):
-            raise ValueError("INVALID_MAINTENANCE_MARGIN_RATE")
-        if unprot <= 0 or unprot > Decimal("1"):
-            raise ValueError("INVALID_UNPROTECTED_POSITION_RISK_PCT")
         object.__setattr__(self, "per_trade_risk_pct", per_trade)
         object.__setattr__(self, "max_portfolio_risk_pct", max_port)
         object.__setattr__(self, "correlated_cluster_risk_pct", cluster)
@@ -102,8 +87,6 @@ class OwnerRiskPolicy:
         object.__setattr__(self, "slippage_bps", slip)
         object.__setattr__(self, "max_leverage_cap", lev)
         object.__setattr__(self, "liquidation_buffer_ratio", liq_buf)
-        object.__setattr__(self, "maintenance_margin_rate", mmr)
-        object.__setattr__(self, "unprotected_position_risk_pct", unprot)
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,74 +179,6 @@ def _unavailable(
     )
 
 
-def _position_direction(position: PositionSnapshotV1) -> str:
-    if position.side in ("LONG", "SHORT"):
-        return position.side
-    return "LONG" if Decimal(position.position_qty) > 0 else "SHORT"
-
-
-def _matching_protective_stop(
-    position: PositionSnapshotV1,
-    direction: str,
-    open_orders: Sequence[OpenOrderSnapshotV1],
-    position_stops: Mapping[str, Decimal | str] | None,
-) -> Decimal | None:
-    expected_order_side = "SELL" if direction == "LONG" else "BUY"
-    mark = Decimal(position.mark_price)
-    exchange_stops: list[Decimal] = []
-    for order in open_orders:
-        if (order.symbol == position.symbol
-                and order.side == expected_order_side
-                and order.reduce_only
-                and order.status in _ACTIVE_ORDER_STATUSES
-                and order.order_type in _PROTECTIVE_STOP_TYPES
-                and order.stop_price is not None):
-            stop = Decimal(order.stop_price)
-            if (direction == "LONG" and stop < mark) or (direction == "SHORT" and stop > mark):
-                exchange_stops.append(stop)
-            elif (direction == "LONG" and stop >= mark) or (direction == "SHORT" and stop <= mark):
-                # Stop is already at or beyond break-even/mark (in-profit or breached).
-                exchange_stops.append(stop)
-    if exchange_stops:
-        # Most conservative protective stop (farthest adverse stop among active protective stops).
-        return min(exchange_stops) if direction == "LONG" else max(exchange_stops)
-    if position_stops and position.symbol in position_stops and position_stops[position.symbol] is not None:
-        return _dec(position_stops[position.symbol])
-    return None
-
-
-def estimate_position_open_risk_usdt(
-    position: PositionSnapshotV1,
-    *,
-    policy: OwnerRiskPolicy,
-    open_orders: Sequence[OpenOrderSnapshotV1] = (),
-    position_stops: Mapping[str, Decimal | str] | None = None,
-) -> Decimal:
-    """Compute open risk in USDT for any nonzero position (in-universe or off-universe)."""
-    direction = _position_direction(position)
-    qty = abs(Decimal(position.position_qty))
-    mark = Decimal(position.mark_price)
-    notional = abs(Decimal(position.notional_usdt))
-    one_side_rate = (policy.fee_bps + policy.slippage_bps) / Decimal(10_000)
-
-    with localcontext() as ctx:
-        ctx.prec = 64
-        stop = _matching_protective_stop(position, direction, open_orders, position_stops)
-        if stop is not None:
-            adverse = (mark - stop) if direction == "LONG" else (stop - mark)
-            price_loss = max(Decimal(0), adverse) * qty
-            exit_cost = stop * qty * one_side_rate
-            return min(notional, price_loss + exit_cost)
-        # No verified protective stop -> conservative unprotected risk estimate.
-        fallback_risk = notional * policy.unprotected_position_risk_pct + notional * one_side_rate
-        if position.liquidation_price is not None:
-            liq = Decimal(position.liquidation_price)
-            liq_dist = abs(mark - liq) * qty
-            if liq_dist > 0:
-                return min(notional, max(fallback_risk, min(liq_dist, notional)))
-        return min(notional, fallback_risk)
-
-
 def size_position_fixed_r(
     *,
     account: AccountRiskSnapshotV1 | None,
@@ -274,8 +189,10 @@ def size_position_fixed_r(
     stop_price: Decimal | str | None,
     instrument: InstrumentConstraints | None,
     policy: OwnerRiskPolicy | None = None,
-    open_orders: Sequence[OpenOrderSnapshotV1] = (),
-    position_stops: Mapping[str, Decimal | str] | None = None,
+    open_orders: OpenOrdersSnapshotV1 | None = None,
+    now_ms: int | None = None,
+    instrument_leverage: Decimal | str | None = None,
+    maintenance_margin_rate: Decimal | str | None = None,
     cluster_map: Mapping[str, str] | None = None,
 ) -> PositionSizingV1:
     """Compute deterministic Fixed-R quantity across the full portfolio (R01).
@@ -291,18 +208,42 @@ def size_position_fixed_r(
         return _unavailable("ACCOUNT_SNAPSHOT_MISSING", symbol=symbol, direction=direction)
     if account.freshness == "UNAVAILABLE_LOCKED":
         return _unavailable("ACCOUNT_UNAVAILABLE_LOCKED", symbol=symbol, direction=direction)
-    if account.freshness != "FRESH":
+    if type(now_ms) is not int or not 0 < now_ms <= 253_402_300_799_999:
+        return _unavailable("EVALUATION_CLOCK_REQUIRED", symbol=symbol, direction=direction)
+    if (account.freshness != "FRESH"
+            or not 0 <= now_ms - utc_milliseconds(account.captured_utc) <= _FRESHNESS.max_account_age_ms):
         return _unavailable("ACCOUNT_STALE", symbol=symbol, direction=direction)
     if positions is None:
         return _unavailable("POSITIONS_SNAPSHOT_MISSING", symbol=symbol, direction=direction)
-    if not all(isinstance(row, PositionSnapshotV1) for row in positions):
+    if not isinstance(positions, Sequence) or not all(type(row) is PositionSnapshotV1 for row in positions):
         return _unavailable("POSITIONS_SNAPSHOT_INVALID", symbol=symbol, direction=direction)
-    if account.open_position_count and len(positions) < account.open_position_count:
+    identities = {(pos.symbol, pos.side) for pos in positions}
+    if len(identities) != len(positions):
+        return _unavailable("POSITIONS_SNAPSHOT_DUPLICATE", symbol=symbol, direction=direction)
+    if any((sym, "BOTH") in identities for sym, side in identities if side != "BOTH"):
+        return _unavailable("POSITIONS_SNAPSHOT_SIDE_CONFLICT", symbol=symbol, direction=direction)
+    if len(positions) != account.open_position_count:
         return _unavailable("POSITIONS_SNAPSHOT_INCOMPLETE", symbol=symbol, direction=direction)
     if not isinstance(instrument, InstrumentConstraints):
         return _unavailable("INVALID_INSTRUMENT_CONSTRAINTS", symbol=symbol, direction=direction)
     if entry_price is None or stop_price is None:
         return _unavailable("MISSING_ENTRY_OR_STOP", symbol=symbol, direction=direction)
+
+    if type(open_orders) is not OpenOrdersSnapshotV1:
+        return _unavailable("OPEN_ORDERS_SNAPSHOT_REQUIRED", symbol=symbol, direction=direction)
+    if open_orders.has_duplicate_orders():
+        return _unavailable("OPEN_ORDERS_DUPLICATE", symbol=symbol, direction=direction)
+    source_statuses = open_orders.source_statuses(now_ms, _FRESHNESS.max_open_orders_age_ms)
+    if source_statuses != ("OK", "OK"):
+        reason = "OPEN_ORDERS_STALE" if "STALE" in source_statuses else "OPEN_ORDERS_INCOMPLETE"
+        return _unavailable(reason, symbol=symbol, direction=direction)
+    try:
+        leverage = _dec(instrument_leverage)
+        mmr = _dec(maintenance_margin_rate)
+        if not Decimal(1) <= leverage <= Decimal(125) or not 0 < mmr < Decimal("0.25"):
+            raise ValueError("INVALID_LEVERAGE_OR_MAINTENANCE_MARGIN")
+    except (ValueError, InvalidOperation):
+        return _unavailable("LEVERAGE_OR_MAINTENANCE_MARGIN_REQUIRED", symbol=symbol, direction=direction)
 
     try:
         equity = _dec(account.total_equity_usdt)
@@ -319,6 +260,11 @@ def size_position_fixed_r(
         return _unavailable("INVALID_STOP_OR_ENTRY", symbol=symbol, direction=direction)
     if (direction == "LONG" and not stop < entry) or (direction == "SHORT" and not stop > entry):
         return _unavailable("INVALID_STOP_SIDE", symbol=symbol, direction=direction)
+    with localcontext() as ctx:
+        ctx.prec = 128
+        aligned = stop % instrument.tick_size == 0
+    if not aligned:
+        return _unavailable("STOP_OFF_TICK_GRID", symbol=symbol, direction=direction)
     if abs(entry - stop) < instrument.tick_size:
         return _unavailable("STOP_WITHIN_ONE_TICK", symbol=symbol, direction=direction)
 
@@ -327,27 +273,32 @@ def size_position_fixed_r(
     included_symbols = tuple(sorted({pos.symbol for pos in positions}))
 
     with localcontext() as ctx:
-        ctx.prec = 64
+        ctx.prec = 128
         existing_portfolio_risk = Decimal(0)
         existing_cluster_risk = Decimal(0)
-        positions_gross = Decimal(0)
+        notionals = [Decimal(pos.notional_usdt) for pos in positions]
+        if (sum(amount.copy_abs() for amount in notionals) != account_gross
+                or sum(notionals) != Decimal(account.net_exposure_usdt)):
+            return _unavailable("POSITIONS_EXPOSURE_MISMATCH", symbol=symbol, direction=direction)
 
-        # Full-Portfolio Scope (R01): include ALL nonzero positions, including off-universe symbols.
+        one_side_rate = (policy.fee_bps + policy.slippage_bps) / Decimal(10_000)
         for pos in positions:
-            pos_notional = abs(Decimal(pos.notional_usdt))
-            if pos_notional == 0:
-                continue
-            positions_gross += pos_notional
-            pos_risk = estimate_position_open_risk_usdt(
-                pos, policy=policy, open_orders=open_orders, position_stops=position_stops,
-            )
+            protection, orders = assess_exchange_protection(pos, open_orders, source_statuses=source_statuses)
+            if protection != "EXCHANGE_PROTECTED":
+                return _unavailable(protection, symbol=symbol, direction=direction)
+            pos_direction = _position_direction(pos)
+            levels = [Decimal(order.stop_price) for order in orders]
+            mark = Decimal(pos.mark_price)
+            if any(level >= mark if pos_direction == "LONG" else level <= mark for level in levels):
+                return _unavailable("PROTECTIVE_STOP_BREACHED", symbol=symbol, direction=direction)
+            worst = min(levels) if pos_direction == "LONG" else max(levels)
+            pos_risk = Decimal(pos.position_qty).copy_abs() * (abs(mark - worst) + worst * one_side_rate)
             existing_portfolio_risk += pos_risk
-            pos_dir = _position_direction(pos)
             pos_cluster = clusters.get(pos.symbol, DEFAULT_CLUSTER)
-            if pos_cluster == target_cluster and pos_dir == direction:
+            if pos_cluster == target_cluster and pos_direction == direction:
                 existing_cluster_risk += pos_risk
 
-        current_gross = max(account_gross, positions_gross)
+        current_gross = account_gross
         per_trade_budget = equity * policy.per_trade_risk_pct
         max_portfolio_budget = equity * policy.max_portfolio_risk_pct
         remaining_portfolio_budget = max(Decimal(0), max_portfolio_budget - existing_portfolio_risk)
@@ -374,7 +325,6 @@ def size_position_fixed_r(
                 included_symbols=included_symbols,
             )
 
-        one_side_rate = (policy.fee_bps + policy.slippage_bps) / Decimal(10_000)
         stop_distance = abs(entry - stop)
         unit_risk_usdt = stop_distance + (entry + stop) * one_side_rate
         qty_by_risk = effective_risk_budget / unit_risk_usdt
@@ -383,15 +333,17 @@ def size_position_fixed_r(
         max_notional_by_leverage = max(Decimal(0), equity * policy.max_leverage_cap - current_gross)
         qty_by_leverage = max_notional_by_leverage / entry
 
-        # Available margin constraint (initial margin at max_leverage_cap + entry cost reserve)
-        margin_factor = (Decimal(1) / policy.max_leverage_cap) + one_side_rate
+        # Use explicit venue leverage for initial margin and reserve entry costs.
+        margin_factor = (Decimal(1) / leverage) + one_side_rate
         max_notional_by_margin = available_margin / margin_factor
         qty_by_margin = max_notional_by_margin / entry
 
-        # Liquidation safety buffer constraint
+        # Local deterministic margin buffer estimate, not an exchange liquidation price.
         stop_pct = stop_distance / entry
         liq_cushion = min(equity, available_margin)
-        required_equity_fraction = stop_pct * policy.liquidation_buffer_ratio + policy.maintenance_margin_rate
+        required_equity_fraction = stop_pct * policy.liquidation_buffer_ratio + mmr
+        if Decimal(1) / leverage < required_equity_fraction:
+            return _unavailable("ESTIMATED_LIQUIDATION_BUFFER_INSUFFICIENT", symbol=symbol, direction=direction)
         max_notional_by_liq = liq_cushion / required_equity_fraction
         qty_by_liq = max_notional_by_liq / entry
 
@@ -461,7 +413,7 @@ def size_position_fixed_r(
             )
 
         actual_risk = rounded_qty * unit_risk_usdt
-        est_margin = notional / policy.max_leverage_cap
+        est_margin = notional / leverage
         post_leverage = (current_gross + notional) / equity
 
         return PositionSizingV1(

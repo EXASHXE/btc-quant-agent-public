@@ -473,10 +473,9 @@ continue to use the original Card A contract. Card B has no action controls.
 
 Event bus readbacks and dry-run receipts expose two outcome fields.
 `advisory_status` is `VERIFIED`, `REJECTED_FALLBACK`, or `NOT_GENERATED`.
-`delivery_status` is `NOT_SENT` for this advisory path. The existing
-`status: DISPATCHED` value records completion of the event's queue lifecycle.
-A verified dry run records `reason: DRY_RUN_VERIFIED`. Feishu send outcomes
-remain in the runner's external `delivery` records.
+A verified dry run records `READY_FOR_DELIVERY` and
+`reason: DRY_RUN_VERIFIED`. A rejected or expired event reports `NOT_SENT`.
+Feishu send outcomes remain in the runner's external `delivery` records.
 
 | `event_advisory` setting | Default | Accepted range or value |
 | --- | ---: | --- |
@@ -682,48 +681,57 @@ promotes `NO_SETUP` or `WATCH` to `EXECUTABLE`.
 | `fee_bps` / `slippage_bps` | `5` / `5` | `0–100` / `0–200` bps per side |
 | `max_leverage_cap` | `5` | `(0, 20]` |
 
-Under **Full-Portfolio Scope (R01)**, sizing aggregates open risk and gross exposure
-across **all nonzero positions, including off-universe symbols**, before computing
-`effective_risk_budget = min(per_trade_budget, remaining_portfolio_risk_budget, correlated_cluster_budget)`.
-Quantity is computed in exact `Decimal` arithmetic from loss-to-stop plus round-trip
-fee/slippage costs, then constrained by available margin, leverage cap, liquidation
-safety buffer, and exchange `step_size`/`tick_size`/`min_qty`/`min_notional` (always
-flooring to `step_size`). Sizing fails closed with `SIZING_UNAVAILABLE` and an explicit
-reason code whenever `AccountRiskSnapshotV1` is `UNAVAILABLE_LOCKED` or `STALE`,
-positions are incomplete relative to `open_position_count`, or any required stop,
-instrument, or policy input is missing or invalid.
+Fixed-R sizing uses a fresh account snapshot and its complete position sequence.
+The position count and signed/gross notional totals must reconcile exactly, and
+each `(symbol, position_side)` must be unique. Pass an explicit `now_ms` and a typed
+open-order snapshot. The account maximum age is 300 seconds and the order
+maximum age is 120 seconds. A future capture, a locked snapshot, duplicate
+orders, or either source falling outside fresh `OK` makes sizing unavailable.
 
-### Adaptive Open-Language Grounded LLM Gate (`EventAdvisoryV2`)
+Every nonzero position, including off-universe legs, must have fully covered
+exchange protection. An unprotected, partially protected, unknown, or breached
+stop causes `SIZING_UNAVAILABLE` with a reason code. Manual plans can inform
+Guardian alerts. They do not contribute exchange coverage or residual risk.
+Sizing budgets against the farthest adverse observed protective stop for each
+position and uses the minimum of the per-trade, residual portfolio, and residual
+cluster budgets. Quantity floors to the instrument step after applying margin,
+portfolio leverage, risk, and instrument constraints. The caller supplies the
+instrument's step, tick, minimum quantity/notional, account-configured
+instrument leverage, and maintenance-margin rate. Local liquidation buffers
+are deterministic estimates. Venue margin tiers, position mode, order execution,
+gaps, and slippage can make realized outcomes different.
 
-`EventAdvisoryGate.run_one_v2` upgrades advisory generation while keeping I-2
-`EventAdvisoryV1` backward compatible:
+### Grounded V2 advisory and delivery
 
-- **Adaptive routing tiers**: `ZERO` (routine noise / invalid / triage-rejected -> no
-  LLM call, no quota spent), `FAST` (standard admitted `WATCH`/`EXECUTABLE`), and
-  `STRONG` (high-priority rank-1 `EXECUTABLE`, conflicting 1D/4H regime or orderflow
-  sweep, or multi-symbol correlated cluster -> explicit counterarguments and failure
-  scenarios required).
-- **Open-language grounded verification**: `EventAdvisoryV2` allows open-language
-  critique, contradictory evidence, uncertainty notes, failure scenarios, and
-  conditional review playbook while verifying deterministic numerical-reference binding
-  (both structured `referenced_numbers` and prose numbers) against authoritative
-  Core/Account/Sizing values, rejecting any status promotion, autonomous trade command,
-  or secret/UID/email leakage.
-- **Owner disclosure rule**: Secrets (`api_key`, `api_secret`, signatures, auth tokens,
-  raw UIDs, emails, private identifiers) are stripped at the boundary including errors
-  and logs, while full non-secret market context, `AccountRiskSnapshotV1`,
-  `PositionSnapshotV1`, `OpenOrderSnapshotV1`, `PositionSizingV1`, and non-secret
-  journal notes are passed into the grounded prompt payload.
-- **Owner delivery rule**:
-  - Ordinary proactive opportunities (`WATCH` / `EXECUTABLE`): attempt configured LLM
-    advisory; on backend error, timeout, budget/cooldown exhaustion, or verifier
-    rejection, still emit deterministic Card A explicitly labeled
-    `LLM_UNAVAILABLE / DETERMINISTIC_FALLBACK` (never promoting `market_status` or
-    fabricating analysis).
-  - Critical deterministic alerts (Position Guardian stop proximity, liquidation
-    proximity, missing protection, venue halt/stale data): **bypass LLM completely**
-    (`EventAdvisoryGate.emit_critical_alert` / `render_guardian_alert_card`) and emit
-    immediately, explicitly labeled `DETERMINISTIC_ALERT_NO_LLM`.
+- `EventAdvisoryGate.run_one_v2` requires a verified and admitted Core assessment
+  bound to the event's symbol, tick, source card, and episode for proactive
+  `WATCH` or `EXECUTABLE` opportunities. The gate uses `ZERO` for routine or
+  invalid events, `FAST` for standard admitted opportunities, and `STRONG` for
+  high-priority or conflicting evidence.
+- Card A gets its actionable levels and `market_status` from Core structured
+  fields. Card B carries critique. Any model numeric reference must bind
+  to a named Core field and its exact signed decimal value. Position keys
+  include symbol and position side, and order keys include category and order
+  ID. Numeric claims, including percentage expressions, stay out of model
+  prose. Lexical checks screen known promotion patterns and private-data
+  patterns. They are not a formal verification of unrestricted multilingual
+  prose. The structured Core fields are the sole authority.
+- The model payload is a typed projection of market, account, position,
+  exchange-order, sizing, and assessment facts. Arbitrary card and sidecar
+  fields are excluded. Free-text notes are redacted for credentials, auth or
+  HMAC tokens, unexpected digests and long tokens, numeric UIDs, and email
+  addresses. Invalid model text is discarded, and backend exceptions are
+  recorded by bounded reason code.
+- A fresh, authorized opportunity can return Card A with
+  `LLM_UNAVAILABLE / DETERMINISTIC_FALLBACK` when provider authority, budget,
+  context, availability, or verification prevents Card B. Delivery
+  authorization is checked separately at the final boundary on all paths.
+  Locally composed opportunity cards report `READY_FOR_DELIVERY`.
+- Critical Guardian alerts bypass the provider. Delivery still requires
+  an enabled policy, an affirmative check, freshness, and a unique durable
+  alert reservation. Composition reports `READY_NO_LLM`. A supplied sender
+  must acknowledge to report `SENT`. A blocked or unconfirmed send reports
+  `NOT_SENT`, and duplicate alert IDs are suppressed across restarts.
 
 ### REST Position Guardian & GET-Only Normal + Algo Open Orders
 
@@ -735,26 +743,52 @@ Layer 2 (`quant_transport.layer2`) extends its strictly `GET`-only route allowli
 | `/fapi/v1/openOrders` | `NORMAL` | Ordinary open orders; reuses HMAC-SHA256 signer, `0600` ACLs, 4 MiB cap, `retry=0`, 5,000 ms clock guard, durable stop/cooldown |
 | `/fapi/v1/openAlgoOrders` | `ALGO` | Conditional/Algo open orders; verify official Binance endpoint and read-only API key permissions before live activation |
 
-Both routes normalize into secret-free `OpenOrderSnapshotV1` records inside
-`OpenOrdersSnapshotV1` with explicit per-source status (`OK`, `UNQUERIED`, `UNSUPPORTED`,
-`UNAVAILABLE`, `STALE`).
+Both routes normalize into `OpenOrdersSnapshotV1`. Each record binds
+`(symbol, position_side)` and carries original, executed, and remaining
+quantity alongside independent `reduce_only` and `close_position` flags.
+Both sources must be fresh `OK` before Guardian determines protection. A
+missing, stale, unqueried, or unsupported source means `PROTECTION_UNKNOWN`
+even with observed stops. Those observations remain in the report. With
+complete visibility, an active stop bound to the exact leg must close the
+position or supply enough remaining quantity in aggregate for
+`EXCHANGE_PROTECTED`. A shortfall yields `PARTIAL_PROTECTION`. Zero valid
+matched stops yields `UNPROTECTED`.
 
-`PositionGuardian` separates lightweight quote + account + open-order monitoring from
-full 5-timeframe scans (reusing valid cached structural context when available) and
-evaluates **all nonzero positions including off-universe symbols (R01)** against both
-`NORMAL` and `ALGO` exchange open orders (R02) and optional `ManualTradePlan`:
+Guardian reuses the signed GET order capture independently of any five-timeframe
+scan. It checks all nonzero positions and keeps manual plans separate from
+exchange observations. Before any live venue verification, confirm route and
+field semantics, venue/position mode, margin tiers, and independently proven
+read-only key permissions under a fresh Owner approval. The integrated runner
+accepts only an offline Layer 2 policy with a loopback fixture port.
 
-- Emits immediate `DETERMINISTIC_ALERT_NO_LLM` alerts for stop-loss proximity,
-  liquidation-price proximity, structural/plan invalidation, missing or mismatched
-  protective stops, and venue halt/stale data.
-- **Truthfulness invariant**: Whenever protective-order data is missing, stale,
-  unavailable, unqueried, or unsupported (for example `/fapi/v1/openAlgoOrders`
-  unqueried or returning HTTP 404/400/501), Position Guardian reports
-  `PROTECTION_UNKNOWN` — it **never** treats missing or unsupported data as proof of
-  protection or proof of absence of protection.
-- Exchange-observed open orders are always presented separately from any manual trade
-  plan, and every alert carries the explicit advisory-only disclaimer that Position
-  Guardian never executes, modifies, or replaces exchange protective orders.
+### Run the opt-in Wave II offline cycle
+
+Radar's existing timer and manual field CLI retain their existing entry points.
+The offline runner is opt-in through the Python entry point
+`run_field(wave2_offline={...})` in `infrastructure/s6-radar/run_radar.py`.
+An empty mapping or `enabled=False` returns `WAVE_II_DEFAULT_OFF` before I/O.
+For an offline run, pass `enabled=True`, a private fixture state root,
+`TriageCandidate` objects with synthetic Core cards and bound Radar contexts,
+the cycle tick, a fixture clock, and an approved loopback `Layer2Policy`.
+Supply the per-symbol `(InstrumentConstraints, leverage, maintenance_margin_rate)`
+tuple and an explicitly enabled V2 advisory policy. Provider and delivery
+authorization are independent inputs that default to false.
+
+The runner captures prospective samples before filtering, sizes admitted
+opportunities from one account-cache read and a lightweight open-order capture,
+runs V2, then evaluates Guardian and prepares critical cards. Use the built-in
+fixture backend or bind `NativeHermesAdvisoryBackend` to a single-turn callable
+owned by the Hermes host. The fixture gate injects a local callable and exercises
+both verification and timeout fallback. Native host provisioning and live
+provider approval are outside this offline path. `retain_watchlist=True` writes
+bound B2 review details locally for later Feishu interaction. Human watchlist
+transitions and external sends require their own authorized actions.
+
+Run the offline example and its six finding regressions with:
+
+```bash
+python3.12 -B -m pytest -o 'addopts=-ra -p no:cacheprovider' -q tests/phase02/test_w2_fix_b1_integration.py
+```
 
 ## Wave II-B2 daily review
 

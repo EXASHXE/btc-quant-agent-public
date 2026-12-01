@@ -424,6 +424,9 @@ def triage_opportunities(
             sample_id = None
 
         refs = [f"card:{card_id}"]
+        episode_id = card.get("episode_id")
+        if type(episode_id) is str and _SHA.fullmatch(episode_id):
+            refs.append(f"episode:{episode_id}")
         pub_sha = receipt.get("source_publication_sha256")
         if type(pub_sha) is str and _SHA.fullmatch(pub_sha) is not None:
             refs.append(f"pub:{pub_sha}")

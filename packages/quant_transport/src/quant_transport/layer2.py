@@ -387,9 +387,11 @@ class Layer2Transport:
     def capture_open_orders(self, *, include_algo_orders: bool = True, allow_algo_unsupported: bool = True):
         """Lightweight signed-GET capture for normal and optional conditional/Algo open orders."""
         routes = (OPEN_ORDERS, OPEN_ALGO_ORDERS) if include_algo_orders else (OPEN_ORDERS,)
-        optional = frozenset({OPEN_ALGO_ORDERS}) if include_algo_orders and allow_algo_unsupported else frozenset()
+        optional = {OPEN_ORDERS}
+        if include_algo_orders and allow_algo_unsupported:
+            optional.add(OPEN_ALGO_ORDERS)
         try:
-            with self._capture(routes=routes, optional_unsupported=optional,
+            with self._capture(routes=routes, optional_unsupported=frozenset(optional),
                                clear_account_snapshot=False) as snapshot:
                 yield snapshot
             return

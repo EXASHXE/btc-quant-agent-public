@@ -1174,8 +1174,12 @@ def _deliver_alerts(ledger, state_dir, selection, initial, approve, call, *, s9_
     return deliveries
 
 
-def run_field(**kwargs):
-    """Run exactly one separately granted normal-slot V2 Field scan."""
+def run_field(*, wave2_offline=None, **kwargs):
+    """Run one separately approved field scan or an explicitly supplied offline cycle."""
+    if wave2_offline is not None:
+        if kwargs:
+            raise ValueError("WAVE_II_OFFLINE_AND_FIELD_OPTIONS_CONFLICT")
+        return run_wave2_offline(**wave2_offline)
     return _run_v2(field=True, **kwargs)
 
 
@@ -1344,6 +1348,138 @@ def _event_advisory_dry_run(bus, policy, root, reader, allowed_cards, universe, 
             break
         results.append(outcome)
     return results
+
+
+def run_wave2_offline(
+    *,
+    enabled=False,
+    root=None,
+    candidates=(),
+    tick_ms=None,
+    clock=None,
+    layer2_policy=None,
+    instrument_terms=None,
+    advisory_policy=None,
+    backend=None,
+    provider_authorized=False,
+    delivery_authorized=False,
+    retain_watchlist=False,
+):
+    """Run one opt-in Wave II cycle using synthetic cards and a loopback Layer 2 policy."""
+    if enabled is not True:
+        return {"status": "WAVE_II_DEFAULT_OFF"}
+    from quant_agent_bridge.account_context_provider import ReadOnlyAccountContextProvider
+    from quant_agent_bridge.candidate_events import classify_candidate_events
+    from quant_agent_bridge.event_advisory import FixtureAdvisoryV2Backend
+    from quant_agent_bridge.event_llm_gate import EventAdvisoryGate, EventAdvisoryPolicy
+    from quant_core.account_context import fetch_open_orders
+    from quant_core.collector import QA
+    from quant_core.event_bus import EventBus, EventBusPolicy
+    from quant_core.monitoring_contracts import LockedAccountContextProvider
+    from quant_core.opportunity_triage import TriageCandidate, triage_opportunities
+    from quant_core.portfolio_risk import OwnerRiskPolicy, size_position_fixed_r
+    from quant_core.position_guardian import PositionGuardian
+    from quant_core.prospective_scorecard import ProspectiveScorecard
+    from quant_transport.layer2 import Layer2Policy
+    from quant_transport.routes import SourceBlocked
+
+    if type(layer2_policy) is not Layer2Policy or clock is None:
+        raise ValueError("WAVE_II_OFFLINE_LAYER2_REQUIRED")
+    if type(advisory_policy) is not EventAdvisoryPolicy or advisory_policy.advisory_version != "v2":
+        raise ValueError("WAVE_II_V2_POLICY_REQUIRED")
+    root = Path(root)
+    candidates = tuple(candidates)
+    if any(type(item) is not TriageCandidate or item.card.get("evidence") != QA for item in candidates):
+        raise ValueError("WAVE_II_SYNTHETIC_CANDIDATES_REQUIRED")
+
+    def clock_ms():
+        return clock.sample().wall_ms
+
+    approval = layer2_policy.require_approval(clock_ms())
+    if approval.fixture_port is None:
+        raise ValueError("WAVE_II_LOOPBACK_APPROVAL_REQUIRED")
+    provider = ReadOnlyAccountContextProvider(root / "wave2_account.sqlite", layer2_policy, clock=clock)
+    provider.refresh()
+    snapshot = provider.read_snapshot()
+    account = snapshot.risk if snapshot is not None else None
+    positions = snapshot.position_snapshots if snapshot is not None else ()
+    try:
+        orders = fetch_open_orders(layer2_policy, provider.store, clock=clock)
+    except SourceBlocked:
+        orders = None
+    if layer2_policy.require_approval(clock_ms()) != approval:
+        raise ValueError("WAVE_II_LAYER2_APPROVAL_CHANGED")
+
+    def delivery_check():
+        return (layer2_policy.require_approval(clock_ms()) == approval
+                and (delivery_authorized() if callable(delivery_authorized) else delivery_authorized) is True)
+
+    now_ms = clock_ms()
+    scorecard = ProspectiveScorecard(root / "prospective_scorecard.sqlite")
+    assessments = triage_opportunities(
+        candidates, tick_ms=tick_ms, now_ms=now_ms, positions=positions, scorecard=scorecard,
+    )
+    by_id = {item.card["card_id"]: item for item in candidates}
+    if len(by_id) != len(candidates):
+        raise ValueError("WAVE_II_DUPLICATE_CANDIDATE")
+    account_context = snapshot.context if snapshot is not None else LockedAccountContextProvider().read()
+    contexts, events, sizing = {}, [], {}
+    for assessment in assessments:
+        if not assessment.admitted:
+            continue
+        item = by_id[assessment.source_card_id]
+        card, radar = item.card, item.market_context
+        bound = classify_candidate_events(card, radar, tick_ms=tick_ms)
+        if not bound or any(event.source_lane != QA for event in bound):
+            raise ValueError("WAVE_II_SOURCE_BINDING")
+        plan = card["plan"]
+        instrument, leverage, mmr = (instrument_terms or {}).get(card["symbol"], (None, None, None))
+        sized = size_position_fixed_r(
+            account=account, positions=positions, open_orders=orders, now_ms=clock_ms(),
+            symbol=card["symbol"], direction=plan.get("direction") or card["episode"]["direction"],
+            entry_price=plan.get("entry_fill") or plan.get("entry_high"), stop_price=plan.get("hard_stop"),
+            instrument=instrument, policy=OwnerRiskPolicy(), instrument_leverage=leverage,
+            maintenance_margin_rate=mmr,
+        )
+        sizing[assessment.source_card_id] = sized.to_json_object()
+        contexts[assessment.source_card_id] = {
+            "assessment": assessment, "sizing": sized, "account_context": account_context,
+            "account_risk": account, "positions": positions, "open_orders": orders.orders if orders else (),
+        }
+        events.extend(bound)
+
+    bus = EventBus(root / "wave2_candidate_events.sqlite", EventBusPolicy(enabled=True))
+    published = bus.publish(events, now_ms=clock_ms())
+    gate = EventAdvisoryGate(bus, advisory_policy, backend if backend is not None else FixtureAdvisoryV2Backend())
+
+    def load_card(event):
+        item = by_id[event.source_card_id]
+        return item.card, item.market_context
+
+    advisories = []
+    for _ in range(advisory_policy.max_events_per_cycle):
+        result = gate.run_one_v2(
+            clock_ms=clock_ms, load_card=load_card,
+            load_context=lambda event, *_: contexts[event.source_card_id],
+            authorized=provider_authorized, delivery_authorized=delivery_check, retain_watchlist=retain_watchlist,
+        )
+        if result is None:
+            break
+        advisories.append(result)
+    guardian = PositionGuardian().evaluate(now_ms=clock_ms(), account=account, positions=positions, open_orders=orders)
+    critical = [
+        gate.emit_critical_alert(alert, clock_ms=clock_ms, delivery_authorized=delivery_check)
+        for alert in guardian.alerts if alert.severity == "CRITICAL"
+    ]
+    return {
+        "status": "WAVE_II_OFFLINE_COMPLETE",
+        "assessments": [item.to_json_object() for item in assessments],
+        "sizing": sizing,
+        "events": published,
+        "advisories": advisories,
+        "guardian": guardian.to_json_object(),
+        "critical_delivery": critical,
+    }
 
 
 @contextmanager

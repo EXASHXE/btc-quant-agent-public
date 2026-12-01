@@ -7,10 +7,14 @@ from threading import Lock, Thread
 import time
 from typing import Literal
 
+from quant_core.account_context import AccountRiskSnapshotV1, OpenOrderSnapshotV1, PositionSnapshotV1
 from quant_core.event_bus import MAX_COOLDOWN_SECONDS, MAX_DAILY_CALLS, EventBus, advisory_outcome_fields
 from quant_core.monitoring_contracts import AccountContextV1, LockedAccountContextProvider, utc_milliseconds
+from quant_core.opportunity_triage import OpportunityAssessmentV1, validate_opportunity_assessment_v1
+from quant_core.portfolio_risk import PositionSizingV1
 from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GuardianAlertV1
 
+from .candidate_events import require_event_card_binding
 from .event_advisory import (
     DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, FIXTURE_MODEL, AdvisoryBackend, advisory_prompt,
     advisory_prompt_v2, build_authoritative_numbers, fallback_advisory_v2, rejected_advisory, route_advisory_tier,
@@ -23,6 +27,32 @@ from .feishu_card import (
 from .opportunity_watchlist import WATCHLIST_DB, OpportunityWatchlist
 
 MAX_FRESH_ACCOUNT_MS = 300_000
+
+
+def _authorized(check):
+    try:
+        return (check() if callable(check) else check) is True
+    except Exception:
+        return False
+
+
+def _bound_assessment(assessment, event):
+    if type(assessment) is not OpportunityAssessmentV1:
+        return False
+    try:
+        verified = validate_opportunity_assessment_v1(assessment.to_json_object())
+    except (TypeError, ValueError):
+        return False
+    return (verified.admitted and event.episode_id is not None
+            and (verified.symbol, verified.source_card_id, verified.tick_utc, verified.market_status)
+            == (event.symbol, event.source_card_id, event.tick_utc, event.market_status)
+            and f"episode:{event.episode_id}" in verified.evidence_refs)
+
+
+def _typed_rows(value, row_type):
+    if type(value) not in (list, tuple) or any(type(item) is not row_type for item in value):
+        raise ValueError("ADVISORY_CONTEXT_INVALID")
+    return tuple(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,8 +162,10 @@ class EventAdvisoryGate:
 
         def finish(status, reason, *, advisory=None, cards=None):
             stamp = clock_ms()
-            if stamp >= fresh_until:
+            if stamp < now or stamp >= fresh_until:
                 status, reason, advisory, cards = "EXPIRED", "EVENT_STALE", None, None
+            elif cards is not None and not approved():
+                status, reason, advisory, cards = "REJECTED", "AUTHORITY_CHANGED", None, None
             payload = advisory.to_json_object() if advisory is not None else None
             saved = self.bus.finish_claim(claim, status, reason, now_ms=stamp, advisory=payload)
             if not saved:
@@ -142,6 +174,8 @@ class EventAdvisoryGate:
 
         def outcome(status, reason, *, payload=None, cards=None):
             result = {"event_id": event.event_id, "status": status, "reason": reason, **advisory_outcome_fields(payload)}
+            if status == "READY_FOR_DELIVERY":
+                result["delivery_status"] = status
             if payload is not None:
                 result["advisory"] = payload
             if cards is not None:
@@ -219,29 +253,73 @@ class EventAdvisoryGate:
             cards["card_b"] = render_event_advisory(event, advisory)
         except ValueError:
             return fallback("VERIFIER_REJECTED", now)
-        return finish("DISPATCHED", "DRY_RUN_VERIFIED", advisory=advisory, cards=cards)
+        return finish("READY_FOR_DELIVERY", "DRY_RUN_VERIFIED", advisory=advisory, cards=cards)
 
-    @staticmethod
-    def emit_critical_alert(alert: GuardianAlertV1) -> dict:
-        """Bypass LLM completely for critical deterministic Position Guardian / venue alerts."""
-        if type(alert) is not GuardianAlertV1:
-            raise ValueError("GUARDIAN_ALERT_REQUIRED")
-        return {
+    def emit_critical_alert(self, alert: GuardianAlertV1, *, clock_ms,
+                            delivery_authorized=False, sender=None) -> dict:
+        """Disclose a fresh deterministic alert once, with an optional acknowledging sender."""
+        if type(alert) is not GuardianAlertV1 or alert.severity != "CRITICAL":
+            raise ValueError("CRITICAL_GUARDIAN_ALERT_REQUIRED")
+        result = {
             "alert_id": alert.alert_id,
             "symbol": alert.symbol,
             "alert_type": alert.alert_type,
             "severity": alert.severity,
-            "status": "DISPATCHED",
-            "reason": "CRITICAL_ALERT_LLM_BYPASSED",
             "routing_tier": "ZERO",
             "bypass_llm": True,
             "delivery_label": DELIVERY_LABEL_NO_LLM,
-            "card_a_delivery_ready": True,
+            "card_a_delivery_ready": False,
             "advisory_status": "NOT_GENERATED",
-            "delivery_status": "READY_NO_LLM",
-            "card_a": render_guardian_alert_card(alert),
+            "status": "NOT_SENT",
+            "delivery_status": "NOT_SENT",
+            "card_a": None,
             "card_b": None,
         }
+        generated = utc_milliseconds(alert.generated_utc)
+        expires = generated + self.policy.max_event_age_seconds * 1000
+
+        def check_delivery():
+            if not self.policy.enabled or not _authorized(delivery_authorized):
+                return "DELIVERY_NOT_AUTHORIZED", None
+            now = clock_ms()
+            if not generated <= now < expires:
+                return "ALERT_STALE", None
+            return None, now
+
+        reason, _ = check_delivery()
+        if reason is not None:
+            return result | {"reason": reason}
+        card = render_guardian_alert_card(alert)
+        reason, now = check_delivery()
+        if reason is not None:
+            return result | {"reason": reason}
+        if not self.bus.reserve_guardian_delivery(alert.alert_id, now_ms=now, expires_ms=expires):
+            return result | {"reason": "DUPLICATE_ALERT"}
+        reason, _ = check_delivery()
+        if reason is not None:
+            return result | {"reason": reason}
+        if sender is not None:
+            try:
+                sent = sender(alert.alert_id, card) is True
+            except Exception:
+                sent = False
+            if not sent:
+                return result | {"reason": "DELIVERY_UNCONFIRMED"}
+            return result | {"status": "SENT", "delivery_status": "SENT", "reason": "SENDER_ACKNOWLEDGED"}
+        return result | {
+            "status": "READY_NO_LLM", "delivery_status": "READY_NO_LLM",
+            "reason": "CRITICAL_ALERT_LLM_BYPASSED", "card_a_delivery_ready": True, "card_a": card,
+        }
+
+    @staticmethod
+    def _validated_account_context(account, now):
+        if type(account) is not AccountContextV1:
+            raise ValueError("ACCOUNT_CONTEXT_REQUIRED")
+        if account.as_of_utc is not None:
+            age = now - utc_milliseconds(account.as_of_utc)
+            if age < 0 or (account.status == "FRESH" and age > MAX_FRESH_ACCOUNT_MS):
+                raise ValueError("ACCOUNT_SNAPSHOT_CLOCK")
+        return account
 
     def run_one_v2(
         self,
@@ -250,6 +328,8 @@ class EventAdvisoryGate:
         load_card,
         authorized=lambda: True,
         load_context=None,
+        delivery_authorized=None,
+        retain_watchlist=True,
         critical_alert: GuardianAlertV1 | None = None,
     ) -> dict | None:
         """Adaptive open-language EventAdvisoryV2 consumer with Owner fallback & critical-alert bypass.
@@ -261,16 +341,15 @@ class EventAdvisoryGate:
           budget exhaustion, or verification rejection.
         """
         if critical_alert is not None:
-            return self.emit_critical_alert(critical_alert)
-
-        def approved():
-            try:
-                return authorized() is True
-            except (OSError, ValueError, RuntimeError, sqlite3.Error):
-                return False
+            return self.emit_critical_alert(
+                critical_alert, clock_ms=clock_ms, delivery_authorized=delivery_authorized,
+            )
 
         policy = self.policy
-        if not policy.enabled or not approved():
+        if delivery_authorized is None:
+            delivery_authorized = authorized
+
+        if not policy.enabled or not _authorized(delivery_authorized):
             return None
         now = clock_ms()
         claim = self.bus.claim(now_ms=now, lease_ms=policy.timeout_ms + 5000)
@@ -288,6 +367,8 @@ class EventAdvisoryGate:
                 **advisory_outcome_fields(payload),
                 "card_a_delivery_ready": card_a_delivery_ready,
             }
+            if card_a_delivery_ready:
+                result["delivery_status"] = "READY_FOR_DELIVERY"
             if tier is not None:
                 result["routing_tier"] = tier
                 result["routing_reasons"] = list(tier_reasons)
@@ -305,20 +386,29 @@ class EventAdvisoryGate:
 
         def finish(status, reason, *, advisory=None, cards=None, tier=None, tier_reasons=(),
                    delivery_label=None, card_a_delivery_ready=False):
+            delivery_revoked = (cards is not None or advisory is not None) and not _authorized(delivery_authorized)
             stamp = clock_ms()
-            if stamp >= fresh_until:
+            if stamp < now or stamp >= fresh_until:
                 status, reason, advisory, cards, delivery_label, card_a_delivery_ready = (
                     "EXPIRED", "EVENT_STALE", None, None, None, False
+                )
+            elif delivery_revoked:
+                status, reason, advisory, cards, delivery_label, card_a_delivery_ready = (
+                    "REJECTED", "DELIVERY_AUTHORITY_CHANGED", None, None, None, False
                 )
             payload = advisory.to_json_object() if advisory is not None else None
             saved = self.bus.finish_claim(claim, status, reason, now_ms=stamp, advisory=payload)
             if not saved:
-                return outcome("EXPIRED", "LEASE_LOST")
+                return outcome("EXPIRED", reason if status == "EXPIRED" else "LEASE_LOST")
             result = outcome(
                 status, reason, payload=payload, cards=cards, tier=tier, tier_reasons=tier_reasons,
                 delivery_label=delivery_label, card_a_delivery_ready=card_a_delivery_ready,
             )
-            if status != "EXPIRED" and bound_card is not None and (assessment is not None or advisory is not None):
+            if card_a_delivery_ready and not _authorized(delivery_authorized):
+                return outcome("REJECTED", "DELIVERY_AUTHORITY_CHANGED")
+            if clock_ms() >= fresh_until:
+                return outcome("EXPIRED", "EVENT_STALE")
+            if retain_watchlist and card_a_delivery_ready and bound_card is not None:
                 try:
                     OpportunityWatchlist(self.bus.path.with_name(WATCHLIST_DB)).retain_details(
                         bound_card, assessment=assessment, advisory=advisory, advisory_public=advisory_public,
@@ -334,7 +424,7 @@ class EventAdvisoryGate:
 
         try:
             card, context = load_card(event)
-            base_cards = render_event_cards_v2(card, context, event)
+            require_event_card_binding(event, card, context)
             bound_card = card
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
             return finish("REJECTED", "SOURCE_BINDING")
@@ -348,76 +438,96 @@ class EventAdvisoryGate:
             except Exception:
                 extra = {}
 
-        assessment = extra.get("assessment")
-        positions = tuple(extra.get("positions") or ())
-        open_orders = tuple(extra.get("open_orders") or ())
-        sizing = extra.get("sizing")
-        journal_notes = tuple(extra.get("journal_notes") or ())
-        account_risk = extra.get("account_risk")
-
-        # Read account context and optional AccountRiskSnapshotV1 / PositionSnapshotV1 from provider.
-        try:
-            account = self.account_provider.read()
-            if type(account) is not AccountContextV1:
-                raise ValueError("ACCOUNT_CONTEXT_REQUIRED")
-            if account.as_of_utc is not None:
-                age = now - utc_milliseconds(account.as_of_utc)
-                if age < 0 or (account.status == "FRESH" and age > MAX_FRESH_ACCOUNT_MS):
-                    raise ValueError("ACCOUNT_SNAPSHOT_CLOCK")
-            if account_risk is None and hasattr(self.account_provider, "read_risk"):
-                account_risk = self.account_provider.read_risk()
-            if not positions and hasattr(self.account_provider, "read_positions"):
-                positions = tuple(self.account_provider.read_positions())
-        except Exception:
-            return finish("REJECTED", "ACCOUNT_CONTEXT_INVALID", cards=base_cards)
-
-        advisory_public = account.status != "FRESH" and not any(
-            (account_risk, positions, open_orders, sizing, journal_notes)
-        )
-        tier, tier_reasons = route_advisory_tier(
-            event, card=card, assessment=assessment, positions=positions, critical_alert=False,
-        )
-        if tier == "ZERO":
-            return finish(
-                "REJECTED", "ROUTED_ZERO_NO_LLM", cards=base_cards,
-                tier="ZERO", tier_reasons=tier_reasons, card_a_delivery_ready=False,
-            )
-
-        selected_model = policy.model_for_tier(tier)
         is_proactive_opportunity = event.market_status in ("WATCH", "EXECUTABLE")
+        assessment = extra.get("assessment")
+        if is_proactive_opportunity and not _bound_assessment(assessment, event):
+            return finish("REJECTED", "ASSESSMENT_UNVERIFIED")
+        if is_proactive_opportunity:
+            episode = card.get("episode") or {}
+            expiry = episode.get("expires_at_ms")
+            if episode.get("episode_id") != event.episode_id or type(expiry) is not int:
+                return finish("REJECTED", "ASSESSMENT_UNVERIFIED")
+            fresh_until = min(fresh_until, expiry)
+            if clock_ms() >= fresh_until:
+                return finish("EXPIRED", "EVENT_STALE")
+        else:
+            assessment = None
+        positions = ()
+        account = LockedAccountContextProvider().read()
+        account_error = False
+        try:
+            supplied = extra.get("account_context")
+            context_account = self.account_provider.read() if supplied is None else supplied
+            context_account = self._validated_account_context(context_account, now)
+            account_risk = extra.get("account_risk")
+            if account_risk is None and supplied is None and hasattr(self.account_provider, "read_risk"):
+                account_risk = self.account_provider.read_risk()
+            if account_risk is not None and type(account_risk) is not AccountRiskSnapshotV1:
+                raise ValueError("ADVISORY_CONTEXT_INVALID")
+            if account_risk is not None and account_risk.freshness == "FRESH" and (
+                context_account.status != "FRESH" or account_risk.captured_utc != context_account.as_of_utc
+            ):
+                raise ValueError("ADVISORY_CONTEXT_INVALID")
+            rows = extra.get("positions", ())
+            if "positions" not in extra and supplied is None and hasattr(self.account_provider, "read_positions"):
+                rows = self.account_provider.read_positions()
+            positions = _typed_rows(rows, PositionSnapshotV1)
+            open_orders = _typed_rows(extra.get("open_orders", ()), OpenOrderSnapshotV1)
+            journal_notes = _typed_rows(extra.get("journal_notes", ()), str)
+            sizing = extra.get("sizing")
+            if sizing is not None and (type(sizing) is not PositionSizingV1 or sizing.symbol not in (event.symbol, None)):
+                raise ValueError("ADVISORY_CONTEXT_INVALID")
+            account = context_account
+        except Exception:
+            account_error = True
+
+        tier, tier_reasons = route_advisory_tier(event, card=card, assessment=assessment, positions=positions)
+        if tier == "ZERO":
+            return finish("REJECTED", "ROUTED_ZERO_NO_LLM", tier=tier, tier_reasons=tier_reasons)
+        selected_model = policy.model_for_tier(tier)
 
         def fallback_v2(reason, now_ms):
+            if not is_proactive_opportunity:
+                return finish("REJECTED", reason, tier=tier, tier_reasons=tier_reasons)
             adv = fallback_advisory_v2(
                 event, account, tier=tier, model_requested=selected_model, now_ms=now_ms,
             )
-            fallback_cards = render_event_cards_v2(
-                card, context, event, advisory=adv, delivery_label=DELIVERY_LABEL_FALLBACK,
-            )
+            try:
+                fallback_cards = render_event_cards_v2(
+                    card, context, event, advisory=adv, delivery_label=DELIVERY_LABEL_FALLBACK,
+                )
+            except (KeyError, TypeError, ValueError):
+                return finish("REJECTED", "SOURCE_BINDING")
             return finish(
-                "REJECTED",
-                reason,
-                advisory=adv,
-                cards=fallback_cards,
-                tier=tier,
-                tier_reasons=tier_reasons,
-                delivery_label=DELIVERY_LABEL_FALLBACK,
-                card_a_delivery_ready=is_proactive_opportunity,
+                "READY_FOR_DELIVERY", reason, advisory=adv, cards=fallback_cards,
+                tier=tier, tier_reasons=tier_reasons, delivery_label=DELIVERY_LABEL_FALLBACK,
+                card_a_delivery_ready=True,
             )
 
-        auth_numbers = build_authoritative_numbers(
-            event, card=card, assessment=assessment, account_risk=account_risk,
-            positions=positions, open_orders=open_orders, sizing=sizing,
+        if account_error:
+            return fallback_v2("ACCOUNT_CONTEXT_INVALID", now)
+        advisory_public = account.status != "FRESH" and not any(
+            (account_risk, positions, open_orders, sizing, journal_notes)
         )
-        prompt = advisory_prompt_v2(
-            event, account, tier=tier, card=card, market_context=context, assessment=assessment,
-            account_risk=account_risk, positions=positions, open_orders=open_orders,
-            sizing=sizing, journal_notes=journal_notes,
-        )
+        if not _authorized(authorized):
+            return fallback_v2("PROVIDER_NOT_AUTHORIZED", now)
+        try:
+            auth_numbers = build_authoritative_numbers(
+                event, card=card, assessment=assessment, account_risk=account_risk,
+                positions=positions, open_orders=open_orders, sizing=sizing,
+            )
+            prompt = advisory_prompt_v2(
+                event, account, tier=tier, card=card, market_context=context, assessment=assessment,
+                account_risk=account_risk, positions=positions, open_orders=open_orders,
+                sizing=sizing, journal_notes=journal_notes,
+            )
+        except (TypeError, ValueError):
+            return fallback_v2("ADVISORY_CONTEXT_INVALID", now)
         if len(prompt) > policy.max_input_tokens:
             return fallback_v2("INPUT_BUDGET", now)
 
-        if not approved():
-            return finish("REJECTED", "AUTHORITY_CHANGED", tier=tier, tier_reasons=tier_reasons)
+        if not _authorized(authorized):
+            return fallback_v2("PROVIDER_NOT_AUTHORIZED", now)
         now = clock_ms()
         if now >= fresh_until:
             return finish("EXPIRED", "EVENT_STALE")
@@ -449,8 +559,8 @@ class EventAdvisoryGate:
             return finish("REJECTED", "INVOCATION_CLOCK_REGRESSION")
         if now >= fresh_until:
             return finish("EXPIRED", "EVENT_STALE")
-        if not approved():
-            return finish("REJECTED", "AUTHORITY_CHANGED")
+        if not _authorized(authorized):
+            return fallback_v2("PROVIDER_NOT_AUTHORIZED", now)
         if state != "RETURNED":
             return fallback_v2(state, now)
         try:
@@ -464,7 +574,7 @@ class EventAdvisoryGate:
         except ValueError:
             return fallback_v2("VERIFIER_REJECTED", now)
         return finish(
-            "DISPATCHED",
+            "READY_FOR_DELIVERY",
             "DRY_RUN_VERIFIED",
             advisory=advisory,
             cards=verified_cards,

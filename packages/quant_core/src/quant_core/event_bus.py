@@ -20,7 +20,7 @@ APP_ID = 0x51494531
 DAY_MS = 86_400_000
 MAX_PAYLOAD_BYTES = 2048
 MAX_ADVISORY_BYTES = 4096
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MAX_DAILY_CALLS = 48
 MAX_COOLDOWN_SECONDS = 86_400
 MAX_LEASE_MS = 60_000
@@ -35,12 +35,23 @@ CREATE TABLE candidate_events (
     source_publication_sha256 TEXT NOT NULL,
     market_status TEXT NOT NULL,
     cooldown_key TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('PENDING','DISPATCHED','REJECTED','EXPIRED')),
+    status TEXT NOT NULL CHECK (status IN ('PENDING','DISPATCHED','REJECTED','EXPIRED','READY_FOR_DELIVERY')),
     created_utc TEXT NOT NULL,
     expires_utc TEXT NOT NULL,
     payload TEXT NOT NULL
 ) WITHOUT ROWID
 """
+
+EVENT_INDEXES = (
+    "CREATE INDEX event_cooldown ON candidate_events(cooldown_key,tick_utc)",
+    "CREATE INDEX event_pending ON candidate_events(status,expires_utc)",
+    "CREATE INDEX event_retention ON candidate_events(created_utc)",
+)
+
+GUARDIAN_DELIVERY_DDL = """CREATE TABLE guardian_deliveries (
+    alert_id TEXT PRIMARY KEY,
+    expires_ms INTEGER NOT NULL
+) WITHOUT ROWID"""
 
 
 CONSUMER_DDL = (
@@ -161,14 +172,26 @@ class EventBus:
                 if (initialize and app == version == 0
                         and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()):
                     db.execute(DDL)
-                    db.execute("CREATE INDEX event_cooldown ON candidate_events(cooldown_key,tick_utc)")
-                    db.execute("CREATE INDEX event_pending ON candidate_events(status,expires_utc)")
-                    db.execute("CREATE INDEX event_retention ON candidate_events(created_utc)")
+                    for statement in (*EVENT_INDEXES, *CONSUMER_DDL, GUARDIAN_DELIVERY_DDL):
+                        db.execute(statement)
                     db.execute(f"PRAGMA application_id={APP_ID}")
-                    app, version = APP_ID, 1
+                    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                    app, version = APP_ID, SCHEMA_VERSION
                 if initialize and (app, version) == (APP_ID, 1):
                     for statement in CONSUMER_DDL:
                         db.execute(statement)
+                    version = 2
+                if initialize and (app, version) == (APP_ID, 2):
+                    db.execute("CREATE TEMP TABLE prior_claims AS SELECT * FROM event_claims")
+                    db.execute("DROP TABLE event_claims")
+                    db.execute("ALTER TABLE candidate_events RENAME TO prior_events")
+                    db.execute(DDL)
+                    db.execute("INSERT INTO candidate_events SELECT * FROM prior_events")
+                    db.execute("DROP TABLE prior_events")
+                    for statement in (*EVENT_INDEXES, CONSUMER_DDL[0], GUARDIAN_DELIVERY_DDL):
+                        db.execute(statement)
+                    db.execute("INSERT INTO event_claims SELECT * FROM prior_claims")
+                    db.execute("DROP TABLE prior_claims")
                     db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                     version = SCHEMA_VERSION
                 if (app, version) != (APP_ID, SCHEMA_VERSION):
@@ -337,7 +360,7 @@ class EventBus:
 
     def finish_claim(self, claim: EventClaim, status: str, reason: str, *,
                      now_ms: int, advisory: dict | None = None) -> bool:
-        if status not in ("DISPATCHED", "REJECTED", "EXPIRED"):
+        if status not in ("DISPATCHED", "REJECTED", "EXPIRED", "READY_FOR_DELIVERY"):
             raise ValueError("INVALID_TERMINAL_STATUS")
         if type(reason) is not str or re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", reason) is None:
             raise ValueError("INVALID_EVENT_OUTCOME_REASON")
@@ -358,6 +381,17 @@ class EventBus:
             db.execute("UPDATE candidate_events SET status=? WHERE event_id=?", (status, claim.event.event_id))
             return True
 
+    def reserve_guardian_delivery(self, alert_id: str, *, now_ms: int, expires_ms: int) -> bool:
+        """Reserve one disclosure per alert across consumers and process restarts."""
+        if (type(alert_id) is not str or re.fullmatch(r"[a-f0-9]{64}", alert_id) is None
+                or not now_ms < expires_ms):
+            return False
+        with self._transaction() as db:
+            db.execute("DELETE FROM guardian_deliveries WHERE expires_ms<=?", (now_ms,))
+            return db.execute(
+                "INSERT OR IGNORE INTO guardian_deliveries VALUES (?,?)", (alert_id, expires_ms),
+            ).rowcount == 1
+
     def outcome(self, event_id: str, *, now_ms: int) -> dict | None:
         with self._transaction() as db:
             self._maintain(db, now_ms)
@@ -368,4 +402,7 @@ class EventBus:
             if row is None:
                 return None
             advisory = json.loads(row[2]) if row[2] is not None else None
-            return {"status": row[0], "reason": row[1], "advisory": advisory, **advisory_outcome_fields(advisory)}
+            result = {"status": row[0], "reason": row[1], "advisory": advisory, **advisory_outcome_fields(advisory)}
+            if row[0] == "READY_FOR_DELIVERY":
+                result["delivery_status"] = "READY_FOR_DELIVERY"
+            return result

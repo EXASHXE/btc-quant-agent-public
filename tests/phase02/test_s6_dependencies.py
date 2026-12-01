@@ -42,7 +42,7 @@ FROZEN_CORE_NON_S6_SHA256 = {
 }
 
 V11_TRANSPORT_SHA256 = {
-    "layer2.py": "a0d53fdb828820ee89a55e46a2b3976538977a01de7d9ab0c6bd174bf86f11dc",
+    "layer2.py": "593187286099874ffbbd5518c492bfe0a2c45000bd1c9956b54451449ddc7ff1",
     "routes.py": "a4af08ea4fb12919b1b821734e3b38780a6c608cbe8e658798a0dcca0967538c",
     "budget.py": "57faea11145d7113fa70801a00d12105a729fb5bcdb83f97d04125e1ec3abda3",
     "transport_v3.py": "985a3d3425f75e33f6f1ace3a39afd0581c64223243982c2bdf6c625eea0038f",
@@ -50,13 +50,17 @@ V11_TRANSPORT_SHA256 = {
 }
 
 V11_CORE_SHA256 = {
-    "account_context.py": "7ade0df193868802dab3fc64f4f9ae8b8b986646fd7409b0d48a2078053765e5",
+    "account_context.py": "d17c83733a168828aaaaf478bc8ccfebd22fbd8a90e8cadabe0ad8dea3b03729",
     "collector.py": "4af0c2f3224e24b82c70422b7d2fef0e688ede3e3f73bebe6fb251de12f73022",
     "admission.py": "717544e0e9e6cccb1043706d6aa9914e9083a41ab68fe05b90ea928f953387c5",
     "cli.py": "e7fe5142dfbd629b3cb1baca0bd07fda34266488f944bb5db22281e4c0ff7e53",
 }
 
 V12_CORE_SHA256 = {
+    "position_guardian.py": "d003ebd2ed816c2bd3eefa7eeff0c8fbc612b649eaff21c1ea8106a90fde5ffa",
+    "portfolio_risk.py": "b77aad60dcf46aa5d2da74753b5404339cc88e1ba7327ff5b3f6d35ed07a93dd",
+    "opportunity_triage.py": "989989a51e7373b2cc394441d94590f0a851d951b125079eea109ee6503dd2c2",
+    "event_bus.py": "b87fce98ae7c9248951c59c9c783c2b94cd94a81cebca47ec8957134f914d954",
     "factor_registry.py": "146f2b3cd87148ad3a8da685330f4e086ee980251e253d7d802c87a7319f5c60",
     "prospective_scorecard.py": "8f0d2e64f666ca6835b5370f2bdfa15477fb24c5b66eb433c76530e8dbc4e437",
     "regime_router.py": "b11ed8b7a6940464808448a845afb238def92f503394c2e82d35465f539d276d",

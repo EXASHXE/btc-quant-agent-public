@@ -11,6 +11,7 @@ from .context_reader import SYMBOLS, ContextValidationError, validate_query_resp
 from .event_advisory import (
     DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, SUMMARIES, EventAdvisoryV1, EventAdvisoryV2,
 )
+from .review_privacy import redact_untrusted_text
 from .facade import BridgeError, card_evidence, positive_timestamp, source_as_of
 
 UTC8 = timezone(timedelta(hours=8))
@@ -106,10 +107,12 @@ ACTIONABILITY_STATUS = {
 TIMEFRAMES = ("5m", "15m", "1h", "4h", "1d")
 
 
-def _safe_text(value):
+def _safe_text(value, *, bound_id=False):
     if value is None:
         return UNAVAILABLE
     text = str(value)
+    if not bound_id:
+        text = redact_untrusted_text(text)
     if not text:
         return UNAVAILABLE
     if _SAFE_CODE_RE.fullmatch(text):
@@ -121,9 +124,9 @@ def display(value):
     if value is None:
         return UNAVAILABLE
     text = str(value)
-    if _DECIMAL_TEXT_RE.fullmatch(text) or _SAFE_CODE_RE.fullmatch(text):
+    if _DECIMAL_TEXT_RE.fullmatch(text) and len(text) <= 44:
         return text
-    return escape_feishu_markup(text)
+    return _safe_text(text)
 
 
 def utc8(value):
@@ -575,9 +578,9 @@ def render_card(card, *, market_context=None, symbols=SYMBOLS):
     ])
     elements.extend(block("时间与新鲜度", *freshness_lines))
     ep_id = card.get("episode_id") or episode.get("episode_id")
-    ep_frag = f" · 事件ID：{_safe_text(ep_id)}" if isinstance(ep_id, str) and ep_id else ""
+    ep_frag = f" · 事件ID：{_safe_text(ep_id, bound_id=ep_id == card.get('episode_id'))}" if isinstance(ep_id, str) and ep_id else ""
     elements.append({"tag": "note", "elements": [{"tag": "plain_text", "content": (
-        f"卡片ID：{_safe_text(card_id)}{ep_frag} · {evidence_label} · {_safe_text(card['evidence'])}\n"
+        f"卡片ID：{_safe_text(card_id, bound_id=True)}{ep_frag} · {evidence_label} · {_safe_text(card['evidence'])}\n"
         f"策略：{_safe_text(card.get('strategy'))} · {account_label} · TRADE DISABLED · 零自动下单 · 请人工核对敞口\n"
         "复核：可 @Azrael 附上方完整卡片ID 查详情/回放/历史分析或发送「记录 NOTE <卡片ID> <备注>」"
     )}]})
@@ -695,7 +698,9 @@ def render_guardian_alert_card(alert: GuardianAlertV1) -> dict:
     exchange_stops = (
         ", ".join(alert.exchange_observed_stops)
         + (f" ({'/'.join(alert.exchange_observed_order_categories)})" if alert.exchange_observed_order_categories else "")
-        if alert.exchange_observed_stops else "NONE_OBSERVED"
+        if alert.exchange_observed_stops else (
+            "VISIBILITY_INCOMPLETE" if alert.protection_status == "PROTECTION_UNKNOWN" else "NONE_OBSERVED"
+        )
     )
     manual_stop = alert.manual_plan_stop or "NONE"
     elements = [
@@ -706,8 +711,7 @@ def render_guardian_alert_card(alert: GuardianAlertV1) -> dict:
             f"Mark price: {display(alert.mark_price)} · Liquidation price: {display(alert.liquidation_price)}",
             f"Exchange-observed protective stops (NORMAL/ALGO): {exchange_stops}",
             f"Manual plan stop (separate from exchange): {manual_stop}",
-            f"Reasons: {', '.join(alert.reason_codes)}",
-            f"Detail: {alert.message}",
+            f"Reasons: {', '.join(redact_untrusted_text(code) for code in alert.reason_codes)}",
         ),
         {"tag": "note", "elements": [{"tag": "plain_text", "content": (
             f"{alert.delivery_label} · TRADE DISABLED · {GUARDIAN_DISCLAIMER} · {alert.generated_utc}"

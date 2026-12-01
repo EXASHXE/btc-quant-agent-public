@@ -157,6 +157,10 @@ class OpenOrderSnapshotV1:
     orig_qty: str
     status: str
     updated_utc: str
+    position_side: str
+    executed_qty: str
+    remaining_qty: str
+    close_position: bool
 
     def __post_init__(self):
         require(
@@ -165,6 +169,8 @@ class OpenOrderSnapshotV1:
             and self.side in ORDER_SIDES
             and type(self.order_type) is str and _ORDER_CODE.fullmatch(self.order_type) is not None
             and self.category in ORDER_CATEGORIES
+            and self.position_side in ("BOTH", "LONG", "SHORT")
+            and type(self.close_position) is bool
             and type(self.reduce_only) is bool
             and type(self.status) is str and _ORDER_CODE.fullmatch(self.status) is not None,
             "LAYER2_OPEN_ORDER_FIELDS",
@@ -174,7 +180,12 @@ class OpenOrderSnapshotV1:
         if self.stop_price is not None:
             require(_amount(self.stop_price) > 0, "LAYER2_OPEN_ORDER_PRICE")
         qty = _amount(self.orig_qty, nonnegative=True)
-        require(qty > 0 or self.reduce_only, "LAYER2_OPEN_ORDER_QTY")
+        executed = _amount(self.executed_qty, nonnegative=True)
+        remaining = _amount(self.remaining_qty, nonnegative=True)
+        with localcontext() as ctx:
+            ctx.prec = 80
+            require(executed + remaining == qty and (qty > 0 or self.close_position),
+                    "LAYER2_OPEN_ORDER_QTY")
         try:
             utc_milliseconds(self.updated_utc)
         except ValueError:
@@ -208,6 +219,17 @@ class OpenOrdersSnapshotV1:
                 utc_milliseconds(self.captured_utc)
             except ValueError:
                 require(False, "LAYER2_OPEN_ORDERS_CLOCK")
+
+    def source_statuses(self, now_ms: int, max_age_ms: int) -> tuple[str, str]:
+        statuses = (self.normal_orders_status, self.algo_orders_status)
+        if self.captured_utc is None:
+            return tuple("UNAVAILABLE" if status == "OK" else status for status in statuses)
+        if not 0 <= now_ms - utc_milliseconds(self.captured_utc) <= max_age_ms:
+            return tuple("STALE" if status == "OK" else status for status in statuses)
+        return statuses
+
+    def has_duplicate_orders(self) -> bool:
+        return len({(order.category, order.order_id) for order in self.orders}) != len(self.orders)
 
     def to_json_object(self) -> dict:
         return {
@@ -254,7 +276,8 @@ def _normalize_order_rows(payload, category: str, default_ms: int) -> list[OpenO
             row.get("orderType") or row.get("algoType") or row.get("type")
             if category == "ALGO" else row.get("type")
         )
-        reduce_only = bool(row.get("reduceOnly") is True or row.get("closePosition") is True)
+        reduce_only = row.get("reduceOnly", False)
+        close_position = row.get("closePosition", False)
         if "reduceOnly" in row and type(row["reduceOnly"]) is not bool:
             require(False, "LAYER2_OPEN_ORDER_FIELDS")
         if "closePosition" in row and type(row["closePosition"]) is not bool:
@@ -265,8 +288,21 @@ def _normalize_order_rows(payload, category: str, default_ms: int) -> list[OpenO
         raw_qty = row.get("quantity") if category == "ALGO" and "quantity" in row else row.get("origQty")
         if type(raw_qty) is int:
             raw_qty = str(raw_qty)
-        orig_qty = _text(_amount(raw_qty, nonnegative=True))
+        if raw_qty is None and close_position is True:
+            raw_qty = "0"
+        orig_qty = _amount(raw_qty, nonnegative=True)
+        # Conditional ALGO orders in NEW state have not executed. NORMAL orders
+        # and any partially filled orders require explicit execution quantity.
         status = row.get("algoStatus") if category == "ALGO" and "algoStatus" in row else row.get("status")
+        raw_executed = row.get("executedQty", row.get("actualQty"))
+        if raw_executed is None and (close_position is True or (category == "ALGO" and status == "NEW")):
+            raw_executed = "0"
+        if type(raw_executed) is int:
+            raw_executed = str(raw_executed)
+        executed_qty = _amount(raw_executed, nonnegative=True)
+        with localcontext() as ctx:
+            ctx.prec = 80
+            remaining_qty = orig_qty - executed_qty
         raw_time = row.get("updateTime") or row.get("createTime") or row.get("time") or default_ms
         require(type(raw_time) is int and 0 < raw_time <= 253_402_300_799_999, "LAYER2_OPEN_ORDER_CLOCK")
         normalized.append(OpenOrderSnapshotV1(
@@ -278,7 +314,11 @@ def _normalize_order_rows(payload, category: str, default_ms: int) -> list[OpenO
             reduce_only=reduce_only,
             price=price,
             stop_price=stop_price,
-            orig_qty=orig_qty,
+            orig_qty=_text(orig_qty),
+            position_side=row.get("positionSide"),
+            executed_qty=_text(executed_qty),
+            remaining_qty=_text(remaining_qty),
+            close_position=close_position,
             status=status,
             updated_utc=utc_timestamp(raw_time),
         ))

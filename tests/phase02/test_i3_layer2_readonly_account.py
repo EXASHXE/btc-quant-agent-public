@@ -473,8 +473,8 @@ def test_radar_runner_reads_only_authorized_cache_and_preserves_card_a(field_fix
     )
     assert result["scan"] == "PUBLISHED" and result.get("layer2_status") == expected
     receipt, = result["event_advisory_dry_run"]
-    assert receipt["status"] == "DISPATCHED" and receipt["card_a"] == rendered_a
-    assert (receipt["advisory_status"], receipt["delivery_status"]) == ("VERIFIED", "NOT_SENT")
+    assert receipt["status"] == "READY_FOR_DELIVERY" and receipt["card_a"] == rendered_a
+    assert (receipt["advisory_status"], receipt["delivery_status"]) == ("VERIFIED", "READY_FOR_DELIVERY")
     assert result["delivery"] == []
     assert receipt["advisory"]["core_market_status"] == "NO_SETUP" and receipt["card_b"] is not None
     assert receipt["advisory"]["account_context_status"] == ("FRESH" if setting == "authorized" else "UNAVAILABLE_LOCKED")

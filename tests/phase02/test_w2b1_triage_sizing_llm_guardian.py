@@ -28,7 +28,7 @@ from test_w2a_layer2_live_bridge import approve as approve_live, route_direct_lo
 from quant_agent_bridge.event_advisory import (
     DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, EVENT_ADVISORY_V2_JSON_SCHEMA, FIXTURE_MODEL,
     BackendReply, FixtureAdvisoryV2Backend, advisory_prompt_v2, build_authoritative_numbers,
-    route_advisory_tier, sanitize_disclosure_payload, validate_event_advisory_v2, verify_advisory_v2,
+    route_advisory_tier, validate_event_advisory_v2, verify_advisory_v2,
 )
 from quant_agent_bridge.event_llm_gate import EventAdvisoryGate, EventAdvisoryPolicy
 from quant_agent_bridge.feishu_card import render_event_cards_v2, render_guardian_alert_card
@@ -103,6 +103,24 @@ def _fresh_account(*, equity="10000", available="8000", initial="500", gross="0"
 
 def _pos(symbol, qty, entry, mark, notional, *, side="BOTH", pnl="0", liq=None):
     return PositionSnapshotV1(symbol, side, qty, entry, mark, notional, pnl, SINGLE_ASSET, liq)
+
+
+def _orders(*rows, now=NOW, normal="OK", algo="OK"):
+    return OpenOrdersSnapshotV1(utc_timestamp(now), normal, algo, rows)
+
+
+def _size(**inputs):
+    return size_position_fixed_r(**({
+        "now_ms": NOW,
+        "open_orders": _orders(),
+        "instrument_leverage": "3",
+        "maintenance_margin_rate": "0.005",
+    } | inputs))
+
+
+def _assessment(card, context):
+    assessment, = triage_opportunities([TriageCandidate(card, context)], tick_ms=TICK, now_ms=NOW)
+    return {"assessment": assessment}
 
 
 # ---------------------------------------------------------------------------
@@ -230,7 +248,7 @@ def test_fixed_r_sizing_math_costs_step_rounding_and_off_universe_r01_deduction(
     # LONG entry=100, stop=90 -> stop_dist=10, round-trip cost=(100+90)*0.001=0.19 -> unit_risk=10.19
     # Raw qty = 200 / 10.19 = 19.627085... -> floored to step_size 0.01 => 19.62
     clean_acct = _fresh_account(equity="10000", available="10000", initial="0", gross="0", net="0", lev="0", count=0)
-    sized = size_position_fixed_r(
+    sized = _size(
         account=clean_acct,
         positions=(),
         symbol="BTCUSDT",
@@ -251,11 +269,12 @@ def test_fixed_r_sizing_math_costs_step_rounding_and_off_universe_r01_deduction(
     off_universe_stop = OpenOrderSnapshotV1(
         order_id="algo-901", symbol="PEPEUSDT", side="SELL", order_type="STOP_MARKET", category="ALGO",
         reduce_only=True, price=None, stop_price="0.45", orig_qty="10000", status="NEW", updated_utc=utc_timestamp(NOW),
+        position_side="LONG", executed_qty="0", remaining_qty="10000", close_position=False,
     )
     acct_with_off = _fresh_account(
         equity="10000", available="8000", initial="1000", gross="5000", net="5000", lev="0.5", count=1,
     )
-    sized_r01 = size_position_fixed_r(
+    sized_r01 = _size(
         account=acct_with_off,
         positions=(off_universe_pos,),
         symbol="BTCUSDT",
@@ -268,7 +287,7 @@ def test_fixed_r_sizing_math_costs_step_rounding_and_off_universe_r01_deduction(
             max_portfolio_risk_pct=Decimal("0.06"),
             correlated_cluster_risk_pct=Decimal("0.06"),
         ),
-        open_orders=(off_universe_stop,),
+        open_orders=_orders(off_universe_stop),
         cluster_map={"BTCUSDT": "MAJORS", "PEPEUSDT": "MEMES"},
     )
     assert sized_r01.status == "OK"
@@ -279,7 +298,7 @@ def test_fixed_r_sizing_math_costs_step_rounding_and_off_universe_r01_deduction(
     assert sized_r01.binding_constraint == "PORTFOLIO_RISK_BUDGET"
 
     # Same correlated cluster exhausts cluster budget even when portfolio cap has headroom
-    exhausted = size_position_fixed_r(
+    exhausted = _size(
         account=acct_with_off,
         positions=(off_universe_pos,),
         symbol="BTCUSDT",
@@ -288,7 +307,7 @@ def test_fixed_r_sizing_math_costs_step_rounding_and_off_universe_r01_deduction(
         stop_price="90",
         instrument=instrument,
         policy=policy,  # cluster cap 4% = 400 USDT, already exceeded by 500+ PEPEUSDT LONG in default cluster!
-        open_orders=(off_universe_stop,),
+        open_orders=_orders(off_universe_stop),
     )
     assert exhausted.status == "SIZING_UNAVAILABLE"
     assert exhausted.reason_code == "CLUSTER_RISK_BUDGET_EXHAUSTED"
@@ -312,7 +331,7 @@ def test_fixed_r_sizing_fails_closed_on_locked_stale_or_missing_inputs():
         ({"account": _fresh_account(), "positions": (), "stop_price": "90", "instrument": None}, "INVALID_INSTRUMENT_CONSTRAINTS"),
     ]
     for overrides, expected_reason in cases:
-        res = size_position_fixed_r(
+        res = _size(
             symbol="BTCUSDT", direction="LONG", entry_price="100", policy=policy, **overrides,
         )
         assert res.status == "SIZING_UNAVAILABLE" and res.reason_code == expected_reason
@@ -356,17 +375,18 @@ def test_event_advisory_v2_adaptive_routing_disclosure_and_numerical_binding(pri
     watch_event, = classify_candidate_events(watch_card, watch_ctx, tick_ms=TICK)
     watch_assessment, = triage_opportunities([TriageCandidate(watch_card, watch_ctx)], tick_ms=TICK, now_ms=NOW)
 
-    acct_ctx = AccountContextV1(ACCOUNT_SCHEMA, "FRESH", utc_timestamp(NOW - 1000), "100", "100", "0.01", "20", "9980")
+    acct_ctx = AccountContextV1(ACCOUNT_SCHEMA, "FRESH", utc_timestamp(NOW), "100", "100", "0.01", "20", "9980")
     acct_risk = _fresh_account(equity="10000", available="9980", initial="20", gross="100", net="100", lev="0.01", count=1)
     eth_pos = _pos("ETHUSDT", "1", "98", "100", "100", side="LONG")
     open_ord = OpenOrderSnapshotV1(
         "ord-1", "ETHUSDT", "SELL", "STOP_MARKET", "NORMAL", True, None, "90", "1", "NEW", utc_timestamp(NOW),
+        "LONG", "0", "1", False,
     )
-    sizing = size_position_fixed_r(
+    sizing = _size(
         account=acct_risk, positions=(eth_pos,), symbol="BTCUSDT", direction="LONG",
         entry_price="100", stop_price="95",
         instrument=InstrumentConstraints(Decimal("0.01"), Decimal("0.1"), Decimal("0.01"), Decimal("10")),
-        policy=OwnerRiskPolicy(), open_orders=(open_ord,),
+        policy=OwnerRiskPolicy(), open_orders=_orders(open_ord),
     )
     provider = SimpleNamespace(read=lambda: acct_ctx, read_risk=lambda: acct_risk, read_positions=lambda: (eth_pos,))
 
@@ -388,7 +408,7 @@ def test_event_advisory_v2_adaptive_routing_disclosure_and_numerical_binding(pri
             "journal_notes": dirty_notes,
         },
     )
-    assert fast_res["status"] == "DISPATCHED" and fast_res["routing_tier"] == "FAST"
+    assert fast_res["status"] == "READY_FOR_DELIVERY" and fast_res["routing_tier"] == "FAST"
     assert fast_res["delivery_label"] == DELIVERY_LABEL_VERIFIED
     assert fast_res["card_b"] is not None
     advisory_v2 = validate_event_advisory_v2(fast_res["advisory"])
@@ -416,8 +436,11 @@ def test_event_advisory_v2_adaptive_routing_disclosure_and_numerical_binding(pri
     assert "CONFLICTING_REGIME" in tier_reasons and "CONFLICTING_ORDERFLOW_SWEEP" in tier_reasons
     assert bus.publish([conflict_event], now_ms=NOW) == {conflict_event.event_id: "ENQUEUED"}
     strong_gate = EventAdvisoryGate(bus, policy, RecordingV2(model_executed="fixture-strong-v2"), account_provider=provider)
-    strong_res = strong_gate.run_one_v2(clock_ms=lambda: NOW, load_card=lambda _: (conflict_card, conflict_ctx))
-    assert strong_res["status"] == "DISPATCHED" and strong_res["routing_tier"] == "STRONG"
+    strong_res = strong_gate.run_one_v2(
+        clock_ms=lambda: NOW, load_card=lambda _: (conflict_card, conflict_ctx),
+        load_context=lambda *_: _assessment(conflict_card, conflict_ctx),
+    )
+    assert strong_res["status"] == "READY_FOR_DELIVERY" and strong_res["routing_tier"] == "STRONG"
     assert strong_res["advisory"]["model_requested"] == "fixture-strong-v2"
     assert len(strong_res["advisory"]["contradictory_evidence"]) >= 1
     assert len(strong_res["advisory"]["failure_scenarios"]) >= 1
@@ -437,10 +460,10 @@ def test_event_advisory_v2_verifier_rejections_and_owner_fallback_delivery(priva
     valid_body = {
         "event_id": watch_event.event_id,
         "core_market_status": "WATCH",
-        "grounded_thesis": "BTCUSDT remains WATCH around mark 100 with invalidation 95.",
-        "contradictory_evidence": ["Momentum could stall before TP1."],
+        "grounded_thesis": "BTCUSDT remains WATCH pending confirmation.",
+        "contradictory_evidence": ["Momentum could stall before the target."],
         "uncertainty_notes": ["Account context is locked."],
-        "failure_scenarios": ["Break below 95 invalidates setup."],
+        "failure_scenarios": ["A break below the hard stop invalidates the setup."],
         "conditional_playbook": "Monitor manual trigger confirmation.",
         "referenced_numbers": [{"field": "hard_stop", "value": "95"}],
     }
@@ -477,8 +500,11 @@ def test_event_advisory_v2_verifier_rejections_and_owner_fallback_delivery(priva
 
     assert bus.publish([watch_event], now_ms=NOW) == {watch_event.event_id: "ENQUEUED"}
     gate = EventAdvisoryGate(bus, policy, FailingBackend())
-    res = gate.run_one_v2(clock_ms=lambda: NOW, load_card=lambda _: (watch_card, watch_ctx))
-    assert res["status"] == "REJECTED" and res["reason"] == "BACKEND_ERROR"
+    res = gate.run_one_v2(
+        clock_ms=lambda: NOW, load_card=lambda _: (watch_card, watch_ctx),
+        load_context=lambda *_: _assessment(watch_card, watch_ctx),
+    )
+    assert res["status"] == "READY_FOR_DELIVERY" and res["reason"] == "BACKEND_ERROR"
     assert res["delivery_label"] == DELIVERY_LABEL_FALLBACK
     assert res["card_a_delivery_ready"] is True
     assert res["card_b"] is None
@@ -492,7 +518,8 @@ def test_event_advisory_v2_verifier_rejections_and_owner_fallback_delivery(priva
 # ---------------------------------------------------------------------------
 
 @contextmanager
-def _open_orders_venue(leaf, clock, *, normal_orders, algo_orders=None, algo_status=200, normal_status=200):
+def _open_orders_venue(leaf, clock, *, normal_orders, algo_orders=None, algo_status=200, normal_status=200,
+                        account_responses=None):
     calls, signatures = [], []
     private = {"uid": UID_MARKER, "apiKey": KEY, "apiSecret": SECRET, "email": EMAIL_MARKER}
 
@@ -524,6 +551,9 @@ def _open_orders_venue(leaf, clock, *, normal_orders, algo_orders=None, algo_sta
                 elif route == layer2.OPEN_ALGO_ORDERS:
                     code = algo_status
                     body = [row | private for row in (algo_orders or [])] if code == 200 else {"code": -1100, "msg": "unsupported"}
+                elif account_responses is not None and route in account_responses:
+                    response = account_responses[route]
+                    body = response | private if type(response) is dict else [row | private for row in response]
                 else:
                     code = 404
                     body = {"msg": "unknown"}
@@ -560,12 +590,12 @@ def test_layer2_open_orders_get_only_normal_algo_and_rejection_of_layer3(private
             creds.sign(forbidden, method="GET", timestamp=NOW)
 
     normal_rows = [{
-        "orderId": 1001, "symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET",
+        "positionSide": "BOTH", "executedQty": "0", "orderId": 1001, "symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET",
         "reduceOnly": True, "price": "0", "stopPrice": "95.5", "origQty": "0.5",
         "status": "NEW", "updateTime": NOW - 500,
     }]
     algo_rows = [{
-        "algoId": "algo_2002", "symbol": "DOGEUSDT", "side": "SELL", "orderType": "STOP_MARKET",
+        "positionSide": "BOTH", "algoId": "algo_2002", "symbol": "DOGEUSDT", "side": "SELL", "orderType": "STOP_MARKET",
         "closePosition": True, "price": "0", "triggerPrice": "0.18", "quantity": "0",
         "algoStatus": "WORKING", "updateTime": NOW - 400,
     }]
@@ -581,7 +611,8 @@ def test_layer2_open_orders_get_only_normal_algo_and_rejection_of_layer3(private
     by_sym = {o.symbol: o for o in snap.orders}
     assert validate_open_order_snapshot_v1(by_sym["BTCUSDT"].to_json_object()) == by_sym["BTCUSDT"]
     assert by_sym["BTCUSDT"].category == "NORMAL" and by_sym["BTCUSDT"].stop_price == "95.5"
-    assert by_sym["DOGEUSDT"].category == "ALGO" and by_sym["DOGEUSDT"].stop_price == "0.18" and by_sym["DOGEUSDT"].reduce_only is True
+    assert by_sym["DOGEUSDT"].category == "ALGO" and by_sym["DOGEUSDT"].stop_price == "0.18" and by_sym["DOGEUSDT"].close_position is True
+    assert by_sym["DOGEUSDT"].reduce_only is False
     assert_no_secrets(snap.to_json_object(), sigs)
 
     # 2) Algo endpoint returning HTTP 404 -> algo_orders_status="UNSUPPORTED" (never fabricated as OK!)
@@ -627,9 +658,11 @@ def test_position_guardian_full_portfolio_protection_unknown_and_llm_bypass(priv
 
     btc_normal_stop = OpenOrderSnapshotV1(
         "norm-1", "BTCUSDT", "SELL", "STOP_MARKET", "NORMAL", True, None, "95", "1", "NEW", utc_timestamp(NOW),
+        "LONG", "0", "1", False,
     )
     doge_algo_stop = OpenOrderSnapshotV1(
         "algo-1", "DOGEUSDT", "SELL", "STOP_MARKET", "ALGO", True, None, "0.198", "10000", "WORKING", utc_timestamp(NOW),
+        "LONG", "0", "10000", False,
     )
 
     # 1) Complete observability (NORMAL=OK, ALGO=OK): detects missing stop on off-universe PEPEUSDT,
@@ -654,7 +687,7 @@ def test_position_guardian_full_portfolio_protection_unknown_and_llm_bypass(priv
     assert by_sym_status["BTCUSDT"].structural_context_reused is True
     assert by_sym_status["DOGEUSDT"].is_off_universe is True and by_sym_status["DOGEUSDT"].protection_status == "EXCHANGE_PROTECTED"
     assert by_sym_status["DOGEUSDT"].exchange_observed_categories == ("ALGO",)
-    assert by_sym_status["PEPEUSDT"].is_off_universe is True and by_sym_status["PEPEUSDT"].protection_status == "UNPROTECTED_OBSERVED"
+    assert by_sym_status["PEPEUSDT"].is_off_universe is True and by_sym_status["PEPEUSDT"].protection_status == "UNPROTECTED"
 
     alert_pairs = {(a.symbol, a.alert_type) for a in report.alerts}
     assert ("BTCUSDT", "STOP_LOSS_PROXIMITY") in alert_pairs
@@ -691,7 +724,9 @@ def test_position_guardian_full_portfolio_protection_unknown_and_llm_bypass(priv
 
     gate = EventAdvisoryGate(bus, EventAdvisoryPolicy(enabled=True, advisory_version="v2"), ForbiddenBackend())
     pepe_alert = next(a for a in report.alerts if a.symbol == "PEPEUSDT" and a.alert_type == "MISSING_PROTECTIVE_STOP")
-    emitted = gate.run_one_v2(clock_ms=lambda: NOW, load_card=lambda _: None, critical_alert=pepe_alert)
+    emitted = gate.run_one_v2(
+        clock_ms=lambda: NOW, load_card=lambda _: None, critical_alert=pepe_alert, delivery_authorized=True,
+    )
     assert backend_called is False
     assert emitted["bypass_llm"] is True
     assert emitted["delivery_label"] == DELIVERY_LABEL_NO_LLM
@@ -720,10 +755,11 @@ def test_w2b1_edge_cases_margin_leverage_liq_timeout_budget_and_layer2_guards(pr
     off_pos = _pos("AVAXUSDT", "-100", "25", "25", "-2500", side="SHORT")
     off_stop = OpenOrderSnapshotV1(
         "s-1", "AVAXUSDT", "BUY", "STOP_MARKET", "NORMAL", True, None, "25.2", "100", "NEW", utc_timestamp(NOW),
+        "SHORT", "0", "100", False,
     )
-    lev_limited = size_position_fixed_r(
+    lev_limited = _size(
         account=tight_acct, positions=(off_pos,), symbol="ETHUSDT", direction="SHORT",
-        entry_price="100", stop_price="100.5", instrument=instrument, policy=policy, open_orders=(off_stop,),
+        entry_price="100", stop_price="100.5", instrument=instrument, policy=policy, open_orders=_orders(off_stop),
     )
     assert lev_limited.status == "OK"
     assert lev_limited.binding_constraint in ("LEVERAGE_CAP", "AVAILABLE_MARGIN", "LIQUIDATION_BUFFER")
@@ -731,7 +767,7 @@ def test_w2b1_edge_cases_margin_leverage_liq_timeout_budget_and_layer2_guards(pr
 
     # Min notional failure returns SIZING_UNAVAILABLE cleanly
     tiny_acct = _fresh_account(equity="100", available="100", initial="0", gross="0", net="0", lev="0", count=0)
-    below_min = size_position_fixed_r(
+    below_min = _size(
         account=tiny_acct, positions=(), symbol="ETHUSDT", direction="SHORT",
         entry_price="100", stop_price="120", instrument=instrument, policy=OwnerRiskPolicy(),
     )
@@ -756,6 +792,7 @@ def test_w2b1_edge_cases_margin_leverage_liq_timeout_budget_and_layer2_guards(pr
     )
     res_timeout = EventAdvisoryGate(bus, p_cap1, TimeoutBackend()).run_one_v2(
         clock_ms=lambda: NOW, load_card=lambda _: (c1, ctx1),
+        load_context=lambda *_: _assessment(c1, ctx1),
     )
     assert res_timeout["reason"] == "BACKEND_TIMEOUT"
     assert res_timeout["delivery_label"] == DELIVERY_LABEL_FALLBACK
@@ -768,6 +805,7 @@ def test_w2b1_edge_cases_margin_leverage_liq_timeout_budget_and_layer2_guards(pr
     assert bus.publish([e2], now_ms=NOW) == {e2.event_id: "ENQUEUED"}
     res_cap = EventAdvisoryGate(bus, p_cap1, FixtureAdvisoryV2Backend()).run_one_v2(
         clock_ms=lambda: NOW, load_card=lambda _: (c2, ctx2),
+        load_context=lambda *_: _assessment(c2, ctx2),
     )
     assert res_cap["reason"] == "DAILY_CAP"
     assert res_cap["delivery_label"] == DELIVERY_LABEL_FALLBACK

@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 import json
 import re
 from typing import Literal, Protocol
+from unicodedata import normalize
 
 from quant_core.account_context import AccountRiskSnapshotV1, OpenOrderSnapshotV1, PositionSnapshotV1
 from quant_core.model import digest, encode
@@ -18,6 +19,7 @@ from quant_core.portfolio_risk import PositionSizingV1
 from quant_transport.routes import is_symbol
 
 from .context_reader import parse_strict_json
+from .review_privacy import redact_untrusted_text
 
 ADVISORY_SCHEMA = "QUANT_EVENT_ADVISORY_V1"
 FIXTURE_MODEL = "fixture-v1"
@@ -268,18 +270,6 @@ VERIFICATION_STATUSES_V2 = ("VERIFIED", "REJECTED_FALLBACK", "BYPASSED_CRITICAL"
 FALLBACK_THESIS_V2 = "LLM advisory unavailable; refer to the deterministic Core Card A."
 FALLBACK_PLAYBOOK_V2 = "Review deterministic Core levels manually; no automated execution."
 
-_SECRET_KEY_RE = re.compile(
-    r"(?:api[_-]?key|api[_-]?secret|secret|signature|token|bearer|password|passwd|"
-    r"auth(?:orization)?|private[_-]?key|credential|cookie|session[_-]?id|"
-    r"account[_-]?uid|user[_-]?id|^uid$|email|phone)",
-    re.IGNORECASE,
-)
-_SECRET_VALUE_RE = re.compile(
-    r"(?:sk-[A-Za-z0-9_-]{4,}|X-MBX-APIKEY|signature=[0-9a-f]{16,}|Bearer\s+\S+|"
-    r"\buid\s*[:=]\s*\S+|\bfixture_secret\S*|\bfixture_public\S*|"
-    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})",
-    re.IGNORECASE,
-)
 _COMMAND_RE = re.compile(
     r"(?:\b(?:place|submit|execute|send|fire|trigger)\b.{0,24}\b(?:market|limit|stop)?\s*"
     r"(?:buy|sell|long|short|order|trade)\b|"
@@ -287,14 +277,20 @@ _COMMAND_RE = re.compile(
     r"\bauto[- ]?trad|\bexecute\s+immediately\b|INTENDED_ACTION)",
     re.IGNORECASE,
 )
+# Core market_status is authoritative. These lexical checks cannot formally
+# verify the meaning of unrestricted or multilingual model prose.
 _PROMOTION_RE = re.compile(
-    r"(?:\b(?:promote|promoted|upgrade|upgraded|elevate|elevated)\s+(?:to\s+)?EXECUTABLE\b|"
-    r"\b(?:is\s+now|now|status\s*[:=]\s*|market_status\s*[:=]\s*)EXECUTABLE\b|"
-    r"\btreat\s+(?:this\s+)?as\s+EXECUTABLE\b)",
+    r"EXECUTABLE|可执行|可執行|立即(?:交易|下单|下單)|ejecutable|exécutable|ausführbar",
     re.IGNORECASE,
 )
-# Matches numeric literals while letting us inspect surrounding token context.
-_PROSE_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])([+-]?\d+(?:\.\d+)?)(%?)(?![A-Za-z0-9_])")
+_BUSINESS_DECIMAL = re.compile(r"-?[0-9]{1,30}(?:\.[0-9]{1,30})?")
+_NUMBER_WORD = re.compile(
+    r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|"
+    r"ninety|hundred|thousand|million|billion)\b",
+    re.IGNORECASE,
+)
+_ORDER_REFERENCE_ID = re.compile(r"(?:[0-9]{1,24}|[A-Za-z0-9_-]{1,31})")
 
 
 def _dec_or_none(value: object) -> Decimal | None:
@@ -304,49 +300,13 @@ def _dec_or_none(value: object) -> Decimal | None:
         return value if value.is_finite() else None
     if type(value) is int:
         return Decimal(value)
-    if type(value) is str:
+    if type(value) is str and _BUSINESS_DECIMAL.fullmatch(value):
         try:
             d = Decimal(value)
             return d if d.is_finite() else None
         except InvalidOperation:
             return None
     return None
-
-
-def _contains_secret(text: str, *, allow_hashes: frozenset[str] = frozenset()) -> bool:
-    if _SECRET_VALUE_RE.search(text) is not None or _SECRET_MARKER.search(text) is not None:
-        return True
-    # Block unexpected 64-hex digests (potential HMAC signatures/keys) not in allowlist.
-    for match in re.finditer(r"\b[0-9a-f]{64}\b", text):
-        if match.group(0) not in allow_hashes:
-            return True
-    return False
-
-
-def sanitize_disclosure_payload(value: object, *, _depth: int = 0) -> object:
-    """Strip secret/private keys and redact secret patterns while preserving non-secret context."""
-    if _depth > 12:
-        return "[TRUNCATED]"
-    if value is None or type(value) in (bool, int):
-        return value
-    if isinstance(value, Decimal):
-        return format(value, "f")
-    if type(value) is str:
-        if _SECRET_VALUE_RE.search(value) is not None:
-            return "[REDACTED]"
-        return value
-    if isinstance(value, Mapping):
-        cleaned = {}
-        for k, v in value.items():
-            if type(k) is not str:
-                continue
-            if _SECRET_KEY_RE.search(k) is not None:
-                continue
-            cleaned[k] = sanitize_disclosure_payload(v, _depth=_depth + 1)
-        return cleaned
-    if isinstance(value, (list, tuple)):
-        return [sanitize_disclosure_payload(item, _depth=_depth + 1) for item in value]
-    return "[REDACTED]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -428,13 +388,13 @@ class EventAdvisoryV2:
         elif self.verification_status == "BYPASSED_CRITICAL":
             if self.delivery_label != DELIVERY_LABEL_CRITICAL_BYPASS or self.routing_tier != "ZERO":
                 raise ValueError("INVALID_ADVISORY_V2_LABEL")
-        allow_hashes = frozenset({self.event_id, self.source_card_id, self.source_publication_sha256})
         all_texts = (
             self.grounded_thesis, self.conditional_playbook,
             *self.contradictory_evidence, *self.uncertainty_notes, *self.failure_scenarios,
         )
         for text in all_texts:
-            if _contains_secret(text, allow_hashes=allow_hashes):
+            text = normalize("NFKC", text)
+            if redact_untrusted_text(text) != text or _SECRET_MARKER.search(text):
                 raise ValueError("ADVISORY_V2_SECRET_LEAK")
             if _COMMAND_RE.search(text) is not None:
                 raise ValueError("ADVISORY_V2_TRADE_COMMAND")
@@ -590,6 +550,8 @@ def build_authoritative_numbers(
     def put(name: str, raw: object) -> None:
         d = _dec_or_none(raw)
         if d is not None:
+            if name in registry:
+                raise ValueError("ADVISORY_V2_DUPLICATE_NUMBER_FIELD")
             registry[name] = d
 
     put("bid_price", event.market.bid_price)
@@ -619,7 +581,7 @@ def build_authoritative_numbers(
             put(key, getattr(account_risk, key))
 
     for pos in positions:
-        prefix = f"pos.{pos.symbol}"
+        prefix = f"pos.{pos.symbol}.{pos.side}"
         put(f"{prefix}.position_qty", pos.position_qty)
         put(f"{prefix}.entry_price", pos.entry_price)
         put(f"{prefix}.mark_price", pos.mark_price)
@@ -628,12 +590,16 @@ def build_authoritative_numbers(
         put(f"{prefix}.liquidation_price", pos.liquidation_price)
 
     for order in open_orders:
-        prefix = f"order.{order.order_id}"
+        if not _ORDER_REFERENCE_ID.fullmatch(order.order_id):
+            continue
+        prefix = f"order.{order.category}.{order.order_id}"
         put(f"{prefix}.price", order.price)
         put(f"{prefix}.stop_price", order.stop_price)
         put(f"{prefix}.orig_qty", order.orig_qty)
+        put(f"{prefix}.executed_qty", order.executed_qty)
+        put(f"{prefix}.remaining_qty", order.remaining_qty)
 
-    if sizing is not None and sizing.status == "OK":
+    if type(sizing) is PositionSizingV1 and sizing.status == "OK":
         for key in ("quantity", "notional_usdt", "actual_risk_usdt", "effective_risk_budget_usdt",
                     "per_trade_budget_usdt", "existing_portfolio_risk_usdt",
                     "remaining_portfolio_risk_budget_usdt", "correlated_cluster_budget_usdt",
@@ -657,39 +623,84 @@ def advisory_prompt_v2(
     sizing: PositionSizingV1 | None = None,
     journal_notes: Sequence[str] = (),
 ) -> bytes:
-    """Build sanitized open-language grounded prompt payload (full non-secret context, zero secrets/UIDs)."""
+    """Project only typed business facts. Never serialize raw Card A or its sidecar."""
+    if (type(event) is not CandidateEventV1 or type(account) is not AccountContextV1 or tier not in ROUTING_TIERS
+            or (assessment is not None and type(assessment) is not OpportunityAssessmentV1)
+            or (account_risk is not None and type(account_risk) is not AccountRiskSnapshotV1)
+            or any(type(row) is not PositionSnapshotV1 for row in positions)
+            or any(type(row) is not OpenOrderSnapshotV1 for row in open_orders)
+            or (sizing is not None and type(sizing) is not PositionSizingV1)):
+        raise ValueError("ADVISORY_CONTEXT_INVALID")
     auth_nums = build_authoritative_numbers(
         event, card=card, assessment=assessment, account_risk=account_risk,
         positions=positions, open_orders=open_orders, sizing=sizing,
     )
-    account_facts = (
-        account.to_json_object() if account.status == "FRESH"
-        else {"status": account.status, "as_of_utc": account.as_of_utc}
-    )
+    raw_plan = card.get("plan") if isinstance(card, Mapping) else None
+    direction = raw_plan.get("direction") if isinstance(raw_plan, Mapping) else None
     payload = {
         "schema": ADVISORY_V2_SCHEMA,
         "routing_tier": tier,
         "instruction": (
-            "Return one strict JSON object with keys: event_id, core_market_status, grounded_thesis, "
-            "contradictory_evidence, uncertainty_notes, failure_scenarios, conditional_playbook, referenced_numbers. "
-            "Use open language grounded strictly in the supplied evidence. Cite only exact authoritative_numbers. "
-            "Never alter Core prices, sizing, or market_status; never promote NO_SETUP or WATCH to EXECUTABLE; "
-            "never issue trade execution commands; never output secrets or account identifiers."
-            + (" STRONG tier requires explicit counterarguments and failure scenarios." if tier == "STRONG" else "")
+            "Return one JSON object with event_id, core_market_status, grounded_thesis, contradictory_evidence, "
+            "uncertainty_notes, failure_scenarios, conditional_playbook, referenced_numbers. "
+            "Prose must omit numbers, trading commands, status upgrades and private data. "
+            "Cite exact field/value pairs only in referenced_numbers. Core market_status is authoritative."
+            + (" STRONG requires contradictory evidence and failure scenarios." if tier == "STRONG" else "")
         ),
-        "event": event.to_json_object(),
-        "card": sanitize_disclosure_payload(card) if card is not None else None,
-        "market_context": sanitize_disclosure_payload(market_context) if market_context is not None else None,
-        "assessment": assessment.to_json_object() if assessment is not None else None,
-        "account_context": account_facts,
+        "event": event.to_json_object() | {"strategy": redact_untrusted_text(event.strategy)},
+        "card": {"direction": direction if direction in ("LONG", "SHORT") else None},
+        # The event's typed Radar snapshot is already bound to the sidecar.
+        "market_context": asdict(event.radar) if market_context is not None else None,
+        "assessment": (
+            {"admitted": assessment.admitted, "rank": assessment.rank, "soft_score": assessment.soft_score,
+             "rr_net_of_cost": assessment.rr_net_of_cost} if assessment is not None else None
+        ),
+        "account_context": (
+            account.to_json_object() if account.status == "FRESH"
+            else {"status": account.status, "as_of_utc": account.as_of_utc}
+        ),
         "account_risk": asdict(account_risk) if account_risk is not None else None,
         "positions": [asdict(pos) for pos in positions],
-        "open_orders": [order.to_json_object() for order in open_orders],
-        "sizing": sizing.to_json_object() if sizing is not None else None,
-        "journal_notes": sanitize_disclosure_payload(list(journal_notes)),
+        "open_orders": [
+            order.to_json_object() | {
+                "order_type": redact_untrusted_text(order.order_type),
+                "status": redact_untrusted_text(order.status),
+            }
+            for order in open_orders if _ORDER_REFERENCE_ID.fullmatch(order.order_id)
+        ],
+        "sizing": (
+            {
+                "status": sizing.status if sizing.status in ("OK", "SIZING_UNAVAILABLE") else None,
+                **{key.removeprefix("sizing."): format(value, "f") for key, value in auth_nums.items()
+                   if key.startswith("sizing.")},
+            }
+            if sizing is not None else None
+        ),
+        "journal_notes": [
+            redact_untrusted_text(normalize("NFKC", note)) for note in journal_notes[:8]
+            if type(note) is str and len(note) <= 2000
+        ],
         "authoritative_numbers": {k: format(v, "f") for k, v in sorted(auth_nums.items())},
     }
-    return encode(sanitize_disclosure_payload(payload)).encode("utf-8")
+    return encode(payload).encode("utf-8")
+
+
+class NativeHermesAdvisoryBackend:
+    """Bind a single-turn native Hermes invocation supplied by its authorized host.
+
+    The host owns the provider session, permissions and budget. This adapter
+    neither starts an agent loop nor initializes a service or credentials.
+    """
+
+    def __init__(self, invoke):
+        self._invoke = invoke
+
+    def generate(self, prompt: bytes, *, model_requested: str, max_input_tokens: int,
+                 max_output_tokens: int, timeout_ms: int) -> BackendReply:
+        return self._invoke(
+            prompt, model_requested=model_requested, max_input_tokens=max_input_tokens,
+            max_output_tokens=max_output_tokens, timeout_ms=timeout_ms,
+        )
 
 
 class FixtureAdvisoryV2Backend:
@@ -712,21 +723,15 @@ class FixtureAdvisoryV2Backend:
             if preferred in auth:
                 refs.append({"field": preferred, "value": auth[preferred]})
 
-        mark_frag = f" around mark {auth['mark_price']}" if "mark_price" in auth else ""
-        stop_frag = f" with invalidation at {auth['hard_stop']}" if "hard_stop" in auth else ""
-        qty_frag = f" and Fixed-R qty {auth['sizing.quantity']}" if "sizing.quantity" in auth else ""
-
-        thesis = f"Core reports {symbol} as {status}{mark_frag}{stop_frag}{qty_frag}."
-        contradictory = [
-            f"Regime ({event['radar'].get('regime') or 'UNAVAILABLE'}) and orderflow sweep may oppose continuation."
-        ]
+        thesis = f"Core reports {symbol} as {status}."
+        contradictory = ["The higher timeframe regime and orderflow may oppose continuation."]
         if tier == "STRONG":
             contradictory.append("Multi-factor conflict or portfolio exposure requires heightened scrutiny before any review.")
         uncertainty = [
             f"Account snapshot is {req['account_context']['status']}; observations remain point-in-time.",
         ]
         failures = [
-            f"Break beyond invalidation{stop_frag} or stale source data voids the thesis.",
+            "A break beyond invalidation or stale source data voids the thesis.",
         ]
         if tier == "STRONG":
             failures.append("Correlated directional drawdown across open positions can compress remaining risk budget.")
@@ -813,23 +818,14 @@ def fallback_advisory_v2(
     )
 
 
-def _check_prose_numbers_bound(texts: Sequence[str], authoritative_numbers: Mapping[str, Decimal]) -> None:
-    allowed_values = set(authoritative_numbers.values())
-    allowed_pcts = {val * Decimal(100) for val in allowed_values}
+def _check_non_numeric_prose(texts: Sequence[str], symbol: str) -> None:
+    # Field binding and units are carried only by structured references.
+    symbol_token = re.compile(rf"(?<!\w){re.escape(symbol)}(?!\w)", re.IGNORECASE)
     for text in texts:
-        for match in _PROSE_NUM_RE.finditer(text):
-            raw_num, pct_sign = match.group(1), match.group(2)
-            # Allow timeframe/ordinal tokens immediately followed by m/h/d/w? Regex already excluded [A-Za-z0-9_],
-            # so "4H", "15m", "TP1" are NOT matched; only standalone numbers like "95000" or "2%" match!
-            dec_val = _dec_or_none(raw_num)
-            if dec_val is None:
-                continue
-            if pct_sign:
-                if dec_val in allowed_values or dec_val in allowed_pcts:
-                    continue
-                raise ValueError("ADVISORY_V2_PROSE_NUMBER_UNBOUND")
-            if dec_val not in allowed_values and dec_val.copy_abs() not in allowed_values:
-                raise ValueError("ADVISORY_V2_PROSE_NUMBER_UNBOUND")
+        normalized = symbol_token.sub("", normalize("NFKC", text))
+        if (any(char.isnumeric() for char in normalized) or "%" in normalized
+                or _NUMBER_WORD.search(normalized) is not None):
+            raise ValueError("ADVISORY_V2_PROSE_NUMBER_UNBOUND")
 
 
 def verify_advisory_v2(
@@ -848,7 +844,10 @@ def verify_advisory_v2(
             or not 0 < len(reply.output) <= max_output_tokens
             or reply.model_executed not in (None, model_requested, UNKNOWN_MODEL)):
         raise ValueError("INVALID_ADVISORY_V2_REPLY")
-    output = parse_strict_json(reply.output)
+    try:
+        output = parse_strict_json(reply.output)
+    except ValueError:
+        raise ValueError("ADVISORY_V2_INVALID_JSON") from None
     expected_keys = {
         "event_id", "core_market_status", "grounded_thesis", "contradictory_evidence",
         "uncertainty_notes", "failure_scenarios", "conditional_playbook", "referenced_numbers",
@@ -870,7 +869,7 @@ def verify_advisory_v2(
             raise ValueError("ADVISORY_V2_UNKNOWN_NUMBER_FIELD")
         if Decimal(ref.value) != authoritative_numbers[ref.field]:
             raise ValueError("ADVISORY_V2_NUMBER_VALUE_TAMPERED")
-        refs.append(ref)
+        refs.append(NumericReferenceV2(ref.field, format(authoritative_numbers[ref.field], "f")))
 
     for key in ("contradictory_evidence", "uncertainty_notes", "failure_scenarios"):
         if type(output[key]) is not list:
@@ -885,7 +884,7 @@ def verify_advisory_v2(
     ]
     if any(type(item) is not str for item in all_prose):
         raise ValueError("ADVISORY_V2_TEXT_INVALID")
-    _check_prose_numbers_bound(all_prose, authoritative_numbers)
+    _check_non_numeric_prose(all_prose, event.symbol)
 
     advisory = _make_advisory_v2(
         event,
