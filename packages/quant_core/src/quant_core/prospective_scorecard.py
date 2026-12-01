@@ -1,5 +1,6 @@
 """Local deterministic samples, causal completion, and separate actual trades."""
 
+from collections.abc import Mapping
 from contextlib import closing, contextmanager
 from dataclasses import astuple, dataclass
 from decimal import Decimal, InvalidOperation, localcontext
@@ -14,6 +15,13 @@ from .collection_planner import completed_end
 from .model import digest
 from .monitoring_contracts import utc_milliseconds, utc_timestamp
 from .review_storage import review_db
+from .regime_router import SHADOW_STRATEGY_IDS
+from .shadow_strategies import SHADOW_SIGNAL_REASON
+from .strategy_journal_v2 import (
+    TERMINAL_COMPLETED_CYCLE_STATUSES,
+    CycleReceiptReaderV2,
+    StrategyJournalV2Reader,
+)
 
 _APP_ID = 0x51573253
 _SHA = re.compile(r"[0-9a-f]{64}")
@@ -102,6 +110,10 @@ class ProspectiveSignal:
                        for price in (self.entry_price, self.invalidation_price, self.target_price))
         fee = _amount(self.fee_bps, optional=self.market_status == "WATCH")
         _check(fee is None or fee >= 0, "SCORECARD_FEE")
+        if self.strategy_id in SHADOW_STRATEGY_IDS:
+            _check(self.eligibility_reason == SHADOW_SIGNAL_REASON and self.market_status == "WATCH"
+                   and prices[0] is not None and prices[2] is fee is None,
+                   "SCORECARD_SHADOW_SIGNAL_FIELDS")
         if self.market_status == "EXECUTABLE":
             entry, invalidation, target = prices
             _check(invalidation < entry < target if self.direction == "LONG" else target < entry < invalidation,
@@ -225,17 +237,68 @@ class ProspectiveScorecard:
         signals = tuple(signal for card in cards if (signal := ProspectiveSignal.from_card(card, tick_ms)) is not None)
         return self.capture(signals)
 
+    def capture_shadow_cycle(self, receipt_path: Path, *, cycle_id: str) -> int:
+        """Capture immutable Wave II-C observations from a verified completed S9 cycle."""
+        receipt = CycleReceiptReaderV2(receipt_path).latest_for_cycle(cycle_id)
+        if (receipt is None or receipt["status"] not in TERMINAL_COMPLETED_CYCLE_STATUSES
+                or receipt["publication_suppressed"]):
+            return 0
+        boundary = receipt["boundary_identity"]
+        signals = []
+        for outcome in receipt["shadow_outcomes"]:
+            if (outcome["strategy_id"] not in SHADOW_STRATEGY_IDS or outcome["status"] != "WATCH"
+                    or outcome["reason"] != SHADOW_SIGNAL_REASON):
+                continue
+            card_id = outcome["card_id"]
+            _check(_matches(card_id, _SHA) and card_id not in receipt["production_card_ids_deduped"],
+                   "SCORECARD_SHADOW_RECEIPT")
+            card = StrategyJournalV2Reader(Path(outcome["journal_path"])).card(card_id)
+            _check(card is not None
+                   and (card["strategy_id"], card["spec_sha256"], card["symbol"]) ==
+                   (outcome["strategy_id"], outcome["spec_sha256"], outcome["symbol"])
+                   and card["journal_lane"] == "SHADOW"
+                   and card["observation_mode"] == "SHADOW_OBSERVATION"
+                   and card["governance_ceiling"] == "SHADOW_ONLY"
+                   and any(
+                       (slot["strategy_id"], slot["strategy_version"], slot["spec_sha256"], slot["code_sha256"])
+                       == (card["strategy_id"], card["strategy_version"], card["spec_sha256"], card["code_sha256"])
+                       and card["symbol"] in slot["symbols"]
+                       for slot in boundary["shadow_identities"]
+                   )
+                   and card["market_status"] == "WATCH"
+                   and card["reasons"] == [SHADOW_SIGNAL_REASON]
+                   and card["evaluated_ms"] == boundary["cycle_ms"]
+                   and card["bar_cutoff_ms"] == boundary["bar_cutoff_ms"]
+                   and card["generation_id"] == boundary["generation_id"]
+                   and card["evidence_sha256"] == boundary["source_publication_sha256"],
+                   "SCORECARD_SHADOW_CARD")
+            signal = card["diagnostics"]["shadow_signal"]
+            trigger = signal["trigger_close_ms"]
+            _check(type(trigger) is int and trigger == completed_end("5m", card["bar_cutoff_ms"])
+                   and 0 <= card["evaluated_ms"] - trigger < INTERVALS["5m"]
+                   and signal["expiry_ms"] == trigger + INTERVALS["4h"],
+                   "SCORECARD_SHADOW_SIGNAL_CLOCK")
+            signals.append(ProspectiveSignal(
+                digest([card_id, card["evidence_sha256"], trigger]),
+                card["symbol"], utc_timestamp(trigger), card_id, card["evidence_sha256"],
+                card["strategy_id"], "WATCH", signal["direction"], signal["reference_price"],
+                signal["invalidation_price"], None, None, utc_timestamp(signal["expiry_ms"]),
+                utc_timestamp(card["evaluated_ms"]), SHADOW_SIGNAL_REASON,
+            ))
+        return self.capture(signals) if signals else 0
+
     def complete(self, sample_id, outcome: CausalOutcome):
         with self._write() as db:
             row = db.execute(
-                f"SELECT created_utc,expiry_utc,entry_price,{','.join(OUTCOME_FIELDS)} FROM {SIGNALS} WHERE sample_id=?",
+                f"SELECT created_utc,expiry_utc,entry_price,eligibility_reason,{','.join(OUTCOME_FIELDS)} FROM {SIGNALS} WHERE sample_id=?",
                 (sample_id,),
             ).fetchone()
             _check(row is not None, "SCORECARD_SIGNAL_UNKNOWN")
-            created, expires, entry, *prior = row
+            created, expires, entry, reason, *prior = row
             _check(outcome.completed_utc > created
                    and (outcome.outcome_status != "EXPIRED" or outcome.completed_utc >= expires)
-                   and (entry is not None or outcome.mfe_bps is outcome.hypothetical_net_return_bps is None),
+                   and (entry is not None or outcome.mfe_bps is outcome.hypothetical_net_return_bps is None)
+                   and (reason != SHADOW_SIGNAL_REASON or outcome.hypothetical_net_return_bps is None),
                    "SCORECARD_OUTCOME_CAUSAL_ORDER")
             values = astuple(outcome)
             if prior[0] != "PENDING":
@@ -250,19 +313,22 @@ class ProspectiveScorecard:
         observed = utc_timestamp(observed_ms)
         with self._write() as db:
             pending = db.execute(
-                f"""SELECT sample_id,symbol,direction,entry_price,invalidation_price,target_price,created_utc,expiry_utc
+                f"""SELECT sample_id,symbol,direction,entry_price,invalidation_price,target_price,created_utc,expiry_utc,eligibility_reason
                     FROM {SIGNALS} WHERE outcome_status='PENDING' AND expiry_utc<=?
                     ORDER BY expiry_utc,sample_id LIMIT 512""", (observed,),
             ).fetchall()
         loaded = {}
         count = 0
-        for sample, symbol, direction, entry, stop, target, created, expires in pending:
+        for sample, symbol, direction, entry, stop, target, created, expires, reason in pending:
             if entry is not None and symbol not in loaded:
                 bars = load_bars(symbol)
                 loaded[symbol] = tuple(bars) if bars is not None else None
             if entry is not None and loaded[symbol] is None:
                 continue
-            outcome = _observe_window(direction, entry, stop, target, created, expires, observed, loaded.get(symbol, ()))
+            outcome = _observe_window(
+                direction, entry, stop, target, created, expires, observed, loaded.get(symbol, ()),
+                shadow_symbol=symbol if reason == SHADOW_SIGNAL_REASON else None,
+            )
             count += self.complete(sample, outcome)
         return count
 
@@ -282,13 +348,41 @@ class ProspectiveScorecard:
     def reconcile(self, trade: ActualTrade):
         with self._write() as db:
             if trade.linked_sample_id is not None:
-                link = db.execute(f"SELECT symbol,direction FROM {SIGNALS} WHERE sample_id=?",
-                                  (trade.linked_sample_id,)).fetchone()
+                link = db.execute(
+                    f"SELECT symbol,direction FROM {SIGNALS} WHERE sample_id=? AND eligibility_reason<>?",
+                    (trade.linked_sample_id, SHADOW_SIGNAL_REASON),
+                ).fetchone()
                 _check(link == (trade.symbol, trade.side), "SCORECARD_TRADE_LINK")
             return self._insert(db, TRADES, TRADE_FIELDS, astuple(trade))
 
 
-def _observe_window(direction, entry, stop, target, created, expires, observed, bars):
+def _observable_shadow_bars(bars, first, end, observed_ms, symbol):
+    visible = {}
+    duplicates = set()
+    for bar in bars:
+        source = getattr(bar, "source", {})
+        source = source if isinstance(source, Mapping) else {}
+        opened = getattr(bar, "open_ms", None)
+        closed = getattr(bar, "close_ms", getattr(bar, "end_ms", None))
+        available = getattr(bar, "available_ms", source.get("source_available_venue_ms"))
+        high, low = getattr(bar, "high", None), getattr(bar, "low", None)
+        if (type(opened) is int and first <= opened < end and closed == opened + INTERVALS["5m"]
+                and type(available) is int and closed <= available <= observed_ms
+                and getattr(bar, "symbol", symbol) == symbol and getattr(bar, "frame", "5m") == "5m"
+                and getattr(bar, "finalized", True) is True and getattr(bar, "is_final", True) is True
+                and source.get("finalized", True) is True
+                and source.get("finality", "COMPLETE") == "COMPLETE"
+                and isinstance(high, Decimal) and high.is_finite()
+                and isinstance(low, Decimal) and low.is_finite() and 0 < low <= high):
+            if opened in visible:
+                duplicates.add(opened)
+            visible[opened] = bar
+    for opened in duplicates:
+        visible.pop(opened)
+    return visible
+
+
+def _observe_window(direction, entry, stop, target, created, expires, observed, bars, *, shadow_symbol=None):
     width = INTERVALS["5m"]
     first = (utc_milliseconds(created) + width - 1) // width * width
     end = utc_milliseconds(expires) // width * width
@@ -297,7 +391,8 @@ def _observe_window(direction, entry, stop, target, created, expires, observed, 
     entry = Decimal(entry)
     stop = Decimal(stop) if stop is not None else None
     target = Decimal(target) if target is not None else None
-    selected = {bar.open_ms: bar for bar in bars if first <= bar.open_ms < end}
+    selected = (_observable_shadow_bars(bars, first, end, utc_milliseconds(observed), shadow_symbol)
+                if shadow_symbol else {bar.open_ms: bar for bar in bars if first <= bar.open_ms < end})
     mfe = mae = Decimal(0)
     sign = 1 if direction == "LONG" else -1
     ambiguous = False
@@ -305,7 +400,7 @@ def _observe_window(direction, entry, stop, target, created, expires, observed, 
         context.prec = 64
         for opened in range(first, end, width):
             bar = selected.get(opened)
-            if bar is None or bar.end_ms != opened + width:
+            if bar is None or getattr(bar, "close_ms", getattr(bar, "end_ms", None)) != opened + width:
                 return CausalOutcome("AMBIGUOUS", observed, None, None, None, "AMBIGUOUS_CAUSAL_PATH")
             favorable, adverse = (bar.high, bar.low) if sign > 0 else (bar.low, bar.high)
             mfe = max(mfe, sign * (favorable - entry) / entry * 10_000)

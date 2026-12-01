@@ -38,6 +38,18 @@ from .strategy_contracts import (
     require_version,
 )
 
+from .shadow_strategies import (
+    SQUEEZE_OI_SPEC,
+    SWEEP_RECLAIM_SPEC,
+    build_squeeze_oi,
+    build_sweep_reclaim,
+)
+
+_WAVE_IIC_ENTRIES = (
+    (SWEEP_RECLAIM_SPEC, build_sweep_reclaim),
+    (SQUEEZE_OI_SPEC, build_squeeze_oi),
+)
+
 SYNTHETIC_NOOP_ID = "SYNTHETIC_SHADOW_NOOP_V1"
 SYNTHETIC_NOOP_VERSION = "1"
 SYNTHETIC_NOOP_DEPENDENCY_FILES: tuple[str, ...] = (
@@ -161,10 +173,17 @@ class CatalogEntry:
                 and not self.is_synthetic_fixture,
                 "INVALID_LEGACY_B2_CATALOG_ENTRY",
             )
-        else:
-            # S9 P1 ships ONLY B2@1 as non-synthetic; all other entries MUST be synthetic fixtures.
+        elif not self.is_synthetic_fixture:
             require_contract(
-                self.is_synthetic_fixture and self.spec.strategy_id.startswith("SYNTHETIC_"),
+                any(self.spec == spec and self.factory is factory
+                    for spec, factory in _WAVE_IIC_ENTRIES)
+                and self.spec.governance_ceiling == "SHADOW_ONLY",
+                "UNAPPROVED_NON_SYNTHETIC_STRATEGY",
+                self.spec.strategy_id,
+            )
+        else:
+            require_contract(
+                self.spec.strategy_id.startswith("SYNTHETIC_"),
                 "UNAPPROVED_NON_SYNTHETIC_STRATEGY",
                 self.spec.strategy_id,
             )
@@ -384,7 +403,7 @@ class StrategyCatalog:
 
 
 def build_default_catalog() -> StrategyCatalog:
-    """Build the closed initial S9 catalog: B2@1 (sole ELIGIBLE_ALLOWED) + SYNTHETIC_SHADOW_NOOP_V1@1."""
+    """Build the default S9 catalog with B2 as the sole eligible strategy."""
     catalog = StrategyCatalog(
         (
             CatalogEntry(
@@ -399,6 +418,7 @@ def build_default_catalog() -> StrategyCatalog:
                 is_legacy_b2=False,
                 is_synthetic_fixture=True,
             ),
+            *(CatalogEntry(spec=spec, factory=factory) for spec, factory in _WAVE_IIC_ENTRIES),
         ),
         allow_synthetic_eligible_for_offline_test=False,
     )

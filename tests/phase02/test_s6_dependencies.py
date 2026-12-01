@@ -56,6 +56,15 @@ V11_CORE_SHA256 = {
     "cli.py": "e7fe5142dfbd629b3cb1baca0bd07fda34266488f944bb5db22281e4c0ff7e53",
 }
 
+V12_CORE_SHA256 = {
+    "factor_registry.py": "146f2b3cd87148ad3a8da685330f4e086ee980251e253d7d802c87a7319f5c60",
+    "prospective_scorecard.py": "8f0d2e64f666ca6835b5370f2bdfa15477fb24c5b66eb433c76530e8dbc4e437",
+    "regime_router.py": "b11ed8b7a6940464808448a845afb238def92f503394c2e82d35465f539d276d",
+    "shadow_strategies.py": "6955f96a052d42d12d0ef7fa770aaf2f09b40e65dbe3d94ef4db982ff0e816da",
+    "strategy_catalog.py": "868f1e1b95ccc2b5d855bffc28a36b90216aa8fb4d774aee983e7f1412d106ef",
+    "strategy_runtime.py": "f31f9cb9c142c6f2b12337b6135a4021f99902dcfb4752c97998b7b489a43899",
+}
+
 FROZEN_S6_DESIGN_SHA256 = {
     "S6_CACHE_CONTRACT.md": "6a060335a8b7b56b556bc112f7ce3b8ee992ba05a5c74f59fb0da2716ab246c5",
     "S6_FACTOR_CONTRACT.md": "520c3876568fe47474397109767561011d6549293109378acc909ac1c91e04cf",
@@ -204,6 +213,12 @@ def test_reviewed_v11_source_pins():
         source = PACKAGES_DIR / package / "src" / package
         for filename, expected_sha in pins.items():
             assert _sha256_file(source / filename) == expected_sha, f"Reviewed v1.1 source drift: {package}/{filename}"
+
+
+def test_reviewed_v12_source_pins():
+    source = PACKAGES_DIR / "quant_core" / "src" / "quant_core"
+    for filename, expected_sha in V12_CORE_SHA256.items():
+        assert _sha256_file(source / filename) == expected_sha, f"Reviewed v1.2 source drift: {filename}"
 
 
 def test_i04_s6_design_manifests_checksums_and_provenance_annotations():

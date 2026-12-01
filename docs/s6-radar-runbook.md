@@ -850,3 +850,48 @@ the least recently updated entry is evicted with a stable ID tie-breaker.
 memory ID, and supports keyword, tag, and symbol filters. Retrieval is read-only
 and runs on demand. Memory never modifies strategy, configuration, or risk
 policy.
+
+## Wave II-C strategy research
+
+The [static factor registry](../packages/quant_core/src/quant_core/factor_registry.py)
+declares each evaluator, its timeframe and warmup, and its causal alignment rules.
+Factor inputs must be contiguous finalized UTC bars closed by the venue cutoff
+and available by the evaluation cycle. A cutoff lag of 15 minutes or more, stale
+frame tails, and insufficient history fail closed. The registry accepts only
+compiled-in factor IDs.
+
+The [regime router](../packages/quant_core/src/quant_core/regime_router.py)
+classifies the daily background and four-hour local regime using finalized
+bars. A new label needs two consecutive closes on its own timeframe. Repeated
+evaluations between closes do not advance confirmation. The latest confirmed pair
+can carry through a single noisy close within a six-bar confirmation window.
+Dislocation immediately invalidates earlier confirmations. Incomplete evidence,
+dislocation, or opposing daily and local trends return `NO_ELIGIBLE_STRATEGY`.
+A confirmed local compression routes to Squeeze+OI. The other matching trend
+and range combinations route to Sweep+Reclaim.
+
+- `SWEEP_RECLAIM_SHADOW_V1` uses 1H and 4H liquidity levels confirmed before the
+  trigger hour. The finalized 1H wick must sweep and reclaim a level with
+  sufficient relative volume. An ambiguous two-sided sweep is rejected.
+- `SQUEEZE_OI_SHADOW_V1` looks for a finalized 4H breakout after compression.
+  The lagged OI hour requires 13 timely, unit-certified points, price movement
+  in the breakout direction, and at least 2% OI growth verified against matched
+  5m volume. Missing, stale, or uncertified data yields `NO_SETUP`.
+
+S9 production activation is `DEFAULT_OFF`. Offline evaluation uses explicit
+pinned S9 `SHADOW_OBSERVATION` slots and identical market input for the frozen
+B2 reference. S9 binds selection and market generation at the cycle boundary.
+A valid next-generation selection staged during a cycle takes effect at the
+next clean boundary. To roll back, stage a newly approved chained selection
+with the frozen B2 eligible slot and empty shadow slots. Existing shadow
+journals and prospective observations remain available.
+
+Use `ProspectiveScorecard.capture_shadow_cycle(receipt_path, cycle_id=...)` on
+a verified completed S9 receipt to record journal-backed shadow observations.
+Repeated capture of the same cycle is idempotent. After expiry,
+`observe_expired` measures favorable and adverse excursions from subsequent
+finalized 5m bars visible at observation time. Gaps or ambiguous revisions fail
+closed. Shadow observations carry no net-return claim and cannot be linked to
+an actual trade. Shadow performance has no path to promotion. Holdout remains
+locked and F2-B remains closed. Macro and sentiment intelligence and the
+WebSocket Sentinel remain deferred.

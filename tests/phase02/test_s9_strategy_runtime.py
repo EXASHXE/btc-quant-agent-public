@@ -434,11 +434,16 @@ def test_s9_a01_a02_static_catalog_ast_guards_and_fail_closed_pins() -> None:
         if fname == "strategy_contracts.py":
             assert top_levels <= STDLIB_TOP_LEVEL, f"strategy_contracts must be pure stdlib: {top_levels - STDLIB_TOP_LEVEL}"
 
-    # Default catalog governance invariants: B2@1 is sole ELIGIBLE_ALLOWED, SYNTHETIC_SHADOW_NOOP_V1@1 is SHADOW_ONLY.
+    # Every catalog strategy except frozen B2 is shadow-only.
     manifest = DEFAULT_STRATEGY_CATALOG.manifest()
     assert manifest["dynamic_loading_allowed"] is False
     assert manifest["eligible_allowed_keys"] == [["B2_TREND_SETUP_V1", "1"]]
-    assert {e["strategy_id"] for e in manifest["entries"]} == {"B2_TREND_SETUP_V1", SYNTHETIC_NOOP_ID}
+    assert {e["strategy_id"]: e["governance_ceiling"] for e in manifest["entries"]} == {
+        "B2_TREND_SETUP_V1": "ELIGIBLE_ALLOWED",
+        SYNTHETIC_NOOP_ID: "SHADOW_ONLY",
+        "SWEEP_RECLAIM_SHADOW_V1": "SHADOW_ONLY",
+        "SQUEEZE_OI_SHADOW_V1": "SHADOW_ONLY",
+    }
 
     # Changing ANY rule parameter creates a brand-new immutable spec_sha256 & parameters_sha256.
     req = DataRequirements(symbols=("BTCUSDT",), raw_frames=("15m",), warmup_bars={"15m": 1}, decision_cadence="15m")

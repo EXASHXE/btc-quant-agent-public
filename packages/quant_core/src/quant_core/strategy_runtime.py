@@ -44,6 +44,7 @@ from .market_context import FundingPoint, OiPoint
 from .model import DEFAULT_POLICY, DecisionError, Market
 from .model import digest as b2_digest
 from .reader import CoreJournalReader
+from .regime_router import NO_ELIGIBLE_STRATEGY, SHADOW_STRATEGY_IDS
 from .rolling_cache import FRAMES_MS as CACHE_FRAMES_MS
 from .rolling_cache import RETENTION_OPENS, RollingCache
 from .strategy_b2_adapter import LegacyB2Adapter
@@ -3635,12 +3636,15 @@ class StrategyRuntime:
                 generation, entry.spec, symbol, prior_card=prior, drain_only=False
             )
             if eval_input is None:
+                blocked_status = "SKIPPED_OFF_SCHEDULE" if block_reason == "SKIPPED_OFF_SCHEDULE" else "DATA_BLOCKED"
+                if entry.spec.strategy_id in SHADOW_STRATEGY_IDS:
+                    blocked_status = NO_ELIGIBLE_STRATEGY
                 return ShadowOutcome(
                     strategy_id=slot.identity.strategy_id,
                     strategy_version=slot.identity.strategy_version,
                     spec_sha256=slot.identity.spec_sha256,
                     symbol=symbol,
-                    status="SKIPPED_OFF_SCHEDULE" if block_reason == "SKIPPED_OFF_SCHEDULE" else "DATA_BLOCKED",
+                    status=blocked_status,
                     card_id=None,
                     episode_id=prior.get("episode_id") if prior else None,
                     episode_state=prior.get("episode_state") if prior else None,
