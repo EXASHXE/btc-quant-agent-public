@@ -42,7 +42,7 @@ FROZEN_CORE_NON_S6_SHA256 = {
 }
 
 V11_TRANSPORT_SHA256 = {
-    "layer2.py": "6e4c550072e4d007a1f4834a24d11b231b5f8e8b4ec6bf02a9c772609f72e78f",
+    "layer2.py": "a0d53fdb828820ee89a55e46a2b3976538977a01de7d9ab0c6bd174bf86f11dc",
     "routes.py": "a4af08ea4fb12919b1b821734e3b38780a6c608cbe8e658798a0dcca0967538c",
     "budget.py": "57faea11145d7113fa70801a00d12105a729fb5bcdb83f97d04125e1ec3abda3",
     "transport_v3.py": "985a3d3425f75e33f6f1ace3a39afd0581c64223243982c2bdf6c625eea0038f",
@@ -53,7 +53,7 @@ V11_CORE_SHA256 = {
     "account_context.py": "7ade0df193868802dab3fc64f4f9ae8b8b986646fd7409b0d48a2078053765e5",
     "collector.py": "4af0c2f3224e24b82c70422b7d2fef0e688ede3e3f73bebe6fb251de12f73022",
     "admission.py": "717544e0e9e6cccb1043706d6aa9914e9083a41ab68fe05b90ea928f953387c5",
-    "cli.py": "b8b5c0c6b4edd8e6017ae8c869fdfe5a2f298aef9f5e70d4cd810eb8bcc92a18",
+    "cli.py": "e7fe5142dfbd629b3cb1baca0bd07fda34266488f944bb5db22281e4c0ff7e53",
 }
 
 FROZEN_S6_DESIGN_SHA256 = {

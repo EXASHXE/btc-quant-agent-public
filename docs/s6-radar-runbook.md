@@ -755,3 +755,98 @@ evaluates **all nonzero positions including off-universe symbols (R01)** against
 - Exchange-observed open orders are always presented separately from any manual trade
   plan, and every alert carries the explicit advisory-only disclaimer that Position
   Guardian never executes, modifies, or replaces exchange protective orders.
+
+## Wave II-B2 daily review
+
+### Durable watchlist and Feishu (R03)
+
+The `quant-s5-daily-use` Hermes companion ships alongside the pinned `quant-s5`
+asset. For an approved release, install the companion next to the pinned
+plugin, install the `quant-daily-use` skill, and select the companion in the
+Hermes enabled plugin list in place of `quant-s5`. The companion loads and
+verifies the sibling's source and registers the existing tools and gateway
+hooks once. This package was tested offline without changing the active Hermes
+configuration.
+
+The paired human uses the existing native Hermes `quant_query` tool with
+`kind="daily_use"`. The gateway derives the actor and request IDs from the
+captured Feishu delivery and the local pairing policy. A session key or a model
+argument cannot establish the actor. Responses carry a pseudonymous
+`actor_principal`, a `request_id`, and `source_refs`.
+
+- `details` accepts one complete `episode_id` or a `symbol`. It returns
+  deterministic Card A plus retained `OpportunityAssessmentV1` and
+  `EventAdvisoryV2` evidence when available. An advisory grounded in private
+  inputs is represented by its public provenance and verification status.
+- `track`, `skip`, and `intended_action` take a complete `episode_id` and an
+  optional note. The paired human sends `QUANT` followed by the exact JSON
+  action, for example `QUANT {"action":"track","episode_id":"<full episode ID>"}`.
+  Hermes passes that object as the tool's `review` argument. A replay or
+  repeated state leaves one transition in history. The local
+  `opportunity_watchlist.sqlite` is independent of Event Bus expiry and purge.
+  `INTENDED_ACTION` records a human intention. Exchange fill and realized PnL
+  remain unverified.
+- `manual_journal` takes an explicit `QUANT` JSON command with
+  `journal_entry_id`, `event_kind` (`TRADE_OPEN` for an initial human report
+  or `TRADE_NOTE` to append a note), `direction` (`LONG` or `SHORT`), and
+  an `episode_id` or `symbol`. Notes and reported financial values stay in
+  the local manual journal. The response returns provenance and unverified
+  fill status.
+- `query` uses the captured natural-language question. For example, “Show
+  BTC market, account and watchlist” reads native market context, the account
+  status recorded on the card, and watchlist entries. Journal queries surface
+  provenance and event metadata. Explicit memory searches can include quoted
+  keywords or `tag:process`. Secrets, raw principal identifiers, UIDs, and
+  email addresses are filtered before disclosure.
+
+Place `opportunity_watchlist.sqlite` and `trade_memory.sqlite` in the local
+Radar state directory alongside `candidate_events.sqlite`. Use an owner-only
+`0700` state directory and `0600` database files. Keep these stores and their
+backups local.
+
+### Exchange history and reconciliation (R04)
+
+Layer 2 is locked by default. A separate, current Owner approval must enumerate
+each history route and symbol explicitly. The foreground command
+`quant account-history-sync --live-readonly --approval <approval> --state <layer2-state>
+--route <trades|income|orders> --symbol <symbol> --start-ms <utc-ms> --through-ms <utc-ms>`
+uses the same account cache stop guard as `account-refresh` when given the same
+state directory. Use a dedicated history database for each approved exchange
+account. The three routes are signed GETs:
+
+- `/fapi/v1/userTrades` reads exchange fills.
+- `/fapi/v1/income` reads income, including realized PnL, commissions and funding.
+- `/fapi/v1/allOrders` reads historical ordinary orders.
+
+The cursor advances through bounded, inclusive time windows. Full windows are
+split and dense, single-timestamp income uses its page cursor. Each invocation
+defaults to four pages, with a hard cap of 16. Reuse the original `--start-ms`
+and extend `--through-ms` to continue forward. A dense single-timestamp trade or
+order result reports a partial sync if its page is full. A larger `--limit`
+(up to 1,000) can resolve that saturation. To refresh statuses of previously
+seen orders, use `--refresh-orders` with a fixed time window and repeat that
+window until its separate cursor completes. Server retention can limit older
+coverage. A per-page response cap, clock guard, zero retries, and the durable
+403/418/451 stop and 429 cooldown apply.
+
+Local `reconcile_review` takes an episode and symbol plus explicit exchange
+trade/order/income IDs and a prospective sample or journal entry ID as needed.
+It opens `exchange_history.sqlite`, `manual_trade_journal.sqlite`, and
+`prospective_scorecard.sqlite` separately in read-only mode. An intention or
+symbol match creates no exchange association. Funding requires an explicitly
+linked income transaction. Realized PnL, fees, and funding come from exchange
+observations, grouped by asset. Matching fill and income records are counted
+once. Human notes and hypothetical MFE/MAE remain separate. Missing evidence
+returns `RECONCILIATION_PARTIAL`; locked or unavailable history returns
+`EXCHANGE_HISTORY_UNAVAILABLE` for the exchange lane. Exchange observations
+stay local.
+
+### Personal trade memory
+
+Use `TradeMemory.record` locally for explicit human-curated or review-derived
+lessons and error patterns. The default capacity is 500 entries. At capacity,
+the least recently updated entry is evicted with a stable ID tie-breaker.
+`TradeMemory.retrieve` defaults to 10 entries, ordered by recency and then
+memory ID, and supports keyword, tag, and symbol filters. Retrieval is read-only
+and runs on demand. Memory never modifies strategy, configuration, or risk
+policy.

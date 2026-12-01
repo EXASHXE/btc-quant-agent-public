@@ -20,6 +20,7 @@ from .feishu_card import (
     render_event_advisory, render_event_advisory_v2, render_event_cards, render_event_cards_v2,
     render_guardian_alert_card,
 )
+from .opportunity_watchlist import WATCHLIST_DB, OpportunityWatchlist
 
 MAX_FRESH_ACCOUNT_MS = 300_000
 
@@ -299,6 +300,9 @@ class EventAdvisoryGate:
                 result["card_b"] = cards["card_b"]
             return result
 
+        bound_card = assessment = None
+        advisory_public = False
+
         def finish(status, reason, *, advisory=None, cards=None, tier=None, tier_reasons=(),
                    delivery_label=None, card_a_delivery_ready=False):
             stamp = clock_ms()
@@ -310,10 +314,18 @@ class EventAdvisoryGate:
             saved = self.bus.finish_claim(claim, status, reason, now_ms=stamp, advisory=payload)
             if not saved:
                 return outcome("EXPIRED", "LEASE_LOST")
-            return outcome(
+            result = outcome(
                 status, reason, payload=payload, cards=cards, tier=tier, tier_reasons=tier_reasons,
                 delivery_label=delivery_label, card_a_delivery_ready=card_a_delivery_ready,
             )
+            if status != "EXPIRED" and bound_card is not None and (assessment is not None or advisory is not None):
+                try:
+                    OpportunityWatchlist(self.bus.path.with_name(WATCHLIST_DB)).retain_details(
+                        bound_card, assessment=assessment, advisory=advisory, advisory_public=advisory_public,
+                    )
+                except (OSError, ValueError, AttributeError, sqlite3.Error):
+                    result["review_details_status"] = "OPPORTUNITY_DETAILS_UNAVAILABLE"
+            return result
 
         if now >= fresh_until:
             return finish("EXPIRED", "EVENT_STALE")
@@ -323,6 +335,7 @@ class EventAdvisoryGate:
         try:
             card, context = load_card(event)
             base_cards = render_event_cards_v2(card, context, event)
+            bound_card = card
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
             return finish("REJECTED", "SOURCE_BINDING")
 
@@ -358,6 +371,9 @@ class EventAdvisoryGate:
         except Exception:
             return finish("REJECTED", "ACCOUNT_CONTEXT_INVALID", cards=base_cards)
 
+        advisory_public = account.status != "FRESH" and not any(
+            (account_risk, positions, open_orders, sizing, journal_notes)
+        )
         tier, tier_reasons = route_advisory_tier(
             event, card=card, assessment=assessment, positions=positions, critical_alert=False,
         )

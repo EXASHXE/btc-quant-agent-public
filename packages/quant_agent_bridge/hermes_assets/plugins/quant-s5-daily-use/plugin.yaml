@@ -1,0 +1,12 @@
+name: quant-s5-daily-use
+version: "1.2.0"
+description: "QUANT S5 tools with paired Feishu daily review"
+provides_tools:
+  - quant_query
+  - quant_feedback
+  - quant_market_context
+  - quant_account_overlay
+  - quant_manual_journal
+provides_hooks:
+  - pre_gateway_dispatch
+  - pre_tool_call

@@ -13,6 +13,7 @@ from quant_transport.routes import INTERVALS, is_symbol
 from .collection_planner import completed_end
 from .model import digest
 from .monitoring_contracts import utc_milliseconds, utc_timestamp
+from .review_storage import review_db
 
 _APP_ID = 0x51573253
 _SHA = re.compile(r"[0-9a-f]{64}")
@@ -264,6 +265,19 @@ class ProspectiveScorecard:
             outcome = _observe_window(direction, entry, stop, target, created, expires, observed, loaded.get(symbol, ()))
             count += self.complete(sample, outcome)
         return count
+
+    @staticmethod
+    def read_hypothetical(path, *, sample_id, symbol):
+        """Read the prospective lane by stable sample ID without opening the actual-trades table."""
+        path = Path(path)
+        if not path.exists() and not path.is_symlink():
+            return None
+        with review_db(path, _APP_ID) as db:
+            row = db.execute(
+                f"SELECT sample_id, symbol, {', '.join(OUTCOME_FIELDS)} FROM {SIGNALS} WHERE sample_id=? AND symbol=?",
+                (sample_id, symbol),
+            ).fetchone()
+            return dict(row) if row is not None else None
 
     def reconcile(self, trade: ActualTrade):
         with self._write() as db:

@@ -855,9 +855,14 @@ class ManualTradeJournal:
             "reported_r_multiple": reported_r_str,
         }
 
-    def list_events(self) -> list[dict[str, Any]]:
+    def list_events(self, *, missing_ok: bool = False) -> list[dict[str, Any]]:
         """Read and integrity-verify all append-only trade events."""
-        rows = self._read_verified_rows()
+        try:
+            rows = self._read_verified_rows()
+        except BridgeError as exc:
+            if missing_ok and exc.code == "MANUAL_JOURNAL_UNAVAILABLE":
+                return []
+            raise
         return [
             {**deepcopy(payload), "seq": row["seq"], "chain_sha": row["chain_sha"]}
             for row, payload in rows

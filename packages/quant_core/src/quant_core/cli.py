@@ -515,6 +515,33 @@ def account_refresh(args):
     raise SourceBlocked(code)
 
 
+def account_history_sync(args):
+    from dataclasses import asdict
+
+    from .exchange_history import EXCHANGE_HISTORY_DB, ExchangeHistoryStore
+    from quant_transport.layer2 import ALL_ORDERS, INCOME, USER_TRADES, Layer2Transport, LiveLayer2Policy
+    from quant_transport.layer2_store import Layer2Store
+
+    require(args.live_readonly, "LAYER2_NOT_AUTHORIZED")
+    require_foreground()
+    policy = LiveLayer2Policy.from_path(args.approval)
+    root = absolute_path(args.state)
+    try:
+        with open_directory(root.parent, outside_git=True):
+            private_state(root)
+        transport = Layer2Transport(policy, Layer2Store(root / "account_context.sqlite"))
+        history = ExchangeHistoryStore(root / EXCHANGE_HISTORY_DB)
+        route = {"trades": USER_TRADES, "income": INCOME, "orders": ALL_ORDERS}[args.route]
+        return asdict(history.sync(
+            transport, route, args.symbol, start_ms=args.start_ms, through_ms=args.through_ms,
+            limit=args.limit, max_pages=args.max_pages, refresh_orders=args.refresh_orders,
+        ))
+    except SourceBlocked:
+        raise
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+    raise SourceBlocked("EXCHANGE_HISTORY_SYNC_FAILED")
+
 
 def parser():
     arg = argparse.ArgumentParser(prog="quant", allow_abbrev=False)
@@ -536,6 +563,17 @@ def parser():
     command.add_argument("--live-readonly", action="store_true")
     command.add_argument("--approval")
     command.add_argument("--state")
+    command = commands.add_parser("account-history-sync", allow_abbrev=False)
+    command.add_argument("--live-readonly", action="store_true")
+    command.add_argument("--approval", required=True)
+    command.add_argument("--state", required=True)
+    command.add_argument("--route", choices=("trades", "income", "orders"), required=True)
+    command.add_argument("--symbol", type=_symbol_arg, required=True)
+    command.add_argument("--start-ms", type=int, required=True)
+    command.add_argument("--through-ms", type=int, required=True)
+    command.add_argument("--limit", type=int, default=200)
+    command.add_argument("--max-pages", type=int, default=4)
+    command.add_argument("--refresh-orders", action="store_true")
     for name in ("decide", "cards", "inspect", "replay"):
         command = commands.add_parser(name, allow_abbrev=False)
         command.add_argument("--state")
@@ -563,6 +601,8 @@ def main(argv=None):
             result = scan(args)
         elif args.command == "account-refresh":
             result = account_refresh(args)
+        elif args.command == "account-history-sync":
+            result = account_history_sync(args)
         elif args.command == "reset-stop":
             result = reset_stop(state_path())
         else:
