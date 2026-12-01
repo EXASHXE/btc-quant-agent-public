@@ -289,6 +289,10 @@ def test_event_bus_modes_cooldown_ttl_capacity_and_restart(private_state):
     assert restarted.publish([event], now_ms=now) == {event.event_id: "DUPLICATE"}
     assert restarted.pending(now_ms=now) == (event,)
     assert restarted.acknowledge(event.event_id, "DISPATCHED", now_ms=now)
+    assert restarted.outcome(event.event_id, now_ms=now) == {
+        "status": "DISPATCHED", "reason": None, "advisory": None,
+        "advisory_status": "NOT_GENERATED", "delivery_status": "NOT_SENT",
+    }
     assert not restarted.acknowledge(event.event_id, "REJECTED", now_ms=now)
     assert restarted.publish([next_symbol], now_ms=now) == {next_symbol.event_id: "ENQUEUED"}
     assert restarted.pending(now_ms=TICK + 60_000) == ()

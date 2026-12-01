@@ -41,6 +41,19 @@ FROZEN_CORE_NON_S6_SHA256 = {
     "reader.py": "5be0e011b3c0d1705a0eec9ee172b3a5ed7794f735e5834a9af68c05561d1616",
 }
 
+V11_TRANSPORT_SHA256 = {
+    "routes.py": "a4af08ea4fb12919b1b821734e3b38780a6c608cbe8e658798a0dcca0967538c",
+    "budget.py": "114bd13bd0164a6e1fc8396bf707bbfe72dcef66fb898084590de50f6e7b3f85",
+    "transport_v3.py": "55714da77d698ef1015cbfd3d72e350915c46cb0c87882db021cb0d59c849aaf",
+    "scope.py": "7825b21a39f573e1a5e15f02a28ff4d52c1769e0c4bb9ad341c0fc5a3026e88e",
+}
+
+V11_CORE_SHA256 = {
+    "collector.py": "8e5ed57fad03fe05e5981f35c611819c257add194ddb2fc89dca6737a0175652",
+    "admission.py": "2b9376db2e13ef31a9cbdf66558e54f4000cb275f45aca0ca4ab09d99b9577c2",
+    "cli.py": "4c8612088d6d5b2ea24bf159791f5bccd5371e5063921f3b896dd0989c2e83a0",
+}
+
 FROZEN_S6_DESIGN_SHA256 = {
     "S6_CACHE_CONTRACT.md": "6a060335a8b7b56b556bc112f7ce3b8ee992ba05a5c74f59fb0da2716ab246c5",
     "S6_FACTOR_CONTRACT.md": "520c3876568fe47474397109767561011d6549293109378acc909ac1c91e04cf",
@@ -152,16 +165,16 @@ def test_i01_pyproject_four_distributions_and_no_extra_runtime_deps():
     """Verify exact 4-distribution metadata and zero added third-party runtime dependencies."""
     expected = {
         "quant_transport": ("quant-transport", []),
-        "quant_core": ("quant-core", ["quant-transport==1.0.0rc3"]),
-        "quant_agent_bridge": ("quant-agent-bridge", ["quant-core==1.0.0rc3", "quant-transport==1.0.0rc3"]),
-        "quant_research": ("quant-research", ["quant-core==1.0.0rc3"]),
+        "quant_core": ("quant-core", ["quant-transport==1.1.0.dev0"]),
+        "quant_agent_bridge": ("quant-agent-bridge", ["quant-core==1.1.0.dev0", "quant-transport==1.1.0.dev0"]),
+        "quant_research": ("quant-research", ["quant-core==1.1.0.dev0"]),
     }
     for folder, (dist_name, deps) in expected.items():
         data = tomllib.loads((PACKAGES_DIR / folder / "pyproject.toml").read_text(encoding="utf-8"))
         assert data["project"]["name"] == dist_name
-        assert data["project"]["version"] == "1.0.0rc3"
+        assert data["project"]["version"] == "1.1.0.dev0"
         assert data["project"].get("dependencies", []) == deps
-        assert import_module(folder).__version__ == "1.0.0rc3"
+        assert import_module(folder).__version__ == "1.1.0.dev0"
         command = {"quant_core": "quant", "quant_agent_bridge": "quant-bridge",
                    "quant_research": "quant-research"}.get(folder)
         assert data["project"].get("scripts", {}) == ({command: f"{folder}.cli:main"} if command else {})
@@ -182,6 +195,13 @@ def test_i01_frozen_b2_kernels_and_transport_clock_unchanged():
         assert _sha256_file(core_src / filename) == expected_sha, f"Frozen RC2 core file modified: {filename}"
     plugin = PACKAGES_DIR / "quant_agent_bridge/hermes_assets/plugins/quant-s5/__init__.py"
     assert _sha256_file(plugin) == "74263e758920937277be7e3b69b7119024492948d58b27c6f830dbb9321f19ef"
+
+
+def test_reviewed_v11_source_pins():
+    for package, pins in (("quant_transport", V11_TRANSPORT_SHA256), ("quant_core", V11_CORE_SHA256)):
+        source = PACKAGES_DIR / package / "src" / package
+        for filename, expected_sha in pins.items():
+            assert _sha256_file(source / filename) == expected_sha, f"Reviewed v1.1 source drift: {package}/{filename}"
 
 
 def test_i04_s6_design_manifests_checksums_and_provenance_annotations():

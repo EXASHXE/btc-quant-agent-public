@@ -103,6 +103,7 @@ def test_lease_reclaim_and_fenced_dispatch(bus):
     assert bus.finish_claim(second, "REJECTED", "BACKEND_ERROR", now_ms=NOW + 101)
     assert recovered.outcome(event.event_id, now_ms=NOW + 102) == {
         "status": "REJECTED", "reason": "BACKEND_ERROR", "advisory": None,
+        "advisory_status": "NOT_GENERATED", "delivery_status": "NOT_SENT",
     }
     assert recovered.claim(now_ms=NOW + 102, lease_ms=100) is None
 
@@ -123,6 +124,7 @@ def test_process_crash_after_charge_expires_without_retry(bus):
     assert restarted.claim(now_ms=NOW + 300, lease_ms=300) is None
     assert restarted.outcome(event.event_id, now_ms=NOW + 300) == {
         "status": "EXPIRED", "reason": "INVOCATION_UNCERTAIN", "advisory": None,
+        "advisory_status": "NOT_GENERATED", "delivery_status": "NOT_SENT",
     }
     assert restarted.publish([event], now_ms=NOW + 300) == {event.event_id: "DUPLICATE"}
     newer, _, _ = candidate(symbol="ETHUSDT")
@@ -224,7 +226,8 @@ def test_account_snapshot_contract_and_grounded_advisory(bus, status):
         account = SimpleNamespace(read=lambda: snapshot)
     event, card, context = candidate()
     result = process(bus, (event, card, context), backend=backend, account=account)
-    assert result["status"] == "DISPATCHED"
+    assert result["status"] == "DISPATCHED" and result["reason"] == "DRY_RUN_VERIFIED"
+    assert (result["advisory_status"], result["delivery_status"]) == ("VERIFIED", "NOT_SENT")
     advisory = validate_event_advisory_v1(result["advisory"])
     assert set(result["advisory"]) == set(EVENT_ADVISORY_V1_JSON_SCHEMA["required"])
     assert advisory.account_context_status == status and advisory.core_market_status == "WATCH"
@@ -242,7 +245,10 @@ def test_account_snapshot_contract_and_grounded_advisory(bus, status):
     assert result["card_b"]["header"]["title"]["content"].endswith("Card B · Advisory")
     assert 'INTENDED_ACTION' not in json.dumps(result["card_b"])
     reopened = EventBus(bus.path, BUS_POLICY)
-    assert reopened.outcome(event.event_id, now_ms=NOW)["advisory"] == result["advisory"]
+    assert reopened.outcome(event.event_id, now_ms=NOW) == {
+        "status": "DISPATCHED", "reason": "DRY_RUN_VERIFIED", "advisory": result["advisory"],
+        "advisory_status": "VERIFIED", "delivery_status": "NOT_SENT",
+    }
     assert reopened.claim(now_ms=NOW, lease_ms=100) is None
     assert reopened.publish([event], now_ms=NOW) == {event.event_id: "DUPLICATE"}
 
@@ -266,10 +272,14 @@ def test_verifier_rejects_untrusted_output_and_renders_card_a_only(bus, status, 
     result = process(bus, data, backend=Recorder(edit))
     assert result["status"] == "REJECTED" and result["reason"] == "VERIFIER_REJECTED"
     assert result["advisory"]["verification_status"] == "REJECTED_FALLBACK"
+    assert (result["advisory_status"], result["delivery_status"]) == ("REJECTED_FALLBACK", "NOT_SENT")
     assert result["advisory"]["core_market_status"] == status
     assert result["card_a"] == render_card(data[1], market_context=data[2])
     assert result["card_b"] is None
-    assert bus.outcome(data[0].event_id, now_ms=NOW)["advisory"] == result["advisory"]
+    assert bus.outcome(data[0].event_id, now_ms=NOW) == {
+        "status": "REJECTED", "reason": "VERIFIER_REJECTED", "advisory": result["advisory"],
+        "advisory_status": "REJECTED_FALLBACK", "delivery_status": "NOT_SENT",
+    }
 
 
 def test_rejects_secret_metadata_and_raw_errors(bus):
@@ -380,6 +390,7 @@ def test_runner_opt_in_fixture_and_default_off(field_fixture, monkeypatch, setti
     else:
         receipt, = result["event_advisory_dry_run"]
         assert receipt["status"] == "DISPATCHED"
+        assert (receipt["advisory_status"], receipt["delivery_status"]) == ("VERIFIED", "NOT_SENT")
         assert receipt["advisory"]["core_market_status"] == "NO_SETUP"
         assert receipt["advisory"]["account_context_status"] == "UNAVAILABLE_LOCKED"
         assert receipt["card_b"] is not None
@@ -416,7 +427,10 @@ def test_authority_rechecked_after_model_before_dispatch(bus):
     gate = EventAdvisoryGate(bus, GATE_POLICY, backend)
     result = gate.run_one(clock_ms=lambda: NOW, load_card=lambda _: (card, context), authorized=recheck)
     assert len(backend.calls) == 1
-    assert result == {"event_id": event.event_id, "status": "REJECTED", "reason": "AUTHORITY_CHANGED"}
+    assert result == {
+        "event_id": event.event_id, "status": "REJECTED", "reason": "AUTHORITY_CHANGED",
+        "advisory_status": "NOT_GENERATED", "delivery_status": "NOT_SENT",
+    }
     assert bus.outcome(event.event_id, now_ms=NOW)["advisory"] is None
 
 
@@ -436,5 +450,8 @@ def test_policy_event_age_rechecked_at_commit(bus):
     gate = EventAdvisoryGate(bus, GATE_POLICY, backend)
     result = gate.run_one(clock_ms=lambda: now + (1000 if moved else 0), load_card=lambda _: (card, context),
                           authorized=recheck)
-    assert result == {"event_id": event.event_id, "status": "EXPIRED", "reason": "EVENT_STALE"}
+    assert result == {
+        "event_id": event.event_id, "status": "EXPIRED", "reason": "EVENT_STALE",
+        "advisory_status": "NOT_GENERATED", "delivery_status": "NOT_SENT",
+    }
     assert bus.outcome(event.event_id, now_ms=now + 1000)["advisory"] is None

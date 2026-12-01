@@ -62,6 +62,15 @@ CONSUMER_DDL = (
 )
 
 
+def advisory_outcome_fields(advisory: dict | None) -> dict[str, str]:
+    """Report local verification independently of the external delivery ledger."""
+    verification = advisory.get("verification_status") if type(advisory) is dict else None
+    return {
+        "advisory_status": verification if verification in ("VERIFIED", "REJECTED_FALLBACK") else "NOT_GENERATED",
+        "delivery_status": "NOT_SENT",
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class EventClaim:
     event: CandidateEventV1
@@ -347,5 +356,5 @@ class EventBus:
             ).fetchone()
             if row is None:
                 return None
-            return {"status": row[0], "reason": row[1],
-                    "advisory": json.loads(row[2]) if row[2] is not None else None}
+            advisory = json.loads(row[2]) if row[2] is not None else None
+            return {"status": row[0], "reason": row[1], "advisory": advisory, **advisory_outcome_fields(advisory)}

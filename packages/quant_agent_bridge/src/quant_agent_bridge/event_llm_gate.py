@@ -6,7 +6,7 @@ import sqlite3
 from threading import Lock, Thread
 import time
 
-from quant_core.event_bus import MAX_COOLDOWN_SECONDS, MAX_DAILY_CALLS, EventBus
+from quant_core.event_bus import MAX_COOLDOWN_SECONDS, MAX_DAILY_CALLS, EventBus, advisory_outcome_fields
 from quant_core.monitoring_contracts import AccountContextV1, LockedAccountContextProvider, utc_milliseconds
 
 from .event_advisory import (
@@ -115,8 +115,11 @@ class EventAdvisoryGate:
             payload = advisory.to_json_object() if advisory is not None else None
             saved = self.bus.finish_claim(claim, status, reason, now_ms=stamp, advisory=payload)
             if not saved:
-                return {"event_id": event.event_id, "status": "EXPIRED", "reason": "LEASE_LOST"}
-            result = {"event_id": event.event_id, "status": status, "reason": reason}
+                return outcome("EXPIRED", "LEASE_LOST")
+            return outcome(status, reason, payload=payload, cards=cards)
+
+        def outcome(status, reason, *, payload=None, cards=None):
+            result = {"event_id": event.event_id, "status": status, "reason": reason, **advisory_outcome_fields(payload)}
             if payload is not None:
                 result["advisory"] = payload
             if cards is not None:
@@ -172,7 +175,7 @@ class EventAdvisoryGate:
             self._backend_slot.release()
             if reservation == "ALREADY_RESERVED":
                 # An already charged claim cannot be completed by a second attempt.
-                return {"event_id": event.event_id, "status": "PENDING", "reason": reservation}
+                return outcome("PENDING", reservation)
             if now >= fresh_until or reservation == "LEASE_LOST":
                 return finish("EXPIRED", "EVENT_STALE")
             return finish("REJECTED", reservation, cards=cards)

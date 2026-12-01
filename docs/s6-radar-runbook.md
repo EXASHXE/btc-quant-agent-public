@@ -429,7 +429,11 @@ Preserve unresolved reservations and artifacts on any subsequent re-upgrade.
 The default USD-M perpetual universe is BTCUSDT, ETHUSDT, and SOLUSDT. To
 change it, add a `symbols` array to the owner-pinned personal configuration.
 Supply 1–10 unique uppercase USDT symbols in scan order. Eligibility still
-comes from the scan's exchange information. A 10-symbol scan with a funding
+comes from the scan's exchange information. Package I-1 updated
+`market_context/context.py`, `market_context/contracts.py`, and
+`market_context/orderflow_proxy.py` for multi-symbol compatibility. The
+`market_context/` package remains standard-library-only and received zero
+changes in I-2 and I-3. A 10-symbol scan with a funding
 debit of 5 reserves 123 requests and 173 weight, so set `budget.max_requests`
 and `budget.rolling_60s.requests` to at least 123. The existing 240 per-cycle
 weight ceiling and the 60-second venue and shared-IP headroom guards apply.
@@ -479,6 +483,13 @@ recurrence reports local Card A and optional Card B payloads in
 `event_advisory_dry_run`. The fixture uses `model_requested: "fixture-v1"`.
 The existing Core card delivery path and authenticated human feedback handler
 continue to use the original Card A contract. Card B has no action controls.
+
+Event bus readbacks and dry-run receipts expose two outcome fields.
+`advisory_status` is `VERIFIED`, `REJECTED_FALLBACK`, or `NOT_GENERATED`.
+`delivery_status` is `NOT_SENT` for this advisory path. The existing
+`status: DISPATCHED` value records completion of the event's queue lifecycle.
+A verified dry run records `reason: DRY_RUN_VERIFIED`. Feishu send outcomes
+remain in the runner's external `delivery` records.
 
 | `event_advisory` setting | Default | Accepted range or value |
 | --- | ---: | --- |
