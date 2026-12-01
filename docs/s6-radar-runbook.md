@@ -651,3 +651,107 @@ null. The three routes provide no fill, realized PnL, or protection-order
 reconciliation evidence. Rotate the approval with the credential digest
 when the key changes. Proactive AI and S9 require their existing separate
 activation.
+
+## Wave II-B1 opportunity triage, Fixed-R sizing, EventAdvisoryV2, and Position Guardian
+
+### Opportunity Triage (`quant_core.opportunity_triage`)
+
+Opportunity Triage separates deterministic **hard admission** (source provenance,
+freshness, `WATCH`/`EXECUTABLE` eligibility, valid invalidation level and defensible
+`TP1` target, quote spread/liquidity completeness, and minimum net-of-cost R:R) from
+**soft ranking** (cost-adjusted R:R, relative strength, 1D/4H regime match, and
+correlated directional exposure penalty across all nonzero portfolio positions).
+Each assessment freezes into `OpportunityAssessmentV1` with a digest-bound
+`assessment_id`, linked `sample_id`, `admitted` boolean, `admission_reasons`,
+`soft_score`, `rank` (`1..N` only when admitted, `null` when rejected), `rr_net_of_cost`,
+and `evidence_refs`. When supplied a `ProspectiveScorecard`, triage captures all
+eligible prospective `WATCH`/`EXECUTABLE` candidates into
+`prospective_signals_and_outcomes` **before** filtering, preserving rejected and
+deferred candidates without polluting `actual_trades_reconciliation`. Ranking never
+promotes `NO_SETUP` or `WATCH` to `EXECUTABLE`.
+
+### Portfolio-Aware Fixed-R Risk & Sizing (`quant_core.portfolio_risk`)
+
+`OwnerRiskPolicy` enforces Owner V2.1 defaults and hard ceilings:
+
+| Setting | Default | Accepted range / ceiling |
+| --- | ---: | --- |
+| `per_trade_risk_pct` | `0.02` (2%) | `[0.02, 0.04]` (2%–4%, hard ceiling 4%) |
+| `max_portfolio_risk_pct` | `0.06` (6%) | `[0.06, 0.10]` (6%–10%, hard ceiling 10%) |
+| `correlated_cluster_risk_pct` | `0.04` (4%) | `(0, max_portfolio_risk_pct]` |
+| `fee_bps` / `slippage_bps` | `5` / `5` | `0–100` / `0–200` bps per side |
+| `max_leverage_cap` | `5` | `(0, 20]` |
+
+Under **Full-Portfolio Scope (R01)**, sizing aggregates open risk and gross exposure
+across **all nonzero positions, including off-universe symbols**, before computing
+`effective_risk_budget = min(per_trade_budget, remaining_portfolio_risk_budget, correlated_cluster_budget)`.
+Quantity is computed in exact `Decimal` arithmetic from loss-to-stop plus round-trip
+fee/slippage costs, then constrained by available margin, leverage cap, liquidation
+safety buffer, and exchange `step_size`/`tick_size`/`min_qty`/`min_notional` (always
+flooring to `step_size`). Sizing fails closed with `SIZING_UNAVAILABLE` and an explicit
+reason code whenever `AccountRiskSnapshotV1` is `UNAVAILABLE_LOCKED` or `STALE`,
+positions are incomplete relative to `open_position_count`, or any required stop,
+instrument, or policy input is missing or invalid.
+
+### Adaptive Open-Language Grounded LLM Gate (`EventAdvisoryV2`)
+
+`EventAdvisoryGate.run_one_v2` upgrades advisory generation while keeping I-2
+`EventAdvisoryV1` backward compatible:
+
+- **Adaptive routing tiers**: `ZERO` (routine noise / invalid / triage-rejected -> no
+  LLM call, no quota spent), `FAST` (standard admitted `WATCH`/`EXECUTABLE`), and
+  `STRONG` (high-priority rank-1 `EXECUTABLE`, conflicting 1D/4H regime or orderflow
+  sweep, or multi-symbol correlated cluster -> explicit counterarguments and failure
+  scenarios required).
+- **Open-language grounded verification**: `EventAdvisoryV2` allows open-language
+  critique, contradictory evidence, uncertainty notes, failure scenarios, and
+  conditional review playbook while verifying deterministic numerical-reference binding
+  (both structured `referenced_numbers` and prose numbers) against authoritative
+  Core/Account/Sizing values, rejecting any status promotion, autonomous trade command,
+  or secret/UID/email leakage.
+- **Owner disclosure rule**: Secrets (`api_key`, `api_secret`, signatures, auth tokens,
+  raw UIDs, emails, private identifiers) are stripped at the boundary including errors
+  and logs, while full non-secret market context, `AccountRiskSnapshotV1`,
+  `PositionSnapshotV1`, `OpenOrderSnapshotV1`, `PositionSizingV1`, and non-secret
+  journal notes are passed into the grounded prompt payload.
+- **Owner delivery rule**:
+  - Ordinary proactive opportunities (`WATCH` / `EXECUTABLE`): attempt configured LLM
+    advisory; on backend error, timeout, budget/cooldown exhaustion, or verifier
+    rejection, still emit deterministic Card A explicitly labeled
+    `LLM_UNAVAILABLE / DETERMINISTIC_FALLBACK` (never promoting `market_status` or
+    fabricating analysis).
+  - Critical deterministic alerts (Position Guardian stop proximity, liquidation
+    proximity, missing protection, venue halt/stale data): **bypass LLM completely**
+    (`EventAdvisoryGate.emit_critical_alert` / `render_guardian_alert_card`) and emit
+    immediately, explicitly labeled `DETERMINISTIC_ALERT_NO_LLM`.
+
+### REST Position Guardian & GET-Only Normal + Algo Open Orders
+
+Layer 2 (`quant_transport.layer2`) extends its strictly `GET`-only route allowlist
+(zero `POST`/`PUT`/`DELETE`, zero Layer 3 trade routes) with:
+
+| Layer 2 GET path | Category | Notes |
+| --- | --- | --- |
+| `/fapi/v1/openOrders` | `NORMAL` | Ordinary open orders; reuses HMAC-SHA256 signer, `0600` ACLs, 4 MiB cap, `retry=0`, 5,000 ms clock guard, durable stop/cooldown |
+| `/fapi/v1/openAlgoOrders` | `ALGO` | Conditional/Algo open orders; verify official Binance endpoint and read-only API key permissions before live activation |
+
+Both routes normalize into secret-free `OpenOrderSnapshotV1` records inside
+`OpenOrdersSnapshotV1` with explicit per-source status (`OK`, `UNQUERIED`, `UNSUPPORTED`,
+`UNAVAILABLE`, `STALE`).
+
+`PositionGuardian` separates lightweight quote + account + open-order monitoring from
+full 5-timeframe scans (reusing valid cached structural context when available) and
+evaluates **all nonzero positions including off-universe symbols (R01)** against both
+`NORMAL` and `ALGO` exchange open orders (R02) and optional `ManualTradePlan`:
+
+- Emits immediate `DETERMINISTIC_ALERT_NO_LLM` alerts for stop-loss proximity,
+  liquidation-price proximity, structural/plan invalidation, missing or mismatched
+  protective stops, and venue halt/stale data.
+- **Truthfulness invariant**: Whenever protective-order data is missing, stale,
+  unavailable, unqueried, or unsupported (for example `/fapi/v1/openAlgoOrders`
+  unqueried or returning HTTP 404/400/501), Position Guardian reports
+  `PROTECTION_UNKNOWN` — it **never** treats missing or unsupported data as proof of
+  protection or proof of absence of protection.
+- Exchange-observed open orders are always presented separately from any manual trade
+  plan, and every alert carries the explicit advisory-only disclaimer that Position
+  Guardian never executes, modifies, or replaces exchange protective orders.

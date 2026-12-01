@@ -21,8 +21,15 @@ from .transport_v3 import pinned_context, proxy_connect, public_ipv4, resolve_di
 BALANCE = "/fapi/v2/balance"
 POSITION_RISK = "/fapi/v2/positionRisk"
 ACCOUNT = "/fapi/v2/account"
+OPEN_ORDERS = "/fapi/v1/openOrders"
+# Conditional/Algo open orders — verify official Binance endpoint and read-only
+# API key permissions before any live activation.
+OPEN_ALGO_ORDERS = "/fapi/v1/openAlgoOrders"
 READ_ONLY_ROUTES = frozenset({BALANCE, POSITION_RISK, ACCOUNT})
+OPEN_ORDER_ROUTES = frozenset({OPEN_ORDERS, OPEN_ALGO_ORDERS})
+ALL_READ_ONLY_ROUTES = READ_ONLY_ROUTES | OPEN_ORDER_ROUTES
 FETCH_ORDER = (ACCOUNT, BALANCE, POSITION_RISK)
+OPEN_ORDER_FETCH_ORDER = (OPEN_ORDERS, OPEN_ALGO_ORDERS)
 APPROVAL_SCHEMA = "QUANT_LAYER2_READONLY_APPROVAL_V1"
 APPROVAL_FILENAME = "layer2-offline-approval.json"
 OFFLINE_MODE = "OFFLINE_LOOPBACK"
@@ -67,6 +74,7 @@ class Layer2Approval:
     symbols: tuple[str, ...]
     cache_ttl_seconds: int
     credential_sha256: str | None = None
+    allowed_routes: frozenset[str] = READ_ONLY_ROUTES
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +122,7 @@ class Layer2Policy:
                 self.approval_sha256, started, expires, profile, fixture_port,
                 path.with_name(CA_FILENAME), data["ca_sha256"], path.with_name(CREDENTIAL_FILENAME),
                 parse_symbols(data["symbols"]), bounded_int(data["cache_ttl_seconds"], 1, 300, "LAYER2_NOT_AUTHORIZED"),
+                allowed_routes=ALL_READ_ONLY_ROUTES,
             )
         except (OSError, ValueError, TypeError):
             pass
@@ -162,9 +171,9 @@ class LiveLayer2Policy(Layer2Policy):
             require(data["schema"] == LIVE_APPROVAL_SCHEMA and data["mode"] == LIVE_MODE
                     and data["revoked"] is False and data["host"] == HOST
                     and type(data["port"]) is int and data["port"] == PORT
-                    and type(routes) is list and len(routes) == len(READ_ONLY_ROUTES)
+                    and type(routes) is list and len(routes) == len(set(routes))
                     and all(type(route) is str for route in routes)
-                    and set(routes) == READ_ONLY_ROUTES, "LAYER2_NOT_AUTHORIZED")
+                    and READ_ONLY_ROUTES <= set(routes) <= ALL_READ_ONLY_ROUTES, "LAYER2_NOT_AUTHORIZED")
             started = bounded_int(data["not_before_ms"], 1, 2**63 - 1, "LAYER2_NOT_AUTHORIZED")
             expires = bounded_int(data["expires_ms"], started + 1, min(started + MAX_APPROVAL_MS, 2**63 - 1),
                                   "LAYER2_NOT_AUTHORIZED")
@@ -174,7 +183,7 @@ class LiveLayer2Policy(Layer2Policy):
                 self.approval_sha256, started, expires, TransportProfile.parse(data["profile"]), None,
                 absolute_path(data["ca_path"]), data["ca_sha256"], absolute_path(data["credential_path"]),
                 parse_symbols(data["symbols"]), bounded_int(data["cache_ttl_seconds"], 1, 300, "LAYER2_NOT_AUTHORIZED"),
-                data["credential_sha256"],
+                data["credential_sha256"], frozenset(routes),
             )
         except (OSError, ValueError, TypeError):
             pass
@@ -187,7 +196,7 @@ class LiveLayer2Policy(Layer2Policy):
 
 def require_read_only(route: str, method: str) -> None:
     require(type(method) is str and method == "GET", "LAYER2_GET_REQUIRED")
-    require(type(route) is str and route in READ_ONLY_ROUTES, "LAYER2_ROUTE_FORBIDDEN")
+    require(type(route) is str and route in ALL_READ_ONLY_ROUTES, "LAYER2_ROUTE_FORBIDDEN")
 
 
 def _no_private_serialization(self, protocol):
@@ -266,15 +275,26 @@ def _wire_get(target, *, api_key=None):
 class AccountCapture:
     """Verified in-memory bodies and the transaction for their normalized snapshot."""
 
-    __slots__ = ("approval", "captured", "boot", "_bodies", "_db")
+    __slots__ = ("approval", "captured", "boot", "_bodies", "_db", "_route_statuses")
 
-    def __init__(self, approval, captured, boot, bodies, db):
+    def __init__(self, approval, captured, boot, bodies, db, route_statuses=None):
         self.approval, self.captured, self.boot = approval, captured, boot
         self._bodies, self._db = bodies, db
+        self._route_statuses = dict(route_statuses) if route_statuses is not None else {
+            route: "OK" for route in bodies
+        }
 
     @property
     def captured_ms(self):
         return self.captured.wall_ms
+
+    def has_route(self, route: str) -> bool:
+        require_read_only(route, "GET")
+        return route in self._bodies
+
+    def route_status(self, route: str) -> str:
+        require_read_only(route, "GET")
+        return self._route_statuses.get(route, "UNQUERIED")
 
     def _read_json(self, route):
         require_read_only(route, "GET")
@@ -296,10 +316,18 @@ class Layer2Transport:
         self.recv_window = bounded_int(recv_window, 1, MAX_RECV_WINDOW_MS, "LAYER2_RECV_WINDOW_INVALID")
 
     @contextmanager
-    def capture(self):
+    def capture(self, *, include_open_orders: bool = False, include_algo_orders: bool = False,
+                allow_algo_unsupported: bool = True):
         # File/SQLite/HTTP exceptions can carry private values in their detail or chain.
+        routes = list(FETCH_ORDER)
+        if include_open_orders:
+            routes.append(OPEN_ORDERS)
+        if include_algo_orders:
+            routes.append(OPEN_ALGO_ORDERS)
+        optional = frozenset({OPEN_ALGO_ORDERS}) if include_algo_orders and allow_algo_unsupported else frozenset()
         try:
-            with self._capture() as snapshot:
+            with self._capture(routes=tuple(routes), optional_unsupported=optional,
+                               clear_account_snapshot=True) as snapshot:
                 yield snapshot
             return
         except SourceBlocked as exc:
@@ -309,15 +337,37 @@ class Layer2Transport:
         _raise_sanitized(code)
 
     @contextmanager
-    def _capture(self):
+    def capture_open_orders(self, *, include_algo_orders: bool = True, allow_algo_unsupported: bool = True):
+        """Lightweight signed-GET capture for normal and optional conditional/Algo open orders."""
+        routes = (OPEN_ORDERS, OPEN_ALGO_ORDERS) if include_algo_orders else (OPEN_ORDERS,)
+        optional = frozenset({OPEN_ALGO_ORDERS}) if include_algo_orders and allow_algo_unsupported else frozenset()
+        try:
+            with self._capture(routes=routes, optional_unsupported=optional,
+                               clear_account_snapshot=False) as snapshot:
+                yield snapshot
+            return
+        except SourceBlocked as exc:
+            code = exc.code
+        except (OSError, ValueError, TypeError, sqlite3.Error, http.client.HTTPException):
+            code = "LAYER2_CAPTURE_FAILED"
+        _raise_sanitized(code)
+
+    @contextmanager
+    def _capture(self, *, routes=FETCH_ORDER, optional_unsupported=frozenset(), clear_account_snapshot=True):
         initial = self.clock.sample()
         approval = self.policy.require_approval(initial.wall_ms)
+        require(type(routes) is tuple and len(routes) > 0, "LAYER2_ROUTE_FORBIDDEN")
+        for route in routes:
+            require_read_only(route, "GET")
+            require(route in approval.allowed_routes, "LAYER2_NOT_AUTHORIZED")
         boot = self.boot if self.boot is not None else boot_id()
         failure = None
         with self.store.connection(write=True) as db:
             self.store.require_ready(db, initial, boot)
-            db.execute("DELETE FROM account_snapshot")
+            if clear_account_snapshot:
+                db.execute("DELETE FROM account_snapshot")
             bodies = {}
+            route_statuses = {}
             try:
                 reject_environment(approval.profile)
                 tls = pinned_context(approval.ca_path, approval.ca_sha256)
@@ -327,15 +377,21 @@ class Layer2Transport:
                 deadline = time.monotonic() + CAPTURE_TIMEOUT_MS / 1000
                 sent, received, body = self._request(db, boot, approval, tls, initial, deadline, TIME)
                 first = VenueTime.bracket(sent, received, self._venue_ms(body))
-                for route in FETCH_ORDER:
-                    _, _, bodies[route] = self._request(
+                for route in routes:
+                    _, _, body = self._request(
                         db, boot, approval, tls, initial, deadline, route, first, creds,
+                        allow_unsupported=route in optional_unsupported,
                     )
+                    if body is None:
+                        route_statuses[route] = "UNSUPPORTED"
+                    else:
+                        bodies[route] = body
+                        route_statuses[route] = "OK"
                 sent, received, body = self._request(db, boot, approval, tls, initial, deadline, TIME)
                 closing = VenueTime.bracket(sent, received, self._venue_ms(body))
                 first.reconcile(closing).check_width()
                 self._recheck(approval, received.wall_ms)
-                yield AccountCapture(approval, first.anchor, boot, bodies, db)
+                yield AccountCapture(approval, first.anchor, boot, bodies, db, route_statuses)
                 completed = self.clock.sample()
                 check_elapsed(received, completed, TIMING_MODEL)
                 self._recheck(approval, completed.wall_ms)
@@ -345,7 +401,7 @@ class Layer2Transport:
                 failure = SourceBlocked("LAYER2_CAPTURE_FAILED")
             finally:
                 bodies.clear()
-            if failure is not None:
+            if failure is not None and clear_account_snapshot:
                 db.execute("DELETE FROM account_snapshot")
         if failure is not None:
             raise failure from None
@@ -362,7 +418,8 @@ class Layer2Transport:
             pass
         raise SourceBlocked("LAYER2_TIME_SCHEMA")
 
-    def _request(self, db, boot, approval, context, initial, capture_deadline, route, first=None, credentials=None):
+    def _request(self, db, boot, approval, context, initial, capture_deadline, route, first=None, credentials=None,
+                 *, allow_unsupported=False):
         started = time.monotonic()
         sent = self.clock.sample()
         self._recheck(approval, sent.wall_ms)
@@ -405,18 +462,21 @@ class Layer2Transport:
                 connect_ms=TIMING_MODEL.connect_ms,
                 idle_ms=TIMING_MODEL.idle_ms,
                 max_transfer_bytes=MAX_ACCOUNT_BODY,
-                max_decoded_bytes=MAX_ACCOUNT_BODY if route in READ_ONLY_ROUTES else MAX_TIME_BODY,
+                max_decoded_bytes=MAX_ACCOUNT_BODY if route in ALL_READ_ONLY_ROUTES else MAX_TIME_BODY,
             )
             raw = BoundedRead(tls, deadline, limits)
             with http.client.HTTPResponse(ResponseSocket(raw), method="GET") as response:
                 response.begin()
                 retries = response.headers.get_all("Retry-After", [])
-                self.store.require_success(db, response.status, retries[0] if len(retries) == 1 else None,
-                                           self.clock.sample(), boot)
-                require(response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() == "application/json",
-                        "LAYER2_RESPONSE_TYPE")
-                body, _ = entity(response, limits.max_decoded_bytes, deadline)
-                remaining(deadline)
+                if allow_unsupported and response.status in (400, 404, 501):
+                    body = None
+                else:
+                    self.store.require_success(db, response.status, retries[0] if len(retries) == 1 else None,
+                                               self.clock.sample(), boot)
+                    require(response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() == "application/json",
+                            "LAYER2_RESPONSE_TYPE")
+                    body, _ = entity(response, limits.max_decoded_bytes, deadline)
+                    remaining(deadline)
         received = self.clock.sample()
         check_elapsed(sent, received, TIMING_MODEL)
         check_elapsed(initial, received, TIMING_MODEL)

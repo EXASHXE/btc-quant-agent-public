@@ -4,9 +4,13 @@ import re
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 
+from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GUARDIAN_DISCLAIMER, GuardianAlertV1
+
 from .candidate_events import require_event_card_binding
 from .context_reader import SYMBOLS, ContextValidationError, validate_query_response
-from .event_advisory import SUMMARIES, EventAdvisoryV1
+from .event_advisory import (
+    DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, SUMMARIES, EventAdvisoryV1, EventAdvisoryV2,
+)
 from .facade import BridgeError, card_evidence, positive_timestamp, source_as_of
 
 UTC8 = timezone(timedelta(hours=8))
@@ -614,4 +618,108 @@ def render_event_cards(card, market_context, event, *, advisory: EventAdvisoryV1
     return {
         "card_a": render_card(card, market_context=market_context, symbols=(event.symbol,)),
         "card_b": render_event_advisory(event, advisory),
+    }
+
+
+def render_event_advisory_v2(event, advisory: EventAdvisoryV2 | None):
+    """Render a separate, non-actionable Card B for a verified open-language EventAdvisoryV2."""
+    if advisory is None:
+        return None
+    if (type(advisory) is not EventAdvisoryV2
+            or (advisory.event_id, advisory.symbol, advisory.tick_utc, advisory.source_card_id,
+                advisory.source_publication_sha256, advisory.core_market_status)
+            != (event.event_id, event.symbol, event.tick_utc, event.source_card_id,
+                event.source_publication_sha256, event.market_status)):
+        raise ValueError("ADVISORY_V2_CARD_BINDING")
+    if advisory.verification_status != "VERIFIED" or advisory.delivery_label != DELIVERY_LABEL_VERIFIED:
+        return None
+    elements = [
+        *block(f"Grounded critique ({advisory.routing_tier})", advisory.grounded_thesis),
+    ]
+    if advisory.contradictory_evidence:
+        elements.extend(block("Contradictory evidence", *advisory.contradictory_evidence))
+    if advisory.uncertainty_notes:
+        elements.extend(block("Uncertainty", *advisory.uncertainty_notes))
+    if advisory.failure_scenarios:
+        elements.extend(block("Failure scenarios", *advisory.failure_scenarios))
+    elements.extend(block("Conditional review playbook", advisory.conditional_playbook))
+    elements.append({"tag": "note", "elements": [{"tag": "plain_text", "content": (
+        f"Core authority · {event.source_card_id} · {event.market_status} · {event.source_lane} · "
+        f"{advisory.delivery_label} · model={advisory.model_executed}"
+    )}]})
+    return {
+        "header": {
+            "template": "grey",
+            "title": {"tag": "plain_text", "content": f"{event.symbol} · Card B · Advisory V2 ({advisory.routing_tier})"},
+        },
+        "elements": elements,
+    }
+
+
+def render_event_cards_v2(
+    card,
+    market_context,
+    event,
+    *,
+    advisory: EventAdvisoryV2 | None = None,
+    delivery_label: str | None = None,
+) -> dict:
+    """Compose deterministic Card A (labeled on LLM fallback) and optional EventAdvisoryV2 Card B."""
+    require_event_card_binding(event, card, market_context)
+    card_a = render_card(card, market_context=market_context, symbols=(event.symbol,))
+    effective_label = delivery_label or (advisory.delivery_label if advisory is not None else None)
+    if effective_label == DELIVERY_LABEL_FALLBACK:
+        card_a = {
+            **card_a,
+            "elements": [
+                *block("Delivery Notice", f"{DELIVERY_LABEL_FALLBACK} · Deterministic Core Card A preserved unchanged."),
+                *card_a["elements"],
+            ],
+        }
+    return {
+        "card_a": card_a,
+        "card_b": render_event_advisory_v2(event, advisory),
+        "delivery_label": effective_label,
+    }
+
+
+def render_guardian_alert_card(alert: GuardianAlertV1) -> dict:
+    """Render a deterministic Position Guardian critical alert directly without LLM."""
+    if type(alert) is not GuardianAlertV1:
+        raise ValueError("GUARDIAN_ALERT_REQUIRED")
+    if alert.delivery_label != DELIVERY_LABEL_NO_LLM or alert.bypass_llm is not True:
+        raise ValueError("GUARDIAN_ALERT_MUST_BYPASS_LLM")
+    color = {"CRITICAL": "red", "HIGH": "orange", "WARNING": "yellow"}[alert.severity]
+    sym_label = alert.symbol or "PORTFOLIO"
+    scope_tag = "OFF_UNIVERSE_POSITION" if alert.is_off_universe else "PORTFOLIO_SCOPE"
+    exchange_stops = (
+        ", ".join(alert.exchange_observed_stops)
+        + (f" ({'/'.join(alert.exchange_observed_order_categories)})" if alert.exchange_observed_order_categories else "")
+        if alert.exchange_observed_stops else "NONE_OBSERVED"
+    )
+    manual_stop = alert.manual_plan_stop or "NONE"
+    elements = [
+        *block(
+            f"Position Guardian · {alert.delivery_label}",
+            f"Alert: {alert.alert_type} · Severity: {alert.severity} · Scope: {scope_tag}",
+            f"Protection status: {alert.protection_status}",
+            f"Mark price: {display(alert.mark_price)} · Liquidation price: {display(alert.liquidation_price)}",
+            f"Exchange-observed protective stops (NORMAL/ALGO): {exchange_stops}",
+            f"Manual plan stop (separate from exchange): {manual_stop}",
+            f"Reasons: {', '.join(alert.reason_codes)}",
+            f"Detail: {alert.message}",
+        ),
+        {"tag": "note", "elements": [{"tag": "plain_text", "content": (
+            f"{alert.delivery_label} · TRADE DISABLED · {GUARDIAN_DISCLAIMER} · {alert.generated_utc}"
+        )}]},
+    ]
+    return {
+        "header": {
+            "template": color,
+            "title": {
+                "tag": "plain_text",
+                "content": f"{sym_label} · {alert.alert_type} · {alert.delivery_label}",
+            },
+        },
+        "elements": elements,
     }

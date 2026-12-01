@@ -1,15 +1,20 @@
 """Grounded event advisory contract and a credential-free offline backend."""
 
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
+from decimal import Decimal, InvalidOperation
 import json
 import re
 from typing import Literal, Protocol
 
+from quant_core.account_context import AccountRiskSnapshotV1, OpenOrderSnapshotV1, PositionSnapshotV1
 from quant_core.model import digest, encode
 from quant_core.monitoring_contracts import (
     ACCOUNT_STATUSES, MARKET_STATUSES, SHA256_PATTERN, UTC_PATTERN, AccountContextV1, AccountStatus,
     CandidateEventV1, MarketStatus, utc_milliseconds, utc_timestamp,
 )
+from quant_core.opportunity_triage import OpportunityAssessmentV1
+from quant_core.portfolio_risk import PositionSizingV1
 from quant_transport.routes import is_symbol
 
 from .context_reader import parse_strict_json
@@ -246,3 +251,658 @@ def verify_advisory(reply, event, account, *, model_requested, now_ms, max_outpu
         summary=SUMMARIES[event.event_type], risks=(RISKS[code] for code in risks),
         notes=(INVALIDATIONS[code] for code in notes), status="VERIFIED",
     )
+
+
+# ---------------------------------------------------------------------------
+# EventAdvisoryV2: Adaptive Open-Language Evidence-Grounded Contract
+# ---------------------------------------------------------------------------
+
+ADVISORY_V2_SCHEMA = "QUANT_EVENT_ADVISORY_V2"
+RoutingTier = Literal["ZERO", "FAST", "STRONG"]
+ROUTING_TIERS = ("ZERO", "FAST", "STRONG")
+DELIVERY_LABEL_VERIFIED = "LLM_VERIFIED"
+DELIVERY_LABEL_FALLBACK = "LLM_UNAVAILABLE / DETERMINISTIC_FALLBACK"
+DELIVERY_LABEL_CRITICAL_BYPASS = "DETERMINISTIC_ALERT_NO_LLM"
+DELIVERY_LABELS = (DELIVERY_LABEL_VERIFIED, DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_CRITICAL_BYPASS)
+VERIFICATION_STATUSES_V2 = ("VERIFIED", "REJECTED_FALLBACK", "BYPASSED_CRITICAL")
+FALLBACK_THESIS_V2 = "LLM advisory unavailable; refer to the deterministic Core Card A."
+FALLBACK_PLAYBOOK_V2 = "Review deterministic Core levels manually; no automated execution."
+
+_SECRET_KEY_RE = re.compile(
+    r"(?:api[_-]?key|api[_-]?secret|secret|signature|token|bearer|password|passwd|"
+    r"auth(?:orization)?|private[_-]?key|credential|cookie|session[_-]?id|"
+    r"account[_-]?uid|user[_-]?id|^uid$|email|phone)",
+    re.IGNORECASE,
+)
+_SECRET_VALUE_RE = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{4,}|X-MBX-APIKEY|signature=[0-9a-f]{16,}|Bearer\s+\S+|"
+    r"\buid\s*[:=]\s*\S+|\bfixture_secret\S*|\bfixture_public\S*|"
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})",
+    re.IGNORECASE,
+)
+_COMMAND_RE = re.compile(
+    r"(?:\b(?:place|submit|execute|send|fire|trigger)\b.{0,24}\b(?:market|limit|stop)?\s*"
+    r"(?:buy|sell|long|short|order|trade)\b|"
+    r"\b(?:open|close)\s+(?:a\s+)?(?:long|short|position)\s+(?:now|immediately)\b|"
+    r"\bauto[- ]?trad|\bexecute\s+immediately\b|INTENDED_ACTION)",
+    re.IGNORECASE,
+)
+_PROMOTION_RE = re.compile(
+    r"(?:\b(?:promote|promoted|upgrade|upgraded|elevate|elevated)\s+(?:to\s+)?EXECUTABLE\b|"
+    r"\b(?:is\s+now|now|status\s*[:=]\s*|market_status\s*[:=]\s*)EXECUTABLE\b|"
+    r"\btreat\s+(?:this\s+)?as\s+EXECUTABLE\b)",
+    re.IGNORECASE,
+)
+# Matches numeric literals while letting us inspect surrounding token context.
+_PROSE_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])([+-]?\d+(?:\.\d+)?)(%?)(?![A-Za-z0-9_])")
+
+
+def _dec_or_none(value: object) -> Decimal | None:
+    if value is None or type(value) is bool:
+        return None
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
+    if type(value) is int:
+        return Decimal(value)
+    if type(value) is str:
+        try:
+            d = Decimal(value)
+            return d if d.is_finite() else None
+        except InvalidOperation:
+            return None
+    return None
+
+
+def _contains_secret(text: str, *, allow_hashes: frozenset[str] = frozenset()) -> bool:
+    if _SECRET_VALUE_RE.search(text) is not None or _SECRET_MARKER.search(text) is not None:
+        return True
+    # Block unexpected 64-hex digests (potential HMAC signatures/keys) not in allowlist.
+    for match in re.finditer(r"\b[0-9a-f]{64}\b", text):
+        if match.group(0) not in allow_hashes:
+            return True
+    return False
+
+
+def sanitize_disclosure_payload(value: object, *, _depth: int = 0) -> object:
+    """Strip secret/private keys and redact secret patterns while preserving non-secret context."""
+    if _depth > 12:
+        return "[TRUNCATED]"
+    if value is None or type(value) in (bool, int):
+        return value
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if type(value) is str:
+        if _SECRET_VALUE_RE.search(value) is not None:
+            return "[REDACTED]"
+        return value
+    if isinstance(value, Mapping):
+        cleaned = {}
+        for k, v in value.items():
+            if type(k) is not str:
+                continue
+            if _SECRET_KEY_RE.search(k) is not None:
+                continue
+            cleaned[k] = sanitize_disclosure_payload(v, _depth=_depth + 1)
+        return cleaned
+    if isinstance(value, (list, tuple)):
+        return [sanitize_disclosure_payload(item, _depth=_depth + 1) for item in value]
+    return "[REDACTED]"
+
+
+@dataclass(frozen=True, slots=True)
+class NumericReferenceV2:
+    field: str
+    value: str
+
+    def __post_init__(self):
+        if (type(self.field) is not str or not 1 <= len(self.field) <= 96
+                or re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", self.field) is None):
+            raise ValueError("INVALID_NUMERIC_REF_FIELD")
+        if type(self.value) is not str or _dec_or_none(self.value) is None:
+            raise ValueError("INVALID_NUMERIC_REF_VALUE")
+
+    def to_json_object(self) -> dict[str, str]:
+        return {"field": self.field, "value": self.value}
+
+
+@dataclass(frozen=True, slots=True)
+class EventAdvisoryV2:
+    schema: Literal["QUANT_EVENT_ADVISORY_V2"]
+    advisory_id: str
+    event_id: str
+    symbol: str
+    tick_utc: str
+    source_card_id: str
+    source_publication_sha256: str
+    core_market_status: MarketStatus
+    account_context_status: AccountStatus
+    routing_tier: RoutingTier
+    delivery_label: Literal[
+        "LLM_VERIFIED", "LLM_UNAVAILABLE / DETERMINISTIC_FALLBACK", "DETERMINISTIC_ALERT_NO_LLM"
+    ]
+    grounded_thesis: str
+    contradictory_evidence: tuple[str, ...]
+    uncertainty_notes: tuple[str, ...]
+    failure_scenarios: tuple[str, ...]
+    conditional_playbook: str
+    referenced_numbers: tuple[NumericReferenceV2, ...]
+    model_requested: str
+    model_executed: str
+    generated_utc: str
+    verification_status: Literal["VERIFIED", "REJECTED_FALLBACK", "BYPASSED_CRITICAL"]
+
+    def __post_init__(self):
+        for field_name in ("advisory_id", "event_id", "source_card_id", "source_publication_sha256"):
+            val = getattr(self, field_name)
+            if type(val) is not str or re.fullmatch(SHA256_PATTERN, val) is None:
+                raise ValueError("INVALID_ADVISORY_V2_IDENTITY")
+        if (self.schema != ADVISORY_V2_SCHEMA or not is_symbol(self.symbol)
+                or self.core_market_status not in MARKET_STATUSES
+                or self.account_context_status not in ACCOUNT_STATUSES
+                or self.routing_tier not in ROUTING_TIERS
+                or self.delivery_label not in DELIVERY_LABELS
+                or self.verification_status not in VERIFICATION_STATUSES_V2
+                or not valid_model(self.model_requested)
+                or self.model_executed not in (self.model_requested, UNKNOWN_MODEL)
+                or utc_milliseconds(self.generated_utc) < utc_milliseconds(self.tick_utc)):
+            raise ValueError("INVALID_ADVISORY_V2_FIELDS")
+        if (type(self.grounded_thesis) is not str or not 1 <= len(self.grounded_thesis) <= 800
+                or type(self.conditional_playbook) is not str or not 1 <= len(self.conditional_playbook) <= 600):
+            raise ValueError("INVALID_ADVISORY_V2_TEXT")
+        for seq_name in ("contradictory_evidence", "uncertainty_notes", "failure_scenarios"):
+            seq = getattr(self, seq_name)
+            if (type(seq) is not tuple or len(seq) > 8
+                    or any(type(item) is not str or not 1 <= len(item) <= 300 for item in seq)):
+                raise ValueError("INVALID_ADVISORY_V2_LISTS")
+        if (type(self.referenced_numbers) is not tuple or len(self.referenced_numbers) > 32
+                or any(type(ref) is not NumericReferenceV2 for ref in self.referenced_numbers)):
+            raise ValueError("INVALID_ADVISORY_V2_NUMBERS")
+        if self.verification_status == "VERIFIED":
+            if self.delivery_label != DELIVERY_LABEL_VERIFIED:
+                raise ValueError("INVALID_ADVISORY_V2_LABEL")
+            if self.routing_tier == "STRONG" and (not self.contradictory_evidence or not self.failure_scenarios):
+                raise ValueError("STRONG_ADVISORY_MISSING_CRITIQUE")
+        elif self.verification_status == "REJECTED_FALLBACK":
+            if self.delivery_label != DELIVERY_LABEL_FALLBACK:
+                raise ValueError("INVALID_ADVISORY_V2_LABEL")
+        elif self.verification_status == "BYPASSED_CRITICAL":
+            if self.delivery_label != DELIVERY_LABEL_CRITICAL_BYPASS or self.routing_tier != "ZERO":
+                raise ValueError("INVALID_ADVISORY_V2_LABEL")
+        allow_hashes = frozenset({self.event_id, self.source_card_id, self.source_publication_sha256})
+        all_texts = (
+            self.grounded_thesis, self.conditional_playbook,
+            *self.contradictory_evidence, *self.uncertainty_notes, *self.failure_scenarios,
+        )
+        for text in all_texts:
+            if _contains_secret(text, allow_hashes=allow_hashes):
+                raise ValueError("ADVISORY_V2_SECRET_LEAK")
+            if _COMMAND_RE.search(text) is not None:
+                raise ValueError("ADVISORY_V2_TRADE_COMMAND")
+            if self.core_market_status != "EXECUTABLE" and _PROMOTION_RE.search(text) is not None:
+                raise ValueError("ADVISORY_V2_STATUS_PROMOTION")
+        data = self.to_json_object()
+        if self.advisory_id != _advisory_id(data):
+            raise ValueError("ADVISORY_V2_DIGEST_MISMATCH")
+
+    def to_json_object(self) -> dict:
+        data = asdict(self)
+        data["contradictory_evidence"] = list(self.contradictory_evidence)
+        data["uncertainty_notes"] = list(self.uncertainty_notes)
+        data["failure_scenarios"] = list(self.failure_scenarios)
+        data["referenced_numbers"] = [ref.to_json_object() for ref in self.referenced_numbers]
+        return data
+
+
+def validate_event_advisory_v2(value: object) -> EventAdvisoryV2:
+    expected = {f.name for f in fields(EventAdvisoryV2)}
+    if type(value) is not dict or value.keys() != expected:
+        raise ValueError("INVALID_ADVISORY_V2_FIELDS")
+    for key in ("contradictory_evidence", "uncertainty_notes", "failure_scenarios", "referenced_numbers"):
+        if type(value[key]) is not list:
+            raise ValueError("INVALID_ADVISORY_V2_LISTS")
+    refs = []
+    for item in value["referenced_numbers"]:
+        if type(item) is not dict or item.keys() != {"field", "value"}:
+            raise ValueError("INVALID_NUMERIC_REF_FIELDS")
+        refs.append(NumericReferenceV2(item["field"], item["value"]))
+    return EventAdvisoryV2(**(value | {
+        "contradictory_evidence": tuple(value["contradictory_evidence"]),
+        "uncertainty_notes": tuple(value["uncertainty_notes"]),
+        "failure_scenarios": tuple(value["failure_scenarios"]),
+        "referenced_numbers": tuple(refs),
+    }))
+
+
+_V2_PROPERTIES = {
+    "schema": {"const": ADVISORY_V2_SCHEMA},
+    **{f: _pattern(SHA256_PATTERN) for f in
+       ("advisory_id", "event_id", "source_card_id", "source_publication_sha256")},
+    "symbol": _pattern("[A-Z0-9]{2,20}USDT"),
+    "tick_utc": _pattern(UTC_PATTERN),
+    "core_market_status": {"enum": list(MARKET_STATUSES)},
+    "account_context_status": {"enum": list(ACCOUNT_STATUSES)},
+    "routing_tier": {"enum": list(ROUTING_TIERS)},
+    "delivery_label": {"enum": list(DELIVERY_LABELS)},
+    "grounded_thesis": {"type": "string", "minLength": 1, "maxLength": 800},
+    "contradictory_evidence": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 300}},
+    "uncertainty_notes": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 300}},
+    "failure_scenarios": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 300}},
+    "conditional_playbook": {"type": "string", "minLength": 1, "maxLength": 600},
+    "referenced_numbers": {
+        "type": "array",
+        "maxItems": 32,
+        "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["field", "value"],
+            "properties": {
+                "field": _pattern(r"[A-Za-z0-9_.-]{1,96}"),
+                "value": _pattern(r"-?[0-9]{1,30}(?:\.[0-9]{1,30})?"),
+            },
+        },
+    },
+    "model_requested": _pattern(MODEL_PATTERN),
+    "model_executed": _pattern(f"{MODEL_PATTERN}|{UNKNOWN_MODEL}"),
+    "generated_utc": _pattern(UTC_PATTERN),
+    "verification_status": {"enum": list(VERIFICATION_STATUSES_V2)},
+}
+
+EVENT_ADVISORY_V2_JSON_SCHEMA = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": False,
+    "required": list(_V2_PROPERTIES),
+    "properties": _V2_PROPERTIES,
+}
+
+
+def route_advisory_tier(
+    event: CandidateEventV1,
+    *,
+    card: Mapping | None = None,
+    assessment: OpportunityAssessmentV1 | None = None,
+    positions: Sequence[PositionSnapshotV1] = (),
+    critical_alert: bool = False,
+) -> tuple[RoutingTier, tuple[str, ...]]:
+    """Adaptive tier routing: ZERO (no LLM), FAST (standard), STRONG (conflict/cluster/priority)."""
+    if critical_alert:
+        return "ZERO", ("CRITICAL_DETERMINISTIC_BYPASS",)
+    if event.market_status == "INVALID":
+        return "ZERO", ("INELIGIBLE_INVALID_STATUS",)
+    if event.market_status == "NO_SETUP" and event.event_type not in ("REGIME_SHIFT", "LIQUIDITY_SHIFT"):
+        return "ZERO", ("ROUTINE_NO_SETUP",)
+    if assessment is not None and not assessment.admitted:
+        return "ZERO", ("TRIAGE_NOT_ADMITTED",)
+
+    strong_reasons: list[str] = []
+    direction = None
+    if isinstance(card, Mapping):
+        plan = card.get("plan") if isinstance(card.get("plan"), Mapping) else {}
+        episode = card.get("episode") if isinstance(card.get("episode"), Mapping) else {}
+        direction = plan.get("direction") or episode.get("direction")
+
+    # Conflicting 1D vs 4H regime or regime opposing setup direction
+    if event.radar.regime and "|" in event.radar.regime:
+        d1_raw, h4_raw = event.radar.regime.split("|", 1)
+        d1 = d1_raw.removeprefix("1D_")
+        h4 = h4_raw.removeprefix("4H_")
+        if (d1 == "UP" and h4 == "DOWN") or (d1 == "DOWN" and h4 == "UP"):
+            strong_reasons.append("CONFLICTING_REGIME")
+        elif direction == "LONG" and (d1 == "DOWN" or h4 == "DOWN"):
+            strong_reasons.append("REGIME_OPPOSES_DIRECTION")
+        elif direction == "SHORT" and (d1 == "UP" or h4 == "UP"):
+            strong_reasons.append("REGIME_OPPOSES_DIRECTION")
+
+    # Conflicting orderflow / liquidity sweep
+    if direction in ("LONG", "SHORT") and event.radar.liquidity_sweep in ("LONG", "SHORT"):
+        if event.radar.liquidity_sweep != direction:
+            strong_reasons.append("CONFLICTING_ORDERFLOW_SWEEP")
+
+    # Multi-symbol cluster or existing position overlap
+    active_positions = [p for p in positions if Decimal(p.position_qty) != 0]
+    if len(active_positions) >= 2:
+        strong_reasons.append("MULTI_SYMBOL_CLUSTER")
+    elif any(p.symbol == event.symbol for p in active_positions):
+        strong_reasons.append("EXISTING_SYMBOL_EXPOSURE")
+
+    # High-priority executable opportunity
+    if event.market_status == "EXECUTABLE" and assessment is not None and assessment.rank == 1:
+        strong_reasons.append("HIGH_PRIORITY_RANK_1")
+
+    if strong_reasons:
+        return "STRONG", tuple(strong_reasons)
+    return "FAST", ("STANDARD_ADMITTED_OPPORTUNITY",)
+
+
+def build_authoritative_numbers(
+    event: CandidateEventV1,
+    *,
+    card: Mapping | None = None,
+    assessment: OpportunityAssessmentV1 | None = None,
+    account_risk: AccountRiskSnapshotV1 | None = None,
+    positions: Sequence[PositionSnapshotV1] = (),
+    open_orders: Sequence[OpenOrderSnapshotV1] = (),
+    sizing: PositionSizingV1 | None = None,
+) -> dict[str, Decimal]:
+    """Build deterministic authoritative numeric registry bound to Core/Account/Sizing facts."""
+    registry: dict[str, Decimal] = {}
+
+    def put(name: str, raw: object) -> None:
+        d = _dec_or_none(raw)
+        if d is not None:
+            registry[name] = d
+
+    put("bid_price", event.market.bid_price)
+    put("ask_price", event.market.ask_price)
+    put("mark_price", event.market.mark_price)
+
+    if isinstance(card, Mapping):
+        plan = card.get("plan") if isinstance(card.get("plan"), Mapping) else {}
+        for key in ("entry_low", "entry_high", "entry_fill", "hard_stop", "unit_stop_loss_usdt",
+                    "first_obstacle_after_cost_r"):
+            put(key, plan.get(key))
+        for target in plan.get("targets") or ():
+            if isinstance(target, Mapping) and target.get("label") in ("TP1", "TP2", "TP3"):
+                label = target["label"].lower()
+                put(label, target.get("price"))
+                put(f"{label}_net_r", target.get("net_r"))
+
+    if assessment is not None:
+        put("rr_net_of_cost", assessment.rr_net_of_cost)
+        put("soft_score", assessment.soft_score)
+        if assessment.rank is not None:
+            put("rank", assessment.rank)
+
+    if account_risk is not None and account_risk.freshness == "FRESH":
+        for key in ("total_equity_usdt", "available_margin_usdt", "initial_margin_usdt",
+                    "gross_exposure_usdt", "net_exposure_usdt", "effective_leverage", "open_position_count"):
+            put(key, getattr(account_risk, key))
+
+    for pos in positions:
+        prefix = f"pos.{pos.symbol}"
+        put(f"{prefix}.position_qty", pos.position_qty)
+        put(f"{prefix}.entry_price", pos.entry_price)
+        put(f"{prefix}.mark_price", pos.mark_price)
+        put(f"{prefix}.notional_usdt", pos.notional_usdt)
+        put(f"{prefix}.unrealized_pnl_usdt", pos.unrealized_pnl_usdt)
+        put(f"{prefix}.liquidation_price", pos.liquidation_price)
+
+    for order in open_orders:
+        prefix = f"order.{order.order_id}"
+        put(f"{prefix}.price", order.price)
+        put(f"{prefix}.stop_price", order.stop_price)
+        put(f"{prefix}.orig_qty", order.orig_qty)
+
+    if sizing is not None and sizing.status == "OK":
+        for key in ("quantity", "notional_usdt", "actual_risk_usdt", "effective_risk_budget_usdt",
+                    "per_trade_budget_usdt", "existing_portfolio_risk_usdt",
+                    "remaining_portfolio_risk_budget_usdt", "correlated_cluster_budget_usdt",
+                    "estimated_margin_usdt", "post_trade_leverage"):
+            put(f"sizing.{key}", getattr(sizing, key))
+
+    return registry
+
+
+def advisory_prompt_v2(
+    event: CandidateEventV1,
+    account: AccountContextV1,
+    *,
+    tier: RoutingTier,
+    card: Mapping | None = None,
+    market_context: Mapping | None = None,
+    assessment: OpportunityAssessmentV1 | None = None,
+    account_risk: AccountRiskSnapshotV1 | None = None,
+    positions: Sequence[PositionSnapshotV1] = (),
+    open_orders: Sequence[OpenOrderSnapshotV1] = (),
+    sizing: PositionSizingV1 | None = None,
+    journal_notes: Sequence[str] = (),
+) -> bytes:
+    """Build sanitized open-language grounded prompt payload (full non-secret context, zero secrets/UIDs)."""
+    auth_nums = build_authoritative_numbers(
+        event, card=card, assessment=assessment, account_risk=account_risk,
+        positions=positions, open_orders=open_orders, sizing=sizing,
+    )
+    account_facts = (
+        account.to_json_object() if account.status == "FRESH"
+        else {"status": account.status, "as_of_utc": account.as_of_utc}
+    )
+    payload = {
+        "schema": ADVISORY_V2_SCHEMA,
+        "routing_tier": tier,
+        "instruction": (
+            "Return one strict JSON object with keys: event_id, core_market_status, grounded_thesis, "
+            "contradictory_evidence, uncertainty_notes, failure_scenarios, conditional_playbook, referenced_numbers. "
+            "Use open language grounded strictly in the supplied evidence. Cite only exact authoritative_numbers. "
+            "Never alter Core prices, sizing, or market_status; never promote NO_SETUP or WATCH to EXECUTABLE; "
+            "never issue trade execution commands; never output secrets or account identifiers."
+            + (" STRONG tier requires explicit counterarguments and failure scenarios." if tier == "STRONG" else "")
+        ),
+        "event": event.to_json_object(),
+        "card": sanitize_disclosure_payload(card) if card is not None else None,
+        "market_context": sanitize_disclosure_payload(market_context) if market_context is not None else None,
+        "assessment": assessment.to_json_object() if assessment is not None else None,
+        "account_context": account_facts,
+        "account_risk": asdict(account_risk) if account_risk is not None else None,
+        "positions": [asdict(pos) for pos in positions],
+        "open_orders": [order.to_json_object() for order in open_orders],
+        "sizing": sizing.to_json_object() if sizing is not None else None,
+        "journal_notes": sanitize_disclosure_payload(list(journal_notes)),
+        "authoritative_numbers": {k: format(v, "f") for k, v in sorted(auth_nums.items())},
+    }
+    return encode(sanitize_disclosure_payload(payload)).encode("utf-8")
+
+
+class FixtureAdvisoryV2Backend:
+    """Offline deterministic open-language V2 backend implementing AdvisoryBackend protocol."""
+
+    def __init__(self, *, model_executed: str | None = FIXTURE_MODEL):
+        self.model_executed = model_executed
+
+    def generate(self, prompt: bytes, *, model_requested: str, max_input_tokens: int,
+                 max_output_tokens: int, timeout_ms: int) -> BackendReply:
+        req = json.loads(prompt)
+        event = req["event"]
+        tier = req["routing_tier"]
+        status = event["market_status"]
+        symbol = event["symbol"]
+        auth = req.get("authoritative_numbers") or {}
+        refs = []
+        for preferred in ("mark_price", "hard_stop", "tp1", "rr_net_of_cost", "sizing.quantity",
+                          "total_equity_usdt", "effective_leverage"):
+            if preferred in auth:
+                refs.append({"field": preferred, "value": auth[preferred]})
+
+        mark_frag = f" around mark {auth['mark_price']}" if "mark_price" in auth else ""
+        stop_frag = f" with invalidation at {auth['hard_stop']}" if "hard_stop" in auth else ""
+        qty_frag = f" and Fixed-R qty {auth['sizing.quantity']}" if "sizing.quantity" in auth else ""
+
+        thesis = f"Core reports {symbol} as {status}{mark_frag}{stop_frag}{qty_frag}."
+        contradictory = [
+            f"Regime ({event['radar'].get('regime') or 'UNAVAILABLE'}) and orderflow sweep may oppose continuation."
+        ]
+        if tier == "STRONG":
+            contradictory.append("Multi-factor conflict or portfolio exposure requires heightened scrutiny before any review.")
+        uncertainty = [
+            f"Account snapshot is {req['account_context']['status']}; observations remain point-in-time.",
+        ]
+        failures = [
+            f"Break beyond invalidation{stop_frag} or stale source data voids the thesis.",
+        ]
+        if tier == "STRONG":
+            failures.append("Correlated directional drawdown across open positions can compress remaining risk budget.")
+        playbook = f"Keep Core status {status} authoritative; review manual levels and exchange protection before acting."
+
+        body = {
+            "event_id": event["event_id"],
+            "core_market_status": status,
+            "grounded_thesis": thesis,
+            "contradictory_evidence": contradictory,
+            "uncertainty_notes": uncertainty,
+            "failure_scenarios": failures,
+            "conditional_playbook": playbook,
+            "referenced_numbers": refs,
+        }
+        return BackendReply(encode(body).encode("utf-8"), self.model_executed)
+
+
+def _make_advisory_v2(
+    event: CandidateEventV1,
+    account: AccountContextV1,
+    *,
+    tier: RoutingTier,
+    delivery_label: str,
+    model_requested: str,
+    model_executed: str,
+    now_ms: int,
+    grounded_thesis: str,
+    contradictory_evidence: Sequence[str],
+    uncertainty_notes: Sequence[str],
+    failure_scenarios: Sequence[str],
+    conditional_playbook: str,
+    referenced_numbers: Sequence[NumericReferenceV2],
+    verification_status: str,
+) -> EventAdvisoryV2:
+    data = {
+        "schema": ADVISORY_V2_SCHEMA,
+        "event_id": event.event_id,
+        "symbol": event.symbol,
+        "tick_utc": event.tick_utc,
+        "source_card_id": event.source_card_id,
+        "source_publication_sha256": event.source_publication_sha256,
+        "core_market_status": event.market_status,
+        "account_context_status": account.status,
+        "routing_tier": tier,
+        "delivery_label": delivery_label,
+        "grounded_thesis": grounded_thesis,
+        "contradictory_evidence": list(contradictory_evidence),
+        "uncertainty_notes": list(uncertainty_notes),
+        "failure_scenarios": list(failure_scenarios),
+        "conditional_playbook": conditional_playbook,
+        "referenced_numbers": [ref.to_json_object() for ref in referenced_numbers],
+        "model_requested": model_requested,
+        "model_executed": model_executed,
+        "generated_utc": utc_timestamp(now_ms),
+        "verification_status": verification_status,
+    }
+    return validate_event_advisory_v2(data | {"advisory_id": _advisory_id(data)})
+
+
+def fallback_advisory_v2(
+    event: CandidateEventV1,
+    account: AccountContextV1,
+    *,
+    tier: RoutingTier,
+    model_requested: str,
+    now_ms: int,
+) -> EventAdvisoryV2:
+    return _make_advisory_v2(
+        event,
+        account,
+        tier=tier,
+        delivery_label=DELIVERY_LABEL_FALLBACK,
+        model_requested=model_requested,
+        model_executed=UNKNOWN_MODEL,
+        now_ms=now_ms,
+        grounded_thesis=FALLBACK_THESIS_V2,
+        contradictory_evidence=(),
+        uncertainty_notes=(),
+        failure_scenarios=(),
+        conditional_playbook=FALLBACK_PLAYBOOK_V2,
+        referenced_numbers=(),
+        verification_status="REJECTED_FALLBACK",
+    )
+
+
+def _check_prose_numbers_bound(texts: Sequence[str], authoritative_numbers: Mapping[str, Decimal]) -> None:
+    allowed_values = set(authoritative_numbers.values())
+    allowed_pcts = {val * Decimal(100) for val in allowed_values}
+    for text in texts:
+        for match in _PROSE_NUM_RE.finditer(text):
+            raw_num, pct_sign = match.group(1), match.group(2)
+            # Allow timeframe/ordinal tokens immediately followed by m/h/d/w? Regex already excluded [A-Za-z0-9_],
+            # so "4H", "15m", "TP1" are NOT matched; only standalone numbers like "95000" or "2%" match!
+            dec_val = _dec_or_none(raw_num)
+            if dec_val is None:
+                continue
+            if pct_sign:
+                if dec_val in allowed_values or dec_val in allowed_pcts:
+                    continue
+                raise ValueError("ADVISORY_V2_PROSE_NUMBER_UNBOUND")
+            if dec_val not in allowed_values and dec_val.copy_abs() not in allowed_values:
+                raise ValueError("ADVISORY_V2_PROSE_NUMBER_UNBOUND")
+
+
+def verify_advisory_v2(
+    reply: BackendReply,
+    event: CandidateEventV1,
+    account: AccountContextV1,
+    *,
+    tier: RoutingTier,
+    authoritative_numbers: Mapping[str, Decimal],
+    model_requested: str,
+    now_ms: int,
+    max_output_tokens: int,
+) -> EventAdvisoryV2:
+    """Verify open-language EventAdvisoryV2 against authoritative Core/Account/Sizing facts."""
+    if (type(reply) is not BackendReply or type(reply.output) is not bytes
+            or not 0 < len(reply.output) <= max_output_tokens
+            or reply.model_executed not in (None, model_requested, UNKNOWN_MODEL)):
+        raise ValueError("INVALID_ADVISORY_V2_REPLY")
+    output = parse_strict_json(reply.output)
+    expected_keys = {
+        "event_id", "core_market_status", "grounded_thesis", "contradictory_evidence",
+        "uncertainty_notes", "failure_scenarios", "conditional_playbook", "referenced_numbers",
+    }
+    if type(output) is not dict or output.keys() != expected_keys:
+        raise ValueError("ADVISORY_V2_SCHEMA_MISMATCH")
+    if output["event_id"] != event.event_id or output["core_market_status"] != event.market_status:
+        raise ValueError("ADVISORY_V2_BINDING_MISMATCH")
+
+    refs_raw = output["referenced_numbers"]
+    if type(refs_raw) is not list:
+        raise ValueError("ADVISORY_V2_NUMBERS_INVALID")
+    refs: list[NumericReferenceV2] = []
+    for item in refs_raw:
+        if type(item) is not dict or item.keys() != {"field", "value"}:
+            raise ValueError("ADVISORY_V2_NUMBERS_INVALID")
+        ref = NumericReferenceV2(item["field"], item["value"])
+        if ref.field not in authoritative_numbers:
+            raise ValueError("ADVISORY_V2_UNKNOWN_NUMBER_FIELD")
+        if Decimal(ref.value) != authoritative_numbers[ref.field]:
+            raise ValueError("ADVISORY_V2_NUMBER_VALUE_TAMPERED")
+        refs.append(ref)
+
+    for key in ("contradictory_evidence", "uncertainty_notes", "failure_scenarios"):
+        if type(output[key]) is not list:
+            raise ValueError("ADVISORY_V2_LISTS_INVALID")
+
+    all_prose = [
+        output["grounded_thesis"],
+        output["conditional_playbook"],
+        *output["contradictory_evidence"],
+        *output["uncertainty_notes"],
+        *output["failure_scenarios"],
+    ]
+    if any(type(item) is not str for item in all_prose):
+        raise ValueError("ADVISORY_V2_TEXT_INVALID")
+    _check_prose_numbers_bound(all_prose, authoritative_numbers)
+
+    advisory = _make_advisory_v2(
+        event,
+        account,
+        tier=tier,
+        delivery_label=DELIVERY_LABEL_VERIFIED,
+        model_requested=model_requested,
+        model_executed=reply.model_executed or UNKNOWN_MODEL,
+        now_ms=now_ms,
+        grounded_thesis=output["grounded_thesis"],
+        contradictory_evidence=output["contradictory_evidence"],
+        uncertainty_notes=output["uncertainty_notes"],
+        failure_scenarios=output["failure_scenarios"],
+        conditional_playbook=output["conditional_playbook"],
+        referenced_numbers=refs,
+        verification_status="VERIFIED",
+    )
+    if len(encode(advisory.to_json_object()).encode("utf-8")) > 3800:
+        raise ValueError("ADVISORY_V2_PAYLOAD_TOO_LARGE")
+    return advisory

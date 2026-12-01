@@ -8,17 +8,26 @@ import json
 import re
 
 from quant_transport.clock import Sample, TIMING_MODEL, check_elapsed
-from quant_transport.layer2 import ACCOUNT, BALANCE, POSITION_RISK, AccountCapture, Layer2Approval, Layer2Transport
+from quant_transport.layer2 import (
+    ACCOUNT, BALANCE, OPEN_ALGO_ORDERS, OPEN_ORDERS, POSITION_RISK, AccountCapture, Layer2Approval, Layer2Transport,
+)
 from quant_transport.routes import is_symbol, require
 
 from .model import encode
-from .monitoring_contracts import ACCOUNT_SCHEMA, AccountContextV1, utc_timestamp, validate_account_context_v1
+from .monitoring_contracts import (
+    ACCOUNT_SCHEMA, AccountContextV1, utc_milliseconds, utc_timestamp, validate_account_context_v1,
+)
 
 MAX_ROWS = 2048
 MAX_SNAPSHOT_BYTES = 1024 * 1024
 RISK_SCHEMA = "QUANT_ACCOUNT_RISK_SNAPSHOT_V1"
 SINGLE_ASSET = "SINGLE_ASSET"
 _MONEY = re.compile(r"-?[0-9]{1,24}(?:\.[0-9]{1,18})?")
+_ORDER_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_ORDER_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,47}")
+ORDER_CATEGORIES = ("NORMAL", "ALGO")
+ORDER_SIDES = ("BUY", "SELL")
+ORDER_SOURCE_STATUSES = ("OK", "UNQUERIED", "UNSUPPORTED", "UNAVAILABLE", "STALE")
 
 
 def _amount(value, *, nonnegative=False):
@@ -133,6 +142,177 @@ def validate_account_risk_snapshot_v1(data):
 
 def validate_position_snapshot_v1(data):
     return _validate_contract(data, PositionSnapshotV1)
+
+
+@dataclass(frozen=True, slots=True)
+class OpenOrderSnapshotV1:
+    order_id: str
+    symbol: str
+    side: str
+    order_type: str
+    category: str
+    reduce_only: bool
+    price: str | None
+    stop_price: str | None
+    orig_qty: str
+    status: str
+    updated_utc: str
+
+    def __post_init__(self):
+        require(
+            type(self.order_id) is str and _ORDER_ID.fullmatch(self.order_id) is not None
+            and is_symbol(self.symbol)
+            and self.side in ORDER_SIDES
+            and type(self.order_type) is str and _ORDER_CODE.fullmatch(self.order_type) is not None
+            and self.category in ORDER_CATEGORIES
+            and type(self.reduce_only) is bool
+            and type(self.status) is str and _ORDER_CODE.fullmatch(self.status) is not None,
+            "LAYER2_OPEN_ORDER_FIELDS",
+        )
+        if self.price is not None:
+            require(_amount(self.price) > 0, "LAYER2_OPEN_ORDER_PRICE")
+        if self.stop_price is not None:
+            require(_amount(self.stop_price) > 0, "LAYER2_OPEN_ORDER_PRICE")
+        qty = _amount(self.orig_qty, nonnegative=True)
+        require(qty > 0 or self.reduce_only, "LAYER2_OPEN_ORDER_QTY")
+        try:
+            utc_milliseconds(self.updated_utc)
+        except ValueError:
+            require(False, "LAYER2_OPEN_ORDER_CLOCK")
+
+    def to_json_object(self) -> dict:
+        return asdict(self)
+
+
+def validate_open_order_snapshot_v1(data) -> OpenOrderSnapshotV1:
+    return _validate_contract(data, OpenOrderSnapshotV1)
+
+
+@dataclass(frozen=True, slots=True)
+class OpenOrdersSnapshotV1:
+    captured_utc: str | None
+    normal_orders_status: str
+    algo_orders_status: str
+    orders: tuple[OpenOrderSnapshotV1, ...] = ()
+
+    def __post_init__(self):
+        require(
+            self.normal_orders_status in ORDER_SOURCE_STATUSES
+            and self.algo_orders_status in ORDER_SOURCE_STATUSES
+            and type(self.orders) is tuple
+            and all(type(row) is OpenOrderSnapshotV1 for row in self.orders),
+            "LAYER2_OPEN_ORDERS_FIELDS",
+        )
+        if self.captured_utc is not None:
+            try:
+                utc_milliseconds(self.captured_utc)
+            except ValueError:
+                require(False, "LAYER2_OPEN_ORDERS_CLOCK")
+
+    def to_json_object(self) -> dict:
+        return {
+            "captured_utc": self.captured_utc,
+            "normal_orders_status": self.normal_orders_status,
+            "algo_orders_status": self.algo_orders_status,
+            "orders": [row.to_json_object() for row in self.orders],
+        }
+
+
+def _optional_positive_price(raw):
+    if raw is None:
+        return None
+    if type(raw) is int:
+        raw = str(raw)
+    number = _amount(raw, nonnegative=True)
+    return None if number == 0 else _text(number)
+
+
+def _normalize_order_id(raw) -> str:
+    if type(raw) is int and raw > 0:
+        return str(raw)
+    require(type(raw) is str and _ORDER_ID.fullmatch(raw) is not None, "LAYER2_OPEN_ORDER_ID")
+    return raw
+
+
+def _normalize_order_rows(payload, category: str, default_ms: int) -> list[OpenOrderSnapshotV1]:
+    if type(payload) is dict:
+        for key in ("orders", "openOrders", "data"):
+            if key in payload and type(payload[key]) is list:
+                payload = payload[key]
+                break
+    rows = _rows(payload)
+    normalized = []
+    seen = set()
+    for row in rows:
+        raw_id = row.get("algoId") if category == "ALGO" and "algoId" in row else row.get("orderId")
+        order_id = _normalize_order_id(raw_id)
+        require((category, order_id) not in seen, "LAYER2_OPEN_ORDER_DUPLICATE")
+        seen.add((category, order_id))
+        symbol = row.get("symbol")
+        side = row.get("side")
+        order_type = (
+            row.get("orderType") or row.get("algoType") or row.get("type")
+            if category == "ALGO" else row.get("type")
+        )
+        reduce_only = bool(row.get("reduceOnly") is True or row.get("closePosition") is True)
+        if "reduceOnly" in row and type(row["reduceOnly"]) is not bool:
+            require(False, "LAYER2_OPEN_ORDER_FIELDS")
+        if "closePosition" in row and type(row["closePosition"]) is not bool:
+            require(False, "LAYER2_OPEN_ORDER_FIELDS")
+        price = _optional_positive_price(row.get("price"))
+        raw_stop = row.get("triggerPrice") if category == "ALGO" and "triggerPrice" in row else row.get("stopPrice")
+        stop_price = _optional_positive_price(raw_stop)
+        raw_qty = row.get("quantity") if category == "ALGO" and "quantity" in row else row.get("origQty")
+        if type(raw_qty) is int:
+            raw_qty = str(raw_qty)
+        orig_qty = _text(_amount(raw_qty, nonnegative=True))
+        status = row.get("algoStatus") if category == "ALGO" and "algoStatus" in row else row.get("status")
+        raw_time = row.get("updateTime") or row.get("createTime") or row.get("time") or default_ms
+        require(type(raw_time) is int and 0 < raw_time <= 253_402_300_799_999, "LAYER2_OPEN_ORDER_CLOCK")
+        normalized.append(OpenOrderSnapshotV1(
+            order_id=order_id,
+            symbol=symbol,
+            side=side,
+            order_type=order_type,
+            category=category,
+            reduce_only=reduce_only,
+            price=price,
+            stop_price=stop_price,
+            orig_qty=orig_qty,
+            status=status,
+            updated_utc=utc_timestamp(raw_time),
+        ))
+    return normalized
+
+
+def normalize_open_orders_capture(capture: AccountCapture) -> OpenOrdersSnapshotV1:
+    """Normalize secret-free NORMAL and ALGO open orders without fabricating absent sources."""
+    normal_status = capture.route_status(OPEN_ORDERS)
+    algo_status = capture.route_status(OPEN_ALGO_ORDERS)
+    orders: list[OpenOrderSnapshotV1] = []
+    if normal_status == "OK":
+        orders.extend(_normalize_order_rows(capture._read_json(OPEN_ORDERS), "NORMAL", capture.captured_ms))
+    if algo_status == "OK":
+        orders.extend(_normalize_order_rows(capture._read_json(OPEN_ALGO_ORDERS), "ALGO", capture.captured_ms))
+    orders.sort(key=lambda row: (row.symbol, row.category, row.order_id))
+    return OpenOrdersSnapshotV1(
+        captured_utc=utc_timestamp(capture.captured_ms),
+        normal_orders_status=normal_status,
+        algo_orders_status=algo_status,
+        orders=tuple(orders),
+    )
+
+
+def fetch_open_orders(policy, store, *, clock=None, boot=None, include_algo_orders: bool = True,
+                      allow_algo_unsupported: bool = True) -> OpenOrdersSnapshotV1:
+    """Execute a lightweight GET-only open-order capture (normal + optional algo)."""
+    transport = Layer2Transport(policy, store, clock=clock, boot=boot)
+    with transport.capture_open_orders(include_algo_orders=include_algo_orders,
+                                       allow_algo_unsupported=allow_algo_unsupported) as capture:
+        try:
+            return normalize_open_orders_capture(capture)
+        except DecimalException:
+            require(False, "LAYER2_OPEN_ORDER_INVALID")
 
 
 def _leverage(gross, equity):
