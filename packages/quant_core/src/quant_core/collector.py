@@ -7,14 +7,17 @@ import time
 from quant_transport.clock import TIMING_MODEL, Sample, VenueTime, check_elapsed
 from quant_transport.http_entity import json_body
 from quant_transport.routes import (
-    DEPTH, FUNDING, FUNDING_LIMIT, FUNDING_WINDOW_MS, INSTRUMENTS, INTERVALS, KLINES,
-    OI_HISTORY, OI_LIMIT, OI_PERIOD_MS, Request, SYMBOLS, TIME, SourceBlocked, is_symbol_rejection, require,
+    INSTRUMENTS, INTERVALS, KLINES, Request, SYMBOLS, SourceBlocked, is_symbol_rejection, require,
 )
 
 from . import normalize as norm
-from .collection_planner import (
-    CLOSE_GRACE_MS, WARM_BARS, completed_end, kline_request, windows,
-)
+from .plan_manifest import CLOSE_GRACE_MS, WARM_BARS, NominalPlanManifestV1, completed_end
+from .plan_manifest import CANARY as CANARY
+from .plan_manifest import kline_request as kline_request
+from .plan_manifest import observation_plan as observation_plan
+from .plan_manifest import observation_request as observation_request
+from .plan_manifest import plan_a as plan_a
+from .plan_manifest import windows as windows
 
 QA = "SYNTHETIC_QA_ONLY"
 GENUINE = "PERSONAL_PUBLIC_MARKET_GENUINE"
@@ -22,7 +25,6 @@ ORIGIN_FIXTURE = "OFFLINE_FIXTURE_V2"
 ORIGIN_LOOPBACK = "LOOPBACK_HTTPS_QA_V2"
 ORIGIN_GENUINE = "PERSONAL_TRANSPORT_V3"
 ORIGINS = {ORIGIN_FIXTURE: QA, ORIGIN_LOOPBACK: QA, ORIGIN_GENUINE: GENUINE}
-CANARY = (Request(TIME, {}), Request(INSTRUMENTS, {}))
 PUBLICATION = "PERSONAL_PUBLIC_MARKET_CAUSAL_V1"
 
 
@@ -40,31 +42,6 @@ class Receipt:
     def ref(self):
         return {"receipt_id": self.seq, "request": self.request.data(), "sent": asdict(self.sent),
                 "received": asdict(self.received), "raw_sha256": self.body_sha, "tls": self.tls, "weight": self.weight}
-
-
-def observation_request(name, symbol, cutoff):
-    route = norm.OBSERVATIONS[name]
-    params = {"symbol": symbol}
-    if route == FUNDING:
-        params.update(limit=FUNDING_LIMIT, startTime=cutoff - FUNDING_WINDOW_MS, endTime=cutoff)
-    if route == OI_HISTORY:
-        params.update(period="5m", limit=OI_LIMIT, startTime=cutoff - OI_LIMIT * OI_PERIOD_MS, endTime=cutoff)
-    if route == DEPTH:
-        params["limit"] = 5
-    return Request(route, params)
-
-
-def plan_a(cutoff, symbols=SYMBOLS):
-    for symbol, frame, start, end in windows(cutoff, symbols):
-        yield kline_request(symbol, frame, start, end)
-    yield from observation_plan(cutoff, symbols)
-
-
-def observation_plan(cutoff, symbols):
-    for name in ("funding", "oi_history", "ticker", "oi", *norm.FAST):
-        for symbol in symbols:
-            yield observation_request(name, symbol, cutoff)
-    yield Request(TIME, {})
 
 
 def bracket(receipt):
@@ -172,9 +149,9 @@ def _collect(ledger, scope, transport, *, origin, cache):
     clock = ledger.clock
     stage = scope.stage
     symbols = scope.symbols
-    planned = CANARY if stage == "S2_CANARY" else (*CANARY, *plan_a(1_735_689_720_000, symbols))
-    weight = sum(r.validate(scope.funding.assumed_debit_d, symbols)[0] for r in planned)
-    require(len(planned) <= scope.budget.max_requests and weight <= scope.budget.max_weight, "PLAN_EXCEEDS_SCOPE")
+    nominal = NominalPlanManifestV1.for_scope(scope)
+    require(len(nominal.requests) <= scope.budget.max_requests and nominal.total_weight <= scope.budget.max_weight,
+            "PLAN_EXCEEDS_SCOPE")
     scan = ledger.claim(scope, origin)
     begin = clock.sample()
     deadline = time.monotonic() + TIMING_MODEL.scan_timeout_ms / 1000

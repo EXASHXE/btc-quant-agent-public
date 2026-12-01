@@ -40,6 +40,8 @@ def review_db(path: Path, app_id: int, *, schema=()):
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA temp_store=MEMORY")
+            if not write:
+                db.execute("PRAGMA query_only=ON")
             require(db.execute("PRAGMA journal_mode").fetchone()[0] == "delete", "REVIEW_STORE_JOURNAL")
             if write:
                 db.execute("PRAGMA synchronous=FULL")

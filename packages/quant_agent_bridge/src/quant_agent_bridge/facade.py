@@ -1,6 +1,5 @@
 """Read-only JSON queries and the separate owner-entered feedback action."""
 
-import re
 import time
 from collections import Counter
 from pathlib import Path
@@ -14,30 +13,18 @@ from quant_transport.routes import SYMBOLS
 
 from .analysis_card import AnalysisCardError, analysis_history
 from .context_reader import read_card_context
+from .read_projection import HEX_DIGEST as HEX_DIGEST
+from .read_projection import positive_timestamp, sha256_text, source_as_of
 
 CONTRACT_ID = "V080_QUANT_AGENT_CONTRACT_V1"
 GENUINE = "PERSONAL_PUBLIC_MARKET_GENUINE"
 MAX_HISTORY = 50
-HEX_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 class BridgeError(ValueError):
     def __init__(self, code):
         super().__init__(code)
         self.code = code
-
-
-def positive_timestamp(value):
-    return type(value) is int and value > 0
-
-
-def source_as_of(card):
-    stamp = (card.get("evaluation_receipt") or {}).get("source_published_venue_ms")
-    return stamp if positive_timestamp(stamp) else None
-
-
-def sha256_text(value):
-    return isinstance(value, str) and HEX_DIGEST.fullmatch(value) is not None
 
 
 def card_evidence(card):
