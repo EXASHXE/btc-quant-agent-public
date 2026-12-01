@@ -168,7 +168,7 @@ class AccountSnapshot:
 
 
 def normalize_account_capture(capture: AccountCapture) -> AccountSnapshot:
-    """Project only typed USDT amounts and universe-scoped position exposures."""
+    """Project bounded open positions and portfolio totals, plus per-universe exposures."""
     account = capture._read_json(ACCOUNT)
     balances = _rows(capture._read_json(BALANCE))
     risk = _rows(capture._read_json(POSITION_RISK))

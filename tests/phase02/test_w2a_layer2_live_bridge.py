@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
+import gzip
 from hashlib import sha256
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,7 +18,7 @@ from test_runtime import pki  # noqa: F401
 from quant_agent_bridge.account_context_provider import ReadOnlyAccountContextProvider
 from quant_core import cli
 from quant_core.account_context import (
-    validate_account_risk_snapshot_v1, validate_position_snapshot_v1,
+    refresh_account_cache, validate_account_risk_snapshot_v1, validate_position_snapshot_v1,
 )
 from quant_transport import layer2
 from quant_transport.layer2_store import Layer2Store
@@ -44,7 +45,7 @@ def approve(folder, ca, clock, *, proxy_port=None, **changes):
 
 
 @contextmanager
-def venue(leaf, clock, *, account=None, position=None):
+def venue(leaf, clock, *, account=None, position=None, payloads=None, gzip_routes=()):
     calls, signatures, snis = [], [], []
     private = {"uid": UID_MARKER, "apiKey": KEY, "apiSecret": SECRET}
     responses = {
@@ -59,6 +60,11 @@ def venue(leaf, clock, *, account=None, position=None):
              "markPrice": "30", "notional": "30", "unRealizedProfit": "1", "liquidationPrice": "10.00"},
         ],
     }
+
+    bodies = {route: json.dumps(body).encode() for route, body in responses.items()}
+    bodies.update(payloads or {})
+    for route in gzip_routes:
+        bodies[route] = gzip.compress(bodies[route])
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -77,9 +83,11 @@ def venue(leaf, clock, *, account=None, position=None):
                          and url.path in layer2.READ_ONLY_ROUTES
                          and parse_qsl(query) == [("timestamp", str(clock.wall - 1)), ("recvWindow", "5000")])
             calls.append((self.command, url.path, good))
-            raw = json.dumps(responses[url.path]).encode()
+            raw = bodies[url.path]
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            if url.path in gzip_routes:
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -187,8 +195,6 @@ def test_live_approval_fails_closed_before_key_or_socket(private_state, pki, mon
 
 @pytest.mark.parametrize("fault", ["credential-pin", "credential-mode", "multi-asset", "missing-entry", "secret-in-price"])
 def test_live_capture_errors_have_no_secret_or_chain(private_state, pki, monkeypatch, fault):
-    from quant_core.account_context import refresh_account_cache
-
     clock = Clock()
     ca, leaves = pki
     account = {"multiAssetsMargin": True} if fault == "multi-asset" else None
@@ -212,3 +218,106 @@ def test_live_capture_errors_have_no_secret_or_chain(private_state, pki, monkeyp
         if fault.startswith("credential"):
             assert error.code == "LAYER2_CREDENTIALS_UNAVAILABLE" and not calls
         assert ReadOnlyAccountContextProvider(store.path, policy, clock=clock).read_risk().freshness == "UNAVAILABLE_LOCKED"
+
+
+def large_portfolio_payloads():
+    # Single-asset account data and flat risk records both include inactive symbols.
+    # Exercise mixed position sides across 400 symbols.
+    zero = "0.000000000000000000"
+    risk_rows = [
+        {
+            "symbol": f"COIN{index:03}USDT", "positionSide": side,
+            "positionAmt": zero, "entryPrice": zero, "breakEvenPrice": zero,
+            "markPrice": "1.200000000000000000", "unRealizedProfit": zero,
+            "liquidationPrice": zero, "leverage": "20", "maxNotionalValue": "1000000.00000000",
+            "marginType": "cross", "isolatedMargin": zero, "isAutoAddMargin": "false",
+            "notional": zero, "isolatedWallet": zero, "updateTime": 1735689600000,
+            "uid": UID_MARKER,
+        }
+        for index in range(399)
+        for side in ("BOTH", "LONG", "SHORT")
+    ]
+    risk_rows[-1].update(positionAmt="-3", entryPrice="15", markPrice="10", notional="-30", unRealizedProfit="15")
+    risk_rows.append(risk_rows[0] | {"symbol": "BTCUSDT", "positionAmt": "2", "entryPrice": "49",
+                                    "markPrice": "50", "notional": "100", "unRealizedProfit": "2"})
+    account_rows = [
+        {
+            "symbol": row["symbol"], "positionSide": row["positionSide"], "positionAmt": row["positionAmt"],
+            "entryPrice": row["entryPrice"], "notional": row["notional"], "unrealizedProfit": row["unRealizedProfit"],
+            "initialMargin": zero, "maintMargin": zero, "positionInitialMargin": zero,
+            "openOrderInitialMargin": zero, "bidNotional": zero, "askNotional": zero,
+            "isolatedWallet": zero, "maxNotional": "1000000.00000000", "leverage": "20",
+            "isolated": False, "updateTime": row["updateTime"], "uid": UID_MARKER,
+        }
+        for row in risk_rows
+    ]
+    account = {
+        "multiAssetsMargin": False, "totalMarginBalance": "500", "totalInitialMargin": "12",
+        "availableBalance": "400", "positions": account_rows,
+        "assets": [{"asset": "USDT", "marginBalance": "500", "availableBalance": "400"}],
+        "uid": UID_MARKER,
+    }
+    return {layer2.ACCOUNT: json.dumps(account).encode(), layer2.POSITION_RISK: json.dumps(risk_rows).encode()}
+
+
+def test_large_portfolio_capture_and_cache(private_state, pki, monkeypatch):
+    ca, leaves = pki
+    clock = Clock()
+    payloads = large_portfolio_payloads()
+    for raw in payloads.values():
+        assert 512 * 1024 < len(raw) < 1024 * 1024
+    with venue(leaves["good"], clock, payloads=payloads, gzip_routes=(layer2.POSITION_RISK,)) as (
+        port, calls, signatures, _,
+    ):
+        route_direct_locally(monkeypatch, port)
+        approval, _ = approve(private_state, ca, clock)
+        policy = layer2.LiveLayer2Policy.from_path(str(approval))
+        store = Layer2Store(private_state / STATE_DB)
+        snapshot = refresh_account_cache(policy, store, clock=clock)
+    assert calls == [("GET", route, True) for route in (TIME, *layer2.FETCH_ORDER, TIME)]
+    cached = ReadOnlyAccountContextProvider(store.path, policy, clock=clock).read_snapshot()
+    assert cached == snapshot
+    for summary in (cached.context, cached.risk):
+        assert (summary.gross_exposure_usdt, summary.net_exposure_usdt, summary.effective_leverage) == (
+            "130", "70", "0.26",
+        )
+    assert cached.risk.open_position_count == 2
+    assert [(row.symbol, row.side) for row in cached.position_snapshots] == [
+        ("BTCUSDT", "BOTH"), ("COIN398USDT", "SHORT"),
+    ]
+    assert [(row.symbol, row.gross_exposure_usdt) for row in cached.positions] == [
+        ("BTCUSDT", "100"), ("ETHUSDT", "0"), ("SOLUSDT", "0"),
+    ]
+    durable = store.path.read_bytes()
+    assert len(durable) < 64 * 1024
+    assert_no_secrets((snapshot, durable), signatures)
+
+
+@pytest.mark.parametrize("route", layer2.FETCH_ORDER)
+def test_layer2_decoded_cap_is_exactly_four_mib(private_state, pki, monkeypatch, route):
+    ca, leaves = pki
+    clock = Clock()
+    raw = large_portfolio_payloads() | {layer2.BALANCE: b'[{"asset":"USDT","availableBalance":"400"}]'}
+    cap = 4 * 1024 * 1024
+    padding = b" " * (cap - len(raw[route]))
+    for excess in (0, 1):
+        payloads = raw | {route: raw[route] + padding + b" " * excess}
+        assert len(gzip.compress(payloads[route])) < cap
+        with venue(leaves["good"], clock, payloads=payloads, gzip_routes=(route,)) as (port, calls, signatures, _):
+            with monkeypatch.context() as patch:
+                route_direct_locally(patch, port)
+                approval, _ = approve(private_state, ca, clock)
+                policy = layer2.LiveLayer2Policy.from_path(str(approval))
+                store = Layer2Store(private_state / STATE_DB)
+                if not excess:
+                    assert refresh_account_cache(policy, store, clock=clock).risk.freshness == "FRESH"
+                    assert calls == [("GET", item, True) for item in (TIME, *layer2.FETCH_ORDER, TIME)]
+                    continue
+                with pytest.raises(SourceBlocked, match="^DECODED_PAYLOAD_TOO_LARGE$") as caught:
+                    refresh_account_cache(policy, store, clock=clock)
+        assert calls[-1] == ("GET", route, True)
+        assert len(calls) == 2 + layer2.FETCH_ORDER.index(route)
+        assert caught.value.__cause__ is caught.value.__context__ is None
+        state = ReadOnlyAccountContextProvider(store.path, policy, clock=clock).read()
+        assert state.status == "UNAVAILABLE_LOCKED"
+        assert_no_secrets((repr(caught.value), store.path.read_bytes()), signatures)

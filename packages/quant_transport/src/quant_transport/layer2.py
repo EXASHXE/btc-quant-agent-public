@@ -30,7 +30,8 @@ LIVE_MODE = "LIVE_READONLY"
 LIVE_APPROVAL_FILENAME = "layer2-readonly-approval.json"
 LIVE_APPROVAL_SCHEMA = "QUANT_LAYER2_LIVE_READONLY_APPROVAL_V1"
 MAX_APPROVAL_MS = 86_400_000
-MAX_BODY = 512 * 1024
+MAX_TIME_BODY = 512 * 1024
+MAX_ACCOUNT_BODY = 4 * 1024 * 1024
 CAPTURE_TIMEOUT_MS = 30_000
 MAX_RECV_WINDOW_MS = 5000
 CREDENTIAL_FILENAME = "synthetic-credentials.json"
@@ -400,7 +401,12 @@ class Layer2Transport:
                 wire = _wire_get(TIME.encode("ascii"))
             tls.settimeout(min(remaining(deadline), TIMING_MODEL.idle_ms / 1000))
             tls.sendall(wire)
-            limits = WireLimits(connect_ms=TIMING_MODEL.connect_ms, idle_ms=TIMING_MODEL.idle_ms)
+            limits = WireLimits(
+                connect_ms=TIMING_MODEL.connect_ms,
+                idle_ms=TIMING_MODEL.idle_ms,
+                max_transfer_bytes=MAX_ACCOUNT_BODY,
+                max_decoded_bytes=MAX_ACCOUNT_BODY if route in READ_ONLY_ROUTES else MAX_TIME_BODY,
+            )
             raw = BoundedRead(tls, deadline, limits)
             with http.client.HTTPResponse(ResponseSocket(raw), method="GET") as response:
                 response.begin()
@@ -409,7 +415,7 @@ class Layer2Transport:
                                            self.clock.sample(), boot)
                 require(response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() == "application/json",
                         "LAYER2_RESPONSE_TYPE")
-                body, _ = entity(response, MAX_BODY, deadline)
+                body, _ = entity(response, limits.max_decoded_bytes, deadline)
                 remaining(deadline)
         received = self.clock.sample()
         check_elapsed(sent, received, TIMING_MODEL)
