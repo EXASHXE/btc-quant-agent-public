@@ -12,14 +12,15 @@ The target symbols are BTCUSDT, ETHUSDT, and SOLUSDT. The intended timeframe sta
 
 ## 2. Current checkpoint
 
-As of 2026-12-01 UTC:
+As of 2026-12-01 UTC / 2026-12-02 local:
 - RC3 remains the frozen v1.0 baseline. M2 is installed-stopped; M3 startup is accepted only within its bounded scope; in-process runtime remains RUNTIME_UNVERIFIED.
 - F2-B is closed as one DEV-only single-use event: BLIND_INSUFFICIENT_POWER / INCONCLUSIVE, M_global=19, DSR increment=0, no candidate promoted, Holdout locked.
 - Wave 3 was closed for Wave I progression by Owner waiver OWNER-WAIVER-W3-LB06-LB07-20261201T084824Z. LB-06/LB-07 were waived, not independently accepted as PASS.
-- Wave I I-1 is dispatched and RUNNING in an isolated v1.1 development tree from frozen RC3 commit c6d0ea8b79ba14b13a182a03164a2505e0239e27. Task: WAVE-I-PKG-I1-MONITORING-MULTISYMBOL-EVENTBUS-20261201. Gemini 4 Neon WEB is the accountable Controller; T3 Codex requested gpt-6.2-sol High, R5 Ordinary. Active-run executed identity is UNKNOWN.
-- The Owner approved private temporary storage for synthetic pytest scratch only at 09:10:49 UTC; sealed reports remain in the authorized evidence directory. The affected suites subsequently passed 139/139; full offline validation in editable and wheel-install modes is still running, and partial editable-mode output has surfaced failures pending final diagnosis. Do not duplicate or steer the active thread.
-- I-2 and I-3 are planned but not dispatched. I-3 requires separate Layer 2 read-only authorization. PRIVATE_USER_DATA remains locked; TRADE is disabled; S9 and Proactive AI are off; Holdout remains locked.
-- No I-1 final handoff, independent QA receipt, or Controller closeout exists yet.
+- Wave I closed for progression at ff20718 (1019 tests/mode reported). II-A delivered at a780bbe596ce321ab99bc56febbfbabfd4bb7161 on feat/v1.2-wave2-a (1039 tests/mode reported); independent closure not verified.
+- L2 fix a795203: Neon ACCEPTED_WITH_BOUNDED_SCOPE. Owner foreground read-only probe reported `{"layer2": "FRESH"}` (USER_SUPPLIED). Live operation remains grant-bound.
+- Roadmap V2.1 governs: per-trade risk 2% default/4% ceiling, portfolio 6% default/10% ceiling; ordinary opportunities fall back to deterministic Card A if LLM fails; critical alarms bypass LLM. Authorized model can receive non-private market/account/position/order/journal data; never secrets or raw UID/email. Preserve R01–R04.
+- Sol's original II-B1 HOLD_CORRECTIONS_REQUIRED (F01–F06) stands. Neon ACCEPTED_OFFLINE for II-B2, II-C and II-FIX at 766489c. II-FIX closes F01–F06 offline with default-off Radar wiring. Sol confirmation pending. Macro/sentiment and WS Sentinel deferred.
+- Parallel P1-A docs closure and P1-B live read-only/real LLM/interactive Feishu E2E are Owner-authorized. `TRADE=DISABLED`, `HOLDOUT=LOCKED`, `S9=DEFAULT_OFF`. Proactive AI remains default-off. See [state](../../project/PROJECT_STATE.md) and [queue](../../project/ACTIVE_QUEUE.md).
 
 ## 3. Your role
 
@@ -40,7 +41,8 @@ Read only:
 4. docs/governance/AUTHORITY_AND_BOUNDARIES.md
 5. docs/governance/ROLE_AND_DELIVERABLE_CONTRACT.md
 6. docs/governance/MODEL_AND_RESOURCE_ROUTING.md
-7. The one architecture document relevant to the assigned task.
+7. docs/project/PRODUCT_ROADMAP.md
+8. The one architecture document relevant to the assigned task.
 
 Do not load the historical archive unless the task requires a specific historical decision or receipt.
 
@@ -52,6 +54,6 @@ Label evidence accurately: DIRECTLY_INSPECTED, REPRODUCED_OFFLINE, WORKER_REPORT
 
 ## 6. Output
 
-Owner-facing discussion may be Chinese. All complete prompts, formal QA receipts, Worker handoffs and repository documents are English. Follow the native structured UI and full-copy requirements in ROLE_AND_DELIVERABLE_CONTRACT.md. Use a compact card per artifact, truthful status, complete payload, and genuine full-copy interaction when supported. Disclose any client limitation; never simulate a copy button.
+Owner-facing discussion may be Chinese; complete prompts, receipts, handoffs and repository documents are English. Follow ROLE_AND_DELIVERABLE_CONTRACT.md, UI-01–UI-06: COMPACT_DEFAULT / FULL_PAYLOAD_ON_DEMAND. Show only short card metadata, verdict/blocker and next action. Keep the full body hidden by default, with genuine full-copy or supported full-artifact access. No expanded WritingBlock/CodeBlock or duplicate body unless Owner explicitly requests inline text. Disclose actual client limitations; never fake controls or omit required payload content.
 
 Your next task is determined only by the Owner and ACTIVE_QUEUE. Do not infer authority from this bootstrap.

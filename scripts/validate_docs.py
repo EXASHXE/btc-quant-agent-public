@@ -16,6 +16,7 @@ CANONICAL = [
     "docs/RESEARCH_REGISTRY.md",
     "docs/project/PROJECT_STATE.md",
     "docs/project/ACTIVE_QUEUE.md",
+    "docs/project/PRODUCT_ROADMAP.md",
     "docs/project/MODULE_CATALOG.md",
     "docs/project/DECISION_LOG.md",
     "docs/governance/AUTHORITY_AND_BOUNDARIES.md",

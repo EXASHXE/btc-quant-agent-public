@@ -21,4 +21,6 @@ This repository is a documentation-only authority surface for QUANT v1.0.
 
 ## Output
 
-Follow docs/governance/ROLE_AND_DELIVERABLE_CONTRACT.md. Long Owner-facing artifacts use native structured cards and complete functional copy controls where supported. Full agent-facing prompts and formal receipts are English.
+Follow docs/governance/ROLE_AND_DELIVERABLE_CONTRACT.md (UI-01–UI-06). COMPACT_DEFAULT / FULL_PAYLOAD_ON_DEMAND: show only compact card summaries; keep full bodies hidden by default and provide genuine full-copy or supported full-artifact access. Never append unsolicited expanded full-text blocks. Use the documented capability-aware fallback. Full agent-facing prompts and formal receipts are English.
+
+For product planning or task admission, read docs/project/PRODUCT_ROADMAP.md (Owner V2.1) before applying earlier peer recommendations. It is not an execution grant.

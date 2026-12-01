@@ -55,3 +55,9 @@ The machine-readable research qualification authority is configs/research_regist
 - No S9, proactive AI, private-account, or trade capability is enabled by this architecture document.
 
 Refer to PROJECT_STATE.md and RESEARCH_REGISTRY.md for current accepted results and permission states.
+
+## 6. Roadmap V2.1 strategy and research extensions
+
+II-B1 offline delivered hard admission plus soft OpportunityAssessmentV1 ranking with rejected samples retained, portfolio-aware Fixed-R and protective-order Guardian. II-A prospective scorecard and B2 reconciliation preserve distinct hypothetical and actual trade facts. B2 offline accepted; live history and workflow remain unverified.
+
+Neon WEB accepted the II-C strategy core offline at `dccb047`. It delivers static FactorRegistryV1, confirmed-close 1D/4H RegimeRouter, hysteresis and NO_ELIGIBLE_STRATEGY abstention, frozen B2 reference, shadow-only Sweep+Reclaim and Squeeze+OI with causal prospective observations and B2-only rollback. Squeeze+OI abstains on the current uncertified Radar OI feed. Certified OI history was tested offline only. No shadow net-return claim or automatic promotion. The Owner deferred macro/sentiment IntelligenceEventV1, intelligence reports and WS Sentinel. HOLDOUT remains LOCKED, F2-B remains closed, and S9 remains DEFAULT_OFF.

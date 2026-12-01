@@ -55,7 +55,7 @@ Human-origin interaction and proactive automation must use separate principals a
 - Card A is produced from deterministic Core output and must remain independently available.
 - Model-generated explanation is optional annotation; it cannot rewrite Card A's market status, prices, reason codes, or risk boundary.
 - Card B/proactive analysis requires a durable analysis artifact, provenance, trusted principal, bounded provider budget, validated output, and separate delivery authorization.
-- On model timeout, invalid/stale output, unknown provenance, unauthorized provider, or exhausted budget, do not block a valid deterministic Card A.
+- Owner V2.1: for an otherwise eligible ordinary opportunity, on model timeout/failure/unusable output or exhausted budget, send deterministic Card A labeled LLM_UNAVAILABLE / DETERMINISTIC_FALLBACK, subject to normal delivery authorization and freshness. Critical position/risk alerts bypass the LLM and are delivered immediately through authorized channels. No model promotion of WATCH/NO_SETUP. II-B1 delivers native Hermes zero/fast/strong routing offline.
 
 ## 5. Durable state and delivery
 
@@ -70,9 +70,9 @@ Keep these stores and contracts separate where their trust or write semantics di
 
 Outbox outcomes are not market decisions. A send attempt must be bounded and idempotent by its delivery key. Persist provenance before any later delivery.
 
-## 6. Proactive AI blockers
+## 6. Proactive AI safeguards and verification
 
-The proactive AI path remains governed by the F01–F06 blocker set:
+The original II-B1 Sol WEB HOLD identified these safeguards as F01–F06.
 - F01: physical fail-closed upstream budget enforcement across retries and auxiliary calls;
 - F02: trusted human/automation principal binding;
 - F03: accurate usage telemetry with UNKNOWN preserved and no inferred cache savings;
@@ -80,7 +80,9 @@ The proactive AI path remains governed by the F01–F06 blocker set:
 - F05: authenticated sender, immutable artifact persistence and follow-up identity;
 - F06: scoped credentials, bounded egress and effective filesystem isolation.
 
-A tool denylist alone does not prove memory or sandbox isolation. A session/cache hit does not prove a trusted principal or actual cost savings.
+A tool denylist alone does not prove memory or sandbox isolation. A session/cache hit does not prove a trusted principal or actual cost savings. II-B1 uses native Hermes with the Owner-authorized open non-private context. Relevant sanitized market, account risk, position, order and journal data is permitted. F04 isolates unauthorized memory and skills. Never disclose credentials, signatures, tokens, raw UID/email or other private identifiers.
+
+II-FIX at `766489c` closes F01–F06 offline within Neon WEB's acceptance scope and integrates the path in `run_radar.py` with a default-off entry point. Sol WEB confirmation remains pending. P1-B is the scoped live verification for the provider and interactive Feishu path under its applicable grants.
 
 ## 7. External and operational boundaries
 
@@ -92,3 +94,11 @@ The plugin architecture does not itself authorize:
 - strategy promotion or order execution.
 
 Use PROJECT_STATE and AUTHORITY_AND_BOUNDARIES for the current permission state and task-specific gates.
+
+## 8. Daily-Use MVP interface (II-B2 accepted offline)
+
+Persist Opportunity Watchlist by episode_id independently of Event Bus TTL. Authenticated details/track/skip/intended action/manual journal and natural-language queries must be idempotent and preserve provenance. Intended action is not an actual fill. Retrieve bounded personal trade memory on demand without automatic config changes. See [PRODUCT_ROADMAP](../project/PRODUCT_ROADMAP.md).
+
+## 9. Wave II-B delivered interfaces
+
+B1 EventAdvisoryV2 adds structured numeric binding, adaptive routing and fixture-based verification with Owner V2.1 deterministic fallback and critical-alert bypass. B2 opt-in quant-s5-daily-use companion extends native quant_query, with capture-bound human actions, durable watchlist, journal, read-only history/reconciliation and bounded trade memory. Neon offline acceptance covers synthetic registry/gateway ingress and targeted reproduction; it does not prove actual provider, Feishu callback or delivery, account data or runtime activation. Preserve existing principal, isolation, usage and disclosure rails; no second harness.

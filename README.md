@@ -7,6 +7,7 @@ Personal, local, noncommercial quantitative decision support. This repository do
 - [Canonical documentation index](docs/INDEX.md)
 - [Current project state](docs/project/PROJECT_STATE.md)
 - [Active task queue](docs/project/ACTIVE_QUEUE.md)
+- [Owner product roadmap V2.1](docs/project/PRODUCT_ROADMAP.md)
 - [Module catalog and goal audit](docs/project/MODULE_CATALOG.md)
 - [Decision and evidence ledger](docs/project/DECISION_LOG.md)
 
@@ -27,4 +28,4 @@ Personal, local, noncommercial quantitative decision support. This repository do
 
 Current state is owned by PROJECT_STATE.md; the task queue is owned by ACTIVE_QUEUE.md. Historical documents are in [the archive](docs/archive/README.md). Full QA receipts and host evidence remain private and are referenced by ID and digest only.
 
-**Current boundary:** RC3 remains the frozen v1.0 baseline; M2 is installed-stopped and M3 startup is accepted only within its bounded scope, with in-process runtime still unverified. Wave 3 was closed for progression by the Owner's 2026-12-01 waiver; LB-06/LB-07 were waived, not independently passed. Wave I Package I-1 is running as isolated v1.1 offline development. The Owner has approved private temporary scratch for synthetic tests only; the affected suites subsequently passed 139/139. Full offline validation in editable and wheel-install modes is still running; the partial editable-mode log has surfaced failures, so final totals and diagnosis remain pending. PRIVATE_USER_DATA remains locked; TRADE, S9, Proactive AI and Holdout remain disabled/locked; no production startup, Gate C, or live external activity is authorized.
+**Current checkpoint (2026-12-01 UTC / 2026-12-02 local):** RC3 frozen. Neon accepted the Layer 2 fix within bounded scope and II-B2, II-C and II-FIX offline. Sol's original II-B1 HOLD remains on record and its F01–F06 confirmation for II-FIX is pending. The Owner authorized parallel docs closure and scoped live E2E verification. `TRADE=DISABLED`, `HOLDOUT=LOCKED`, `S9=DEFAULT_OFF`. See [Project State](docs/project/PROJECT_STATE.md) and the [Active Queue](docs/project/ACTIVE_QUEUE.md).

@@ -47,7 +47,7 @@ The detailed package/module inventory and release counts are in docs/project/MOD
 | Layer | Data | Intended interface | Architectural separation |
 |---|---|---|---|
 | Layer 1 — PUBLIC_MARKET | Klines, ticker, order book and approved public derivatives context | Bounded unsigned public transport | Exact route allowlists, request budgets, normalization and causal admission |
-| Layer 2 — PRIVATE_USER_DATA | Positions, fills, PnL, open orders, stops, fees and funding | Future independent read-only client | Separate read-only credential, data store and explicit scope |
+| Layer 2 — PRIVATE_USER_DATA | Positions, fills, PnL, open orders, stops, fees and funding | Independent GET-only client. Scoped fix accepted and foreground FRESH reported by Owner. | Separate read-only credential, data store and explicit scope |
 | Layer 3 — TRADE | Order placement, cancellation and position execution | Not implemented as an enabled product path | Separate trade credentials and execution boundary; no inheritance from data layers |
 
 The layer permission states are controlled only by docs/project/PROJECT_STATE.md and docs/governance/AUTHORITY_AND_BOUNDARIES.md. Package presence does not enable a layer.
@@ -78,7 +78,7 @@ Use the RC3 release manifest and wheel identities for RC3 claims. The v1.0-rc1 s
 Any architectural change must preserve package boundaries, immutable evidence, and the distinction between code presence, offline acceptance, production startup, runtime proof, and Owner authorization.
 
 
-## 7. Wave I v1.1 evolution (in progress; RC3 remains frozen)
+## 7. Wave I v1.1 evolution (offline progression closed; RC3 remains frozen)
 
 Wave I keeps the four-package dependency model and evolves it in a separate v1.1 development tree initialized from the frozen RC3 archive. It is not a fifth package, a live migration, or permission to alter the installed RC3 runtime.
 
@@ -88,4 +88,20 @@ The staged flow is:
 2. **I-2 — Event-driven intelligence:** a bounded LLM gate consumes CandidateEventV1 and may produce selective human-facing Feishu cards. It cannot rewrite deterministic B2 market state or promote WATCH/NO_SETUP into EXECUTABLE.
 3. **I-3 — Account-aware context:** AccountContextV1 provides a separate read-only account context boundary. Its default is UNAVAILABLE_LOCKED; live Layer 2 integration requires a separate Owner authorization. TRADE remains disabled.
 
-I-1 is currently an offline engineering task. Its implementation and tests are not accepted yet. No recurring scheduler, live market/Feishu/LLM request, service operation, account read, or production deployment is implied by this architecture plan. Current task status and blockers are owned by PROJECT_STATE.md and ACTIVE_QUEUE.md.
+I-1 through I-3 and the consolidated fix are offline Worker-delivered. Wave I is closed for progression at ff20718; I-2 fixture advisory verification is distinct from external delivery. I-3 uses synthetic loopback signed GETs and a default-locked cache/provider. Release packaging and deployment acceptance remain pending. No recurring scheduler, live market/Feishu/LLM request, service operation, account read, or production deployment is implied by this architecture plan. Current task status and blockers are owned by PROJECT_STATE.md and ACTIVE_QUEUE.md.
+
+## 8. Wave II-A incremental runtime and account-aware foundation
+
+Wave II-A source a780bbe is a clean offline development delivery, not a release. The four-package boundaries and Hermes harness remain unchanged. The scan path now plans finalized-bar incremental collection with bounded repair/fallback and binds reused bars to durable receipts; the transport adds a single-proxy breaker. Eligible deterministic samples enter a two-table prospective scorecard before filtering, with actual trade reconciliation kept separate. Local telemetry is bounded to 512 records by default.
+
+AccountRiskSnapshotV1 and PositionSnapshotV1 extend frozen AccountContextV1. The Layer 2 foreground bridge and subsequent ordinary/Algo order and history GET extensions are offline delivered. The L2 fix has bounded Neon acceptance and a USER_SUPPLIED foreground FRESH result. Live verification of extended routes requires the applicable grant. Frozen B2 and clock guard remain unchanged.
+
+## 9. Owner Roadmap V2.1 target flow (planned)
+
+Approved market data -> deterministic eligibility and scorecard -> soft ranking and Fixed-R portfolio risk -> native Hermes zero/fast/strong advisory -> Feishu. Authorized eligible ordinary opportunities fall back to deterministic Card A on LLM failure; critical Guardian alarms bypass it. Full-portfolio GET-only account context includes off-universe positions. Watchlist, exchange observation, manual journal and scorecard are separate durable records linked by stable IDs. See [PRODUCT_ROADMAP](../project/PRODUCT_ROADMAP.md) for exact scope and gates.
+
+## 10. Wave II-B/C and II-FIX development architecture
+
+B1 separates hard admission, ranking, portfolio Fixed-R and deterministic Guardian from model interpretation. B2 adds durable episode watchlist and native Hermes companion, separate exchange/manual/prospective reconciliation and bounded personal memory. C adds static factor registry, confirmed-close regime routing and two shadow-only S9 strategies. B2 production identity remains the reference. Current Radar OI is uncertified and insufficient for Squeeze+OI. The Owner deferred macro/sentiment, intelligence reports and WS Sentinel from C.
+
+II-FIX integrates the corrected B1 path end to end in `run_radar.py` with default-off wiring. The architecture retains four packages and the native Hermes harness. Deployment and live operation have separate gates. See [PROJECT_STATE](../project/PROJECT_STATE.md).

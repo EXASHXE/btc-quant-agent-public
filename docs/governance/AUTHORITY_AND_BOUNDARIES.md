@@ -32,13 +32,13 @@ A QA receipt is not a deployment grant. A Controller closeout is not a new Owner
 | Layer 2 — PRIVATE_USER_DATA | Future read-only positions, fills, PnL, orders, fees and funding | LOCKED | Separate read-only credential and separately reviewed Owner-authorized scope required |
 | Layer 3 — TRADE | Order placement, open/close, stop/take-profit and execution | DISABLED | No trade key, order route, automated execution or trading authority |
 
-Public transport must not inherit private-account or trade credentials. Package presence or synthetic fixtures do not enable a layer.
+Public transport must not inherit private-account or trade credentials. Package presence or synthetic fixtures do not enable a layer. Wave I I-3 and Wave II-A offline deliveries do not authorize live Layer 2 credentials or account reads. The live-capable foreground refresh requires a separate applicable Owner approval and validated expiring read-only grant; Owner Roadmap V2.1 supplies the data-disclosure decision: all relevant non-private market data, sanitized account summaries, positions, open orders and journals may be provided to an authorized model. Keys, secrets, HMAC signatures, tokens, raw UID/email and other private identifiers are forbidden. Redact at the boundary, including errors/logs. This data permission does not authorize live provider activation, credential staging or account reads beyond the applicable grant. See PROJECT_STATE for the bounded Owner FRESH attestation.
 
 ## 4. Runtime and product boundaries
 
 - Frozen B2 remains the deterministic decision baseline.
 - S9 is DEFAULT_OFF. Strategy modules and config-selection code do not activate it.
-- Proactive AI and Card B are DISABLED until F01–F06 are closed and a separate authorization exists.
+- Proactive AI and Card B remain DISABLED in the accepted runtime; F01–F06 safeguards require verification for live activation. Owner Roadmap V2.1 supersedes any requirement that ordinary deterministic opportunities be suppressed on LLM failure: authorized delivery must use Card A fallback; critical risk alerts bypass the LLM. Do not infer operating authority.
 - Radar service/timer templates are not active schedulers. No new Gate B execution or Gate C execution is authorized by this document; see PROJECT_STATE for the recorded Wave 3 attempt.
 - Feishu delivery, live provider calls, private account reads, service operations, and scheduled recurrence require their applicable exact grants.
 - PWA/native application work is deferred.
@@ -53,7 +53,7 @@ Public transport must not inherit private-account or trade credentials. Package 
 
 ## 6. Deployment and service operations
 
-M2 is accepted as RC3 installed-stopped. M3 Option A startup is separately accepted within its bounded scope, but in-process runtime remains RUNTIME_UNVERIFIED. G-03 requires reconciliation against later Wave 3 evidence. These facts do not authorize additional service start/stop/restart, unit/config edits, scheduler activation, or live connectivity tests.
+M2 is accepted as RC3 installed-stopped. M3 Option A startup is separately accepted within its bounded scope, but in-process runtime remains RUNTIME_UNVERIFIED. G-03 stop timeout was corrected to 240 seconds in Wave 2 and confirmed in Wave 3 evidence; remaining reliability warnings are not closed. These facts do not authorize additional service start/stop/restart, unit/config edits, scheduler activation, or live connectivity tests.
 
 Every operational task must bind the exact service, state transition, host, write set, rollback, resource class, evidence, and stop conditions. No silent fallback, extension, retry, or follow-on dispatch.
 
@@ -64,3 +64,7 @@ Every operational task must bind the exact service, state transition, host, writ
 - Use isolated worktrees for broad refactors and one writer per path.
 - Public documentation must exclude credentials, grant contents, private account data, raw host logs, private T3 thread links, and local absolute host paths.
 - GitHub publication requires explicit Owner instruction, a reviewed diff, secret/path scan, and a scoped branch/PR or commit plan. Do not blind-push a dirty worktree.
+
+## 8. Owner V2.1 product decisions
+
+Follow [PRODUCT_ROADMAP](../project/PRODUCT_ROADMAP.md) for configurable Fixed-R limits (2% default/4% ceiling per trade, 6% default/10% ceiling portfolio), fallback and disclosure policy, full-portfolio scope and phased delivery. These are design constraints, not authorization to execute orders or new tasks. Ordinary/Algo protection and history routes require explicit read-only allowlist and applicable grant expansion. Keep real PnL, manual journal and hypothetical scorecard semantically separate.

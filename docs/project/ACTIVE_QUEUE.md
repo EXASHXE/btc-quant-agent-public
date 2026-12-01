@@ -1,24 +1,48 @@
 # QUANT v1.0 — Active Queue
 
-**As of:** 2026-12-01 UTC  
-**Queue status:** Wave I Package I-1 running · Owner-approved isolated synthetic-test scratch in use · 139 targeted tests PASS · full offline suite in progress · I-2/I-3 not dispatched
+**As of:** 2026-12-01 17:22:01 UTC / 2026-12-02 01:22:01 UTC+08:00 (Owner authorization reference)
+**Queue status:** P1-A docs and P1-B live E2E authorized in parallel · reviewed integration accepted offline · original B1 HOLD retained · Sol confirmation pending
 
 This is the only live task queue. Project status remains in [PROJECT_STATE.md](PROJECT_STATE.md).
 
-## 1. Active work
+## 1. Active work / next valid gates
 
 | Priority | Task | Accountable Controller | Independent reviewer | State | Next valid action |
 |---|---|---|---|---|---|
-| P0 | Wave I Package I-1 — monitoring, multi-symbol, Keep-Alive and Event Bus | Gemini 4 Neon WEB | Gemini 4 Neon WEB (opposite family to Codex) | RUNNING / FULL_OFFLINE_SUITE_IN_PROGRESS | Wait for the final full-suite results and sealed Worker handoff; do not duplicate or restart the worker |
-| P1 | Wave I Package I-2 — event-driven LLM evaluation | Not assigned | Opposite WEB family | NOT_DISPATCHED / DEPENDS_ON_I1 | Wait for I-1 offline acceptance and a separate task authorization |
-| P1 | Wave I Package I-3 — read-only account context | Not assigned | Opposite WEB family | NOT_DISPATCHED / LOCKED | Keep AccountContextV1 at UNAVAILABLE_LOCKED until separate Layer 2 Owner authorization |
-| P2 | G-03 Gateway reliability reconciliation | Owner / Controller to be named | Opposite WEB family | RECONCILIATION OPEN | Reconcile accepted Wave 3 evidence; no unit/config/service edits |
-| P2 | Gate C recurrence/stability | Owner decision first | Opposite WEB family | DEFERRED / UNAUTHORIZED / NOT RUN | Reconsider only after applicable Gate B acceptance and a separate Owner decision |
+| P1-A | PKG-P1-DOCS-SYNC-20261202 | Neon WEB | Neon WEB | OWNER_AUTHORIZED / INDEPENDENT_QA_PENDING | Codex validates and commits the canonical docs locally, then hands off for Neon review |
+| P1-B | PKG-P1-LIVE-E2E-ACCEPTANCE-20261202 | Per P1-B task | Per P1-B task | OWNER_AUTHORIZED / LIVE_E2E_RESULT_PENDING | AGY verifies live read-only account access, a real native Hermes LLM provider and interactive Feishu E2E under applicable grants. `TRADE=DISABLED`, `HOLDOUT=LOCKED`, `S9=DEFAULT_OFF`. |
+| — | II-FIX confirmation against original B1 findings | Neon WEB | Sol WEB | PENDING_SOL_CONFIRMATION | Confirm F01–F06 against 766489c. Neon WEB offline acceptance and the original B1 HOLD are both recorded. |
+| P1 | Certified OI history for shadow feed | Owner decision first | To be assigned | OPEN_LIMITATION | Decide need; Squeeze+OI abstains on current uncertified feed |
+| P1 | Minimal macro/sentiment and intelligence reports | Owner decision first | To be assigned | DEFERRED_BY_OWNER | Separate design/approval; not part of completed II-C core |
+| P2 | Historical Algo orders / WS Sentinel | Owner decision first | To be assigned | DEFERRED | Revisit history as needed and WS Sentinel after a measured REST gap |
+| P2 | Wave III/IV, remaining G-03 and Gate C | Owner decision first | To be assigned | DEFERRED / SEPARATE GATES | Stable daily use first |
+
+The Owner authorized P1-A and P1-B to proceed in parallel with disjoint write sets following Neon WEB's offline acceptance of II-FIX at `766489c76ac86679d90ca128cbf32aa6248c0ba3`. Release, recurrence and daily-use readiness have separate acceptance gates.
+
+Canonical delivery and acceptance criteria: [PRODUCT_ROADMAP](PRODUCT_ROADMAP.md).
+
+### Completed development deliveries
+
+| Package | Worker status / revision | Python 3.12 tests per install mode | Scope |
+|---|---|---|---|
+| I-1 | DELIVERED, b88baea | 936 | Sealed offline |
+| I-2 | DELIVERED, 0ee6db1 | 970 | Sealed offline |
+| I-3 | DELIVERED, 6f9783e | 1018 | Sealed offline |
+| Wave I consolidation | COMPLETED, ff20718 | 1019 | Owner closed progression |
+| II-A | COMPLETED, a780bbe | 1039 | Worker-reported; independent closure not verified |
+| L2 fix | COMPLETED, a795203 | 74 focused | Neon ACCEPTED_WITH_BOUNDED_SCOPE. Owner foreground read-only FRESH is USER_SUPPLIED. |
+| II-B1 | COMPLETED, 4ac46a5 | 1052 | 5/5 sealed. Sol HOLD_CORRECTIONS_REQUIRED (F01–F06) retained for original revision. |
+| II-B2 | COMPLETED, 272ee55 | 1061 | 6/6 sealed; Neon ACCEPTED_OFFLINE, targeted 9/9 reproduced by Neon |
+| II-C strategy core | COMPLETED, dccb047 | 1072 | 6/6 sealed. Neon ACCEPTED_OFFLINE, 10/10 targeted reproduced. Macro/sentiment and WS Sentinel deferred. |
+| II-FIX B1 integration | COMPLETED, 766489c | 1091 | Neon ACCEPTED_OFFLINE, 25/25 targeted reproduced. F01–F06 closed offline and `run_radar.py` wiring default-off. |
+
+No further Worker dispatch is inferred. Exact provenance and limitations: [PROJECT_STATE](PROJECT_STATE.md).
 
 ## 2. Closed lanes — no follow-on implied
 
 | Lane | Disposition | Limit |
 |---|---|---|
+| Wave I progression | OWNER_DECLARED_CLOSED | Offline consolidation complete; not release/deployment acceptance |
 | Wave 3 Lean Gate B progression | CLOSED_BY_OWNER_WAIVER | LB-06/LB-07 waived for progression; not independently accepted as PASS |
 | M2 A2-I TXN-LITE | Controller-closed | RC3 installed-stopped only |
 | M3 Option A | Controller-closed | Startup accepted; in-process runtime unverified |
@@ -39,4 +63,4 @@ This is the only live task queue. Project status remains in [PROJECT_STATE.md](P
 
 ## 4. Current execution authority
 
-The only active execution authority recorded here is the exact Owner-authorized offline I-1 development task. The Owner approved private temporary scratch for synthetic pytest only; sealed reports remain in the authorized Wave I evidence directory. No I-2/I-3 dispatch, service operation, live market/model/Feishu call, private-account read, research rerun, Holdout access, Gate B/C execution, strategy activation, or trade is authorized.
+P1-A is documentation and local commit closure. P1-B execution is governed by its separate Owner-authorized task and applicable grants. Live public recurrence, route extensions, provider disclosure, Feishu delivery, deployment, strategy activation and research require their applicable explicit scope. `TRADE=DISABLED`, `HOLDOUT=LOCKED`, and `S9=DEFAULT_OFF`. Proactive AI remains default-off in the accepted runtime. No duplicate implementation or auto-dispatch.

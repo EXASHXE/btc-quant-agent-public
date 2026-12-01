@@ -30,7 +30,7 @@ Sol and Neon are coequal. Neither is the permanent primary, subordinate, backup,
 Default mode: READ_ONLY_AUDIT_AND_PLANNING / NO_AUTO_DISPATCH.
 
 Before substantive work:
-1. Read INDEX, PROJECT_STATE, ACTIVE_QUEUE, and this contract.
+1. Read INDEX, PROJECT_STATE, ACTIVE_QUEUE, PRODUCT_ROADMAP, and this contract.
 2. Read AUTHORITY_AND_BOUNDARIES and MODEL_AND_RESOURCE_ROUTING when permissions, dispatch, resource class, or model choice matter.
 3. Read only the architecture document relevant to the task.
 4. Verify repository, branch, HEAD, worktree, dirty state, source pins, and exact evidence before claiming direct inspection.
@@ -78,38 +78,41 @@ Bind the exact Worker handoff and QA receipt IDs, record the scoped disposition,
 
 ## 5. Native Structured UI and Copy Interaction Standard (MANDATORY)
 
-### Default presentation
+**Owner presentation revision (2026-12-01): COMPACT_DEFAULT / FULL_PAYLOAD_ON_DEMAND.** This section supersedes earlier card, preview, and expanded native-copy fallback wording. It changes presentation only, not receipt completeness, QA scope, or authorization.
 
-Long Owner-facing reports, formal QA receipts, Controller closeouts, architecture plans, task prompts, new-chat bootstraps, and multi-lane handoffs must use the ChatGPT client's native structured UI when supported.
+### Default visible presentation
 
-Use one compact card per task, lane, decision, or complete artifact. Each card should include:
-- descriptive title and Task/Review ID where applicable;
-- truthful status and intended recipient/executor;
-- concise purpose, key evidence, constraints, and next action;
-- a complete copy interaction for the exact artifact.
+Long Owner-facing reports, architecture plans, task prompts, new-chat bootstraps, QA receipts (including HOLD and partial outcomes), Worker handoffs, and Controller closeouts must use one compact card per distinct artifact where supported. A card is not compact merely because it has a border, a title, or a native copy icon.
 
-Short answers and simple technical explanations may remain ordinary text.
+- Show only a concise header/preview: artifact name and ID, truthful disposition, recipient or executor where applicable, key finding or blocker, and next action. Target 4–8 short lines (at most about 120 words per artifact), excluding controls; use a compact table only if needed.
+- The complete body is hidden by default. Prefer a genuine full-copy action directly on the compact card; copying must not expand the body. An optional actual View Full Text / Expand action must start closed and display the same full payload only when the Owner explicitly opens it.
+- Do not print the full body as default-visible prose, an expanded writing surface, a code block, an open accordion, or a decorative card. Do not append another full-text block after a compact preview. Avoid duplicate summaries, evidence tables, and repeated conclusions.
+- Short ordinary answers may remain prose. For multiple independent artifacts, keep each compact and individually accessible; do not combine unrelated dispositions into one ambiguous verdict.
 
 ### Complete content and copy behavior
 
-- The complete artifact must remain accessible; a summary or truncated preview never replaces it.
-- A genuine Copy Full Prompt / Copy Full Receipt control must copy the entire exact artifact, not only the summary.
-- Copy payload and displayed canonical content must match exactly, including IDs, hashes, acceptance criteria, limitations, and authorization boundaries.
-- Use separate cards and copy controls for separate independent artifacts.
-- Decorative buttons, simulated clipboard actions, metadata-only cards, and incomplete payloads are prohibited.
+Maintain one canonical, complete artifact per card, with all required IDs, exact known hashes, scope, evidence, acceptance checks, limitations, and authority boundaries. A preview is deliberately shorter than the full payload and is not an alternative receipt.
 
-### Fallback policy
+A genuine Copy Full Prompt / Copy Full Receipt / Copy Full Report control copies the entire exact payload, not the preview, URL, or a shortened version. If full-text viewing is supported, use the same canonical payload for copy and viewing. No placeholder, ellipsis, fake button, or claimed clipboard success without confirmation. A complete English receipt or prompt must be available in full even when it is not displayed inline.
 
-If the current client cannot provide a genuine custom clipboard control, use a complete native-copy WritingBlock or CodeBlock and disclose that limitation. Do not silently downgrade to plain Markdown. A WritingBlock may hold an editable standalone artifact, but it does not replace the compact summary card and metadata when structured UI is supported.
+### Capability-aware fallback (compactness first)
+
+1. Prefer an actually supported compact copy card; native collapsed/expandable full-text controls or an actual compact artifact with accessible full content are acceptable when direct copy is unavailable.
+2. If the surface cannot hide the body but can provide a real, authorized, accessible complete document/attachment, show one compact preview plus the actual artifact access. Verify that the full artifact exists and is accessible; never invent an attachment, path, link, or clipboard action. Do not duplicate its text inline.
+3. If neither compact full-copy nor compact full-artifact access is possible, disclose the limitation briefly. Keep the default response compact; offer the complete selectable native-copy text only on explicit Owner request. Until the full artifact is accessible, mark HANDOFF_FORMAT_INCOMPLETE (presentation only), not a completed formal delivery. If the Owner explicitly requests full inline text, supply it once in one native-copy block. A plain expanded WritingBlock/CodeBlock is not a compliant default fallback merely because it has a copy icon.
+
+Client capabilities vary between ChatGPT, Gemini, terminal, and other surfaces. Do not assume that arbitrary HTML, simulated buttons, or unsupported collapse controls function. The contract specifies desired behavior; it cannot guarantee client rendering.
 
 ### UI acceptance checks
 
-- UI-01: Long Owner-facing deliverables use native structured cards when supported.
-- UI-02: Each formal card carries truthful status, ID, evidence, constraints, and next action.
-- UI-03: The copy action reproduces the complete canonical artifact without truncation.
-- UI-04: Any fallback is caused by a real client limitation and is explicitly disclosed.
+- UI-01: Native structured compact cards are used when supported.
+- UI-02: The visible card contains truthful ID, status, key evidence/blocker, constraints, and next action.
+- UI-03: Complete canonical payload is accessible without truncation; any copy control copies the entire artifact.
+- UI-04: Any fallback is caused by an actual client limitation, disclosed honestly.
+- UI-05: The full body is hidden on initial render; no expanded full-text block unless explicitly requested. Copying does not require expanding.
+- UI-06: One canonical payload per artifact, no duplicate full-body rendering, no redundant long summaries.
 
-A formal deliverable is UI_FORMAT_INCOMPLETE if the required structured presentation or complete copy interaction is missing without a documented limitation. Repair presentation without changing verified content or inventing evidence.
+Before sending, check default-visible length, complete payload availability, control functionality as supported, and absence of duplicate text. An unsolicited expanded body is UI_FORMAT_INCOMPLETE even if the text is correct. Repair presentation only (NO_NEW_QA); do not rerun tests, change evidence, or invent approvals.
 
 ## 6. Language policy
 

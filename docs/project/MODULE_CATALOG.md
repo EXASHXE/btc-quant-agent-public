@@ -68,17 +68,17 @@ Radar assets include run_radar.py, run_analysis.py, preflight_radar.py, cadence_
 
 M2 maintenance helpers are evidence/issuance tooling, not normal product runtime modules.
 
-## 4. Original goal coverage
+## 4. RC3 goal coverage
 
 | Goal | Assessment | Limitation |
 |---|---|---|
 | Personal, local, noncommercial decision support | Implemented as product scope | In-process production behavior remains unverified |
-| Bounded Binance PUBLIC_MARKET | Implemented and bounded | Wave 3 records one genuine scan; independent acceptance pending |
-| BTC/ETH/SOL multi-timeframe analysis | Implemented in Core | Not verified through accepted end-to-end production runtime |
+| Bounded Binance PUBLIC_MARKET | Implemented and bounded | Wave 3 LB-02 accepted within bounded scope: one complete genuine scan after a separate failed-closed attempt |
+| BTC/ETH/SOL multi-timeframe analysis | Implemented in Core | Three-symbol genuine B2/Feishu chain accepted in Wave 3; recurring runtime unverified |
 | Frozen B2 deterministic decision engine | Implemented and frozen | No profitability or promotion claim |
-| Deterministic Card A and Feishu delivery | Code implemented | Wave 3 reports provider acknowledgment and local render; recipient display not independently proven |
+| Deterministic Card A and Feishu delivery | Code implemented | Wave 3 LB-05 accepted: 3/3 provider acknowledgments; visual confirmation Owner-attested only |
 | Hermes interactive query | Plugin registration and bounded startup accepted | LB-06 HOLD: required tool-use and journal readback not corroborated |
-| Card B / proactive AI | Partial code; disabled | F01–F06 remain blockers |
+| Card B / proactive AI | Partial code; disabled | Runtime enablement remains gated. See the Wave II overlay for F01–F06 offline correction. |
 | Manual feedback and local journal | Code implemented | LB-06 interaction/journal corroboration remains HOLD |
 | PRIVATE_USER_DATA | Synthetic contracts only; locked | No live private API integration |
 | TRADE | Intentionally disabled | No order route or execution authority |
@@ -86,7 +86,7 @@ M2 maintenance helpers are evidence/issuance tooling, not normal product runtime
 | Background Radar recurrence | Code/templates present; not active | No recurring timers or Gate C authorized |
 | Quantitative research | Framework implemented; qualification incomplete | F2-B inconclusive; no strategy promoted |
 | RC3 installation | M2 closed, installed-stopped | No runtime inference from M2 |
-| Hermes startup | M3 Option A closed | In-process runtime unverified; G-03 reconciliation pending |
+| Hermes startup | M3 Option A closed | In-process runtime unverified; G-03 stop timeout corrected, other warnings open |
 | Gate B/C | Wave 3 closed for I-1 progression by Owner waiver | LB-06/LB-07 waived, not independently accepted as PASS; Gate C remains deferred and unauthorized |
 | PWA/native application | Deferred | Feishu remains the current client direction |
 
@@ -102,17 +102,48 @@ M2 maintenance helpers are evidence/issuance tooling, not normal product runtime
 
 ## 6. Wave I v1.1 development overlay (separate from RC3 inventory)
 
-The RC3 package counts above remain frozen. Wave I is developing a separate v1.1 source tree from the immutable RC3 archive; in-progress files are not part of the accepted RC3 inventory and do not change the release manifest.
+RC3 counts above remain frozen. All three Wave I packages and the consolidation have offline Worker handoffs; no new production capability accepted. Revisions and seals: [PROJECT_STATE](PROJECT_STATE.md).
 
-| Package / area | I-1 target responsibility | Status |
+| Area | Offline delivered capability | Remaining boundary |
 |---|---|---|
-| quant_transport | Config-driven 1–10 symbol universe, request/weight budgeting, per-symbol isolation, bounded local-proxy Keep-Alive | IN_PROGRESS |
-| quant_core | Durable SQLite Candidate Event Bus, semantic classifier, CandidateEventV1 and AccountContextV1 contracts, bounded retention integration | IN_PROGRESS |
-| quant_agent_bridge | Consumer-facing typed contracts for later event-driven evaluation; AccountContextV1 remains UNAVAILABLE_LOCKED | CONTRACT_PREPARATION |
-| infrastructure/s6-radar | Safe/off scheduling templates, non-overlap guard and rolling sidecar pruning | IN_PROGRESS |
+| quant_transport | 1–10 symbols, bounded scan-scoped proxy reuse; synthetic signed GET account transport | No live expanded universe/account access; clock guard unchanged |
+| quant_core | Durable CandidateEventV1 event bus, monitoring contracts, account normalization/cache | Source re-pinning and advisory/delivery separation delivered in Wave I consolidation |
+| quant_agent_bridge | Candidate classifier, leased fixture LLM gate, EventAdvisoryV1 verifier, separate Card B rendering, account provider | No verified real LLM adapter, live Card B or live private context |
+| infrastructure/s6-radar | Safe/off cadence, overlap guard, retention and locked wiring | No scheduler activation, recurrence or deployment |
+| quant_research | Preserved offline regression coverage | No new research count, outcome, Holdout access or promotion |
 
-I-1 acceptance remains offline: preserve B2 V1 and REPLAY_MATCH parity; retain the 5,000 ms CLOCK_UNCERTAIN guard, TLS verification and retry=0; enforce SQLite 0600, deterministic dedup/cooldown, TTL/queue bounds and restart behavior; validate the shared contracts; and prove no quant_research dependency from quant_core or quant_agent_bridge.
+Worker full Python 3.12 tests: I-1 936/936, I-2 970/970, I-3 1018/1018 each editable/wheel. Seal checks: 13/13, 21/21, 39/39. No new independent test reproduction. MarketContext compatibility changed in I-1; remains stdlib-only. Frozen B2 and clock pins protected.
 
-Wave I sequencing is I-1 → I-2 → I-3. I-2 is the planned event-driven LLM gate consuming CandidateEventV1 and producing selective human-facing cards. I-3 is a separately authorized read-only Layer 2 integration using AccountContextV1; it must remain UNAVAILABLE_LOCKED until that authorization exists. Neither I-2 nor I-3 is dispatched.
+Wave I consolidation completed at ff20718, 1019/1019 each install mode reported; 1.1.0.dev0 metadata and advisory/delivery split delivered. Broader journal UX and strategy onboarding remain pending. PRIVATE_USER_DATA default locked; TRADE disabled; S9/Proactive AI default-off.
 
-At the latest checkpoint, I-1 was still running. The Owner approved isolated private temporary scratch for synthetic tests only. The first broad attempt (63 passed / 55 failed) is retained as a failed environment-constrained attempt; the affected suites subsequently passed 139/139. Full offline validation in editable and wheel-install modes remains in progress; partial editable-mode output has surfaced failures, with final totals and diagnosis pending. No v1.1 module count, release, runtime, or production capability is accepted yet.
+## 7. Wave II-A development overlay
+
+Current source a780bbe on feat/v1.2-wave2-a; four distribution versions remain 1.1.0.dev0. Worker-delivered, independent QA/closeout not verified.
+
+| Module/area | Delivered offline |
+|---|---|
+| collection_planner.py, collector/admission, rolling_cache | Finalized-bar incremental planning, bounded repair/fallback and durable reused-bar provenance |
+| budget.py, transport_v3.py | Durable single-proxy circuit breaker at scan boundaries |
+| prospective_scorecard.py | Two-table prospective signals/outcomes versus actual-trade reconciliation, pre-filter capture |
+| runtime_telemetry.py | Bounded 512-cycle telemetry |
+| layer2.py, account_context.py, account_context_provider.py, CLI | Live-capable signed GET bridge, new AccountRiskSnapshotV1 and PositionSnapshotV1, frozen AccountContextV1, default-locked cache |
+| run_radar.py and Radar runtime | Incremental scan and scorecard/telemetry integration |
+
+Worker reports 1039/1039 in each install mode; no independent reproduction or dedicated seal verified here. No actual Layer 2 activation, outcome-based research trial or production runtime acceptance. RC3 inventory remains unchanged.
+
+## 8. Roadmap V2.1 Layer 2 overlay
+
+The L2 fix at a795203 bounds the decoded/wire cap to 4 MiB for the three Layer 2 GET routes and covers full-portfolio aggregate regression. The Worker reported 74 focused passes. Neon issued ACCEPTED_WITH_BOUNDED_SCOPE and the Owner reported a foreground read-only FRESH result (USER_SUPPLIED).
+
+## 9. Wave II-B/C and II-FIX development overlay
+
+| Area | Delivered offline | Remaining boundary |
+|---|---|---|
+| B1 Core | opportunity_triage.py, portfolio_risk.py, position_guardian.py | Original B1 Sol HOLD retained. See II-FIX for offline correction scope. |
+| B1 Transport/Bridge | Normal/Algo open-order GETs, EventAdvisoryV2, adaptive routing, sanitized context, deterministic fallback and critical alert rendering | Fixture-based verification; no live provider/delivery proof |
+| B2 workflow | opportunity_watchlist.py, feishu_interaction.py, review_privacy.py, exchange_history.py, review_storage.py, review_reconciliation.py, trade_memory.py, opt-in quant-s5-daily-use companion | Neon ACCEPTED_OFFLINE; live gateway/history/reconciliation pending; historical Algo orders not delivered |
+| C strategy | factor_registry.py, regime_router.py, shadow_strategies.py, S9 shadow catalog, prospective_scorecard.py | Neon ACCEPTED_OFFLINE. Squeeze+OI abstains without certified OI history. |
+| II-FIX integration | F01–F06 corrected offline and wired end to end in `run_radar.py` with default-off behavior | Neon ACCEPTED_OFFLINE at `766489c`. Sol confirmation pending. Live provider, account and Feishu checks are scoped to P1-B. |
+| Intelligence / WS | Deferred from C by Owner | Macro/sentiment, intelligence reports and WS Sentinel. Revisit WS Sentinel after a measured REST gap. |
+
+See [PROJECT_STATE](PROJECT_STATE.md) for source identities, reported dual-mode totals, targeted reproduction and acceptance scope.

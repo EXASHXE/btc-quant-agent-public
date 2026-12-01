@@ -12,14 +12,15 @@ Current project state, module coverage, permissions and task queue are maintaine
 
 ## 2. Current state snapshot
 
-As of 2026-12-01 UTC:
+As of 2026-12-01 UTC / 2026-12-02 local:
 - RC3 remains the frozen v1.0 baseline. M2 is installed-stopped; M3 startup is accepted only within its bounded scope; in-process runtime remains unverified.
 - F2-B is closed as DEV-only, single-use and inconclusive; no strategy was promoted and Holdout remains locked.
 - Wave 3 was closed for Wave I progression by Owner waiver OWNER-WAIVER-W3-LB06-LB07-20261201T084824Z; LB-06/LB-07 were waived, not independently accepted as PASS.
-- Wave I I-1 is already dispatched and RUNNING in an isolated v1.1 development repository from frozen RC3. Task ID: WAVE-I-PKG-I1-MONITORING-MULTISYMBOL-EVENTBUS-20261201; accountable Controller: Gemini 4 Neon WEB; requested executor: T3 Codex GPT-6.2 Sol High; R5 Ordinary.
-- The Owner approved private temporary scratch for synthetic pytest only at 09:10:49 UTC; sealed reports must remain in the authorized evidence directory. Do not create a duplicate task or expand beyond this test-only allowance.
-- The first broad test attempt reported 63 passed / 55 failed and remains preserved as a failed attempt. The affected suites later passed 139/139; full offline validation in editable and wheel-install modes is still running, and partial editable-mode output has surfaced failures pending final diagnosis. No final handoff, independent QA or Controller closeout exists yet.
-- I-2 and I-3 are planned only; neither is dispatched. PRIVATE_USER_DATA remains locked; TRADE is disabled; S9 and Proactive AI are off; Holdout is locked.
+- Wave I closed for progression at ff20718 (1019 tests/mode reported). II-A delivered at a780bbe596ce321ab99bc56febbfbabfd4bb7161 on feat/v1.2-wave2-a (1039 tests/mode reported); independent closure not verified.
+- L2 fix a795203: Neon ACCEPTED_WITH_BOUNDED_SCOPE. Owner foreground read-only probe reported `{"layer2": "FRESH"}` (USER_SUPPLIED). Live operation remains grant-bound.
+- Roadmap V2.1 governs: per-trade risk 2% default/4% ceiling, portfolio 6% default/10% ceiling; ordinary opportunities fall back to deterministic Card A if LLM fails; critical alarms bypass LLM. Authorized model can receive non-private market/account/position/order/journal data; never secrets or raw UID/email. Preserve R01–R04.
+- Sol's original II-B1 HOLD_CORRECTIONS_REQUIRED (F01–F06) stands. Neon ACCEPTED_OFFLINE for II-B2, II-C and II-FIX at 766489c. II-FIX closes F01–F06 offline with default-off Radar wiring. Sol confirmation pending. Macro/sentiment and WS Sentinel deferred.
+- Parallel P1-A docs closure and P1-B live read-only/real LLM/interactive Feishu E2E are Owner-authorized. `TRADE=DISABLED`, `HOLDOUT=LOCKED`, `S9=DEFAULT_OFF`. Proactive AI remains default-off. See [state](../../project/PROJECT_STATE.md) and [queue](../../project/ACTIVE_QUEUE.md).
 
 ## 3. Execution admission
 
@@ -55,6 +56,8 @@ A Worker handoff must include:
 
 ## 6. Output
 
-All task prompts, handoffs, QA materials and repository documents are English. Follow the native structured UI and full-copy requirements in ROLE_AND_DELIVERABLE_CONTRACT.md when presenting long Owner-facing artifacts. A copy interaction must include the full exact artifact; do not simulate controls.
+All prompts, handoffs, QA materials and repository documents are English. Follow ROLE_AND_DELIVERABLE_CONTRACT.md UI-01–UI-06: COMPACT_DEFAULT / FULL_PAYLOAD_ON_DEMAND. Show only compact metadata, verdict/blocker and next action. Keep the complete payload hidden by default with genuine full-copy or supported artifact access. No unsolicited expanded body or duplicate text. Disclose limitations; never fake controls.
 
 Stop and report HOLD when admission, identity, resource, timing, lock, scope or evidence integrity fails. No automatic retry or cleanup of unrelated state.
+
+Before task admission, read docs/project/PRODUCT_ROADMAP.md and the active queue; Owner V2.1 supersedes earlier peer design recommendations.
