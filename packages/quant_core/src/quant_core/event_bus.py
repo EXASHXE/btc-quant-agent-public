@@ -4,6 +4,8 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, fields
 import json
 import os
+import re
+import secrets
 from pathlib import Path
 import sqlite3
 import stat
@@ -17,6 +19,11 @@ from .monitoring_contracts import CandidateEventV1, utc_milliseconds, utc_timest
 APP_ID = 0x51494531
 DAY_MS = 86_400_000
 MAX_PAYLOAD_BYTES = 2048
+MAX_ADVISORY_BYTES = 4096
+SCHEMA_VERSION = 2
+MAX_DAILY_CALLS = 48
+MAX_COOLDOWN_SECONDS = 86_400
+MAX_LEASE_MS = 60_000
 MAX_DB_BYTES = 64 * 1024 * 1024
 DDL = """
 CREATE TABLE candidate_events (
@@ -34,6 +41,32 @@ CREATE TABLE candidate_events (
     payload TEXT NOT NULL
 ) WITHOUT ROWID
 """
+
+
+CONSUMER_DDL = (
+    """CREATE TABLE event_claims (
+        event_id TEXT PRIMARY KEY REFERENCES candidate_events(event_id) ON DELETE CASCADE,
+        token TEXT NOT NULL,
+        leased_until_ms INTEGER NOT NULL,
+        invoked INTEGER NOT NULL DEFAULT 0 CHECK (invoked IN (0,1)),
+        reason TEXT,
+        advisory TEXT
+    ) WITHOUT ROWID""",
+    """CREATE TABLE event_invocations (
+        event_id TEXT PRIMARY KEY,
+        symbol TEXT NOT NULL,
+        invoked_ms INTEGER NOT NULL
+    ) WITHOUT ROWID""",
+    "CREATE INDEX event_invocation_time ON event_invocations(invoked_ms)",
+    "CREATE INDEX event_invocation_symbol ON event_invocations(symbol,invoked_ms)",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class EventClaim:
+    event: CandidateEventV1
+    token: str
+    deadline_ms: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,11 +101,10 @@ class EventBusPolicy:
 
 
 class EventBus:
-    """FIFO pending reads and compare-and-set terminal acknowledgement.
+    """Durable producer queue and fenced, at-most-once advisory invocation.
 
-    All dedup, cooldown and capacity checks share the insertion transaction.
-    Terminal rows are held until the configured retention horizon for replay
-    protection, then deleted so SQLite can reuse their pages.
+    A lost unstarted lease can be reclaimed. Once quota has been charged,
+    an interrupted invocation is never retried, even if its result is unknown.
     """
 
     def __init__(self, path: Path, policy: EventBusPolicy):
@@ -84,28 +116,33 @@ class EventBus:
         with self._transaction(initialize=True):
             pass
 
+    def _check_files(self, parent):
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            try:
+                info = os.stat(self.path.name + suffix, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                if not suffix:
+                    raise
+                continue
+            if (suffix in ("-wal", "-shm") or not stat.S_ISREG(info.st_mode)
+                    or info.st_uid != os.getuid() or info.st_nlink != 1
+                    or stat.S_IMODE(info.st_mode) != 0o600):
+                raise ValueError("EVENT_BUS_FILE_PERMISSIONS")
+
     @contextmanager
     def _transaction(self, *, initialize=False):
         with open_directory(self.path.parent) as parent:
             secure_dir_stat(os.fstat(parent))
-            for suffix in ("", "-journal", "-wal", "-shm"):
-                try:
-                    info = os.stat(self.path.name + suffix, dir_fd=parent, follow_symlinks=False)
-                except FileNotFoundError:
-                    if not suffix:
-                        raise
-                    continue
-                if (suffix in ("-wal", "-shm") or not stat.S_ISREG(info.st_mode)
-                        or info.st_uid != os.getuid() or info.st_nlink != 1
-                        or stat.S_IMODE(info.st_mode) != 0o600):
-                    raise ValueError("EVENT_BUS_FILE_PERMISSIONS")
-
+            self._check_files(parent)
             with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db, db:
                 db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA foreign_keys=ON")
+                db.execute("PRAGMA temp_store=MEMORY")
                 if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
                     raise ValueError("EVENT_BUS_JOURNAL_MODE")
                 db.execute("PRAGMA synchronous=FULL")
                 db.execute("BEGIN IMMEDIATE")
+                self._check_files(parent)
                 page_size = db.execute("PRAGMA page_size").fetchone()[0]
                 max_pages = MAX_DB_BYTES // page_size
                 if db.execute(f"PRAGMA max_page_count={max_pages}").fetchone()[0] != max_pages:
@@ -119,14 +156,31 @@ class EventBus:
                     db.execute("CREATE INDEX event_pending ON candidate_events(status,expires_utc)")
                     db.execute("CREATE INDEX event_retention ON candidate_events(created_utc)")
                     db.execute(f"PRAGMA application_id={APP_ID}")
-                    db.execute("PRAGMA user_version=1")
-                elif (app, version) != (APP_ID, 1):
+                    app, version = APP_ID, 1
+                if initialize and (app, version) == (APP_ID, 1):
+                    for statement in CONSUMER_DDL:
+                        db.execute(statement)
+                    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                    version = SCHEMA_VERSION
+                if (app, version) != (APP_ID, SCHEMA_VERSION):
                     raise ValueError("EVENT_BUS_SCHEMA")
                 yield db
+                self._check_files(parent)
 
     def _maintain(self, db, now_ms):
         now = utc_timestamp(now_ms)
-        db.execute("UPDATE candidate_events SET status='EXPIRED' WHERE status='PENDING' AND expires_utc<=?", (now,))
+        db.execute(
+            """UPDATE event_claims SET reason=CASE invoked WHEN 1 THEN 'INVOCATION_UNCERTAIN' ELSE 'EVENT_EXPIRED' END
+               WHERE reason IS NULL AND (
+                 event_id IN (SELECT event_id FROM candidate_events WHERE status='PENDING' AND expires_utc<=?)
+                 OR (invoked=1 AND leased_until_ms<=?))""", (now, now_ms),
+        )
+        db.execute(
+            """UPDATE candidate_events SET status='EXPIRED' WHERE status='PENDING' AND
+               (expires_utc<=? OR event_id IN (SELECT event_id FROM event_claims
+                WHERE reason='INVOCATION_UNCERTAIN'))""", (now,),
+        )
+        db.execute("DELETE FROM event_claims WHERE invoked=0 AND reason IS NULL AND leased_until_ms<=?", (now_ms,))
         floor = now_ms - self.policy.retention_seconds * 1000
         if floor > 0:
             db.execute("DELETE FROM candidate_events WHERE status<>'PENDING' AND created_utc<=?",
@@ -184,7 +238,9 @@ class EventBus:
         with self._transaction() as db:
             self._maintain(db, now_ms)
             rows = db.execute(
-                "SELECT payload FROM candidate_events WHERE status='PENDING' ORDER BY tick_utc,event_id LIMIT ?",
+                """SELECT payload FROM candidate_events WHERE status='PENDING' AND NOT EXISTS
+                   (SELECT 1 FROM event_claims claim WHERE claim.event_id=candidate_events.event_id)
+                   ORDER BY tick_utc,event_id LIMIT ?""",
                 (limit,),
             )
             return tuple(validate_candidate_event_v1(json.loads(row[0])) for row in rows)
@@ -195,6 +251,101 @@ class EventBus:
         with self._transaction() as db:
             self._maintain(db, now_ms)
             changed = db.execute(
-                "UPDATE candidate_events SET status=? WHERE event_id=? AND status='PENDING'", (status, event_id),
+                """UPDATE candidate_events SET status=? WHERE event_id=? AND status='PENDING'
+                   AND NOT EXISTS (SELECT 1 FROM event_claims WHERE event_id=?)""", (status, event_id, event_id),
             )
             return changed.rowcount == 1
+
+    def claim(self, *, now_ms: int, lease_ms: int) -> EventClaim | None:
+        if type(lease_ms) is not int or not 1 <= lease_ms <= MAX_LEASE_MS:
+            raise ValueError("INVALID_EVENT_LEASE")
+        with self._transaction() as db:
+            now = self._maintain(db, now_ms)
+            row = db.execute(
+                """SELECT payload, expires_utc FROM candidate_events AS c WHERE status='PENDING'
+                   AND created_utc<=? AND NOT EXISTS (SELECT 1 FROM event_claims WHERE event_id=c.event_id)
+                   ORDER BY tick_utc,c.event_id LIMIT 1""", (now,),
+            ).fetchone()
+            if row is None:
+                return None
+            event = validate_candidate_event_v1(json.loads(row[0]))
+            token = secrets.token_hex(16)
+            deadline_ms = min(now_ms + lease_ms, utc_milliseconds(row[1]))
+            db.execute("INSERT INTO event_claims(event_id,token,leased_until_ms) VALUES(?,?,?)",
+                       (event.event_id, token, deadline_ms))
+            return EventClaim(event, token, deadline_ms)
+
+    @staticmethod
+    def _owned_claim(db, claim):
+        return db.execute(
+            """SELECT l.invoked FROM event_claims AS l JOIN candidate_events AS c USING(event_id)
+               WHERE l.event_id=? AND l.token=? AND l.leased_until_ms=? AND c.payload=? AND c.status='PENDING'""",
+            (claim.event.event_id, claim.token, claim.deadline_ms, encode(claim.event.to_json_object())),
+        ).fetchone()
+
+    def reserve_invocation(self, claim: EventClaim, *, now_ms: int,
+                           daily_cap: int, cooldown_seconds: int) -> str:
+        """Fence the backend call and charge quota before any external effect."""
+        if (type(daily_cap) is not int or not 1 <= daily_cap <= MAX_DAILY_CALLS
+                or type(cooldown_seconds) is not int or not 0 <= cooldown_seconds <= MAX_COOLDOWN_SECONDS):
+            raise ValueError("INVALID_INVOCATION_BUDGET")
+        with self._transaction() as db:
+            self._maintain(db, now_ms)
+            owned = self._owned_claim(db, claim)
+            if owned is None:
+                return "LEASE_LOST"
+            if owned[0]:
+                return "ALREADY_RESERVED"
+            latest = db.execute("SELECT max(invoked_ms) FROM event_invocations").fetchone()[0]
+            if latest is not None and now_ms < latest:
+                return "INVOCATION_CLOCK_REGRESSION"
+            # Retain at least the active UTC day and every possible cooldown
+            # across midnight, independently of candidate retention.
+            day = now_ms // DAY_MS * DAY_MS
+            db.execute("DELETE FROM event_invocations WHERE invoked_ms<?", (day - DAY_MS,))
+            used = db.execute("SELECT count(*) FROM event_invocations WHERE invoked_ms>=?", (day,)).fetchone()[0]
+            if used >= daily_cap:
+                return "DAILY_CAP"
+            prior = db.execute("SELECT max(invoked_ms) FROM event_invocations WHERE symbol=?",
+                               (claim.event.symbol,)).fetchone()[0]
+            if prior is not None and now_ms - prior < cooldown_seconds * 1000:
+                return "SYMBOL_COOLDOWN"
+            db.execute("INSERT INTO event_invocations VALUES(?,?,?)",
+                       (claim.event.event_id, claim.event.symbol, now_ms))
+            db.execute("UPDATE event_claims SET invoked=1 WHERE event_id=?", (claim.event.event_id,))
+            return "RESERVED"
+
+    def finish_claim(self, claim: EventClaim, status: str, reason: str, *,
+                     now_ms: int, advisory: dict | None = None) -> bool:
+        if status not in ("DISPATCHED", "REJECTED", "EXPIRED"):
+            raise ValueError("INVALID_TERMINAL_STATUS")
+        if type(reason) is not str or re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", reason) is None:
+            raise ValueError("INVALID_EVENT_OUTCOME_REASON")
+        if advisory is not None and (type(advisory) is not dict or status == "EXPIRED"):
+            raise ValueError("INVALID_ADVISORY_PAYLOAD")
+        payload = encode(advisory) if advisory is not None else None
+        if payload is not None and len(payload.encode("utf-8")) > MAX_ADVISORY_BYTES:
+            raise ValueError("ADVISORY_PAYLOAD_TOO_LARGE")
+        with self._transaction() as db:
+            self._maintain(db, now_ms)
+            owned = self._owned_claim(db, claim)
+            if owned is None:
+                return False
+            if status == "DISPATCHED" and (not owned[0] or payload is None):
+                raise ValueError("UNRESERVED_DISPATCH")
+            db.execute("UPDATE event_claims SET reason=?,advisory=? WHERE event_id=?",
+                       (reason, payload, claim.event.event_id))
+            db.execute("UPDATE candidate_events SET status=? WHERE event_id=?", (status, claim.event.event_id))
+            return True
+
+    def outcome(self, event_id: str, *, now_ms: int) -> dict | None:
+        with self._transaction() as db:
+            self._maintain(db, now_ms)
+            row = db.execute(
+                """SELECT c.status,l.reason,l.advisory FROM candidate_events AS c
+                   LEFT JOIN event_claims AS l USING(event_id) WHERE c.event_id=?""", (event_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {"status": row[0], "reason": row[1],
+                    "advisory": json.loads(row[2]) if row[2] is not None else None}

@@ -469,3 +469,43 @@ public market provenance and a digest-bound Radar summary. The default
 read-only account provider returns `UNAVAILABLE_LOCKED`. Newly configured
 symbols enter the local monitoring bus. The approved S9 strategy selection
 and the legacy Feishu/analysis surfaces retain their own symbol eligibility.
+
+## Package I-2 event advisory dry run
+
+The event advisory consumer defaults to off. To enable its offline fixture
+for an approved recurrence, add `"event_advisory": {"enabled": true}` to the
+owner-pinned personal configuration and enable the I-1 `event_bus`. The
+recurrence reports local Card A and optional Card B payloads in
+`event_advisory_dry_run`. The fixture uses `model_requested: "fixture-v1"`.
+The existing Core card delivery path and authenticated human feedback handler
+continue to use the original Card A contract. Card B has no action controls.
+
+| `event_advisory` setting | Default | Accepted range or value |
+| --- | ---: | --- |
+| `enabled` | `false` | JSON boolean |
+| `symbol_cooldown_seconds` | 900 | 0–86,400 |
+| `daily_call_cap` | 12 | 1–48 per UTC day |
+| `max_event_age_seconds` | 300 | 30–900 from event tick, within the bus TTL |
+| `max_input_tokens` | 4096 | 128–8192 |
+| `max_output_tokens` | 512 | 128–2048 |
+| `timeout_ms` | 5000 | 1–10,000 |
+| `max_events_per_cycle` | 3 | 1–5 |
+| `model_requested` | `fixture-v1` | `fixture-v1` for the runner |
+
+The gate checks the exact Card A and Radar V2 sources before reserving quota.
+It admits Core WATCH and EXECUTABLE candidates and classified structural
+shifts. A structural shift can describe a Core NO_SETUP state. An interrupted
+lease can be reclaimed until the invocation is charged. After that charge,
+expiry records an uncertain invocation and prevents automatic replay. The
+bus stores the terminal result before returning any dry-run card payload.
+Timeouts and invalid backend replies produce a rejected receipt and Card A
+alone. The verifier accepts only the supplied codes and renders text from
+those codes. Numerical values and statuses come from Core.
+
+The runner uses `AccountContextV1` with the default `UNAVAILABLE_LOCKED`
+provider. The prompt includes the locked status and requires the backend to
+avoid inferring balances or positions. The gate can accept validated FRESH
+or STALE fixtures. Only FRESH contributes aggregate metrics to its prompt.
+The backend must honor the token and time limits it receives. The gate also
+caps UTF-8 bytes conservatively for byte-backed tokenizers, and discards
+late results.

@@ -177,12 +177,17 @@ def _check_personal_config(state_dir: Path, stage: str, *, expected_uid: int) ->
         errors.append(f"Unexpected config keys: {sorted(data.keys())}")
         return {"status": "FAIL", "errors": errors, "config_sha256": config_sha256}
 
+    from quant_agent_bridge.event_advisory import FIXTURE_MODEL
+    from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
     from quant_core.event_bus import EventBusPolicy
     from quant_transport.routes import SYMBOLS, parse_symbols, scan_request_limit
 
     try:
         symbols = parse_symbols(data.get("symbols", SYMBOLS))
-        EventBusPolicy.parse(data.get("event_bus", {}))
+        event_bus = EventBusPolicy.parse(data.get("event_bus", {}))
+        advisory = EventAdvisoryPolicy.parse(data.get("event_advisory", {}))
+        if advisory.enabled and (not event_bus.enabled or advisory.model_requested != FIXTURE_MODEL):
+            raise ValueError("EVENT_ADVISORY_REQUIRES_ENABLED_BUS_AND_FIXTURE_MODEL")
     except ValueError as exc:
         return {"status": "FAIL", "errors": [*errors, str(exc)], "config_sha256": config_sha256}
 
@@ -312,6 +317,7 @@ def _check_personal_config(state_dir: Path, stage: str, *, expected_uid: int) ->
         "planned_weight": planned_weight,
         "symbols": symbols,
         "event_bus": data.get("event_bus", {}),
+        **({"event_advisory": data["event_advisory"]} if "event_advisory" in data else {}),
         "budget": parsed_budget,
         "errors": errors,
     }

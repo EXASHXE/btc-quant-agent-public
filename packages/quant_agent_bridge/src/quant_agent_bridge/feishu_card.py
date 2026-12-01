@@ -4,7 +4,9 @@ import re
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 
-from .context_reader import ContextValidationError, validate_query_response
+from .candidate_events import require_event_card_binding
+from .context_reader import SYMBOLS, ContextValidationError, validate_query_response
+from .event_advisory import SUMMARIES, EventAdvisoryV1
 from .facade import BridgeError, card_evidence, positive_timestamp, source_as_of
 
 UTC8 = timezone(timedelta(hours=8))
@@ -499,7 +501,7 @@ def structure_lines(card):
     yield f"5m 可执行性：{' · '.join(act_parts)}"
 
 
-def render_card(card, *, market_context=None):
+def render_card(card, *, market_context=None, symbols=SYMBOLS):
     if type(card) is not dict:
         raise BridgeError("INVALID_CARD_SCHEMA")
     evidence = card_evidence(card)
@@ -518,7 +520,7 @@ def render_card(card, *, market_context=None):
         raise BridgeError("INVALID_CARD_SCHEMA")
     if market_context is not None:
         try:
-            validated_context = validate_query_response(market_context, card=card, card_lane=evidence)
+            validated_context = validate_query_response(market_context, card=card, card_lane=evidence, symbols=symbols)
         except ContextValidationError as exc:
             raise BridgeError("CONTEXT_INVALID") from exc
     else:
@@ -579,3 +581,37 @@ def render_card(card, *, market_context=None):
     if evidence == "SYNTHETIC":
         title = f"演练 · {title}"
     return {"header": {"template": color, "title": {"tag": "plain_text", "content": title}}, "elements": elements}
+
+def render_event_advisory(event, advisory: EventAdvisoryV1 | None):
+    """Render a separate, non-actionable Card B only for an exactly bound advisory."""
+    if advisory is None:
+        return None
+    if (type(advisory) is not EventAdvisoryV1
+            or (advisory.event_id, advisory.symbol, advisory.tick_utc, advisory.source_card_id,
+                advisory.source_publication_sha256, advisory.core_market_status)
+            != (event.event_id, event.symbol, event.tick_utc, event.source_card_id,
+                event.source_publication_sha256, event.market_status)):
+        raise ValueError("ADVISORY_CARD_BINDING")
+    if advisory.verification_status != "VERIFIED":
+        return None
+    if advisory.grounded_summary != SUMMARIES[event.event_type]:
+        raise ValueError("ADVISORY_SUMMARY_BINDING")
+    return {
+        "header": {"template": "grey", "title": {"tag": "plain_text", "content": f"{event.symbol} · Card B · Advisory"}},
+        "elements": [
+            *block("Grounded advisory", advisory.grounded_summary),
+            *block("Risks and review conditions", *advisory.key_risks, *advisory.invalidation_notes),
+            {"tag": "note", "elements": [{"tag": "plain_text", "content": (
+                f"Core authority · {event.source_card_id} · {event.market_status} · {event.source_lane}"
+            )}]},
+        ],
+    }
+
+
+def render_event_cards(card, market_context, event, *, advisory: EventAdvisoryV1 | None = None) -> dict:
+    """Compose the RC3 Card A payload and a separate optional Card B."""
+    require_event_card_binding(event, card, market_context)
+    return {
+        "card_a": render_card(card, market_context=market_context, symbols=(event.symbol,)),
+        "card_b": render_event_advisory(event, advisory),
+    }

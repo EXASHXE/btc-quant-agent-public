@@ -90,7 +90,7 @@ REQUIRED_APPROVAL_KEYS = frozenset({
 })
 OPTIONAL_APPROVAL_KEYS = frozenset({"schema", "approved_by", "approved_at_utc", "note"})
 CONFIG_KEYS = frozenset({"transport_profile", "funding_weight_policy", "budget"})
-OPTIONAL_CONFIG_KEYS = frozenset({"symbols", "event_bus"})
+OPTIONAL_CONFIG_KEYS = frozenset({"symbols", "event_bus", "event_advisory"})
 
 
 CARD_ID = re.compile(r"[0-9a-f]{64}")
@@ -1317,6 +1317,33 @@ def _produce_s9(activation, *, tick, symbols, initial, revalidate, now):
     return scan, binding
 
 
+def _event_advisory_dry_run(bus, policy, root, reader, allowed_cards, universe, *, authorized, clock_ms):
+    from quant_agent_bridge.context_reader import read_card_context
+    from quant_agent_bridge.event_advisory import FIXTURE_MODEL, FixtureAdvisoryBackend
+    from quant_agent_bridge.event_llm_gate import EventAdvisoryGate
+    from quant_core.collector import GENUINE
+
+    if policy.model_requested != FIXTURE_MODEL:
+        raise ApprovalError("EVENT_ADVISORY_FIXTURE_REQUIRED")
+
+    def load_card(event):
+        if event.source_lane != GENUINE or event.source_card_id not in allowed_cards or event.symbol not in universe:
+            raise ValueError("EVENT_CARD_OUTSIDE_APPROVAL")
+        card = reader.card(event.source_card_id)
+        if card is None:
+            raise ValueError("EVENT_CARD_MISSING")
+        return card, read_card_context(root, card, card_lane="GENUINE", symbols=universe)
+
+    gate = EventAdvisoryGate(bus, policy, FixtureAdvisoryBackend())
+    results = []
+    for _ in range(policy.max_events_per_cycle):
+        outcome = gate.run_one(clock_ms=clock_ms, load_card=load_card, authorized=authorized)
+        if outcome is None:
+            break
+        results.append(outcome)
+    return results
+
+
 def _run_v2(
     *,
     timer_unit_path=None,
@@ -1334,6 +1361,7 @@ def _run_v2(
 ):
     """Use the same immutable scan, transitions and exact-card sender for both modes."""
     from quant_agent_bridge.candidate_events import scan_candidate_events
+    from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
     from quant_agent_bridge.proactive_analysis import delivery_selection, enqueue_scan, plan_scan
     from quant_core.event_bus import EventBus, EventBusPolicy
     from quant_core.radar_snapshot import prune_card_context
@@ -1520,6 +1548,7 @@ def _run_v2(
         if reported_errors:
             result["symbol_errors"] = reported_errors
         event_policy = EventBusPolicy.parse(config.get("event_bus", {}))
+        advisory_policy = EventAdvisoryPolicy.parse(config.get("event_advisory", {}))
         if event_policy.enabled:
             try:
                 if approve() != initial:
@@ -1536,6 +1565,21 @@ def _run_v2(
                 result["candidate_events"] = bus.publish(events, now_ms=int(now_fn().timestamp() * 1000))
             except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                 result["candidate_events_error"] = getattr(exc, "code", type(exc).__name__)
+            else:
+                if advisory_policy.enabled:
+                    def authorize_advisory():
+                        if activation is not None:
+                            revalidate_s9()
+                        return approve() == initial
+
+                    try:
+                        allowed_cards = set(card_ids) | {card["card_id"] for card in previous}
+                        result["event_advisory_dry_run"] = _event_advisory_dry_run(
+                            bus, advisory_policy, root, reader, allowed_cards, universe,
+                            authorized=authorize_advisory, clock_ms=lambda: int(now_fn().timestamp() * 1000),
+                        )
+                    except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+                        result["event_advisory_error"] = getattr(exc, "code", type(exc).__name__)
         try:
             prune_card_context(root, now_ms=int(now_fn().timestamp() * 1000))
         except (OSError, ValueError) as exc:
@@ -1593,7 +1637,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("Manual V2 Field has its own tick and approvals")
         result = run_field()
         print(json.dumps(result, sort_keys=True))
-        return int(result["scan"] != "PUBLISHED"
+        return int(result["scan"] != "PUBLISHED" or "event_advisory_error" in result
                    or any(entry["state"] in {"UNKNOWN_DELIVERY", "FAILED", "APPROVAL_CHANGED"}
                           for entry in result["delivery"]))
     if args.expected_cadence is None:
@@ -1623,7 +1667,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, sort_keys=True))
         return int(result["scan"] in {"FAILED_RESERVED", "RESULT_BINDING_FAILED", "JOURNAL_BINDING_FAILED",
                                       "CYCLE_RECOVERY_HALTED", "CYCLE_PUBLICATION_BLOCKED"}
-                   or "candidate_events_error" in result or "context_prune_error" in result
+                   or any(key in result for key in (
+                       "candidate_events_error", "context_prune_error", "event_advisory_error",
+                   ))
                    or any(entry["state"] in {"UNKNOWN_DELIVERY", "FAILED", "APPROVAL_CHANGED"}
                           for entry in result.get("delivery", [])))
     run(
