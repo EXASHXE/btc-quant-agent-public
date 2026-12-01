@@ -134,7 +134,9 @@ def _check_sidecars(db_path: Path) -> list[str]:
     ]
 
 
-def _check_personal_config(state_dir: Path, stage: str, *, expected_uid: int) -> dict[str, object]:
+def _check_personal_config(
+    state_dir: Path, stage: str, *, expected_uid: int, now_ms: int | None = None,
+) -> dict[str, object]:
     errors: list[str] = []
     config_path = state_dir / "config.json"
 
@@ -180,12 +182,14 @@ def _check_personal_config(state_dir: Path, stage: str, *, expected_uid: int) ->
     from quant_agent_bridge.event_advisory import FIXTURE_MODEL
     from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
     from quant_core.event_bus import EventBusPolicy
+    from quant_transport.layer2 import Layer2Policy
     from quant_transport.routes import SYMBOLS, parse_symbols, scan_request_limit
 
     try:
         symbols = parse_symbols(data.get("symbols", SYMBOLS))
         event_bus = EventBusPolicy.parse(data.get("event_bus", {}))
         advisory = EventAdvisoryPolicy.parse(data.get("event_advisory", {}))
+        layer2 = Layer2Policy.parse(data.get("layer2", {}))
         if advisory.enabled and (not event_bus.enabled or advisory.model_requested != FIXTURE_MODEL):
             raise ValueError("EVENT_ADVISORY_REQUIRES_ENABLED_BUS_AND_FIXTURE_MODEL")
     except ValueError as exc:
@@ -318,6 +322,9 @@ def _check_personal_config(state_dir: Path, stage: str, *, expected_uid: int) ->
         "symbols": symbols,
         "event_bus": data.get("event_bus", {}),
         **({"event_advisory": data["event_advisory"]} if "event_advisory" in data else {}),
+        **({"layer2": data["layer2"], "layer2_status": layer2.status(
+            time.time_ns() // 1_000_000 if now_ms is None else now_ms, symbols=symbols,
+        )} if "layer2" in data else {}),
         "budget": parsed_budget,
         "errors": errors,
     }
@@ -889,7 +896,7 @@ def run_preflight(
     now_wall = int(now_utc.timestamp() * 1000) if wall_ms is None else wall_ms
     now_mono = time.monotonic_ns() // 1_000_000 if mono_ms is None else mono_ms
 
-    config_res = _check_personal_config(state_dir, stage, expected_uid=uid)
+    config_res = _check_personal_config(state_dir, stage, expected_uid=uid, now_ms=now_wall)
     budget_res = _check_budget_and_headroom(
         state_dir,
         config_res,

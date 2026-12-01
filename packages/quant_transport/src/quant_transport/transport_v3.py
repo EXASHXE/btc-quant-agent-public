@@ -71,8 +71,11 @@ def socket_to(host, port, deadline):
         raise
 
 
-def proxy_connect(conn, deadline, idle_ms):
+def proxy_connect(conn, deadline, idle_ms, *, loopback_port=None):
     target = f"{HOST}:{PORT}"
+    if loopback_port is not None:
+        require(type(loopback_port) is int and 1024 <= loopback_port <= 65535, "LOCAL_TUNNEL_PORT_INVALID")
+        target = f"127.0.0.1:{loopback_port}"
     conn.settimeout(min(remaining(deadline), idle_ms / 1000))
     conn.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode("ascii"))
     block = bytearray()

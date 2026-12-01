@@ -90,7 +90,7 @@ REQUIRED_APPROVAL_KEYS = frozenset({
 })
 OPTIONAL_APPROVAL_KEYS = frozenset({"schema", "approved_by", "approved_at_utc", "note"})
 CONFIG_KEYS = frozenset({"transport_profile", "funding_weight_policy", "budget"})
-OPTIONAL_CONFIG_KEYS = frozenset({"symbols", "event_bus", "event_advisory"})
+OPTIONAL_CONFIG_KEYS = frozenset({"symbols", "event_bus", "event_advisory", "layer2"})
 
 
 CARD_ID = re.compile(r"[0-9a-f]{64}")
@@ -1317,7 +1317,8 @@ def _produce_s9(activation, *, tick, symbols, initial, revalidate, now):
     return scan, binding
 
 
-def _event_advisory_dry_run(bus, policy, root, reader, allowed_cards, universe, *, authorized, clock_ms):
+def _event_advisory_dry_run(bus, policy, root, reader, allowed_cards, universe, *,
+                            authorized, clock_ms, account_provider=None):
     from quant_agent_bridge.context_reader import read_card_context
     from quant_agent_bridge.event_advisory import FIXTURE_MODEL, FixtureAdvisoryBackend
     from quant_agent_bridge.event_llm_gate import EventAdvisoryGate
@@ -1334,7 +1335,7 @@ def _event_advisory_dry_run(bus, policy, root, reader, allowed_cards, universe, 
             raise ValueError("EVENT_CARD_MISSING")
         return card, read_card_context(root, card, card_lane="GENUINE", symbols=universe)
 
-    gate = EventAdvisoryGate(bus, policy, FixtureAdvisoryBackend())
+    gate = EventAdvisoryGate(bus, policy, FixtureAdvisoryBackend(), account_provider=account_provider)
     results = []
     for _ in range(policy.max_events_per_cycle):
         outcome = gate.run_one(clock_ms=clock_ms, load_card=load_card, authorized=authorized)
@@ -1360,6 +1361,7 @@ def _run_v2(
     release_verifier=verify_runtime_release,
 ):
     """Use the same immutable scan, transitions and exact-card sender for both modes."""
+    from quant_agent_bridge.account_context_provider import layer2_account_provider
     from quant_agent_bridge.candidate_events import scan_candidate_events
     from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
     from quant_agent_bridge.proactive_analysis import delivery_selection, enqueue_scan, plan_scan
@@ -1376,7 +1378,8 @@ def _run_v2(
         cycle_receipt_store_path,
     )
     from quant_transport.budget import boot_id
-    from quant_transport.clock import SystemClock
+    from quant_transport.clock import Sample, SystemClock
+    from quant_transport.layer2 import Layer2Policy
 
     policy = load_sibling("cadence_policy")
     now_fn = clock if clock else lambda: now if now is not None else datetime.now(timezone.utc)
@@ -1464,10 +1467,12 @@ def _run_v2(
             else:
                 previous = []
         preflight = load_sibling("preflight_radar")
-        config = preflight._check_personal_config(state_dir, STAGE, expected_uid=uid)
+        config = preflight._check_personal_config(state_dir, STAGE, expected_uid=uid, now_ms=current_ms)
         if config["status"] != "PASS" or config["config_sha256"] != initial.config_sha256:
             return result | {"scan": "CONFIG_PREFLIGHT_BLOCKED"}
         universe = config.get("symbols", SYMBOLS)
+        if "layer2_status" in config:
+            result["layer2_status"] = config["layer2_status"]
         active = active_symbols(previous, current_ms, symbols=universe) if kind == "ACTIVE" else None
         if active and activation is not None:
             planned = {sym for slot in (approved.selection.eligible, *approved.selection.drain)
@@ -1574,9 +1579,19 @@ def _run_v2(
 
                     try:
                         allowed_cards = set(card_ids) | {card["card_id"] for card in previous}
+
+                        class AccountReadClock:
+                            def sample(self):
+                                return Sample(int(now_fn().timestamp() * 1000), SystemClock().sample().mono_ms)
+
+                        account_provider = layer2_account_provider(
+                            root / "account_context.sqlite", Layer2Policy.parse(config.get("layer2", {})),
+                            clock=AccountReadClock(), symbols=universe,
+                        )
                         result["event_advisory_dry_run"] = _event_advisory_dry_run(
                             bus, advisory_policy, root, reader, allowed_cards, universe,
                             authorized=authorize_advisory, clock_ms=lambda: int(now_fn().timestamp() * 1000),
+                            account_provider=account_provider,
                         )
                     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                         result["event_advisory_error"] = getattr(exc, "code", type(exc).__name__)

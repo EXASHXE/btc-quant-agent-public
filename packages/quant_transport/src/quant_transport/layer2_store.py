@@ -1,0 +1,118 @@
+"""Private, bounded SQLite state for the offline account reader.
+
+The wire guard stores terminal statuses and clocks. The snapshot table is
+written by the account normalizer and never receives HTTP bodies or headers.
+"""
+
+from contextlib import closing, contextmanager
+import os
+from pathlib import Path
+import sqlite3
+import stat
+
+from .budget import BudgetLedger, PERMANENT, secure_database
+from .routes import SourceBlocked, require
+from .scope import absolute_path, open_directory, secure_dir_stat
+
+APP_ID = 0x51494533
+MAX_BYTES = 4 * 1024 * 1024
+DDL = (
+    """CREATE TABLE wire_guard (
+        id INTEGER PRIMARY KEY CHECK(id=1), halt INTEGER,
+        boot TEXT, mono_until_ms INTEGER, wall_until_ms INTEGER, wall_at_ms INTEGER
+    )""",
+    "INSERT INTO wire_guard(id) VALUES (1)",
+    """CREATE TABLE account_snapshot (
+        id INTEGER PRIMARY KEY CHECK(id=1), approval_sha256 TEXT NOT NULL,
+        captured_ms INTEGER NOT NULL, captured_mono_ms INTEGER NOT NULL,
+        boot TEXT NOT NULL, payload TEXT NOT NULL, sha256 TEXT NOT NULL
+    )""",
+)
+
+
+class Layer2Store:
+    def __init__(self, path: Path):
+        self.path = absolute_path(str(Path(path).absolute()))
+
+    def _check_files(self, parent):
+        for suffix in ("", "-journal", "-shm", "-wal"):
+            try:
+                info = os.stat(self.path.name + suffix, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                if not suffix:
+                    raise
+                continue
+            require(
+                suffix in ("", "-journal") and stat.S_ISREG(info.st_mode)
+                and info.st_uid == os.getuid() and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600,
+                "LAYER2_CACHE_PERMISSIONS",
+            )
+
+    @contextmanager
+    def connection(self, *, write=False):
+        with open_directory(self.path.parent, outside_git=True) as parent:
+            secure_dir_stat(os.fstat(parent))
+            if write:
+                secure_database(self.path)
+            self._check_files(parent)
+            uri = self.path.as_uri() + ("?mode=rw" if write else "?mode=ro")
+            with closing(sqlite3.connect(uri, timeout=3, uri=True)) as db, db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA temp_store=MEMORY")
+                require(db.execute("PRAGMA journal_mode").fetchone()[0] == "delete", "LAYER2_CACHE_JOURNAL")
+                if write:
+                    db.execute("PRAGMA synchronous=FULL")
+                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                self._check_files(parent)
+                page_size = db.execute("PRAGMA page_size").fetchone()[0]
+                pages = MAX_BYTES // page_size
+                if write:
+                    require(db.execute(f"PRAGMA max_page_count={pages}").fetchone() == (pages,),
+                            "LAYER2_CACHE_SIZE")
+                require(db.execute("PRAGMA page_count").fetchone()[0] <= pages, "LAYER2_CACHE_SIZE")
+                app = db.execute("PRAGMA application_id").fetchone()[0]
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                if write and app == version == 0:
+                    require(db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is None,
+                            "LAYER2_CACHE_SCHEMA")
+                    for statement in DDL:
+                        db.execute(statement)
+                    db.execute(f"PRAGMA application_id={APP_ID}")
+                    db.execute("PRAGMA user_version=1")
+                else:
+                    require((app, version) == (APP_ID, 1), "LAYER2_CACHE_SCHEMA")
+                yield db
+                self._check_files(parent)
+
+    @staticmethod
+    def require_ready(db, stamp, boot):
+        row = db.execute(
+            "SELECT halt,boot,mono_until_ms,wall_until_ms,wall_at_ms FROM wire_guard WHERE id=1"
+        ).fetchone()
+        require(row is not None, "LAYER2_CACHE_SCHEMA")
+        halt, observed_boot, mono_until, wall_until, observed = row
+        require(halt is None, "STICKY_VENUE_STOP")
+        if observed is None:
+            require(observed_boot is None and mono_until is None and wall_until is None, "LAYER2_CACHE_SCHEMA")
+        else:
+            require(type(observed_boot) is str and type(mono_until) is int and mono_until > 0
+                    and type(wall_until) is int and type(observed) is int and 0 < observed < wall_until,
+                    "LAYER2_CACHE_SCHEMA")
+            blocked = (stamp.mono_ms < mono_until if boot == observed_boot else
+                       stamp.wall_ms < wall_until or stamp.wall_ms < observed)
+            require(not blocked, "VENUE_COOLDOWN")
+
+    @staticmethod
+    def require_success(db, status, retry_after, stamp, boot):
+        if status in PERMANENT:
+            db.execute("UPDATE wire_guard SET halt=? WHERE id=1", (status,))
+            raise SourceBlocked("STICKY_VENUE_STOP")
+        if status == 429:
+            duration = BudgetLedger._cooldown_ms(retry_after, stamp.wall_ms)
+            db.execute(
+                "UPDATE wire_guard SET boot=?,mono_until_ms=?,wall_until_ms=?,wall_at_ms=? WHERE id=1",
+                (boot, stamp.mono_ms + duration, stamp.wall_ms + duration, stamp.wall_ms),
+            )
+            raise SourceBlocked("VENUE_COOLDOWN")
+        require(status == 200, "LAYER2_HTTP_STATUS")

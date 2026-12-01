@@ -509,3 +509,46 @@ or STALE fixtures. Only FRESH contributes aggregate metrics to its prompt.
 The backend must honor the token and time limits it receives. The gate also
 caps UTF-8 bytes conservatively for byte-backed tokenizers, and discards
 late results.
+
+## Package I-3 offline Layer 2 account context
+
+Layer 2 defaults to `LAYER2_LOCKED`. Setting `layer2.enabled` to true requires
+a separate owner-only approval artifact and pins its exact SHA-256 through
+`layer2.approval_path` and `layer2.approval_sha256`. The artifact is
+`layer2-offline-approval.json` with schema `QUANT_LAYER2_READONLY_APPROVAL_V1`. I-3 accepts only `OFFLINE_LOOPBACK` mode
+within the artifact's UTC validity window. The artifact binds the loopback
+port, direct or explicit local proxy profile, CA digest, symbol universe, and
+cache TTL. Missing, revoked, malformed, expired, or live-mode approvals leave
+Layer 2 `LAYER2_NOT_AUTHORIZED` and the account provider
+`UNAVAILABLE_LOCKED`. The existing market-only recurrence can still run.
+
+| Layer 2 GET path | Snapshot input |
+| --- | --- |
+| `/fapi/v2/account` | USDT margin and equity aggregates |
+| `/fapi/v2/balance` | Independent USDT available-balance check |
+| `/fapi/v2/positionRisk` | Signed notionals and position-side validation |
+
+The loopback fixture transport uses unsigned time witnesses to bracket the
+signed reads. It uses an exact HMAC-SHA256 query, a receive window of at most
+5,000 ms, pinned CA bytes, and hostname verification. Direct sockets and
+proxy CONNECT targets are both loopback. The Binance hostname identifies
+the fixture TLS peer. The transport performs zero retries. It durably records
+403, 418, and 451 stops and a bounded 429 cooldown.
+
+The approval directory must be canonical, outside Git, and owned by the
+process UID with mode 0700. The approval and adjacent
+`synthetic-credentials.json` must be single-link regular files with mode
+0600. The adjacent `synthetic-ca.pem` must match the pinned digest. The
+transport accepts only synthetic credential values. It keeps signed wire
+data and raw responses in memory. The normalizer selects only typed USDT
+amounts and configured-symbol exposures. Account identifiers, emails,
+secrets, signatures, and action fields are excluded from published data,
+errors, and persistence.
+
+The 0600 `account_context.sqlite` cache contains one verified aggregate
+snapshot bound to its approval. The reader returns `FRESH` within the
+approved 1–300 second TTL and `STALE` afterward while the approval is active.
+A missing, corrupt, or insecure cache, clock fault, or transport stop
+returns `UNAVAILABLE_LOCKED`. The scheduled advisory runner only reads the
+cache. It never loads credentials or refreshes the account transport. I-2
+receives `AccountContextV1` and keeps Card A and Core decision values intact.
