@@ -1,17 +1,30 @@
-# QUANT v1.0 — Engineering documentation
+# QUANT v1.0 — Engineering Documentation
 
-Personal, local, noncommercial trading decision support. Four-package architecture, frozen B2; no promoted strategy or proven profitability. PUBLIC_MARKET bounded, PRIVATE_USER_DATA locked, TRADE disabled.
+Personal, local, noncommercial quantitative decision support. This repository documents the RC3 architecture, current project state, governance, research qualification, and role handoffs. It is not an execution grant or a profitability claim.
 
 ## Start here
-- [Documentation index](docs/project/V100_DOCUMENTATION_INDEX_20261128.md)
-- [Current Wave D checkpoint](docs/project/V100_WAVED_ACTIVE_CHECKPOINT_20261128.md)
-- [Wave D–G roadmap](docs/project/V100_WAVED_ROADMAP_20261128.md)
-- [Public task register](docs/project/V100_WAVED_DISPATCH_REGISTER_20261128.json)
-- [Sol WEB](docs/prompts/v1.0/V100_CHATGPT_SOL_WEB_1A_0C_20261128.md) · [Neon WEB](docs/prompts/v1.0/V100_GEMINI_NEON_WEB_1A_0C_20261128.md)
 
-## Current state
-Wave D: D1 offline delivery complete with operational blockers; D2 Run 1 delivered, Run 2 remediation RUNNING (latest T3 snapshot); D3 preparation complete, PROTOCOL_LOCK_REQUIRED (real DEV blind not executed). Joint acceptance pending. Layer 2 locked, TRADE disabled, M_global=19, no candidate promoted.
+- [Canonical documentation index](docs/INDEX.md)
+- [Current project state](docs/project/PROJECT_STATE.md)
+- [Active task queue](docs/project/ACTIVE_QUEUE.md)
+- [Module catalog and goal audit](docs/project/MODULE_CATALOG.md)
+- [Decision and evidence ledger](docs/project/DECISION_LOG.md)
 
-## Governance
-Coequal WEB 1-A + 0-C, one accountable Controller/task, direct opposite-family WEB QA. No Worker self-acceptance or routine local QA-only tasks. Owner confirms exact T3 launch/send; compatible settled thread preferred. [Roles](docs/roles/V080_ACTIVE_ROLE_MATRIX_20261118.md), [R3 routing](docs/project/V080_MODEL_ROUTING_POLICY_20261119.md), [T3 protocol](docs/project/V080_T3_OWNER_CONFIRMED_REMOTE_DISPATCH_20261126.md), [copy-card standard](docs/project/V080_PROMPT_COPY_CARD_STANDARD_20261118.md).
-Public documentation only; private evidence remains local. Documentation is not authorization for runtime, data, holdout, outcomes or trades.
+## Architecture and governance
+
+- [System overview](docs/architecture/SYSTEM_OVERVIEW.md)
+- [Hermes integration](docs/architecture/HERMES_INTEGRATION.md)
+- [Strategy runtime and research](docs/architecture/STRATEGY_RUNTIME_AND_RESEARCH.md)
+- [Authority and boundaries](docs/governance/AUTHORITY_AND_BOUNDARIES.md)
+- [Role and deliverable contract](docs/governance/ROLE_AND_DELIVERABLE_CONTRACT.md)
+- [Model and resource routing](docs/governance/MODEL_AND_RESOURCE_ROUTING.md)
+
+## New conversation entry points
+
+- [Sol WEB bootstrap](docs/prompts/bootstrap/SOL_WEB.md)
+- [Neon WEB bootstrap](docs/prompts/bootstrap/NEON_WEB.md)
+- [Engineering Worker bootstrap](docs/prompts/bootstrap/ENGINEERING_WORKER.md)
+
+Current state is owned by PROJECT_STATE.md; the task queue is owned by ACTIVE_QUEUE.md. Historical documents are in [the archive](docs/archive/README.md). Full QA receipts and host evidence remain private and are referenced by ID and digest only.
+
+**Current boundary:** RC3 remains the frozen v1.0 baseline; M2 is installed-stopped and M3 startup is accepted only within its bounded scope, with in-process runtime still unverified. Wave 3 was closed for progression by the Owner's 2026-12-01 waiver; LB-06/LB-07 were waived, not independently passed. Wave I Package I-1 is running as isolated v1.1 offline development. The Owner has approved private temporary scratch for synthetic tests only; the affected suites subsequently passed 139/139. Full offline validation in editable and wheel-install modes is still running; the partial editable-mode log has surfaced failures, so final totals and diagnosis remain pending. PRIVATE_USER_DATA remains locked; TRADE, S9, Proactive AI and Holdout remain disabled/locked; no production startup, Gate C, or live external activity is authorized.

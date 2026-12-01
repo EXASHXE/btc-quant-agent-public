@@ -1,0 +1,42 @@
+# Documentation Archive
+
+This archive contains superseded project documents, role definitions, prompts, repository-maintenance records, and dated snapshots retained for historical provenance.
+
+## Authority
+
+- Current status: `docs/project/PROJECT_STATE.md`
+- Current queue: `docs/project/ACTIVE_QUEUE.md`
+- Authority and safety boundaries: `docs/governance/AUTHORITY_AND_BOUNDARIES.md`
+- Role and output contract: `docs/governance/ROLE_AND_DELIVERABLE_CONTRACT.md`
+- Canonical navigation: `docs/INDEX.md`
+
+Archived prompts and role files are not current startup instructions. Archived task prompts are not dispatch authority. Historical status, permissions, and model routing are superseded where they conflict with canonical documents.
+
+## Preservation and publication
+
+- Legacy files were moved from their former locations; the committed pre-refactor source remains available in Git history at parent commit `899f6640f41390b4757717448685206e93ce5ce7`.
+- Legacy Markdown is a derived archival edition: headers, translations, link repairs and redactions change bytes; host and runtime identifiers may be omitted. Original uncommitted versions remain in the untouched source worktree, not necessarily in the parent commit. Historical quotations are translations where applicable; never use these derivatives as sealed evidence.
+- Raw QA receipts, host logs, grant files, and sealed execution evidence remain in the Owner-controlled private evidence store. They are referenced by receipt ID and digest in `docs/project/DECISION_LOG.md`; they are not copied into this public repository.
+- Local-only research drafts and preregistration working files were intentionally excluded from this public documentation branch. The original local worktree was left untouched.
+
+## Archive layout
+
+- `legacy/project/`, `legacy/architecture/`, `legacy/roles/`: superseded project and technical documents.
+- `legacy/docs-prompts/`, `legacy/root-prompts/`: historical role bootstraps and task prompts.
+- `legacy/ci/`, `legacy/infrastructure/`, `legacy/repository-maintenance/`, `legacy/historical-engineering/`: historical operational and repository records.
+- `receipts/`: public-safe receipt index and evidence-retention policy; raw evidence is private.
+
+Machine-readable cross-language golden fixtures may retain localized literal payloads as immutable test data. They are not prose documents; do not translate or normalize fixture bytes.
+
+## Excluded raw audit copies
+
+Four historical repository-maintenance JSON files contain host-specific paths. Their copies are omitted from this candidate; originals remain in the source worktree and parent history where tracked. This is not historical Git redaction.
+
+| File | Original SHA-256 |
+|---|---|
+| FAILED_ATTEMPTS.json | 5f744d25a0e21cb0df68b3b8fa2bcdcdffb74a27fab3835fbb9b936a0d68ba25 |
+| BATCH_RECEIPTS.json | 46fb22f80d0ff4e40d6b4e68bb6e831d22215992d9944119c173167ec7dc4652 |
+| SUMMARY.json | 802a710eca915db5912347e87efd6e35eb7915b5255b09f0e9042ea688b942d8 |
+| BACKUP_PROOF.json | aaa0887899ead35eebddf984c42738c6bd90044f25a377b75ead74a7fed46067 |
+
+Archive link audit: relative file references are validated across active and archived Markdown. References to the four omitted raw audit copies point to their digest register. Historical external URLs are not live-verified.
