@@ -39,6 +39,7 @@ from test_runtime import pki  # noqa: F401
 from test_w2b1_triage_sizing_llm_guardian import (
     _assessment, _fresh_account, _open_orders_venue, _orders, _pos, _size, _triage_card,
 )
+from test_w2c_multi_strategy_shadow import _trend_inputs
 
 INSTRUMENT = InstrumentConstraints("0.01", "0.01", "0.01", "10")
 POSITION = _pos("BTCUSDT", "2", "100", "100", "200", side="LONG")
@@ -182,7 +183,9 @@ def test_f03_run_radar_default_off_and_full_synthetic_https_pipeline(private_sta
     runner = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, runner)
     spec.loader.exec_module(runner)
-    assert runner.run_field(wave2_offline={"root": private_state}) == {"status": "WAVE_II_DEFAULT_OFF"}
+    assert runner.run_field(wave2_offline={"root": private_state, "shadow_inputs": (object(),)}) == {
+        "status": "WAVE_II_DEFAULT_OFF",
+    }
     assert not list(private_state.iterdir())
 
     first = _candidate(synthetic=True)
@@ -216,17 +219,28 @@ def test_f03_run_radar_default_off_and_full_synthetic_https_pipeline(private_sta
     with _open_orders_venue(
         leaves["good"], clock, normal_orders=normal, account_responses=account_responses,
     ) as (port, venue_calls, _):
-        result = runner.run_field(wave2_offline={
+        options = {
             "enabled": True, "root": private_state, "candidates": candidates, "tick_ms": TICK,
             "clock": clock, "layer2_policy": approval_policy(private_state, ca, port, clock),
             "instrument_terms": {symbol: (INSTRUMENT, "3", "0.005") for symbol in ("BTCUSDT", "ETHUSDT")},
             "advisory_policy": POLICY, "backend": NativeHermesAdvisoryBackend(native_turn),
             "provider_authorized": True, "delivery_authorized": True, "retain_watchlist": True,
-        })
+        }
+        trend = _trend_inputs(tick=TICK)
+        for inputs in ((replace(trend, evidence_lane="PERSONAL_PUBLIC_MARKET"),),
+                       (replace(trend, cycle_ms=NOW + 1),), (trend, trend)):
+            with pytest.raises(ValueError, match="WAVE_II_INVALID_SHADOW_INPUT"):
+                runner.run_field(wave2_offline={**options, "shadow_inputs": inputs})
+        assert venue_calls == []
+        result = runner.run_field(wave2_offline={**options, "shadow_inputs": (trend,)})
     assert venue_calls == [("GET", route, True) for route in (
         TIME, *layer2.FETCH_ORDER, TIME, TIME, layer2.OPEN_ORDERS, layer2.OPEN_ALGO_ORDERS, TIME,
     )]
     assert result["status"] == "WAVE_II_OFFLINE_COMPLETE"
+    assert result["shadow_routes"] == {"BTCUSDT": {
+        "cycle_ms": TICK, "daily": "TREND_UP", "local": "TREND_UP",
+        "strategy_id": "TREND_PULLBACK_SHADOW_V1", "reason": "MATCHED_REGIME",
+    }}
     assert {row["symbol"]: row["admitted"] for row in result["assessments"]} == {
         "BTCUSDT": True, "ETHUSDT": True, "SOLUSDT": False,
     }

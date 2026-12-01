@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
@@ -1364,6 +1364,7 @@ def run_wave2_offline(
     provider_authorized=False,
     delivery_authorized=False,
     retain_watchlist=False,
+    shadow_inputs=(),
 ):
     """Run one opt-in Wave II cycle using synthetic cards and a loopback Layer 2 policy."""
     if enabled is not True:
@@ -1373,13 +1374,15 @@ def run_wave2_offline(
     from quant_agent_bridge.event_advisory import FixtureAdvisoryV2Backend
     from quant_agent_bridge.event_llm_gate import EventAdvisoryGate, EventAdvisoryPolicy
     from quant_core.account_context import fetch_open_orders
-    from quant_core.collector import QA
+    from quant_core.collector import ORIGIN_FIXTURE, QA
     from quant_core.event_bus import EventBus, EventBusPolicy
     from quant_core.monitoring_contracts import LockedAccountContextProvider
     from quant_core.opportunity_triage import TriageCandidate, triage_opportunities
     from quant_core.portfolio_risk import OwnerRiskPolicy, size_position_fixed_r
     from quant_core.position_guardian import PositionGuardian
     from quant_core.prospective_scorecard import ProspectiveScorecard
+    from quant_core.regime_router import RegimeRouter
+    from quant_core.strategy_contracts import FRAME_WIDTH_MS, StrategyEvaluationInput
     from quant_transport.layer2 import Layer2Policy
     from quant_transport.routes import SourceBlocked
 
@@ -1395,7 +1398,20 @@ def run_wave2_offline(
     def clock_ms():
         return clock.sample().wall_ms
 
-    approval = layer2_policy.require_approval(clock_ms())
+    started_ms = clock_ms()
+    shadow_routes = {}
+    router = RegimeRouter()
+    step = FRAME_WIDTH_MS["5m"]
+    for item in shadow_inputs:
+        if (type(item) is not StrategyEvaluationInput or item.evidence_lane != QA
+                or item.source_origin != ORIGIN_FIXTURE or item.drain_only
+                or item.bar_cutoff_ms // step * step != tick_ms
+                or not 0 <= started_ms - item.cycle_ms < step
+                or item.symbol in shadow_routes):
+            raise ValueError("WAVE_II_INVALID_SHADOW_INPUT")
+        shadow_routes[item.symbol] = asdict(router.route(item))
+
+    approval = layer2_policy.require_approval(started_ms)
     if approval.fixture_port is None:
         raise ValueError("WAVE_II_LOOPBACK_APPROVAL_REQUIRED")
     provider = ReadOnlyAccountContextProvider(root / "wave2_account.sqlite", layer2_policy, clock=clock)
@@ -1479,6 +1495,7 @@ def run_wave2_offline(
         "advisories": advisories,
         "guardian": guardian.to_json_object(),
         "critical_delivery": critical,
+        **({"shadow_routes": shadow_routes} if shadow_routes else {}),
     }
 
 

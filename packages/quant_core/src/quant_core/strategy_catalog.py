@@ -41,13 +41,16 @@ from .strategy_contracts import (
 from .shadow_strategies import (
     SQUEEZE_OI_SPEC,
     SWEEP_RECLAIM_SPEC,
+    TREND_PULLBACK_SPEC,
     build_squeeze_oi,
     build_sweep_reclaim,
+    build_trend_pullback,
 )
 
 _WAVE_IIC_ENTRIES = (
     (SWEEP_RECLAIM_SPEC, build_sweep_reclaim),
     (SQUEEZE_OI_SPEC, build_squeeze_oi),
+    (TREND_PULLBACK_SPEC, build_trend_pullback),
 )
 
 SYNTHETIC_NOOP_ID = "SYNTHETIC_SHADOW_NOOP_V1"

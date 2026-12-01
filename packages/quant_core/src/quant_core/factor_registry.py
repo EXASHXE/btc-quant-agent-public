@@ -7,9 +7,9 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from types import MappingProxyType
 
-from .market_context.contracts import OiPoint, exact
+from .market_context.contracts import FundingPoint, OiPoint, exact
 from .market_context.orderflow_proxy import evaluate_oi_mask
-from .market_context.primitives import atr14_series, ema, is_contiguous
+from .market_context.primitives import atr14_series, axis, ema, is_contiguous
 from .market_context.structure import evaluate_pool_map, raw_sfp
 from .strategy_contracts import (
     FRAME_WIDTH_MS,
@@ -22,11 +22,18 @@ D1_REGIME = "D1_REGIME"
 H4_REGIME = "H4_REGIME"
 SWEEP_RECLAIM = "SWEEP_RECLAIM"
 SQUEEZE_OI = "SQUEEZE_OI"
+TREND_PULLBACK = "TREND_PULLBACK"
 UNKNOWN_REGIME = "DISLOCATION_OR_UNKNOWN"
 REGIME_HISTORY = 6
 REGIME_WINDOW = 39
 M5 = FRAME_WIDTH_MS["5m"]
 H1 = FRAME_WIDTH_MS["1h"]
+_REGIME_WARMUP = REGIME_WINDOW + REGIME_HISTORY - 1
+_PULLBACK_H1_WARMUP = 22
+_FUNDING_MAX_AGE_MS = 8 * H1
+_CROWDED_FUNDING = Decimal("0.0005")
+_COST_RATE_PER_SIDE = Decimal("0.001")
+_MIN_NET_REWARD_RISK = Decimal("1.5")
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +58,7 @@ class FactorTriggerV1:
     level: Decimal
     invalidation: Decimal
     oi_delta_base: Decimal | None = None
+    target: Decimal | None = None
 
 
 _FactorValue = tuple[str, ...] | FactorTriggerV1 | None
@@ -219,11 +227,72 @@ def _squeeze(inputs: StrategyEvaluationInput, windows: _Windows) -> FactorTrigge
     return FactorTriggerV1(trigger.close_ms, direction, trigger.close, level, invalidation, delta)
 
 
+def _settled_funding(inputs: StrategyEvaluationInput, trigger_ms: int) -> Decimal:
+    visible = tuple(
+        point for point in inputs.funding
+        if isinstance(point, FundingPoint) and point.symbol == inputs.symbol
+        and type(point.event_ms) is int and 0 < point.event_ms <= trigger_ms
+        and trigger_ms - point.event_ms <= _FUNDING_MAX_AGE_MS
+        and type(point.available_ms) is int
+        and point.event_ms <= point.available_ms <= inputs.cycle_ms
+        and (point.receipt_ms is None or (
+            type(point.receipt_ms) is int and point.event_ms <= point.receipt_ms <= inputs.cycle_ms
+        ))
+    )
+    require_contract(bool(visible), "TREND_FUNDING_UNAVAILABLE")
+    latest_ms = max(point.event_ms for point in visible)
+    latest = tuple(point for point in visible if point.event_ms == latest_ms)
+    require_contract(len(latest) == 1 and isinstance(latest[0].rate, Decimal)
+                     and latest[0].rate.is_finite(), "TREND_FUNDING_UNAVAILABLE")
+    return latest[0].rate
+
+
+def _trend_pullback(inputs: StrategyEvaluationInput, windows: _Windows) -> FactorTriggerV1 | None:
+    prior, trigger = windows["15m"]
+    if inputs.cycle_ms - trigger.close_ms >= M5:
+        return None
+    daily = _regimes(inputs, {"1d": windows["1d"]})[-1]
+    local = _regimes(inputs, {"4h": windows["4h"]})[-1]
+    if daily != local or daily not in ("TREND_UP", "TREND_DOWN"):
+        return None
+    sign = 1 if daily == "TREND_UP" else -1
+
+    hourly = windows["1h"]
+    # A simultaneously closing hourly bar cannot supply the setup.
+    if hourly[-1].close_ms > trigger.open_ms:
+        hourly = hourly[:-1]
+    history, pullback = hourly[-21:-1], hourly[-1]
+    value = sign * ema(tuple(bar.close for bar in history), 20)[-1]
+    band = Decimal("0.25") * atr14_series(history)[-1]
+    _, pull_high, pull_low, pull_close = axis(pullback, sign)
+    _, prior_high, prior_low, prior_close = axis(prior, sign)
+    opened, _, low, close = axis(trigger, sign)
+    if (band <= 0 or pull_low > value + band or pull_high < value - band
+            or pull_close < value - 2 * band
+            or prior_close > value or close <= max(value, prior_high, opened)):
+        return None
+
+    stop = min(pull_low, prior_low, low)
+    target = max(axis(bar, sign)[1] for bar in history[-6:])
+    reward = target - close - _COST_RATE_PER_SIDE * (trigger.close + sign * target)
+    risk = close - stop + _COST_RATE_PER_SIDE * (trigger.close + sign * stop)
+    require_contract(reward >= _MIN_NET_REWARD_RISK * risk, "TREND_NET_REWARD_RISK_BELOW_MINIMUM")
+    require_contract(sign * _settled_funding(inputs, trigger.close_ms) < _CROWDED_FUNDING,
+                     "TREND_FUNDING_CROWDED")
+    return FactorTriggerV1(
+        trigger.close_ms, "LONG" if sign == 1 else "SHORT", trigger.close,
+        sign * value, sign * stop, target=sign * target,
+    )
+
+
 _BUILTINS = MappingProxyType({
-    D1_REGIME: FactorSpecV1(D1_REGIME, (("1d", REGIME_WINDOW + REGIME_HISTORY - 1),), _regimes),
-    H4_REGIME: FactorSpecV1(H4_REGIME, (("4h", REGIME_WINDOW + REGIME_HISTORY - 1),), _regimes),
+    D1_REGIME: FactorSpecV1(D1_REGIME, (("1d", _REGIME_WARMUP),), _regimes),
+    H4_REGIME: FactorSpecV1(H4_REGIME, (("4h", _REGIME_WARMUP),), _regimes),
     SWEEP_RECLAIM: FactorSpecV1(SWEEP_RECLAIM, (("1h", 48), ("4h", 44)), _sweep),
     SQUEEZE_OI: FactorSpecV1(SQUEEZE_OI, (("4h", 40), ("5m", 13)), _squeeze, required_oi_points=13),
+    TREND_PULLBACK: FactorSpecV1(TREND_PULLBACK, (
+        ("1d", _REGIME_WARMUP), ("4h", _REGIME_WARMUP), ("1h", _PULLBACK_H1_WARMUP), ("15m", 2),
+    ), _trend_pullback),
 })
 
 

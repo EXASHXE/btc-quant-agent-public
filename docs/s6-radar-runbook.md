@@ -899,11 +899,28 @@ classifies the daily background and four-hour local regime using finalized
 bars. A new label needs two consecutive closes on its own timeframe. Repeated
 evaluations between closes do not advance confirmation. The latest confirmed pair
 can carry through a single noisy close within a six-bar confirmation window.
-Dislocation immediately invalidates earlier confirmations. Incomplete evidence,
-dislocation, or opposing daily and local trends return `NO_ELIGIBLE_STRATEGY`.
-A confirmed local compression routes to Squeeze+OI. The other matching trend
-and range combinations route to Sweep+Reclaim.
+Dislocation immediately invalidates earlier confirmations. Opposing daily and
+local directions block the route even when the opposing close is provisional.
 
+| 1D background | 4H local | Shadow route |
+| --- | --- | --- |
+| `TREND_UP` | `TREND_UP` | `TREND_PULLBACK_SHADOW_V1` |
+| `TREND_DOWN` | `TREND_DOWN` | `TREND_PULLBACK_SHADOW_V1` |
+| Range or either trend | `RANGE` | `SWEEP_RECLAIM_SHADOW_V1` |
+| `RANGE` | Either trend | `SWEEP_RECLAIM_SHADOW_V1` |
+| Range or either trend | `COMPRESSION` | `SQUEEZE_OI_SHADOW_V1` |
+| Opposing trends, unresolved transition, dislocation, or incomplete evidence | | `NO_ELIGIBLE_STRATEGY` |
+
+- `TREND_PULLBACK_SHADOW_V1` requires aligned directional closes, a prior
+  finalized 1H pullback into the hourly EMA20 value zone, and a finalized 15m
+  directional reclaim through the preceding 15m extreme. The hourly setup
+  must close by the trigger's open, and its evidence must be visible by the
+  evaluation cycle. The pullback and reclaim extremes anchor the stop.
+  The favorable extreme of the six prior
+  hours anchors the target reference. The geometry screen uses at least
+  1.5:1 reward to risk after a fixed 10 bp allowance per side for fees and
+  slippage. Missing, stale, or ambiguous settled funding fails closed, as does
+  directionally crowded funding at or above 5 bp per settlement.
 - `SWEEP_RECLAIM_SHADOW_V1` uses 1H and 4H liquidity levels confirmed before the
   trigger hour. The finalized 1H wick must sweep and reclaim a level with
   sufficient relative volume. An ambiguous two-sided sweep is rejected.
@@ -912,9 +929,17 @@ and range combinations route to Sweep+Reclaim.
   in the breakout direction, and at least 2% OI growth verified against matched
   5m volume. Missing, stale, or uncertified data yields `NO_SETUP`.
 
+For the opt-in Wave II offline runner, pass `shadow_inputs` as a sequence of
+synthetic `StrategyEvaluationInput` snapshots with one per symbol, bound to the
+runner's tick and visible on its fixture clock. The result includes
+`shadow_routes` keyed by symbol. This field reports route diagnostics only
+and has no effect on the B2 cards, sizing, advisory flow, or S9 activation.
+
 S9 production activation is `DEFAULT_OFF`. Offline evaluation uses explicit
 pinned S9 `SHADOW_OBSERVATION` slots and identical market input for the frozen
-B2 reference. S9 binds selection and market generation at the cycle boundary.
+B2 reference. The three research strategies have the `SHADOW_ONLY` ceiling,
+`shadow_only=True`, and `production_eligible=False`. S9 binds selection and
+market generation at the cycle boundary.
 A valid next-generation selection staged during a cycle takes effect at the
 next clean boundary. To roll back, stage a newly approved chained selection
 with the frozen B2 eligible slot and empty shadow slots. Existing shadow

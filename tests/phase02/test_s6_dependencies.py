@@ -61,11 +61,11 @@ V12_CORE_SHA256 = {
     "portfolio_risk.py": "b77aad60dcf46aa5d2da74753b5404339cc88e1ba7327ff5b3f6d35ed07a93dd",
     "opportunity_triage.py": "989989a51e7373b2cc394441d94590f0a851d951b125079eea109ee6503dd2c2",
     "event_bus.py": "b87fce98ae7c9248951c59c9c783c2b94cd94a81cebca47ec8957134f914d954",
-    "factor_registry.py": "146f2b3cd87148ad3a8da685330f4e086ee980251e253d7d802c87a7319f5c60",
+    "factor_registry.py": "063f1bfd683a6fb2bfd30d3b80ea32413750f701373c4b960e3971e9e2939e71",
     "prospective_scorecard.py": "8f0d2e64f666ca6835b5370f2bdfa15477fb24c5b66eb433c76530e8dbc4e437",
-    "regime_router.py": "b11ed8b7a6940464808448a845afb238def92f503394c2e82d35465f539d276d",
-    "shadow_strategies.py": "6955f96a052d42d12d0ef7fa770aaf2f09b40e65dbe3d94ef4db982ff0e816da",
-    "strategy_catalog.py": "868f1e1b95ccc2b5d855bffc28a36b90216aa8fb4d774aee983e7f1412d106ef",
+    "regime_router.py": "b2fae9df653ddd7c88a728a2c2a56ff32396a8c37bb2450664ce4b17ed751f8b",
+    "shadow_strategies.py": "478e3a96e559bef94c6243facd5fca2d392b3a47d5c641fc6f0a8a7603105fe2",
+    "strategy_catalog.py": "69c7c583ca8dfb08581c2118cfa190c4f1c2af358a2785c8b089f1fe161fdd8a",
     "strategy_runtime.py": "f31f9cb9c142c6f2b12337b6135a4021f99902dcfb4752c97998b7b489a43899",
 }
 

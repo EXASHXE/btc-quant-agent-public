@@ -8,12 +8,14 @@ from .factor_registry import (
     H4_REGIME,
     SQUEEZE_OI,
     SWEEP_RECLAIM,
+    TREND_PULLBACK,
     FactorTriggerV1,
 )
 from .regime_router import (
     NO_ELIGIBLE_STRATEGY,
     SQUEEZE_OI_SHADOW_V1,
     SWEEP_RECLAIM_SHADOW_V1,
+    TREND_PULLBACK_SHADOW_V1,
     RegimeRouter,
 )
 from .strategy_b2_adapter import compute_core_file_digests
@@ -51,6 +53,8 @@ def _spec(strategy_id: str, factor_id: str) -> StrategySpec:
         data_requirements=DataRequirements(
             symbols=KNOWN_SYMBOLS, raw_frames=tuple(warmup), warmup_bars=warmup,
             decision_cadence="EVERY_CYCLE",
+            requires_funding=factor_id == TREND_PULLBACK,
+            min_funding_points=int(factor_id == TREND_PULLBACK),
         ),
         governance_ceiling="SHADOW_ONLY",
         code_sha256=canonical_sha256(deps),
@@ -61,6 +65,7 @@ def _spec(strategy_id: str, factor_id: str) -> StrategySpec:
 
 SWEEP_RECLAIM_SPEC = _spec(SWEEP_RECLAIM_SHADOW_V1, SWEEP_RECLAIM)
 SQUEEZE_OI_SPEC = _spec(SQUEEZE_OI_SHADOW_V1, SQUEEZE_OI)
+TREND_PULLBACK_SPEC = _spec(TREND_PULLBACK_SHADOW_V1, TREND_PULLBACK)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +105,8 @@ class _ShadowStrategy:
             "oi_delta_base": trigger.oi_delta_base,
             "expiry_ms": trigger.close_ms + self.spec.parameters["observation_window_ms"],
         }
+        if trigger.target is not None:
+            signal["target_reference_price"] = trigger.target
         return StrategyEvaluationOutput(
             market_status="WATCH", reasons=(SHADOW_SIGNAL_REASON,),
             diagnostics={**diagnostics, "shadow_signal": signal},
@@ -113,3 +120,7 @@ def build_sweep_reclaim() -> _ShadowStrategy:
 
 def build_squeeze_oi() -> _ShadowStrategy:
     return _ShadowStrategy(SQUEEZE_OI_SPEC)
+
+
+def build_trend_pullback() -> _ShadowStrategy:
+    return _ShadowStrategy(TREND_PULLBACK_SPEC)

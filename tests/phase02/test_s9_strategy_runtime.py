@@ -443,6 +443,7 @@ def test_s9_a01_a02_static_catalog_ast_guards_and_fail_closed_pins() -> None:
         SYNTHETIC_NOOP_ID: "SHADOW_ONLY",
         "SWEEP_RECLAIM_SHADOW_V1": "SHADOW_ONLY",
         "SQUEEZE_OI_SHADOW_V1": "SHADOW_ONLY",
+        "TREND_PULLBACK_SHADOW_V1": "SHADOW_ONLY",
     }
 
     # Changing ANY rule parameter creates a brand-new immutable spec_sha256 & parameters_sha256.
