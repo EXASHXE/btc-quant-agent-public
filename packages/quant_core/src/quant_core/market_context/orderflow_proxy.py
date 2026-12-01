@@ -27,7 +27,6 @@ from .contracts import (
     OI_UNITS,
     OI_WINDOW_MS,
     ONE,
-    SYMBOL_BASE_ASSET,
     ZERO,
     FundingPoint,
     OhlcvBar,
@@ -400,7 +399,7 @@ def evaluate_oi_mask(
         )
 
     # 6. Unit certificate verification (positive unit evidence valid at T mandatory even for BASE).
-    expected_base = SYMBOL_BASE_ASSET[symbol]
+    expected_base = symbol.removesuffix("USDT")
     first_unit = window_pts[0].unit
     first_mult = window_pts[0].base_per_contract
     unit_ok = first_unit in ("BASE", "CONTRACT")

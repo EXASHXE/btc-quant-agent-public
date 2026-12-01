@@ -28,6 +28,7 @@ COMPRESSION_STAGE7_DISTINCTION = (
 )
 
 SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
+_SYMBOL = re.compile(r"[A-Z0-9]{2,20}USDT")
 SYMBOL_BASE_ASSET: MappingProxyType[str, str] = MappingProxyType(
     {"BTCUSDT": "BTC", "ETHUSDT": "ETH", "SOLUSDT": "SOL"}
 )
@@ -444,7 +445,7 @@ class FeaturesV1(TypedDict):
 class MarketContextV1(TypedDict):
     schema_version: Literal["QUANT_MARKET_CONTEXT_V1"]
     algorithm_version: Literal["S6.1"]
-    symbol: Literal["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    symbol: str
     namespace: Literal["LIVE_PUBLIC", "RESEARCH_OFFLINE"]
     basis: Literal["DURABLE_PUBLICATION", "ARCHIVE_FINAL_BAR", "SYNTHETIC"]
     as_of_ms: int
@@ -497,7 +498,7 @@ def validate_ohlcv_bar(
 
     sym = bar.symbol
     frame = bar.frame
-    if not isinstance(sym, str) or sym not in SYMBOLS:
+    if type(sym) is not str or _SYMBOL.fullmatch(sym) is None:
         raise ValueError("INVALID_INPUT")
     if expected_symbol is not None and sym != expected_symbol:
         raise ValueError("INVALID_INPUT")

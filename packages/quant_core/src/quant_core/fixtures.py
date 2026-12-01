@@ -47,16 +47,16 @@ def fixture_instrument(symbol: str) -> dict[str, object]:
             ]}
 
 
-def make_body(route: str, params: Params, now_ms: int) -> object:
+def make_body(route: str, params: Params, now_ms: int, symbols=SYMBOLS) -> object:
     if route == TIME:
         return {"serverTime": now_ms}
     if route == INSTRUMENTS:
         return {"serverTime": now_ms, "rateLimits": [
             {"rateLimitType": "REQUEST_WEIGHT", "interval": "MINUTE", "intervalNum": 1, "limit": 2400},
             {"rateLimitType": "ORDERS", "interval": "MINUTE", "intervalNum": 1, "limit": 1200},
-        ], "symbols": [fixture_instrument(symbol) for symbol in sorted(SYMBOLS)]}
+        ], "symbols": [fixture_instrument(symbol) for symbol in sorted(symbols)]}
     symbol = str(params["symbol"])
-    base = PRICES[symbol]
+    base = PRICES.get(symbol, 100 + sum(map(ord, symbol)))
     if route == KLINES:
         width = INTERVALS[str(params["interval"])]
         return [fixture_bar(base, opened, width) for opened in
@@ -104,13 +104,13 @@ def fixture_bar(base: int, opened: int, width: int) -> list[object]:
 
 
 class FixtureTransport:
-    def __init__(self, clock):
-        self.clock, self.weight = clock, 0
+    def __init__(self, clock, symbols=SYMBOLS):
+        self.clock, self.weight, self.symbols = clock, 0, symbols
 
     def send(self, spend, deadline):
         request = spend.request
         self.clock.advance(5)
-        body = make_body(request.route, request.params, self.clock.venue_ms)
+        body = make_body(request.route, request.params, self.clock.venue_ms, self.symbols)
         self.clock.advance(5)
         self.weight += spend.weight
         headers = {} if request.route == OI_HISTORY else {"x-mbx-used-weight-1m": str(self.weight)}

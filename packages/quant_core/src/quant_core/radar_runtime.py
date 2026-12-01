@@ -6,6 +6,8 @@ from pathlib import Path
 import sqlite3
 
 from .admission import read_store
+from quant_transport.routes import SYMBOLS
+
 from .collector import ORIGIN_GENUINE
 from .radar_snapshot import SnapshotError, admit_publication_bars, build_snapshot, publish_snapshot
 from .rolling_cache import DB_FILENAME, NAMESPACE_DIRS, ROOT_SUBDIR, CacheError, RollingCache
@@ -110,14 +112,13 @@ def assemble_contexts(state: Path, payload: dict, cards: list[dict], *, origin: 
     return results
 
 
-def active_symbols(cards: list[dict], now_ms: int) -> tuple[str, ...]:
+def active_symbols(cards: list[dict], now_ms: int, *, symbols=SYMBOLS) -> tuple[str, ...]:
     """Only fresh, current, genuine episodes can authorize an intermediate tick."""
     from .collector import GENUINE
-    from quant_transport.routes import SYMBOLS
 
     latest = {card["symbol"]: card for card in cards}  # Canonical reader sorts ascending.
     eligible = []
-    for symbol in SYMBOLS:
+    for symbol in symbols:
         card = latest.get(symbol) or {}
         episode = card.get("episode") or {}
         receipt = card.get("evaluation_receipt") or {}

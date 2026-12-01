@@ -1,4 +1,4 @@
-"""I01 & I04: AST import-graph enforcement, frozen B2/transport digests, and provenance checks."""
+"""I01 & I04: AST import-graph enforcement, frozen B2 and clock digests, and provenance checks."""
 
 from __future__ import annotations
 
@@ -30,22 +30,15 @@ FROZEN_B2_KERNEL_SHA256 = {
     "risk_v1.py": "dbc95782cff5b8cdcd3cea95c7c20c968e68e12d0293c7579ccde9a1560456e2",
 }
 
-FROZEN_TRANSPORT_SHA256 = {
-    "routes.py": "96d410179a93fb1eaa0472882cff1bbab96e3a2d39fe71fc2989a59721b88b54",
-    "budget.py": "0cde2fc11396750f05898ed60f9bcce35b6fc4de66726b24086f66527369ab07",
-    "clock.py": "a35fc3e7266b3a9aec0eaf486fe44283f587abe5e6db5de6f9caa59c7a4e47f7",
-    "transport_v3.py": "a87a60beaaac4f67e2ac5c0ec68adb1822d37fca79f206eb80996d876d8dc284",
-    "scope.py": "08cd4203854ff12da4de5eb96489345b8398dd8c94ffcf3209f5c5511b81255f",
-}
+# Package I-1 extends collection, transport and admission. Keep the clock
+# implementation pinned and exercise the changed paths with wire/replay tests.
+FROZEN_CLOCK_SHA256 = "a35fc3e7266b3a9aec0eaf486fe44283f587abe5e6db5de6f9caa59c7a4e47f7"
 
 FROZEN_CORE_NON_S6_SHA256 = {
     "normalize.py": "5a632f12552b4bb6b6c35c3b64446611e1d5229c689704088ae95d477e298130",
     "usd_m.py": "a05d5083914dd092275745fcd88932b8af890cfa8a8f3953db18f2678f4cf8f1",
-    "collector.py": "534f210d72a8a6fe327f7d7447dcd15ebd2866ea273ad5d75295f791833b356f",
-    "admission.py": "3b9cfa688e5027d5099d8e9564e230808ab89f83011b2f2d396ee0575a9f844a",
     "journal.py": "40ba905fcbeda2dd91a83d1eb9a5ec051ca3bb78c01a8906824392cbfcd67462",
     "reader.py": "5be0e011b3c0d1705a0eec9ee172b3a5ed7794f735e5834a9af68c05561d1616",
-    "cli.py": "c6a7d090a72763c8d713d478a203d9d5045b769c92cbab45c840f5f55e5cf022",
 }
 
 FROZEN_S6_DESIGN_SHA256 = {
@@ -174,8 +167,8 @@ def test_i01_pyproject_four_distributions_and_no_extra_runtime_deps():
         assert data["project"].get("scripts", {}) == ({command: f"{folder}.cli:main"} if command else {})
 
 
-def test_i01_frozen_b2_kernels_and_transport_unchanged():
-    """Assert exact frozen B2 kernel hashes (and BaselineB2 match) and zero quant_transport edits."""
+def test_i01_frozen_b2_kernels_and_transport_clock_unchanged():
+    """Assert frozen B2 kernels, the clock guard, and unaffected source pins."""
     core_src = PACKAGES_DIR / "quant_core/src/quant_core"
     baseline_hashes = dict(BaselineB2().spec.parameters["frozen_kernel_sha256"])
     assert baseline_hashes == FROZEN_B2_KERNEL_SHA256
@@ -183,8 +176,7 @@ def test_i01_frozen_b2_kernels_and_transport_unchanged():
         assert _sha256_file(core_src / filename) == expected_sha, f"Frozen B2 kernel modified: {filename}"
 
     transport_src = PACKAGES_DIR / "quant_transport/src/quant_transport"
-    for filename, expected_sha in FROZEN_TRANSPORT_SHA256.items():
-        assert _sha256_file(transport_src / filename) == expected_sha, f"Frozen transport modified: {filename}"
+    assert _sha256_file(transport_src / "clock.py") == FROZEN_CLOCK_SHA256
 
     for filename, expected_sha in FROZEN_CORE_NON_S6_SHA256.items():
         assert _sha256_file(core_src / filename) == expected_sha, f"Frozen RC2 core file modified: {filename}"

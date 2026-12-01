@@ -17,10 +17,12 @@ from pathlib import Path
 
 from quant_transport.budget import FIVE_MINUTES, MINUTE, BudgetLedger, boot_id
 from quant_transport.clock import SystemClock, TIMING_MODEL
-from quant_transport.routes import ROUTES, SYMBOLS, SourceBlocked, require
+from quant_transport.routes import (
+    ROUTES, SYMBOLS, SourceBlocked, is_symbol, parse_symbols, require, scan_request_limit,
+)
 from quant_transport.scope import (
     STAGES, Budget, FundingPolicy, Scope, TransportProfile, absolute_path, confirm_foreground,
-    confirm_personal, open_directory, personal_scope, protected_file, reject_environment, require_foreground, secure_dir_stat,
+    confirm_personal, load_personal_config, open_directory, personal_scope, protected_file, reject_environment, require_foreground, secure_dir_stat,
 )
 from quant_transport.transport_v3 import TransportV3
 
@@ -172,12 +174,13 @@ def scan_lock(path):
             os.close(fd)
 
 
-def offline_scope(stage, clock):
+def offline_scope(stage, clock, symbols=SYMBOLS, budget=None):
     now = clock.sample().wall_ms
     ident = "fixture-" + uuid.uuid4().hex
     return Scope(stage, ident, now - 1, now + 60_001, TransportProfile("DIRECT", None), Path("/"),
                  "0" * 64, FundingPolicy("OWNER_EMPIRICAL_CONSERVATIVE_CAP", 5, None, "Fixture only"),
-                 Budget(39, 240, 80, 600, 10), digest(ident))
+                 budget or Budget(scan_request_limit(symbols), 240, max(80, scan_request_limit(symbols)), 600, 10),
+                 digest(ident), symbols)
 
 
 def _evaluate_unlocked(state, scan, *, origin=None, symbol=None, symbols=None):
@@ -188,7 +191,8 @@ def _evaluate_unlocked(state, scan, *, origin=None, symbol=None, symbols=None):
     journal = Journal(journal_path, create=True, policy=DEFAULT_POLICY)
     adapter = CausalAdapter(state / "market_evidence.sqlite", lineage_origin=origin)
     engine = Engine(adapter, journal)
-    return [engine.evaluate(s, scan=scan) for s in (symbols if symbols is not None else (symbol,) if symbol else SYMBOLS)]
+    selected = symbols if symbols is not None else (symbol,) if symbol else adapter.qualified_symbols(scan)
+    return [engine.evaluate(s, scan=scan) for s in selected]
 
 
 def evaluate(state, scan, *, origin=None, symbol=None, symbols=None):
@@ -200,6 +204,8 @@ def scan(args):
     radar_v2 = getattr(args, "radar_v2", False)
     scheduler_tick = getattr(args, "radar_tick_ms", None)
     config_pin = getattr(args, "radar_config_sha256", None)
+    normal_minutes = getattr(args, "radar_normal_minutes", None)
+    require(normal_minutes is None or scheduler_tick is not None, "RADAR_SCHEDULER_BINDING_REQUIRED")
     require(
         (scheduler_tick is None and config_pin is None)
         or (radar_v2 and args.live and args.yes and args.stage == "S3_PLAN_A"
@@ -241,10 +247,15 @@ def scan(args):
                     if last:
                         latest = last + 300_000
             clock = FixtureClock(latest)
-            scope = offline_scope(stage, clock)
-            payload = collect(BudgetLedger(path, clock=clock, boot="fixture"), scope, FixtureTransport(clock),
+            config_path = state / "config.json"
+            config = load_personal_config(config_path)[0] if os.path.lexists(config_path) else {}
+            universe = parse_symbols(config.get("symbols", SYMBOLS))
+            budget = Budget.parse(config["budget"], universe) if config else None
+            scope = offline_scope(stage, clock, universe, budget)
+            payload = collect(BudgetLedger(path, clock=clock, boot="fixture"), scope, FixtureTransport(clock, universe),
                               origin=ORIGIN_FIXTURE)
-            cards = (_evaluate_unlocked(state, payload["scan"], origin=ORIGIN_FIXTURE)
+            cards = (_evaluate_unlocked(state, payload["scan"], origin=ORIGIN_FIXTURE,
+                                        symbols=tuple(payload["fast_age_ms"]))
                      if radar_v2 and stage == "S3_PLAN_A" else [])
             return result(state, payload, cards, ORIGIN_FIXTURE)
     require(args.state is None and ((args.scope is None) != (args.stage is None)),
@@ -259,23 +270,25 @@ def scan(args):
     state = private_state(state_path())
     with scan_lock(state):
         require_b2_writer(state)
-        symbols = None
+        if wire is None:
+            scope = _personal_scan_scope(state, args.stage, config_pin)
+        symbols = scope.symbols
         if scheduler_tick is not None:
             now = SystemClock().sample().wall_ms
             require(scheduler_tick % 300_000 == 0 and 15_000 <= now - scheduler_tick <= 45_000,
                     "RADAR_TICK_WINDOW_CLOSED")
-            if scheduler_tick % 900_000:
+            if scheduler_tick % ((normal_minutes or 15) * 60_000):
                 from .radar_runtime import active_symbols
 
                 journal = state / "decision.sqlite"
-                symbols = active_symbols(CoreJournalReader(journal).cards(), now) if journal.exists() else ()
+                symbols = active_symbols(CoreJournalReader(journal).cards(), now, symbols=scope.symbols) if journal.exists() else ()
                 if not symbols:
                     return {"radar_v2": {"scan": "SKIPPED_NO_ACTIVE", "cards": []}, "attempts": 0}
         if wire is None:
-            scope = _personal_scan_scope(state, args.stage, config_pin)
             wire = TransportV3(confirm_personal(scope, yes=args.yes))
         payload = _collect_live(state, scope, wire, scheduler_tick)
-        cards = (_evaluate_unlocked(state, payload["scan"], origin=ORIGIN_GENUINE, symbols=symbols)
+        cards = (_evaluate_unlocked(state, payload["scan"], origin=ORIGIN_GENUINE,
+                                    symbols=tuple(symbol for symbol in symbols if symbol in payload["fast_age_ms"]))
                  if scope.stage == "S3_PLAN_A" else [])
         return result(state, payload, cards, ORIGIN_GENUINE)
 
@@ -291,8 +304,9 @@ def _personal_scan_scope(state, stage, config_pin):
 
 
 def _collect_live(state, scope, wire, scheduler_tick):
-    require_archived_budget_expired(state)
-    ledger = BudgetLedger(state / "market_evidence.sqlite")
+    prior_daily_spend = require_archived_budget_expired(state)
+    options = {"prior_daily_spend": prior_daily_spend} if prior_daily_spend and any(prior_daily_spend) else {}
+    ledger = BudgetLedger(state / "market_evidence.sqlite", **options)
     with ledger.connection() as db:
         require(not db.execute("SELECT 1 FROM runs WHERE origin<>? LIMIT 1", (ORIGIN_GENUINE,)).fetchone(),
                 "SOURCE_LINEAGE_CONFLICT")
@@ -339,9 +353,10 @@ def s9_market_publication(state, scan):
 def require_archived_budget_expired(state):
     # An explicit reset can retire a 451 record, but must not grant fresh
     # request capacity while the previous ledger still accounts for spend.
-    archive = max(state.glob("archived-evidence-*.sqlite"), default=None)
-    if archive is None:
-        return
+    archives = sorted(state.glob("archived-evidence-*.sqlite"))
+    if not archives:
+        return (0, 0)
+    archive = archives[-1]
     now = SystemClock().sample()
     current_boot = boot_id()
     with read_store(archive) as db:
@@ -358,6 +373,20 @@ def require_archived_budget_expired(state):
             _, _, boot, wall, mono = json.loads(value)
             age = now.mono_ms - mono if boot == current_boot else now.wall_ms - wall
             require(age >= int(key.removeprefix("header_")), "ARCHIVED_RATE_WINDOW_ACTIVE")
+
+    daily_requests = daily_weight = 0
+    for path in reversed(archives):
+        # A whole scan uses this conservative prior-day total. Capacity can
+        # expire during the scan, but an archived debit cannot become younger.
+        with read_store(path) as db:
+            requests, weight = db.execute(
+                """SELECT count(*),coalesce(sum(weight),0) FROM debits
+                   WHERE (boot=? AND mono>?) OR (boot<>? AND wall>?)""",
+                (current_boot, now.mono_ms - 86_400_000, current_boot, now.wall_ms - 86_400_000),
+            ).fetchone()
+        daily_requests += requests
+        daily_weight += weight
+    return daily_requests, daily_weight
 
 
 def reset_stop(state):
@@ -398,7 +427,8 @@ def scan_result(payload, cards=()):
         "scan", "run_id", "stage", "lane", "attempts", "total_weight", "as_of_ms", "retry", "fast_age_ms",
         "scan_elapsed_ms",
     )} | {"market_status": "EVALUATED" if cards else "NOT_EVALUATED",
-          "cards": len(cards), "card_ids": [card["card_id"] for card in cards]}
+          "cards": len(cards), "card_ids": [card["card_id"] for card in cards]} | {
+        key: payload[key] for key in ("symbols", "symbol_errors") if key in payload}
 
 
 class ReplayJournal(Journal):
@@ -444,6 +474,12 @@ def replay(state, reader, card_id, symbol):
     return {"card_id": target["card_id"], "symbol": target["symbol"], "status": "REPLAY_MATCH"}
 
 
+def _symbol_arg(value):
+    if not is_symbol(value):
+        raise argparse.ArgumentTypeError("expected an uppercase USD-M USDT symbol")
+    return value
+
+
 def parser():
     arg = argparse.ArgumentParser(prog="quant", allow_abbrev=False)
     arg.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -454,6 +490,7 @@ def parser():
     command.add_argument("--radar-v2", action="store_true")
     command.add_argument("--radar-tick-ms", type=int, help=argparse.SUPPRESS)
     command.add_argument("--radar-config-sha256", help=argparse.SUPPRESS)
+    command.add_argument("--radar-normal-minutes", type=int, choices=(15, 30), help=argparse.SUPPRESS)
     command.add_argument("--scope")
     command.add_argument("--stage", choices=STAGES)
     command.add_argument("--state")
@@ -463,7 +500,7 @@ def parser():
         command = commands.add_parser(name, allow_abbrev=False)
         command.add_argument("--state")
         if name in ("decide", "cards", "replay"):
-            command.add_argument("--symbol", choices=SYMBOLS)
+            command.add_argument("--symbol", type=_symbol_arg)
         if name in ("inspect", "replay"):
             command.add_argument("--card-id", required=name == "inspect")
         if name == "decide":
@@ -492,7 +529,10 @@ def main(argv=None):
                 # As-of lookup can fail before opening the decision journal.
                 require_b2_writer(state)
                 adapter = CausalAdapter(state / "market_evidence.sqlite")
-                adapter.read(args.symbol or SYMBOLS[0], scan=args.scan)
+                if args.symbol:
+                    adapter.read(args.symbol, scan=args.scan)
+                else:
+                    adapter.qualified_symbols(args.scan)
                 with scan_lock(state):
                     result = _evaluate_unlocked(state, args.scan, symbol=args.symbol)
             else:

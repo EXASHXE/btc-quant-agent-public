@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .clock import SystemClock
 from .http_entity import json_body
-from .routes import HOST, SourceBlocked, require
+from .routes import HOST, SYMBOLS, SourceBlocked, parse_symbols, require, scan_request_limit
 
 SCHEMA = "PERSONAL_SCOPE_V1"
 M2_SHA256 = "094780240fb440fc550326fbb3797ee60d26cb9e776374fcbc2c0645818830c6"
@@ -164,10 +164,10 @@ class Budget:
     headroom_weight: int
 
     @classmethod
-    def parse(cls, value):
+    def parse(cls, value, symbols=SYMBOLS):
         data = fields(value, "max_requests max_weight rolling_60s headroom_weight", "INVALID_BUDGET")
         rolling = fields(data["rolling_60s"], "requests weight", "INVALID_ROLLING_BUDGET")
-        requests = bounded_int(data["max_requests"], 2, 39, "INVALID_SCAN_REQUEST_CAP")
+        requests = bounded_int(data["max_requests"], 2, scan_request_limit(symbols), "INVALID_SCAN_REQUEST_CAP")
         weight = bounded_int(data["max_weight"], 2, 240, "INVALID_SCAN_WEIGHT_CAP")
         rolling_requests = bounded_int(rolling["requests"], requests, 600, "INVALID_ROLLING_REQUEST_CAP")
         rolling_weight = bounded_int(rolling["weight"], weight, 600, "INVALID_ROLLING_WEIGHT_CAP")
@@ -188,6 +188,10 @@ class Scope:
     funding: FundingPolicy
     budget: Budget
     sha256: str
+    symbols: tuple[str, ...] = SYMBOLS
+
+    def __post_init__(self):
+        object.__setattr__(self, "symbols", parse_symbols(self.symbols))
 
     def require_active(self, now):
         require(self.not_before_ms <= now < self.expires_ms, "SCOPE_INACTIVE")
@@ -195,10 +199,13 @@ class Scope:
     @classmethod
     def load(cls, path, now):
         raw = protected_file(absolute_path(path))
-        data = fields(json_body(raw),
-                      "schema live_permitted stage run_id not_before_ms expires_ms transport_profile "
-                      "ca_bundle_path ca_bundle_sha256 owner_attested_m2_sha256 funding_weight_policy budget",
-                      "INVALID_SCOPE_FIELDS")
+        data = json_body(raw)
+        required = (
+            "schema live_permitted stage run_id not_before_ms expires_ms transport_profile "
+            "ca_bundle_path ca_bundle_sha256 owner_attested_m2_sha256 funding_weight_policy budget"
+        )
+        fields(data, required + (" symbols" if isinstance(data, dict) and "symbols" in data else ""),
+               "INVALID_SCOPE_FIELDS")
         require(data["schema"] == SCHEMA and data["live_permitted"] is True, "LIVE_SCOPE_REQUIRED")
         require(data["stage"] in STAGES, "INVALID_STAGE")
         require(type(data["run_id"]) is str and RUN_ID.fullmatch(data["run_id"]), "INVALID_RUN_ID")
@@ -207,9 +214,10 @@ class Scope:
         ca_sha = data["ca_bundle_sha256"]
         require(type(ca_sha) is str and SHA.fullmatch(ca_sha), "CA_PIN_REQUIRED")
         require(data["owner_attested_m2_sha256"] == M2_SHA256, "OWNER_ATTESTATION_PIN_REQUIRED")
+        symbols = parse_symbols(data.get("symbols", SYMBOLS))
         result = cls(data["stage"], data["run_id"], since, expiry, TransportProfile.parse(data["transport_profile"]),
                      absolute_path(data["ca_bundle_path"]), ca_sha, FundingPolicy.parse(data["funding_weight_policy"]),
-                     Budget.parse(data["budget"]), hashlib.sha256(raw).hexdigest())
+                     Budget.parse(data["budget"], symbols), hashlib.sha256(raw).hexdigest(), symbols)
         result.require_active(now)
         reject_environment(result.transport_profile)
         return result
@@ -254,7 +262,11 @@ def load_personal_config(path):
                 os.unlink(temp, dir_fd=directory)
             os.fsync(directory)
         raw = protected_file(path)
-    return fields(json_body(raw), "transport_profile funding_weight_policy budget", "INVALID_PERSONAL_CONFIG"), raw
+    data = json_body(raw)
+    required = "transport_profile funding_weight_policy budget"
+    optional = " ".join(key for key in ("symbols", "event_bus") if isinstance(data, dict) and key in data)
+    fields(data, f"{required} {optional}".strip(), "INVALID_PERSONAL_CONFIG")
+    return data, raw
 
 
 def personal_scope(path, stage, now):
@@ -262,14 +274,15 @@ def personal_scope(path, stage, now):
     data, raw = load_personal_config(path)
     profile = TransportProfile.parse(data["transport_profile"])
     reject_environment(profile)
-    budget = Budget.parse(data["budget"])
+    symbols = parse_symbols(data.get("symbols", SYMBOLS))
+    budget = Budget.parse(data["budget"], symbols)
     if stage == "S2_CANARY":
         budget = replace(budget, max_requests=2, max_weight=2)
     stamp = datetime.fromtimestamp(now // 1000, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_id = f"{stage.lower()}-{stamp}-{secrets.token_hex(12)}"
     scope_sha = hashlib.sha256(raw + b"\0" + run_id.encode()).hexdigest()
     return Scope(stage, run_id, now, now + DAY_MS, profile, None, SYSTEM_CA,
-                 FundingPolicy.parse(data["funding_weight_policy"]), budget, scope_sha)
+                 FundingPolicy.parse(data["funding_weight_policy"]), budget, scope_sha, symbols)
 
 
 _CONFIRMATION_SEAL = object()

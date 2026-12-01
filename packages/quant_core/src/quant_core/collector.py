@@ -8,7 +8,7 @@ from quant_transport.clock import TIMING_MODEL, Sample, VenueTime, check_elapsed
 from quant_transport.http_entity import json_body
 from quant_transport.routes import (
     DEPTH, FUNDING, FUNDING_LIMIT, FUNDING_WINDOW_MS, INSTRUMENTS, INTERVALS, KLINES,
-    OI_HISTORY, OI_LIMIT, OI_PERIOD_MS, Request, SYMBOLS, TIME, SourceBlocked, require,
+    OI_HISTORY, OI_LIMIT, OI_PERIOD_MS, Request, SYMBOLS, TIME, SourceBlocked, is_symbol_rejection, require,
 )
 
 from . import normalize as norm
@@ -58,14 +58,14 @@ def observation_request(name, symbol, cutoff):
     return Request(route, params)
 
 
-def plan_a(cutoff):
-    for symbol in SYMBOLS:
+def plan_a(cutoff, symbols=SYMBOLS):
+    for symbol in symbols:
         for frame, width in INTERVALS.items():
             end = completed_end(frame, cutoff)
             yield Request(KLINES, {"symbol": symbol, "interval": frame, "limit": WARM_BARS,
                                    "startTime": end - WARM_BARS * width, "endTime": end - width})
     for name in ("funding", "oi_history", "ticker", "oi", *norm.FAST):
-        for symbol in SYMBOLS:
+        for symbol in symbols:
             yield observation_request(name, symbol, cutoff)
     yield Request(TIME, {})
 
@@ -75,7 +75,7 @@ def bracket(receipt):
     return VenueTime.bracket(receipt.sent, receipt.received, receipt.body.get("serverTime"), TIMING_MODEL)
 
 
-def build_markets(receipts, first, closing, visible):
+def build_markets(receipts, first, closing, visible, symbols=SYMBOLS, *, errors=None):
     """Rebuild all Decimal inputs from receipts and the two time witnesses."""
     resolution = first.reconcile(closing, TIMING_MODEL)
     published = resolution.projected(visible, TIMING_MODEL)
@@ -84,32 +84,61 @@ def build_markets(receipts, first, closing, visible):
     cutoff = first.lower_ms
     index = {(r.request.route, r.request.params.get("symbol"), r.request.params.get("interval")): r
              for r in receipts[1:-1]}
+    # Clock projection is global. A malformed symbol response must never hide
+    # an uncertain clock for the rest of the publication.
+    projected_receipts = {row.seq: resolution.projected(row.received, TIMING_MODEL)
+                          for row in receipts[1:-1]}
+    for projected in projected_receipts.values():
+        projected.check_width(TIMING_MODEL)
     out = {}
-    for symbol in SYMBOLS:
-        bars = {}
-        for frame in INTERVALS:
-            row = index[KLINES, symbol, frame]
-            parsed = norm.candles(row.request, row.body)
-            require(len(parsed) == WARM_BARS and parsed[-1][0].end_ms_exclusive == completed_end(frame, cutoff),
-                    "KLINE_FINALITY")
-            require(0 <= eval_ms - parsed[-1][0].end_ms_exclusive <= INTERVALS[frame] + CLOSE_GRACE_MS,
-                    "STALE_CANDLE_WINDOW", frame)
-            bars[frame] = parsed
-        context = {}
-        for name, route in norm.OBSERVATIONS.items():
-            row = receipts[1] if route == INSTRUMENTS else index[route, symbol, None]
-            projected = resolution.projected(row.received, TIMING_MODEL)
-            projected.check_width(TIMING_MODEL)
-            context[name] = norm.validated_context(name, row, symbol, projected, eval_ms)
-        norm.coherent(context)
-        out[symbol] = (bars, context)
+    for symbol in symbols:
+        try:
+            out[symbol] = _build_symbol(symbol, index, receipts[1], projected_receipts, cutoff, eval_ms)
+        except SourceBlocked as exc:
+            if errors is None:
+                raise
+            errors[symbol] = exc.code
+    require(out, "NO_QUALIFIED_SYMBOLS")
     return cutoff, eval_ms, out
 
 
+def _build_symbol(symbol, index, instrument, projected_receipts, cutoff, eval_ms):
+    bars = {}
+    for frame in INTERVALS:
+        row = index[KLINES, symbol, frame]
+        parsed = norm.candles(row.request, row.body)
+        require(len(parsed) == WARM_BARS and parsed[-1][0].end_ms_exclusive == completed_end(frame, cutoff),
+                "KLINE_FINALITY")
+        require(0 <= eval_ms - parsed[-1][0].end_ms_exclusive <= INTERVALS[frame] + CLOSE_GRACE_MS,
+                "STALE_CANDLE_WINDOW", frame)
+        bars[frame] = parsed
+    context = {}
+    for name, route in norm.OBSERVATIONS.items():
+        row = instrument if route == INSTRUMENTS else index[route, symbol, None]
+        projected = projected_receipts[row.seq]
+        context[name] = norm.validated_context(name, row, symbol, projected, eval_ms)
+    norm.coherent(context)
+    return bars, context
+
+
 def initial_limits(receipt):
-    for symbol in SYMBOLS:
-        norm.observation(receipt.request, receipt.body, symbol)
+    from . import usd_m
+
+    # The common exchangeInfo structure and venue limits are mandatory.
+    for row in usd_m.rows(usd_m.obj(receipt.body).get("symbols")):
+        usd_m.obj(row)
     return norm.venue_limits(receipt.body)
+
+
+def receipt_body(raw, request, status=200):
+    if is_symbol_rejection(status, request):
+        return None
+    try:
+        return json_body(raw)
+    except SourceBlocked:
+        if "symbol" not in request.params:
+            raise
+        return None
 
 
 def collect(ledger, scope, transport, *, origin):
@@ -125,8 +154,9 @@ def _collect(ledger, scope, transport, *, origin):
     require(origin in ORIGINS, "INVALID_ORIGIN")
     clock = ledger.clock
     stage = scope.stage
-    planned = CANARY if stage == "S2_CANARY" else (*CANARY, *plan_a(1_735_689_720_000))
-    weight = sum(r.validate(scope.funding.assumed_debit_d)[0] for r in planned)
+    symbols = scope.symbols
+    planned = CANARY if stage == "S2_CANARY" else (*CANARY, *plan_a(1_735_689_720_000, symbols))
+    weight = sum(r.validate(scope.funding.assumed_debit_d, symbols)[0] for r in planned)
     require(len(planned) <= scope.budget.max_requests and weight <= scope.budget.max_weight, "PLAN_EXCEEDS_SCOPE")
     scan = ledger.claim(scope, origin)
     begin = clock.sample()
@@ -147,7 +177,7 @@ def _collect(ledger, scope, transport, *, origin):
                       else TIMING_MODEL.request_timeout_ms)
         require(received.mono_ms - sent.mono_ms <= request_ms
                 and received.mono_ms - begin.mono_ms <= TIMING_MODEL.scan_timeout_ms, "REQUEST_TIMING_MODEL")
-        return Receipt(spend.seq, request, sent, received, json_body(reply.body),
+        return Receipt(spend.seq, request, sent, received, receipt_body(reply.body, request, reply.status),
                        sha256(reply.body).hexdigest(), reply.tls, spend.weight)
 
     try:
@@ -155,16 +185,20 @@ def _collect(ledger, scope, transport, *, origin):
         first = bracket(first_receipt)
         instruments = obtain(CANARY[1])
         limits = initial_limits(instruments)
+        if stage == "S2_CANARY":
+            for symbol in symbols:
+                norm.observation(instruments.request, instruments.body, symbol)
         ledger.update_venue_limits(limits)
         receipts = [first_receipt, instruments]
         if stage == "S3_PLAN_A":
-            receipts.extend(obtain(request) for request in plan_a(first.lower_ms))
+            receipts.extend(obtain(request) for request in plan_a(first.lower_ms, symbols))
         stamp = clock.sample()
         check_elapsed(receipts[-1].received, stamp, TIMING_MODEL)
         require(stamp.mono_ms - begin.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")
         closing = bracket(receipts[-1]) if stage == "S3_PLAN_A" else None
+        errors = {}
         if closing:
-            cutoff, effective, markets = build_markets(receipts, first, closing, stamp)
+            cutoff, effective, markets = build_markets(receipts, first, closing, stamp, symbols, errors=errors)
             fast_ages = {s: {f: contexts[f]["age_ms"] for f in norm.FAST} for s, (_, contexts) in markets.items()}
         else:
             cutoff, effective = first.lower_ms, first.projected(stamp, TIMING_MODEL).upper_ms
@@ -176,19 +210,27 @@ def _collect(ledger, scope, transport, *, origin):
             "receipts": [receipt.ref() for receipt in receipts], "attempts": len(receipts),
             "total_weight": weight, "fast_age_ms": fast_ages, "retry": TIMING_MODEL.retry,
         }
+        if symbols != SYMBOLS:
+            payload["symbols"] = list(symbols)
+        if errors:
+            payload["symbol_errors"] = errors
         durable = ledger.stage_publication(scan, payload)
         check_elapsed(stamp, durable, TIMING_MODEL)
         require(durable.mono_ms - begin.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")
+        final_errors = {}
         if closing:
-            _, visible, markets = build_markets(receipts, first, closing, durable)
+            _, visible, markets = build_markets(receipts, first, closing, durable, symbols, errors=final_errors)
             ages = {s: {name: context[name]["age_ms"] for name in norm.FAST}
                     for s, (_, context) in markets.items()}
         else:
             visible = first.projected(durable, TIMING_MODEL).upper_ms
             ages = {}
         ledger.expose_publication(scan, visible, durable)
-        return {**payload, "as_of_ms": visible, "fast_age_ms": ages,
-                "scan_elapsed_ms": durable.mono_ms - begin.mono_ms}
+        result = {**payload, "as_of_ms": visible, "fast_age_ms": ages,
+                  "scan_elapsed_ms": durable.mono_ms - begin.mono_ms}
+        if final_errors:
+            result["symbol_errors"] = final_errors
+        return result
     except Exception as exc:
         ledger.fail(scan, exc.code if isinstance(exc, SourceBlocked) else type(exc).__name__)
         raise

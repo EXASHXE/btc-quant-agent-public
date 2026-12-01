@@ -9,6 +9,8 @@ ConditionPathIsDirectory=/root/.quant-v080-radar-v2
 ConditionPathExists=/etc/quant-s6-radar/run_radar.py
 
 [Service]
+# run_radar.py holds the private Radar scan lock for the entire recurrence.
+# A manually started overlapping recurrence exits 75 before scan dispatch.
 Type=oneshot
 User=root
 Group=root
@@ -18,6 +20,7 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 TimeoutStartSec=240s
 TimeoutStopSec=10s
 Restart=no
+SuccessExitStatus=75
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict

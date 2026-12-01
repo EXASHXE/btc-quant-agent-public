@@ -15,10 +15,10 @@ from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
 
-from quant_transport.routes import INTERVALS, KLINES, SYMBOLS, Request
+from quant_transport.routes import INTERVALS, KLINES, Request, is_symbol
 
 APP_ID = 1396130627
-USER_VERSION = 1
+USER_VERSION = 2
 VENUE = "BINANCE_USDM"
 NAMESPACES = ("LIVE_PUBLIC", "RESEARCH_OFFLINE")
 NAMESPACE_DIRS = MappingProxyType({
@@ -70,7 +70,8 @@ META_DDL = """CREATE TABLE meta (
  generation INTEGER NOT NULL CHECK(generation>=0)
 )"""
 VERSIONS_DDL = """CREATE TABLE versions (
- symbol TEXT NOT NULL CHECK(symbol IN ('BTCUSDT','ETHUSDT','SOLUSDT')),
+ symbol TEXT NOT NULL CHECK(length(symbol) BETWEEN 6 AND 24 AND substr(symbol,-4)='USDT'
+   AND symbol NOT GLOB '*[^A-Z0-9]*'),
  frame TEXT NOT NULL CHECK(frame IN ('5m','15m','1h','4h','1d')),
  open_ms INTEGER NOT NULL CHECK(open_ms>=0),
  rev INTEGER NOT NULL CHECK(rev>=1),
@@ -181,7 +182,7 @@ def _check_sha256(value: object, name: str) -> str:
 
 
 def _check_symbol(symbol: object) -> str:
-    if type(symbol) is not str or symbol not in SYMBOLS:
+    if not is_symbol(symbol):
         raise CacheError("INVALID_SYMBOL", str(symbol))
     return symbol
 
@@ -795,6 +796,12 @@ class RollingCache:
                 else:
                     self._check_quick(db)
                 self._verify_identity(db)
+                if uv == 1:
+                    db.execute("ALTER TABLE versions RENAME TO versions_v1")
+                    db.execute(VERSIONS_DDL)
+                    db.execute("INSERT INTO versions SELECT * FROM versions_v1")
+                    db.execute("DROP TABLE versions_v1")
+                    db.execute(f"PRAGMA user_version={USER_VERSION}")
         else:
             with self._read_connection():
                 pass
@@ -808,7 +815,7 @@ class RollingCache:
     def _verify_identity(self, db: sqlite3.Connection) -> None:
         app = db.execute("PRAGMA application_id").fetchone()[0]
         uv = db.execute("PRAGMA user_version").fetchone()[0]
-        _require(app == APP_ID and uv == USER_VERSION, "INVALID_CACHE_SCHEMA_IDENTITY")
+        _require(app == APP_ID and uv in (1, USER_VERSION), "INVALID_CACHE_SCHEMA_IDENTITY")
 
         jmode = str(db.execute("PRAGMA journal_mode").fetchone()[0]).lower()
         _require(jmode == "delete", "UNSUPPORTED_JOURNAL_MODE", jmode)
@@ -1283,7 +1290,7 @@ def plan_chunks(
                     "limit": limit,
                 },
             )
-            weight, _ = req.validate(1)
+            weight, _ = req.validate(1, (symbol,))
             if used_weight + weight > max_weight:
                 return tuple(planned)
             planned.append(req)

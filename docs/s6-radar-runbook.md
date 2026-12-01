@@ -423,3 +423,49 @@ returns an empty history without initialization. No model call or session
 mirror is required. The additive v2 migration retains legacy queue entries,
 budgets and receipts. A code rollback keeps the database and its v2 tables.
 Preserve unresolved reservations and artifacts on any subsequent re-upgrade.
+
+## Package I-1 monitoring configuration
+
+The default USD-M perpetual universe is BTCUSDT, ETHUSDT, and SOLUSDT. To
+change it, add a `symbols` array to the owner-pinned personal configuration.
+Supply 1–10 unique uppercase USDT symbols in scan order. Eligibility still
+comes from the scan's exchange information. A 10-symbol scan with a funding
+debit of 5 reserves 123 requests and 173 weight, so set `budget.max_requests`
+and `budget.rolling_60s.requests` to at least 123. The existing 240 per-cycle
+weight ceiling and the 60-second venue and shared-IP headroom guards apply.
+Scheduled recurrence also reserves each full plan against the owner-approved
+UTC-day limits for cycles, requests, and weight. The transport ledger caps
+rolling 24-hour usage at 35,424 requests and 69,120 weight, including debits
+from archived ledgers.
+
+The timer template defaults to a normal scan every 15 minutes and active
+episode checks every 5 minutes. It wakes 15 seconds after each five-minute
+boundary. For fixed 15- or 30-minute schedules, render the service argument,
+timer calendar, and owner recurrence record as a matched set.
+
+| Cadence | Service argument value | Timer `OnCalendar` | Approval `normal_minutes` / `active_minutes` |
+| --- | --- | --- | --- |
+| Default | `15m-5m` | `*-*-* *:00/5:15 UTC` | 15 / 5 |
+| Fixed 15 minutes | `15m-15m` | `*-*-* *:00/15:15 UTC` | 15 / 15 |
+| Fixed 30 minutes | `30m-30m` | `*-*-* *:00/30:15 UTC` | 30 / 30 |
+
+The fixed schedules use approval policy `S6_UTC_GRID_CONFIGURED_FULL_PLAN_V1`.
+The scheduled runner holds the private Radar scan lock across collection and
+publication. An overlapping invocation exits with status 75.
+
+Set `"event_bus": {"enabled": true}` in the owner-pinned personal configuration
+to publish grounded candidates into `candidate_events.sqlite` in the private
+Radar sibling directory. Omit the object or set `enabled` to false to leave the
+bus off. Optional settings are `cooldown_seconds` (1800), `ttl_seconds` (900),
+`max_pending` (256), `max_rows` (8192), and `retention_seconds` (604800).
+Retention must cover both TTL and cooldown. The queue reports capacity
+rejections, retains terminal rows for deduplication through the retention
+window, and reuses their storage after expiry. Each successful recurrence
+prunes finalized card-context sidecars to seven days, 2,048 files, and 64 MiB.
+
+The I-2 and I-3 contracts are in `quant_core.monitoring_contracts`, including
+the Draft 2020-12 JSON Schemas and the semantic validators. Candidates carry
+public market provenance and a digest-bound Radar summary. The default
+read-only account provider returns `UNAVAILABLE_LOCKED`. Newly configured
+symbols enter the local monitoring bus. The approved S9 strategy selection
+and the legacy Feishu/analysis surfaces retain their own symbol eligibility.

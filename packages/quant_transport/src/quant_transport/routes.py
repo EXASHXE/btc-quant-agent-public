@@ -3,11 +3,19 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
+import re
 from urllib.parse import urlencode
 
 HOST = "fapi.binance.com"
 PORT = 443
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
+MAX_SYMBOLS = 10
+DEFAULT_PLAN_REQUEST_LIMIT = 39
+PLAN_REQUEST_LIMIT = 3 + 12 * MAX_SYMBOLS
+DAILY_REQUEST_LIMIT = 288 * PLAN_REQUEST_LIMIT
+DAILY_WEIGHT_LIMIT = 288 * 240
+_SYMBOL = re.compile(r"[A-Z0-9]{2,20}USDT")
+
 INTERVALS = MappingProxyType({"1d": 86_400_000, "4h": 14_400_000, "1h": 3_600_000, "15m": 900_000, "5m": 300_000})
 TIME = "/fapi/v1/time"
 INSTRUMENTS = "/fapi/v1/exchangeInfo"
@@ -49,6 +57,27 @@ def require(condition: object, code: str, detail: str = "") -> None:
         raise SourceBlocked(code, detail)
 
 
+def is_symbol(value: object) -> bool:
+    return type(value) is str and _SYMBOL.fullmatch(value) is not None
+
+
+def scan_request_limit(symbols: tuple[str, ...]) -> int:
+    return max(DEFAULT_PLAN_REQUEST_LIMIT, 3 + 12 * len(symbols))
+
+
+def is_symbol_rejection(status: int, request: "Request") -> bool:
+    return status == 400 and "symbol" in request.params
+
+
+def parse_symbols(value: object) -> tuple[str, ...]:
+    require(
+        type(value) in (tuple, list) and 1 <= len(value) <= MAX_SYMBOLS
+        and all(is_symbol(symbol) for symbol in value) and len(set(value)) == len(value),
+        "INVALID_SYMBOL_UNIVERSE",
+    )
+    return tuple(value)
+
+
 @dataclass(frozen=True)
 class Request:
     route: str
@@ -60,12 +89,12 @@ class Request:
     def __post_init__(self):
         object.__setattr__(self, "params", MappingProxyType(dict(self.params)))
 
-    def validate(self, funding_debit: int) -> tuple[int, bytes]:
+    def validate(self, funding_debit: int, symbols: tuple[str, ...] = SYMBOLS) -> tuple[int, bytes]:
         require(self.method == "GET" and type(self.route) is str and self.route in ROUTES, "FORBIDDEN_ROUTE")
         require(self.host == HOST and type(self.port) is int and self.port == PORT, "ORIGIN_NOT_APPROVED")
         require(self.params.keys() == ROUTES[self.route], "FORBIDDEN_QUERY")
         if "symbol" in self.params:
-            require(type(self.params["symbol"]) is str and self.params["symbol"] in SYMBOLS, "FORBIDDEN_SYMBOL")
+            require(is_symbol(self.params["symbol"]) and self.params["symbol"] in symbols, "FORBIDDEN_SYMBOL")
         weight = self._weight(funding_debit)
         query = urlencode(sorted(self.params.items()))
         target = self.route + ("?" + query if query else "")

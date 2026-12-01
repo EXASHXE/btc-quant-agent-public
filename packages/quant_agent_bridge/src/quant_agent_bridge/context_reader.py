@@ -337,12 +337,12 @@ _BLOCK_VALIDATORS = {
 }
 
 
-def validate_market_context(ctx: object) -> dict[str, Any]:
+def validate_market_context(ctx: object, *, symbols=SYMBOLS) -> dict[str, Any]:
     """Validate an instance against $defs/MarketContextV1 in S6_SCHEMAS_AND_TEST_MATRIX.json."""
     obj = _require_exact_dict(ctx, MARKET_CONTEXT_KEYS, "MARKET_CONTEXT")
     _require(obj["schema_version"] == MARKET_CONTEXT_SCHEMA, "SCHEMA_VERSION")
     _require(obj["algorithm_version"] == ALGORITHM_VERSION, "ALGORITHM_VERSION")
-    _require(type(obj["symbol"]) is str and obj["symbol"] in SYMBOLS, "SYMBOL")
+    _require(type(obj["symbol"]) is str and obj["symbol"] in symbols, "SYMBOL")
     namespace = obj["namespace"]
     basis = obj["basis"]
     _require(type(namespace) is str and namespace in NAMESPACES, "NAMESPACE")
@@ -396,13 +396,13 @@ def validate_market_context(ctx: object) -> dict[str, Any]:
     return obj
 
 
-def validate_envelope(envelope: object) -> dict[str, Any]:
+def validate_envelope(envelope: object, *, symbols=SYMBOLS) -> dict[str, Any]:
     """Validate S6_CARD_CONTEXT_V1 sidecar envelope shape and nested MarketContextV1."""
     obj = _require_exact_dict(envelope, ENVELOPE_KEYS, "ENVELOPE")
     _require(obj["schema"] == ENVELOPE_SCHEMA, "ENVELOPE_SCHEMA")
     for digest_field in ("card_id", "card_sha", "context_sha"):
         _require(_is_digest(obj[digest_field]), f"ENVELOPE_{digest_field}")
-    validate_market_context(obj["context"])
+    validate_market_context(obj["context"], symbols=symbols)
     return obj
 
 
@@ -460,12 +460,13 @@ def validate_query_response(
     *,
     card: dict[str, Any] | None = None,
     card_lane: str | None = None,
+    symbols=SYMBOLS,
 ) -> dict[str, Any]:
     """Validate $defs/queryResponse (S6_CONTEXT_QUERY_V1) and optional card/lane bindings."""
     obj = _require_exact_dict(response, QUERY_RESPONSE_KEYS, "QUERY_RESPONSE")
     _require(obj["schema"] == QUERY_RESPONSE_SCHEMA, "QUERY_SCHEMA")
     _require(_is_digest(obj["card_id"]), "QUERY_CARD_ID")
-    _require(type(obj["symbol"]) is str and obj["symbol"] in SYMBOLS, "QUERY_SYMBOL")
+    _require(type(obj["symbol"]) is str and obj["symbol"] in symbols, "QUERY_SYMBOL")
     _require(obj["as_of_ms"] is None or _is_timestamp(obj["as_of_ms"]), "QUERY_AS_OF")
     _require(obj["account"] == "UNAVAILABLE", "QUERY_ACCOUNT")
     _require(type(obj["market_status"]) is str and obj["market_status"] in MARKET_STATUSES, "QUERY_MARKET_STATUS")
@@ -473,7 +474,7 @@ def validate_query_response(
     _require(type(reason) is str and reason in QUERY_REASONS, "QUERY_REASON")
     if reason == "":
         _require(_is_timestamp(obj["as_of_ms"]), "QUERY_OK_AS_OF")
-        validate_market_context(obj["context"])
+        validate_market_context(obj["context"], symbols=symbols)
     else:
         _require(obj["context"] is None, "QUERY_ERR_CONTEXT")
 
@@ -611,7 +612,7 @@ def _read_sidecar_bytes(state_dir: Path | str, card_id: str) -> tuple[str | None
         os.close(state_fd)
 
 
-def read_card_context(state_dir: Path | str, card: dict[str, Any], *, card_lane: str) -> dict[str, Any]:
+def read_card_context(state_dir: Path | str, card: dict[str, Any], *, card_lane: str, symbols=SYMBOLS) -> dict[str, Any]:
     """Read, validate, and bind stored S6 MarketContextV1 for a validated B2 card."""
     card_id = card.get("card_id")
     symbol = card.get("symbol")
@@ -636,7 +637,7 @@ def read_card_context(state_dir: Path | str, card: dict[str, Any], *, card_lane:
     if (
         not _is_digest(card_id)
         or type(symbol) is not str
-        or symbol not in SYMBOLS
+        or symbol not in symbols
         or type(market_status) is not str
         or market_status not in MARKET_STATUSES
         or card_lane not in {"GENUINE", "SYNTHETIC"}
@@ -652,7 +653,7 @@ def read_card_context(state_dir: Path | str, card: dict[str, Any], *, card_lane:
 
     try:
         envelope = parse_strict_json(raw)
-        validate_envelope(envelope)
+        validate_envelope(envelope, symbols=symbols)
         _require(envelope["card_id"] == card_id, "BINDING_CARD_ID")
         _require(
             hmac.compare_digest(envelope["card_sha"], canonical_sha256(card)),

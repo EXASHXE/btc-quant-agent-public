@@ -43,11 +43,12 @@ RELEASE_MANIFEST = APPROVAL.with_name("RELEASE_MANIFEST.json")
 RECURRING_KEYS = {"policy", "normal_minutes", "active_minutes", "summary_hours", "daily_limits",
                   "release_manifest_sha256", "feishu_config_sha256"}
 CADENCE_V2 = "15m-5m"
+RECURRING_CADENCES = {CADENCE_V2: (15, 5), "15m-15m": (15, 15), "30m-30m": (30, 30)}
 EXPECTED_SERVICE_UNIT = "quant-s6-radar.service"
 CADENCE_ONCALENDAR = {
     "4h": "*-*-* 00/4:05:00 UTC",
     "1h": "*-*-* *:05:00 UTC",
-    CADENCE_V2: "*-*-* *:00/5:15 UTC",
+    **{key: f"*-*-* *:00/{active}:15 UTC" for key, (_, active) in RECURRING_CADENCES.items()},
 }
 ONCALENDAR_TO_CADENCE = {schedule: key for key, schedule in CADENCE_ONCALENDAR.items()}
 ALLOWED_CADENCES = frozenset(CADENCE_ONCALENDAR)
@@ -89,6 +90,8 @@ REQUIRED_APPROVAL_KEYS = frozenset({
 })
 OPTIONAL_APPROVAL_KEYS = frozenset({"schema", "approved_by", "approved_at_utc", "note"})
 CONFIG_KEYS = frozenset({"transport_profile", "funding_weight_policy", "budget"})
+OPTIONAL_CONFIG_KEYS = frozenset({"symbols", "event_bus"})
+
 
 CARD_ID = re.compile(r"[0-9a-f]{64}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
@@ -383,7 +386,7 @@ def resolve_timer_cadence(
     cadence = ONCALENDAR_TO_CADENCE.get(schedule)
     if cadence is None:
         raise ApprovalError(f"Timer unit {timer_unit_path} has unsupported OnCalendar={schedule!r}")
-    if cadence == CADENCE_V2 and timer_directives != {
+    if cadence in RECURRING_CADENCES and timer_directives != {
         "Unit": [expected_service_unit], "Persistent": ["false"], "AccuracySec": ["1s"],
         "RandomizedDelaySec": ["0"], "OnCalendar": [schedule],
     }:
@@ -409,7 +412,7 @@ def verify_loaded_systemd_timer(
 
     exec_runner = _default_systemd_runner if runner is None else runner
     properties = SYSTEMD_TIMER_PROPERTIES
-    if expected_cadence == CADENCE_V2:
+    if expected_cadence in RECURRING_CADENCES:
         properties += ("Persistent", "AccuracyUSec", "RandomizedDelayUSec")
     cmd = [
         "systemctl",
@@ -500,12 +503,16 @@ def verify_loaded_systemd_timer(
             f"Systemd timer {unit_name} loaded cadence {loaded_cadence!r} ({expr!r}) "
             f"disagrees with expected cadence {expected_cadence!r}"
         )
-    if expected_cadence == CADENCE_V2 and (
+    if expected_cadence in RECURRING_CADENCES and (
         _require_single("Persistent") != "no" or _require_single("AccuracyUSec") != "1s"
         or _require_single("RandomizedDelayUSec") != "0"
     ):
         raise ApprovalError("Loaded V2 timer timing or persistence drifted")
     return loaded_cadence
+
+
+def valid_config_keys(config):
+    return CONFIG_KEYS <= config.keys() <= CONFIG_KEYS | OPTIONAL_CONFIG_KEYS
 
 
 def compute_config_sha256(
@@ -528,7 +535,7 @@ def compute_config_sha256(
     except (OSError, PermissionError, ValueError) as exc:
         raise RuntimeError(f"Personal config invalid at {target}: {exc}") from exc
     data = _parse_strict_json(raw, "Personal config")
-    if data.keys() != CONFIG_KEYS:
+    if not valid_config_keys(data):
         raise ValueError(
             f"Personal config must contain exact keys {sorted(CONFIG_KEYS)}, got {sorted(data.keys())}"
         )
@@ -584,7 +591,7 @@ def validate_approval(
                 runner=systemd_runner,
             )
 
-    target = (RECURRING_APPROVAL if expected_cadence == CADENCE_V2 else APPROVAL) if approval_path is None else approval_path
+    target = (RECURRING_APPROVAL if expected_cadence in RECURRING_CADENCES else APPROVAL) if approval_path is None else approval_path
     uid = EXPECTED_APPROVAL_UID if expected_uid is None else expected_uid
     try:
         raw = _read_regular_file_bytes(
@@ -603,7 +610,7 @@ def validate_approval(
     except ValueError as exc:
         raise ApprovalError(str(exc)) from exc
 
-    recurring = expected_cadence == CADENCE_V2
+    recurring = expected_cadence in RECURRING_CADENCES
     keys = data.keys()
     required = REQUIRED_APPROVAL_KEYS | (RECURRING_KEYS | {"schema"} if recurring else set())
     missing = sorted(required - keys)
@@ -614,7 +621,7 @@ def validate_approval(
         )
 
     cadence = data["cadence"]
-    if cadence == CADENCE_V2 and not recurring:
+    if isinstance(cadence, str) and cadence in RECURRING_CADENCES and not recurring:
         raise ApprovalError("Explicit V2 recurrence mode required")
     if not isinstance(cadence, str) or cadence not in ALLOWED_CADENCES:
         raise ApprovalError(f"Approval cadence must be one of {sorted(ALLOWED_CADENCES)}")
@@ -661,9 +668,11 @@ def validate_approval(
     daily_limits = None
     if recurring:
         policy = load_sibling("cadence_policy")
-        if data["policy"] != policy.POLICY or any(
+        normal_minutes, active_minutes = RECURRING_CADENCES[cadence]
+        policy_id = policy.POLICY if cadence == CADENCE_V2 else "S6_UTC_GRID_CONFIGURED_FULL_PLAN_V1"
+        if data["policy"] != policy_id or any(
             type(data[key]) is not int or data[key] != expected
-            for key, expected in (("normal_minutes", 15), ("active_minutes", 5), ("summary_hours", 4))
+            for key, expected in (("normal_minutes", normal_minutes), ("active_minutes", active_minutes), ("summary_hours", 4))
         ):
             raise ApprovalError("V2 cadence policy identity mismatch")
         limits = data["daily_limits"]
@@ -756,7 +765,7 @@ def run(
             "Live timer execution requires verify_systemd_timer=True (OFFLINE_TIMER_LIVE_PATH): "
             "offline timer-file validation is preflight-only"
         )
-    if expected_cadence == CADENCE_V2:
+    if expected_cadence in RECURRING_CADENCES:
         raise ApprovalError("Use V2 recurrence entrypoint with a verified loaded timer")
     if expected_cadence is None:
         raise ApprovalError("Runtime cadence binding (--expected-cadence) is required")
@@ -1215,7 +1224,7 @@ def _s9_runtime(activation, source, *, revalidate, recovery_symbols=None):
     )
 
 
-def _recover_s9(activation, reader, pending, *, revalidate, now):
+def _recover_s9(activation, reader, pending, *, revalidate, now, normal_minutes=15):
     from quant_core.cli import s9_market_publication
     from quant_core.collector import completed_end
 
@@ -1239,9 +1248,14 @@ def _recover_s9(activation, reader, pending, *, revalidate, now):
     slots = (boundary["eligible_identity"], *boundary["drain_identities"], *boundary["shadow_identities"])
     symbols = (
         tuple(sorted({step[3] for step in boundary["planned_steps"]}))
-        if completed_end("5m", boundary["bar_cutoff_ms"]) % 900_000
+        if completed_end("5m", boundary["bar_cutoff_ms"]) % (normal_minutes * 60_000)
         else tuple(sorted({symbol for slot in slots for symbol in slot["symbols"]}))
     )
+    if "symbols" in source or "symbol_errors" in source:
+        from quant_core.admission import CausalAdapter
+
+        qualified = CausalAdapter(activation.state / "market_evidence.sqlite").qualified_symbols(scan)
+        symbols = tuple(symbol for symbol in symbols if symbol in qualified)
     runtime = _s9_runtime(activation, source, revalidate=revalidate, recovery_symbols=symbols)
     # STARTED/STEP_COMMITTED may be followed by a durable unreceipted commit.
     # The accepted runtime proves that case using the hashed pre-cycle baseline.
@@ -1269,6 +1283,9 @@ def _produce_s9(activation, *, tick, symbols, initial, revalidate, now):
         raise ApprovalError("S9_COLLECTED_PUBLICATION_MISMATCH")
     revalidate()
     runtime = _s9_runtime(activation, source, revalidate=revalidate)
+    if "symbols" in collected or "symbol_errors" in collected:
+        qualified = tuple(collected["fast_age_ms"])
+        symbols = tuple(symbol for symbol in qualified if symbols is None or symbol in symbols)
     cycle = runtime.run_cycle(source["as_of_ms"], now_utc=now(), symbols=symbols)
     revalidate()
     gate = product_s9_gate(activation)
@@ -1303,6 +1320,7 @@ def _produce_s9(activation, *, tick, symbols, initial, revalidate, now):
 def _run_v2(
     *,
     timer_unit_path=None,
+    expected_cadence=CADENCE_V2,
     field=False,
     systemd_runner=None,
     now=None,
@@ -1315,8 +1333,12 @@ def _run_v2(
     release_verifier=verify_runtime_release,
 ):
     """Use the same immutable scan, transitions and exact-card sender for both modes."""
+    from quant_agent_bridge.candidate_events import scan_candidate_events
     from quant_agent_bridge.proactive_analysis import delivery_selection, enqueue_scan, plan_scan
-    from quant_core.cli import private_state, read_s9_product_activation, scan_lock
+    from quant_core.event_bus import EventBus, EventBusPolicy
+    from quant_core.radar_snapshot import prune_card_context
+    from quant_transport.routes import SYMBOLS
+    from quant_core.cli import private_state, read_s9_product_activation, s9_market_publication, scan_lock
     from quant_core.collector import GENUINE
     from quant_core.radar_runtime import active_symbols, radar_state_path
     from quant_core.reader import CoreJournalReader
@@ -1330,7 +1352,12 @@ def _run_v2(
 
     policy = load_sibling("cadence_policy")
     now_fn = clock if clock else lambda: now if now is not None else datetime.now(timezone.utc)
-    tick_info = policy.current_tick(now_fn())
+    normal_minutes, active_minutes = RECURRING_CADENCES[expected_cadence]
+
+    def current_tick():
+        return policy.current_tick(now_fn(), normal_minutes=normal_minutes, active_minutes=active_minutes)
+
+    tick_info = current_tick()
     if not field and tick_info is None:
         return {"scan": "SKIPPED_OUTSIDE_TICK_WINDOW"}
     state_dir = Path(STATE) if state_dir is None else state_dir
@@ -1347,7 +1374,7 @@ def _run_v2(
             )
         return validate_approval(
             approval_path=approval_path, config_path=state_dir / "config.json",
-            now=now_fn(), expected_uid=expected_uid, expected_cadence=CADENCE_V2,
+            now=now_fn(), expected_uid=expected_uid, expected_cadence=expected_cadence,
             timer_unit_path=timer_unit_path, verify_systemd_timer=True, systemd_runner=systemd_runner,
             release_manifest_path=release_manifest_path,
         )
@@ -1377,7 +1404,7 @@ def _run_v2(
         previous = reader.cards() if reader else []
         stamp = SystemClock().sample()
         current_ms = int(now_fn().timestamp() * 1000)
-        if policy.current_tick(now_fn()) != tick_info:
+        if current_tick() != tick_info:
             return result | {"scan": "SKIPPED_OUTSIDE_TICK_WINDOW"}
         if activation is not None:
             result["analysis"] = "NOT_AUTHORIZED"
@@ -1395,7 +1422,10 @@ def _run_v2(
                 pending = cycle_reader.latest_unresolved_cycle()
                 if pending is not None:
                     release_verifier(release_manifest_path, initial.release_manifest_sha256)
-                    recovered = _recover_s9(activation, cycle_reader, pending, revalidate=revalidate_s9, now=now_fn)
+                    recovered = _recover_s9(
+                        activation, cycle_reader, pending, revalidate=revalidate_s9, now=now_fn,
+                        normal_minutes=normal_minutes,
+                    )
                     revalidate_s9()
                     return result | {"scan": recovered.cycle_status, "s9_cycle_id": recovered.cycle_id,
                                      "s9_cycle_receipt_id": recovered.cycle_receipt_id}
@@ -1405,7 +1435,12 @@ def _run_v2(
                 previous = [card for card in previous if card["card_id"] in ids]
             else:
                 previous = []
-        active = active_symbols(previous, current_ms) if kind == "ACTIVE" else None
+        preflight = load_sibling("preflight_radar")
+        config = preflight._check_personal_config(state_dir, STAGE, expected_uid=uid)
+        if config["status"] != "PASS" or config["config_sha256"] != initial.config_sha256:
+            return result | {"scan": "CONFIG_PREFLIGHT_BLOCKED"}
+        universe = config.get("symbols", SYMBOLS)
+        active = active_symbols(previous, current_ms, symbols=universe) if kind == "ACTIVE" else None
         if active and activation is not None:
             planned = {sym for slot in (approved.selection.eligible, *approved.selection.drain)
                        if slot.lane == "ELIGIBLE" for sym in slot.symbols}
@@ -1414,13 +1449,9 @@ def _run_v2(
             state = ledger.reserve(tick, {}, initial.daily_limits, skip="SKIPPED_NO_ACTIVE")
             return result | {"scan": state}
 
-        preflight = load_sibling("preflight_radar")
-        config = preflight._check_personal_config(state_dir, STAGE, expected_uid=uid)
-        if config["status"] != "PASS" or config["config_sha256"] != initial.config_sha256:
-            return result | {"scan": "CONFIG_PREFLIGHT_BLOCKED"}
         release_verifier(release_manifest_path, initial.release_manifest_sha256)
-        cost = policy.plan_cost(tick, config["assumed_debit_d"])
-        if field and cost["weight"] > initial.max_weight:
+        cost = policy.plan_cost(tick, config["assumed_debit_d"], universe)
+        if field and (cost["requests"] > 39 or cost["weight"] > initial.max_weight):
             return result | {"scan": "FIELD_BUDGET_BLOCKED"}
         guard = preflight._check_budget_and_headroom(
             state_dir, config, boot=boot_id(), wall_ms=current_ms, mono_ms=stamp.mono_ms,
@@ -1432,7 +1463,7 @@ def _run_v2(
             return result | {"scan": state, "guard": guard["errors"]}
         if cost["requests"] != config["planned_requests"] or cost["weight"] != config["planned_weight"]:
             raise ApprovalError("V2 plan cost mismatch")
-        if approve() != initial or policy.current_tick(now_fn()) != tick_info:
+        if approve() != initial or current_tick() != tick_info:
             raise ApprovalError("V2 dispatch binding changed")
         state = ledger.reserve(tick, cost, initial.daily_limits, field_id=field_id)
         if state != "RESERVED":
@@ -1442,7 +1473,8 @@ def _run_v2(
         try:
             if activation is None:
                 scan = call("quant", "scan", "--live", "--stage", STAGE, "--yes", "--radar-v2",
-                            "--radar-tick-ms", str(tick), "--radar-config-sha256", initial.config_sha256)
+                            "--radar-tick-ms", str(tick), "--radar-config-sha256", initial.config_sha256,
+                            *(("--radar-normal-minutes", str(normal_minutes)) if normal_minutes != 15 else ()))
             else:
                 def check_collection():
                     revalidate_s9()
@@ -1462,11 +1494,14 @@ def _run_v2(
         if isinstance(radar, dict) and radar.get("scan") == "SKIPPED_NO_ACTIVE":
             return result | {"scan": "SKIPPED_NO_ACTIVE_AT_SCAN_LOCK"}
         card_ids = scan.get("card_ids")
+        reported_errors = scan.get("symbol_errors", {})
+        partial = kind == "ACTIVE" or activation is not None or bool(reported_errors)
         if (
             scan.get("stage") != STAGE or scan.get("lane") != GENUINE or scan.get("retry") != 0
             or scan.get("attempts") != cost["requests"] or scan.get("total_weight") != cost["weight"]
             or not isinstance(radar, dict) or radar.get("scan") != "PUBLISHED" or not isinstance(card_ids, list)
-            or not (1 if kind == "ACTIVE" or activation is not None else 3) <= len(card_ids) <= 3
+            or not isinstance(reported_errors, dict) or not reported_errors.keys() <= set(universe)
+            or not (1 if partial else len(universe)) <= len(card_ids) <= len(universe)
             or any(not isinstance(cid, str) or not CARD_ID.fullmatch(cid) for cid in card_ids)
             or len(card_ids) != len(set(card_ids))
             or not isinstance(radar.get("cards"), list)
@@ -1477,10 +1512,34 @@ def _run_v2(
         result["attempts"] = scan["attempts"]
         reader = CoreJournalReader(journal)
         cards = [reader.card(cid) for cid in card_ids]
-        if any(card is None or (card.get("evaluation_receipt") or {}).get("source_scan_id") != scan["scan"]
-               for card in cards):
+        if any(card is None or card.get("symbol") not in universe or card["symbol"] in reported_errors
+               or (card.get("evaluation_receipt") or {}).get("source_scan_id") != scan["scan"] for card in cards
+               ) or len({card["symbol"] for card in cards}) != len(cards):
             return result | {"scan": "JOURNAL_BINDING_FAILED"}
         result.update(scan="PUBLISHED", cards=card_ids, contexts=radar["cards"])
+        if reported_errors:
+            result["symbol_errors"] = reported_errors
+        event_policy = EventBusPolicy.parse(config.get("event_bus", {}))
+        if event_policy.enabled:
+            try:
+                if approve() != initial:
+                    raise ApprovalError("V2 event bus binding changed")
+                source = s9_market_publication(state_dir, scan["scan"])
+                if (source["attempts"] != cost["requests"] or source["total_weight"] != cost["weight"]
+                        or source["retry"] != 0 or any(
+                            card["evaluation_receipt"].get("source_publication_sha256") != source["publication_sha256"]
+                            for card in cards
+                        )):
+                    raise ApprovalError("V2_EVENT_PUBLICATION_BINDING")
+                events = scan_candidate_events(root, cards, previous, tick_ms=tick, symbols=universe)
+                bus = EventBus(root / "candidate_events.sqlite", event_policy)
+                result["candidate_events"] = bus.publish(events, now_ms=int(now_fn().timestamp() * 1000))
+            except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+                result["candidate_events_error"] = getattr(exc, "code", type(exc).__name__)
+        try:
+            prune_card_context(root, now_ms=int(now_fn().timestamp() * 1000))
+        except (OSError, ValueError) as exc:
+            result["context_prune_error"] = getattr(exc, "code", type(exc).__name__)
         try:
             plan = plan_scan(root, previous=previous, cards=cards, tick_ms=tick, summary=summary,
                              now_ms=int(now_fn().timestamp() * 1000))
@@ -1548,13 +1607,23 @@ def main(argv: list[str] | None = None) -> int:
             "--timer-unit requires --verify-systemd-timer for live execution "
             "(offline timer-file validation is preflight-only)"
         )
-    if args.expected_cadence == CADENCE_V2:
+    if args.expected_cadence in RECURRING_CADENCES:
         if args.timer_unit is None or not args.verify_systemd_timer:
             parser.error("V2 recurrence requires the loaded paired timer")
-        result = run_recurrence(timer_unit_path=args.timer_unit)
+        cadence_options = {"expected_cadence": args.expected_cadence} if args.expected_cadence != CADENCE_V2 else {}
+        from quant_transport.routes import SourceBlocked
+
+        try:
+            result = run_recurrence(timer_unit_path=args.timer_unit, **cadence_options)
+        except SourceBlocked as exc:
+            if exc.code != "ACTIVE_SCAN_LOCKED":
+                raise
+            print(json.dumps({"scan": "SKIPPED_ACTIVE_SCAN_LOCKED"}))
+            return 75
         print(json.dumps(result, sort_keys=True))
         return int(result["scan"] in {"FAILED_RESERVED", "RESULT_BINDING_FAILED", "JOURNAL_BINDING_FAILED",
                                       "CYCLE_RECOVERY_HALTED", "CYCLE_PUBLICATION_BLOCKED"}
+                   or "candidate_events_error" in result or "context_prune_error" in result
                    or any(entry["state"] in {"UNKNOWN_DELIVERY", "FAILED", "APPROVAL_CHANGED"}
                           for entry in result.get("delivery", [])))
     run(

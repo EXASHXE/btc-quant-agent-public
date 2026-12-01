@@ -13,7 +13,10 @@ from hashlib import sha256
 from pathlib import Path
 
 from .clock import SystemClock, TIMING_MODEL
-from .routes import FAMILIES, FUNDING, OI_HISTORY, QUOTE, SourceBlocked, require
+from .routes import (
+    DAILY_REQUEST_LIMIT, DAILY_WEIGHT_LIMIT, FAMILIES, FUNDING, OI_HISTORY, QUOTE, SYMBOLS,
+    SourceBlocked, is_symbol_rejection, require,
+)
 from .scope import open_directory, secure_dir_stat
 
 APP_ID = 0x51544D45
@@ -55,7 +58,17 @@ def secure_database(path):
     """Create a single-link 0600 SQLite target in a current-UID 0700 directory."""
     with open_directory(path.parent) as parent:
         secure_dir_stat(os.fstat(parent))
-        fd = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
+        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            fd = os.open(path.name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+        except FileExistsError:
+            fd = os.open(path.name, flags, dir_fd=parent)
+        else:
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                os.close(fd)
+                raise
         try:
             info = os.fstat(fd)
             require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
@@ -74,9 +87,10 @@ class Spend:
 
 
 class BudgetLedger:
-    def __init__(self, path, *, clock=None, boot=None):
+    def __init__(self, path, *, clock=None, boot=None, prior_daily_spend=(0, 0)):
         self.path = Path(path).absolute()
         self.clock = clock or SystemClock()
+        self.prior_daily_spend = prior_daily_spend
         self.boot = boot if boot is not None else boot_id()
         secure_database(self.path)
         with self.connection(write=True, initial=True) as db:
@@ -164,6 +178,8 @@ class BudgetLedger:
             binding = {"transport": asdict(scope.transport_profile), "ca_bundle_sha256": scope.ca_bundle_sha256,
                        "funding": asdict(scope.funding), "budget": asdict(scope.budget),
                        "not_before_ms": scope.not_before_ms, "expires_ms": scope.expires_ms}
+            if scope.symbols != SYMBOLS:
+                binding["symbols"] = scope.symbols
             scan = db.execute("INSERT INTO runs(run_id,scope_sha,stage,origin,scope,started_ms,state) "
                               "VALUES (?,?,?,?,?,?,'CLAIMED')",
                               (scope.run_id, scope.sha256, scope.stage, origin, encode(binding), now.wall_ms)).lastrowid
@@ -202,6 +218,9 @@ class BudgetLedger:
         requests, local = self._window(db, stamp, MINUTE)
         require(requests + 1 <= budget.rolling_requests, "ROLLING_REQUEST_CAP")
         require(local + next_weight <= budget.rolling_weight - budget.headroom_weight, "ROLLING_WEIGHT_CAP")
+        daily_requests, daily_weight = self._window(db, stamp, 24 * 60 * MINUTE)
+        require(self.prior_daily_spend[0] + daily_requests + 1 <= DAILY_REQUEST_LIMIT, "DAILY_REQUEST_CAP")
+        require(self.prior_daily_spend[1] + daily_weight + next_weight <= DAILY_WEIGHT_LIMIT, "DAILY_WEIGHT_CAP")
         venue_limits = self._get(db, "venue_limits", {"60000": BOOTSTRAP_WEIGHT_LIMIT})
         for window_text, venue_limit in venue_limits.items():
             window = int(window_text)
@@ -214,7 +233,7 @@ class BudgetLedger:
                 raise SourceBlocked("SHARED_IP_HEADROOM_EXCEEDED")
 
     def reserve(self, scan, scope, request):
-        weight, _ = request.validate(scope.funding.assumed_debit_d)
+        weight, _ = request.validate(scope.funding.assumed_debit_d, scope.symbols)
         stamp = self.clock.sample()
         with self.connection(write=True) as db:
             self._active(db, scope, stamp, scan)
@@ -278,7 +297,7 @@ class BudgetLedger:
                 self._set(db, "cooldown", [received.wall_ms + duration, self.boot,
                                            received.mono_ms + duration, received.wall_ms])
                 issue = "VENUE_COOLDOWN"
-            elif reply.status != 200:
+            elif reply.status != 200 and not is_symbol_rejection(reply.status, spend.request):
                 issue = "VENUE_HTTP_STATUS"
             else:
                 issue = self._reconcile(db, spend, reply.headers, received)

@@ -7,7 +7,7 @@ import sqlite3
 
 from quant_core.collector import CANARY, plan_a
 from quant_transport.budget import secure_database
-from quant_transport.routes import FAMILIES
+from quant_transport.routes import DAILY_REQUEST_LIMIT, DAILY_WEIGHT_LIMIT, FAMILIES, SYMBOLS
 
 CADENCE = "15m-5m"
 POLICY = "S5_UTC15_NORMAL_UTC5_ACTIVE_UTC4H_SUMMARY_FULL_PLAN_V1"
@@ -17,27 +17,28 @@ CLOSE_OFFSET_MS = 15_000
 LATE_MS = 45_000
 NORMAL_MS = 900_000
 SUMMARY_MS = 14_400_000
-DAILY_MAX = (288, 11_232, 69_120)
+DAILY_MAX = (288, DAILY_REQUEST_LIMIT, DAILY_WEIGHT_LIMIT)
 APP_ID = 0x51533554
 
 
-def current_tick(now: datetime) -> tuple[int, str, bool] | None:
+def current_tick(now: datetime, *, normal_minutes=15, active_minutes=5) -> tuple[int, str, bool] | None:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("UTC_CLOCK_REQUIRED")
     wall_ms = int(now.timestamp() * 1000)
-    tick = wall_ms // TICK_MS * TICK_MS
+    grid = active_minutes * 60_000
+    tick = wall_ms // grid * grid
     if wall_ms <= 0 or not CLOSE_OFFSET_MS <= wall_ms - tick <= LATE_MS:
         return None
-    return tick, "NORMAL" if tick % NORMAL_MS == 0 else "ACTIVE", tick % SUMMARY_MS == 0
+    return tick, "NORMAL" if tick % (normal_minutes * 60_000) == 0 else "ACTIVE", tick % SUMMARY_MS == 0
 
 
-def plan_cost(cutoff_ms: int, assumed_funding: int) -> dict:
-    routes = (*CANARY, *plan_a(cutoff_ms))
+def plan_cost(cutoff_ms: int, assumed_funding: int, symbols=SYMBOLS) -> dict:
+    routes = (*CANARY, *plan_a(cutoff_ms, symbols))
     weights = Counter()
     calls = Counter()
     families = Counter()
     for request in routes:
-        weights[request.route] += request.validate(assumed_funding)[0]
+        weights[request.route] += request.validate(assumed_funding, symbols)[0]
         calls[request.route] += 1
         if request.route in FAMILIES:
             families[FAMILIES[request.route][0]] += 1

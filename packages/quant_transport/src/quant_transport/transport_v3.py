@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from .budget import BudgetLedger, PERMANENT, Spend
 from .clock import SystemClock, TIMING_MODEL
 from .http_entity import BoundedRead, ResponseSocket, WireLimits, audit_headers, entity, remaining
-from .routes import HOST, INSTRUMENTS, PORT, Request, SourceBlocked, require
+from .routes import HOST, INSTRUMENTS, PLAN_REQUEST_LIMIT, PORT, Request, SourceBlocked, require
 from .scope import SYSTEM_CA, reject_environment
 
 PROFILE = "PERSONAL_TRANSPORT_V3"
@@ -128,6 +128,10 @@ def pinned_context(path, expected):
     return context
 
 
+# One tunnel, at most one full ten-symbol Plan A, with no cross-scan reuse.
+PROXY_KEEPALIVE_REQUEST_LIMIT = PLAN_REQUEST_LIMIT
+
+
 class TransportV3:
     def __init__(self, confirmation):
         confirmation.check()
@@ -135,6 +139,8 @@ class TransportV3:
         reject_environment(self.scope.transport_profile)
         self.context = pinned_context(self.scope.ca_bundle_path, self.scope.ca_bundle_sha256)
         self._conn = self._tls = self._proof = self._scan = None
+        self._reuse_count = 0
+        self._reuse_until = 0.0
 
     def __enter__(self):
         return self
@@ -145,6 +151,8 @@ class TransportV3:
     def close(self):
         tls, connection = self._tls, self._conn
         self._conn = self._tls = self._proof = self._scan = None
+        self._reuse_count = 0
+        self._reuse_until = 0.0
         for sock in (tls, connection):
             if sock is not None:
                 with suppress(OSError):
@@ -155,7 +163,7 @@ class TransportV3:
             require(type(spend) is Spend and type(spend.request) is Request and type(spend.ledger) is BudgetLedger,
                     "SPEND_REQUIRED_OR_ALREADY_SENT")
             request = spend.request
-            weight, payload = request.validate(self.scope.funding.assumed_debit_d)
+            weight, payload = request.validate(self.scope.funding.assumed_debit_d, self.scope.symbols)
             require(spend.weight == weight, "SPEND_REQUEST_MISMATCH")
             reject_environment(self.scope.transport_profile)
             policy = TIMING_MODEL
@@ -166,7 +174,7 @@ class TransportV3:
             spend.ledger.begin_wire(spend, self.scope)
 
             scan = (spend.ledger, spend.scan)
-            if self._tls is not None and (self._scan != scan or not self._peer_open()):
+            if self._tls is not None and (self._scan != scan or self._proxy_reuse_exhausted() or not self._peer_open()):
                 self.close()
             if self._tls is None:
                 terminal = self._connect(connect_deadline)
@@ -174,13 +182,22 @@ class TransportV3:
                     self.close()
                     return terminal
                 self._scan = scan
-            return self._request(payload, request_deadline)
+            reply = self._request(payload, request_deadline)
+            if self._tls is not None:
+                self._reuse_count += 1
+                self._reuse_until = time.monotonic() + policy.idle_ms / 1000
+            return reply
         except (OSError, http.client.HTTPException) as exc:
             self.close()
             raise SourceBlocked("TLS_OR_WIRE_FAILURE", type(exc).__name__) from exc
         except BaseException:
             self.close()
             raise
+
+    def _proxy_reuse_exhausted(self):
+        return self.scope.transport_profile.mode == "EXPLICIT_LOCAL_PROXY" and (
+            self._reuse_count >= PROXY_KEEPALIVE_REQUEST_LIMIT or time.monotonic() >= self._reuse_until
+        )
 
     def _peer_open(self):
         tls = self._tls

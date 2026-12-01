@@ -242,10 +242,11 @@ def build_market_context(
     oi: Sequence[OiPoint] = (),
     funding: Sequence[FundingPoint] = (),
     accumulator: RollingVpAccumulator | None = None,
+    symbols: tuple[str, ...] = SYMBOLS,
 ) -> MarketContextV1:
     """Build deterministic, pure, JSON-ready MarketContextV1 (algorithm S6.1)."""
     # 1. Validate call-level identity, lane consistency, clocks, and parameter types.
-    if not isinstance(symbol, str) or symbol not in SYMBOLS:
+    if not isinstance(symbol, str) or symbol not in symbols:
         raise ValueError("INVALID_INPUT")
     if not isinstance(namespace, str) or namespace not in NAMESPACES:
         raise ValueError("INVALID_INPUT")

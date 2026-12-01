@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
 import importlib.util
 import json
 import os
@@ -164,7 +165,7 @@ def _check_personal_config(state_dir: Path, stage: str, *, expected_uid: int) ->
             forbid_group_world_write=True,
             require_owner_only_mode=True,
         )
-        config_sha256 = run_radar.compute_config_sha256(config_path, expected_uid=expected_uid)
+        config_sha256 = hashlib.sha256(raw).hexdigest()
         data = run_radar._parse_strict_json(raw, "Personal config")
     except (OSError, PermissionError, RuntimeError, ValueError) as exc:
         return {
@@ -172,9 +173,18 @@ def _check_personal_config(state_dir: Path, stage: str, *, expected_uid: int) ->
             "errors": [*errors, str(exc)],
         }
 
-    if data.keys() != run_radar.CONFIG_KEYS:
+    if not run_radar.valid_config_keys(data):
         errors.append(f"Unexpected config keys: {sorted(data.keys())}")
         return {"status": "FAIL", "errors": errors, "config_sha256": config_sha256}
+
+    from quant_core.event_bus import EventBusPolicy
+    from quant_transport.routes import SYMBOLS, parse_symbols, scan_request_limit
+
+    try:
+        symbols = parse_symbols(data.get("symbols", SYMBOLS))
+        EventBusPolicy.parse(data.get("event_bus", {}))
+    except ValueError as exc:
+        return {"status": "FAIL", "errors": [*errors, str(exc)], "config_sha256": config_sha256}
 
     tp = data["transport_profile"]
     proxy_uri = None
@@ -250,8 +260,9 @@ def _check_personal_config(state_dir: Path, stage: str, *, expected_uid: int) ->
             roll_req = rolling["requests"]
             roll_w = rolling["weight"]
             headroom = budget["headroom_weight"]
-            if not (type(max_req) is int and 2 <= max_req <= 39):
-                errors.append("budget.max_requests must be int in [2, 39]")
+            request_limit = scan_request_limit(symbols)
+            if not (type(max_req) is int and 2 <= max_req <= request_limit):
+                errors.append(f"budget.max_requests must be int in [2, {request_limit}]")
             if not (type(max_w) is int and 2 <= max_w <= 240):
                 errors.append("budget.max_weight must be int in [2, 240]")
             if not (type(roll_req) is int and type(max_req) is int and max_req <= roll_req <= 600):
@@ -276,10 +287,12 @@ def _check_personal_config(state_dir: Path, stage: str, *, expected_uid: int) ->
                     "headroom_weight": headroom,
                 }
 
-    planned_requests = 2 if stage == "S2_CANARY" else 39
-    planned_weight = None
-    if type(assumed_debit) is int:
-        planned_weight = 2 if stage == "S2_CANARY" else 39 + 3 * assumed_debit
+    planned_requests = 2
+    planned_weight = 2 if stage == "S2_CANARY" else None
+    if type(assumed_debit) is int and 1 <= assumed_debit <= 240:
+        if stage != "S2_CANARY":
+            plan = run_radar.load_sibling("cadence_policy").plan_cost(1_735_689_720_000, assumed_debit, symbols)
+            planned_requests, planned_weight = plan["requests"], plan["weight"]
         if parsed_budget is not None:
             effective_max_req = 2 if stage == "S2_CANARY" else parsed_budget["max_requests"]
             effective_max_w = 2 if stage == "S2_CANARY" else parsed_budget["max_weight"]
@@ -297,6 +310,8 @@ def _check_personal_config(state_dir: Path, stage: str, *, expected_uid: int) ->
         "assumed_debit_d": assumed_debit,
         "planned_requests": planned_requests,
         "planned_weight": planned_weight,
+        "symbols": symbols,
+        "event_bus": data.get("event_bus", {}),
         "budget": parsed_budget,
         "errors": errors,
     }
@@ -341,6 +356,8 @@ def _check_budget_and_headroom(
     mono_ms: int,
     planned_families: dict[str, int] | None = None,
 ) -> dict[str, object]:
+    from quant_transport.routes import DAILY_REQUEST_LIMIT, DAILY_WEIGHT_LIMIT
+
     errors: list[str] = []
     budget = config_info.get("budget")
     planned_requests = config_info.get("planned_requests")
@@ -401,6 +418,12 @@ def _check_budget_and_headroom(
                         f"{rolling_w_cap - headroom_weight}"
                     )
 
+                daily_requests, daily_weight = _ledger_window(db, boot, wall_ms, mono_ms, 86_400_000)
+                if daily_requests + planned_requests > DAILY_REQUEST_LIMIT:
+                    errors.append("DAILY_REQUEST_CAP")
+                if daily_weight + planned_weight > DAILY_WEIGHT_LIMIT:
+                    errors.append("DAILY_WEIGHT_CAP")
+
                 window_headroom: dict[str, dict[str, int]] = {}
                 for window_text, venue_limit in effective_limits.items():
                     window_ms = int(window_text)
@@ -408,20 +431,21 @@ def _check_budget_and_headroom(
                     cap = min(int(venue_limit), rolling_w_cap) if window_ms == MINUTE_MS else int(venue_limit)
                     venue_use = _ledger_venue_usage(db, boot, wall_ms, mono_ms, window_ms, usage)
                     usable_cap = cap - headroom_weight
+                    planned_venue_weight = 2 if venue_limits is None else planned_weight
                     window_headroom[window_text] = {
                         "venue_cap": cap,
                         "usable_cap": usable_cap,
                         "local_weight": usage,
                         "observed_venue_weight": venue_use,
-                        "remaining_headroom_after_scan": usable_cap - (venue_use + planned_weight),
+                        "remaining_headroom_after_scan": usable_cap - (venue_use + planned_venue_weight),
                     }
-                    if usage + planned_weight > usable_cap:
+                    if usage + planned_venue_weight > usable_cap:
                         errors.append(
-                            f"VENUE_WEIGHT_LIMIT ({window_text}ms): {usage} + {planned_weight} > {usable_cap}"
+                            f"VENUE_WEIGHT_LIMIT ({window_text}ms): {usage} + {planned_venue_weight} > {usable_cap}"
                         )
-                    if venue_use + planned_weight > usable_cap:
+                    if venue_use + planned_venue_weight > usable_cap:
                         errors.append(
-                            f"SHARED_IP_HEADROOM_EXCEEDED ({window_text}ms): {venue_use} + {planned_weight} > {usable_cap}"
+                            f"SHARED_IP_HEADROOM_EXCEEDED ({window_text}ms): {venue_use} + {planned_venue_weight} > {usable_cap}"
                         )
 
                 if planned_families:
@@ -948,7 +972,7 @@ def main(argv: list[str] | None = None) -> int:
         state_dir=args.state,
         venv_dir=args.venv,
         approval_path=args.approval or (run_radar.RECURRING_APPROVAL
-                                       if args.expected_cadence == run_radar.CADENCE_V2 else run_radar.APPROVAL),
+                                       if args.expected_cadence in run_radar.RECURRING_CADENCES else run_radar.APPROVAL),
         stage=args.stage,
         expected_version=args.expected_version,
         require_approval=args.require_approval,

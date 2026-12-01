@@ -16,18 +16,18 @@ import re
 import secrets
 import stat
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from quant_transport.clock import TIMING_MODEL, Sample, check_elapsed
+from quant_transport.clock import TIMING_MODEL
 from quant_transport.http_entity import json_body
 from quant_transport.routes import (
     FUNDING,
     KLINES,
-    SYMBOLS,
+    is_symbol,
     SourceBlocked,
     require,
 )
@@ -41,8 +41,6 @@ from .collector import (
     ORIGINS,
     PUBLICATION,
     QA,
-    bracket,
-    build_markets,
     completed_end,
 )
 from .market_context import (
@@ -97,7 +95,6 @@ UNIT_CERT_ALLOWED_KEYS = frozenset(
         "lane",
     }
 )
-SYMBOL_BASE_ASSET: dict[str, str] = {"BTCUSDT": "BTC", "ETHUSDT": "ETH", "SOLUSDT": "SOL"}
 _SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 
 
@@ -243,7 +240,7 @@ def _validate_card_binding(
     _require(card_dict.get("schema") == CARD, "INVALID_CARD_SCHEMA")
     card_id = _require_sha256(card_dict.get("card_id"), "card_id")
     symbol = card_dict.get("symbol")
-    _require(type(symbol) is str and symbol in SYMBOLS, "INVALID_SYMBOL", str(symbol))
+    _require(is_symbol(symbol), "INVALID_SYMBOL", str(symbol))
 
     receipt = card_dict.get("evaluation_receipt")
     _require(isinstance(receipt, Mapping), "UNVERIFIED_BINDING", "missing evaluation_receipt")
@@ -378,7 +375,7 @@ def _verify_and_filter_derivatives(
         explicit_cert_shas = {_require_sha256(item, "unit_certificate_shas") for item in raw_c_shas}
 
     hour_ms = (end_ms // FRAMES_MS["1h"]) * FRAMES_MS["1h"]
-    expected_base = SYMBOL_BASE_ASSET[symbol]
+    expected_base = symbol.removesuffix("USDT")
     verified_cert_shas: set[str] = set()
 
     observable_oi_pairs: list[tuple[OiPoint, str]] = []
@@ -641,6 +638,7 @@ def build_snapshot(
 
     context = build_market_context(
         symbol=symbol,
+        symbols=(symbol,),
         namespace=namespace,
         basis=basis,
         as_of_ms=as_of_ms,
@@ -682,7 +680,7 @@ def _validate_envelope_for_publish(envelope: Mapping[str, Any]) -> tuple[str, by
     _require(ctx_dict.get("algorithm_version") == ALGORITHM_VERSION, "INVALID_ENVELOPE", "context algorithm_version")
     _require(ctx_dict.get("descriptive_only") is True, "INVALID_ENVELOPE", "descriptive_only must be True")
     _require(
-        ctx_dict.get("symbol") in SYMBOLS
+        is_symbol(ctx_dict.get("symbol"))
         and ctx_dict.get("namespace") in NAMESPACES
         and ctx_dict.get("basis") in BASES,
         "INVALID_ENVELOPE",
@@ -927,6 +925,47 @@ def publish_snapshot(state: Path, envelope: Mapping[str, Any]) -> Path:
     return state_dir / RADAR_ROOT_DIR / CARD_CONTEXT_DIR / final_name
 
 
+def prune_card_context(
+    state: Path, *, now_ms: int, max_age_ms: int = 7 * 86_400_000,
+    max_files: int = 2048, max_bytes: int = 64 * 1024 * 1024,
+) -> int:
+    """Prune oldest finalized sidecars by age, count and bytes under the scan lock."""
+    _require(all(type(value) is int and value > 0
+                 for value in (now_ms, max_age_ms, max_files, max_bytes)), "INVALID_CONTEXT_RETENTION")
+    directory = _validate_publish_state_path(state) / RADAR_ROOT_DIR / CARD_CONTEXT_DIR
+    with ExitStack() as stack:
+        try:
+            fd = stack.enter_context(_open_dir_chain(directory))
+        except FileNotFoundError:
+            return 0
+        _check_owner_private_dir(os.fstat(fd))
+        rows = []
+        for name in os.listdir(fd):
+            if not name.endswith(".json") or not _SHA256_RE.fullmatch(name[:-5]):
+                continue
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid():
+                rows.append((info.st_mtime_ns, name, info.st_size))
+        kept = total = removed = 0
+        floor_ns = (now_ms - max_age_ms) * 1_000_000
+        for mtime_ns, name, size in sorted(rows, reverse=True):
+            if mtime_ns > floor_ns and kept < max_files and total + size <= max_bytes:
+                kept += 1
+                total += size
+                continue
+            try:
+                os.unlink(name, dir_fd=fd)
+            except FileNotFoundError:
+                continue
+            removed += 1
+        if removed:
+            os.fsync(fd)
+        return removed
+
+
 def admit_publication_bars(
     evidence_db: Path,
     symbol: str,
@@ -943,7 +982,7 @@ def admit_publication_bars(
     full base and taker volumes, and enforces strict LIVE_PUBLIC vs RESEARCH_OFFLINE
     lane isolation. Never makes network requests or modifies the ledger.
     """
-    _require(type(symbol) is str and symbol in SYMBOLS, "INVALID_SYMBOL", str(symbol))
+    _require(is_symbol(symbol), "INVALID_SYMBOL", str(symbol))
     _require(type(namespace) is str and namespace in NAMESPACES, "INVALID_NAMESPACE", str(namespace))
     _require(isinstance(evidence_db, Path), "INVALID_INPUT", "Path required")
 
@@ -992,22 +1031,8 @@ def admit_publication_bars(
                 )
                 basis = "SYNTHETIC"
 
-            first, receipts = admission.read_receipts(db, row, publication, json.loads(row["scope"]))
-            stamp = Sample(**publication["observed_before_publish"])
-            check_elapsed(receipts[-1].received, stamp, TIMING_MODEL)
-            require(stamp.mono_ms - receipts[0].sent.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")
-            closing = bracket(receipts[-1])
-            cutoff, earlier, _ = build_markets(receipts, first, closing, stamp)
-            durable = Sample(**json.loads(row["durable_stamp"]))
-            check_elapsed(stamp, durable, TIMING_MODEL)
-            require(durable.mono_ms - receipts[0].sent.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")
-            _, visible, markets = build_markets(receipts, first, closing, durable)
-            require(
-                cutoff == publication["bar_cutoff_ms"]
-                and earlier == publication["as_of_ms"]
-                and visible == row["visible_ms"],
-                "PUBLICATION_CLOCK",
-            )
+            first, closing, receipts, cutoff, visible, markets = admission.rebuild_publication(db, row, publication)
+            _require(symbol in markets, "UNQUALIFIED_SYMBOL", symbol)
 
             resolution = first.reconcile(closing, TIMING_MODEL)
             _, context = markets[symbol]
@@ -1139,7 +1164,7 @@ def admit_offline_kline_rows(
     Strictly restricted to RESEARCH_OFFLINE bases (ARCHIVE_FINAL_BAR, SYNTHETIC).
     Never marks arbitrary raw JSON as LIVE_PUBLIC / DURABLE_PUBLICATION.
     """
-    _require(type(symbol) is str and symbol in SYMBOLS, "INVALID_SYMBOL", str(symbol))
+    _require(is_symbol(symbol), "INVALID_SYMBOL", str(symbol))
     _require(type(frame) is str and frame in FRAMES_MS, "INVALID_FRAME", str(frame))
     _require(
         type(basis) is str and basis in NAMESPACE_BASES["RESEARCH_OFFLINE"],
