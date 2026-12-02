@@ -298,7 +298,7 @@ _FABRICATED_PROB_RE = re.compile(
     re.IGNORECASE,
 )
 _QUALIFICATION_PROMOTION_RE = re.compile(
-    r"(?:\bECONOMICALLY_QUALIFIED\b|\bL3_ECONOMICALLY_QUALIFIED\b|已通过经济性验证|经济性已通过)",
+    r"(?:\bECONOMICALLY_QUALIFIED\b|已通过经济性验证|经济性已通过)",
     re.IGNORECASE,
 )
 _RISK_ESCALATION_RE = re.compile(
@@ -789,8 +789,8 @@ def advisory_prompt_v2(
         payload["advisory_metadata"] = {
             "strategy_id": advisory_metadata.strategy_id,
             "horizon_lane": advisory_metadata.horizon_lane,
-            "qualification_level": advisory_metadata.qualification_level,
-            "economic_qualification_status": advisory_metadata.economic_qualification_status,
+            "advisory_eligibility": advisory_metadata.advisory_eligibility,
+            "economic_status": advisory_metadata.economic_status,
             "risk_profile": advisory_metadata.risk_profile,
             "conflict_tags": list(advisory_metadata.conflict_tags),
             "conflicting_opportunity_ids": list(advisory_metadata.conflicting_opportunity_ids),
@@ -1023,7 +1023,7 @@ def verify_advisory_v2(
     if advisory_metadata is not None:
         for text in all_prose:
             normalized = normalize("NFKC", text)
-            if (advisory_metadata.economic_qualification_status != "ECONOMICALLY_QUALIFIED"
+            if (advisory_metadata.economic_status != "ECONOMICALLY_QUALIFIED"
                     and _QUALIFICATION_PROMOTION_RE.search(normalized) is not None):
                 raise ValueError("ADVISORY_V2_QUALIFICATION_PROMOTION")
             if (advisory_metadata.risk_profile in ("RESEARCH_SHADOW", "CONSERVATIVE_PILOT")

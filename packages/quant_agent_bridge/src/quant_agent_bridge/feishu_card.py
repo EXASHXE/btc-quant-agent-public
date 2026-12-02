@@ -9,8 +9,8 @@ from quant_core.model import encode
 from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GUARDIAN_DISCLAIMER, GuardianAlertV1
 
 from .advisory_policy import (
-    ECONOMIC_QUALIFICATION_BADGE_LABELS,
-    QUALIFICATION_LEVEL_LABELS,
+    ADVISORY_ELIGIBILITY_LABELS,
+    ECONOMIC_STATUS_BADGE_LABELS,
     AdvisoryMetadataV1,
 )
 from .candidate_events import require_event_card_binding
@@ -518,10 +518,10 @@ def structure_lines(card):
 
 
 def _advisory_metadata_lines(meta: AdvisoryMetadataV1, raw_plan, episode):
-    badge = ECONOMIC_QUALIFICATION_BADGE_LABELS[meta.economic_qualification_status]
-    level_label = QUALIFICATION_LEVEL_LABELS[meta.qualification_level]
+    badge = ECONOMIC_STATUS_BADGE_LABELS[meta.economic_status]
+    eligibility_label = ADVISORY_ELIGIBILITY_LABELS[meta.advisory_eligibility]
     yield f"策略ID：{_safe_text(meta.strategy_id)} · 周期通道：{_safe_text(meta.horizon_lane)}"
-    yield f"资格层级：{_safe_text(meta.qualification_level)}（{level_label}）"
+    yield f"辅助资格：{_safe_text(meta.advisory_eligibility)}（{eligibility_label}）"
     yield f"经济性状态：{badge}"
     sizing_frag = ""
     if meta.sizing_status is not None:
@@ -566,8 +566,8 @@ def _advisory_metadata_card_b_lines(meta: AdvisoryMetadataV1):
         f"Risk profile: {_safe_text(meta.risk_profile)}"
     )
     yield (
-        f"Qualification: {_safe_text(meta.qualification_level)} · "
-        f"Economic status: {_safe_text(meta.economic_qualification_status)}"
+        f"Advisory eligibility: {_safe_text(meta.advisory_eligibility)} · "
+        f"Economic status: {_safe_text(meta.economic_status)}"
     )
     if meta.conflict_tags:
         tags = ", ".join(_safe_text(tag) for tag in meta.conflict_tags)
@@ -635,10 +635,10 @@ def render_card(card, *, market_context=None, symbols=SYMBOLS, advisory_metadata
     if evidence == "SYNTHETIC":
         elements.extend(block("演练 SYNTHETIC", "合成样本 · NOT_A_REAL_TRADE_SIGNAL · 非实盘交易信号"))
     if (advisory_metadata is not None
-            and advisory_metadata.economic_qualification_status == "UNVALIDATED_RESEARCH_CANDIDATE"):
+            and advisory_metadata.economic_status == "UNVALIDATED"):
         elements.extend(block(
-            "研究候选提示 · UNVALIDATED_RESEARCH_CANDIDATE",
-            "该信号来自未完成经济性验证的研究候选（UNVALIDATED_RESEARCH_CANDIDATE）· 仅供个人辅助参考，非实盘验证策略 · TRADE DISABLED",
+            "研究候选提示 · UNVALIDATED",
+            "该信号来自未完成经济性验证的研究候选（UNVALIDATED）· 仅供个人辅助参考，非实盘验证策略 · TRADE DISABLED",
         ))
     elements.extend(block(
         "速览 · 扫描时观测",
@@ -672,7 +672,8 @@ def render_card(card, *, market_context=None, symbols=SYMBOLS, advisory_metadata
         meta_footer = (
             f" · strategy_id={_safe_text(advisory_metadata.strategy_id)}"
             f" · horizon={_safe_text(advisory_metadata.horizon_lane)}"
-            f" · qual={_safe_text(advisory_metadata.economic_qualification_status)}"
+            f" · advisory_eligibility={_safe_text(advisory_metadata.advisory_eligibility)}"
+            f" · economic_status={_safe_text(advisory_metadata.economic_status)}"
             f" · risk_profile={_safe_text(advisory_metadata.risk_profile)}"
         )
     elements.append({"tag": "note", "elements": [{"tag": "plain_text", "content": (
@@ -760,7 +761,8 @@ def render_event_advisory_v2(
     if advisory_metadata is not None:
         meta_note = (
             f" · {advisory_metadata.strategy_id} · {advisory_metadata.horizon_lane} · "
-            f"{advisory_metadata.economic_qualification_status} · {advisory_metadata.risk_profile}"
+            f"{advisory_metadata.advisory_eligibility} · {advisory_metadata.economic_status} · "
+            f"{advisory_metadata.risk_profile}"
         )
     elements.append({"tag": "note", "elements": [{"tag": "plain_text", "content": (
         f"Core authority · {event.source_card_id} · {event.market_status} · {event.source_lane}{meta_note} · "

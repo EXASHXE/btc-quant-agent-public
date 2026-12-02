@@ -1,4 +1,9 @@
-"""Versioned L1/L2/L3 advisory qualification policy and card metadata contract.
+"""Versioned advisory eligibility and economic qualification card policy.
+
+Uses explicit separate fields `advisory_eligibility`
+(`ENGINEERING_QUALIFIED` / `ADVISORY_ELIGIBLE`) and `economic_status`
+(`UNVALIDATED` / `FROZEN_CONTROL` / `ECONOMICALLY_QUALIFIED`), avoiding
+overlap with API Layer 1/2/3 terminology.
 
 Strictly orthogonal to legacy S9 `governance_ceiling` (`ELIGIBLE_ALLOWED` /
 `SHADOW_ONLY`) and Core `market_status` (`NO_SETUP` / `WATCH` / `EXECUTABLE` /
@@ -28,38 +33,35 @@ ADVISORY_ELIGIBILITY_POLICY_SCHEMA = "QUANT_ADVISORY_ELIGIBILITY_POLICY_V1"
 ADVISORY_ELIGIBILITY_DECISION_SCHEMA = "QUANT_ADVISORY_ELIGIBILITY_DECISION_V1"
 ADVISORY_METADATA_SCHEMA = "QUANT_ADVISORY_METADATA_V1"
 
-QualificationLevel = Literal[
-    "L1_ENGINEERING_QUALIFIED",
-    "L2_ADVISORY_ELIGIBLE",
-    "L3_ECONOMICALLY_QUALIFIED",
+AdvisoryEligibility = Literal[
+    "ENGINEERING_QUALIFIED",
+    "ADVISORY_ELIGIBLE",
 ]
-QUALIFICATION_LEVELS: tuple[QualificationLevel, ...] = (
-    "L1_ENGINEERING_QUALIFIED",
-    "L2_ADVISORY_ELIGIBLE",
-    "L3_ECONOMICALLY_QUALIFIED",
+ADVISORY_ELIGIBILITIES: tuple[AdvisoryEligibility, ...] = (
+    "ENGINEERING_QUALIFIED",
+    "ADVISORY_ELIGIBLE",
 )
 
-EconomicQualificationStatus = Literal[
-    "UNVALIDATED_RESEARCH_CANDIDATE",
-    "FROZEN_CONTROL_B2",
+EconomicStatus = Literal[
+    "UNVALIDATED",
+    "FROZEN_CONTROL",
     "ECONOMICALLY_QUALIFIED",
 ]
-ECONOMIC_QUALIFICATION_STATUSES: tuple[EconomicQualificationStatus, ...] = (
-    "UNVALIDATED_RESEARCH_CANDIDATE",
-    "FROZEN_CONTROL_B2",
+ECONOMIC_STATUSES: tuple[EconomicStatus, ...] = (
+    "UNVALIDATED",
+    "FROZEN_CONTROL",
     "ECONOMICALLY_QUALIFIED",
 )
 
-ECONOMIC_QUALIFICATION_BADGE_LABELS: dict[str, str] = {
-    "UNVALIDATED_RESEARCH_CANDIDATE": "未完成经济性验证的研究候选（UNVALIDATED_RESEARCH_CANDIDATE）",
-    "FROZEN_CONTROL_B2": "冻结对照组 B2（FROZEN_CONTROL_B2）",
-    "ECONOMICALLY_QUALIFIED": "已通过经济性验证（ECONOMICALLY_QUALIFIED）",
+ADVISORY_ELIGIBILITY_LABELS: dict[str, str] = {
+    "ENGINEERING_QUALIFIED": "工程合格（仅影子观测，禁止个人辅助卡片）",
+    "ADVISORY_ELIGIBLE": "个人辅助合格（允许个人辅助卡片，非自动交易）",
 }
 
-QUALIFICATION_LEVEL_LABELS: dict[str, str] = {
-    "L1_ENGINEERING_QUALIFIED": "L1 工程合格（仅影子观测，禁止个人辅助卡片）",
-    "L2_ADVISORY_ELIGIBLE": "L2 个人辅助合格（允许辅助卡片，非实盘验证）",
-    "L3_ECONOMICALLY_QUALIFIED": "L3 经济性合格（已验证，仍仅限人工复核）",
+ECONOMIC_STATUS_BADGE_LABELS: dict[str, str] = {
+    "UNVALIDATED": "未完成经济性验证的研究候选（UNVALIDATED）",
+    "FROZEN_CONTROL": "冻结对照组 B2（FROZEN_CONTROL）",
+    "ECONOMICALLY_QUALIFIED": "已通过经济性验证（ECONOMICALLY_QUALIFIED）",
 }
 
 _RISK_PROFILE_RANK: dict[RiskProfileName, int] = {
@@ -85,23 +87,17 @@ def _validate_horizon_lane(value: object) -> None:
         raise ValueError("INVALID_HORIZON_LANE")
 
 
-def _validate_qualification_pair(
-    level: object,
+def _validate_qualification_fields(
+    advisory_eligibility: object,
     economic_status: object,
     risk_profile: object,
 ) -> None:
-    if type(level) is not str or level not in QUALIFICATION_LEVELS:
-        raise ValueError("INVALID_QUALIFICATION_LEVEL")
-    if type(economic_status) is not str or economic_status not in ECONOMIC_QUALIFICATION_STATUSES:
-        raise ValueError("INVALID_ECONOMIC_QUALIFICATION_STATUS")
+    if type(advisory_eligibility) is not str or advisory_eligibility not in ADVISORY_ELIGIBILITIES:
+        raise ValueError("INVALID_ADVISORY_ELIGIBILITY")
+    if type(economic_status) is not str or economic_status not in ECONOMIC_STATUSES:
+        raise ValueError("INVALID_ECONOMIC_STATUS")
     if type(risk_profile) is not str or risk_profile not in RISK_PROFILES:
         raise ValueError("INVALID_RISK_PROFILE")
-    if level == "L3_ECONOMICALLY_QUALIFIED" and economic_status != "ECONOMICALLY_QUALIFIED":
-        raise ValueError("L3_REQUIRES_ECONOMICALLY_QUALIFIED_STATUS")
-    if economic_status == "UNVALIDATED_RESEARCH_CANDIDATE" and level == "L3_ECONOMICALLY_QUALIFIED":
-        raise ValueError("UNVALIDATED_CANDIDATE_CANNOT_BE_L3")
-    if economic_status == "FROZEN_CONTROL_B2" and level == "L3_ECONOMICALLY_QUALIFIED":
-        raise ValueError("FROZEN_CONTROL_CANNOT_CLAIM_L3")
 
 
 def _validate_conflicts(
@@ -122,29 +118,31 @@ def _validate_conflicts(
 
 @dataclass(frozen=True, slots=True)
 class StrategyQualificationRecordV1:
-    """Explicit L1/L2/L3 qualification record orthogonal to legacy S9 enums."""
+    """Explicit advisory eligibility & economic status record orthogonal to legacy S9 enums."""
 
     strategy_id: str
     horizon_lane: HorizonLane
-    qualification_level: QualificationLevel
-    economic_qualification_status: EconomicQualificationStatus
+    advisory_eligibility: AdvisoryEligibility
+    economic_status: EconomicStatus
     legacy_governance_ceiling: Literal["ELIGIBLE_ALLOWED", "SHADOW_ONLY"]
     max_risk_profile: RiskProfileName
 
     def __post_init__(self):
         _validate_strategy_id(self.strategy_id)
         _validate_horizon_lane(self.horizon_lane)
-        _validate_qualification_pair(
-            self.qualification_level,
-            self.economic_qualification_status,
+        _validate_qualification_fields(
+            self.advisory_eligibility,
+            self.economic_status,
             self.max_risk_profile,
         )
         if (type(self.legacy_governance_ceiling) is not str
                 or self.legacy_governance_ceiling not in GOVERNANCE_CEILINGS):
             raise ValueError("INVALID_LEGACY_GOVERNANCE_CEILING")
-        if self.qualification_level == "L1_ENGINEERING_QUALIFIED" and self.max_risk_profile != "RESEARCH_SHADOW":
-            raise ValueError("L1_MUST_USE_RESEARCH_SHADOW_RISK_PROFILE")
-        if (self.economic_qualification_status == "UNVALIDATED_RESEARCH_CANDIDATE"
+        if self.advisory_eligibility == "ENGINEERING_QUALIFIED" and self.max_risk_profile != "RESEARCH_SHADOW":
+            raise ValueError("ENGINEERING_QUALIFIED_MUST_USE_RESEARCH_SHADOW")
+        if self.advisory_eligibility == "ENGINEERING_QUALIFIED" and self.economic_status == "ECONOMICALLY_QUALIFIED":
+            raise ValueError("ENGINEERING_QUALIFIED_CANNOT_CLAIM_ECONOMICALLY_QUALIFIED")
+        if (self.economic_status == "UNVALIDATED"
                 and self.max_risk_profile not in ("RESEARCH_SHADOW", "CONSERVATIVE_PILOT")):
             raise ValueError("UNVALIDATED_CANDIDATE_RISK_CAP_EXCEEDED")
 
@@ -157,8 +155,8 @@ class AdvisoryEligibilityDecisionV1:
     veto_reasons: tuple[str, ...]
     strategy_id: str
     horizon_lane: HorizonLane
-    qualification_level: QualificationLevel
-    economic_qualification_status: EconomicQualificationStatus
+    advisory_eligibility: AdvisoryEligibility
+    economic_status: EconomicStatus
     legacy_governance_ceiling: Literal["ELIGIBLE_ALLOWED", "SHADOW_ONLY"]
     legacy_market_status: MarketStatus
     effective_risk_profile: RiskProfileName
@@ -177,9 +175,9 @@ class AdvisoryEligibilityDecisionV1:
             raise ValueError("TRADE_EXECUTION_FORBIDDEN")
         _validate_strategy_id(self.strategy_id)
         _validate_horizon_lane(self.horizon_lane)
-        _validate_qualification_pair(
-            self.qualification_level,
-            self.economic_qualification_status,
+        _validate_qualification_fields(
+            self.advisory_eligibility,
+            self.economic_status,
             self.effective_risk_profile,
         )
         if (type(self.legacy_governance_ceiling) is not str
@@ -194,7 +192,7 @@ class AdvisoryEligibilityDecisionV1:
             raise ValueError("ELIGIBLE_DECISION_CANNOT_HAVE_VETO_REASONS")
         if not self.eligible and not self.veto_reasons:
             raise ValueError("VETOED_DECISION_REQUIRES_REASONS")
-        if self.economic_qualification_status != "ECONOMICALLY_QUALIFIED" and not self.badge_required:
+        if self.economic_status != "ECONOMICALLY_QUALIFIED" and not self.badge_required:
             raise ValueError("UNVALIDATED_BADGE_REQUIRED")
         _validate_conflicts(self.conflict_tags, self.conflicting_opportunity_ids)
 
@@ -212,8 +210,8 @@ class AdvisoryMetadataV1:
 
     strategy_id: str
     horizon_lane: HorizonLane
-    qualification_level: QualificationLevel
-    economic_qualification_status: EconomicQualificationStatus
+    advisory_eligibility: AdvisoryEligibility
+    economic_status: EconomicStatus
     risk_profile: RiskProfileName
     conflict_tags: tuple[str, ...] = ()
     conflicting_opportunity_ids: tuple[str, ...] = ()
@@ -232,9 +230,9 @@ class AdvisoryMetadataV1:
             raise ValueError("INVALID_ADVISORY_METADATA_SCHEMA")
         _validate_strategy_id(self.strategy_id)
         _validate_horizon_lane(self.horizon_lane)
-        _validate_qualification_pair(
-            self.qualification_level,
-            self.economic_qualification_status,
+        _validate_qualification_fields(
+            self.advisory_eligibility,
+            self.economic_status,
             self.risk_profile,
         )
         _validate_conflicts(self.conflict_tags, self.conflicting_opportunity_ids)
@@ -260,7 +258,7 @@ class AdvisoryMetadataV1:
         if not self.eligibility_vetoed and self.eligibility_veto_reasons:
             raise ValueError("UNVETOED_METADATA_CANNOT_HAVE_VETO_REASONS")
         if (not self.eligibility_vetoed
-                and self.economic_qualification_status == "UNVALIDATED_RESEARCH_CANDIDATE"
+                and self.economic_status == "UNVALIDATED"
                 and self.risk_profile not in ("RESEARCH_SHADOW", "CONSERVATIVE_PILOT")):
             raise ValueError("UNVALIDATED_CANDIDATE_RISK_PROFILE_FORBIDDEN")
 
@@ -293,8 +291,8 @@ class AdvisoryMetadataV1:
         return cls(
             strategy_id=decision.strategy_id,
             horizon_lane=decision.horizon_lane,
-            qualification_level=decision.qualification_level,
-            economic_qualification_status=decision.economic_qualification_status,
+            advisory_eligibility=decision.advisory_eligibility,
+            economic_status=decision.economic_status,
             risk_profile=decision.effective_risk_profile,
             conflict_tags=decision.conflict_tags,
             conflicting_opportunity_ids=decision.conflicting_opportunity_ids,
@@ -318,9 +316,9 @@ class AdvisoryMetadataV1:
 
 @dataclass(frozen=True, slots=True)
 class AdvisoryEligibilityPolicyV1:
-    """Explicit L1/L2/L3 personal advisory policy enforcing non-execution and risk caps."""
+    """Explicit personal advisory policy enforcing non-execution and risk caps."""
 
-    allow_l2_personal_advisory: bool = False
+    allow_unvalidated_personal_advisory: bool = False
     default_risk_profile: RiskProfileName = "CONSERVATIVE_PILOT"
     require_unvalidated_badge: bool = True
     owner_authorization_ref: str | None = None
@@ -330,7 +328,7 @@ class AdvisoryEligibilityPolicyV1:
     def __post_init__(self):
         if self.schema != ADVISORY_ELIGIBILITY_POLICY_SCHEMA:
             raise ValueError("INVALID_ADVISORY_POLICY_SCHEMA")
-        if type(self.allow_l2_personal_advisory) is not bool or type(self.require_unvalidated_badge) is not bool:
+        if type(self.allow_unvalidated_personal_advisory) is not bool or type(self.require_unvalidated_badge) is not bool:
             raise ValueError("INVALID_ADVISORY_POLICY_FLAGS")
         if self.trade_execution_enabled is not False:
             raise ValueError("TRADE_EXECUTION_FORBIDDEN")
@@ -345,14 +343,14 @@ class AdvisoryEligibilityPolicyV1:
             raise ValueError("INVALID_OWNER_AUTHORIZATION_REF")
 
     @classmethod
-    def owner_l2_pilot(
+    def owner_personal_advisory_pilot(
         cls,
         *,
         owner_authorization_ref: str,
         default_risk_profile: RiskProfileName = "CONSERVATIVE_PILOT",
     ) -> AdvisoryEligibilityPolicyV1:
         return cls(
-            allow_l2_personal_advisory=True,
+            allow_unvalidated_personal_advisory=True,
             default_risk_profile=default_risk_profile,
             require_unvalidated_badge=True,
             owner_authorization_ref=owner_authorization_ref,
@@ -383,14 +381,16 @@ class AdvisoryEligibilityPolicyV1:
         vetoes: list[str] = []
         if legacy_market_status not in ("WATCH", "EXECUTABLE"):
             vetoes.append("LEGACY_MARKET_STATUS_INELIGIBLE")
-        if record.qualification_level == "L1_ENGINEERING_QUALIFIED":
-            vetoes.append("L1_ONLY_NOT_ADVISORY_ELIGIBLE")
-        elif record.qualification_level == "L2_ADVISORY_ELIGIBLE" and not self.allow_l2_personal_advisory:
-            vetoes.append("L2_ADVISORY_POLICY_DISABLED")
+        if record.advisory_eligibility == "ENGINEERING_QUALIFIED":
+            vetoes.append("ENGINEERING_ONLY_NOT_ADVISORY_ELIGIBLE")
+        elif (record.advisory_eligibility == "ADVISORY_ELIGIBLE"
+              and record.economic_status == "UNVALIDATED"
+              and not self.allow_unvalidated_personal_advisory):
+            vetoes.append("UNVALIDATED_PERSONAL_ADVISORY_DISABLED")
 
         if _RISK_PROFILE_RANK[effective_profile] > _RISK_PROFILE_RANK[record.max_risk_profile]:
             vetoes.append("RISK_PROFILE_EXCEEDS_QUALIFICATION_CAP")
-        if (record.economic_qualification_status == "UNVALIDATED_RESEARCH_CANDIDATE"
+        if (record.economic_status == "UNVALIDATED"
                 and effective_profile not in ("RESEARCH_SHADOW", "CONSERVATIVE_PILOT")):
             vetoes.append("UNVALIDATED_CANDIDATE_RISK_PROFILE_FORBIDDEN")
         if sizing is not None and sizing.risk_profile is not None and sizing.risk_profile != effective_profile:
@@ -398,15 +398,15 @@ class AdvisoryEligibilityPolicyV1:
 
         badge_required = (
             self.require_unvalidated_badge
-            or record.economic_qualification_status != "ECONOMICALLY_QUALIFIED"
+            or record.economic_status != "ECONOMICALLY_QUALIFIED"
         )
         return AdvisoryEligibilityDecisionV1(
             eligible=not vetoes,
             veto_reasons=tuple(dict.fromkeys(vetoes)),
             strategy_id=record.strategy_id,
             horizon_lane=record.horizon_lane,
-            qualification_level=record.qualification_level,
-            economic_qualification_status=record.economic_qualification_status,
+            advisory_eligibility=record.advisory_eligibility,
+            economic_status=record.economic_status,
             legacy_governance_ceiling=record.legacy_governance_ceiling,
             legacy_market_status=legacy_market_status,
             effective_risk_profile=effective_profile,
@@ -417,18 +417,18 @@ class AdvisoryEligibilityPolicyV1:
 
 
 __all__ = [
+    "ADVISORY_ELIGIBILITIES",
     "ADVISORY_ELIGIBILITY_DECISION_SCHEMA",
+    "ADVISORY_ELIGIBILITY_LABELS",
     "ADVISORY_ELIGIBILITY_POLICY_SCHEMA",
     "ADVISORY_METADATA_SCHEMA",
-    "ECONOMIC_QUALIFICATION_BADGE_LABELS",
-    "ECONOMIC_QUALIFICATION_STATUSES",
+    "ECONOMIC_STATUSES",
+    "ECONOMIC_STATUS_BADGE_LABELS",
     "OPPOSING_HORIZON_CONFLICT",
-    "QUALIFICATION_LEVELS",
-    "QUALIFICATION_LEVEL_LABELS",
+    "AdvisoryEligibility",
     "AdvisoryEligibilityDecisionV1",
     "AdvisoryEligibilityPolicyV1",
     "AdvisoryMetadataV1",
-    "EconomicQualificationStatus",
-    "QualificationLevel",
+    "EconomicStatus",
     "StrategyQualificationRecordV1",
 ]
