@@ -170,12 +170,14 @@ EVENT_ADVISORY_V1_JSON_SCHEMA = {
 class BackendReply:
     output: bytes
     model_executed: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class AdvisoryBackend(Protocol):
     def generate(self, prompt: bytes, *, model_requested: str, max_input_tokens: int,
                  max_output_tokens: int, timeout_ms: int) -> BackendReply:
-        """Use the supplied limits for a byte-backed tokenizer and honor the deadline."""
+        """Enforce token ceilings and the deadline, returning measured usage when available."""
         ...
 
 
@@ -293,6 +295,11 @@ _NUMBER_WORD = re.compile(
 _ORDER_REFERENCE_ID = re.compile(r"(?:[0-9]{1,24}|[A-Za-z0-9_-]{1,31})")
 
 
+def _safe_order_reference(value):
+    return (_ORDER_REFERENCE_ID.fullmatch(value) is not None
+            and (value.isdecimal() or (redact_untrusted_text(value) == value and _SECRET_MARKER.search(value) is None)))
+
+
 def _dec_or_none(value: object) -> Decimal | None:
     if value is None or type(value) is bool:
         return None
@@ -326,6 +333,33 @@ class NumericReferenceV2:
 
 
 @dataclass(frozen=True, slots=True)
+class EvidenceReferenceV2:
+    kind: Literal["CANDIDATE_EVENT", "CORE_CARD", "SOURCE_PUBLICATION"]
+    source_id: str
+
+    def __post_init__(self):
+        if (self.kind not in ("CANDIDATE_EVENT", "CORE_CARD", "SOURCE_PUBLICATION")
+                or type(self.source_id) is not str or re.fullmatch(SHA256_PATTERN, self.source_id) is None):
+            raise ValueError("INVALID_ADVISORY_V2_EVIDENCE_REF")
+
+
+def _source_references(source):
+    return (
+        EvidenceReferenceV2("CANDIDATE_EVENT", source.event_id),
+        EvidenceReferenceV2("CORE_CARD", source.source_card_id),
+        EvidenceReferenceV2("SOURCE_PUBLICATION", source.source_publication_sha256),
+    )
+
+
+def _parse_evidence_refs(value):
+    if type(value) is not list or not 1 <= len(value) <= 3:
+        raise ValueError("INVALID_ADVISORY_V2_EVIDENCE_REFS")
+    if any(type(ref) is not dict or ref.keys() != {"kind", "source_id"} for ref in value):
+        raise ValueError("INVALID_ADVISORY_V2_EVIDENCE_REF")
+    return tuple(EvidenceReferenceV2(**ref) for ref in value)
+
+
+@dataclass(frozen=True, slots=True)
 class EventAdvisoryV2:
     schema: Literal["QUANT_EVENT_ADVISORY_V2"]
     advisory_id: str
@@ -350,6 +384,7 @@ class EventAdvisoryV2:
     model_executed: str
     generated_utc: str
     verification_status: Literal["VERIFIED", "REJECTED_FALLBACK", "BYPASSED_CRITICAL"]
+    evidence_refs: tuple[EvidenceReferenceV2, ...] = ()
 
     def __post_init__(self):
         for field_name in ("advisory_id", "event_id", "source_card_id", "source_publication_sha256"):
@@ -377,6 +412,11 @@ class EventAdvisoryV2:
         if (type(self.referenced_numbers) is not tuple or len(self.referenced_numbers) > 32
                 or any(type(ref) is not NumericReferenceV2 for ref in self.referenced_numbers)):
             raise ValueError("INVALID_ADVISORY_V2_NUMBERS")
+        if (type(self.evidence_refs) is not tuple
+                or any(type(ref) is not EvidenceReferenceV2 or ref not in _source_references(self)
+                       for ref in self.evidence_refs)
+                or len(set(self.evidence_refs)) != len(self.evidence_refs)):
+            raise ValueError("INVALID_ADVISORY_V2_EVIDENCE_REFS")
         if self.verification_status == "VERIFIED":
             if self.delivery_label != DELIVERY_LABEL_VERIFIED:
                 raise ValueError("INVALID_ADVISORY_V2_LABEL")
@@ -394,7 +434,8 @@ class EventAdvisoryV2:
         )
         for text in all_texts:
             text = normalize("NFKC", text)
-            if redact_untrusted_text(text) != text or _SECRET_MARKER.search(text):
+            if (redact_untrusted_text(text) != text
+                    or _SECRET_MARKER.search(re.sub(r"\bliquidity\b", "", text, flags=re.IGNORECASE))):
                 raise ValueError("ADVISORY_V2_SECRET_LEAK")
             if _COMMAND_RE.search(text) is not None:
                 raise ValueError("ADVISORY_V2_TRADE_COMMAND")
@@ -410,12 +451,16 @@ class EventAdvisoryV2:
         data["uncertainty_notes"] = list(self.uncertainty_notes)
         data["failure_scenarios"] = list(self.failure_scenarios)
         data["referenced_numbers"] = [ref.to_json_object() for ref in self.referenced_numbers]
+        if self.evidence_refs:
+            data["evidence_refs"] = [asdict(ref) for ref in self.evidence_refs]
+        else:
+            del data["evidence_refs"]
         return data
 
 
 def validate_event_advisory_v2(value: object) -> EventAdvisoryV2:
     expected = {f.name for f in fields(EventAdvisoryV2)}
-    if type(value) is not dict or value.keys() != expected:
+    if type(value) is not dict or value.keys() | {"evidence_refs"} != expected:
         raise ValueError("INVALID_ADVISORY_V2_FIELDS")
     for key in ("contradictory_evidence", "uncertainty_notes", "failure_scenarios", "referenced_numbers"):
         if type(value[key]) is not list:
@@ -430,6 +475,7 @@ def validate_event_advisory_v2(value: object) -> EventAdvisoryV2:
         "uncertainty_notes": tuple(value["uncertainty_notes"]),
         "failure_scenarios": tuple(value["failure_scenarios"]),
         "referenced_numbers": tuple(refs),
+        "evidence_refs": _parse_evidence_refs(value["evidence_refs"]) if "evidence_refs" in value else (),
     }))
 
 
@@ -472,7 +518,18 @@ EVENT_ADVISORY_V2_JSON_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
     "required": list(_V2_PROPERTIES),
-    "properties": _V2_PROPERTIES,
+    "properties": _V2_PROPERTIES | {
+        "evidence_refs": {
+            "type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": True,
+            "items": {
+                "type": "object", "additionalProperties": False, "required": ["kind", "source_id"],
+                "properties": {
+                    "kind": {"enum": ["CANDIDATE_EVENT", "CORE_CARD", "SOURCE_PUBLICATION"]},
+                    "source_id": _pattern(SHA256_PATTERN),
+                },
+            },
+        },
+    },
 }
 
 
@@ -590,7 +647,7 @@ def build_authoritative_numbers(
         put(f"{prefix}.liquidation_price", pos.liquidation_price)
 
     for order in open_orders:
-        if not _ORDER_REFERENCE_ID.fullmatch(order.order_id):
+        if not _safe_order_reference(order.order_id):
             continue
         prefix = f"order.{order.category}.{order.order_id}"
         put(f"{prefix}.price", order.price)
@@ -642,11 +699,13 @@ def advisory_prompt_v2(
         "routing_tier": tier,
         "instruction": (
             "Return one JSON object with event_id, core_market_status, grounded_thesis, contradictory_evidence, "
-            "uncertainty_notes, failure_scenarios, conditional_playbook, referenced_numbers. "
+            "uncertainty_notes, failure_scenarios, conditional_playbook, referenced_numbers, evidence_refs. "
             "Prose must omit numbers, trading commands, status upgrades and private data. "
-            "Cite exact field/value pairs only in referenced_numbers. Core market_status is authoritative."
+            "Copy applicable evidence_refs and exact referenced_numbers from the supplied sources. "
+            "Core market_status is authoritative."
             + (" STRONG requires contradictory evidence and failure scenarios." if tier == "STRONG" else "")
         ),
+        "evidence_refs": [asdict(ref) for ref in _source_references(event)],
         "event": event.to_json_object() | {"strategy": redact_untrusted_text(event.strategy)},
         "card": {"direction": direction if direction in ("LONG", "SHORT") else None},
         # The event's typed Radar snapshot is already bound to the sidecar.
@@ -666,7 +725,7 @@ def advisory_prompt_v2(
                 "order_type": redact_untrusted_text(order.order_type),
                 "status": redact_untrusted_text(order.status),
             }
-            for order in open_orders if _ORDER_REFERENCE_ID.fullmatch(order.order_id)
+            for order in open_orders if _safe_order_reference(order.order_id)
         ],
         "sizing": (
             {
@@ -746,6 +805,7 @@ class FixtureAdvisoryV2Backend:
             "failure_scenarios": failures,
             "conditional_playbook": playbook,
             "referenced_numbers": refs,
+            "evidence_refs": req["evidence_refs"][:1],
         }
         return BackendReply(encode(body).encode("utf-8"), self.model_executed)
 
@@ -766,6 +826,7 @@ def _make_advisory_v2(
     conditional_playbook: str,
     referenced_numbers: Sequence[NumericReferenceV2],
     verification_status: str,
+    evidence_refs: Sequence[EvidenceReferenceV2] = (),
 ) -> EventAdvisoryV2:
     data = {
         "schema": ADVISORY_V2_SCHEMA,
@@ -789,6 +850,8 @@ def _make_advisory_v2(
         "generated_utc": utc_timestamp(now_ms),
         "verification_status": verification_status,
     }
+    if evidence_refs:
+        data["evidence_refs"] = [asdict(ref) for ref in evidence_refs]
     return validate_event_advisory_v2(data | {"advisory_id": _advisory_id(data)})
 
 
@@ -838,10 +901,14 @@ def verify_advisory_v2(
     model_requested: str,
     now_ms: int,
     max_output_tokens: int,
+    require_evidence_refs: bool = False,
 ) -> EventAdvisoryV2:
     """Verify open-language EventAdvisoryV2 against authoritative Core/Account/Sizing facts."""
     if (type(reply) is not BackendReply or type(reply.output) is not bytes
-            or not 0 < len(reply.output) <= max_output_tokens
+            or not 0 < len(reply.output) <= 16_384
+            or (reply.output_tokens is None and len(reply.output) > max_output_tokens)
+            or (reply.output_tokens is not None and (
+                type(reply.output_tokens) is not int or not 1 <= reply.output_tokens <= max_output_tokens))
             or reply.model_executed not in (None, model_requested, UNKNOWN_MODEL)):
         raise ValueError("INVALID_ADVISORY_V2_REPLY")
     try:
@@ -852,10 +919,16 @@ def verify_advisory_v2(
         "event_id", "core_market_status", "grounded_thesis", "contradictory_evidence",
         "uncertainty_notes", "failure_scenarios", "conditional_playbook", "referenced_numbers",
     }
-    if type(output) is not dict or output.keys() != expected_keys:
+    if type(output) is not dict or output.keys() - {"evidence_refs"} != expected_keys:
+        raise ValueError("ADVISORY_V2_SCHEMA_MISMATCH")
+    if require_evidence_refs and "evidence_refs" not in output:
         raise ValueError("ADVISORY_V2_SCHEMA_MISMATCH")
     if output["event_id"] != event.event_id or output["core_market_status"] != event.market_status:
         raise ValueError("ADVISORY_V2_BINDING_MISMATCH")
+
+    evidence_refs = _parse_evidence_refs(output["evidence_refs"]) if "evidence_refs" in output else ()
+    if any(ref not in _source_references(event) for ref in evidence_refs):
+        raise ValueError("ADVISORY_V2_EVIDENCE_BINDING_MISMATCH")
 
     refs_raw = output["referenced_numbers"]
     if type(refs_raw) is not list:
@@ -900,6 +973,7 @@ def verify_advisory_v2(
         failure_scenarios=output["failure_scenarios"],
         conditional_playbook=output["conditional_playbook"],
         referenced_numbers=refs,
+        evidence_refs=evidence_refs,
         verification_status="VERIFIED",
     )
     if len(encode(advisory.to_json_object()).encode("utf-8")) > 3800:

@@ -567,6 +567,7 @@ class ManualTradeJournal:
         recorded_wall_ms: int | None = None,
         provenance: str = PROVENANCE,
         causality_claim: str = CAUSALITY_CLAIM,
+        human_lifecycle: bool = False,
     ) -> dict[str, Any]:
         """Validate, cross-check against decision.sqlite read-only, and append one event."""
         _require_mj(type(symbol) is str and ANY_SYMBOL_RE.fullmatch(symbol))
@@ -620,7 +621,7 @@ class ManualTradeJournal:
             "tags": list(tags),
         }
         validated = validate_journal_entry(candidate)
-        return self._append_validated_entry(validated)
+        return self._append_validated_entry(validated, human_lifecycle=human_lifecycle)
 
     def record_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
         """Validate a raw ManualTradeJournalEntryV1 payload and append after card cross-check."""
@@ -637,7 +638,7 @@ class ManualTradeJournal:
         _require_mj(validated["linked_card_market_status_at_link"] == linked_status)
         return self._append_validated_entry(validated)
 
-    def _append_validated_entry(self, validated: dict[str, Any]) -> dict[str, Any]:
+    def _append_validated_entry(self, validated: dict[str, Any], *, human_lifecycle: bool = False) -> dict[str, Any]:
         event_id = digest(["QMTJ_V1", validated["operator_event_id"]])
         self._init_db()
 
@@ -664,6 +665,19 @@ class ManualTradeJournal:
                 _require_mj(not any(ev["event_kind"] == "TRADE_VOID" for ev in trade_events))
                 _require_mj(trade_events[0]["symbol"] == validated["symbol"])
                 _require_mj(trade_events[0]["direction"] == validated["direction"])
+
+                if human_lifecycle:
+                    first = trade_events[0]
+                    if first["operator_id"] != validated["operator_id"]:
+                        raise BridgeError("MANUAL_JOURNAL_PRINCIPAL_MISMATCH")
+                    if ((validated["linked_episode_id"] is not None or validated["event_kind"] == "TRADE_AMEND")
+                            and first["linked_episode_id"] != validated["linked_episode_id"]):
+                        raise BridgeError("MANUAL_JOURNAL_EPISODE_MISMATCH")
+                    if validated["reported_venue_ms"] < max(ev["reported_venue_ms"] for ev in trade_events):
+                        raise BridgeError("MANUAL_JOURNAL_ACTION_STALE")
+                    if (validated["event_kind"] != "TRADE_NOTE"
+                            and any(ev["event_kind"] == "TRADE_CLOSE" for ev in trade_events)):
+                        raise BridgeError("MANUAL_JOURNAL_ALREADY_CLOSED")
 
             next_seq = (verified[-1][0]["seq"] + 1) if verified else 1
             prior_sha = verified[-1][0]["chain_sha"] if verified else None

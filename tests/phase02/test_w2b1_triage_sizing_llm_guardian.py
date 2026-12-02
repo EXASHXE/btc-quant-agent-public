@@ -412,7 +412,7 @@ def test_event_advisory_v2_adaptive_routing_disclosure_and_numerical_binding(pri
     assert fast_res["delivery_label"] == DELIVERY_LABEL_VERIFIED
     assert fast_res["card_b"] is not None
     advisory_v2 = validate_event_advisory_v2(fast_res["advisory"])
-    assert set(fast_res["advisory"]) == set(EVENT_ADVISORY_V2_JSON_SCHEMA["required"])
+    assert set(fast_res["advisory"]) == set(EVENT_ADVISORY_V2_JSON_SCHEMA["required"]) | {"evidence_refs"}
     assert advisory_v2.model_requested == "fixture-fast-v2"
     assert advisory_v2.core_market_status == "WATCH"
 

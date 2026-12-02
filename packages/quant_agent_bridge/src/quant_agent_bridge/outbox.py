@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
+import re
 import sqlite3
 import time
 
@@ -82,7 +83,10 @@ class Outbox:
         state, message_id = row
         if state == "PROVIDER_ACK":
             return {"status": "ALREADY_SENT", "card_id": key.card_id, "message_id": message_id}
-        return {"status": "UNKNOWN_DELIVERY" if state == "ATTEMPTED" else state, "card_id": key.card_id}
+        if state in ("ATTEMPTED", "UNKNOWN_DELIVERY"):
+            return {"status": "UNKNOWN_DELIVERY", "card_id": key.card_id,
+                    "delivery_status": "NOT_SENT", "confirmation_status": "AMBIGUOUS"}
+        return {"status": state, "card_id": key.card_id}
 
     @staticmethod
     def _append(db, key, state, message_id=None):
@@ -102,9 +106,25 @@ class Outbox:
 
     def finish(self, key, state, message_id=None):
         with self._connection(write=True) as db:
-            if self._last(db, key) != ("ATTEMPTED", None):
+            prior = self._last(db, key)
+            if prior is not None and prior[0] == "PROVIDER_ACK":
+                return self._result(key, prior)
+            if prior != ("ATTEMPTED", None):
                 raise BridgeError("OUTBOX_ATTEMPT_NOT_OPEN")
             self._append(db, key, state, message_id)
         if state == "PROVIDER_ACK":
             return {"status": "SENT", "card_id": key.card_id, "message_id": message_id}
-        return {"status": state, "card_id": key.card_id}
+        return self._result(key, (state, message_id))
+
+    def acknowledge_reconciled(self, key, message_id):
+        """Record an independently verified provider acknowledgement for this exact delivery key."""
+        if type(message_id) is not str or re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", message_id) is None:
+            raise BridgeError("OUTBOX_ACK_INVALID")
+        with self._connection(write=True) as db:
+            prior = self._last(db, key)
+            if prior == ("PROVIDER_ACK", message_id):
+                return self._result(key, prior)
+            if prior not in (("ATTEMPTED", None), ("UNKNOWN_DELIVERY", None)):
+                raise BridgeError("OUTBOX_DELIVERY_NOT_AMBIGUOUS")
+            self._append(db, key, "PROVIDER_ACK", message_id)
+            return {"status": "SENT", "card_id": key.card_id, "message_id": message_id}

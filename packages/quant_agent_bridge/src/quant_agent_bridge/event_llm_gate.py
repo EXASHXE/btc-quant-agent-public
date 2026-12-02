@@ -16,7 +16,7 @@ from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GuardianAlertV1
 
 from .candidate_events import require_event_card_binding
 from .event_advisory import (
-    DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, FIXTURE_MODEL, AdvisoryBackend, advisory_prompt,
+    DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, FIXTURE_MODEL, AdvisoryBackend, BackendReply, advisory_prompt,
     advisory_prompt_v2, build_authoritative_numbers, fallback_advisory_v2, rejected_advisory, route_advisory_tier,
     valid_model, verify_advisory, verify_advisory_v2,
 )
@@ -130,17 +130,20 @@ class EventAdvisoryGate:
             finally:
                 self._backend_slot.release()
 
-        deadline = time.monotonic() + timeout_ms / 1000
+        started = time.monotonic_ns()
+        deadline = started + timeout_ms * 1_000_000
         try:
             Thread(target=generate, name="event-advisory-backend", daemon=True).start()
         except RuntimeError:
             self._backend_slot.release()
-            return "BACKEND_ERROR", None
+            return "BACKEND_ERROR", None, 0, "UNKNOWN"
         try:
-            response = result.get(timeout=max(0, deadline - time.monotonic()))
+            response = result.get(timeout=max(0, deadline - time.monotonic_ns()) / 1_000_000_000)
         except Empty:
-            return "BACKEND_TIMEOUT", None
-        return response if time.monotonic() < deadline else ("BACKEND_TIMEOUT", None)
+            response = ("BACKEND_TIMEOUT", None)
+        completed = time.monotonic_ns()
+        state, reply = response if completed < deadline else ("BACKEND_TIMEOUT", None)
+        return state, reply, 1, (completed - started + 999_999) // 1_000_000
 
     def run_one(self, *, clock_ms, load_card, authorized=lambda: True) -> dict | None:
         """Commit a terminal receipt before disclosing the dry-run card payload."""
@@ -237,7 +240,7 @@ class EventAdvisoryGate:
             return finish("REJECTED", reservation, cards=cards)
 
         invoked_ms = now
-        state, reply = self._invoke(prompt, min(policy.timeout_ms, fresh_until - invoked_ms))
+        state, reply, _, _ = self._invoke(prompt, min(policy.timeout_ms, fresh_until - invoked_ms))
         now = clock_ms()
         if now < invoked_ms:
             return finish("REJECTED", "INVOCATION_CLOCK_REGRESSION")
@@ -358,6 +361,8 @@ class EventAdvisoryGate:
         event = claim.event
         fresh_until = min(claim.deadline_ms, utc_milliseconds(event.tick_utc) + policy.max_event_age_seconds * 1000)
 
+        usage = {"calls": 0, "input_tokens": "UNKNOWN", "output_tokens": "UNKNOWN", "wall_ms": "UNKNOWN"}
+
         def outcome(status, reason, *, payload=None, cards=None, tier=None, tier_reasons=(),
                     delivery_label=None, card_a_delivery_ready=False):
             result = {
@@ -366,6 +371,7 @@ class EventAdvisoryGate:
                 "reason": reason,
                 **advisory_outcome_fields(payload),
                 "card_a_delivery_ready": card_a_delivery_ready,
+                "provider_usage": dict(usage),
             }
             if card_a_delivery_ready:
                 result["delivery_status"] = "READY_FOR_DELIVERY"
@@ -550,10 +556,17 @@ class EventAdvisoryGate:
                 return finish("EXPIRED", "EVENT_STALE")
             return fallback_v2(reservation, now)
 
-        invoked_ms = now
-        state, reply = self._invoke(
+        approved = _authorized(authorized)
+        invoked_ms = clock_ms()
+        if not now <= invoked_ms < fresh_until or not approved:
+            self._backend_slot.release()
+            if not now <= invoked_ms < fresh_until:
+                return finish("EXPIRED", "EVENT_STALE")
+            return fallback_v2("PROVIDER_NOT_AUTHORIZED", invoked_ms)
+        state, reply, calls, wall_ms = self._invoke(
             prompt, min(policy.timeout_ms, fresh_until - invoked_ms), model_requested=selected_model,
         )
+        usage.update(calls=calls, wall_ms=wall_ms)
         now = clock_ms()
         if now < invoked_ms:
             return finish("REJECTED", "INVOCATION_CLOCK_REGRESSION")
@@ -563,10 +576,23 @@ class EventAdvisoryGate:
             return fallback_v2("PROVIDER_NOT_AUTHORIZED", now)
         if state != "RETURNED":
             return fallback_v2(state, now)
+        if type(reply) is BackendReply:
+            over_budget = False
+            for field, cap in (("input_tokens", policy.max_input_tokens), ("output_tokens", policy.max_output_tokens)):
+                count = getattr(reply, field)
+                if count is None:
+                    continue
+                if type(count) is not int or not 1 <= count < 2**63:
+                    return fallback_v2("INVALID_PROVIDER_USAGE", now)
+                usage[field] = count
+                over_budget |= count > cap
+            if over_budget:
+                return fallback_v2("PROVIDER_TOKEN_BUDGET", now)
         try:
             advisory = verify_advisory_v2(
                 reply, event, account, tier=tier, authoritative_numbers=auth_numbers,
                 model_requested=selected_model, now_ms=now, max_output_tokens=policy.max_output_tokens,
+                require_evidence_refs=True,
             )
             verified_cards = render_event_cards_v2(
                 card, context, event, advisory=advisory, delivery_label=DELIVERY_LABEL_VERIFIED,

@@ -22,7 +22,7 @@ from quant_transport.scope import protected_file, reject_environment
 from .analysis_card import freshness, read_analysis, render_analysis
 from .context_reader import read_card_context
 from .facade import BridgeError, card_evidence, positive_timestamp, source_as_of
-from .feishu_card import render_card
+from .feishu_card import render_card, with_review_buttons
 from .hermes_runs_client import FEISHU_CREDENTIAL_NAME, scoped_credential
 from .outbox import DeliveryKey, Outbox
 from .s9_publication import S9PublicationGate, build_dual_delivery_identity
@@ -207,6 +207,8 @@ class FeishuSender:
         s9_gate=None,
         s9_cycle_id=None,
         s9_known_shadow_card_ids=None,
+        review_audience=None,
+        review_signing_key=None,
     ):
         if live_feishu is not True and expected_receive_id is not None:
             raise BridgeError("FEISHU_DESTINATION_REQUIRES_LIVE_FLAG")
@@ -237,6 +239,11 @@ class FeishuSender:
                 raise BridgeError("RADAR_V2_DESTINATION_REQUIRED")
             context_read = radar_card_context(self.facade, card)
         rendered = render_card(card, market_context=context_read) if radar_v2 else render_card(card)
+        if review_audience is not None or review_signing_key is not None:
+            if expected_receive_id is None:
+                raise BridgeError("REVIEW_CALLBACK_DESTINATION_REQUIRED")
+            rendered = with_review_buttons(rendered, card, chat_id=expected_receive_id,
+                                           sender_open_id=review_audience, signing_key=review_signing_key)
         radar = {}
         if context_read is not None:
             context = context_read["context"]
@@ -279,6 +286,8 @@ class FeishuSender:
             or not hmac.compare_digest(expected_receive_id, config.receive_id)
         ):
             raise BridgeError("FEISHU_DESTINATION_MISMATCH")
+        if review_audience is not None and config.receive_id_type != "chat_id":
+            raise BridgeError("REVIEW_CALLBACK_DESTINATION_REQUIRED")
         key = DeliveryKey(card_id, config.receive_id, digest(card))
         if active_gate is None:
             return result(self._send_rendered(

@@ -1,12 +1,12 @@
 # S6 Market Structure Radar
 
-S6 provides personal market-structure observations for manual review. Its cards describe public market conditions at scan time. `EXECUTABLE` is a market-side advisory state. Strategy edge and expected returns remain unvalidated. Layer 2 account access and Layer 3 trade execution are excluded.
+S6 provides personal market-structure observations for manual review. Its cards describe public market conditions at scan time. `EXECUTABLE` is a market-side advisory state. Strategy edge and expected returns remain unvalidated. Layer 2 reads require a separate route-scoped grant. Layer 3 trade execution is disabled.
 
-## Stage 4A staging
+## Historical Stage 4A staging
 
 Keep [the service and timer templates](../infrastructure/s6-radar/) in the checkout. Installing either unit, creating `/etc/quant-s6-radar/owner-approved`, and running a live scan or delivery require explicit Stage 4B authorization. Leave `/etc/quant-s6-radar/owner-approved` absent during Stage 4A.
 
-## S6-F01 & S6-F06: Structured Owner authorization & execution binding
+## Historical S6-F01 & S6-F06 Owner authorization and execution binding
 
 Stage 4B replaces any bare marker file with a strict, schema-validated JSON authorization record at `/etc/quant-s6-radar/owner-approved` inside a root-owned mode-`0700` `/etc/quant-s6-radar/` directory. The file itself MUST be a root-owned regular file with no group/world write or execute bits (recommended `chown root:root` and `chmod 0600`). See [owner-approved.example.json](../infrastructure/s6-radar/owner-approved.example.json).
 
@@ -14,7 +14,7 @@ Required fields (all validated fail-closed by `run_radar.py` before scanning AND
 
 | Field | Requirement |
 | --- | --- |
-| `cadence` | `"4h"` or `"1h"`; must match `--expected-cadence` (`@CADENCE_KEY@`), the rendered timer `OnCalendar` (`@CADENCE_ONCALENDAR@`), and (for installed systemd timers) the live loaded `systemctl show` schedule |
+| `cadence` | `"4h"` or `"1h"`; must match `--expected-cadence`, the historical timer `OnCalendar`, and (for installed systemd timers) the live loaded `systemctl show` schedule |
 | `approved_destination` | Non-secret Feishu channel/chat identifier (for example `oc_76abb4b61114d408b94248bd4d9e646a`; never `app_secret`, tokens, or credentials); passed via `--expected-receive-id` on every `quant-bridge send --live-feishu` call |
 | `config_sha256` | Lowercase 64-hex SHA-256 matching `/root/.quant-v080/config.json` |
 | `valid_from_utc` | UTC ISO-8601 timestamp (`Z` or `+00:00`), strictly earlier than `valid_until_utc` |
@@ -26,14 +26,14 @@ Optional metadata fields allowed: `schema` (`"QUANT_S6_OWNER_APPROVAL_V1"`), `ap
 ### S6-F06 & S6-F08 runtime enforcement guarantees
 
 1. **Effective cadence & strict calendar-only timer binding (`--expected-cadence`, `--timer-unit`, `--verify-systemd-timer`):**
-   - `preflight_radar.py` and `run_radar.py` cross-check `approval.cadence`, the service `--expected-cadence` argument (`@CADENCE_KEY@`), and the timer unit's `[Timer]` section (`OnCalendar=@CADENCE_ONCALENDAR@`). A `"4h"` approval fails closed if invoked under a `"1h"` service/timer and vice versa.
+   - `preflight_radar.py` and `run_radar.py` cross-check `approval.cadence`, the service `--expected-cadence` argument, and the timer unit's `OnCalendar`. A `"4h"` approval fails closed if invoked under a `"1h"` service/timer and vice versa.
    - **Strict calendar-only `[Timer]` contract (S6-F08):** Any extra or monotonic trigger directive inside `[Timer]` (`OnActiveSec`, `OnBootSec`, `OnStartupSec`, `OnUnitActiveSec`, `OnUnitInactiveSec`, `OnClockChange`, `OnTimezoneChange`, any other `On*` directive, multiple/reset `OnCalendar=` lines, or mismatched `Unit=`) and any adjacent systemd drop-in directory (`<timer_path>.d/`, e.g., `/etc/systemd/system/quant-s6-radar.timer.d/`) fail closed before scanning.
    - **Effective loaded systemd timer verification (S6-F08):** When `--verify-systemd-timer` is supplied (or automatically whenever `--timer-unit` points inside `/etc/systemd/system`, `/run/systemd/system`, `/usr/lib/systemd/system`, or `/lib/systemd/system`), `preflight_radar.py` and `run_radar.py` run read-only `systemctl show <unit> --property=LoadState,FragmentPath,DropInPaths,NeedDaemonReload,TimersCalendar,TimersMonotonic,Unit` and fail closed unless `LoadState=loaded`, `NeedDaemonReload=no`, `DropInPaths` is empty, `TimersMonotonic` is empty, `FragmentPath` matches the verified timer unit path, `Unit=quant-s6-radar.service`, and `TimersCalendar` resolves to the exact single approved `OnCalendar` schedule.
 2. **Operational mode distinction:**
    - **Offline rendered-file verification (preflight-only, no systemd install required):** pass `--timer-unit /tmp/quant-s6-radar.timer` (without `--require-approval`) to `preflight_radar.py` to validate the rendered unit file and absence of adjacent `.d/` drop-ins offline. Calling `preflight_radar.py --require-approval` with `--timer-unit` but without `--verify-systemd-timer` fails closed (`SYSTEMD_TIMER_VERIFICATION_REQUIRED`) and never reports activation readiness.
    - **Manual bounded first field run without installed recurring timer:** pass `--expected-cadence <4h|1h> --manual-field-run` (mutually exclusive with `--timer-unit` and `--verify-systemd-timer`) when running manually before recurring timer activation.
-   - **Installed oneshot service & recurring systemd timer mode:** `quant-s6-radar.service.in` passes `--expected-version 1.0.0rc2` to preflight. Both `preflight_radar.py` and `run_radar.py` receive `--expected-cadence @CADENCE_KEY@ --timer-unit /etc/systemd/system/quant-s6-radar.timer --verify-systemd-timer` to bind every run to the loaded timer state.
-   - **Fail-closed live execution entrypoint (`run_radar.py` CLI & Python `run()`):** EVERY live invocation must explicitly specify either `--manual-field-run` (`manual_field_run=True`) or `--timer-unit <path> --verify-systemd-timer` (`timer_unit_path` + `verify_systemd_timer=True`). Omitting an explicit mode (`DIRECT_API_NO_MODE`), passing `--timer-unit` without `--verify-systemd-timer` (`OFFLINE_TIMER_LIVE_PATH`), or combining conflicting flags fails closed before scanning or sending.
+   - **Installed oneshot service & recurring systemd timer mode:** The historical RC2 service ran the preflight with `--expected-version 1.0.0rc2`. Historical preflight and runner invocations use the same selected legacy `--expected-cadence`, `--timer-unit /etc/systemd/system/quant-s6-radar.timer` and `--verify-systemd-timer` to bind every run to the loaded timer state.
+   - **Legacy live execution entrypoint (`run_radar.py` CLI & Python `run()`):** Each legacy invocation must explicitly specify either `--manual-field-run` (`manual_field_run=True`) or `--timer-unit <path> --verify-systemd-timer` (`timer_unit_path` + `verify_systemd_timer=True`). Omitting an explicit mode (`DIRECT_API_NO_MODE`), passing `--timer-unit` without `--verify-systemd-timer` (`OFFLINE_TIMER_LIVE_PATH`), or combining conflicting flags fails closed before scanning or sending.
 3. **Actual Feishu destination binding (`--expected-receive-id`):** `run_radar.py` passes `--expected-receive-id <approved_destination>` to every `quant-bridge send --live-feishu` invocation. Inside `FeishuSender.send`, immediately after loading `feishu.json` and **before** any outbox claim, token fetch, or HTTP POST, `expected_receive_id` is compared against `config.receive_id` via `hmac.compare_digest`; any mismatch fails closed with `FEISHU_DESTINATION_MISMATCH`.
    - **Pending operator venv refresh prerequisite:** `/root/.quant-v080-venv` must be refreshed with all four accepted RC2 wheels (in a separate Owner-approved upgrade after acceptance and merge) before any Stage 4B field run so `/root/.quant-v080-venv/bin/quant-bridge` supports `--expected-receive-id`. `preflight_radar.py --require-approval` explicitly checks `quant-bridge send --help` and fails closed if `--expected-receive-id` is absent.
 4. **Inter-stage re-validation (between scan and delivery):** Immediately prior to each of the 3 card deliveries, `run_radar.py` re-runs environment checks and `validate_approval(...)` (permissions, `revoked`, UTC window, `config_sha256`, timer unit + drop-ins + loaded systemd timer state if bound, and binding invariance against the initial approval). Revocation, expiry, timer reload drift, or `config.json` modification between scan and delivery halts fail-closed (`PartialDeliveryError`) without retrying or sending remaining cards.
@@ -42,13 +42,13 @@ To revoke immediately without removing the units, set `"revoked": true` in `/etc
 
 ## S6-F02: Offline read-only preflight validator
 
-Before generating `/etc/quant-s6-radar/owner-approved` or triggering `--yes`, run [preflight_radar.py](../infrastructure/s6-radar/preflight_radar.py) in isolated read-only mode:
+For historical Stage 4A/4B checks, run [preflight_radar.py](../infrastructure/s6-radar/preflight_radar.py) in isolated read-only mode:
 
 ```bash
-# Stage 4A / pre-approval check (also prints exact config_sha256 for owner-approved):
+# Historical Stage 4A config and release check:
 /root/.quant-v080-venv/bin/python -I -B infrastructure/s6-radar/preflight_radar.py
 
-# Stage 4A rendered-template offline timer check (without installing systemd units):
+# Historical Stage 4A check of a timer from the accepted historical release:
 /root/.quant-v080-venv/bin/python -I -B infrastructure/s6-radar/preflight_radar.py \
   --expected-version 1.0.0rc2 --expected-cadence 4h --timer-unit /tmp/quant-s6-radar.timer
 
@@ -66,7 +66,7 @@ Before generating `/etc/quant-s6-radar/owner-approved` or triggering `--yes`, ru
 1. **Personal scan config** (`/root/.quant-v080/config.json`): permissions (`0600` inside `0700` dir), strict schema, transport profile, funding debit policy, rolling/scan caps, and `config_sha256`.
 2. **Budget & headroom state** (`market_evidence.sqlite`, `decision.sqlite`, `bridge_outbox.sqlite`, and any `archived-evidence-*.sqlite`): no SQLite sidecars left behind while idle, genuine `PERSONAL_TRANSPORT_V3` lineage, no `STICKY_VENUE_STOP`, no active `VENUE_COOLDOWN`, sufficient 60-second rolling/venue headroom above `headroom_weight`, and zero unresolved `ATTEMPTED` / `UNKNOWN_DELIVERY` rows in `bridge_outbox.sqlite`.
 3. **Layer 1 read-only scope & bridge destination-binding capability**: runs `quant doctor` and offline rehearsal `quant scan --stage S3_PLAN_A`, verifying `retry=0`, `attempts=0`, and all 39 planned requests stay inside the 10-route Layer 1 unsigned GET allowlist; checks `quant-bridge send --help` for `--expected-receive-id` (warning in Stage 4A, failing closed when `--require-approval` is active).
-4. **RC2 CLI versions**: verifies `quant-transport`, `quant-core`, `quant-agent-bridge`, and `quant-research` inside `/root/.quant-v080-venv` all report `1.0.0rc2`.
+4. **CLI versions** must match the selected distribution version across all four wheels. Legacy checks default to `1.0.0rc2`. V2 checks default to `1.1.0.dev0` and accept the exact approved version via `--expected-version`.
 5. **Owner approval, execution mode, & effective timer binding** (when present or `--require-approval` is passed): validates `/etc/quant-s6-radar/owner-approved` against `config_sha256`, current UTC clock, `--expected-cadence`, `--manual-field-run` vs `--timer-unit`, strict calendar-only `[Timer]` / drop-in absence, and loaded `systemctl show` timer state when `--verify-systemd-timer` (or an installed unit path) is active.
 
 ## S6-F04 & S6-F07: Read-only Hermes RC2 runtime check & gateway restart window
@@ -100,63 +100,22 @@ After a separately authorized RC2 venv refresh, inspect the running gateway read
   4. Re-run `check_hermes_rc2.py`: confirm `status` clears from `STALE_PRE_RC2_RISK` to `RUNTIME_UNVERIFIED` (`restart_required=false`, `rc2_runtime_confirmed=false`, exit `2`) — on-disk heuristics alone cannot prove in-process Python imports unless an explicit verified in-process probe confirms `RC2_RUNTIME_CONFIRMED`.
   5. If the Feishu group continues an old conversation context, send `/new` in Feishu and verify live tool behavior in the Owner's test message before resuming normal operation (note: updating `plugin.yaml` from `"0.8.0"` to `"1.0.0rc2"` is cosmetic metadata unless a separate `local_install.py` reinstall is scheduled).
 
-## S6-F05: Stage 4B rendering, systemd sandbox, & bounded first field run checklist
+## Historical S6-F05 Stage 4B path
 
-### Paired cadence rendering & unit installation
-
-After the Owner approves activation, render **both** `quant-s6-radar.service.in` and `quant-s6-radar.timer.in` together from a single `CADENCE_KEY` choice so `@CADENCE_KEY@` and `@CADENCE_ONCALENDAR@` stay locked 1:1 (UTC):
-
-| Owner choice (`@CADENCE_KEY@`) | `@CADENCE_ONCALENDAR@` value |
-| --- | --- |
-| `4h` | `*-*-* 00/4:05:00 UTC` |
-| `1h` | `*-*-* *:05:00 UTC` |
-
-```bash
-# Example single-variable render (replace CADENCE_KEY=4h with 1h if Owner picks 1h):
-CADENCE_KEY=4h
-CADENCE_ONCALENDAR=$([ "$CADENCE_KEY" = "4h" ] && echo "*-*-* 00/4:05:00 UTC" || echo "*-*-* *:05:00 UTC")
-sed -e "s|@CADENCE_KEY@|$CADENCE_KEY|g" -e "s|@CADENCE_ONCALENDAR@|$CADENCE_ONCALENDAR|g" \
-  infrastructure/s6-radar/quant-s6-radar.service.in > /tmp/quant-s6-radar.service
-sed -e "s|@CADENCE_KEY@|$CADENCE_KEY|g" -e "s|@CADENCE_ONCALENDAR@|$CADENCE_ONCALENDAR|g" \
-  infrastructure/s6-radar/quant-s6-radar.timer.in > /tmp/quant-s6-radar.timer
-systemd-analyze verify /tmp/quant-s6-radar.service /tmp/quant-s6-radar.timer
-```
-
-Stage `/etc/quant-s6-radar/` (`chmod 0700`, `chown root:root`) containing `run_radar.py`, `preflight_radar.py`, and the Owner-signed `owner-approved` JSON (`chmod 0600`). Install the verified units to `/etc/systemd/system/` and run `sudo systemctl daemon-reload`.
-
-### Systemd sandbox & partial-delivery guarantees
-
-- **Systemd hardening**: `quant-s6-radar.service.in` enforces `Type=oneshot`, `Restart=no`, `UMask=0077`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadOnlyPaths=/etc/quant-s6-radar /root/.quant-v080-venv`, `ReadWritePaths=/root/.quant-v080`, `InaccessiblePaths=/root/.hermes /root/workspace`, `PrivateTmp=yes`, `PrivateDevices=yes`, `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`, `ProtectKernelLogs=yes`, `ProtectControlGroups=yes`, `ProtectClock=yes`, `LockPersonality=yes`, `RestrictRealtime=yes`, `RestrictSUIDSGID=yes`, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, and empty `CapabilityBoundingSet=`. (`ProtectHome=yes` is intentionally omitted because `User=root`'s home directory `/root` hosts `/root/.quant-v080` and `/root/.quant-v080-venv`; `/root/.hermes` and `/root/workspace` are explicitly isolated via `InaccessiblePaths`.)
-- **Pre-execution & timer discipline**: `ExecStartPre` executes `preflight_radar.py --require-approval --expected-version 1.0.0rc2 --expected-cadence @CADENCE_KEY@ --timer-unit /etc/systemd/system/quant-s6-radar.timer --verify-systemd-timer` before `run_radar.py` runs with the same binding flags. Both units guard on `ConditionPathExists=/etc/quant-s6-radar/owner-approved`. The timer sets `Persistent=false` and `RandomizedDelaySec=0` so missed runs are skipped rather than bunched, and both preflight and runtime fail closed on any monotonic/extra timer directive, adjacent `.d/` drop-in, `NeedDaemonReload=yes`, or live loaded timer drift.
-- **Scan & partial-delivery fail-closed contract**: Each scan runs `retry=0` over `BTCUSDT`, `ETHUSDT`, and `SOLUSDT`. HTTP 403/418/451 produce a persistent halt; HTTP 429 records a bounded cooldown. A failed scan delivers zero cards. During delivery, `run_radar.py` re-validates approval/config state before each card, passes `--expected-receive-id`, and halts immediately (`PartialDeliveryError`) on the first unacknowledged or failing card without retrying or attempting remaining cards, logging exact `delivered`, `failed`, and `unattempted` card IDs. Inspect `bridge_outbox.sqlite` and `journalctl -u quant-s6-radar.service` before taking manual action; never clear `bridge_outbox.sqlite`.
+Legacy `4h` and `1h` schedules use `owner-approved`, with UTC calendars
+`*-*-* 00/4:05:00 UTC` and `*-*-* *:05:00 UTC` respectively. Use the unit
+assets and release identity from the accepted historical revision. This
+checkout's two `quant-s6-radar.*.in` files are V2 assets. The historical
+`@CADENCE_KEY@` and `@CADENCE_ONCALENDAR@` substitutions apply to the
+legacy templates from that earlier release.
 
 ### Bounded first field run checklist
 
-Execute these steps strictly in order during the Owner-approved Stage 4B activation window:
-
-1. **Verify venv wheel refresh, Hermes restart status, & preflight readiness**:
-   - Confirm `/root/.quant-v080-venv` has been refreshed with the accepted `quant-agent-bridge` wheel (`--expected-receive-id` supported).
-   - Confirm `check_hermes_rc2.py` no longer reports `STALE_PRE_RC2_RISK` (after Owner-approved gateway restart, read-only status is `RUNTIME_UNVERIFIED` or `RC2_RUNTIME_CONFIRMED` with `restart_required=false`).
-   - Confirm `preflight_radar.py --require-approval --expected-version 1.0.0rc2 --expected-cadence <cadence> --timer-unit /etc/systemd/system/quant-s6-radar.timer --verify-systemd-timer` (or `--manual-field-run` before installing the timer unit) exits `0` (`ok: true`) with matching `config_sha256`, matching timer schedule, valid UTC window, and `revoked: false`.
-2. **Confirm timer stays disabled before first field trial**: Verify `systemctl is-enabled quant-s6-radar.timer` is `disabled` (do **not** enable or start the timer yet).
-3. **Run ONE bounded manual oneshot execution**:
-   ```bash
-   sudo systemctl start quant-s6-radar.service
-   ```
-4. **Inspect unit logs & delivery receipts**:
-   ```bash
-   sudo journalctl -u quant-s6-radar.service -n 100 --no-pager
-   ```
-   Confirm `ExecStartPre` passed, 3 distinct genuine `card_id`s were evaluated, and all 3 printed `SENT` (or `ALREADY_SENT`).
-5. **Post-run read-only state & Feishu verification**:
-   - Confirm 3 advisory cards arrived in the approved Feishu channel (`approved_destination`).
-   - Re-run `/root/.quant-v080-venv/bin/python -I -B infrastructure/s6-radar/preflight_radar.py --require-approval --expected-version 1.0.0rc2 --expected-cadence <cadence> --timer-unit /etc/systemd/system/quant-s6-radar.timer --verify-systemd-timer` read-only to confirm `bridge_outbox.sqlite` has zero `ATTEMPTED` / `UNKNOWN_DELIVERY` entries and `market_evidence.sqlite` has healthy headroom with no sticky stop or cooldown.
-6. **Go / No-Go timer activation**: Only after Steps 1–5 succeed cleanly, enable the scheduled timer:
-   ```bash
-   sudo systemctl enable --now quant-s6-radar.timer
-   systemctl list-timers quant-s6-radar.timer
-   ```
-7. **Immediate halt / rollback trigger**: On any unexpected Feishu formatting defect, partial delivery (`PartialDeliveryError`), or venue HTTP 403/418/429/451, immediately run `sudo systemctl disable --now quant-s6-radar.timer` and set `"revoked": true` in `/etc/quant-s6-radar/owner-approved`.
+The bounded legacy field path uses `run_radar.py --manual-field-run
+--expected-cadence <4h|1h>` with the matching legacy approval. Legacy
+recurrence binds the accepted historical timer through `--timer-unit` and
+`--verify-systemd-timer`. Keep ambiguous delivery receipts in the outbox
+and reconcile against the approved destination before another scan.
 
 ## S6-F03: Recoverable staged venv rollback (non-atomic swap & interruption recovery)
 
@@ -219,19 +178,74 @@ Verify the restored venv before resuming any QUANT activity:
 
 A running `hermes-gateway.service` process retains previously imported modules in memory across the venv swap. Schedule an Owner-approved `systemctl restart hermes-gateway.service` window after completing rollback, then check the restored distribution versions with the command above. The RC2 checker will report `NON_RC2_ON_DISK` against a restored 0.8.0 venv.
 
-## Stage 5 unified RC2 candidate recurrence
+## Stage 5 V2 recurrence and release identity
 
 The V2 opt-ins are `quant scan --radar-v2` and
 `quant-bridge send --radar-v2 --card-id <exact card ID>`. The
 legacy CLI and 4h/1h approval remain available with their existing semantics.
-The scheduler uses the fixed V2 templates in this directory. Render them by
-dropping the `.in` suffix. They have no install target. The V2 service uses a
+The scheduler uses the fixed V2 templates under `infrastructure/s6-radar/`.
+Copy them to a staging directory with the `.in` suffix removed. The timer's
+`[Install]` target is `timers.target`. The service calls `run_radar.py` directly
+with the paired cadence and loaded timer. The V2 service uses a
 separate `owner-recurrence-v2.json` and loaded-timer verification. It requires
 a pre-provisioned mode-0700 `/root/.quant-v080-radar-v2`, where the cache, immutable
 sidecars, tick ledger and analysis queue live. The operator journals remain in
 `/root/.quant-v080`. The scan itself writes its normal public evidence and B2
 journal there. The scheduler retains the existing inaccessible Hermes and
 workspace paths.
+
+For local V2 asset review, use the candidate interpreter and staged timer.
+The paths below are explicit so the check can run against an isolated state
+directory and wheel environment.
+
+```bash
+cp infrastructure/s6-radar/quant-s6-radar.timer.in "$staging/quant-s6-radar.timer"
+"$venv/bin/python" -I -B infrastructure/s6-radar/preflight_radar.py \
+  --state "$state" --venv "$venv" --expected-version 1.1.0.dev0 \
+  --expected-cadence 15m-5m --timer-unit "$staging/quant-s6-radar.timer" \
+  --approval "$staging/owner-recurrence-v2.json"
+```
+
+For approved installed recurrence, run the installed
+`/etc/quant-s6-radar/preflight_radar.py` with `--require-approval`,
+`--timer-unit /etc/systemd/system/quant-s6-radar.timer` and
+`--verify-systemd-timer`. The approval default for V2 is
+`/etc/quant-s6-radar/owner-recurrence-v2.json`. The preflight checks the
+approval's release hash and probes the installed wheel and script payloads
+against `RELEASE_MANIFEST.json`. Pass `--release-manifest` when the manifest
+is staged in a different directory. Confirm the effective service points to
+the same release and cadence before requesting activation. The bounded
+`run_radar.py --manual-v2-field` mode has a separate tick-bound
+`owner-v2-field.json` approval and requires inactive units. The legacy
+`--manual-field-run` flag applies to the historical 4h/1h path.
+
+Wave II/v1.2 identifies the development program. The four candidate wheels
+declare `1.1.0.dev0`. RC2 (`1.0.0rc2`) runtime diagnostics are historical,
+RC3 (`1.0.0rc3`) carries its own accepted release manifest, and Hermes
+plugin versions identify plugin metadata. For an activation review, bind the
+source commit, wheel contents, scheduler scripts and config hashes to the
+approved release and check the loaded runtime separately.
+
+### Controller activation matrix
+
+| Scope | Prerequisites for separate Controller review |
+| --- | --- |
+| Market recurrence | Owner V2 recurrence record, matching public config and manifest, loaded service/timer pairing, clean headroom and resolved outbox, bounded field receipt. |
+| Layer 2 routes | Owner signed-GET grant for each route and symbol, approved local credential scope, fresh account and history coverage receipts. |
+| V2 advisory provider | Exact provider/model and limits, explicit provider grant, in-process plugin/runtime proof, budget and fallback receipts. |
+| Feishu delivery | Exact approved destination and runtime Feishu config binding, authorized send seam, provider acknowledgement and reconciliation of prior ambiguous attempts. |
+| Feishu ingress | Paired human and chat, authenticated text and callback capture in-process, replay and wrong-principal receipts. |
+| S9 | DEFAULT_OFF until separately authorized with the eligible strategy and corresponding release and cycle evidence. |
+
+The Layer 2 review covers the three core reads (`/fapi/v2/account`,
+`/fapi/v2/balance`, `/fapi/v2/positionRisk`), the Normal/Algo orders reads
+(`/fapi/v1/openOrders`, `/fapi/v1/openAlgoOrders`) and separate history reads
+(`/fapi/v1/userTrades`, `/fapi/v1/income`, `/fapi/v1/allOrders`).
+
+The preflight report exposes relevant local checks and the external
+prerequisites in `activation_matrix`. A successful offline check is evidence
+for Controller review. Stop activation on configuration, release, service or
+timer drift, or any unresolved prior send.
 
 The clock grid is UTC at minute 00, 05, …, 55. Systemd starts at second 15.
 The accepted dispatch window is seconds 15 through 45. The collector applies the
@@ -784,6 +798,11 @@ provider approval are outside this offline path. `retain_watchlist=True` writes
 bound B2 review details locally for later Feishu interaction. Human watchlist
 transitions and external sends require their own authorized actions.
 
+At the II-FIX revision `766489c76ac86679d90ca128cbf32aa6248c0ba3`,
+the findings in the integration receipt map to F01 protection, F02 sizing,
+F03 offline wiring, F04 numeric grounding, F05 delivery authorization and F06
+redaction. The historical S6-F labels above identify separate checks.
+
 Run the offline example and its six finding regressions with:
 
 ```bash
@@ -821,9 +840,12 @@ argument cannot establish the actor. Responses carry a pseudonymous
   `INTENDED_ACTION` records a human intention. Exchange fill and realized PnL
   remain unverified.
 - `manual_journal` takes an explicit `QUANT` JSON command with
-  `journal_entry_id`, `event_kind` (`TRADE_OPEN` for an initial human report
-  or `TRADE_NOTE` to append a note), `direction` (`LONG` or `SHORT`), and
-  an `episode_id` or `symbol`. Notes and reported financial values stay in
+  `journal_entry_id`, `event_kind` (`TRADE_OPEN`, `TRADE_ADD`, `TRADE_AMEND`,
+  `TRADE_PARTIAL_CLOSE`, `TRADE_CLOSE` or `TRADE_NOTE`),
+  `direction` (`LONG` or `SHORT`), and
+  an `episode_id` or `symbol`. An optional `values` object carries
+  event-specific decimal strings such as `quantity_base` on adjustments
+  and `exit_price` on close. Notes and reported financial values stay in
   the local manual journal. The response returns provenance and unverified
   fill status.
 - `query` uses the captured natural-language question. For example, “Show
@@ -833,7 +855,15 @@ argument cannot establish the actor. Responses carry a pseudonymous
   keywords or `tag:process`. Secrets, raw principal identifiers, UIDs, and
   email addresses are filtered before disclosure.
 
-Place `opportunity_watchlist.sqlite` and `trade_memory.sqlite` in the local
+The bridge also exposes `FeishuInteraction.handle_callback` for a trusted
+gateway adapter. `FeishuSender.send` can attach buttons when given the paired
+audience, exact chat destination and an independent signing key agreed with
+that adapter. Activate this seam only after the gateway proves verified
+callback origins in-process. The button's stable action ID binds the action,
+card and episode to that chat and human. Ambiguous sends remain
+`NOT_SENT` / `AMBIGUOUS` with their durable outbox receipt.
+
+Place `opportunity_watchlist.sqlite`, `feishu_ingress.sqlite` and `trade_memory.sqlite` in the local
 Radar state directory alongside `candidate_events.sqlite`. Use an owner-only
 `0700` state directory and `0600` database files. Keep these stores and their
 backups local.
@@ -884,6 +914,13 @@ the least recently updated entry is evicted with a stable ID tie-breaker.
 memory ID, and supports keyword, tag, and symbol filters. Retrieval is read-only
 and runs on demand. Memory never modifies strategy, configuration, or risk
 policy.
+
+For local on-demand attribution, `review_window` accepts explicit per-symbol
+exchange and scorecard IDs and an ending UTC millisecond for a trailing daily
+or weekly window. It reports source intervals, observed cashflows by asset and
+separate manual journal and hypothetical outcome records. Fill slippage needs
+a positive reference price linked to that fill and observed within the five
+minutes preceding execution. Otherwise the fill's slippage is `UNKNOWN`.
 
 ## Wave II-C strategy research
 

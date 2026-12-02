@@ -1,4 +1,4 @@
-"""Read-only offline preflight validator for Stage 4B S6 Market Structure Radar."""
+"""Read-only offline preflight validator for legacy and V2 S6 Market Structure Radar."""
 
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ BOOTSTRAP_WEIGHT_LIMIT = 64
 LEDGER_APP_ID = 0x51544D45
 DECISION_APP_ID = 0x51423244
 OUTBOX_APP_ID = 0x51424F58
+LEGACY_RELEASE_VERSION = "1.0.0rc2"
+V2_DEVELOPMENT_VERSION = "1.1.0.dev0"
 
 LAYER1_UNSIGNED_GET_ROUTES = frozenset({
     "/fapi/v1/time",
@@ -596,7 +598,7 @@ def _check_layer1_scope(
         if not supports_expected_receive_id:
             msg = (
                 "Installed quant-bridge lacks --expected-receive-id support; refresh "
-                "/root/.quant-v080-venv with the accepted quant-agent-bridge wheel before Stage 4B activation."
+                "/root/.quant-v080-venv with the accepted quant-agent-bridge wheel before any approved Feishu delivery."
             )
             if require_approval:
                 errors.append(msg)
@@ -654,7 +656,7 @@ def _check_layer1_scope(
     }
 
 
-def _check_rc2_cli_versions(
+def _check_cli_versions(
     venv_dir: Path,
     expected_version: str,
     *,
@@ -706,6 +708,7 @@ def _check_owner_approval(
     timer_unit_path: Path | None,
     manual_field_run: bool = False,
     verify_systemd_timer: bool | None = None,
+    release_manifest_path: Path | None = None,
     now: datetime,
     expected_uid: int,
     runner: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
@@ -717,6 +720,14 @@ def _check_owner_approval(
             "execution_mode": "INVALID",
             "systemd_timer_verified": False,
             "errors": ["--manual-field-run cannot be combined with --timer-unit or --verify-systemd-timer"],
+        }
+    if manual_field_run and expected_cadence in run_radar.RECURRING_CADENCES:
+        return {
+            "status": "FAIL",
+            "state": "V2_RECURRENCE_REQUIRES_TIMER",
+            "execution_mode": "MANUAL_FIELD_RUN",
+            "systemd_timer_verified": False,
+            "errors": ["Use the paired V2 timer for recurrence. Manual V2 Field uses a separate tick-bound approval."],
         }
     if verify_systemd_timer is True and timer_unit_path is None:
         return {
@@ -767,6 +778,14 @@ def _check_owner_approval(
                 "execution_mode": execution_mode,
                 "systemd_timer_verified": False,
                 "errors": [str(exc)],
+            }
+        if timer_cadence in run_radar.RECURRING_CADENCES and expected_cadence is None:
+            return {
+                "status": "FAIL",
+                "state": "CADENCE_UNBOUND",
+                "execution_mode": execution_mode,
+                "systemd_timer_verified": False,
+                "errors": ["Pass the explicit V2 --expected-cadence when checking a V2 timer"],
             }
         if expected_cadence is not None and timer_cadence != expected_cadence:
             return {
@@ -823,7 +842,7 @@ def _check_owner_approval(
                 "state": "MISSING_REQUIRED",
                 "execution_mode": execution_mode,
                 "systemd_timer_verified": systemd_timer_verified,
-                "errors": [f"Stage 4B Owner approval is required: {approval_path} is missing"],
+                "errors": [f"Owner approval is required: {approval_path} is missing"],
             }
         return {
             "status": "PASS",
@@ -843,6 +862,7 @@ def _check_owner_approval(
             expected_cadence=expected_cadence,
             timer_unit_path=timer_unit_path,
             verify_systemd_timer=False,
+            release_manifest_path=release_manifest_path or run_radar.RELEASE_MANIFEST,
         )
     except run_radar.ApprovalError as exc:
         return {
@@ -862,6 +882,7 @@ def _check_owner_approval(
         "systemd_timer_verified": systemd_timer_verified,
         "approved_destination": record.approved_destination,
         "config_sha256": record.config_sha256,
+        "release_manifest_sha256": record.release_manifest_sha256,
         "valid_from_utc": record.valid_from_utc.isoformat(),
         "valid_until_utc": record.valid_until_utc.isoformat(),
         "errors": [],
@@ -872,14 +893,15 @@ def run_preflight(
     *,
     state_dir: Path = Path(run_radar.STATE),
     venv_dir: Path = Path("/root/.quant-v080-venv"),
-    approval_path: Path = run_radar.APPROVAL,
+    approval_path: Path | None = None,
     stage: str = run_radar.STAGE,
-    expected_version: str = "1.0.0rc2",
+    expected_version: str | None = None,
     require_approval: bool = False,
     expected_cadence: str | None = None,
     timer_unit_path: Path | None = None,
     manual_field_run: bool = False,
     verify_systemd_timer: bool | None = None,
+    release_manifest_path: Path | None = None,
     now: datetime | None = None,
     expected_uid: int | None = None,
     boot: str | None = None,
@@ -895,6 +917,11 @@ def run_preflight(
     current_boot = _default_boot_id() if boot is None else boot
     now_wall = int(now_utc.timestamp() * 1000) if wall_ms is None else wall_ms
     now_mono = time.monotonic_ns() // 1_000_000 if mono_ms is None else mono_ms
+
+    v2 = expected_cadence in run_radar.RECURRING_CADENCES
+    approval_path = approval_path or (run_radar.RECURRING_APPROVAL if v2 else run_radar.APPROVAL)
+    release_manifest_path = release_manifest_path or approval_path.with_name("RELEASE_MANIFEST.json")
+    expected_version = expected_version or (V2_DEVELOPMENT_VERSION if v2 else LEGACY_RELEASE_VERSION)
 
     config_res = _check_personal_config(state_dir, stage, expected_uid=uid, now_ms=now_wall)
     budget_res = _check_budget_and_headroom(
@@ -914,7 +941,7 @@ def run_preflight(
         require_approval=require_approval,
         runner=exec_runner,
     )
-    cli_res = _check_rc2_cli_versions(venv_dir, expected_version, runner=exec_runner)
+    cli_res = _check_cli_versions(venv_dir, expected_version, runner=exec_runner)
     approval_res = _check_owner_approval(
         approval_path,
         state_dir / "config.json",
@@ -923,6 +950,7 @@ def run_preflight(
         timer_unit_path=timer_unit_path,
         manual_field_run=manual_field_run,
         verify_systemd_timer=verify_systemd_timer,
+        release_manifest_path=release_manifest_path,
         now=now_utc,
         expected_uid=approval_uid,
         runner=exec_runner,
@@ -932,9 +960,26 @@ def run_preflight(
         "personal_config": config_res,
         "budget_and_headroom": budget_res,
         "layer1_scope": layer1_res,
-        "rc2_cli_versions": cli_res,
+        "rc2_cli_versions" if not v2 and expected_version == LEGACY_RELEASE_VERSION else "cli_versions": cli_res,
         "owner_approval": approval_res,
     }
+    manifest_pin = approval_res.get("release_manifest_sha256")
+    if v2 and manifest_pin:
+        probe = (
+            "import runpy, sys; "
+            "runpy.run_path(sys.argv[1])['verify_runtime_release'](sys.argv[2], sys.argv[3])"
+        )
+        errors = []
+        try:
+            proc = exec_runner([str(venv_dir / "bin/python"), "-I", "-B", "-c", probe,
+                                str(Path(__file__).resolve().with_name("run_radar.py")),
+                                str(release_manifest_path), manifest_pin])
+            if proc.returncode != 0:
+                errors.append("V2 runtime does not match the approved release payload")
+        except OSError:
+            errors.append("V2 runtime release probe could not run")
+        checks["runtime_release"] = {"status": "FAIL" if errors else "PASS", "errors": errors}
+
     ok = all(section["status"] == "PASS" for section in checks.values())
     return {
         "ok": ok,
@@ -951,6 +996,20 @@ def run_preflight(
         "verify_systemd_timer": verify_systemd_timer,
         "execution_mode": approval_res.get("execution_mode"),
         "systemd_timer_verified": approval_res.get("systemd_timer_verified", False),
+        "release_label": (
+            "V1_2_DEVELOPMENT" if expected_version == V2_DEVELOPMENT_VERSION
+            else "HISTORICAL_RC2" if expected_version == LEGACY_RELEASE_VERSION
+            else "RC3_RELEASE" if expected_version == "1.0.0rc3" else "EXPLICIT_RELEASE_VERSION"
+        ),
+        "activation_matrix": {
+            "controller_review": "REQUIRED",
+            "market_recurrence": "OFFLINE_CHECKS_PASSED" if v2 and require_approval and ok else "PENDING",
+            "layer2": "SEPARATE_ROUTE_GRANTS_REQUIRED",
+            "advisory_provider": "SEPARATE_GRANT_AND_IN_PROCESS_PROOF_REQUIRED",
+            "feishu_delivery": "SEPARATE_DESTINATION_AND_RUNTIME_CONFIG_BINDING_REQUIRED",
+            "feishu_ingress": "PAIRED_PRINCIPAL_AND_IN_PROCESS_PROOF_REQUIRED",
+            "s9": "DEFAULT_OFF",
+        },
         "checks": checks,
     }
 
@@ -965,7 +1024,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--venv", type=Path, default=Path("/root/.quant-v080-venv"))
     parser.add_argument("--approval", type=Path)
     parser.add_argument("--stage", default=run_radar.STAGE, choices=("S2_CANARY", "S3_PLAN_A"))
-    parser.add_argument("--expected-version", default="1.0.0rc2")
+    parser.add_argument("--expected-version", help="Exact distribution version from the approved release")
+    parser.add_argument("--release-manifest", type=Path, help="V2 release manifest, defaulting beside the approval")
     parser.add_argument("--expected-cadence", choices=sorted(run_radar.ALLOWED_CADENCES), default=None)
     parser.add_argument("--timer-unit", type=Path, default=None)
     parser.add_argument("--manual-field-run", action="store_true")
@@ -984,8 +1044,8 @@ def main(argv: list[str] | None = None) -> int:
     report = run_preflight(
         state_dir=args.state,
         venv_dir=args.venv,
-        approval_path=args.approval or (run_radar.RECURRING_APPROVAL
-                                       if args.expected_cadence in run_radar.RECURRING_CADENCES else run_radar.APPROVAL),
+        approval_path=args.approval,
+        release_manifest_path=args.release_manifest,
         stage=args.stage,
         expected_version=args.expected_version,
         require_approval=args.require_approval,

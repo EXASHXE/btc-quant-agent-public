@@ -69,6 +69,18 @@ V12_CORE_SHA256 = {
     "strategy_runtime.py": "f31f9cb9c142c6f2b12337b6135a4021f99902dcfb4752c97998b7b489a43899",
 }
 
+V12_P0_BRIDGE_SHA256 = {
+    "event_advisory.py": "5311e8900fb98dd71fc2d50aff9d0197dc83ff7f6aa35fd67c685f9900f18635",
+    "event_llm_gate.py": "c3ccadaa0fb12c0a8e2544ea8346684b4e0d30e62143640c9e7f1426f666c671",
+    "feishu_card.py": "55ea7f1d4a37f802795e02b2142297afca39e82b8f943979098ebbe3b2e38ca7",
+    "feishu_interaction.py": "8bcf7f40f3530dbf6287036bf7f245264dc707c6e2fd230a7df3aa3b40282db6",
+    "feishu_sender.py": "bfd0bef17bdb4b2a301e6988dd55a9e6b154ce7f67c23f26e2068ad6bc0f8ea3",
+    "manual_journal.py": "909cc32e6cf904ac997a7dbd56792702f1838a14cfb9a1e1bce9facf8c1b42c4",
+    "outbox.py": "b84cec386a35b4c1238ad04a8c94f13d94466ca568923c11e98d0fabe3fe0e11",
+    "review_reconciliation.py": "6863b3a83f34b06adffd9677c261a712786681abd2e1b45f1f6e00f18e11d1f2",
+}
+V12_P0_PREFLIGHT_SHA256 = "0ed81c75fd5fefaeb65d361832ffe471f3ee34733f82128d74fc8626e405b635"
+
 FROZEN_S6_DESIGN_SHA256 = {
     "S6_CACHE_CONTRACT.md": "6a060335a8b7b56b556bc112f7ce3b8ee992ba05a5c74f59fb0da2716ab246c5",
     "S6_FACTOR_CONTRACT.md": "520c3876568fe47474397109767561011d6549293109378acc909ac1c91e04cf",
@@ -223,6 +235,11 @@ def test_reviewed_v12_source_pins():
     source = PACKAGES_DIR / "quant_core" / "src" / "quant_core"
     for filename, expected_sha in V12_CORE_SHA256.items():
         assert _sha256_file(source / filename) == expected_sha, f"Reviewed v1.2 source drift: {filename}"
+    bridge = PACKAGES_DIR / "quant_agent_bridge" / "src" / "quant_agent_bridge"
+    for filename, expected_sha in V12_P0_BRIDGE_SHA256.items():
+        assert _sha256_file(bridge / filename) == expected_sha, f"Reviewed v1.2 P0 source drift: {filename}"
+    preflight = REPO_ROOT / "infrastructure/s6-radar/preflight_radar.py"
+    assert _sha256_file(preflight) == V12_P0_PREFLIGHT_SHA256
 
 
 def test_i04_s6_design_manifests_checksums_and_provenance_annotations():

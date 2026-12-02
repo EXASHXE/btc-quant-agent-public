@@ -1,25 +1,45 @@
 """Structured human review actions for the native Hermes Feishu gateway."""
 
 from dataclasses import asdict
+import hmac
 import json
 import re
 
 from quant_core.model import digest
 from quant_core.monitoring_contracts import ACCOUNT_STATUSES
+from quant_core.review_storage import review_db
 from quant_transport.routes import SYMBOLS, is_symbol
 
 from .facade import BridgeError
-from .feishu_card import render_card
+from .feishu_card import REVIEW_BUTTONS, render_card, review_action_id
 from .hermes_adapter import authorize
 from .manual_journal import PROVENANCE
 from .opportunity_watchlist import INTENTION_NOTICE
 from .review_privacy import private_text, public_review_payload, redact_query, stable_id
 
+_INGRESS_APP_ID = 0x5146494E
+_INGRESS_SCHEMA = (
+    """CREATE TABLE watch_actions (
+        request_id TEXT PRIMARY KEY, actor TEXT NOT NULL, fingerprint TEXT NOT NULL,
+        episode_id TEXT NOT NULL, origin_ms INTEGER NOT NULL
+    ) WITHOUT ROWID""",
+    "CREATE INDEX watch_actions_episode ON watch_actions(episode_id, origin_ms)",
+)
+
+
 _WATCH_ACTIONS = {"track": "WATCH", "skip": "SKIP", "intended_action": "INTENDED_ACTION"}
+_JOURNAL_FIELDS = {
+    "TRADE_OPEN": {"entry_price", "quantity_base", "planned_stop_price", "planned_tp_price"},
+    "TRADE_ADD": {"entry_price", "quantity_base"},
+    "TRADE_AMEND": {"entry_price", "planned_stop_price", "planned_tp_price"},
+    "TRADE_PARTIAL_CLOSE": {"exit_price", "quantity_base", "realized_pnl_usdt", "fees_usdt", "funding_usdt"},
+    "TRADE_CLOSE": {"exit_price", "quantity_base", "realized_pnl_usdt", "fees_usdt", "funding_usdt"},
+    "TRADE_NOTE": set(),
+}
 _ACTION_FIELDS = {
     "details": {"episode_id", "symbol"},
     **{action: {"episode_id", "note"} for action in _WATCH_ACTIONS},
-    "manual_journal": {"episode_id", "symbol", "journal_entry_id", "event_kind", "direction", "note"},
+    "manual_journal": {"episode_id", "symbol", "journal_entry_id", "event_kind", "direction", "note", "values"},
     "query": {"symbol"},
 }
 _CHOICES = (
@@ -78,11 +98,11 @@ class FeishuInteraction:
         self.memory = memory
         self.market_context = market_context
 
-    def _card(self, episode_id, symbol):
+    def _card(self, episode_id, symbol, *, before_ms=None):
         if (episode_id is None) == (symbol is None):
             raise BridgeError("REVIEW_SELECTOR_INVALID")
         if episode_id is not None:
-            rows = self.facade.episode_history(stable_id(episode_id, hashed=True), limit=1)
+            rows = self.facade.episode_history(stable_id(episode_id, hashed=True), limit=1, before_ms=before_ms)
         else:
             if not is_symbol(symbol):
                 raise BridgeError("REVIEW_SELECTOR_INVALID")
@@ -152,15 +172,44 @@ class FeishuInteraction:
             refs["market"] = [stable_id(card["card_id"], hashed=True) for card in self.facade.latest_cards(symbol)]
         return contexts, refs
 
-    def handle(self, origin, request, *, human_text=None):
+    def handle_callback(self, origin, payload, *, signing_key):
+        """Consume a card action from the gateway's verified callback origin."""
         authorize(origin, self.policy)
+        if (type(payload) is not dict or payload.keys() != {"action", "episode_id", "card_id", "action_id"}
+                or type(payload["action"]) is not str or payload["action"] not in REVIEW_BUTTONS):
+            raise BridgeError("REVIEW_CALLBACK_INVALID")
+        action_id = stable_id(payload["action_id"], hashed=True)
+        card_id = stable_id(payload["card_id"], hashed=True)
+        episode_id = stable_id(payload["episode_id"], hashed=True)
+        expected = review_action_id({"action": payload["action"], "card_id": card_id, "episode_id": episode_id},
+                                    chat_id=origin.chat_id, sender_open_id=origin.sender_open_id,
+                                    signing_key=signing_key)
+        if not hmac.compare_digest(action_id, expected):
+            raise BridgeError("REVIEW_CALLBACK_AUDIENCE_INVALID")
+        card = self.facade.card_detail(card_id)
+        episode = card.get("episode") or {}
+        expiry, evaluated = episode.get("expires_at_ms"), card.get("evaluated_ms")
+        if (card.get("card_id") != card_id or card.get("episode_id") != episode_id
+                or episode.get("episode_id") != episode_id or card.get("market_status") not in ("WATCH", "EXECUTABLE")
+                or type(expiry) is not int or type(evaluated) is not int
+                or not evaluated <= origin.time_ms < expiry):
+            raise BridgeError("REVIEW_CALLBACK_CARD_INVALID")
+        return self._handle(origin, {"action": payload["action"], "episode_id": episode_id},
+                            request_id=action_id, bound_card=card)
+
+    def handle(self, origin, request, *, human_text=None):
+        """Consume a text command using the gateway's authenticated human origin."""
+        authorize(origin, self.policy)
+        request_id = digest(["feishu-request", origin.chat_id, origin.message_id])
+        return self._handle(origin, request, request_id=request_id, human_text=human_text)
+
+    def _handle(self, origin, request, *, request_id, human_text=None, bound_card=None):
         if type(request) is not dict:
             raise BridgeError("REVIEW_REQUEST_INVALID")
         action = request.get("action")
         if type(action) is not str or action not in _ACTION_FIELDS or request.keys() - ({"action"} | _ACTION_FIELDS[action]):
             raise BridgeError("REVIEW_REQUEST_INVALID")
         actor = "human:" + digest(["feishu-human", origin.sender_open_id])
-        request_id = digest(["feishu-request", origin.chat_id, origin.message_id])
         episode_id, symbol = request.get("episode_id"), request.get("symbol")
         if action == "query":
             data, refs = self.build_review_context(human_text, symbol=symbol)
@@ -168,9 +217,9 @@ class FeishuInteraction:
             _explicit_action(human_text, request)
             data, refs = self._journal_entry(request, actor, request_id, origin.time_ms)
         else:
-            if action in _WATCH_ACTIONS:
+            if action in _WATCH_ACTIONS and bound_card is None:
                 _explicit_action(human_text, request)
-            card = self._card(episode_id, symbol)
+            card = bound_card if bound_card is not None else self._card(episode_id, symbol)
             assessment, advisory, advisory_public = self.watchlist.details(card)
             refs = {"source_card_id": card["card_id"], "episode_id": card["episode_id"],
                     "assessment_id": assessment.assessment_id if assessment is not None else None,
@@ -187,11 +236,7 @@ class FeishuInteraction:
                     refs["event_id"] = advisory.event_id
                     refs["source_publication_sha256"] = advisory.source_publication_sha256
             else:
-                entry = self.watchlist.transition(
-                    episode_id=card["episode_id"], symbol=card["symbol"], source_card_id=card["card_id"],
-                    assessment_id=refs["assessment_id"], state=_WATCH_ACTIONS[action], actor_principal=actor,
-                    idempotency_key=request_id, note=request.get("note", ""), now_ms=origin.time_ms,
-                )
+                entry = self._watch_entry(request, card, actor, request_id, origin.time_ms, refs["assessment_id"])
                 data = _watch_row(entry)
                 refs |= {"source_card_id": entry.source_card_id, "assessment_id": entry.assessment_id}
                 if entry.source_card_id != card["card_id"]:
@@ -208,13 +253,46 @@ class FeishuInteraction:
                 "request_id": request_id, "source_refs": public_review_payload(refs, source_ids=source_ids),
                 "data": public_review_payload(data, source_ids=source_ids)}
 
+    def _watch_entry(self, request, card, actor, request_id, time_ms, assessment_id):
+        episode_id = card["episode_id"]
+        state = _WATCH_ACTIONS[request["action"]]
+        note = private_text(request.get("note", ""))
+        fingerprint = digest([episode_id, state, note])
+        path = self.watchlist.path.with_name("feishu_ingress.sqlite")
+        # Serialize ingress ordering even when Watchlist collapses a same-state action.
+        # The watchlist's own request receipt makes a retry safe if this commit fails after its write.
+        with review_db(path, _INGRESS_APP_ID, schema=_INGRESS_SCHEMA) as db:
+            prior = db.execute("SELECT actor, fingerprint FROM watch_actions WHERE request_id=?", (request_id,)).fetchone()
+            if prior is not None and (prior["actor"], prior["fingerprint"]) != (actor, fingerprint):
+                raise BridgeError("REVIEW_ACTION_IDENTITY_MISMATCH")
+            if prior is None:
+                latest = db.execute("SELECT MAX(origin_ms) FROM watch_actions WHERE episode_id=?", (episode_id,)).fetchone()[0]
+                if latest is not None and time_ms <= latest:
+                    raise BridgeError("WATCHLIST_TRANSITION_STALE")
+            entry = self.watchlist.transition(
+                episode_id=episode_id, symbol=card["symbol"], source_card_id=card["card_id"],
+                assessment_id=assessment_id, state=state, actor_principal=actor, idempotency_key=request_id,
+                note=note, now_ms=time_ms,
+            )
+            if prior is None:
+                db.execute("INSERT INTO watch_actions VALUES (?,?,?,?,?)",
+                           (request_id, actor, fingerprint, episode_id, time_ms))
+            return entry
+
     def _journal_entry(self, request, actor, request_id, time_ms):
         event_kind = request.get("event_kind")
-        if event_kind not in ("TRADE_OPEN", "TRADE_NOTE"):
+        if type(event_kind) is not str or event_kind not in _JOURNAL_FIELDS:
+            raise BridgeError("REVIEW_JOURNAL_ACTION_INVALID")
+        values = request.get("values", {})
+        if type(values) is not dict or values.keys() - _JOURNAL_FIELDS[event_kind]:
+            raise BridgeError("REVIEW_JOURNAL_ACTION_INVALID")
+        if event_kind == "TRADE_AMEND" and not any(value is not None for value in values.values()):
+            raise BridgeError("REVIEW_JOURNAL_ACTION_INVALID")
+        if event_kind in ("TRADE_ADD", "TRADE_PARTIAL_CLOSE") and values.get("quantity_base") is None:
             raise BridgeError("REVIEW_JOURNAL_ACTION_INVALID")
         journal_id = stable_id(private_text(request.get("journal_entry_id"), limit=30))
         episode_id, symbol = request.get("episode_id"), request.get("symbol")
-        card = self._card(episode_id, None) if episode_id is not None else None
+        card = self._card(episode_id, None, before_ms=time_ms + 1) if episode_id is not None else None
         if card is not None:
             if symbol is not None and symbol != card["symbol"]:
                 raise BridgeError("REVIEW_SELECTOR_INVALID")
@@ -227,6 +305,7 @@ class FeishuInteraction:
             symbol=symbol, direction=request.get("direction"), reported_venue_ms=time_ms, recorded_wall_ms=time_ms,
             linkage_type="CONTEXT_ONLY" if card is not None else "NO_CARD_DISCRETIONARY",
             linked_card_id=card["card_id"] if card is not None else None, note=note,
+            human_lifecycle=True, **values,
         )
         return (
             {"journal_entry_id": entry["trade_id"], "event_kind": entry["event_kind"], "provenance": PROVENANCE,

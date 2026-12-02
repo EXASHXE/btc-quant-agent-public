@@ -162,7 +162,10 @@ def test_message_post_is_never_retried(private_state, write_card, feishu_sender_
         sender = FeishuSender(AgentFacade(private_state))
         for _ in range(2):
             status = sender.send(card["card_id"], live_feishu=True)
-            assert status == {"status": expected, "card_id": card["card_id"]}
+            receipt = {"status": expected, "card_id": card["card_id"]}
+            if expected == "UNKNOWN_DELIVERY":
+                receipt |= {"delivery_status": "NOT_SENT", "confirmation_status": "AMBIGUOUS"}
+            assert status == receipt
     assert len(calls) == 2
     captured = capsys.readouterr()
     outbox = Outbox(private_state)
@@ -208,7 +211,8 @@ def test_atomic_claim_fences_second_writer_and_crash_resume(private_state):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(outbox.claim, [key, key]))
     assert results.count(None) == 1
-    pending = {"status": "UNKNOWN_DELIVERY", "card_id": "card1"}
+    pending = {"status": "UNKNOWN_DELIVERY", "card_id": "card1",
+               "delivery_status": "NOT_SENT", "confirmation_status": "AMBIGUOUS"}
     assert pending in results
     reopened = Outbox(private_state)
     assert reopened.prior_result(key) == reopened.claim(key) == pending

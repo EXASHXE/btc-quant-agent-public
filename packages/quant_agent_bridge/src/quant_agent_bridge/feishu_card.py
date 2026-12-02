@@ -1,9 +1,11 @@
 """Deterministically render an exact Core card as Simplified Chinese Feishu JSON."""
 
+import hmac
 import re
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 
+from quant_core.model import encode
 from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GUARDIAN_DISCLAIMER, GuardianAlertV1
 
 from .candidate_events import require_event_card_binding
@@ -13,6 +15,8 @@ from .event_advisory import (
 )
 from .review_privacy import redact_untrusted_text
 from .facade import BridgeError, card_evidence, positive_timestamp, source_as_of
+from .hermes_adapter import HOME_CHAT, OPEN_ID
+from .review_privacy import stable_id
 
 UTC8 = timezone(timedelta(hours=8))
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -657,6 +661,42 @@ def render_event_advisory_v2(event, advisory: EventAdvisoryV2 | None):
         },
         "elements": elements,
     }
+
+
+REVIEW_BUTTONS = {
+    "details": "详情", "track": "跟踪", "skip": "跳过", "intended_action": "记录行动意向",
+}
+
+
+def review_action_id(payload, *, chat_id, sender_open_id, signing_key):
+    """Bind a button to one authenticated principal and chat without exposing either ID."""
+    if (type(signing_key) is not bytes or len(signing_key) < 32 or chat_id != HOME_CHAT
+            or type(sender_open_id) is not str or OPEN_ID.fullmatch(sender_open_id) is None):
+        raise BridgeError("REVIEW_CALLBACK_AUDIENCE_INVALID")
+    return hmac.digest(signing_key, encode(["QUANT_FEISHU_ACTION_V1", chat_id, sender_open_id, payload]).encode(),
+                       "sha256").hex()
+
+
+def with_review_buttons(rendered, card, *, chat_id, sender_open_id, signing_key):
+    """Attach opt-in human review actions to the existing deterministic render."""
+    episode = card.get("episode")
+    if (type(episode) is not dict or card.get("market_status") not in ("WATCH", "EXECUTABLE")
+            or not positive_timestamp(episode.get("expires_at_ms"))
+            or not positive_timestamp(card.get("evaluated_ms"))
+            or card["evaluated_ms"] >= episode["expires_at_ms"]):
+        raise BridgeError("REVIEW_CALLBACK_CARD_INVALID")
+    binding = {
+        "episode_id": stable_id(episode.get("episode_id"), hashed=True),
+        "card_id": stable_id(card.get("card_id"), hashed=True),
+    }
+    actions = []
+    for action, label in REVIEW_BUTTONS.items():
+        payload = binding | {"action": action}
+        action_id = review_action_id(payload, chat_id=chat_id, sender_open_id=sender_open_id,
+                                     signing_key=signing_key)
+        actions.append({"tag": "button", "text": {"tag": "plain_text", "content": label},
+                        "type": "default", "value": payload | {"action_id": action_id}})
+    return rendered | {"elements": [*rendered["elements"], {"tag": "action", "actions": actions}]}
 
 
 def render_event_cards_v2(
