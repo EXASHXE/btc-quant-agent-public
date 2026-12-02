@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from itertools import pairwise
+from time import time_ns
 from types import MappingProxyType
 
 from ._common import (
@@ -23,9 +24,31 @@ from ._common import (
 )
 from .causal import round_grid
 from .costs import CostModel, fill
-from .interfaces import ExitPlan, Target, TradeIntent, TrailingRule
+from .exit_contract import ExitContract, common_stop_wrapper_hash
+from .exp0_admission import (
+    ENTRY_AXIS,
+    RESULT_DOMAIN,
+    SYNTHETIC_SCOPE,
+    TIME_CAP_AXIS,
+    AdmissionTrust,
+    _load_tape,
+    _object,
+    domain_digest,
+    public_key_bytes,
+    sign_envelope,
+    verify_admission,
+    verify_envelope,
+)
+from .interfaces import Decision, ExitPlan, Strategy, Target, TradeIntent, TrailingRule
 from .metrics import calculate_metrics
-from .simulator import SimulationConfig, SimulationResult, Simulator, Trade
+from .simulator import (
+    NEXT_BAR_OPEN,
+    PreparedSignals,
+    SimulationConfig,
+    SimulationResult,
+    Simulator,
+    Trade,
+)
 from .validation import SplitConfig, ValidationPlan, guard_research_window, split_chronologically
 
 MULTI_HORIZON_REPLAY_SCHEMA = "QUANT_RESEARCH_MULTI_HORIZON_REPLAY_V1"
@@ -1139,3 +1162,373 @@ class MultiHorizonReplayEngine:
                 ),
             }
         )
+
+
+@dataclass(frozen=True, slots=True)
+class Exp0Arm:
+    """An implementation installed in the trusted runner, before any request is admitted."""
+
+    strategy_factory: Callable[[], Strategy]
+    exit_contract: ExitContract
+    risk_hold_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class SignedExp0Replay:
+    result: SimulationResult
+    provenance: bytes
+
+
+def exp0_scenario_hash(config, risk_hold_ms):
+    return domain_digest("QUANT/EXP0/SCENARIO/V1", {
+        "config": config,
+        "entry_wrapper_sha256": common_stop_wrapper_hash(risk_hold_ms),
+        "funding": "SIGNED_SETTLEMENT_WITH_PER_CROSSING_ADVERSE_ONLY_RECONCILIATION",
+        "mark": "SETTLEMENT_MARK_OR_DECLARED_LAST_CLOSED_5M_PROXY",
+        "max_observed_delay_ms": 0,
+        "planned_exclusions": "COMMON_RIGHT_BOUNDARY_GUARD",
+        "instrument_rules": "VERIFIED_TICK_AND_LOT",
+        "fill_model": "OHLC_NEXT_OPEN_WITH_ADVERSE_FRICTION",
+    })
+
+
+def _decision_grid_hash(result):
+    grid = {
+        (row.decision_ms, row.symbol,
+         row.code if row.code in {"EXP0_MISSING_EXECUTION_BAR", "EXP0_BOUNDARY_EXCLUDED"}
+         else "SCHEDULED")
+        for row in result.decisions
+    }
+    return domain_digest("QUANT/EXP0/OPPORTUNITY_GRID/V1", sorted(grid))
+
+
+def _replay_evidence_state(result):
+    missing_inputs = any(
+        row.code in {"EXP0_MISSING_EXECUTION_BAR", "EXP0_INPUT_UNAVAILABLE", "DATA_GAP", "FEATURE_WARMUP"}
+        for row in result.decisions
+    )
+    censored = (
+        missing_inputs or any(row.missing_bars for row in result.execution_coverage)
+        or result.data_gap_count or result.censored_entry_count
+        or any(trade.exits[-1].reason == "WINDOW_END" for trade in result.trades)
+    )
+    if censored:
+        return "UNAVAILABLE_OR_CENSORED_EVIDENCE"
+    if result.trades:
+        return "OBSERVED_TRADES_COMPLETE"
+    if not any(row.code not in {"EXP0_BOUNDARY_EXCLUDED", "EXP0_UNSCHEDULED_ENTRY_POLICY"}
+               for row in result.decisions):
+        return "UNAVAILABLE_OR_CENSORED_EVIDENCE"
+    return "VERIFIED_NO_ENTRY"
+
+
+def frozen_entry_receipt_hash(result):
+    """Bind the full pre-exit entry ledger and initial fills, including fixed R0."""
+    intents = [
+        [row.intent.entry, row.intent.entry_invalidation_price, row.intent.exit.hard_stop,
+         row.intent.exit.risk_per_base]
+        for row in result.decisions if row.intent is not None
+    ]
+    receipts = sorted(
+        ((trade.intent.entry.symbol, trade.intent.entry.decision_ms, trade.intent.entry.direction,
+          trade.opened, trade.intent.exit.hard_stop, trade.initial_risk)
+         for trade in result.trades),
+        key=lambda row: row[:3],
+    )
+    return domain_digest("QUANT/EXP0/ENTRY_RECEIPTS/V1", {
+        "grid": _decision_grid_hash(result), "intents": intents, "receipts": receipts,
+    })
+
+
+class _Exp0Simulator(Simulator):
+    """Pinned simulator with the signed lot filter applied at the single entry path."""
+
+    def __init__(self, config, filters):
+        super().__init__(config, censor_window_entries=True)
+        self.filters = filters
+
+    def _enter(self, intent, bar, *, at_open):
+        position = super()._enter(intent, bar, at_open=at_open)
+        if position is None:
+            return None
+        opened = position.opened
+        lot = decimal(self.filters[intent.entry.symbol]["lot"])
+        quantity = round_grid(opened.quantity, lot, up=False)
+        if quantity <= ZERO:
+            return None
+        position.opened = fill(
+            self.config.costs, time_ms=opened.time_ms, sign=intent.entry.sign,
+            quantity=quantity, reference_price=opened.reference_price, reason="ENTRY", entry=True,
+        )
+        position.remaining = quantity
+        return position
+
+
+class Exp0ReplayRunner:
+    """Offline synthetic runner. Provision its pins, key and factory registry independently."""
+
+    def __init__(
+        self, trust: AdmissionTrust, runner_private_key: bytes, arms: Mapping[str, Exp0Arm],
+        *, clock_ms: Callable[[], int] = lambda: time_ns() // 1_000_000,
+    ):
+        if public_key_bytes(runner_private_key) != trust.runner_key:
+            raise ResearchError("Runner signing key differs from the pinned verification key")
+        self._trust = trust
+        self._signing_key = runner_private_key
+        self._arms = MappingProxyType(dict(arms))
+        self._clock_ms = clock_ms
+
+    @exact
+    def replay(self, *, envelope: bytes, manifest: bytes, partition_plan: bytes,
+               arm_id: str, config: SimulationConfig) -> SignedExp0Replay:
+        """Admit bytes and rebuild decisions internally. No caller tapes or prepared signals enter."""
+        now = self._clock_ms()
+        admission = verify_admission(self._trust, envelope, manifest, partition_plan, now_ms=now)
+        body, plan = admission.body, admission.plan
+        if arm_id not in body["arms"] or body["arms"].keys() - self._arms.keys():
+            raise ResearchError("Arm is absent from the signed and installed registries")
+        if (
+            (config.start_ms, config.end_ms) != (plan["start_ms"], plan["end_ms"])
+            or config.execution_mode != NEXT_BAR_OPEN
+        ):
+            raise ResearchError("Replay clock or evaluation interval differs from signed EXP-0 scope")
+        installed = {name: self._arms[name] for name in body["arms"]}
+        exit_only = {
+            name for pair in body["comparisons"] if pair["axis"] != ENTRY_AXIS
+            for name in (pair["anchor"], pair["candidate"])
+        }
+        required_guard = max((
+            max(arm.exit_contract.max_hold_ms, 48 * HOUR if name in exit_only else 0)
+            for name, arm in installed.items()
+        ))
+        width = FRAMES["5m"]
+        if plan["guard_ms"] < ((required_guard + width - 1) // width
+                              + config.entry_delay_bars) * width:
+            raise ResearchError("Signed boundary guard is shorter than the compared arms require")
+        for name, arm in installed.items():
+            expected = body["arms"][name]
+            arm.exit_contract.require_supported(config.costs, config.start_ms, config.end_ms)
+            if (
+                type(arm.risk_hold_ms) is not int or not 0 < arm.risk_hold_ms <= plan["guard_ms"]
+                or exp0_scenario_hash(config, arm.risk_hold_ms) != body["scenario_sha256"]
+                or common_stop_wrapper_hash(arm.risk_hold_ms) != expected["wrapper_sha256"]
+                or arm.exit_contract.contract_hash != expected["exit_sha256"]
+                or arm.strategy_factory().spec.spec_hash != expected["spec_sha256"]
+                or (name in exit_only) != (expected["frozen_entry_sha256"] is not None)
+            ):
+                raise ResearchError("Installed arm or execution scenario differs from signed scope")
+        for pair in body["comparisons"]:
+            left, right = (body["arms"][pair[key]] for key in ("anchor", "candidate"))
+            if pair["axis"] == ENTRY_AXIS:
+                valid = left["exit_sha256"] == right["exit_sha256"] and not (
+                    {pair["anchor"], pair["candidate"]} & exit_only
+                )
+            else:
+                a, b = (installed[pair[key]].exit_contract for key in ("anchor", "candidate"))
+                valid = (
+                    left["spec_sha256"] == right["spec_sha256"]
+                    and left["frozen_entry_sha256"] == right["frozen_entry_sha256"]
+                    and a.contract_hash != b.contract_hash
+                    and a.targets[0] == b.targets[0]
+                    and (pair["axis"] != TIME_CAP_AXIS
+                         or (a.max_hold_ms != b.max_hold_ms and a.time_cap_hash == b.time_cap_hash))
+                )
+            if not valid:
+                raise ResearchError("Signed comparison changes undeclared inputs or entry eligibility")
+        required_frames = {"5m", "4h"}
+        for arm in installed.values():
+            required_frames.update(frame for frame, count in arm.strategy_factory().spec.warmup_bars.items()
+                                   if frame in FRAMES and count > 0)
+            if arm.exit_contract.trail is not None:
+                required_frames.add(arm.exit_contract.trail.frame)
+        available_bars = {(row["symbol"], row["frame"]) for row in admission.manifest["series"]
+                          if row["class"] == "BAR"}
+        if any((symbol, frame) not in available_bars
+               for symbol in plan["symbols"] for frame in required_frames):
+            raise ResearchError("Required feature or trailing series is absent from the signed manifest")
+
+        verified = _load_tape(self._trust, admission)
+        arm = installed[arm_id]
+        signed_arm = body["arms"][arm_id]
+        prepared = self._prepare(verified, arm, signed_arm["spec_sha256"], config)
+        simulator = _Exp0Simulator(config, verified.filters)
+        if arm_id in exit_only:
+            result = self._replay_frozen_episodes(simulator, verified.markets, prepared)
+        else:
+            result = simulator.run(verified.markets, prepared=prepared)
+        receipts = frozen_entry_receipt_hash(result)
+        if arm_id in exit_only and receipts != signed_arm["frozen_entry_sha256"]:
+            raise ResearchError("Replay did not reproduce the frozen entry receipts")
+        provenance = {
+            "schema": "EXP0_RESULT_V1",
+            "scope": SYNTHETIC_SCOPE,
+            "runner_id": self._trust.runner_id,
+            "admission_id": body["admission_id"],
+            "admission_sha256": admission.digest,
+            "issued_ms": now,
+            "valid_from_ms": body["valid_from_ms"],
+            "valid_until_ms": body["valid_until_ms"],
+            "manifest_sha256": body["manifest_sha256"],
+            "plan_sha256": body["partition_plan_sha256"],
+            "tape_sha256": verified.tape_root,
+            "source_commit": body["source_commit"],
+            "build_digest": body["build_digest"],
+            "fidelity": body["fidelity"],
+            "cutoff": body["cutoff"],
+            "scenario_sha256": body["scenario_sha256"],
+            "plan": plan,
+            "arm_id": arm_id,
+            "arm": signed_arm,
+            "comparisons": body["comparisons"],
+            "max_hold_ms": arm.exit_contract.max_hold_ms,
+            "risk_hold_ms": arm.risk_hold_ms,
+            "time_cap_sha256": arm.exit_contract.time_cap_hash,
+            "receipts_sha256": receipts,
+            "grid_sha256": _decision_grid_hash(result),
+            "evidence_state": _replay_evidence_state(result),
+            "result_sha256": domain_digest("QUANT/EXP0/REPLAY_CONTENT/V1", result),
+        }
+        return SignedExp0Replay(result, sign_envelope(RESULT_DOMAIN, provenance, self._signing_key))
+
+    @staticmethod
+    def _prepare(verified, arm, spec_hash, config):
+        plan = verified.admission.plan
+        exclusions = frozenset(plan["excluded_decision_ms"])
+        width = FRAMES["5m"]
+        ledger = []
+        for tape in verified.markets:
+            strategy = arm.strategy_factory()
+            if strategy.spec.spec_hash != spec_hash:
+                raise ResearchError("Strategy spec changed during preparation")
+            strategy.reset(tape.symbol)
+            warmup = dict(strategy.spec.warmup_bars)
+            warmup["4h"] = max(warmup.get("4h", 0), arm.exit_contract.stop.lookback)
+            warmup["5m"] = max(warmup.get("5m", 0), 1)
+            warmup["funding"] = max(warmup.get("funding", 0), 3)
+            accepts = getattr(strategy, "accepts_decision_time", lambda _: True)
+            available = {bar.close_ms for bar in tape.execution_bars(config.start_ms, config.end_ms)}
+            for cut in range(config.start_ms, config.end_ms, width):
+                if cut in exclusions:
+                    decision = Decision(tape.symbol, cut, "EXP0_BOUNDARY_EXCLUDED", ())
+                elif cut not in available:
+                    strategy.reset(tape.symbol)
+                    decision = Decision(tape.symbol, cut, "EXP0_MISSING_EXECUTION_BAR", ())
+                elif not accepts(cut):
+                    decision = Decision(tape.symbol, cut, "EXP0_UNSCHEDULED_ENTRY_POLICY", ())
+                else:
+                    ledger.extend(Exp0ReplayRunner._prepare_cut(
+                        tape, cut, strategy, warmup, arm, config, verified.filters[tape.symbol],
+                    ))
+                    continue
+                ledger.append(decision)
+        trail = arm.exit_contract.trail
+        trail_history = MappingProxyType({} if trail is None else {trail.frame: trail.lookback})
+        return PreparedSignals(
+            config.start_ms, config.end_ms, plan["symbols"], spec_hash,
+            tuple(sorted(ledger, key=lambda row: (row.decision_ms, row.symbol))), trail_history,
+        )
+
+    @staticmethod
+    def _prepare_cut(tape, cut, strategy, warmup, arm, config, filters):
+        market = tape.slice(cut, limit=max(warmup.values()))
+        if any(
+            len(market.funding if frame == "funding" else market.oi if frame == "oi"
+                 else market.bars.get(frame, ())) < count
+            for frame, count in warmup.items()
+        ):
+            return (Decision(tape.symbol, cut, "EXP0_INPUT_UNAVAILABLE", ("FEATURE_WARMUP",)),)
+        market = tape.slice(cut, warmup_bars=warmup)
+        for frame, count in warmup.items():
+            if frame in FRAMES and count > 0:
+                bars = market.bars[frame]
+                width = FRAMES[frame]
+                expected_last = cut // width * width
+                if any(bar.close_ms != expected_last - index * width
+                       for index, bar in enumerate(reversed(bars))):
+                    strategy.reset(tape.symbol)
+                    return (Decision(tape.symbol, cut, "EXP0_INPUT_UNAVAILABLE", (f"DATA_GAP:{frame}",)),)
+        current = market.funding[-1]
+        cadence = current.interval_hours * HOUR
+        if cut - current.event_ms >= cadence or any(
+            row.event_ms != current.event_ms - i * cadence
+            for i, row in enumerate(reversed(market.funding))
+        ):
+            return (Decision(tape.symbol, cut, "EXP0_INPUT_UNAVAILABLE", ("FUNDING_GAP_OR_STALE",)),)
+        decisions = tuple(strategy.evaluate(market))
+        if not decisions:
+            return (Decision(tape.symbol, cut, "EXP0_NO_INTENT"),)
+        if sum(decision.intent is not None for decision in decisions) > 1:
+            raise ResearchError("EXP-0 accepts at most one intent at each symbol decision cut")
+        rebuilt = []
+        for decision in decisions:
+            Simulator._verify_decision(decision, tape.symbol, cut)
+            if (decision.code == "EXECUTABLE") != (decision.intent is not None):
+                raise ResearchError("Executable decision and strategy selection disagree")
+            if decision.intent is not None:
+                decision = replace(decision, intent=arm.exit_contract.materialize(
+                    decision.intent, market, filters, config.costs, risk_hold_ms=arm.risk_hold_ms,
+                ))
+            rebuilt.append(decision)
+        return tuple(rebuilt)
+
+    @staticmethod
+    def _replay_frozen_episodes(simulator, markets, prepared):
+        # Replay the same immutable intent grid without each leg's portfolio occupancy.
+        coverage = simulator.run(markets, prepared=replace(prepared, decisions=()))
+        by_symbol = {market.symbol: market for market in markets}
+        episodes = (
+            simulator.run(
+                (by_symbol[decision.symbol],),
+                prepared=replace(prepared, symbols=(decision.symbol,), decisions=(decision,)),
+            )
+            for decision in prepared.decisions if decision.intent is not None
+        )
+        trades = []
+        ambiguous = canceled = censored = 0
+        for episode in episodes:
+            trades.extend(episode.trades)
+            ambiguous += episode.ambiguous_intrabar_count
+            canceled += episode.canceled_entry_count
+            censored += episode.censored_entry_count
+        return replace(
+            coverage, decisions=prepared.decisions,
+            trades=tuple(sorted(trades, key=lambda t: (t.closed_ms, t.intent.entry.symbol,
+                                                       t.opened.time_ms))),
+            ambiguous_intrabar_count=ambiguous, canceled_entry_count=canceled,
+            censored_entry_count=censored,
+        )
+
+
+def verify_exp0_replay(item: SignedExp0Replay, trust: AdmissionTrust) -> dict:
+    """Check runner authority and the complete in-memory replay before reading outcome values."""
+    if type(item) is not SignedExp0Replay or type(item.result) is not SimulationResult:
+        raise ResearchError("Unsigned EXP-0 replay result")
+    body = verify_envelope(RESULT_DOMAIN, item.provenance, trust.runner_key)
+    _object(body, ("schema", "scope", "runner_id", "admission_id", "admission_sha256",
+                   "issued_ms", "valid_from_ms", "valid_until_ms", "manifest_sha256",
+                   "plan_sha256", "tape_sha256", "source_commit", "build_digest", "fidelity",
+                   "cutoff", "scenario_sha256", "plan", "arm_id", "arm", "comparisons",
+                   "max_hold_ms", "risk_hold_ms", "time_cap_sha256", "receipts_sha256",
+                   "grid_sha256", "evidence_state", "result_sha256"))
+    result = item.result
+    if (
+        (body["schema"], body["scope"], body["runner_id"], body["source_commit"], body["build_digest"],
+         body["fidelity"], body["plan"]["holdout_seal"], body["plan"]["holdout_start_ms"])
+        != ("EXP0_RESULT_V1", SYNTHETIC_SCOPE, trust.runner_id, trust.source_commit,
+            trust.build_digest, REPLAY_FIDELITY_BAR_MODELED, trust.holdout_seal, trust.holdout_start_ms)
+        or body["admission_id"] in trust.revoked_admissions
+        or not body["valid_from_ms"] <= body["issued_ms"] < body["valid_until_ms"]
+        or body["arm"]["spec_sha256"] != result.spec_hash
+        or body["scenario_sha256"] != exp0_scenario_hash(result.config, body["risk_hold_ms"])
+        or body["arm"]["wrapper_sha256"] != common_stop_wrapper_hash(body["risk_hold_ms"])
+        or any(row.intent.exit.max_hold_ms != body["max_hold_ms"]
+               for row in result.decisions if row.intent is not None)
+        or (body["plan"]["start_ms"], body["plan"]["end_ms"], tuple(body["plan"]["symbols"]))
+        != (result.config.start_ms, result.config.end_ms, result.symbols)
+        or body["result_sha256"] != domain_digest("QUANT/EXP0/REPLAY_CONTENT/V1", result)
+        or body["grid_sha256"] != _decision_grid_hash(result)
+        or body["receipts_sha256"] != frozen_entry_receipt_hash(result)
+        or body["evidence_state"] != _replay_evidence_state(result)
+    ):
+        raise ResearchError("Replay content or authority differs from signed EXP-0 provenance")
+    return body

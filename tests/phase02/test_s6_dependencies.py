@@ -52,7 +52,7 @@ V11_TRANSPORT_SHA256 = {
 V11_CORE_SHA256 = {
     "account_context.py": "0caf0be19c5cee4650529ea712d68c738835f242ceeef3a4deeb4db927afd168",
     "collector.py": "a25dc615628a21241048c8656b2d30f8a6b05ae030d7fad4cff8f5d140585424",
-    "admission.py": "02394be0aa3d0ab1c3cb9b69c8204edc91ca054af43a95a3c5612f9ea0675811",
+    "admission.py": "f5cb8e8ea7131ebd020ff3d80ea51cbc70ba1c6f346fdfc6504e81001170d6df",
     "cli.py": "60090455545d530ae8dd3544475da4ff2c9a7f5491f8a1e9e7493af9d6f0f099",
 }
 
@@ -69,12 +69,12 @@ V12_CORE_SHA256 = {
     "regime_router.py": "b2fae9df653ddd7c88a728a2c2a56ff32396a8c37bb2450664ce4b17ed751f8b",
     "shadow_strategies.py": "bc6f6164cc4ba80c63caea609a63a44d9cd9e5fbfd565b91575822c49ad7ebd4",
     "strategy_catalog.py": "080d23caae9b9836e12758ccd5c8977510cc3a3e20719da4719f90680ec70209",
-    "strategy_runtime.py": "7ea9208d14d1eadb5bb47929b58031d8081e1efef623dd4506e9744b7d5c12b1",
+    "strategy_runtime.py": "83deb0c6047dc5ffd8bd8ff15897f666a4d7d472941f55ffdb14904ba102fb33",
 }
 
 V13_W1_CORE_SHA256 = {
     "multi_horizon_strategies.py": "e12dc52f832889ddf963370414b32fc891fe467f7202d720d2d56709a267c35e",
-    "plan_manifest.py": "e2e4580497214c472e246ca76f8bfee848b5795fd627a7d7c25544db693860a3",
+    "plan_manifest.py": "79bd3cb2d969f4e4eaf85241658c253eae872e305aa3845f96661d3872a1766f",
     "regime_router_v2.py": "6e0f98b57b0075e5d13b8612b0450cd6076bfeb7b3e07250bfe9c481d095d63c",
 }
 
@@ -95,10 +95,10 @@ V13_W2_SOURCE_SHA256 = {
     "packages/quant_core/src/quant_core/radar_runtime.py": "635763c05cfbaf0db38e069e838056d63f7750c6d944cd1a19d24aa5ac9a42bf",
     "packages/quant_core/src/quant_core/radar_snapshot.py": "7fb7e806b5ee954c04ca00760d936f36b4db678e88f5a5107050923a2692cc8c",
     "packages/quant_agent_bridge/src/quant_agent_bridge/advisory_policy.py": "8b9b38ff3fb15a2f16ed7a56e531f8c4298c20fae1466d1d646ff164f6ebd881",
-    "packages/quant_research/src/quant_research/attribution_diagnostics.py": "fa50d741700a375e0c8d9800f91e7579cdf88f4e6667768a228b4ebf0dd79b61",
-    "packages/quant_research/src/quant_research/multi_horizon_replay.py": "065c5a3bccb5166e1001eebb1e671590a9426eefc8866c10f980977af94f9505",
+    "packages/quant_research/src/quant_research/attribution_diagnostics.py": "0c3617e2ed574fe97365e58fafa54f6b458c4dba40fe10ad138919e10defa1d1",
+    "packages/quant_research/src/quant_research/multi_horizon_replay.py": "dc8fd0d280c9e4df6a9e8765a3403f2ba9f707256ddf4977403dfcae2c5cde9b",
     "packages/quant_research/src/quant_research/simple_baseline.py": "5d6ba314de2e607eb1bd0e995c3c85cf5041cff844a3ef9ac977ba7eeb44d948",
-    "infrastructure/s6-radar/run_radar.py": "680aa27ccca8b70c2f9ad607983c5e5b4a7afdb3b9ddc455224e52f03ddf7d4c",
+    "infrastructure/s6-radar/run_radar.py": "d6b3dcee125d9868bcc2d0d805f9196b8ada6b2e836440c4448abf018c76f4d8",
     "infrastructure/s6-radar/horizon_advisory.py": "f2b9eeaa7b3c55317c7da53116286ec7d015ab255ee2bf8b8e9a4c6160dccaab",
     "infrastructure/s6-radar/bootstrap_daily_use.py": "b3cd86671ae2c1ecf27c8073955017b5b6b4ce1b397bc578f2435a839c0ccafc",
 }

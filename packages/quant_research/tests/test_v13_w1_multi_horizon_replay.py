@@ -1351,16 +1351,16 @@ def test_t3_f04_baseline_identity_preserved_and_common_horizon_attribution():
         == "HORIZON_CONFOUNDED_ENTRY_AND_EXIT_MIXED"
     )
 
-    # Comparing 12h candidate against matched 12h CommonHorizonDonchianComparator isolates entry mechanism.
+    # The unsigned 12h comparison has a common horizon with unverified exit equivalence.
     entry_iso = report["common_horizon_entry_attribution"]["INTRADAY_CAND"]
     assert entry_iso["comparator_id"].startswith(DONCHIAN_ATR_COMMON_HORIZON_PREFIX)
     iso_ha = entry_iso["comparison"]["horizon_attribution"]
     assert iso_ha["horizon_matched"] is True
-    assert iso_ha["exit_structure_matched"] is True
-    assert iso_ha["horizon_confounding_status"] == "COMMON_HORIZON_ENTRY_ISOLATED"
+    assert iso_ha["exit_structure_matched"] is None
+    assert iso_ha["horizon_confounding_status"] == "COMMON_HORIZON_EXIT_EQUIVALENCE_UNVERIFIED"
 
     md = render_attribution_markdown(report)
     assert "Common-Horizon Entry-Mechanism Attribution" in md
-    assert "COMMON_HORIZON_ENTRY_ISOLATED" in md
+    assert "COMMON_HORIZON_EXIT_EQUIVALENCE_UNVERIFIED" in md
 
 
