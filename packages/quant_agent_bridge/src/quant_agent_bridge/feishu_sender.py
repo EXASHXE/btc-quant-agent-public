@@ -29,17 +29,38 @@ from .event_advisory import EventAdvisoryV2, validate_event_advisory_v2
 from .facade import BridgeError, card_evidence, positive_timestamp, sha256_text, source_as_of
 from .feishu_card import (
     label_deterministic_fallback, render_card, render_event_advisory_v2, render_event_cards_v2,
-    render_guardian_alert_card,
+    render_guardian_alert_card, render_opportunity_candidate,
     with_review_buttons,
 )
 from .hermes_runs_client import FEISHU_CREDENTIAL_NAME, scoped_credential
-from .outbox import DeliveryKey, Outbox
+from .outbox import CardUpdateKey, CardUpdateOutbox, DeliveryKey, Outbox
 from .s9_publication import S9PublicationGate, build_dual_delivery_identity
+from .unified_opportunity_view import (
+    RENDER_MODE_DUAL_CARD,
+    RENDER_MODE_UNIFIED_PREMIUM_V4,
+    RENDER_MODES,
+)
 
 DEFAULT_BASE_URL = "https://open.feishu.cn"
 TOKEN_PATH = "/open-apis/auth/v3/tenant_access_token/internal"
 MESSAGES_PATH = "/open-apis/im/v1/messages"
+NATIVE_CARD_UPDATE_VERIFICATION_STATUS = "NOT_VERIFIED"
+NATIVE_CARD_UPDATE_DEFAULT_ENABLED = False
+PROPOSED_MESSAGE_UPDATE_PATH_TEMPLATE = "/open-apis/im/v1/messages/{message_id}"
 RECEIVER_TYPES = {"open_id", "chat_id", "user_id"}
+
+
+@dataclass(frozen=True, slots=True)
+class FeishuCardUpdateContractV1:
+    """Integration contract for Feishu in-place card updates (default-off, NOT_VERIFIED)."""
+
+    schema: str = "QUANT_FEISHU_CARD_UPDATE_CONTRACT_V1"
+    verification_status: str = NATIVE_CARD_UPDATE_VERIFICATION_STATUS
+    default_enabled: bool = NATIVE_CARD_UPDATE_DEFAULT_ENABLED
+    proposed_method: str = "PATCH"
+    proposed_path_template: str = PROPOSED_MESSAGE_UPDATE_PATH_TEMPLATE
+    requires_owner_live_verification: bool = True
+    offline_mock_transport_only: bool = True
 IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 TOKEN = re.compile(r"[A-Za-z0-9_.~+/=-]{1,4096}")
 RESPONSE_LIMIT = 65_536
@@ -373,8 +394,12 @@ class FeishuSender:
     def send_horizon_advisory(
         self, event, card, context, advisory, *, metadata, owner_policy, sizing,
         expected_receive_id, expected_config_sha256, authorized, clock_ms, deadline_ms,
+        render_mode=RENDER_MODE_DUAL_CARD, risk_policy=None, instrument_leverage=None,
+        atr_4h=None, exit_fractions=None, runner_note=None,
     ):
-        """Send bound Card A and optional verified Card B through the durable outbox."""
+        """Send bound Card A + Card B (default DUAL_CARD) or opt-in UNIFIED_PREMIUM_V4 via outbox."""
+        if render_mode not in RENDER_MODES:
+            raise BridgeError("INVALID_RENDER_MODE")
         if (event.source_lane != "PERSONAL_PUBLIC_MARKET_GENUINE"
                 or type(advisory) is not EventAdvisoryV2 or sizing.status != "OK"
                 or not sha256_text(expected_config_sha256)):
@@ -397,10 +422,42 @@ class FeishuSender:
             return current_config
 
         config = revalidate()
+        outbox = Outbox(self.facade.state)
+        if render_mode == RENDER_MODE_UNIFIED_PREMIUM_V4:
+            composed = render_opportunity_candidate(
+                card,
+                render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4,
+                market_context=context,
+                event=event,
+                advisory=advisory,
+                advisory_metadata=metadata,
+                authoritative_policy=owner_policy,
+                sizing=sizing,
+                risk_policy=risk_policy,
+                instrument_leverage=instrument_leverage,
+                atr_4h=atr_4h,
+                exit_fractions=exit_fractions,
+                runner_note=runner_note,
+                now_ms=clock_ms(),
+            )
+            unified_card = composed["card_unified"]
+            key = DeliveryKey(event.source_card_id, config.receive_id, digest(unified_card))
+            sent = self._send_rendered(
+                outbox, key, config, unified_card, revalidate, post_claim_revalidate=revalidate,
+            )
+            result = {
+                "card_id": event.source_card_id,
+                "render_mode": RENDER_MODE_UNIFIED_PREMIUM_V4,
+                "status": sent["status"],
+                "card_unified": outbox.delivery_state(key),
+            }
+            if "message_id" in sent:
+                result["message_id"] = sent["message_id"]
+            return result
+
         rendered = render_event_cards_v2(
             card, context, event, advisory=advisory, advisory_metadata=metadata, now_ms=clock_ms(),
         )
-        outbox = Outbox(self.facade.state)
         result = {"card_id": event.source_card_id}
         for component, identity in (("card_a", event.source_card_id), ("card_b", advisory.advisory_id)):
             if rendered[component] is None:
@@ -413,6 +470,141 @@ class FeishuSender:
             if sent["status"] not in {"SENT", "ALREADY_SENT"}:
                 break
         return result
+
+    def update_unified_card(
+        self,
+        *,
+        original_message_id: str,
+        revision: int,
+        card: dict,
+        market_context=None,
+        event=None,
+        advisory: EventAdvisoryV2 | None = None,
+        delivery_label: str | None = None,
+        advisory_metadata=None,
+        authoritative_policy=None,
+        sizing=None,
+        assessment=None,
+        risk_policy=None,
+        instrument_leverage=None,
+        atr_4h=None,
+        exit_fractions=None,
+        runner_note: str | None = None,
+        expected_receive_id: str,
+        expected_config_sha256: str,
+        authorized,
+        clock_ms,
+        deadline_ms: int | None = None,
+        enable_card_update: bool = NATIVE_CARD_UPDATE_DEFAULT_ENABLED,
+        update_transport=None,
+        is_historical_demo: bool = False,
+        stale_advisory_policy: str = "REJECT",
+    ) -> dict:
+        """Isolated, default-off original-message card update primitive (NOT_VERIFIED live API).
+
+        Requires explicit opt-in (`enable_card_update=True`) and a mock/injected
+        `update_transport` because native Feishu card-update endpoints are
+        NOT_VERIFIED from local repository code.
+        """
+        if enable_card_update is not True:
+            raise BridgeError("CARD_UPDATE_DEFAULT_OFF_NOT_VERIFIED")
+        if not callable(update_transport):
+            raise BridgeError("CARD_UPDATE_NATIVE_API_NOT_VERIFIED")
+        if is_historical_demo or card_evidence(card) != "GENUINE":
+            raise BridgeError("SYNTHETIC_FEISHU_FORBIDDEN")
+        if not sha256_text(expected_config_sha256):
+            raise BridgeError("FEISHU_CONFIG_BINDING_INVALID")
+        if type(revision) is not int or revision < 1:
+            raise BridgeError("INVALID_CARD_REVISION")
+
+        def revalidate():
+            now_ms = clock_ms()
+            if authorized() is not True:
+                raise BridgeError("CARD_UPDATE_NOT_AUTHORIZED")
+            if deadline_ms is not None and now_ms >= deadline_ms:
+                raise BridgeError("CARD_UPDATE_EXPIRED")
+            current_config = FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
+            if not hmac.compare_digest(current_config.receive_id, expected_receive_id):
+                raise BridgeError("FEISHU_DESTINATION_MISMATCH")
+            if event is not None:
+                require_event_card_binding(event, card, market_context)
+            require_advisory_metadata_binding(
+                advisory_metadata,
+                card=card,
+                event=event,
+                now_ms=now_ms,
+                authoritative_policy=authoritative_policy,
+                sizing=sizing,
+            )
+            return current_config, now_ms
+
+        config, now_ms = revalidate()
+        composed = render_opportunity_candidate(
+            card,
+            render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4,
+            market_context=market_context,
+            event=event,
+            advisory=advisory,
+            delivery_label=delivery_label,
+            advisory_metadata=advisory_metadata,
+            authoritative_policy=authoritative_policy,
+            sizing=sizing,
+            assessment=assessment,
+            risk_policy=risk_policy,
+            instrument_leverage=instrument_leverage,
+            atr_4h=atr_4h,
+            exit_fractions=exit_fractions,
+            runner_note=runner_note,
+            revision=revision,
+            now_ms=now_ms,
+            stale_advisory_policy=stale_advisory_policy,
+            is_historical_demo=False,
+        )
+        view = composed["view"]
+        rendered = composed["card_unified"]
+        if not view.episode_id or not view.source_publication_sha256:
+            raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        lifecycle = "EXPIRED" if view.is_expired and view.market_status != "INVALID" else view.market_status
+        update_key = CardUpdateKey(
+            original_message_id=original_message_id,
+            receive_id=config.receive_id,
+            episode_id=view.episode_id,
+            candidate_id=view.candidate_id or view.card_id,
+            source_publication_sha256=view.source_publication_sha256,
+            revision=revision,
+            lifecycle_status=lifecycle,
+            payload_digest=digest(rendered),
+        )
+        update_outbox = CardUpdateOutbox(self.facade.state)
+        prior = update_outbox.prior_result(update_key)
+        if prior is not None:
+            return prior | {"native_update_api_status": NATIVE_CARD_UPDATE_VERIFICATION_STATUS}
+
+        revalidate()
+        prior = update_outbox.claim(update_key)
+        if prior is not None:
+            return prior | {"native_update_api_status": NATIVE_CARD_UPDATE_VERIFICATION_STATUS}
+        try:
+            revalidate()
+        except BaseException:
+            with suppress(Exception):
+                update_outbox.finish(update_key, "FAILED")
+            raise
+
+        try:
+            status, outcome = update_transport(original_message_id, rendered, update_key, config)
+        except Exception:
+            status, outcome = None, {}
+
+        outcome = outcome if type(outcome) is dict else {}
+        code = outcome.get("code")
+        if status == 200 and type(code) is int and code == 0:
+            result = update_outbox.finish(update_key, "PROVIDER_ACK")
+        elif (status == 200 and type(code) is int and code != 0) or status in {400, 401, 403, 404}:
+            result = update_outbox.finish(update_key, "FAILED")
+        else:
+            result = update_outbox.finish(update_key, "UNKNOWN_UPDATE")
+        return result | {"native_update_api_status": NATIVE_CARD_UPDATE_VERIFICATION_STATUS}
 
     def send_guardian_alert(self, alert, *, expected_receive_id, expected_config_sha256, authorized, clock_ms):
         """Send a typed critical Guardian alert via the shared durable outbox."""

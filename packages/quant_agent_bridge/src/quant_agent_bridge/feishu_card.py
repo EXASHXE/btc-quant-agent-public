@@ -23,6 +23,19 @@ from .review_privacy import redact_untrusted_text
 from .facade import BridgeError, card_evidence, positive_timestamp, source_as_of
 from .hermes_adapter import HOME_CHAT, OPEN_ID
 from .review_privacy import stable_id
+from .unified_opportunity_view import (
+    DEFAULT_CANDIDATE_RENDER_MODE,
+    DEFAULT_MAX_ADVISORY_AGE_MS,
+    HORIZON_LABELS,
+    RENDER_MODE_DUAL_CARD,
+    RENDER_MODE_UNIFIED_PREMIUM_V4,
+    RENDER_MODES,
+    UnifiedOpportunityViewV1,
+    _format_pct_trim,
+    _format_r,
+    build_unified_opportunity_view,
+    format_tick_decimal,
+)
 
 UTC8 = timezone(timedelta(hours=8))
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -917,4 +930,824 @@ def render_guardian_alert_card(alert: GuardianAlertV1, *, include_private_levels
             },
         },
         "elements": elements,
+    }
+
+
+# ---------------------------------------------------------------------------
+# JSON 2.0 V4 Unified Premium Opportunity Renderer (opt-in candidate mode)
+# ---------------------------------------------------------------------------
+
+V4_STYLE_COLORS = {
+    "cus-0": {"light_mode": "rgba(241,245,249,1)", "dark_mode": "rgba(35,45,53,1)"},
+    "cus-1": {"light_mode": "rgba(254,239,240,1)", "dark_mode": "rgba(57,35,40,1)"},
+    "cus-2": {"light_mode": "rgba(231,248,240,1)", "dark_mode": "rgba(24,49,41,1)"},
+    "cus-3": {"light_mode": "rgba(235,242,255,1)", "dark_mode": "rgba(27,44,65,1)"},
+    "cus-4": {"light_mode": "rgba(171,224,202,1)", "dark_mode": "rgba(29,107,79,1)"},
+    "cus-5": {"light_mode": "rgba(202,236,222,1)", "dark_mode": "rgba(44,78,68,1)"},
+    "cus-6": {"light_mode": "rgba(222,231,240,1)", "dark_mode": "rgba(51,65,85,1)"},
+}
+
+UNIFIED_REVIEW_BUTTONS = {
+    "track": "跟踪观察",
+    "skip": "忽略/跳过",
+    "details": "复核详情",
+}
+
+
+def utc8_compact(value) -> str:
+    """Format epoch milliseconds as compact UTC+8 timestamp (YYYY/MM/DD HH:MM UTC+8)."""
+    if not positive_timestamp(value):
+        return UNAVAILABLE
+    try:
+        stamp = (EPOCH + timedelta(milliseconds=value)).astimezone(UTC8)
+    except OverflowError:
+        return UNAVAILABLE
+    return stamp.strftime("%Y/%m/%d %H:%M UTC+8")
+
+
+def utc8_short(value) -> str:
+    """Format epoch milliseconds as short footer UTC+8 timestamp (MM/DD HH:MM UTC+8)."""
+    if not positive_timestamp(value):
+        return UNAVAILABLE
+    try:
+        stamp = (EPOCH + timedelta(milliseconds=value)).astimezone(UTC8)
+    except OverflowError:
+        return UNAVAILABLE
+    return stamp.strftime("%m/%d %H:%M UTC+8")
+
+
+def _escape_v4_text(text: str, *, max_len: int = 800) -> str:
+    cleaned = redact_untrusted_text(str(text)).replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    if len(cleaned) > max_len:
+        cleaned = cleaned[: max_len - 1] + "…"
+    for src, dst in (
+        ("\\", "\\\\"),
+        ("<", "&lt;"),
+        (">", "&gt;"),
+        ("*", "\\*"),
+        ("_", "\\_"),
+        ("~", "\\~"),
+        ("`", "\\`"),
+        ("[", "\\["),
+        ("]", "\\]"),
+        ("(", "\\("),
+        (")", "\\)"),
+    ):
+        cleaned = cleaned.replace(src, dst)
+    return cleaned
+
+
+def _v4_md(content: str, *, text_size: str = "normal", text_align: str = "left") -> dict:
+    return {
+        "tag": "markdown",
+        "content": content,
+        "text_size": text_size,
+        "text_align": text_align,
+        "margin": "0",
+    }
+
+
+def _v4_kv_row(label: str, value: str, *, value_color: str | None = None, bold_value: bool = False) -> dict:
+    rendered_val = f"**{value}**" if bold_value else value
+    if value_color:
+        rendered_val = f"<font color='{value_color}'>{rendered_val}</font>"
+    return {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "6px",
+        "columns": [
+            {
+                "tag": "column",
+                "width": "weighted",
+                "weight": 1,
+                "vertical_align": "top",
+                "padding": "0",
+                "vertical_spacing": "3px",
+                "elements": [_v4_md(f"<font color='grey-600'>{label}</font>", text_size="notation")],
+            },
+            {
+                "tag": "column",
+                "width": "weighted",
+                "weight": 1,
+                "vertical_align": "top",
+                "padding": "0",
+                "vertical_spacing": "3px",
+                "elements": [_v4_md(rendered_val, text_size="notation", text_align="right")],
+            },
+        ],
+    }
+
+
+def _v4_kpi_column(
+    label: str,
+    value: str,
+    subtitle: str,
+    *,
+    bg: str,
+    value_size: str = "heading-2",
+    value_color: str = "grey-950",
+    subtitle_color: str = "grey-950",
+) -> dict:
+    return {
+        "tag": "column",
+        "width": "weighted",
+        "weight": 1,
+        "vertical_align": "top",
+        "padding": "8px",
+        "vertical_spacing": "3px",
+        "elements": [
+            _v4_md(f"<font color='grey-600'>{label}</font>", text_size="notation"),
+            _v4_md(f"<font color='{value_color}'>**{value}**</font>", text_size=value_size),
+            _v4_md(f"<font color='{subtitle_color}'>{subtitle}</font>", text_size="notation"),
+        ],
+        "background_style": bg,
+    }
+
+
+def _v4_collapsible(title: str, elements: list[dict]) -> dict:
+    return {
+        "tag": "collapsible_panel",
+        "expanded": False,
+        "header": {
+            "title": {"tag": "plain_text", "content": title},
+            "vertical_align": "center",
+            "icon": {"tag": "standard_icon", "token": "down-small-ccm_outlined"},
+            "icon_position": "right",
+            "icon_expanded_angle": 180,
+        },
+        "elements": elements,
+    }
+
+
+def _v4_header(view: UnifiedOpportunityViewV1) -> dict:
+    status = view.market_status
+    if view.is_historical_demo:
+        template = "orange" if view.direction == "SHORT" else "turquoise"
+    elif status == "INVALID" or view.is_expired:
+        template = "red"
+    elif status == "NO_SETUP":
+        template = "grey"
+    elif status in ("NOT_EVALUATED", "SOURCE_BLOCKED"):
+        template = "blue"
+    elif view.direction == "SHORT":
+        template = "carmine" if status == "EXECUTABLE" else "orange"
+    elif view.direction == "LONG":
+        template = "green" if status == "EXECUTABLE" else "turquoise"
+    else:
+        template = STYLES[status][0]
+
+    side_part = view.direction if view.direction in ("LONG", "SHORT") else status
+    title_prefix = "演练 · " if view.evidence_lane == "SYNTHETIC" else ""
+    title = f"{title_prefix}{_safe_text(view.symbol)}  ·  {side_part}"
+
+    horizon_text = HORIZON_LABELS.get(view.horizon_lane or "", view.horizon_lane or "未标注周期")
+    sub_parts = ["V4 Unified", horizon_text]
+    if view.is_historical_demo:
+        sub_parts.append("历史演示")
+    elif view.evidence_lane == "SYNTHETIC":
+        sub_parts.append("SYNTHETIC 演练")
+    elif view.is_terminal:
+        sub_parts.append("终态已过期" if view.is_expired else "终态失效")
+    else:
+        sub_parts.append(STYLES[status][1])
+
+    return {
+        "template": template,
+        "title": {"tag": "plain_text", "content": title},
+        "subtitle": {"tag": "plain_text", "content": " · ".join(sub_parts)},
+    }
+
+
+def _v4_banner(view: UnifiedOpportunityViewV1) -> dict:
+    tags: list[str] = []
+    if view.is_historical_demo:
+        tags.append('<text_tag color="orange">历史已过期</text_tag>')
+    elif view.evidence_lane == "SYNTHETIC":
+        tags.append('<text_tag color="red">演练 SYNTHETIC</text_tag>')
+    elif view.market_status == "INVALID":
+        tags.append('<text_tag color="red">已失效 INVALID</text_tag>')
+    elif view.is_expired:
+        tags.append('<text_tag color="orange">已到期 EXPIRED</text_tag>')
+    elif view.market_status == "EXECUTABLE":
+        tags.append('<text_tag color="green">行情侧合格 EXECUTABLE</text_tag>')
+    elif view.market_status == "WATCH":
+        tags.append('<text_tag color="orange">重点观察 WATCH</text_tag>')
+    else:
+        tags.append(f'<text_tag color="neutral">{_safe_text(view.market_status)}</text_tag>')
+
+    if view.economic_status == "UNVALIDATED":
+        tags.append('<text_tag color="orange">经济性未验证 UNVALIDATED</text_tag>')
+    elif view.economic_status == "FROZEN_CONTROL":
+        tags.append('<text_tag color="blue">冻结对照 FROZEN_CONTROL</text_tag>')
+    elif view.economic_status == "ECONOMICALLY_QUALIFIED":
+        tags.append('<text_tag color="green">已通过经济性验证</text_tag>')
+
+    if view.advisory_eligibility == "ADVISORY_ELIGIBLE":
+        tags.append('<text_tag color="blue">ADVISORY_ELIGIBLE</text_tag>')
+    elif view.advisory_eligibility == "ENGINEERING_QUALIFIED":
+        tags.append('<text_tag color="neutral">ENGINEERING_QUALIFIED</text_tag>')
+
+    if view.advisory.state == "FALLBACK":
+        tags.append('<text_tag color="orange">确定性降级 FALLBACK</text_tag>')
+
+    for conflict in view.conflict_tags:
+        tags.append(f'<text_tag color="red">{_safe_text(conflict)}</text_tag>')
+
+    second_line_parts = [f"状态：{_safe_text(view.market_status)}", "TRADE=DISABLED"]
+    if view.is_historical_demo:
+        second_line_parts.append("非实时信号 · 禁止状态写入")
+    elif view.is_terminal:
+        second_line_parts.append("终态不可复活")
+    if view.risk.sizing_status != "OK":
+        reason = f"（{_safe_text(view.risk.sizing_reason_code)}）" if view.risk.sizing_reason_code else ""
+        second_line_parts.append(f"仓位未分配{reason}")
+    if view.advisory.state == "FALLBACK":
+        second_line_parts.append(DELIVERY_LABEL_FALLBACK)
+
+    content = " ".join(tags) + "\n" + " · ".join(second_line_parts)
+    return _v4_md(content, text_size="notation")
+
+
+def _v4_market_state_row(view: UnifiedOpportunityViewV1) -> dict:
+    ms = view.market_state
+    cols = (
+        ("市场结构", ms.structure_label, ms.structure_color),
+        ("波动率", ms.volatility_label, "grey-950"),
+        ("盘口", ms.orderbook_label, "grey-950"),
+    )
+    return {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "6px",
+        "columns": [
+            {
+                "tag": "column",
+                "width": "weighted",
+                "weight": 1,
+                "vertical_align": "top",
+                "padding": "6px",
+                "vertical_spacing": "2px",
+                "elements": [
+                    _v4_md(f"<font color='grey-600'>{title}</font>", text_size="notation"),
+                    _v4_md(f"<font color='{color}'>**{escape_feishu_markup(val)}**</font>", text_size="normal"),
+                ],
+                "background_style": "cus-0",
+            }
+            for title, val, color in cols
+        ],
+    }
+
+
+def _v4_entry_stop_row(view: UnifiedOpportunityViewV1) -> dict:
+    if view.is_entry_band:
+        entry_label = "入场区间"
+        entry_val = f"{format_tick_decimal(view.entry_low)}–{format_tick_decimal(view.entry_high)}"
+        entry_sub = f"{view.quote_asset} · 参考 {format_tick_decimal(view.entry_reference)}"
+        entry_size = "heading-2"
+    elif view.entry_reference is not None:
+        entry_label = "参考入场"
+        entry_val = format_tick_decimal(view.entry_reference)
+        entry_sub = view.quote_asset
+        entry_size = "heading-1"
+    else:
+        entry_label = "参考入场"
+        entry_val = "未提供"
+        entry_sub = view.quote_asset
+        entry_size = "heading-2"
+
+    if view.hard_stop is not None and view.invalidation_price is not None and view.hard_stop != view.invalidation_price:
+        stop_label = "硬止损（与失效位区分）"
+        stop_val = format_tick_decimal(view.hard_stop)
+        dist = view.stop_distance_pct or "未计算"
+        stop_sub = f"{dist} · 失效 {format_tick_decimal(view.invalidation_price)}"
+    elif view.hard_stop is not None:
+        stop_label = "硬止损"
+        stop_val = format_tick_decimal(view.hard_stop)
+        stop_sub = view.stop_distance_pct or "距离未计算"
+    elif view.invalidation_price is not None:
+        stop_label = "结构失效"
+        stop_val = format_tick_decimal(view.invalidation_price)
+        stop_sub = view.stop_distance_pct or "距离未计算"
+    else:
+        stop_label = "硬止损 / 结构失效"
+        stop_val = "未提供"
+        stop_sub = "UNAVAILABLE"
+
+    return {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "6px",
+        "columns": [
+            _v4_kpi_column(entry_label, entry_val, entry_sub, bg="cus-0", value_size=entry_size),
+            _v4_kpi_column(
+                stop_label, stop_val, stop_sub, bg="cus-1",
+                value_size="heading-2", value_color="red", subtitle_color="red",
+            ),
+        ],
+    }
+
+
+def _v4_target_rows(view: UnifiedOpportunityViewV1) -> list[dict]:
+    if not view.targets:
+        return []
+    rows: list[dict] = []
+    for idx in range(0, len(view.targets), 2):
+        pair = view.targets[idx : idx + 2]
+        cols = []
+        for target in pair:
+            if target.exit_fraction is not None:
+                label = f"{_safe_text(target.label)} · 减仓{_format_pct_trim(target.exit_fraction)}"
+            else:
+                label = _safe_text(target.label)
+            price_text = format_tick_decimal(target.price) if target.price is not None else "未建立"
+            if target.net_r is not None:
+                r_sub = f"+{target.net_r}R（净R）" if not target.net_r.startswith(("-", "+")) else f"{target.net_r}R（净R）"
+            elif target.gross_r is not None:
+                r_sub = f"+{target.gross_r}R（毛）" if not target.gross_r.startswith(("-", "+")) else f"{target.gross_r}R（毛）"
+            elif target.reason:
+                r_sub = _safe_text(target.reason)
+            else:
+                r_sub = "R 未计算"
+            color = "green" if target.price is not None else "grey-600"
+            cols.append(
+                _v4_kpi_column(
+                    label, price_text, r_sub, bg="cus-2" if target.price is not None else "cus-0",
+                    value_size="heading-2", value_color=color, subtitle_color=color,
+                )
+            )
+        rows.append(
+            {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "horizontal_spacing": "6px",
+                "columns": cols,
+            }
+        )
+    return rows
+
+
+def _v4_exit_allocation_elements(view: UnifiedOpportunityViewV1) -> list[dict]:
+    alloc = view.exit_allocation
+    if not alloc.available:
+        return [
+            _v4_md(
+                f"<font color='grey-600'>价格单位 {view.quote_asset} · 分批减仓比例：未提供（UNAVAILABLE）</font>",
+                text_size="notation",
+            )
+        ]
+    palette = ("cus-4", "cus-5", "cus-6")
+    cols = []
+    for idx, (label, frac, weight) in enumerate(alloc.segments):
+        bg = palette[min(idx, len(palette) - 1)]
+        pct_text = _format_pct_trim(frac)
+        text = f"**{pct_text}**" if label == "尾仓" else f"**{_safe_text(label)} {pct_text}**"
+        cols.append(
+            {
+                "tag": "column",
+                "width": "weighted",
+                "weight": weight,
+                "vertical_align": "top",
+                "padding": "4px 2px",
+                "vertical_spacing": "0",
+                "elements": [_v4_md(text, text_size="notation", text_align="center")],
+                "background_style": bg,
+            }
+        )
+    caption_parts = [f"价格单位 {view.quote_asset}"]
+    if alloc.runner_fraction is not None:
+        runner_pct = _format_pct_trim(alloc.runner_fraction)
+        note = f" / {escape_feishu_markup(alloc.runner_note)}" if alloc.runner_note else ""
+        caption_parts.append(f"尾仓{runner_pct}{note}")
+    else:
+        caption_parts.append("分批止盈合计 100%")
+    return [
+        {
+            "tag": "column_set",
+            "flex_mode": "none",
+            "horizontal_spacing": "3px",
+            "columns": cols,
+        },
+        _v4_md(f"<font color='grey-600'>{' · '.join(caption_parts)}</font>", text_size="notation"),
+    ]
+
+
+def _v4_risk_section(view: UnifiedOpportunityViewV1) -> list[dict]:
+    risk = view.risk
+    profile_code = f" ({_safe_text(risk.risk_profile)})" if risk.risk_profile else ""
+    qty_val = format_tick_decimal(risk.quantity, grouping=False) if risk.quantity is not None else "未计算"
+    qty_sub = (
+        f"名义 {format_tick_decimal(risk.notional_usdt)} USDT"
+        if risk.notional_usdt is not None else ""
+    )
+    risk_val = format_tick_decimal(risk.actual_risk_usdt) if risk.actual_risk_usdt is not None else "未计算"
+    risk_sub = (
+        f"预算 {format_tick_decimal(risk.effective_risk_budget_usdt)} USDT"
+        if risk.effective_risk_budget_usdt is not None else ""
+    )
+    if risk.sizing_status == "OK":
+        constraint = f" · 约束 {_safe_text(risk.binding_constraint)}" if risk.binding_constraint else ""
+        lev = f" · 交易后杠杆 {risk.post_trade_leverage}x" if risk.post_trade_leverage else ""
+        caption = f"风险范围 {risk.configured_risk_range}{constraint}{lev} · 仅辅助预算，非自动下单。"
+    else:
+        reason = f"（{_safe_text(risk.sizing_reason_code)}）" if risk.sizing_reason_code else ""
+        caption = f"缺少账户或有效仓位证据{reason}，未分配实际风险预算。"
+
+    return [
+        _v4_md(f"**仓位与风险**  <font color='grey-600'>{risk.risk_profile_label}{profile_code}</font>", text_size="heading-4"),
+        {
+            "tag": "column_set",
+            "flex_mode": "none",
+            "horizontal_spacing": "6px",
+            "columns": [
+                _v4_kpi_column(f"建议数量 · {_safe_text(risk.base_asset)}", qty_val, qty_sub, bg="cus-0", value_size="heading-3"),
+                _v4_kpi_column("模型止损风险 · USDT", risk_val, risk_sub, bg="cus-0", value_size="heading-3"),
+            ],
+        },
+        _v4_md(f"<font color='grey-600'>{caption}</font>", text_size="notation"),
+    ]
+
+
+def _v4_ai_blue_section(view: UnifiedOpportunityViewV1) -> dict:
+    adv = view.advisory
+    tier_tag = f" ({_safe_text(adv.routing_tier)})" if adv.routing_tier else ""
+    summary_prefix = {
+        "VERIFIED": f"**{DELIVERY_LABEL_VERIFIED}{tier_tag}**",
+        "FALLBACK": f"**{DELIVERY_LABEL_FALLBACK}**",
+        "ABSENT": "**确定性核心模式**",
+    }[adv.state]
+
+    panel_elements: list[dict] = []
+    if adv.state == "VERIFIED":
+        panel_elements.append(
+            _v4_md(f"**支持依据**\n{_escape_v4_text(adv.grounded_thesis or UNAVAILABLE, max_len=800)}")
+        )
+        if adv.contradictory_evidence:
+            lines = "\n".join(f"• {_escape_v4_text(item, max_len=300)}" for item in adv.contradictory_evidence)
+            panel_elements.append(_v4_md(f"**反方剧本 / 矛盾证据**\n{lines}"))
+        if adv.uncertainty_notes:
+            lines = "\n".join(f"• {_escape_v4_text(item, max_len=300)}" for item in adv.uncertainty_notes)
+            panel_elements.append(_v4_md(f"**不确定性提示**\n{lines}"))
+        if adv.failure_scenarios:
+            lines = "\n".join(f"• {_escape_v4_text(item, max_len=300)}" for item in adv.failure_scenarios)
+            panel_elements.append(_v4_md(f"**失效情景**\n{lines}"))
+        if adv.conditional_playbook:
+            panel_elements.append(
+                _v4_md(f"**入场前核实**\n{_escape_v4_text(adv.conditional_playbook, max_len=600)}")
+            )
+        if adv.referenced_numbers:
+            panel_elements.append(_v4_md("**绑定权威数值（Core/风控）**", text_size="notation"))
+            for field_name, val in adv.referenced_numbers:
+                panel_elements.append(_v4_kv_row(_safe_text(field_name), format_tick_decimal(val, grouping=False)))
+    else:
+        panel_elements.append(
+            _v4_md(
+                f"**确定性回退说明**\n{_escape_v4_text(adv.summary_line, max_len=400)}\n"
+                "AI 未改变任何入场/止损/目标几何、资格状态、风险预算或生命周期判定。"
+            )
+        )
+
+    if view.exit_allocation.available and view.exit_allocation.scenarios:
+        panel_elements.append(_v4_md("**分批退出情景 · 毛R**"))
+        for scenario in view.exit_allocation.scenarios:
+            color = "green" if scenario.gross_r > 0 else ("red" if scenario.gross_r < 0 else "grey-950")
+            panel_elements.append(
+                _v4_kv_row(scenario.label, _format_r(scenario.gross_r), value_color=color, bold_value=True)
+            )
+        panel_elements.append(
+            _v4_md("假设按指定目标及原止损/失效位成交，不含手续费、滑点及资金费率，非收益预测。", text_size="notation")
+        )
+
+    model_meta = (
+        f"AI 标签：{_safe_text(adv.delivery_label)} · 档位：{_safe_text(adv.routing_tier)} · "
+        f"请求模型：{_safe_text(adv.model_requested)} · 执行模型：{_safe_text(adv.model_executed)}"
+    )
+    panel_elements.append(_v4_md(f"<font color='grey-600'>{model_meta}</font>", text_size="notation"))
+
+    return {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "6px",
+        "columns": [
+            {
+                "tag": "column",
+                "width": "weighted",
+                "weight": 1,
+                "vertical_align": "top",
+                "padding": "10px",
+                "vertical_spacing": "6px",
+                "elements": [
+                    _v4_md("<font color='blue'>**AI 机会研判**</font>", text_size="heading-4"),
+                    _v4_md(f"{summary_prefix} · {_escape_v4_text(adv.summary_line, max_len=240)}"),
+                    _v4_collapsible("完整 AI 复核（展开）", panel_elements),
+                ],
+                "background_style": "cus-3",
+            }
+        ],
+    }
+
+
+def _v4_details_panel(view: UnifiedOpportunityViewV1) -> dict:
+    ms = view.market_state
+    risk = view.risk
+    entry_band_text = (
+        f"{format_tick_decimal(view.entry_low)} – {format_tick_decimal(view.entry_high)}"
+        if view.is_entry_band
+        else (format_tick_decimal(view.entry_reference) if view.entry_reference is not None else "未建立")
+    )
+    invalidation_text = format_tick_decimal(view.invalidation_price) if view.invalidation_price is not None else "未提供"
+    hard_stop_text = format_tick_decimal(view.hard_stop) if view.hard_stop is not None else "未提供"
+    atr_text = format_tick_decimal(ms.atr_4h) if ms.atr_4h is not None else "未提供"
+    stop_atr_text = ms.stop_to_atr_ratio or "未计算"
+    funding_text = (
+        f"{ms.funding_rate}（{ms.funding_provenance}）" if ms.funding_rate is not None else "未提供"
+    )
+    key_level_text = ms.key_level_distance or "未提供"
+    net_r_text = f"{view.net_planned_r}R" if view.net_planned_r is not None else "未计算"
+    actual_risk_text = (
+        f"{format_tick_decimal(risk.actual_risk_usdt)} USDT"
+        if risk.actual_risk_usdt is not None else "未计算"
+    )
+    cost_text = (
+        f"费 {risk.fee_bps}bps / 滑点 {risk.slippage_bps}bps"
+        if risk.fee_bps is not None and risk.slippage_bps is not None
+        else (f"单边费率 {risk.fee_bps}bps" if risk.fee_bps is not None else "未提供")
+    )
+
+    elements = [
+        _v4_kv_row("结构失效位", invalidation_text),
+        _v4_kv_row("硬止损", hard_stop_text),
+        _v4_kv_row("允许入场区间", entry_band_text),
+        _v4_kv_row("4H ATR", atr_text),
+        _v4_kv_row("失效/止损距离 ÷ ATR", stop_atr_text),
+        _v4_kv_row("资金费率", funding_text),
+        _v4_kv_row("关键位距离", key_level_text),
+        _v4_kv_row("净计划 R", net_r_text),
+        _v4_kv_row("费用/滑点假设", cost_text),
+        _v4_kv_row("实际风险分配", actual_risk_text),
+        _v4_kv_row("配置风险范围", risk.configured_risk_range),
+        _v4_kv_row("组合风险范围", risk.configured_portfolio_range),
+        _v4_kv_row("杠杆上限", risk.leverage_cap),
+        _v4_kv_row("账户上下文", _safe_text(risk.account_context_status)),
+        _v4_md(
+            f"来源：{_escape_v4_text(ms.quote_provenance, max_len=240)}。"
+            "结构失效位与硬止损均不保证实际成交价格，损失可能超过估计。",
+            text_size="notation",
+        ),
+    ]
+    return _v4_collapsible("行情与风控详情", elements)
+
+
+def _v4_audit_panel(view: UnifiedOpportunityViewV1) -> dict:
+    strategy_ver = f"@{_safe_text(view.strategy_version)}" if view.strategy_version else ""
+    lines = [
+        f"评估时间：{utc8_compact(view.evaluated_ms)}",
+        f"行情截至：{utc8_compact(view.source_as_of_ms)}",
+        f"候选到期：{utc8_compact(view.expires_at_ms)}",
+        f"策略：{_safe_text(view.strategy_id)}{strategy_ver} · 通道：{_safe_text(view.horizon_lane)}",
+        f"市场状态：{_safe_text(view.market_status)} · 方向：{_safe_text(view.direction)}",
+        f"资格：{_safe_text(view.advisory_eligibility)} / {_safe_text(view.economic_status)}",
+        f"风险档位：{_safe_text(view.risk.risk_profile)} · 策略版本：{_safe_text(view.policy_version)}",
+        f"Card ID：{_safe_text(view.card_id, bound_id=True)}",
+        f"Episode ID：{_safe_text(view.episode_id, bound_id=True)}",
+        f"Candidate ID：{_safe_text(view.candidate_id, bound_id=True)}",
+        f"Publication SHA-256：{_safe_text(view.source_publication_sha256, bound_id=True)}",
+    ]
+    if view.revision is not None:
+        lines.append(f"修订版本：rev {view.revision}")
+    lines.extend(
+        [
+            f"AI 研判：{_safe_text(view.advisory.delivery_label)} · advisory_id={_safe_text(view.advisory.advisory_id, bound_id=True)}",
+            f"证据通道：{_safe_text(view.evidence_lane)}（{_safe_text(view.raw_evidence)}）",
+            "TRADE=DISABLED",
+        ]
+    )
+    if view.is_historical_demo:
+        lines.append("历史样本演示（已过期，非实时信号，禁止写入运行状态）。")
+    return _v4_collapsible("策略与审计记录", [_v4_md("\n".join(lines), text_size="notation")])
+
+
+def render_unified_opportunity_card(view: UnifiedOpportunityViewV1) -> dict:
+    """Pure JSON 2.0 V4 unified premium card renderer from a verified UnifiedOpportunityViewV1."""
+    if type(view) is not UnifiedOpportunityViewV1:
+        raise BridgeError("UNIFIED_VIEW_REQUIRED")
+
+    body_elements: list[dict] = [
+        _v4_banner(view),
+        _v4_market_state_row(view),
+    ]
+    if view.entry_reference is not None or view.hard_stop is not None or view.invalidation_price is not None:
+        body_elements.append(_v4_entry_stop_row(view))
+    body_elements.extend(_v4_target_rows(view))
+    if view.targets or view.exit_allocation.available:
+        body_elements.extend(_v4_exit_allocation_elements(view))
+    body_elements.append({"tag": "hr"})
+    body_elements.extend(_v4_risk_section(view))
+    body_elements.append(_v4_ai_blue_section(view))
+    body_elements.append(_v4_details_panel(view))
+    body_elements.append(_v4_audit_panel(view))
+
+    footer_mode = (
+        "历史样式演示"
+        if view.is_historical_demo
+        else ("SYNTHETIC 演练" if view.evidence_lane == "SYNTHETIC" else "V4 Unified · TRADE=DISABLED")
+    )
+    footer_ts = utc8_short(view.evaluated_ms)
+    body_elements.append(
+        _v4_md(f"<font color='grey-600'>QUANT · {footer_ts} · {footer_mode}</font>", text_size="notation", text_align="center")
+    )
+
+    return {
+        "schema": "2.0",
+        "config": {
+            "update_multi": True,
+            "style": {"color": {k: dict(v) for k, v in V4_STYLE_COLORS.items()}},
+        },
+        "header": _v4_header(view),
+        "body": {
+            "direction": "vertical",
+            "padding": "12px 12px 12px 12px",
+            "vertical_spacing": "8px",
+            "elements": body_elements,
+        },
+    }
+
+
+def with_unified_review_buttons(
+    rendered_v4: dict,
+    card: dict,
+    *,
+    chat_id: str,
+    sender_open_id: str,
+    signing_key: bytes,
+    view: UnifiedOpportunityViewV1 | None = None,
+    is_historical_demo: bool = False,
+    now_ms: int | None = None,
+    allow_synthetic: bool = False,
+    include_intended_action: bool = False,
+) -> dict:
+    """Attach HMAC-bound review actions (watchlist/skip/details; zero trade actions) to a V4 card."""
+    if type(rendered_v4) is not dict or rendered_v4.get("schema") != "2.0" or type(rendered_v4.get("body")) is not dict:
+        raise BridgeError("UNIFIED_V4_CARD_REQUIRED")
+    if is_historical_demo or (view is not None and view.is_historical_demo) or card.get("historical_demo") is True:
+        raise BridgeError("REVIEW_CALLBACK_HISTORICAL_FORBIDDEN")
+    if not allow_synthetic and card_evidence(card) != "GENUINE":
+        raise BridgeError("REVIEW_CALLBACK_SYNTHETIC_FORBIDDEN")
+    if view is not None and (view.is_terminal or view.is_expired):
+        raise BridgeError("REVIEW_CALLBACK_CARD_INVALID")
+
+    episode = card.get("episode")
+    if (
+        type(episode) is not dict
+        or card.get("market_status") not in ("WATCH", "EXECUTABLE")
+        or not positive_timestamp(episode.get("expires_at_ms"))
+        or not positive_timestamp(card.get("evaluated_ms"))
+        or card["evaluated_ms"] >= episode["expires_at_ms"]
+        or (now_ms is not None and now_ms >= episode["expires_at_ms"])
+    ):
+        raise BridgeError("REVIEW_CALLBACK_CARD_INVALID")
+
+    binding = {
+        "episode_id": stable_id(episode.get("episode_id"), hashed=True),
+        "card_id": stable_id(card.get("card_id"), hashed=True),
+    }
+    buttons = dict(UNIFIED_REVIEW_BUTTONS)
+    if include_intended_action:
+        buttons["intended_action"] = REVIEW_BUTTONS["intended_action"]
+
+    columns = []
+    for action, label in buttons.items():
+        if action not in REVIEW_BUTTONS:
+            raise BridgeError("REVIEW_CALLBACK_INVALID")
+        payload = binding | {"action": action}
+        action_id = review_action_id(
+            payload, chat_id=chat_id, sender_open_id=sender_open_id, signing_key=signing_key,
+        )
+        columns.append(
+            {
+                "tag": "column",
+                "width": "weighted",
+                "weight": 1,
+                "vertical_align": "center",
+                "elements": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": label},
+                        "type": "default",
+                        "width": "fill",
+                        "value": payload | {"action_id": action_id},
+                    }
+                ],
+            }
+        )
+
+    action_row = {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "6px",
+        "columns": columns,
+    }
+    existing = list(rendered_v4["body"]["elements"])
+    insert_at = max(0, len(existing) - 1)
+    updated_elements = [*existing[:insert_at], action_row, *existing[insert_at:]]
+    return {
+        **rendered_v4,
+        "body": {**rendered_v4["body"], "elements": updated_elements},
+    }
+
+
+def render_opportunity_candidate(
+    card: dict,
+    *,
+    render_mode: str = DEFAULT_CANDIDATE_RENDER_MODE,
+    market_context=None,
+    event=None,
+    advisory: EventAdvisoryV2 | None = None,
+    delivery_label: str | None = None,
+    advisory_metadata: AdvisoryMetadataV1 | None = None,
+    authoritative_policy=None,
+    sizing=None,
+    assessment=None,
+    risk_policy=None,
+    instrument_leverage=None,
+    atr_4h=None,
+    exit_fractions=None,
+    runner_note: str | None = None,
+    revision: int | None = None,
+    symbols=SYMBOLS,
+    now_ms: int | None = None,
+    expected_policy_version: str | None = None,
+    max_advisory_age_ms: int = DEFAULT_MAX_ADVISORY_AGE_MS,
+    stale_advisory_policy: str = "REJECT",
+    is_historical_demo: bool = False,
+) -> dict:
+    """Render an opportunity candidate in UNIFIED_PREMIUM_V4 (default) or DUAL_CARD fallback."""
+    if render_mode not in RENDER_MODES:
+        raise BridgeError("INVALID_RENDER_MODE")
+    if render_mode == RENDER_MODE_DUAL_CARD:
+        if event is not None:
+            dual = render_event_cards_v2(
+                card,
+                market_context,
+                event,
+                advisory=advisory,
+                delivery_label=delivery_label,
+                advisory_metadata=advisory_metadata,
+                now_ms=now_ms,
+                expected_policy_version=expected_policy_version,
+            )
+            return {
+                "render_mode": RENDER_MODE_DUAL_CARD,
+                "card_unified": None,
+                "view": None,
+                **dual,
+            }
+        card_a = render_card(
+            card,
+            market_context=market_context,
+            symbols=symbols,
+            advisory_metadata=advisory_metadata,
+            now_ms=now_ms,
+            expected_policy_version=expected_policy_version,
+        )
+        if delivery_label == DELIVERY_LABEL_FALLBACK:
+            card_a = label_deterministic_fallback(card_a)
+        return {
+            "render_mode": RENDER_MODE_DUAL_CARD,
+            "card_unified": None,
+            "view": None,
+            "card_a": card_a,
+            "card_b": None,
+            "delivery_label": delivery_label,
+        }
+
+    view = build_unified_opportunity_view(
+        card,
+        market_context=market_context,
+        event=event,
+        advisory=advisory,
+        delivery_label=delivery_label,
+        advisory_metadata=advisory_metadata,
+        authoritative_policy=authoritative_policy,
+        sizing=sizing,
+        assessment=assessment,
+        risk_policy=risk_policy,
+        instrument_leverage=instrument_leverage,
+        atr_4h=atr_4h,
+        exit_fractions=exit_fractions,
+        runner_note=runner_note,
+        revision=revision,
+        symbols=symbols,
+        now_ms=now_ms,
+        expected_policy_version=expected_policy_version,
+        max_advisory_age_ms=max_advisory_age_ms,
+        stale_advisory_policy=stale_advisory_policy,
+        is_historical_demo=is_historical_demo,
+    )
+    return {
+        "render_mode": RENDER_MODE_UNIFIED_PREMIUM_V4,
+        "card_unified": render_unified_opportunity_card(view),
+        "view": view,
+        "card_a": None,
+        "card_b": None,
+        "delivery_label": view.advisory.delivery_label,
     }

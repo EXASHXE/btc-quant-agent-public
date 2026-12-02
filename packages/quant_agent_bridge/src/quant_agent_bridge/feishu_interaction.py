@@ -1,6 +1,6 @@
 """Structured human review actions for the native Hermes Feishu gateway."""
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 import hmac
 import json
@@ -12,12 +12,27 @@ from quant_core.review_storage import review_db
 from quant_transport.http_entity import json_body
 from quant_transport.routes import DAILY_USE_SYMBOLS, is_symbol
 
-from .facade import BridgeError
+from .facade import BridgeError, card_evidence
 from .feishu_card import REVIEW_BUTTONS, render_card, review_action_id
 from .hermes_adapter import FeishuOrigin, authorize
 from .manual_journal import PROVENANCE
 from .opportunity_watchlist import INTENTION_NOTICE
 from .review_privacy import private_text, public_review_payload, redact_query, stable_id
+
+CALLBACK_AUTHORITY_VERIFICATION_STATUS = "NOT_VERIFIED"
+CALLBACK_AUTHORITY_DEFAULT_ENABLED = False
+
+
+@dataclass(frozen=True, slots=True)
+class FeishuCallbackContractV1:
+    """Integration contract for Feishu card callbacks (default-off, NOT_VERIFIED live authority)."""
+
+    schema: str = "QUANT_FEISHU_CALLBACK_CONTRACT_V1"
+    verification_status: str = CALLBACK_AUTHORITY_VERIFICATION_STATUS
+    default_enabled: bool = CALLBACK_AUTHORITY_DEFAULT_ENABLED
+    supported_actions: tuple[str, ...] = ("details", "track", "skip", "intended_action")
+    trade_execution_enabled: bool = False
+    requires_owner_live_verification: bool = True
 
 _INGRESS_APP_ID = 0x5146494E
 _INGRESS_SCHEMA = (
@@ -201,6 +216,8 @@ class FeishuInteraction:
             raise BridgeError("REVIEW_CALLBACK_AUDIENCE_INVALID")
         card = self.facade.card_detail(card_id)
         episode = card.get("episode") or {}
+        if card.get("historical_demo") is True or episode.get("historical_demo") is True:
+            raise BridgeError("REVIEW_CALLBACK_HISTORICAL_FORBIDDEN")
         expiry, evaluated = episode.get("expires_at_ms"), card.get("evaluated_ms")
         if (card.get("card_id") != card_id or card.get("episode_id") != episode_id
                 or episode.get("episode_id") != episode_id or card.get("market_status") not in ("WATCH", "EXECUTABLE")
@@ -209,6 +226,65 @@ class FeishuInteraction:
             raise BridgeError("REVIEW_CALLBACK_CARD_INVALID")
         return self._handle(origin, {"action": payload["action"], "episode_id": episode_id},
                             request_id=action_id, bound_card=card)
+
+    def handle_unified_callback(
+        self,
+        origin,
+        payload,
+        *,
+        signing_key,
+        allow_synthetic: bool = False,
+        reject_duplicate_delivery: bool = False,
+    ) -> dict:
+        """Consume a unified V4 card callback reusing all authenticity/audience/expiry/replay guards.
+
+        Supports only watchlist/ignore/review actions; zero trade actions.
+        Rejects historical/demo cards, synthetic cards (by default), and duplicate deliveries.
+        """
+        authorize(origin, self.policy)
+        if (
+            type(payload) is not dict
+            or payload.keys() != {"action", "episode_id", "card_id", "action_id"}
+            or type(payload["action"]) is not str
+            or payload["action"] not in REVIEW_BUTTONS
+        ):
+            raise BridgeError("REVIEW_CALLBACK_INVALID")
+        action_id = stable_id(payload["action_id"], hashed=True)
+        card_id = stable_id(payload["card_id"], hashed=True)
+        episode_id = stable_id(payload["episode_id"], hashed=True)
+        expected = review_action_id(
+            {"action": payload["action"], "card_id": card_id, "episode_id": episode_id},
+            chat_id=origin.chat_id,
+            sender_open_id=origin.sender_open_id,
+            signing_key=signing_key,
+        )
+        if not hmac.compare_digest(action_id, expected):
+            raise BridgeError("REVIEW_CALLBACK_AUDIENCE_INVALID")
+        card = self.facade.card_detail(card_id)
+        episode = card.get("episode") or {}
+        if card.get("historical_demo") is True or episode.get("historical_demo") is True:
+            raise BridgeError("REVIEW_CALLBACK_HISTORICAL_FORBIDDEN")
+        if not allow_synthetic and card_evidence(card) != "GENUINE":
+            raise BridgeError("REVIEW_CALLBACK_SYNTHETIC_FORBIDDEN")
+
+        was_duplicate = False
+        if payload["action"] in _WATCH_ACTIONS:
+            path = self.watchlist.path.with_name("feishu_ingress.sqlite")
+            if path.exists():
+                with review_db(path, _INGRESS_APP_ID, schema=_INGRESS_SCHEMA) as db:
+                    prior = db.execute(
+                        "SELECT actor FROM watch_actions WHERE request_id=?", (action_id,),
+                    ).fetchone()
+                    was_duplicate = prior is not None
+        if was_duplicate and reject_duplicate_delivery:
+            raise BridgeError("REVIEW_CALLBACK_DUPLICATE")
+
+        result = self.handle_callback(origin, payload, signing_key=signing_key)
+        return result | {
+            "duplicate_callback": was_duplicate,
+            "callback_authority_status": CALLBACK_AUTHORITY_VERIFICATION_STATUS,
+            "trade_execution_enabled": False,
+        }
 
     def handle(self, origin, request, *, human_text=None):
         """Consume a text command using the gateway's authenticated human origin."""

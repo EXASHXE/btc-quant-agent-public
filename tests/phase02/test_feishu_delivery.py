@@ -363,3 +363,43 @@ def test_delivery_invariance_outbox_uuid_and_secret_redaction_with_ux_cards(
     for secret in (APP_SECRET, ACCESS_TOKEN):
         assert secret not in captured.out + captured.err
         assert secret not in text_blob
+
+
+def test_card_update_outbox_is_isolated_from_delivery_outbox_and_default_off(private_state):
+    from quant_agent_bridge.outbox import CardUpdateKey, CardUpdateOutbox
+
+    delivery_box = Outbox(private_state)
+    update_box = delivery_box.card_updates()
+    assert isinstance(update_box, CardUpdateOutbox)
+    assert update_box.path != delivery_box.path
+    assert stat.S_IMODE(update_box.path.stat().st_mode) == 0o600
+
+    key_r1 = CardUpdateKey(
+        original_message_id="om_mock_123",
+        receive_id=RECEIVER,
+        episode_id="ep-1",
+        candidate_id="cand-1",
+        source_publication_sha256="a" * 64,
+        revision=1,
+        lifecycle_status="WATCH",
+        payload_digest="b" * 64,
+    )
+    assert update_box.claim(key_r1) is None
+    assert update_box.finish(key_r1, "PROVIDER_ACK")["status"] == "UPDATED"
+    assert update_box.claim(key_r1)["status"] == "ALREADY_UPDATED"
+    # Stale revision or conflicting payload rejected
+    conflict = CardUpdateKey(
+        original_message_id="om_mock_123",
+        receive_id=RECEIVER,
+        episode_id="ep-1",
+        candidate_id="cand-1",
+        source_publication_sha256="a" * 64,
+        revision=1,
+        lifecycle_status="WATCH",
+        payload_digest="c" * 64,
+    )
+    with pytest.raises(BridgeError, match="^CARD_UPDATE_REVISION_CONFLICT$"):
+        update_box.claim(conflict)
+    # Delivery outbox remains completely untouched
+    with delivery_box._connection() as conn:
+        assert conn.execute("SELECT count(*) FROM delivery_events").fetchone() == (0,)
