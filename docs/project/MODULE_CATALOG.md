@@ -1,6 +1,7 @@
 # QUANT v1.0 — Module Catalog and Goal Coverage
 
-**Basis:** RC3 release inventory, installed package metadata, Hermes plugin registration evidence, and the 2026-12-01 project checkpoint.  
+**Basis:** RC3 release inventory, installed package metadata, Hermes plugin registration evidence, and the 2026-12-02 consolidated development checkpoint.
+
 **Mode:** Source inventory and requirement coverage; not a permission grant.
 
 ## 1. Release identity and package inventory
@@ -118,7 +119,7 @@ Wave I consolidation completed at ff20718, 1019/1019 each install mode reported;
 
 ## 7. Wave II-A development overlay
 
-Current source a780bbe on feat/v1.2-wave2-a; four distribution versions remain 1.1.0.dev0. Worker-delivered, independent QA/closeout not verified.
+Historical II-A delivery a780bbe on feat/v1.2-wave2-a; four distribution versions remain 1.1.0.dev0. Worker-delivered, independent QA/closeout not verified.
 
 | Module/area | Delivered offline |
 |---|---|
@@ -140,10 +141,26 @@ The L2 fix at a795203 bounds the decoded/wire cap to 4 MiB for the three Layer 2
 | Area | Delivered offline | Remaining boundary |
 |---|---|---|
 | B1 Core | opportunity_triage.py, portfolio_risk.py, position_guardian.py | Original B1 Sol HOLD retained. See II-FIX for offline correction scope. |
-| B1 Transport/Bridge | Normal/Algo open-order GETs, EventAdvisoryV2, adaptive routing, sanitized context, deterministic fallback and critical alert rendering | Fixture-based verification; no live provider/delivery proof |
-| B2 workflow | opportunity_watchlist.py, feishu_interaction.py, review_privacy.py, exchange_history.py, review_storage.py, review_reconciliation.py, trade_memory.py, opt-in quant-s5-daily-use companion | Neon ACCEPTED_OFFLINE; live gateway/history/reconciliation pending; historical Algo orders not delivered |
+| B1 Transport/Bridge | Normal/Algo open-order GETs, EventAdvisoryV2, adaptive routing, sanitized context, deterministic fallback and critical alert rendering | Originally fixture-based; subsequent P1-B component drill, not recurring production |
+| B2 workflow | opportunity_watchlist.py, feishu_interaction.py, review_privacy.py, exchange_history.py, review_storage.py, review_reconciliation.py, trade_memory.py, opt-in quant-s5-daily-use companion | Neon ACCEPTED_OFFLINE; live gateway and real linked reconciliation pending; G1 individual history probes recorded; historical Algo orders not delivered |
 | C strategy | factor_registry.py, regime_router.py, shadow_strategies.py, S9 shadow catalog, prospective_scorecard.py | Neon ACCEPTED_OFFLINE. Squeeze+OI abstains without certified OI history. |
-| II-FIX integration | F01–F06 corrected offline and wired end to end in `run_radar.py` with default-off behavior | Neon ACCEPTED_OFFLINE at `766489c`. Sol confirmation pending. Live provider, account and Feishu checks are scoped to P1-B. |
+| II-FIX integration | F01–F06 corrected offline and wired end to end in `run_radar.py` with default-off behavior | Neon ACCEPTED_OFFLINE at `766489c`. Sol F01/F02 and F03 offline wiring rechecked; F04–F06 residual review open; P1-B component drill recorded. |
 | Intelligence / WS | Deferred from C by Owner | Macro/sentiment, intelligence reports and WS Sentinel. Revisit WS Sentinel after a measured REST gap. |
 
 See [PROJECT_STATE](PROJECT_STATE.md) for source identities, reported dual-mode totals, targeted reproduction and acceptance scope.
+
+## 10. G0 consolidated development overlay (not RC3 inventory)
+
+Candidate 69bd108be79dfbf51566efb6211d85f09c5356f1 accepted offline. P0 and P1 were merged with both source-pin sets preserved. The four-package boundary remains unchanged.
+
+| Owner | Added or consolidated modules | Remaining integration |
+|---|---|---|
+| Core | plan_manifest.py, collection_planner.py, collector.py, RuntimeTelemetryViewV1, observability_views.py, CycleLineageStatusV1, matched prospective comparison | Runtime consumer, recurrence and evidence provenance |
+| Core strategy | TREND_PULLBACK_SHADOW_V1, SWEEP_RECLAIM_SHADOW_V1, SQUEEZE_OI_SHADOW_V1; immutable Regime Router | Certified OI, common cost and empirical qualification; B2 sole eligible |
+| Bridge | EvidenceReferenceV2, event_llm_gate.py metering, callback/card binding, outbox ambiguity guard, manual journal lifecycle, ReviewWindowSummaryV1 | Native provider and actual gateway ingress/delivery |
+| Bridge projection | read_projection.py / PrivateReadProjectionV1, facade.py, stage8_facade.py | Trusted recipient-bound production query integration; separate stores retained |
+| Infrastructure | preflight_radar.py and S6 runbook version/timer alignment | G2 release, rollback and authorized activation |
+| Transport / account | Eight signed GET routes across core, open orders and history | G1 aggregate receipt reconciliation; static CA; exact live grants |
+| Research | G4 design reports only; proposed CertifiedOiSeriesV1 and Shadow-vs-B2 protocol | Independent design QA, implementation and qualification separately authorized |
+
+The six private SQLite stores remain separate: account_context, exchange_history, manual_trade_journal, opportunity_watchlist, prospective_scorecard and trade_memory. Use approved owner-only roots, existing schema/application IDs, stable linkage and read-only projections. G0 test logs report 1127 per mode; Neon targeted 25/25 reproduced. No production or research eligibility change.

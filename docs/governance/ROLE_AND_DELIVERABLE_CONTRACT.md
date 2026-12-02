@@ -117,3 +117,7 @@ Before sending, check default-visible length, complete payload availability, con
 ## 6. Language policy
 
 All repository documents, archived Markdown translations, role bootstraps, task prompts, QA receipts, and Worker handoffs are English. Owner-facing discussion may be in Chinese, but complete agent-facing artifacts remain English unless the Owner explicitly requests another language.
+
+## 7. Cross-revision and aggregate evidence reconciliation
+
+For parallel branches, report both reviewed parents, common baseline, candidate tree, shared changed paths, reconciled source pins and combined tests. Retain each historical HOLD against its original revision; distinguish repaired offline scope from production acceptance. Preserve contradictory aggregate and per-route outcomes verbatim in the evidence summary, escalate for review without automatic replay, and do not collapse drill evidence into daily-use PASS. Namespace finding IDs by source receipt (including historical proactive-AI and B1 F01–F06). Design delivery, independent design QA, approved preregistration, implementation and empirical result are distinct lifecycle states.

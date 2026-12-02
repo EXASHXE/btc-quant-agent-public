@@ -24,3 +24,5 @@ This repository is a documentation-only authority surface for QUANT v1.0.
 Follow docs/governance/ROLE_AND_DELIVERABLE_CONTRACT.md (UI-01–UI-06). COMPACT_DEFAULT / FULL_PAYLOAD_ON_DEMAND: show only compact card summaries; keep full bodies hidden by default and provide genuine full-copy or supported full-artifact access. Never append unsolicited expanded full-text blocks. Use the documented capability-aware fallback. Full agent-facing prompts and formal receipts are English.
 
 For product planning or task admission, read docs/project/PRODUCT_ROADMAP.md (Owner V2.1) before applying earlier peer recommendations. It is not an execution grant.
+
+Current development pin and disposition are read from PROJECT_STATE and ACTIVE_QUEUE, not inferred from historical RC3 or a bootstrap. Treat G0 offline acceptance, G1 route receipts, G2/G3 operational qualification and G4 scientific design as separate scopes. Do not convert an aggregate receipt discrepancy into PASS or a design into a trial.

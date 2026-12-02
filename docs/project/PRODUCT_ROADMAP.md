@@ -11,7 +11,7 @@
 
 ## 2. Execution sequence
 
-Development sequence: PKG-L2-LIVE-FIX → II-B1 → II-B2 → II-C strategy core → II-FIX B1 integration. Following Neon WEB's II-FIX offline acceptance, the Owner authorized P1 docs closure and scoped live E2E verification in parallel. See the [ACTIVE_QUEUE](ACTIVE_QUEUE.md) for current assignments. Daily-use and release acceptance have separate gates.
+Development sequence: PKG-L2-LIVE-FIX → II-B1 → II-B2 → II-C → II-FIX → P1-B component drill → regime suite → P0/P1 → G0 consolidation. G0 is accepted offline at 69bd108. G2 is accepted offline and fast-forwarded at d90b7810. G1 closeout, G3 operational qualification, and G4 preregistration retain separate gates. G5 remains deferred. See [ACTIVE_QUEUE](ACTIVE_QUEUE.md) for task admission.
 
 ### PKG-L2-LIVE-FIX
 
@@ -21,7 +21,7 @@ Acceptance gate: after reviewed fix and verified code identity, the Owner perfor
 
 ### PKG-II-B1 — Core decision and guardian
 
-Sol WEB issued HOLD_CORRECTIONS_REQUIRED (F01–F06) for original B1 at 4ac46a5. The subsequent integration revision 766489c closes those findings within Neon WEB's offline acceptance scope. Sol confirmation remains pending. Original deliverables follow.
+Sol WEB issued HOLD_CORRECTIONS_REQUIRED (F01–F06) for original B1 at 4ac46a5. The subsequent integration revision 766489c closes those findings within Neon WEB's offline acceptance scope. Sol confirmed F01/F02 statically and F03 offline wiring; remaining F04–F06 recheck is open. Original deliverables follow.
 1. Deterministic hard admission plus soft ranking, OpportunityAssessmentV1 and retained rejected samples.
 2. Portfolio-aware Fixed-R sizing with Owner limits above, correlation and fees; SIZING_UNAVAILABLE on missing data.
 3. Native Hermes open-context model routing (zero/fast/strong tiers), numeric binding/validation, deterministic fallback Card A and direct critical alerts. Reuse native Agent Loop, not a second harness; preserve principal, provider authorization, isolation, bounded cost and truthful usage/delivery status.
@@ -41,23 +41,40 @@ Acceptance: usable daily personal decision-support workflow, truthful provenance
 
 ### PKG-II-C — Multi-strategy core
 
-Neon WEB accepted the scoped strategy core offline at dccb047 under QA-RECEIPT-NEON-PKG-II-C-20261202 (1,072 passes per mode reported, 10/10 targeted reproduced). Static Factor Registry, confirmed-close 1D/4H Regime Router, abstention, S9 shadow-only Sweep+Reclaim and Squeeze+OI, causal prospective observations and B2-only rollback delivered offline. Squeeze+OI abstains with current uncertified OI feed. Certified causal history remains an operational dependency. No unqualified promotion or realized-PnL claim.
+Neon WEB accepted the scoped strategy core offline at dccb047 under QA-RECEIPT-NEON-PKG-II-C-20261202 (1,072 passes per mode reported, 10/10 targeted reproduced). Static Factor Registry, confirmed-close 1D/4H Regime Router, abstention, S9 shadow-only Sweep+Reclaim and Squeeze+OI, causal prospective observations and B2-only rollback delivered offline. The later regime suite at 4d48c8b adds Trend Pullback, an immutable ten-pair 1D/4H matrix and a synthetic-only routing seam; all three remain SHADOW_ONLY. Squeeze+OI abstains with current uncertified OI feed. Certified causal history remains an operational dependency. No unqualified promotion or realized-PnL claim.
 
 ### Deferred intelligence and responsive monitoring
 
 The Owner deferred macro/sentiment IntelligenceEventV1, intelligence daily/weekly reports and WS Sentinel from II-C. Revisit WS Sentinel only after observed REST lag or weight pressure. Historical Algo-order reads are outside B2's three history routes and require separate GET-only authority.
 
-### Product capability checkpoint
+### Product capability checkpoint (accepted audit baseline)
 
-| Capability | Delivered scope | Remaining product gap |
+The architecture audit at 766489c was accepted offline; its 11-domain maturity baseline is retained, not silently upgraded by G0. L0 unbuilt, L2 offline verified, L3 live partial, L4 daily-use ready. No L4 yet.
+
+| Capability | Maturity baseline | G0 improvement / remaining qualification |
 |---|---|---|
-| Timely monitoring/opportunity detection | I/II-A incremental REST, B2 baseline, B1 triage | Live recurrence and latency evidence |
-| Feishu and model analysis | B1 advisory V2/fallback and B2 companion offline | Real native Hermes provider, bidirectional gateway and truthful delivery |
-| Account tools | Three core reads, ordinary/Algo open orders and three history routes offline. Owner reported one foreground Layer 2 FRESH result. | Scoped E2E and live permission/route checks. Historical Algo orders as needed. |
-| Trading management | B2 watchlist, reconciliation, memory | Real workflow, history coverage and daily-use validation |
-| Configurable strategies / regime | C static factor and regime routing and two shadow strategies accepted offline | Certified OI and qualified promotion only |
-| Multi-symbol / cross-asset | Configurable 1–10 USD-M symbols | Live universe validation; other assets deferred |
-| News and sentiment | Existing market-derived OI/funding context only | External macro/sentiment explicitly deferred; wider intelligence Wave III |
+| Market perception | L3 | Incremental REST + nominal plan; bounded cold scan; recurrence, warm-cache and universe qualification open |
+| Model analysis | L3 | V2 typed refs, metered tokens, fallback; native production wiring and sustained budgets open |
+| Feishu interaction | L3 | Signed callback seam, durable outbox; real authenticated inbound round trip open |
+| Account understanding | L3 | Core FRESH, NORMAL/ALGO R2 OK, individual history SYNC_COMPLETE; aggregate verdict and standing authorization open |
+| Trade management | L2 | Full journal lifecycle, daily/weekly attribution, read projection; real linked fills/cost coverage open |
+| Risk management | L3 | Fixed-R and Guardian; independent cadence, nonzero protection, pending exposure and input qualification open |
+| Strategy runtime | L2 | S9 and cycle lineage; B2 sole eligible; S9 default-off |
+| Dynamic strategy | L2 | Three shadow families; certified OI and empirical qualification open |
+| Scientific feedback | L2 | Matched prospective comparison; actual causal economic qualification open |
+| Market intelligence | L0 | Deferred macro/sentiment/IntelligenceEventV1 |
+| Multi-market | L0 | USD-M configurable symbols only; second venue deferred |
+
+### G0–G5 forward gates (proposed planning; no operating authority)
+
+| Gate | Scope and acceptance boundary |
+|---|---|
+| G0 — Consolidation | Offline accepted 69bd108, P0/P1 parents retained, 1127 tests/mode, frozen paths unchanged; not deployment |
+| G1 — Read-only qualification | Step 2 aggregate discrepancy reconciled as a probe enum mismatch. Static CA pin, route semantics, natural nonzero-position protection and real history attribution remain gated under exact grants. |
+| G2 — Native daily-use runtime | ACCEPTED_OFFLINE and fast-forwarded to d90b7810. Native Hermes V2, authenticated Feishu callback/text ingress, independent lightweight Guardian, release identity, default-off controls and bounded rollback. 39-GET three-symbol default, 63-GET five-symbol opt-in. |
+| G3 — Operational qualification | Path B (`PKG-G3-STATIC-CA-5SYM-PREFLIGHT-PLAN-20261202`) is OWNER_AUTHORIZED / RUNNING for offline planning. The prior planning baseline proposed a seven-day, three-symbol window. Path B is evaluating five-symbol preflight. Operational qualification requires separate authorization and measures cadence, freshness, actual weights, breaker recovery, provider cost/latency, human callbacks and natural opportunity/position evidence. Absent scenarios remain NOT_VERIFIED. |
+| G4 — Scientific qualification | OI provenance and preregistration design ACCEPTED_DESIGN_ONLY, with four non-blocking pre-enrollment notes. Verify point-in-time timestamp and unit semantics and causal execution tape, and secure Owner approval before enrollment. |
+| G5 — Wave III/IV | Defer intelligence and second market until stable daily use; WS only after measured REST bottleneck |
 
 ### Wave III / IV — Deferred
 

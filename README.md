@@ -1,6 +1,6 @@
 # QUANT v1.0 — Engineering Documentation
 
-Personal, local, noncommercial quantitative decision support. This repository documents the RC3 architecture, current project state, governance, research qualification, and role handoffs. It is not an execution grant or a profitability claim.
+Personal, local, noncommercial quantitative decision support. This repository documents the frozen RC3 release, consolidated Wave II development architecture, current project state, governance, research qualification, and role handoffs. It is not an execution grant or a profitability claim.
 
 ## Start here
 
@@ -28,4 +28,4 @@ Personal, local, noncommercial quantitative decision support. This repository do
 
 Current state is owned by PROJECT_STATE.md; the task queue is owned by ACTIVE_QUEUE.md. Historical documents are in [the archive](docs/archive/README.md). Full QA receipts and host evidence remain private and are referenced by ID and digest only.
 
-**Current checkpoint (2026-12-01 UTC / 2026-12-02 local):** RC3 frozen. Neon accepted the Layer 2 fix within bounded scope and II-B2, II-C and II-FIX offline. Sol's original II-B1 HOLD remains on record and its F01–F06 confirmation for II-FIX is pending. The Owner authorized parallel docs closure and scoped live E2E verification. `TRADE=DISABLED`, `HOLDOUT=LOCKED`, `S9=DEFAULT_OFF`. See [Project State](docs/project/PROJECT_STATE.md) and the [Active Queue](docs/project/ACTIVE_QUEUE.md).
+**Current checkpoint (2026-12-02 13:06 UTC+08:00).** RC3 frozen. G0 accepted offline at 69bd108. G2 accepted offline and fast-forwarded to d90b7810, with a 39-GET three-symbol default and an opt-in 63-GET five-symbol preset. The G1 Step 2 enum mismatch is reconciled. Static CA pinning and natural nonzero-position protection remain open. G4 accepted as design only. Path B offline G3/CA planning is running. TRADE=DISABLED, HOLDOUT=LOCKED, S9=DEFAULT_OFF. See [Project State](docs/project/PROJECT_STATE.md) and [Active Queue](docs/project/ACTIVE_QUEUE.md).

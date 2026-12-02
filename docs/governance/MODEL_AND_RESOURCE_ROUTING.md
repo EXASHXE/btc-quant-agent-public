@@ -78,3 +78,7 @@ A timeout or truncated tool response is not PASS. Inspect the original process/c
 ## 8. Authority
 
 This policy selects a route and resource class only. It does not authorize T3 dispatch, service operations, live external calls, private-account access, Holdout, research execution, deployment, merge, commit, or push.
+
+## 9. Current Wave II continuation routing (planning reference)
+
+G0 was a shared-heavy offline regression; parallel isolated branches still share one R5 lock. A lock HOLD is preserved until a task-level Owner-authorized resume. G4 report review and G1 receipt/CA preparation are Light when static only; native G2 multi-file integration is normally T3 Sol High with opposite-family QA and Ordinary heavy-test admission; actual deployment or service transitions use the applicable separately approved operational contract and resource class. G3 sustained observation and empirical G4 qualification require their own bounded admission and explicit resource/stop plan. No new dispatch or automatic resume follows from this mapping.

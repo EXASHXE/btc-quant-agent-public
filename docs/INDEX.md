@@ -48,4 +48,6 @@
 
 ## Current date
 
-The canonical status snapshot is dated 2026-12-01 UTC / 2026-12-02 UTC+08:00. Update the state and queue only when new evidence or an Owner decision changes them.
+The canonical status snapshot is dated 2026-12-02 03:27 UTC / 2026-12-02 11:27 UTC+08:00. Update the state and queue only when new evidence or an Owner decision changes them.
+
+For the latest Wave II continuation, start with PROJECT_STATE section 13, ACTIVE_QUEUE, and PRODUCT_ROADMAP G0–G5. Preserve historical receipt semantics and distinguish offline consolidation, component probe evidence, daily-use readiness and scientific qualification.

@@ -72,17 +72,11 @@ Outbox outcomes are not market decisions. A send attempt must be bounded and ide
 
 ## 6. Proactive AI safeguards and verification
 
-The original II-B1 Sol WEB HOLD identified these safeguards as F01–F06.
-- F01: physical fail-closed upstream budget enforcement across retries and auxiliary calls;
-- F02: trusted human/automation principal binding;
-- F03: accurate usage telemetry with UNKNOWN preserved and no inferred cache savings;
-- F04: permanent memory/skill isolation;
-- F05: authenticated sender, immutable artifact persistence and follow-up identity;
-- F06: scoped credentials, bounded egress and effective filesystem isolation.
+The historical proactive-AI F01–F06 safeguards (budget, trusted principal, usage telemetry, memory/skill isolation, sender/artifact identity, credentials/egress/isolation) remain a distinct namespace from the Sol B1 QA findings. Do not equate identical numbers across receipts.
 
-A tool denylist alone does not prove memory or sandbox isolation. A session/cache hit does not prove a trusted principal or actual cost savings. II-B1 uses native Hermes with the Owner-authorized open non-private context. Relevant sanitized market, account risk, position, order and journal data is permitted. F04 isolates unauthorized memory and skills. Never disclose credentials, signatures, tokens, raw UID/email or other private identifiers.
+The B1 QA receipt QA-RECEIPT-SOL-PKG-II-B1-20261202 identifies F01 protective truthfulness, F02 portfolio-risk completeness, F03 integration, F04 numerical grounding, F05 delivery authority/state, and F06 private-data boundary. II-FIX 766489c is accepted offline by Neon; Sol rechecked F01/F02 and F03 offline wiring, with F04–F06 residual review open.
 
-II-FIX at `766489c` closes F01–F06 offline within Neon WEB's acceptance scope and integrates the path in `run_radar.py` with a default-off entry point. Sol WEB confirmation remains pending. P1-B is the scoped live verification for the provider and interactive Feishu path under its applicable grants.
+A tool denylist alone does not prove memory or sandbox isolation. A cache hit does not prove principal identity or cost savings. Owner V2.1 permits authorized non-private market/account/order/journal context, never credentials or raw identifiers. Keep typed grounding, provider and delivery authority, bounded usage and isolation independent.
 
 ## 7. External and operational boundaries
 
@@ -102,3 +96,9 @@ Persist Opportunity Watchlist by episode_id independently of Event Bus TTL. Auth
 ## 9. Wave II-B delivered interfaces
 
 B1 EventAdvisoryV2 adds structured numeric binding, adaptive routing and fixture-based verification with Owner V2.1 deterministic fallback and critical-alert bypass. B2 opt-in quant-s5-daily-use companion extends native quant_query, with capture-bound human actions, durable watchlist, journal, read-only history/reconciliation and bounded trade memory. Neon offline acceptance covers synthetic registry/gateway ingress and targeted reproduction; it does not prove actual provider, Feishu callback or delivery, account data or runtime activation. Preserve existing principal, isolation, usage and disclosure rails; no second harness.
+
+## 10. G0 offline candidate and G2 production adapter
+
+P1-B at 766489c recorded a native Hermes FAST invocation, two genuine outbound Feishu acknowledgements and isolated handler drills on synthetic opportunity input. It did not prove a genuine naturally admitted opportunity or an external inbound user callback. P0 adds typed evidence, liquidity false-positive correction, token metering with UNKNOWN telemetry, signed card-bound callbacks and text commands through a shared handler, and durable AMBIGUOUS send handling. P1 adds recipient-bound private projections. Both are integrated offline at 69bd108.
+
+G2 at `d90b7810` is accepted offline and integrated into `feat/v1.2-consolidated`. It provides one native Hermes V2 adapter, signed Feishu gateway callback and text ingress, and independent deterministic Guardian cadence. Delivery distinguishes NOT_SENT, READY, AMBIGUOUS and SENT. Only acknowledged delivery can be SENT. The legacy V1/Stage8 readers and bounded rollback remain part of the release contract. The three-symbol default uses 39 nominal GETs and the opt-in five-symbol preset uses 63. New services and timers, Layer 2, Proactive AI, and S9 default off. Provider use, Feishu delivery, recurrence and service changes require applicable Owner grants. G3 requires authorized human round trips and recurring evidence. [Project State](../project/PROJECT_STATE.md)

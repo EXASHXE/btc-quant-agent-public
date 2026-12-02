@@ -1,7 +1,7 @@
 # QUANT v1.0 — Active Queue
 
-**As of:** 2026-12-02 03:15:00 UTC / 2026-12-02 11:15:00 UTC+08:00
-**Queue status:** G0 consolidated candidate (`69bd108`) ACCEPTED_OFFLINE · G1 live 8-route read-only probes PASS · G4 read-only scientific design RUNNING · G2/G3/G5 planned
+**As of:** 2026-12-02 05:06 UTC / 2026-12-02 13:06 UTC+08:00
+**Queue status:** G0 and G2 ACCEPTED_OFFLINE, G2 fast-forwarded to d90b7810. G1 Step 2 reconciled, broader closeout open. G4 ACCEPTED_DESIGN_ONLY. Path B offline G3/CA planning running, G5 deferred.
 
 This is the only live task queue. Project status remains in [PROJECT_STATE.md](PROJECT_STATE.md).
 
@@ -9,11 +9,10 @@ This is the only live task queue. Project status remains in [PROJECT_STATE.md](P
 
 | Priority | Task | Accountable Controller | Independent reviewer | State | Next valid action |
 |---|---|---|---|---|---|
-| Active | G4 — `PKG-G4-CERTIFIED-OI-PREREG-DESIGN-20261202` | Neon WEB | Neon WEB (cross-family for Codex) | OWNER_AUTHORIZED / RUNNING | Codex produces read-only Certified Point-in-Time OI spec and Shadow-vs-B2 preregistration protocol; zero repo/Holdout writes |
-| P0 | G2 — Native Daily-Use Runtime & Minimal Release | To be assigned | Opposite family | PLANNED / NEXT_ENGINEERING_GATE | Wire native Hermes V2 adapter, actual Feishu callback/text ingress, independent Guardian cadence, and default-off rollout/rollback on `69bd108` |
-| P1 | G1 closeout — Static CA Pin & Nonzero Live Protection | Owner decision first | Opposite family | PARTIAL_PROBES_PASS | All 8 Layer 2 GET routes live-verified (`PASS`); pin static CA bundle outside OS auto-updates; natural nonzero position protection verified when naturally held (no test trades) |
-| P1 | G3 — 7-Day Bounded Operational Qualification | Owner decision first | Opposite family | PLANNED / DEPENDS_ON_G2 | Bounded 7-day 3-symbol observation window measuring latency, freshness, weights, breaker recovery, LLM usage, and real human callbacks |
-| P1 | Sol WEB F04–F06 residual branch recheck & II-A provenance | Neon WEB | Sol WEB | OPEN_BOOKKEEPING | Optional Sol recheck of remaining F04–F06 branches on `69bd108`; II-A dedicated closure remains unverified |
+| P0 | Path B — `PKG-G3-STATIC-CA-5SYM-PREFLIGHT-PLAN-20261202` | Neon WEB | Sol WEB (opposite family for AGY-B) | OWNER_AUTHORIZED / RUNNING | AGY-B is preparing the offline static CA and preflight runbook and G3 plan |
+| P0 | G1 closeout — Static CA Pin & Nonzero Live Protection | Owner decision first | Opposite family | STEP_2_RECONCILED / CLOSEOUT_OPEN | Static CA pinning and natural nonzero-position protection remain open. Live verification requires separate grants and natural positions. |
+| P1 | G3 — 7-Day Bounded Operational Qualification | Owner decision first | Opposite family | PLANNED / LIVE_AUTHORIZATION_PENDING | Qualify cadence, freshness, weights, breaker recovery, LLM usage, and real human callbacks after review of the offline plan |
+| P1 | Sol WEB F04–F06 residual branch recheck & II-A provenance | Neon WEB | Sol WEB | OPEN_REVIEW | Reconcile remaining F04–F06 branches against 69bd108 without claiming cross-family QA of Codex implementation; II-A dedicated receipt remains unverified |
 | P2 | G5 — Wave III/IV (Macro/Sentiment, WS Sentinel, 2nd Market) | Owner decision first | To be assigned | DEFERRED_BY_OWNER | Revisit only after stable daily use (G3); no speculative abstraction |
 | P2 | Remaining G-03 warnings and Gate C | Owner decision first | Opposite family | SEPARATE_GATES | No implied activation |
 
@@ -36,7 +35,9 @@ Canonical delivery and acceptance criteria: [PRODUCT_ROADMAP](PRODUCT_ROADMAP.md
 | P0 Daily-Use Hardening | COMPLETED, 66386ff | 1122 | Neon ACCEPTED_OFFLINE (`QA-RECEIPT-NEON-PKG-P0-HARDENING-20261202`) |
 | P1 Architectural Simplification | COMPLETED, de0648f | 1115 | Neon ACCEPTED_OFFLINE (`QA-RECEIPT-NEON-PKG-P1-ARCH-20261202`) |
 | **G0 Consolidated Candidate** | **COMPLETED, 69bd108** | **1127** | **Neon ACCEPTED_OFFLINE (`QA-RECEIPT-NEON-PKG-V12-CONSOLIDATED-20261202`, 25/25 targeted reproduced); frozen paths 0 diff** |
-| **G1 Live 5-Route & History Probes** | **COMPLETED (read-only on `69bd108`)** | **Live bounded probes PASS** | **All 8 Layer 2 GET routes verified (`openOrders`/`openAlgoOrders` OK; `userTrades`/`income`/`allOrders` SYNC_COMPLETE); temp approvals removed** |
+| G1 Live 5-Route & History Probes | COMPLETED probes on 69bd108 | Bounded route success | Step 1 R2 PASS. Step 2 RECONCILED_PROBE_SCRIPT_ENUM_MISMATCH, original aggregate PARTIAL_OR_FAIL receipt retained. Temporary approvals removed per receipts. Overall qualification open. |
+| G4 Scientific Design | WORKER_DELIVERED on 69bd108 | Report-only, 3/3 seal | Neon ACCEPTED_DESIGN_ONLY with four non-blocking pre-enrollment notes. Owner preregistration decision pending. |
+| G2 Native Daily-Use Runtime & 5-Symbol Expansion | FAST_FORWARDED to d90b7810 | 1137/1137 per mode, Worker-reported | Neon ACCEPTED_OFFLINE and reproduced 85/85 targeted offline. Frozen paths 0 diff. |
 
 No further Worker dispatch is inferred. Exact provenance and limitations: [PROJECT_STATE](PROJECT_STATE.md).
 
@@ -65,4 +66,4 @@ No further Worker dispatch is inferred. Exact provenance and limitations: [PROJE
 
 ## 4. Current execution authority
 
-G0 offline consolidation (`69bd108`) is accepted offline; G1 bounded live probes for all 8 Layer 2 GET routes passed with temporary approvals removed and production approvals untouched; G4 read-only scientific design is running under Owner authorization. Live public recurrence, G2 runtime rollout, production deployment, strategy activation, and Holdout access require their applicable explicit grants. `TRADE=DISABLED`, `HOLDOUT=LOCKED`, and `S9=DEFAULT_OFF`. No auto-dispatch.
+G0 and G2 are accepted offline. G1 receipts establish bounded route observations, with Step 2 reconciled and temporary grants removed per receipt. G4 is accepted as design only. Path B is authorized for offline planning. Live public recurrence, provider, Feishu, Layer 2, deployment, service operations, and G3 qualification require separate applicable grants. TRADE=DISABLED, HOLDOUT=LOCKED, S9=DEFAULT_OFF. F2-B remains closed and no strategy promotion is authorized.
