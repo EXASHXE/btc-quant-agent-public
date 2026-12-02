@@ -1,0 +1,14 @@
+{
+  "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "HYPEUSDT", "LINKUSDT"],
+  "transport_profile": {"mode": "DIRECT", "proxy_uri": null},
+  "funding_weight_policy": {
+    "provenance": "OWNER_EMPIRICAL_CONSERVATIVE_CAP",
+    "assumed_debit_d": 5,
+    "official_evidence_sha256": null,
+    "owner_policy_note": "Example only. Supply the Owner-approved funding policy before use."
+  },
+  "budget": {"max_requests": 63, "max_weight": 240, "rolling_60s": {"requests": 80, "weight": 600}, "headroom_weight": 20},
+  "event_bus": {"enabled": false},
+  "event_advisory": {"enabled": false, "advisory_version": "v2"},
+  "layer2": {"enabled": false}
+}

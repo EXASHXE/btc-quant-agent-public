@@ -1,0 +1,144 @@
+"""Receive authenticated Feishu v2 events from the local trusted gateway."""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import ssl
+import time
+
+from quant_agent_bridge.cli import product_facade
+from quant_agent_bridge.facade import BridgeError
+from quant_agent_bridge.feishu_interaction import GATEWAY_BODY_LIMIT, FeishuGatewayIngress, FeishuInteraction
+from quant_agent_bridge.hermes_adapter import OPEN_ID
+from quant_agent_bridge.hermes_runs_client import FEISHU_ACTION_KEY, FEISHU_GATEWAY_KEY, scoped_credential
+from quant_agent_bridge.manual_journal import JOURNAL_DB_NAME
+from quant_agent_bridge.opportunity_watchlist import WATCHLIST_DB
+from quant_agent_bridge.read_projection import PrivateReadProjectionV1
+from quant_agent_bridge.trade_memory import TRADE_MEMORY_DB
+from quant_core.exchange_history import EXCHANGE_HISTORY_DB
+from quant_core.radar_runtime import radar_state_path
+from quant_transport.http_entity import json_body
+from quant_transport.layer2 import Layer2Policy
+from quant_transport.routes import require
+from quant_transport.scope import absolute_path, fields, protected_file
+
+INGRESS_PATH = "/v1/feishu/events"
+SIG_HEADERS = ("X-Quant-Gateway-Timestamp", "X-Quant-Gateway-Nonce", "X-Quant-Gateway-Signature")
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != INGRESS_PATH:
+            self._respond(404, {"error": "NOT_FOUND"})
+            return
+        lengths = self.headers.get_all("Content-Length", [])
+        signed = [self.headers.get_all(name, []) for name in SIG_HEADERS]
+        if (len(lengths) != 1 or not re.fullmatch(r"[1-9][0-9]{0,4}", lengths[0])
+                or int(lengths[0]) > GATEWAY_BODY_LIMIT or self.headers.get("Transfer-Encoding") is not None
+                or any(len(values) != 1 for values in signed)
+                or self.headers.get_content_type() != "application/json"):
+            self._respond(400, {"error": "FEISHU_GATEWAY_ENVELOPE_INVALID"})
+            return
+        length = int(lengths[0])
+        try:
+            body = self.rfile.read(length)
+            if len(body) != length or self.server.authorized() is not True:
+                self._respond(403, {"error": "FEISHU_GATEWAY_UNAUTHORIZED"})
+                return
+            result = self.server.ingress.handle(
+                body, timestamp=signed[0][0], nonce=signed[1][0], signature=signed[2][0],
+            )
+        except BridgeError as exc:
+            status = 409 if exc.code == "FEISHU_GATEWAY_REPLAY" else 403
+            self._respond(status, {"error": exc.code})
+        except (OSError, ValueError, sqlite3.Error):
+            self._respond(503, {"error": "FEISHU_GATEWAY_UNAVAILABLE"})
+        else:
+            self._respond(200, result)
+
+    def _respond(self, status, data):
+        body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+class IngressServer(HTTPServer):
+    def __init__(self, port, *, ingress, tls, authorized):
+        self.ingress, self.tls, self.authorized = ingress, tls, authorized
+        super().__init__(("127.0.0.1", port), _Handler)
+
+    def get_request(self):
+        stream, peer = super().get_request()
+        try:
+            stream.settimeout(5)
+            return self.tls.wrap_socket(stream, server_side=True), peer
+        except OSError:
+            stream.close()
+            raise
+
+    def handle_error(self, *_):
+        # Transport errors can contain request metadata.
+        pass
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--config", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        config_path = absolute_path(str(args.config))
+        raw = protected_file(config_path)
+        config = json_body(raw)
+        require(type(config) is dict and type(config.get("enabled")) is bool, "FEISHU_GATEWAY_CONFIG")
+        if not config["enabled"]:
+            print("FEISHU_GATEWAY_DEFAULT_OFF")
+            return 0
+        fields(config, "enabled port state pairing_policy recipient_open_id tls_certificate layer2",
+               "FEISHU_GATEWAY_CONFIG")
+        port, recipient = config["port"], config["recipient_open_id"]
+        require(type(port) is int and 1024 <= port <= 65535 and type(recipient) is str and OPEN_ID.fullmatch(recipient),
+                "FEISHU_GATEWAY_CONFIG")
+        state = absolute_path(config["state"])
+        radar = radar_state_path(state)
+        credentials = absolute_path(os.environ.get("CREDENTIALS_DIRECTORY", ""))
+        facade = product_facade(state)
+        projection = PrivateReadProjectionV1(
+            authorized_recipient=recipient, account_cache_path=radar / "account_context.sqlite",
+            exchange_history_path=radar / EXCHANGE_HISTORY_DB, manual_journal_path=radar / JOURNAL_DB_NAME,
+            watchlist_path=radar / WATCHLIST_DB, scorecard_path=radar / "prospective_scorecard.sqlite",
+            trade_memory_path=radar / TRADE_MEMORY_DB, layer2_policy=Layer2Policy.parse(config["layer2"]),
+        )
+        interaction = FeishuInteraction(
+            policy=absolute_path(config["pairing_policy"]), facade=facade, watchlist=projection.watchlist,
+            journal=projection.journal, memory=projection.memory, market_context=facade.market_context,
+            private_projection=projection,
+        )
+        ingress = FeishuGatewayIngress(
+            interaction, nonce_store=radar / "feishu_gateway_nonces.sqlite",
+            gateway_key=scoped_credential(credentials, FEISHU_GATEWAY_KEY),
+            action_key=scoped_credential(credentials, FEISHU_ACTION_KEY), clock_ms=lambda: time.time_ns() // 1_000_000,
+        )
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.load_cert_chain(absolute_path(config["tls_certificate"]), credentials / "quant-feishu-ingress-tls-key")
+        with IngressServer(port, ingress=ingress, tls=tls, authorized=lambda: protected_file(config_path) == raw) as server:
+            server.serve_forever()
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(getattr(exc, "code", "FEISHU_GATEWAY_UNAVAILABLE"))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -699,6 +699,15 @@ def with_review_buttons(rendered, card, *, chat_id, sender_open_id, signing_key)
     return rendered | {"elements": [*rendered["elements"], {"tag": "action", "actions": actions}]}
 
 
+def label_deterministic_fallback(card):
+    return {
+        **card, "elements": [
+            *block("Delivery Notice", f"{DELIVERY_LABEL_FALLBACK} · Deterministic Core Card A preserved unchanged."),
+            *card["elements"],
+        ],
+    }
+
+
 def render_event_cards_v2(
     card,
     market_context,
@@ -712,13 +721,7 @@ def render_event_cards_v2(
     card_a = render_card(card, market_context=market_context, symbols=(event.symbol,))
     effective_label = delivery_label or (advisory.delivery_label if advisory is not None else None)
     if effective_label == DELIVERY_LABEL_FALLBACK:
-        card_a = {
-            **card_a,
-            "elements": [
-                *block("Delivery Notice", f"{DELIVERY_LABEL_FALLBACK} · Deterministic Core Card A preserved unchanged."),
-                *card_a["elements"],
-            ],
-        }
+        card_a = label_deterministic_fallback(card_a)
     return {
         "card_a": card_a,
         "card_b": render_event_advisory_v2(event, advisory),
@@ -726,7 +729,7 @@ def render_event_cards_v2(
     }
 
 
-def render_guardian_alert_card(alert: GuardianAlertV1) -> dict:
+def render_guardian_alert_card(alert: GuardianAlertV1, *, include_private_levels=True) -> dict:
     """Render a deterministic Position Guardian critical alert directly without LLM."""
     if type(alert) is not GuardianAlertV1:
         raise ValueError("GUARDIAN_ALERT_REQUIRED")
@@ -742,15 +745,19 @@ def render_guardian_alert_card(alert: GuardianAlertV1) -> dict:
             "VISIBILITY_INCOMPLETE" if alert.protection_status == "PROTECTION_UNKNOWN" else "NONE_OBSERVED"
         )
     )
-    manual_stop = alert.manual_plan_stop or "NONE"
+    levels = (
+        (
+            f"Mark price: {display(alert.mark_price)} · Liquidation price: {display(alert.liquidation_price)}",
+            f"Exchange-observed protective stops (NORMAL/ALGO): {exchange_stops}",
+            f"Manual plan stop (separate from exchange): {alert.manual_plan_stop or 'NONE'}",
+        ) if include_private_levels else ()
+    )
     elements = [
         *block(
             f"Position Guardian · {alert.delivery_label}",
             f"Alert: {alert.alert_type} · Severity: {alert.severity} · Scope: {scope_tag}",
             f"Protection status: {alert.protection_status}",
-            f"Mark price: {display(alert.mark_price)} · Liquidation price: {display(alert.liquidation_price)}",
-            f"Exchange-observed protective stops (NORMAL/ALGO): {exchange_stops}",
-            f"Manual plan stop (separate from exchange): {manual_stop}",
+            *levels,
             f"Reasons: {', '.join(redact_untrusted_text(code) for code in alert.reason_codes)}",
         ),
         {"tag": "note", "elements": [{"tag": "plain_text", "content": (

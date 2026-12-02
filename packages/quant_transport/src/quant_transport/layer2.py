@@ -88,6 +88,7 @@ class Layer2Approval:
     cache_ttl_seconds: int
     credential_sha256: str | None = None
     allowed_routes: frozenset[str] = READ_ONLY_ROUTES
+    explicit_routes: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,9 +106,12 @@ class Layer2Policy:
 
     @classmethod
     def parse(cls, value):
-        require(type(value) is dict and value.keys() <= {"enabled", "approval_path", "approval_sha256"},
+        require(type(value) is dict and value.keys() <= {"enabled", "approval_path", "approval_sha256", "mode"},
                 "INVALID_LAYER2_CONFIG")
-        return cls(**value)
+        config = dict(value)
+        mode = config.pop("mode", OFFLINE_MODE)
+        require(mode in (OFFLINE_MODE, LIVE_MODE), "INVALID_LAYER2_CONFIG")
+        return (LiveLayer2Policy if mode == LIVE_MODE else cls)(**config)
 
     def require_approval(self, now_ms: int) -> Layer2Approval:
         require(self.enabled and self.approval_path is not None, "LAYER2_NOT_AUTHORIZED")
@@ -118,9 +122,11 @@ class Layer2Policy:
             require(hmac.compare_digest(sha256(raw).hexdigest(), self.approval_sha256), "LAYER2_NOT_AUTHORIZED")
             payload = json_body(raw)
             require(type(payload) is dict, "LAYER2_NOT_AUTHORIZED")
-            routes = payload.pop("allowed_get_routes", None) if "allowed_get_routes" in payload else list(
+            explicit_routes = "allowed_get_routes" in payload
+            routes = payload.pop("allowed_get_routes") if explicit_routes else list(
                 READ_ONLY_ROUTES | OPEN_ORDER_ROUTES
             )
+            ca_path = absolute_path(payload.pop("ca_path")) if "ca_path" in payload else path.with_name(CA_FILENAME)
             data = fields(
                 payload,
                 "schema mode revoked not_before_ms expires_ms profile fixture_port ca_sha256 symbols cache_ttl_seconds",
@@ -138,9 +144,9 @@ class Layer2Policy:
             require(profile.proxy_port != fixture_port, "LAYER2_NOT_AUTHORIZED")
             return Layer2Approval(
                 self.approval_sha256, started, expires, profile, fixture_port,
-                path.with_name(CA_FILENAME), data["ca_sha256"], path.with_name(CREDENTIAL_FILENAME),
+                ca_path, data["ca_sha256"], path.with_name(CREDENTIAL_FILENAME),
                 parse_symbols(data["symbols"]), bounded_int(data["cache_ttl_seconds"], 1, 300, "LAYER2_NOT_AUTHORIZED"),
-                allowed_routes=_approved_routes(routes),
+                allowed_routes=_approved_routes(routes), explicit_routes=explicit_routes,
             )
         except (OSError, ValueError, TypeError):
             pass
@@ -152,7 +158,8 @@ class Layer2Policy:
         try:
             approval = self.require_approval(now_ms)
             require(symbols is None or approval.symbols == symbols, "LAYER2_NOT_AUTHORIZED")
-        except SourceBlocked:
+            pinned_context(approval.ca_path, approval.ca_sha256, private_ca=True)
+        except (OSError, ValueError):
             return "LAYER2_NOT_AUTHORIZED"
         return "LAYER2_OFFLINE_AUTHORIZED"
 
@@ -198,7 +205,7 @@ class LiveLayer2Policy(Layer2Policy):
                 self.approval_sha256, started, expires, TransportProfile.parse(data["profile"]), None,
                 absolute_path(data["ca_path"]), data["ca_sha256"], absolute_path(data["credential_path"]),
                 parse_symbols(data["symbols"]), bounded_int(data["cache_ttl_seconds"], 1, 300, "LAYER2_NOT_AUTHORIZED"),
-                data["credential_sha256"], routes,
+                data["credential_sha256"], routes, explicit_routes=True,
             )
         except (OSError, ValueError, TypeError):
             pass
@@ -384,6 +391,15 @@ class Layer2Transport:
         _raise_sanitized(code)
 
     @contextmanager
+    def capture_guardian(self, approval):
+        """Capture portfolio risk and explicitly granted protection routes together."""
+        orders = tuple(route for route in OPEN_ORDER_FETCH_ORDER
+                       if approval.explicit_routes and route in approval.allowed_routes)
+        with self._capture(routes=(*FETCH_ORDER, *orders), optional_unsupported=frozenset(orders),
+                           expected_approval=approval) as capture:
+            yield capture
+
+    @contextmanager
     def capture_open_orders(self, *, include_algo_orders: bool = True, allow_algo_unsupported: bool = True):
         """Lightweight signed-GET capture for normal and optional conditional/Algo open orders."""
         routes = (OPEN_ORDERS, OPEN_ALGO_ORDERS) if include_algo_orders else (OPEN_ORDERS,)
@@ -439,9 +455,10 @@ class Layer2Transport:
 
     @contextmanager
     def _capture(self, *, routes=FETCH_ORDER, optional_unsupported=frozenset(), clear_account_snapshot=True,
-                 history_page=None):
+                 history_page=None, expected_approval=None):
         initial = self.clock.sample()
         approval = self.policy.require_approval(initial.wall_ms)
+        require(expected_approval is None or approval == expected_approval, "LAYER2_NOT_AUTHORIZED")
         require(type(routes) is tuple and len(routes) > 0, "LAYER2_ROUTE_FORBIDDEN")
         for route in routes:
             require_read_only(route, "GET")
@@ -458,7 +475,7 @@ class Layer2Transport:
             route_statuses = {}
             try:
                 reject_environment(approval.profile)
-                tls = pinned_context(approval.ca_path, approval.ca_sha256)
+                tls = pinned_context(approval.ca_path, approval.ca_sha256, private_ca=True)
                 self._recheck(approval, self.clock.sample().wall_ms)
                 creds = (SyntheticCredentials.load(str(approval.credential_path))
                          if approval.fixture_port is not None else _live_credentials(approval))

@@ -1,6 +1,7 @@
 """Structured human review actions for the native Hermes Feishu gateway."""
 
 from dataclasses import asdict
+from pathlib import Path
 import hmac
 import json
 import re
@@ -8,11 +9,12 @@ import re
 from quant_core.model import digest
 from quant_core.monitoring_contracts import ACCOUNT_STATUSES
 from quant_core.review_storage import review_db
-from quant_transport.routes import SYMBOLS, is_symbol
+from quant_transport.http_entity import json_body
+from quant_transport.routes import DAILY_USE_SYMBOLS, is_symbol
 
 from .facade import BridgeError
 from .feishu_card import REVIEW_BUTTONS, render_card, review_action_id
-from .hermes_adapter import authorize
+from .hermes_adapter import FeishuOrigin, authorize
 from .manual_journal import PROVENANCE
 from .opportunity_watchlist import INTENTION_NOTICE
 from .review_privacy import private_text, public_review_payload, redact_query, stable_id
@@ -49,7 +51,17 @@ _CHOICES = (
     ("account", r"\b(?:account|positions?|balance|equity|portfolio|pnl)\b|账户|持仓|余额"),
     ("market", r"\b(?:market|price|trend|setup|signal|levels?)\b|行情|市场|价格|趋势"),
 )
-_ASSET_ALIASES = {"BTC": "BTCUSDT", "ETH": "ETHUSDT", "SOL": "SOLUSDT", **{symbol: symbol for symbol in SYMBOLS}}
+_ASSET_ALIASES = {alias: symbol for symbol in DAILY_USE_SYMBOLS
+                  for alias in (symbol, symbol.removesuffix("USDT"))}
+GATEWAY_WINDOW_MS = 300_000
+GATEWAY_BODY_LIMIT = 16_384
+_GATEWAY_APP_ID = 0x51464757
+_GATEWAY_SCHEMA = (
+    "CREATE TABLE nonces (nonce TEXT PRIMARY KEY, expires_ms INTEGER NOT NULL) WITHOUT ROWID",
+    "CREATE INDEX nonce_expiry ON nonces(expires_ms)",
+)
+_GATEWAY_NONCE = re.compile(r"[A-Za-z0-9_-]{16,128}")
+_GATEWAY_SIGNATURE = re.compile(r"[0-9a-f]{64}")
 
 
 def _distinct_object(pairs):
@@ -90,13 +102,14 @@ def _advisory_details(advisory, public):
 
 
 class FeishuInteraction:
-    def __init__(self, *, policy, facade, watchlist, journal, memory, market_context):
+    def __init__(self, *, policy, facade, watchlist, journal, memory, market_context, private_projection=None):
         self.policy = policy
         self.facade = facade
         self.watchlist = watchlist
         self.journal = journal
         self.memory = memory
         self.market_context = market_context
+        self.private_projection = private_projection
 
     def _card(self, episode_id, symbol, *, before_ms=None):
         if (episode_id is None) == (symbol is None):
@@ -202,6 +215,28 @@ class FeishuInteraction:
         authorize(origin, self.policy)
         request_id = digest(["feishu-request", origin.chat_id, origin.message_id])
         return self._handle(origin, request, request_id=request_id, human_text=human_text)
+
+    def handle_text(self, origin, text):
+        """Route the actual message text, with identity supplied by verified ingress."""
+        authorize(origin, self.policy)
+        if type(text) is not str or len(text) > 8192 or not text.strip().startswith("QUANT "):
+            raise BridgeError("REVIEW_EXPLICIT_ACTION_REQUIRED")
+        content = text.strip().removeprefix("QUANT ").strip()
+        if not content.startswith("{"):
+            return self.handle(origin, {"action": "query"}, human_text=content)
+        try:
+            request = json_body(content.encode("utf-8"))
+        except ValueError:
+            raise BridgeError("REVIEW_EXPLICIT_ACTION_REQUIRED") from None
+        if type(request) is dict and request.get("action") == "private_query":
+            if self.private_projection is None or request.keys() != {"action", "episode_id", "symbol"}:
+                raise BridgeError("PRIVATE_READ_ARGUMENT")
+            result = self.private_projection.read(
+                authenticated_recipient=origin.sender_open_id,
+                episode_id=stable_id(request["episode_id"], hashed=True), symbol=request["symbol"],
+            )
+            return {"visibility": "PRIVATE_RECIPIENT_ONLY", "recipient_open_id": origin.sender_open_id, "data": result}
+        return self.handle(origin, request, human_text=text)
 
     def _handle(self, origin, request, *, request_id, human_text=None, bound_card=None):
         if type(request) is not dict:
@@ -313,3 +348,73 @@ class FeishuInteraction:
             {"journal_entry_id": entry["trade_id"], "source_card_id": entry["linked_card_id"],
              "episode_id": entry["linked_episode_id"]},
         )
+
+
+class FeishuGatewayIngress:
+    """Verify the trusted relay's signature over the exact Feishu v2 event bytes."""
+
+    def __init__(self, interaction, *, nonce_store, gateway_key, action_key, clock_ms):
+        if (any(type(key) is not bytes or len(key) < 32 for key in (gateway_key, action_key))
+                or hmac.compare_digest(gateway_key, action_key)):
+            raise BridgeError("FEISHU_GATEWAY_KEYS_INVALID")
+        self.interaction = interaction
+        self.nonce_store = Path(nonce_store)
+        self._gateway_key = gateway_key
+        self._action_key = action_key
+        self.clock_ms = clock_ms
+
+    def handle(self, body, *, timestamp, nonce, signature):
+        now = self.clock_ms()
+        if (type(body) is not bytes or not 0 < len(body) <= GATEWAY_BODY_LIMIT
+                or type(timestamp) is not str or re.fullmatch(r"[1-9][0-9]{12}", timestamp) is None
+                or abs(now - int(timestamp)) > GATEWAY_WINDOW_MS
+                or type(nonce) is not str or _GATEWAY_NONCE.fullmatch(nonce) is None
+                or type(signature) is not str or _GATEWAY_SIGNATURE.fullmatch(signature) is None):
+            raise BridgeError("FEISHU_GATEWAY_SIGNATURE_INVALID")
+        signed = b"QUANT_FEISHU_GATEWAY_V1\n" + timestamp.encode() + b"\n" + nonce.encode() + b"\n" + body
+        if not hmac.compare_digest(signature, hmac.digest(self._gateway_key, signed, "sha256").hex()):
+            raise BridgeError("FEISHU_GATEWAY_SIGNATURE_INVALID")
+        origin, kind, value = self._event(body, now)
+        authorize(origin, self.interaction.policy)
+        with review_db(self.nonce_store, _GATEWAY_APP_ID, schema=_GATEWAY_SCHEMA) as db:
+            db.execute("DELETE FROM nonces WHERE expires_ms<?", (now,))
+            if db.execute("INSERT OR IGNORE INTO nonces VALUES (?,?)",
+                          (nonce, int(timestamp) + GATEWAY_WINDOW_MS)).rowcount != 1:
+                raise BridgeError("FEISHU_GATEWAY_REPLAY")
+        if kind == "card.action.trigger":
+            return self.interaction.handle_callback(origin, value, signing_key=self._action_key)
+        return self.interaction.handle_text(origin, value)
+
+    @staticmethod
+    def _event(body, now):
+        try:
+            document = json_body(body)
+            if document["schema"] != "2.0":
+                raise ValueError
+            head, event = document["header"], document["event"]
+            kind = head["event_type"]
+            if kind == "card.action.trigger":
+                stamp = head["create_time"]
+                operator, context = event["operator"], event["context"]
+                open_id = operator["open_id"]
+                chat_id, message_id = context["open_chat_id"], context["open_message_id"]
+                value = event["action"]["value"]
+            elif kind == "im.message.receive_v1":
+                sender, message = event["sender"], event["message"]
+                if sender["sender_type"] != "user" or message["message_type"] != "text":
+                    raise ValueError
+                stamp = message["create_time"]
+                open_id = sender["sender_id"]["open_id"]
+                chat_id, message_id = message["chat_id"], message["message_id"]
+                content = json_body(message["content"].encode("utf-8"))
+                if type(content) is not dict or content.keys() != {"text"} or type(content["text"]) is not str:
+                    raise ValueError
+                value = content["text"]
+            else:
+                raise ValueError
+            if (type(stamp) is not str or re.fullmatch(r"[1-9][0-9]{12}", stamp) is None
+                    or not -GATEWAY_WINDOW_MS <= int(stamp) - now <= 0):
+                raise ValueError
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise BridgeError("FEISHU_GATEWAY_EVENT_INVALID") from None
+        return FeishuOrigin(open_id, chat_id, message_id, int(stamp)), kind, value

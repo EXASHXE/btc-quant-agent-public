@@ -9,7 +9,7 @@ from quant_core.journal import MANUAL_ACTIONS, Journal
 from quant_core.model import CARD, SYNTHETIC, DecisionError, digest
 from quant_core.radar_runtime import radar_state_path
 from quant_core.reader import CoreJournalReader
-from quant_transport.routes import SYMBOLS
+from quant_transport.routes import DAILY_USE_SYMBOLS
 
 from .analysis_card import AnalysisCardError, analysis_history
 from .context_reader import read_card_context
@@ -46,7 +46,7 @@ def card_evidence(card):
 
 
 def validate_symbol(symbol):
-    if symbol is not None and symbol not in SYMBOLS:
+    if symbol is not None and symbol not in DAILY_USE_SYMBOLS:
         raise BridgeError("INVALID_ARGUMENT")
 
 
@@ -221,7 +221,7 @@ class AgentFacade:
                 raise BridgeError("INVALID_ARGUMENT")
             card = self.card_detail(card_id)
         else:
-            if type(symbol) is not str or symbol not in SYMBOLS:
+            if type(symbol) is not str or symbol not in DAILY_USE_SYMBOLS:
                 raise BridgeError("INVALID_ARGUMENT")
             cards = self.latest_cards(symbol)
             if not cards:

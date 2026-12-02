@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from quant_transport.routes import (
     DEPTH, FUNDING, FUNDING_LIMIT, FUNDING_WINDOW_MS, INSTRUMENTS, INTERVALS, KLINES,
-    OI_HISTORY, OI_LIMIT, OI_PERIOD_MS, Request, SYMBOLS, TIME,
+    OI_HISTORY, OI_LIMIT, OI_PERIOD_MS, Request, SYMBOLS, TIME, parse_symbols,
 )
 
 from .normalize import FAST, OBSERVATIONS
@@ -48,6 +48,7 @@ def observation_request(name, symbol, cutoff):
 
 
 def plan_a(cutoff, symbols=SYMBOLS):
+    symbols = parse_symbols(symbols)
     for symbol, frame, start, end in windows(cutoff, symbols):
         yield kline_request(symbol, frame, start, end)
     yield from observation_plan(cutoff, symbols)

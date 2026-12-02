@@ -9,7 +9,7 @@ from quant_transport.routes import (
 from quant_transport.transport_v3 import Reply
 
 VENUE_START_MS = 1_735_689_720_000  # 2025-01-01 00:02:00
-PRICES = {"BTCUSDT": 100_000, "ETHUSDT": 3_500, "SOLUSDT": 200}
+PRICES = {"BTCUSDT": 100_000, "ETHUSDT": 3_500, "SOLUSDT": 200, "HYPEUSDT": 60, "LINKUSDT": 55}
 
 
 class FixtureClock:

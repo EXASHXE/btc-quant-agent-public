@@ -14,6 +14,8 @@ from urllib.parse import urlencode, urlsplit
 
 from quant_core.cli import private_state
 from quant_core.model import digest
+from quant_core.monitoring_contracts import utc_milliseconds
+from quant_core.position_guardian import GuardianAlertV1
 from quant_core.radar_runtime import radar_state_path
 from quant_transport.http_entity import json_body
 from quant_transport.routes import SourceBlocked
@@ -21,8 +23,12 @@ from quant_transport.scope import protected_file, reject_environment
 
 from .analysis_card import freshness, read_analysis, render_analysis
 from .context_reader import read_card_context
-from .facade import BridgeError, card_evidence, positive_timestamp, source_as_of
-from .feishu_card import render_card, with_review_buttons
+from .event_advisory import EventAdvisoryV2, validate_event_advisory_v2
+from .facade import BridgeError, card_evidence, positive_timestamp, sha256_text, source_as_of
+from .feishu_card import (
+    label_deterministic_fallback, render_card, render_event_advisory_v2, render_guardian_alert_card,
+    with_review_buttons,
+)
 from .hermes_runs_client import FEISHU_CREDENTIAL_NAME, scoped_credential
 from .outbox import DeliveryKey, Outbox
 from .s9_publication import S9PublicationGate, build_dual_delivery_identity
@@ -209,6 +215,7 @@ class FeishuSender:
         s9_known_shadow_card_ids=None,
         review_audience=None,
         review_signing_key=None,
+        deterministic_fallback=False,
     ):
         if live_feishu is not True and expected_receive_id is not None:
             raise BridgeError("FEISHU_DESTINATION_REQUIRES_LIVE_FLAG")
@@ -244,6 +251,10 @@ class FeishuSender:
                 raise BridgeError("REVIEW_CALLBACK_DESTINATION_REQUIRED")
             rendered = with_review_buttons(rendered, card, chat_id=expected_receive_id,
                                            sender_open_id=review_audience, signing_key=review_signing_key)
+        if deterministic_fallback is True:
+            if not radar_v2 or card["market_status"] not in ("WATCH", "EXECUTABLE"):
+                raise BridgeError("DETERMINISTIC_FALLBACK_CARD_INVALID")
+            rendered = label_deterministic_fallback(rendered)
         radar = {}
         if context_read is not None:
             context = context_read["context"]
@@ -327,6 +338,56 @@ class FeishuSender:
             post_claim_revalidate=revalidate_s9,
         )
         return result(outcome, s9_meta={"dual_delivery_identity": dual_identity.to_dict()})
+
+    def send_event_advisory(self, event, advisory, *, expected_receive_id, expected_config_sha256, authorized,
+                            clock_ms, deadline_ms):
+        if type(advisory) is not EventAdvisoryV2 or event.source_lane != "PERSONAL_PUBLIC_MARKET_GENUINE":
+            raise BridgeError("FEISHU_ADVISORY_NOT_ELIGIBLE")
+        advisory = validate_event_advisory_v2(advisory.to_json_object())
+        if advisory.verification_status != "VERIFIED" or not sha256_text(expected_config_sha256):
+            raise BridgeError("FEISHU_ADVISORY_NOT_ELIGIBLE")
+        config = FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
+        if config.receive_id != expected_receive_id:
+            raise BridgeError("FEISHU_DESTINATION_MISMATCH")
+        card = self.facade.card_detail(event.source_card_id)
+        generated_ms = utc_milliseconds(advisory.generated_utc)
+
+        def revalidate():
+            if authorized() is not True or not generated_ms <= clock_ms() < deadline_ms:
+                raise BridgeError("FEISHU_ADVISORY_NOT_AUTHORIZED")
+            require_deliverable(self.facade, card, radar_v2=True)
+            FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
+
+        rendered = render_event_advisory_v2(event, advisory)
+        if rendered is None:
+            raise BridgeError("FEISHU_ADVISORY_NOT_ELIGIBLE")
+        key = DeliveryKey(advisory.advisory_id, config.receive_id, digest(rendered))
+        outbox = Outbox(self.facade.state)
+        result = self._send_rendered(outbox, key, config, rendered, revalidate, post_claim_revalidate=revalidate)
+        return {"advisory_id": advisory.advisory_id, "status": result["status"],
+                "delivery_status": outbox.delivery_state(key)}
+
+    def send_guardian_alert(self, alert, *, expected_receive_id, expected_config_sha256, authorized, clock_ms):
+        """Send a typed critical Guardian alert via the shared durable outbox."""
+        if type(alert) is not GuardianAlertV1 or alert.severity != "CRITICAL":
+            raise BridgeError("CRITICAL_GUARDIAN_ALERT_REQUIRED")
+        if not sha256_text(expected_config_sha256):
+            raise BridgeError("FEISHU_CONFIG_BINDING_INVALID")
+        config = FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
+        if config.receive_id != expected_receive_id or config.receive_id_type != "open_id":
+            raise BridgeError("FEISHU_DESTINATION_MISMATCH")
+        generated_ms = utc_milliseconds(alert.generated_utc)
+
+        def revalidate():
+            if authorized() is not True or not 0 <= clock_ms() - generated_ms < 60_000:
+                raise BridgeError("GUARDIAN_DELIVERY_NOT_AUTHORIZED")
+            FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
+
+        rendered = render_guardian_alert_card(alert, include_private_levels=False)
+        key = DeliveryKey(alert.alert_id, config.receive_id, digest(rendered))
+        outbox = Outbox(self.facade.state)
+        result = self._send_rendered(outbox, key, config, rendered, revalidate, post_claim_revalidate=revalidate)
+        return {"alert_id": alert.alert_id, "status": result["status"], "delivery_status": outbox.delivery_state(key)}
 
     def send_analysis(self, analysis_id, *, analysis_root, approve, s9_gate=None, s9_cycle_id=None):
         """Send only a persisted, still-authorized advisory with its own outbox."""
@@ -414,6 +475,9 @@ class FeishuSender:
             return prior
 
         revalidate()
+        prior = outbox.mark_ready(key)
+        if prior is not None:
+            return prior
         host, port = endpoint(config.base_url)
         context = tls_context()
         _, credential = post_json(host, port, context, TOKEN_PATH,

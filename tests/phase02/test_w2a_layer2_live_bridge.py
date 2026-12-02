@@ -28,6 +28,9 @@ STATE_DB = "account_context.sqlite"
 
 
 def approve(folder, ca, clock, *, proxy_port=None, **changes):
+    fixture_ca = folder / "fixture-live-ca.pem"
+    fixture_ca.write_bytes(ca.read_bytes())
+    fixture_ca.chmod(0o600)
     credentials = folder / "fixture-live-key.json"
     pin = private_json(credentials, {"api_key": KEY, "api_secret": SECRET})
     approval = folder / layer2.LIVE_APPROVAL_FILENAME
@@ -37,7 +40,7 @@ def approve(folder, ca, clock, *, proxy_port=None, **changes):
         "allowed_get_routes": list(layer2.FETCH_ORDER),
         "profile": {"mode": "EXPLICIT_LOCAL_PROXY" if proxy_port else "DIRECT",
                     "proxy_uri": f"http://127.0.0.1:{proxy_port}" if proxy_port else None},
-        "ca_path": str(ca), "ca_sha256": sha256(ca.read_bytes()).hexdigest(),
+        "ca_path": str(fixture_ca), "ca_sha256": sha256(fixture_ca.read_bytes()).hexdigest(),
         "credential_path": str(credentials), "credential_sha256": pin,
         "symbols": list(SYMBOLS), "cache_ttl_seconds": 5,
     } | changes)

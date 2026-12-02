@@ -1,5 +1,6 @@
 """Typed, paired-sender boundary for native Hermes tools."""
 
+from contextlib import suppress
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -7,10 +8,58 @@ import os
 from pathlib import Path
 import re
 from stat import S_IMODE, S_ISREG
+from time import monotonic, sleep
 
 from quant_core.journal import MANUAL_ACTIONS
 
 from .facade import AgentFacade, BridgeError, positive_timestamp, sha256_text
+
+from .hermes_runs_client import HermesRunsClient, RunsError, make_advisory_request, normalized_telemetry
+
+
+def native_advisory_backend(credentials_directory, provider):
+    """Adapt the one native Runs host to the public-only EventAdvisoryV2 lane."""
+    from .event_advisory import BackendReply, NativeHermesAdvisoryBackend
+
+    client = HermesRunsClient(credentials_directory) if credentials_directory is not None else None
+
+    def invoke(prompt, *, model_requested, max_input_tokens, max_output_tokens, timeout_ms):
+        if client is None or len(prompt) > max_input_tokens:
+            raise RunsError("ADVISORY_NATIVE_HOST_UNAVAILABLE")
+        deadline = monotonic() + timeout_ms / 1000
+        run_deadline = deadline - min(0.25, timeout_ms / 4000)
+        request = make_advisory_request(prompt, provider=provider, model=model_requested)
+        run_id = client.start(request, deadline=run_deadline)
+        terminal = False
+        try:
+            while monotonic() < run_deadline:
+                status = client.status(run_id, deadline=run_deadline)
+                state = status["status"]
+                terminal = state in ("completed", "failed", "cancelled", "interrupted")
+                if state == "completed":
+                    telemetry = normalized_telemetry(status)
+                    output = status.get("output")
+                    if (type(output) is not str or telemetry["provider"] not in (None, provider)
+                            or telemetry["model"] not in (None, model_requested)):
+                        raise RunsError("ADVISORY_NATIVE_OUTPUT_UNCONFIRMED")
+                    counters = telemetry["normalized"]
+                    return BackendReply(output.encode("utf-8"), telemetry["model"],
+                                        counters["input_tokens"], counters["output_tokens"])
+                if terminal or state not in ("queued", "running"):
+                    raise RunsError("ADVISORY_NATIVE_RUN_FAILED")
+                sleep(max(0, min(0.05, run_deadline - monotonic())))
+            raise TimeoutError("ADVISORY_NATIVE_DEADLINE")
+        except RunsError:
+            if monotonic() >= run_deadline:
+                raise TimeoutError("ADVISORY_NATIVE_DEADLINE") from None
+            raise
+        finally:
+            if not terminal and monotonic() < deadline:
+                with suppress(RunsError):
+                    client.stop(run_id, deadline=deadline)
+
+    return NativeHermesAdvisoryBackend(invoke, public_only=True)
+
 
 HOME_CHAT = "oc_76abb4b61114d408b94248bd4d9e646a"
 OPEN_ID = re.compile(r"ou_[A-Za-z0-9_-]{1,64}")

@@ -11,7 +11,7 @@ from quant_transport.clock import Sample, TIMING_MODEL, check_elapsed
 from quant_transport.layer2 import (
     ACCOUNT, BALANCE, OPEN_ALGO_ORDERS, OPEN_ORDERS, POSITION_RISK, AccountCapture, Layer2Approval, Layer2Transport,
 )
-from quant_transport.routes import is_symbol, require
+from quant_transport.routes import SourceBlocked, is_symbol, require
 
 from .model import encode
 from .monitoring_contracts import (
@@ -494,6 +494,21 @@ def _validate_snapshot(data, approval: Layer2Approval, captured_ms):
             require(sum(amounts) == Decimal(row.net_exposure_usdt)
                     and sum(map(abs, amounts)) == Decimal(row.gross_exposure_usdt), "LAYER2_RISK_TOTALS")
     return AccountSnapshot(context, positions, risk, details)
+
+
+def capture_guardian_context(policy, store, approval, *, clock=None, boot=None):
+    transport = Layer2Transport(policy, store, clock=clock, boot=boot)
+    with transport.capture_guardian(approval) as capture:
+        try:
+            snapshot = normalize_account_capture(capture)
+        except DecimalException:
+            require(False, "LAYER2_SNAPSHOT_INVALID")
+        try:
+            orders = normalize_open_orders_capture(capture)
+        except (SourceBlocked, DecimalException):
+            orders = None
+        AccountContextCache.save(capture, snapshot)
+    return snapshot, orders
 
 
 def refresh_account_cache(policy, store, *, clock=None, boot=None):

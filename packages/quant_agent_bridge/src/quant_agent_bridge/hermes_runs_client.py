@@ -18,9 +18,12 @@ from quant_transport.http_entity import json_body
 HOST = "127.0.0.1"
 PORT = 8642
 DECLARED_SESSION = "quant:proactive:v1"
+ADVISORY_SESSION = "quant:event-advisory:v2"
 SOURCE_REVISION = "8fc0374447313e276f6b9a2764bfc750190c966a"
 CREDENTIAL_NAME = "quant-hermes-runs"
 FEISHU_CREDENTIAL_NAME = "quant-feishu-analysis"
+FEISHU_GATEWAY_KEY = "quant-feishu-gateway-key"
+FEISHU_ACTION_KEY = "quant-feishu-action-key"
 RUN_ID = re.compile(r"run_[0-9a-f]{32}")
 IDENTITY = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
 SHA = re.compile(r"[0-9a-f]{64}")
@@ -46,7 +49,8 @@ class RunsError(ValueError):
 
 
 def scoped_credential(directory: Path, name):
-    limits = {CREDENTIAL_NAME: 513, FEISHU_CREDENTIAL_NAME: 16_384}
+    limits = {CREDENTIAL_NAME: 513, FEISHU_CREDENTIAL_NAME: 16_384,
+              FEISHU_GATEWAY_KEY: 512, FEISHU_ACTION_KEY: 512}
     if name not in limits:
         raise RunsError("CREDENTIAL_NAME_UNAPPROVED")
     maximum = limits[name]
@@ -84,6 +88,7 @@ class RunRequest:
     key: str
     fingerprint: str
     body: bytes = field(repr=False)
+    session_key: str = DECLARED_SESSION
 
 
 def make_request(*, observation, vocabulary, provider, model, request_scope):
@@ -91,12 +96,30 @@ def make_request(*, observation, vocabulary, provider, model, request_scope):
         raise RunsError("RUNS_REQUEST_MODEL")
     body = {"provider": provider, "model": model, "instructions": STATIC_INSTRUCTIONS,
             "input": encode({"observation": observation, "vocabulary": vocabulary})}
+    return _run_request(body, request_scope, DECLARED_SESSION)
+
+
+def make_advisory_request(prompt, *, provider, model):
+    if not all(isinstance(value, str) and IDENTITY.fullmatch(value) for value in (provider, model)):
+        raise RunsError("RUNS_REQUEST_MODEL")
+    body = {
+        "provider": provider, "model": model,
+        "instructions": (
+            "Return only the EventAdvisoryV2 JSON requested in the input. Use the supplied public observations "
+            "only. Do not call tools, access memory, or retrieve other context."
+        ),
+        "input": prompt.decode("utf-8"),
+    }
+    return _run_request(body, "event-advisory-v2", ADVISORY_SESSION)
+
+
+def _run_request(body, request_scope, session_key):
     raw = encode(body).encode()
     if len(raw) > 32_768:
         raise RunsError("RUNS_REQUEST_SIZE")
-    fingerprint = sha256(encode({"body": body, "gateway_session_key": DECLARED_SESSION}).encode()).hexdigest()
+    fingerprint = sha256(encode({"body": body, "gateway_session_key": session_key}).encode()).hexdigest()
     key = "quant-v1-" + sha256(encode([request_scope, fingerprint]).encode()).hexdigest()
-    return RunRequest(key, fingerprint, raw)
+    return RunRequest(key, fingerprint, raw, session_key)
 
 
 def _id(value):
@@ -125,7 +148,7 @@ def normalized_telemetry(status):
 
 
 class HermesRunsClient:
-    """Fixed loopback endpoint. The production consumer never instantiates this client."""
+    """Fixed loopback endpoint for the approved native Hermes host."""
 
     def __init__(self, credentials_directory):
         self._directory = Path(credentials_directory)
@@ -142,7 +165,7 @@ class HermesRunsClient:
             if body is not None:
                 headers["Content-Type"] = "application/json"
             if request is not None:
-                headers.update({"Idempotency-Key": request.key, "X-Hermes-Session-Key": DECLARED_SESSION})
+                headers.update({"Idempotency-Key": request.key, "X-Hermes-Session-Key": request.session_key})
             connection.connect()
             remaining = deadline - monotonic()
             if remaining <= 0:
@@ -180,13 +203,14 @@ class HermesRunsClient:
 
     def start(self, request, *, deadline):
         body = json_body(request.body)
-        claimed = sha256(encode({"body": body, "gateway_session_key": DECLARED_SESSION}).encode()).hexdigest()
-        if claimed != request.fingerprint or not re.fullmatch(r"quant-v1-[a-f0-9]{64}", request.key):
+        claimed = sha256(encode({"body": body, "gateway_session_key": request.session_key}).encode()).hexdigest()
+        if (request.session_key not in (DECLARED_SESSION, ADVISORY_SESSION)
+                or claimed != request.fingerprint or not re.fullmatch(r"quant-v1-[a-f0-9]{64}", request.key)):
             raise RunsError("RUNS_INTENT_MISMATCH")
         record, echoed, replay = self._wire("POST", "/v1/runs", body=request.body, request=request, deadline=deadline)
         run_id, state = record.get("run_id"), record.get("status")
         replayed = record.get("replayed")
-        if (echoed != DECLARED_SESSION or not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id)
+        if (echoed != request.session_key or not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id)
                 or type(replayed) is not bool or (replay == "true") != replayed or replay not in (None, "true")
                 or (state not in STATES if replayed else state != "started")):
             raise RunsError("RUNS_ADMISSION_UNCONFIRMED")

@@ -49,7 +49,7 @@ FRAME_WIDTH_MS: Mapping[str, int] = MappingProxyType(
 )
 ALLOWED_CADENCES: frozenset[str] = frozenset({"5m", "15m", "1h", "4h", "1d", "1w", "EVERY_CYCLE"})
 
-KNOWN_SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
+KNOWN_SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "HYPEUSDT", "LINKUSDT")
 KNOWN_SYMBOL_SET: frozenset[str] = frozenset(KNOWN_SYMBOLS)
 
 EPISODE_STATES: frozenset[str] = frozenset(

@@ -893,6 +893,8 @@ def verify_runtime_release(manifest_path, manifest_pin):
     site = Path(sysconfig.get_path("purelib"))
     script_dir = Path(__file__).resolve().parent
     scripts = ("run_radar.py", "cadence_policy.py", "preflight_radar.py", "run_analysis.py")
+    if manifest.get("release_profile") == "G2_NATIVE_DAILY_USE":
+        scripts += ("run_guardian.py", "run_feishu_ingress.py")
     pins = manifest["python_payloads"]
     if not all(any(key.startswith(name + "/") for key in pins)
                for name in ("quant_core", "quant_agent_bridge", "quant_research", "quant_transport")):
@@ -1125,7 +1127,8 @@ def deliver_s9_cycle_cards(
     return outcomes
 
 
-def _deliver_alerts(ledger, state_dir, selection, initial, approve, call, *, s9_binding: S9BridgeBinding | None = None):
+def _deliver_alerts(ledger, state_dir, selection, initial, approve, call, *,
+                    s9_binding: S9BridgeBinding | None = None, fallback_cards=()):
     from quant_core.model import digest
 
     deliveries = []
@@ -1158,6 +1161,8 @@ def _deliver_alerts(ledger, state_dir, selection, initial, approve, call, *, s9_
                 "--live-feishu", "--radar-v2", "--expected-receive-id", destination,
                 "--expected-feishu-config-sha256", initial.feishu_config_sha256,
             ]
+            if card_id in fallback_cards:
+                cmd.append("--deterministic-fallback")
             if s9_binding is not None:
                 cmd.extend(["--config", s9_binding.feishu_config_path.as_posix(), *s9_args])
             outcome = call(*cmd)
@@ -1322,15 +1327,14 @@ def _produce_s9(activation, *, tick, symbols, initial, revalidate, now):
     return scan, binding
 
 
-def _event_advisory_dry_run(bus, policy, root, reader, allowed_cards, universe, *,
-                            authorized, clock_ms, account_provider=None):
+def _run_event_advisory(bus, policy, root, reader, allowed_cards, universe, *,
+                        authorized, clock_ms, account_provider=None, events=(), tick=None):
     from quant_agent_bridge.context_reader import read_card_context
-    from quant_agent_bridge.event_advisory import FIXTURE_MODEL, FixtureAdvisoryBackend
+    from quant_agent_bridge.event_advisory import FixtureAdvisoryBackend, FixtureAdvisoryV2Backend
     from quant_agent_bridge.event_llm_gate import EventAdvisoryGate
+    from quant_agent_bridge.hermes_adapter import native_advisory_backend
     from quant_core.collector import GENUINE
-
-    if policy.model_requested != FIXTURE_MODEL:
-        raise ApprovalError("EVENT_ADVISORY_FIXTURE_REQUIRED")
+    from quant_core.opportunity_triage import TriageCandidate, triage_opportunities
 
     def load_card(event):
         if event.source_lane != GENUINE or event.source_card_id not in allowed_cards or event.symbol not in universe:
@@ -1340,13 +1344,63 @@ def _event_advisory_dry_run(bus, policy, root, reader, allowed_cards, universe, 
             raise ValueError("EVENT_CARD_MISSING")
         return card, read_card_context(root, card, card_lane="GENUINE", symbols=universe)
 
-    gate = EventAdvisoryGate(bus, policy, FixtureAdvisoryBackend(), account_provider=account_provider)
+    assessments = {}
+    if policy.advisory_version == "v1":
+        backend = FixtureAdvisoryBackend()
+    else:
+        backend = (native_advisory_backend(os.environ.get("CREDENTIALS_DIRECTORY"), policy.native_provider)
+                   if policy.native_provider is not None else FixtureAdvisoryV2Backend())
+        candidates = {}
+        for event in events:
+            if event.market_status in ("WATCH", "EXECUTABLE") and event.source_card_id not in candidates:
+                card, context = load_card(event)
+                candidates[event.source_card_id] = TriageCandidate(card, context)
+        if candidates:
+            assessments = {item.source_card_id: item for item in triage_opportunities(
+                tuple(candidates.values()), tick_ms=tick, now_ms=clock_ms(),
+            )}
+    gate = EventAdvisoryGate(bus, policy, backend, account_provider=account_provider)
     results = []
     for _ in range(policy.max_events_per_cycle):
-        outcome = gate.run_one(clock_ms=clock_ms, load_card=load_card, authorized=authorized)
+        if policy.advisory_version == "v2":
+            outcome = gate.run_one_v2(
+                clock_ms=clock_ms, load_card=load_card, authorized=authorized,
+                load_context=lambda event, *_: {"assessment": assessments.get(event.source_card_id)},
+            )
+        else:
+            outcome = gate.run_one(clock_ms=clock_ms, load_card=load_card, authorized=authorized)
         if outcome is None:
             break
         results.append(outcome)
+    return results
+
+
+def _deliver_native_advisories(advisories, events, state, initial, approve, card_a_delivery, *, max_age_seconds, clock_ms):
+    from quant_agent_bridge.event_advisory import validate_event_advisory_v2
+    from quant_agent_bridge.facade import AgentFacade
+    from quant_agent_bridge.feishu_sender import FeishuSender
+    from quant_core.monitoring_contracts import utc_milliseconds
+
+    acknowledged = {row["card_id"] for row in card_a_delivery if row["state"] in ("SENT", "ALREADY_SENT")}
+    by_id = {event.event_id: event for event in events}
+    sender = FeishuSender(AgentFacade(state))
+    results = []
+    for advisory in advisories:
+        event = by_id.get(advisory["event_id"])
+        if (advisory["verification_status"] != "VERIFIED" or event is None
+                or event.source_card_id not in acknowledged):
+            continue
+        try:
+            outcome = sender.send_event_advisory(
+                event, validate_event_advisory_v2(advisory), expected_receive_id=initial.approved_destination,
+                expected_config_sha256=initial.feishu_config_sha256, authorized=lambda: approve() == initial,
+                clock_ms=clock_ms, deadline_ms=utc_milliseconds(event.tick_utc) + max_age_seconds * 1000,
+            )
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            outcome = {"advisory_id": advisory["advisory_id"], "status": "NOT_SENT", "delivery_status": "NOT_SENT"}
+        results.append(outcome)
+        if outcome["delivery_status"] != "SENT":
+            break
     return results
 
 
@@ -1830,7 +1884,8 @@ def _run_v2(
             except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                 result["candidate_events_error"] = getattr(exc, "code", type(exc).__name__)
             else:
-                if advisory_policy.enabled:
+                native = advisory_policy.native_provider is not None
+                if advisory_policy.enabled and (not native or (not field and activation is None)):
                     def authorize_advisory():
                         if activation is not None:
                             revalidate_s9()
@@ -1847,10 +1902,11 @@ def _run_v2(
                             root / "account_context.sqlite", Layer2Policy.parse(config.get("layer2", {})),
                             clock=AccountReadClock(), symbols=universe,
                         )
-                        result["event_advisory_dry_run"] = _event_advisory_dry_run(
+                        key = "event_advisory_native" if native else "event_advisory_dry_run"
+                        result[key] = _run_event_advisory(
                             bus, advisory_policy, root, reader, allowed_cards, universe,
                             authorized=authorize_advisory, clock_ms=lambda: int(now_fn().timestamp() * 1000),
-                            account_provider=account_provider,
+                            account_provider=account_provider, events=events, tick=tick,
                         )
                     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                         result["event_advisory_error"] = getattr(exc, "code", type(exc).__name__)
@@ -1870,9 +1926,22 @@ def _run_v2(
                 revalidate_s9()
             return approve()
 
+        native_receipts = result.get("event_advisory_native", ())
+        native_advisories = [row["advisory"] for row in native_receipts if row.get("card_a_delivery_ready")
+                             and row.get("advisory") is not None]
+        fallback_cards = {
+            row["source_card_id"] for row in native_advisories if row["verification_status"] == "REJECTED_FALLBACK"
+        }
         result["delivery"] = _deliver_alerts(
             ledger, state_dir, selection, initial, approve_delivery, call, s9_binding=s9_binding,
+            **({"fallback_cards": fallback_cards} if fallback_cards else {}),
         )
+        if native_advisories:
+            result["event_advisory_delivery"] = _deliver_native_advisories(
+                native_advisories, events, state_dir, initial, approve_delivery,
+                result["delivery"], max_age_seconds=advisory_policy.max_event_age_seconds,
+                clock_ms=lambda: int(now_fn().timestamp() * 1000),
+            )
         result["decision"] = ("SELECTED" if selection else "SUPPRESSED_UNCHANGED" if plan["facts"]
                               else "SUPPRESSED_NO_QUALIFIED_DATA")
         if activation is None and (not field or initial.enqueue_analysis):
@@ -1945,7 +2014,9 @@ def main(argv: list[str] | None = None) -> int:
                        "candidate_events_error", "context_prune_error", "event_advisory_error",
                    ))
                    or any(entry["state"] in {"UNKNOWN_DELIVERY", "FAILED", "APPROVAL_CHANGED"}
-                          for entry in result.get("delivery", [])))
+                          for entry in result.get("delivery", []))
+                   or any(entry["delivery_status"] != "SENT"
+                          for entry in result.get("event_advisory_delivery", [])))
     run(
         expected_cadence=args.expected_cadence,
         timer_unit_path=args.timer_unit,

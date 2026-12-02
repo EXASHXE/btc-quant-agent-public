@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, fields
 from queue import Empty, Queue
+import re
 import sqlite3
 from threading import Lock, Thread
 import time
@@ -18,7 +19,7 @@ from .candidate_events import require_event_card_binding
 from .event_advisory import (
     DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, FIXTURE_MODEL, AdvisoryBackend, BackendReply, advisory_prompt,
     advisory_prompt_v2, build_authoritative_numbers, fallback_advisory_v2, rejected_advisory, route_advisory_tier,
-    valid_model, verify_advisory, verify_advisory_v2,
+    NativeHermesAdvisoryBackend, valid_model, verify_advisory, verify_advisory_v2,
 )
 from .feishu_card import (
     render_event_advisory, render_event_advisory_v2, render_event_cards, render_event_cards_v2,
@@ -69,6 +70,7 @@ class EventAdvisoryPolicy:
     advisory_version: Literal["v1", "v2"] = "v1"
     fast_model_requested: str | None = None
     strong_model_requested: str | None = None
+    native_provider: str | None = None
 
     def __post_init__(self):
         bounds = (
@@ -82,6 +84,12 @@ class EventAdvisoryPolicy:
         )
         if (type(self.enabled) is not bool or not valid_model(self.model_requested)
                 or self.advisory_version not in ("v1", "v2")
+                or (self.native_provider is not None and (
+                    self.advisory_version != "v2" or type(self.native_provider) is not str
+                    or re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", self.native_provider) is None
+                    or any(isinstance(model, str) and model.startswith("fixture")
+                           for model in (self.model_requested, self.fast_model_requested, self.strong_model_requested))
+                ))
                 or (self.fast_model_requested is not None and not valid_model(self.fast_model_requested))
                 or (self.strong_model_requested is not None and not valid_model(self.strong_model_requested))
                 or any(type(value) is not int or not lower <= value <= upper
@@ -512,6 +520,15 @@ class EventAdvisoryGate:
 
         if account_error:
             return fallback_v2("ACCOUNT_CONTEXT_INVALID", now)
+        public_only = isinstance(self.backend, NativeHermesAdvisoryBackend) and self.backend.public_only
+        if public_only:
+            usage.update(physical_calls="UNKNOWN", usage_provenance="UNKNOWN")
+            account = LockedAccountContextProvider().read()
+            account_risk, positions, open_orders, sizing, journal_notes = None, (), (), None, ()
+            # The assessment may contain scores derived from account exposure.
+            model_assessment = None
+        else:
+            model_assessment = assessment
         advisory_public = account.status != "FRESH" and not any(
             (account_risk, positions, open_orders, sizing, journal_notes)
         )
@@ -519,13 +536,13 @@ class EventAdvisoryGate:
             return fallback_v2("PROVIDER_NOT_AUTHORIZED", now)
         try:
             auth_numbers = build_authoritative_numbers(
-                event, card=card, assessment=assessment, account_risk=account_risk,
+                event, card=card, assessment=model_assessment, account_risk=account_risk,
                 positions=positions, open_orders=open_orders, sizing=sizing,
             )
             prompt = advisory_prompt_v2(
-                event, account, tier=tier, card=card, market_context=context, assessment=assessment,
+                event, account, tier=tier, card=card, market_context=context, assessment=model_assessment,
                 account_risk=account_risk, positions=positions, open_orders=open_orders,
-                sizing=sizing, journal_notes=journal_notes,
+                sizing=sizing, journal_notes=journal_notes, public_only=public_only,
             )
         except (TypeError, ValueError):
             return fallback_v2("ADVISORY_CONTEXT_INVALID", now)
@@ -577,6 +594,8 @@ class EventAdvisoryGate:
         if state != "RETURNED":
             return fallback_v2(state, now)
         if type(reply) is BackendReply:
+            if public_only and (reply.input_tokens is not None or reply.output_tokens is not None):
+                usage["usage_provenance"] = "HERMES_NORMALIZED_SESSION_COUNTERS"
             over_budget = False
             for field, cap in (("input_tokens", policy.max_input_tokens), ("output_tokens", policy.max_output_tokens)):
                 count = getattr(reply, field)

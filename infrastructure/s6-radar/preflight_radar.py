@@ -192,8 +192,14 @@ def _check_personal_config(
         event_bus = EventBusPolicy.parse(data.get("event_bus", {}))
         advisory = EventAdvisoryPolicy.parse(data.get("event_advisory", {}))
         layer2 = Layer2Policy.parse(data.get("layer2", {}))
-        if advisory.enabled and (not event_bus.enabled or advisory.model_requested != FIXTURE_MODEL):
-            raise ValueError("EVENT_ADVISORY_REQUIRES_ENABLED_BUS_AND_FIXTURE_MODEL")
+        if advisory.enabled and (not event_bus.enabled or (
+            advisory.native_provider is None and any(
+                model not in (None, FIXTURE_MODEL) for model in (
+                    advisory.model_requested, advisory.fast_model_requested, advisory.strong_model_requested,
+                )
+            )
+        )):
+            raise ValueError("EVENT_ADVISORY_REQUIRES_ENABLED_BUS_AND_APPROVED_BACKEND")
     except ValueError as exc:
         return {"status": "FAIL", "errors": [*errors, str(exc)], "config_sha256": config_sha256}
 

@@ -22,7 +22,6 @@ from .strategy_b2_adapter import (
 )
 from .strategy_contracts import (
     GOVERNANCE_CEILINGS,
-    KNOWN_SYMBOLS,
     OBSERVATION_MODES,
     DataRequirements,
     StrategyContractError,
@@ -76,7 +75,7 @@ def _compute_synthetic_noop_code_sha(deps: Mapping[str, str]) -> str:
 
 
 SYNTHETIC_NOOP_DATA_REQUIREMENTS = DataRequirements(
-    symbols=KNOWN_SYMBOLS,
+    symbols=B2_STRATEGY_SPEC.data_requirements.symbols,
     raw_frames=("5m", "15m", "1h", "4h", "1d"),
     derived_frames=(),
     warmup_bars={"5m": 1, "15m": 1, "1h": 1, "4h": 1, "1d": 1},

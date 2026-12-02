@@ -10,14 +10,14 @@ import ssl
 import stat
 import subprocess
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 
 from .budget import BudgetLedger, PERMANENT, Spend
 from .clock import SystemClock, TIMING_MODEL
 from .http_entity import BoundedRead, ResponseSocket, WireLimits, audit_headers, entity, remaining
 from .routes import HOST, INSTRUMENTS, PLAN_REQUEST_LIMIT, PORT, Request, SourceBlocked, require
-from .scope import SYSTEM_CA, reject_environment
+from .scope import SYSTEM_CA, open_directory, reject_environment
 
 PROFILE = "PERSONAL_TRANSPORT_V3"
 MAX_PROXY_HEADER = 8192
@@ -106,19 +106,34 @@ def proxy_connect(conn, deadline, idle_ms, *, loopback_port=None):
     return None
 
 
-def pinned_context(path, expected):
+def pinned_context(path, expected, *, private_ca=False):
+    if private_ca:
+        require(path is not None and path.is_absolute() and ".." not in path.parts
+                and not path.is_relative_to("/etc/ssl/certs"), "CA_BUNDLE_DEDICATED_PATH_REQUIRED")
     if path is None:
         reject_environment()
         require(expected == SYSTEM_CA, "CA_BUNDLE_PIN_MISMATCH")
         context = ssl.create_default_context()
     else:
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-            with os.fdopen(fd, "rb") as stream:
+            parent = open_directory(path.parent) if private_ca else nullcontext(None)
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+            with parent as directory, os.fdopen(
+                os.open(path.name if private_ca else path, flags, dir_fd=directory), "rb",
+            ) as stream:
                 info = os.fstat(stream.fileno())
                 require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_CA_BYTES, "CA_BUNDLE_FILE")
+                if private_ca:
+                    require(info.st_uid == os.geteuid() and info.st_nlink == 1
+                            and stat.S_IMODE(info.st_mode) == 0o600, "CA_BUNDLE_PERMISSIONS")
                 pem = stream.read(MAX_CA_BYTES + 1)
-        except OSError as exc:
+                if private_ca:
+                    after = os.fstat(stream.fileno())
+                    require(len(pem) == info.st_size and after.st_ctime_ns == info.st_ctime_ns,
+                            "CA_BUNDLE_CHANGED")
+        except (OSError, SourceBlocked) as exc:
+            if isinstance(exc, SourceBlocked) and exc.code != "PROTECTED_DIRECTORY_OPEN_FAILED":
+                raise
             raise SourceBlocked("CA_BUNDLE_OPEN_FAILED", type(exc).__name__) from exc
         require(len(pem) <= MAX_CA_BYTES and hashlib.sha256(pem).hexdigest() == expected, "CA_BUNDLE_PIN_MISMATCH")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

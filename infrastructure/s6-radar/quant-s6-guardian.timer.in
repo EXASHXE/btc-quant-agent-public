@@ -1,0 +1,13 @@
+# Disabled until separately authorized.
+[Unit]
+Description=QUANT Layer 2 Position Guardian cadence
+ConditionPathExists=/etc/quant-s6-radar/owner-guardian.json
+
+[Timer]
+OnCalendar=*-*-* *:*:00 UTC
+AccuracySec=1s
+Persistent=false
+Unit=quant-s6-guardian.service
+
+[Install]
+WantedBy=timers.target

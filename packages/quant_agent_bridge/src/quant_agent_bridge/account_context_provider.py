@@ -63,10 +63,12 @@ class ReadOnlyAccountContextProvider:
 
 
 def layer2_account_provider(path, policy: Layer2Policy, *, clock=None, symbols=None):
-    """Only an explicitly authorized offline configuration selects the cache provider."""
+    """Select an explicitly authorized cache provider without refreshing it."""
     if not policy.enabled:
         return LockedAccountContextProvider()
     clock = SystemClock() if clock is None else clock
-    if policy.status(clock.sample().wall_ms, symbols=symbols) != "LAYER2_OFFLINE_AUTHORIZED":
+    if policy.status(clock.sample().wall_ms, symbols=symbols) not in (
+        "LAYER2_OFFLINE_AUTHORIZED", "LAYER2_LIVE_READONLY_AUTHORIZED",
+    ):
         return LockedAccountContextProvider()
     return ReadOnlyAccountContextProvider(path, policy, clock=clock, symbols=symbols)

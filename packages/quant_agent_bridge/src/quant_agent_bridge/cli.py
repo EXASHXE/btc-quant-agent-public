@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from collections import Counter
@@ -27,6 +28,7 @@ from .facade import (
 )
 from .feishu_card import render_card
 from .feishu_sender import FeishuConfig, FeishuSender, radar_card_context
+from .hermes_runs_client import FEISHU_ACTION_KEY, scoped_credential
 from .journal_cli import register_journal_subparsers, run_journal_command
 from .proactive_analysis import MAX_AGE_MS
 from .s9_publication import (
@@ -289,6 +291,8 @@ def parser():
             mode.add_argument("--live-feishu", action="store_true")
             sub.add_argument("--config")
             sub.add_argument("--expected-receive-id")
+            sub.add_argument("--review-audience")
+            sub.add_argument("--deterministic-fallback", action="store_true", help=argparse.SUPPRESS)
             sub.add_argument("--expected-feishu-config-sha256", help=argparse.SUPPRESS)
             _add_s9_arguments(sub)
         elif name == "feedback":
@@ -355,6 +359,15 @@ def run(args):
                                    else Path(effective_config_path).as_posix())
                 if config_selector != bound_feishu:
                     raise BridgeError("S9_FEISHU_CONFIG_MISMATCH")
+        review = {}
+        if args.review_audience is not None:
+            directory = os.environ.get("CREDENTIALS_DIRECTORY")
+            if not directory or not args.live_feishu or not args.expected_receive_id:
+                raise BridgeError("REVIEW_CALLBACK_DESTINATION_REQUIRED")
+            review = {
+                "review_audience": args.review_audience,
+                "review_signing_key": scoped_credential(Path(directory), FEISHU_ACTION_KEY),
+            }
         sender = FeishuSender(facade, config_path=effective_config_path)
         s9_kwargs = {"s9_gate": s9_gate, "s9_cycle_id": s9_cycle_id} if s9_gate is not None else {}
         results = [
@@ -368,6 +381,8 @@ def run(args):
                          if args.expected_feishu_config_sha256 is not None
                          else {})),
                 **s9_kwargs,
+                **review,
+                **({"deterministic_fallback": True} if args.deterministic_fallback else {}),
             )
             for card in cards
         ]

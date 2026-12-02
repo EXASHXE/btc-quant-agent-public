@@ -7,10 +7,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from quant_transport.routes import DAILY_USE_SYMBOLS
+
 from .account_model import (
     CONTRACT_ID,
     LAYER2_LIVE_AUTHORIZED,
-    RADAR_SYMBOLS,
     SYNTHETIC_ACCOUNT_BANNER,
     SYNTHETIC_MARKET_BANNER,
     require_positive_epoch_ms,
@@ -148,7 +149,7 @@ class Stage8Facade:
 
         if type(include_open_orders) is not bool:
             raise BridgeError("INVALID_ARGUMENT")
-        if symbol is not None and (type(symbol) is not str or symbol not in RADAR_SYMBOLS):
+        if symbol is not None and (type(symbol) is not str or symbol not in DAILY_USE_SYMBOLS):
             raise BridgeError("INVALID_ARGUMENT")
         if card_id is not None and (type(card_id) is not str or not sha256_text(card_id)):
             raise BridgeError("INVALID_ARGUMENT")
@@ -259,7 +260,7 @@ class Stage8Facade:
             raise BridgeError("INVALID_ARGUMENT")
 
         symbol = args.get("symbol")
-        if symbol is not None and (type(symbol) is not str or symbol not in RADAR_SYMBOLS):
+        if symbol is not None and (type(symbol) is not str or symbol not in DAILY_USE_SYMBOLS):
             raise BridgeError("INVALID_ARGUMENT")
 
         trade_id = args.get("trade_id")
@@ -361,7 +362,7 @@ class Stage8Facade:
         card_id = args.get("card_id")
         if symbol is not None and card_id is not None:
             raise BridgeError("INVALID_ARGUMENT")
-        if symbol is not None and (type(symbol) is not str or symbol not in RADAR_SYMBOLS):
+        if symbol is not None and (type(symbol) is not str or symbol not in DAILY_USE_SYMBOLS):
             raise BridgeError("INVALID_ARGUMENT")
         if card_id is not None and (type(card_id) is not str or not sha256_text(card_id)):
             raise BridgeError("INVALID_ARGUMENT")

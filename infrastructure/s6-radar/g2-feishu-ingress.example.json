@@ -1,0 +1,9 @@
+{
+  "enabled": false,
+  "port": 8643,
+  "state": "/root/.quant-v080",
+  "pairing_policy": "/etc/quant-s6-radar/owner-paired-senders.json",
+  "recipient_open_id": "REPLACE_WITH_OWNER_APPROVED_OPEN_ID",
+  "tls_certificate": "/etc/quant-s6-radar/feishu-gateway-tls.pem",
+  "layer2": {"enabled": false}
+}

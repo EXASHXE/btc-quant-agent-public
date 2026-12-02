@@ -69,7 +69,9 @@ def private_json(path, obj):
 
 
 def approval_policy(folder, ca, port, clock, *, proxy_port=None, **changes):
-    (folder / CA_FILENAME).write_bytes(ca.read_bytes())
+    fixture_ca = folder / CA_FILENAME
+    fixture_ca.write_bytes(ca.read_bytes())
+    fixture_ca.chmod(0o600)
     private_json(folder / CREDENTIAL_FILENAME, {"api_key": KEY, "api_secret": SECRET})
     path = folder / APPROVAL_FILENAME
     profile = {"mode": "DIRECT", "proxy_uri": None}

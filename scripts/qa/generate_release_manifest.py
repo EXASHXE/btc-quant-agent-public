@@ -1,4 +1,4 @@
-"""Verify a committed Wave G RC3 build and emit its canonical release manifest."""
+"""Verify a committed RC3 or G2 build and emit its canonical release manifest."""
 
 import argparse
 import csv
@@ -44,6 +44,20 @@ ASSETS = (
         "quant-s6-radar.timer.in", "run_analysis.py", "run_radar.py",
     )),
 )
+G2_BASE = "69bd108be79dfbf51566efb6211d85f09c5356f1"
+G2_FROZEN_BASE = "a795203a"
+G2_FROZEN_PATHS = (
+    *(f"packages/quant_core/src/quant_core/{name}.py" for name in (
+        "engine_v1", "model", "monitoring_contracts", "risk_v1", "strategy_b2_adapter", "strategy_v1",
+    )),
+    "packages/quant_transport/src/quant_transport/clock.py",
+)
+G2_ASSETS = ASSETS + tuple(RADAR + name for name in (
+    "run_guardian.py", "run_feishu_ingress.py", "quant-s6-guardian.service.in",
+    "quant-s6-guardian.timer.in", "quant-s6-feishu-ingress.service.in", "quant-s6-radar-hermes.conf.in",
+    "g2-market.example.json", "g2-guardian.example.json", "g2-feishu-ingress.example.json",
+    "g2-layer2-readonly-approval.example.json",
+))
 FROZEN = {
     "packages/quant_core/src/quant_core/cli.py": "c6a7d090a72763c8d713d478a203d9d5045b769c92cbab45c840f5f55e5cf022",
     HERMES + "plugins/quant-s5/__init__.py": "74263e758920937277be7e3b69b7119024492948d58b27c6f830dbb9321f19ef",
@@ -106,15 +120,15 @@ def _distributions(site):
     return candidates
 
 
-def _metadata(package, project, contents):
+def _metadata(package, project, contents, version):
     deps, command = PACKAGES[package]
     name = package.replace("_", "-")
-    dist = f"{package}-{VERSION}.dist-info/"
-    requires = [f"{dep}=={VERSION}" for dep in deps]
+    dist = f"{package}-{version}.dist-info/"
+    requires = [f"{dep}=={version}" for dep in deps]
     extras = {"test": ["pytest>=8,<10"]} if package == "quant_research" else {}
     scripts = {command: f"{package}.cli:main"} if command else {}
     _require(
-        project["name"] == name and project["version"] == VERSION and project["requires-python"] == ">=3.11"
+        project["name"] == name and project["version"] == version and project["requires-python"] == ">=3.11"
         and project.get("dependencies", []) == requires and project.get("optional-dependencies", {}) == extras
         and project.get("scripts", {}) == scripts, f"source package identity mismatch: {package}",
     )
@@ -122,7 +136,7 @@ def _metadata(package, project, contents):
     requirements = [re.sub(r"\s+", "", value) for value in headers.get_all("Requires-Dist", [])]
     optional = ["pytest<10,>=8;extra=='test'"] if extras else []
     _require(not headers.defects and headers.get_all("Name") == [name]
-             and headers.get_all("Version") == [VERSION] and headers.get_all("Requires-Python") == [">=3.11"]
+             and headers.get_all("Version") == [version] and headers.get_all("Requires-Python") == [">=3.11"]
              and requirements == requires + optional and headers.get_all("Provides-Extra", []) == list(extras),
              f"invalid wheel METADATA: {package}")
     wheel = BytesHeaderParser().parsebytes(contents[dist + "WHEEL"])
@@ -148,10 +162,10 @@ def _installed_inventory(root):
             yield entry
 
 
-def verify_wheel(wheel_path, package, sources, project, site, venv):
+def verify_wheel(wheel_path, package, sources, project, site, venv, *, version=VERSION):
     """Return stable wheel pins and separate path-specific installed RECORD evidence."""
     _, command = PACKAGES[package]
-    root = f"{package}-{VERSION}.dist-info"
+    root = f"{package}-{version}.dist-info"
     record = root + "/RECORD"
     generated = {root + "/" + filename for filename in INSTALLER_FILES}
     metadata = {root + "/" + name for name in ("METADATA", "WHEEL", "top_level.txt")}
@@ -168,7 +182,7 @@ def verify_wheel(wheel_path, package, sources, project, site, venv):
                  "noncanonical or nonregular ZIP member")
         contents = {entry.filename: wheel.read(entry) for entry in entries}
     _require(all(contents[name] == raw for name, raw in sources.items()), "wheel source mismatch")
-    _metadata(package, project, contents)
+    _metadata(package, project, contents, version)
     packed = _records(contents[record])
     _require(packed.keys() == names and packed[record] == ("", ""), "incomplete ZIP RECORD")
     for name in names - {record}:
@@ -288,6 +302,53 @@ def generate(repo, commit, wheel_dir, venv):
     }, receipts
 
 
+def generate_g2(repo, commit, wheel_dir, venv):
+    def git(*args):
+        return subprocess.check_output(["git", "--no-replace-objects", "-C", repo, *args])
+
+    def blob(path):
+        return git("cat-file", "blob", f"{commit}:{path}")
+
+    _require(re.fullmatch(r"[0-9a-f]{40}", commit) and git("rev-parse", f"{commit}^{{commit}}").strip().decode() == commit,
+             "full G2 candidate commit required")
+    _require(git("show", "-s", "--format=%P", commit).strip().decode() == G2_BASE,
+             "G2 candidate parent mismatch")
+    _require(not git("diff", G2_FROZEN_BASE, commit, "--", *G2_FROZEN_PATHS),
+             "G2 frozen path changed")
+    sites = list((venv / "lib").glob("python*/site-packages"))
+    _require(len(sites) == 1 and sites[0].resolve(strict=True) == sites[0], "exact installed site required")
+    projects = {
+        package: tomllib.loads(blob(f"packages/{package}/pyproject.toml").decode())["project"] for package in PACKAGES
+    }
+    version = projects["quant_core"]["version"]
+    _require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.dev[0-9]+|rc[0-9]+)?", version), "G2 version invalid")
+    names = {package: f"{package}-{version}-py3-none-any.whl" for package in PACKAGES}
+    _require({entry.name for entry in wheel_dir.iterdir()} == set(names.values()), "expected exactly four G2 wheels")
+    _require(_distributions(sites[0]) == {f"{package}-{version}.dist-info" for package in PACKAGES},
+             "unexpected installed distribution identity")
+    wheels, receipts, payloads = {}, {}, {}
+    for package, name in names.items():
+        prefix = f"packages/{package}/src/"
+        tracked = git("ls-tree", "-r", "-z", "--name-only", commit, prefix).decode().strip("\0").split("\0")
+        _require(all(_canonical(path) and path.startswith(prefix + package + "/") for path in tracked),
+                 "unexpected G2 package source path")
+        sources = {path.removeprefix(prefix): blob(path) for path in tracked}
+        _require(re.findall(rb'(?m)^__version__ = "(.*)"$', sources[package + "/__init__.py"]) == [version.encode()],
+                 "G2 package import version mismatch")
+        wheels[name], receipts[name] = verify_wheel(
+            wheel_dir / name, package, sources, projects[package], sites[0], venv, version=version,
+        )
+        payloads.update(wheels[name]["payload_sha256"])
+    return {
+        "schema": SCHEMA, "release_profile": "G2_NATIVE_DAILY_USE", "release_version": version,
+        "head": commit, "parent": G2_BASE, "rollback_release": VERSION,
+        "tree": git("rev-parse", f"{commit}^{{tree}}").strip().decode(),
+        "frozen_source_sha256": {path: _digest(blob(path)) for path in G2_FROZEN_PATHS},
+        "managed_assets": {path: _digest(blob(path)) for path in G2_ASSETS},
+        "python_payloads": payloads, "wheels": wheels,
+    }, receipts
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
     for name in ("repo", "wheel-dir", "venv", "manifest"):
@@ -295,8 +356,10 @@ def main(argv=None):
     parser.add_argument("--commit", required=True)
     parser.add_argument("--install-receipt", type=Path)
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--g2", action="store_true")
     args = parser.parse_args(argv)
-    document, receipts = generate(args.repo.resolve(), args.commit, args.wheel_dir.absolute(), args.venv.absolute())
+    build = generate_g2 if args.g2 else generate
+    document, receipts = build(args.repo.resolve(), args.commit, args.wheel_dir.absolute(), args.venv.absolute())
     raw = canonical_json(document)
     if args.verify:
         actual = _file(args.manifest.absolute())

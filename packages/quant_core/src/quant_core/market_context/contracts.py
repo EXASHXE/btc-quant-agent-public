@@ -27,10 +27,10 @@ COMPRESSION_STAGE7_DISTINCTION = (
     "source-paper replication."
 )
 
-SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
+SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "HYPEUSDT", "LINKUSDT")
 _SYMBOL = re.compile(r"[A-Z0-9]{2,20}USDT")
 SYMBOL_BASE_ASSET: MappingProxyType[str, str] = MappingProxyType(
-    {"BTCUSDT": "BTC", "ETHUSDT": "ETH", "SOLUSDT": "SOL"}
+    {"BTCUSDT": "BTC", "ETHUSDT": "ETH", "SOLUSDT": "SOL", "HYPEUSDT": "HYPE", "LINKUSDT": "LINK"}
 )
 NAMESPACES: tuple[str, ...] = ("LIVE_PUBLIC", "RESEARCH_OFFLINE")
 BASES: tuple[str, ...] = ("DURABLE_PUBLICATION", "ARCHIVE_FINAL_BAR", "SYNTHETIC")
@@ -344,7 +344,7 @@ class OiMaskV1(TypedDict):
     receipt_ms: int | None
     available_ms: int | None
     age_ms: int | None
-    base_asset: Literal["BTC", "ETH", "SOL"] | None
+    base_asset: Literal["BTC", "ETH", "SOL", "HYPE", "LINK"] | None
     delta_base: str | None
 
 

@@ -679,6 +679,7 @@ def advisory_prompt_v2(
     open_orders: Sequence[OpenOrderSnapshotV1] = (),
     sizing: PositionSizingV1 | None = None,
     journal_notes: Sequence[str] = (),
+    public_only: bool = False,
 ) -> bytes:
     """Project only typed business facts. Never serialize raw Card A or its sidecar."""
     if (type(event) is not CandidateEventV1 or type(account) is not AccountContextV1 or tier not in ROUTING_TIERS
@@ -706,7 +707,7 @@ def advisory_prompt_v2(
             + (" STRONG requires contradictory evidence and failure scenarios." if tier == "STRONG" else "")
         ),
         "evidence_refs": [asdict(ref) for ref in _source_references(event)],
-        "event": event.to_json_object() | {"strategy": redact_untrusted_text(event.strategy)},
+        "event": event.to_json_object() | {"strategy": None if public_only else redact_untrusted_text(event.strategy)},
         "card": {"direction": direction if direction in ("LONG", "SHORT") else None},
         # The event's typed Radar snapshot is already bound to the sidecar.
         "market_context": asdict(event.radar) if market_context is not None else None,
@@ -751,8 +752,9 @@ class NativeHermesAdvisoryBackend:
     neither starts an agent loop nor initializes a service or credentials.
     """
 
-    def __init__(self, invoke):
+    def __init__(self, invoke, *, public_only=False):
         self._invoke = invoke
+        self.public_only = public_only
 
     def generate(self, prompt: bytes, *, model_requested: str, max_input_tokens: int,
                  max_output_tokens: int, timeout_ms: int) -> BackendReply:

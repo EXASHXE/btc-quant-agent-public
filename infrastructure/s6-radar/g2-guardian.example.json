@@ -1,0 +1,8 @@
+{
+  "enabled": false,
+  "state": "/root/.quant-v080-radar-v2",
+  "layer2": {"enabled": false, "mode": "LIVE_READONLY"},
+  "feishu_config_path": "/etc/quant-s6-radar/guardian-feishu.json",
+  "feishu_config_sha256": "REPLACE_WITH_OWNER_APPROVED_SHA256",
+  "receive_id": "REPLACE_WITH_OWNER_APPROVED_DESTINATION"
+}

@@ -19,6 +19,14 @@ NORMAL_MS = 900_000
 SUMMARY_MS = 14_400_000
 DAILY_MAX = (288, DAILY_REQUEST_LIMIT, DAILY_WEIGHT_LIMIT)
 APP_ID = 0x51533554
+GUARDIAN_INTERVAL_MS = 60_000
+GUARDIAN_LATE_MS = 30_000
+GUARDIAN_CALENDAR = "*-*-* *:*:00 UTC"
+
+
+def guardian_tick(wall_ms: int) -> int | None:
+    tick = wall_ms // GUARDIAN_INTERVAL_MS * GUARDIAN_INTERVAL_MS
+    return tick if tick > 0 and wall_ms - tick < GUARDIAN_LATE_MS else None
 
 
 def current_tick(now: datetime, *, normal_minutes=15, active_minutes=5) -> tuple[int, str, bool] | None:
