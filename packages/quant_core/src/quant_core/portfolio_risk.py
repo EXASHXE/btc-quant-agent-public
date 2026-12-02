@@ -3,19 +3,40 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_EVEN, localcontext
 import re
 from typing import Literal
 
 from quant_transport.routes import is_symbol
 
-from .account_context import AccountRiskSnapshotV1, OpenOrdersSnapshotV1, PositionSnapshotV1
+from .account_context import AccountRiskSnapshotV1, OpenOrderSnapshotV1, OpenOrdersSnapshotV1, PositionSnapshotV1
+from .model import digest
 from .monitoring_contracts import DECIMAL_PATTERN, utc_milliseconds
-from .position_guardian import PositionGuardianPolicy, _position_direction, assess_exchange_protection
+from .position_guardian import (
+    PositionGuardianPolicy,
+    _ACTIVE_ORDER_STATUSES,
+    _PROTECTIVE_STOP_TYPES,
+    _position_direction,
+    assess_exchange_protection,
+)
 
 SIZING_SCHEMA = "QUANT_POSITION_SIZING_V1"
 BATCH_RISK_RESERVATION_SCHEMA = "QUANT_PORTFOLIO_RISK_BATCH_V1"
+ACTIVE_ADVISORY_RESERVATION_SCHEMA = "QUANT_ACTIVE_ADVISORY_RESERVATION_V1"
+ADVISORY_RESERVATION_DISCLAIMER = (
+    "ADVISORY_BUDGET_ONLY: An active advisory reservation tracks local cross-cycle "
+    "risk-budget headroom only; it is NOT an exchange order, venue reservation, or fund lock."
+)
+ReservationStatus = Literal["ACTIVE", "RECONCILED_FILLED", "RELEASED_EXPIRED", "RELEASED_CANCELLED"]
+RESERVATION_STATUSES: tuple[ReservationStatus, ...] = (
+    "ACTIVE",
+    "RECONCILED_FILLED",
+    "RELEASED_EXPIRED",
+    "RELEASED_CANCELLED",
+)
+_RESERVATION_ID_RE = re.compile(r"\A[A-Za-z0-9_.:-]{1,128}\Z")
+DEFAULT_ADVISORY_RESERVATION_TTL_MS = 900_000
 RiskProfileName = Literal["RESEARCH_SHADOW", "CONSERVATIVE_PILOT", "STANDARD", "OWNER_CEILING"]
 RISK_PROFILES: tuple[RiskProfileName, ...] = (
     "RESEARCH_SHADOW",
@@ -278,6 +299,242 @@ class RiskReservationRequestV1:
 
 
 @dataclass(frozen=True, slots=True)
+class ActiveAdvisoryReservationV1:
+    """Cross-cycle local advisory risk-budget reservation.
+
+    ADVISORY_BUDGET_ONLY: Tracks local cross-cycle risk-budget headroom only;
+    NOT an exchange order, venue reservation, or fund lock.
+    """
+
+    reservation_id: str
+    candidate_id: str
+    symbol: str
+    direction: Literal["LONG", "SHORT"]
+    reserved_risk_usdt: str
+    reserved_notional_usdt: str
+    reserved_margin_usdt: str
+    created_ms: int
+    expires_ms: int
+    status: ReservationStatus = "ACTIVE"
+    reconciled_order_id: str | None = None
+    released_ms: int | None = None
+    release_reason: str | None = None
+    horizon_lane: str | None = None
+    strategy_id: str | None = None
+    is_exchange_order: Literal[False] = False
+    disclaimer: str = ADVISORY_RESERVATION_DISCLAIMER
+    schema: Literal["QUANT_ACTIVE_ADVISORY_RESERVATION_V1"] = ACTIVE_ADVISORY_RESERVATION_SCHEMA
+
+    def __post_init__(self):
+        if self.schema != ACTIVE_ADVISORY_RESERVATION_SCHEMA:
+            raise ValueError("INVALID_ADVISORY_RESERVATION_SCHEMA")
+        if self.is_exchange_order is not False:
+            raise ValueError("ADVISORY_RESERVATION_NOT_EXCHANGE_ORDER")
+        if type(self.reservation_id) is not str or _RESERVATION_ID_RE.fullmatch(self.reservation_id) is None:
+            raise ValueError("INVALID_RESERVATION_ID")
+        if type(self.candidate_id) is not str or not 1 <= len(self.candidate_id) <= 128:
+            raise ValueError("INVALID_RESERVATION_CANDIDATE_ID")
+        if not is_symbol(self.symbol) or self.direction not in ("LONG", "SHORT"):
+            raise ValueError("INVALID_RESERVATION_SYMBOL_OR_DIRECTION")
+        if _dec(self.reserved_risk_usdt) <= 0:
+            raise ValueError("INVALID_RESERVATION_RISK_USDT")
+        if _dec(self.reserved_notional_usdt) < 0 or _dec(self.reserved_margin_usdt) < 0:
+            raise ValueError("INVALID_RESERVATION_AMOUNTS")
+        if type(self.created_ms) is not int or type(self.expires_ms) is not int or not 0 < self.created_ms < self.expires_ms:
+            raise ValueError("INVALID_RESERVATION_WINDOW")
+        if self.status not in RESERVATION_STATUSES:
+            raise ValueError("INVALID_RESERVATION_STATUS")
+        if self.released_ms is not None and (type(self.released_ms) is not int or self.released_ms < self.created_ms):
+            raise ValueError("INVALID_RESERVATION_RELEASED_MS")
+        if self.status == "ACTIVE" and (self.released_ms is not None or self.release_reason is not None):
+            raise ValueError("ACTIVE_RESERVATION_CANNOT_HAVE_RELEASE")
+        if self.status != "ACTIVE" and (self.released_ms is None or not self.release_reason):
+            raise ValueError("RELEASED_RESERVATION_REQUIRES_TIMESTAMP_AND_REASON")
+
+    def to_json_object(self) -> dict:
+        return asdict(self)
+
+
+def _is_risk_increasing_order(order: OpenOrderSnapshotV1) -> bool:
+    """Return True iff an active normal/algo order can open or increase exposure."""
+    if order.status not in _ACTIVE_ORDER_STATUSES:
+        return False
+    if order.close_position or order.reduce_only:
+        return False
+    if Decimal(order.remaining_qty) <= 0:
+        return False
+    if order.position_side == "LONG":
+        return order.side == "BUY"
+    if order.position_side == "SHORT":
+        return order.side == "SELL"
+    # One-way mode (BOTH): any active non-reduce-only, non-close-position order
+    # can open or increase directional exposure.
+    return True
+
+
+def reconcile_active_advisory_reservations(
+    reservations: Sequence[ActiveAdvisoryReservationV1],
+    *,
+    now_ms: int,
+    positions: Sequence[PositionSnapshotV1] = (),
+    open_orders: OpenOrdersSnapshotV1 | None = None,
+    cancelled_ids: Sequence[str] = (),
+) -> tuple[ActiveAdvisoryReservationV1, ...]:
+    """Deterministically expire, cancel, or fill-reconcile cross-cycle advisory reservations.
+
+    Once an exchange position or active risk-increasing exchange order is observed
+    for the reservation's `(symbol, direction)` (or `reconciled_order_id`), the local
+    advisory reservation transitions to `RECONCILED_FILLED` so exchange exposure is
+    not double-counted alongside the local advisory hold.
+    """
+    if type(now_ms) is not int or now_ms <= 0:
+        raise ValueError("INVALID_RECONCILIATION_CLOCK")
+    if not isinstance(reservations, Sequence) or isinstance(reservations, (str, bytes)):
+        raise ValueError("INVALID_ACTIVE_RESERVATIONS")
+    if any(type(res) is not ActiveAdvisoryReservationV1 for res in reservations):
+        raise ValueError("INVALID_ACTIVE_RESERVATIONS")
+    seen: set[str] = set()
+    for res in reservations:
+        if res.reservation_id in seen:
+            raise ValueError("DUPLICATE_RESERVATION_ID")
+        seen.add(res.reservation_id)
+
+    cancelled = frozenset(cancelled_ids)
+    pos_keys = {(pos.symbol, _position_direction(pos)) for pos in positions}
+    order_ids: set[str] = set()
+    pending_dir_keys: set[tuple[str, str]] = set()
+    if isinstance(open_orders, OpenOrdersSnapshotV1):
+        for order in open_orders.orders:
+            if order.status in _ACTIVE_ORDER_STATUSES:
+                order_ids.add(order.order_id)
+                if _is_risk_increasing_order(order):
+                    pending_dir_keys.add((order.symbol, "LONG" if order.side == "BUY" else "SHORT"))
+
+    reconciled: list[ActiveAdvisoryReservationV1] = []
+    for res in reservations:
+        if res.status != "ACTIVE":
+            reconciled.append(res)
+            continue
+        if res.reservation_id in cancelled:
+            reconciled.append(replace(
+                res,
+                status="RELEASED_CANCELLED",
+                released_ms=max(now_ms, res.created_ms),
+                release_reason="EXPLICIT_RELEASE",
+            ))
+            continue
+        if now_ms >= res.expires_ms:
+            reconciled.append(replace(
+                res,
+                status="RELEASED_EXPIRED",
+                released_ms=max(now_ms, res.created_ms),
+                release_reason="RESERVATION_EXPIRED",
+            ))
+            continue
+        if ((res.symbol, res.direction) in pos_keys
+                or (res.symbol, res.direction) in pending_dir_keys
+                or (res.reconciled_order_id is not None and res.reconciled_order_id in order_ids)):
+            reconciled.append(replace(
+                res,
+                status="RECONCILED_FILLED",
+                released_ms=max(now_ms, res.created_ms),
+                release_reason="EXCHANGE_EXPOSURE_RECONCILED",
+            ))
+            continue
+        reconciled.append(res)
+    return tuple(reconciled)
+
+
+def _assess_pending_exposure_orders(
+    positions: Sequence[PositionSnapshotV1],
+    open_orders: OpenOrdersSnapshotV1,
+    *,
+    one_side_rate: Decimal,
+    clusters: Mapping[str, str],
+    target_cluster: str,
+    target_direction: str,
+) -> tuple[str | None, Decimal, Decimal, Decimal, set[str]]:
+    """Inspect active normal & algo open orders for pending risk-increasing exposure.
+
+    Returns `(error_code, pending_portfolio_risk, pending_cluster_risk, pending_gross_notional, symbols)`.
+    Fails closed when a pending entry order has no established entry price or lacks
+    valid protective stop coverage covering existing + pending exposure.
+    """
+    pending_groups: dict[tuple[str, str, str], list[OpenOrderSnapshotV1]] = {}
+    for order in open_orders.orders:
+        if not _is_risk_increasing_order(order):
+            continue
+        order_dir = "LONG" if order.side == "BUY" else "SHORT"
+        pending_groups.setdefault((order.symbol, order.position_side, order_dir), []).append(order)
+
+    if not pending_groups:
+        return None, Decimal(0), Decimal(0), Decimal(0), set()
+
+    pending_portfolio_risk = Decimal(0)
+    pending_cluster_risk = Decimal(0)
+    pending_gross_notional = Decimal(0)
+    pending_symbols: set[str] = set()
+
+    for (sym, pos_side, order_dir), group in pending_groups.items():
+        expected_close_side = "SELL" if order_dir == "LONG" else "BUY"
+        stop_orders = tuple(
+            order for order in open_orders.orders
+            if order.symbol == sym
+            and order.position_side == pos_side
+            and order.side == expected_close_side
+            and (order.close_position or order.reduce_only or pos_side != "BOTH")
+            and order.status in _ACTIVE_ORDER_STATUSES
+            and order.order_type in _PROTECTIVE_STOP_TYPES
+            and order.stop_price is not None
+            and (order.close_position or Decimal(order.remaining_qty) > 0)
+        )
+        if not stop_orders:
+            return "PENDING_ORDER_UNPROTECTED", Decimal(0), Decimal(0), Decimal(0), set()
+
+        existing_same_dir_qty = sum(
+            (Decimal(pos.position_qty).copy_abs()
+             for pos in positions
+             if pos.symbol == sym and pos.side == pos_side and _position_direction(pos) == order_dir),
+            Decimal(0),
+        )
+        total_pending_qty = sum((Decimal(order.remaining_qty) for order in group), Decimal(0))
+        required_coverage = existing_same_dir_qty + total_pending_qty
+        if not any(stop.close_position for stop in stop_orders):
+            covered_qty = sum((Decimal(stop.remaining_qty) for stop in stop_orders), Decimal(0))
+            if covered_qty < required_coverage:
+                return "PENDING_ORDER_PARTIAL_PROTECTION", Decimal(0), Decimal(0), Decimal(0), set()
+
+        stop_levels = [Decimal(stop.stop_price) for stop in stop_orders]
+        worst_stop = min(stop_levels) if order_dir == "LONG" else max(stop_levels)
+
+        for order in group:
+            if order.price is not None and order.stop_price is not None:
+                p_val, s_val = Decimal(order.price), Decimal(order.stop_price)
+                pending_entry = max(p_val, s_val) if order_dir == "LONG" else min(p_val, s_val)
+            elif order.price is not None:
+                pending_entry = Decimal(order.price)
+            elif order.stop_price is not None:
+                pending_entry = Decimal(order.stop_price)
+            else:
+                return "PENDING_ORDER_ENTRY_PRICE_UNKNOWN", Decimal(0), Decimal(0), Decimal(0), set()
+
+            if ((order_dir == "LONG" and any(level >= pending_entry for level in stop_levels))
+                    or (order_dir == "SHORT" and any(level <= pending_entry for level in stop_levels))):
+                return "PENDING_ORDER_STOP_INVALID", Decimal(0), Decimal(0), Decimal(0), set()
+
+            rem_qty = Decimal(order.remaining_qty)
+            order_risk = rem_qty * (abs(pending_entry - worst_stop) + (pending_entry + worst_stop) * one_side_rate)
+            order_notional = rem_qty * pending_entry
+            pending_portfolio_risk += order_risk
+            pending_gross_notional += order_notional
+            pending_symbols.add(sym)
+            if clusters.get(sym, DEFAULT_CLUSTER) == target_cluster and order_dir == target_direction:
+                pending_cluster_risk += order_risk
+
+    return None, pending_portfolio_risk, pending_cluster_risk, pending_gross_notional, pending_symbols
+
+
+@dataclass(frozen=True, slots=True)
 class BatchRiskReservationItemV1:
     candidate_id: str
     horizon_lane: str | None
@@ -290,10 +547,15 @@ class BatchRiskReservationItemV1:
     remaining_portfolio_risk_budget_usdt: str | None
     cumulative_cluster_risk_usdt: str | None
     remaining_cluster_risk_budget_usdt: str | None
+    reservation_id: str | None = None
+    expires_ms: int | None = None
+    active_reservation: ActiveAdvisoryReservationV1 | None = None
 
     def to_json_object(self) -> dict:
         data = asdict(self)
         data["sizing"] = self.sizing.to_json_object()
+        if self.active_reservation is not None:
+            data["active_reservation"] = self.active_reservation.to_json_object()
         return data
 
 
@@ -308,10 +570,15 @@ class PortfolioRiskBatchV1:
     remaining_portfolio_risk_budget_usdt: str | None
     items: tuple[BatchRiskReservationItemV1, ...]
     schema: Literal["QUANT_PORTFOLIO_RISK_BATCH_V1"] = BATCH_RISK_RESERVATION_SCHEMA
+    advisory_reservation_disclaimer: str = ADVISORY_RESERVATION_DISCLAIMER
+    reconciled_prior_reservations: tuple[ActiveAdvisoryReservationV1, ...] = ()
 
     def to_json_object(self) -> dict:
         data = asdict(self)
         data["items"] = [item.to_json_object() for item in self.items]
+        data["reconciled_prior_reservations"] = [
+            row.to_json_object() for row in self.reconciled_prior_reservations
+        ]
         return data
 
 
@@ -387,6 +654,7 @@ def _size_position_with_reservations(
     prior_reserved_cluster_risk: Decimal = Decimal(0),
     prior_reserved_gross_notional: Decimal = Decimal(0),
     prior_reserved_margin_usdt: Decimal = Decimal(0),
+    active_reservations: Sequence[ActiveAdvisoryReservationV1] = (),
 ) -> _SizingComputation:
     if not isinstance(policy, OwnerRiskPolicy):
         return _SizingComputation(
@@ -505,7 +773,19 @@ def _size_position_with_reservations(
 
     clusters = cluster_map or {}
     target_cluster = clusters.get(symbol, DEFAULT_CLUSTER)
-    included_symbols = tuple(sorted({pos.symbol for pos in positions}))
+    included_symbol_set = {pos.symbol for pos in positions}
+
+    try:
+        reconciled_active = reconcile_active_advisory_reservations(
+            active_reservations,
+            now_ms=now_ms,
+            positions=positions,
+            open_orders=open_orders,
+        )
+    except ValueError:
+        return _SizingComputation(
+            _unavailable("INVALID_ACTIVE_RESERVATIONS", symbol=symbol, direction=direction, risk_profile=profile)
+        )
 
     with localcontext() as ctx:
         ctx.prec = 128
@@ -539,10 +819,50 @@ def _size_position_with_reservations(
             if pos_cluster == target_cluster and pos_direction == direction:
                 base_cluster_risk += pos_risk
 
+        pending_err, pending_port_risk, pending_clust_risk, pending_gross, pending_syms = (
+            _assess_pending_exposure_orders(
+                positions,
+                open_orders,
+                one_side_rate=one_side_rate,
+                clusters=clusters,
+                target_cluster=target_cluster,
+                target_direction=direction,
+            )
+        )
+        if pending_err is not None:
+            return _SizingComputation(
+                _unavailable(pending_err, symbol=symbol, direction=direction, risk_profile=profile)
+            )
+        base_portfolio_risk += pending_port_risk
+        base_cluster_risk += pending_clust_risk
+        included_symbol_set.update(pending_syms)
+
+        active_res_port_risk = Decimal(0)
+        active_res_clust_risk = Decimal(0)
+        active_res_gross = Decimal(0)
+        active_res_margin = Decimal(0)
+        for res in reconciled_active:
+            if res.status != "ACTIVE":
+                continue
+            r_risk = Decimal(res.reserved_risk_usdt)
+            active_res_port_risk += r_risk
+            active_res_gross += Decimal(res.reserved_notional_usdt)
+            active_res_margin += Decimal(res.reserved_margin_usdt)
+            included_symbol_set.add(res.symbol)
+            if clusters.get(res.symbol, DEFAULT_CLUSTER) == target_cluster and res.direction == direction:
+                active_res_clust_risk += r_risk
+
+        base_portfolio_risk += active_res_port_risk
+        base_cluster_risk += active_res_clust_risk
+        included_symbols = tuple(sorted(included_symbol_set))
+
         existing_portfolio_risk = base_portfolio_risk + prior_reserved_portfolio_risk
         existing_cluster_risk = base_cluster_risk + prior_reserved_cluster_risk
-        current_gross = account_gross + prior_reserved_gross_notional
-        effective_available_margin = max(Decimal(0), available_margin - prior_reserved_margin_usdt)
+        current_gross = account_gross + pending_gross + active_res_gross + prior_reserved_gross_notional
+        effective_available_margin = max(
+            Decimal(0),
+            available_margin - active_res_margin - prior_reserved_margin_usdt,
+        )
 
         per_trade_budget = equity * policy.per_trade_risk_pct
         max_portfolio_budget = equity * policy.max_portfolio_risk_pct
@@ -709,11 +1029,13 @@ def size_position_fixed_r(
     instrument_leverage: Decimal | str | None = None,
     maintenance_margin_rate: Decimal | str | None = None,
     cluster_map: Mapping[str, str] | None = None,
+    active_reservations: Sequence[ActiveAdvisoryReservationV1] = (),
 ) -> PositionSizingV1:
     """Compute deterministic Fixed-R quantity across the full portfolio (R01).
 
     Fails closed returning SIZING_UNAVAILABLE whenever account snapshot is
-    UNAVAILABLE_LOCKED, STALE, or required inputs are missing or invalid.
+    UNAVAILABLE_LOCKED, STALE, pending risk-increasing orders lack valid
+    protective stops, or required inputs are missing or invalid.
     """
     return _size_position_with_reservations(
         account=account,
@@ -729,6 +1051,7 @@ def size_position_fixed_r(
         instrument_leverage=instrument_leverage,
         maintenance_margin_rate=maintenance_margin_rate,
         cluster_map=cluster_map,
+        active_reservations=active_reservations,
     ).sizing
 
 
@@ -741,23 +1064,39 @@ def reserve_portfolio_risk_batch(
     open_orders: OpenOrdersSnapshotV1 | None = None,
     now_ms: int | None = None,
     cluster_map: Mapping[str, str] | None = None,
+    active_reservations: Sequence[ActiveAdvisoryReservationV1] = (),
+    reservation_ttl_ms: int = DEFAULT_ADVISORY_RESERVATION_TTL_MS,
 ) -> PortfolioRiskBatchV1:
     """Sequentially size and reserve risk budget across concurrent multi-horizon candidates.
 
-    Each accepted candidate deducts its actual risk, cluster risk, gross notional, and
-    required margin from the remaining portfolio capacity before subsequent candidates
-    are evaluated, preventing concurrent same-symbol or correlated candidates from
-    double-spending the same remaining risk budget.
+    Inspects fresh normal and Algo open orders (deducting pending exposure or failing closed
+    when pending exposure/stops cannot be established), reconciles cross-cycle local advisory
+    reservations, and deducts each accepted candidate's risk, cluster risk, gross notional,
+    and required margin before subsequent candidates are evaluated.
+
+    Note: Advisory reservations track local risk-budget headroom only; they are NOT exchange
+    orders, venue reservations, or fund locks.
     """
     if not isinstance(requests, Sequence) or isinstance(requests, (str, bytes)):
         raise ValueError("INVALID_RISK_BATCH_REQUESTS")
     if any(type(req) is not RiskReservationRequestV1 for req in requests):
         raise ValueError("INVALID_RISK_BATCH_REQUESTS")
+    if type(reservation_ttl_ms) is not int or not 1_000 <= reservation_ttl_ms <= 86_400_000:
+        raise ValueError("INVALID_RESERVATION_TTL_MS")
     seen_ids: set[str] = set()
     for req in requests:
         if req.candidate_id in seen_ids:
             raise ValueError("DUPLICATE_RESERVATION_CANDIDATE_ID")
         seen_ids.add(req.candidate_id)
+
+    reconciled_prior: tuple[ActiveAdvisoryReservationV1, ...] = ()
+    if active_reservations and type(now_ms) is int and now_ms > 0:
+        reconciled_prior = reconcile_active_advisory_reservations(
+            active_reservations,
+            now_ms=now_ms,
+            positions=positions if isinstance(positions, Sequence) else (),
+            open_orders=open_orders,
+        )
 
     clusters = cluster_map or {}
     reserved_portfolio_risk = Decimal(0)
@@ -795,6 +1134,7 @@ def reserve_portfolio_risk_batch(
                 prior_reserved_cluster_risk=prior_cluster,
                 prior_reserved_gross_notional=reserved_gross_notional,
                 prior_reserved_margin_usdt=reserved_margin_usdt,
+                active_reservations=active_reservations,
             )
 
             if starting_portfolio_risk is None and comp.base_portfolio_risk is not None:
@@ -804,11 +1144,37 @@ def reserve_portfolio_risk_batch(
             if comp.post_remaining_portfolio_budget is not None:
                 remaining_portfolio_budget = comp.post_remaining_portfolio_budget
 
+            res_id: str | None = None
+            res_expires_ms: int | None = None
+            active_res: ActiveAdvisoryReservationV1 | None = None
             if comp.sizing.status == "OK":
                 reserved_portfolio_risk += comp.reserved_risk
                 reserved_cluster_risk[cluster_key] = prior_cluster + comp.reserved_risk
                 reserved_gross_notional += comp.reserved_notional
                 reserved_margin_usdt += comp.reserved_margin
+                if type(now_ms) is int and now_ms > 0:
+                    res_expires_ms = now_ms + reservation_ttl_ms
+                    res_id = digest([
+                        ACTIVE_ADVISORY_RESERVATION_SCHEMA,
+                        req.candidate_id,
+                        req.symbol,
+                        req.direction,
+                        now_ms,
+                        res_expires_ms,
+                    ])
+                    active_res = ActiveAdvisoryReservationV1(
+                        reservation_id=res_id,
+                        candidate_id=req.candidate_id,
+                        symbol=req.symbol,
+                        direction=req.direction,
+                        reserved_risk_usdt=_text(comp.reserved_risk),
+                        reserved_notional_usdt=_text(comp.reserved_notional),
+                        reserved_margin_usdt=_text(comp.reserved_margin),
+                        created_ms=now_ms,
+                        expires_ms=res_expires_ms,
+                        horizon_lane=req.horizon_lane,
+                        strategy_id=req.strategy_id,
+                    )
 
             items.append(
                 BatchRiskReservationItemV1(
@@ -835,6 +1201,9 @@ def reserve_portfolio_risk_batch(
                         if comp.post_remaining_cluster_budget is not None
                         else None
                     ),
+                    reservation_id=res_id,
+                    expires_ms=res_expires_ms,
+                    active_reservation=active_res,
                 )
             )
 
@@ -849,4 +1218,5 @@ def reserve_portfolio_risk_batch(
             _text(remaining_portfolio_budget) if remaining_portfolio_budget is not None else None
         ),
         items=tuple(items),
+        reconciled_prior_reservations=reconciled_prior,
     )

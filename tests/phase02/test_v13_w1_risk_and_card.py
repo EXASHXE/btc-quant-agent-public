@@ -28,6 +28,7 @@ from quant_agent_bridge.advisory_policy import (
     AdvisoryEligibilityPolicyV1,
     AdvisoryMetadataV1,
     StrategyQualificationRecordV1,
+    require_advisory_metadata_binding,
 )
 from quant_agent_bridge.event_advisory import (
     DELIVERY_LABEL_FALLBACK,
@@ -61,6 +62,7 @@ from quant_core.opportunity_triage import (
     validate_candidate_opportunity_v2,
 )
 from quant_core.portfolio_risk import (
+    ADVISORY_RESERVATION_DISCLAIMER,
     MAX_PER_TRADE_RISK_PCT,
     MAX_PORTFOLIO_RISK_PCT,
     PILOT_MAX_PER_TRADE_RISK_PCT,
@@ -68,9 +70,11 @@ from quant_core.portfolio_risk import (
     PILOT_MIN_PER_TRADE_RISK_PCT,
     PILOT_MIN_PORTFOLIO_RISK_PCT,
     RISK_PROFILES,
+    ActiveAdvisoryReservationV1,
     InstrumentConstraints,
     OwnerRiskPolicy,
     RiskReservationRequestV1,
+    reconcile_active_advisory_reservations,
     reserve_portfolio_risk_batch,
     size_position_fixed_r,
 )
@@ -121,8 +125,11 @@ def _v2_card(
     )
     ep = episode_id or digest(["v13-w1-ep", strategy_id, horizon_lane, symbol, direction])
     card["episode_id"] = ep
-    card["episode"]["episode_id"] = ep
-    card["episode"]["horizon_lane"] = horizon_lane
+    if isinstance(card.get("episode"), dict):
+        card["episode"]["episode_id"] = ep
+        card["episode"]["horizon_lane"] = horizon_lane
+    else:
+        card["episode"] = {"episode_id": ep, "direction": direction, "horizon_lane": horizon_lane}
     card["strategy_id"] = strategy_id
     card["horizon_lane"] = horizon_lane
     if evaluated_offset_ms:
@@ -659,14 +666,21 @@ def test_advisory_eligibility_policy_separate_fields_and_legacy_enum_preservatio
 
 def test_advisory_cards_display_required_fields_and_block_veto_and_llm_overrides(private_state):
     card, context = _candidate(symbol="BTCUSDT")
+    card["strategy"] = "SWEEP_RECLAIM_SHADOW_V1"
+    card["strategy_id"] = "SWEEP_RECLAIM_SHADOW_V1"
+    card["strategy_version"] = "1"
+    card["horizon_lane"] = "INTRADAY"
+    card["episode"]["horizon_lane"] = "INTRADAY"
     bus, event = _publish(private_state, "v13-advisory-card", card, context)
     conflict_id = digest(["opposing-swing-medium-short"])
 
     owner_pilot = AdvisoryEligibilityPolicyV1.owner_personal_advisory_pilot(
         owner_authorization_ref="OWNER-GEMINI4-2026-12-02T09:18:57Z",
+        policy_version="1.3",
     )
     advisory_record = StrategyQualificationRecordV1(
         strategy_id="SWEEP_RECLAIM_SHADOW_V1",
+        strategy_version="1",
         horizon_lane="INTRADAY",
         advisory_eligibility="ADVISORY_ELIGIBLE",
         economic_status="UNVALIDATED",
@@ -679,6 +693,7 @@ def test_advisory_cards_display_required_fields_and_block_veto_and_llm_overrides
         requested_risk_profile="CONSERVATIVE_PILOT",
         conflict_tags=(OPPOSING_HORIZON_CONFLICT,),
         conflicting_opportunity_ids=(conflict_id,),
+        card=card,
     )
     meta = AdvisoryMetadataV1.from_decision(decision, card=card)
 
@@ -810,3 +825,538 @@ def test_advisory_cards_display_required_fields_and_block_veto_and_llm_overrides
     assert tamper_out["delivery_label"] == DELIVERY_LABEL_FALLBACK
     assert tamper_out["card_b"] is None
     assert "UNVALIDATED" in json.dumps(tamper_out["card_a"], ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# 5. R2 Bounded QA Regression Suite (T2-F01, T2-F02, T2-F03, T2-F04)
+# ---------------------------------------------------------------------------
+
+
+def _order(
+    *,
+    order_id: str,
+    symbol: str = "BTCUSDT",
+    side: str = "BUY",
+    order_type: str = "LIMIT",
+    category: str = "NORMAL",
+    reduce_only: bool = False,
+    price: str | None = "100",
+    stop_price: str | None = None,
+    orig_qty: str = "100",
+    executed_qty: str = "0",
+    remaining_qty: str | None = None,
+    position_side: str = "BOTH",
+    close_position: bool = False,
+    status: str = "NEW",
+) -> OpenOrderSnapshotV1:
+    rem = orig_qty if remaining_qty is None else remaining_qty
+    return OpenOrderSnapshotV1(
+        order_id=order_id,
+        symbol=symbol,
+        side=side,
+        order_type=order_type,
+        category=category,
+        reduce_only=reduce_only,
+        price=price,
+        stop_price=stop_price,
+        orig_qty=orig_qty,
+        status=status,
+        updated_utc=utc_timestamp(NOW),
+        position_side=position_side,
+        executed_qty=executed_qty,
+        remaining_qty=rem,
+        close_position=close_position,
+    )
+
+
+def test_t2_f01_pending_normal_and_algo_exposure_orders_and_cross_cycle_reservations():
+    acct = _fresh_account(equity="10000", available="10000", initial="0", gross="0", net="0", lev="0", count=0)
+    pilot = OwnerRiskPolicy(
+        risk_profile="CONSERVATIVE_PILOT",
+        per_trade_risk_pct=Decimal("0.005"),
+        max_portfolio_risk_pct=Decimal("0.02"),
+        correlated_cluster_risk_pct=Decimal("0.02"),
+    )
+    req = RiskReservationRequestV1(
+        candidate_id="cand-eth-new",
+        symbol="ETHUSDT",
+        direction="LONG",
+        entry_price="100",
+        stop_price="90",
+        instrument=INSTRUMENT,
+        instrument_leverage="5",
+        maintenance_margin_rate="0.005",
+        horizon_lane="INTRADAY",
+        strategy_id="SWEEP_RECLAIM_SHADOW_V1",
+    )
+
+    # Exact Sol counterexample: non-reduce-only 100-unit BUY LIMIT without protective stop fails closed!
+    unprotected_limit = _order(order_id="norm-buy-100", symbol="BTCUSDT", side="BUY", orig_qty="100", price="100")
+    sized_unprotected = size_position_fixed_r(
+        account=acct,
+        positions=(),
+        symbol="ETHUSDT",
+        direction="LONG",
+        entry_price="100",
+        stop_price="90",
+        instrument=INSTRUMENT,
+        policy=pilot,
+        open_orders=_orders(unprotected_limit),
+        now_ms=NOW,
+        instrument_leverage="5",
+        maintenance_margin_rate="0.005",
+    )
+    assert sized_unprotected.status == "SIZING_UNAVAILABLE"
+    assert sized_unprotected.reason_code == "PENDING_ORDER_UNPROTECTED"
+    assert sized_unprotected.quantity is None
+
+    batch_unprotected = reserve_portfolio_risk_batch(
+        (req,),
+        account=acct,
+        positions=(),
+        policy=pilot,
+        open_orders=_orders(unprotected_limit),
+        now_ms=NOW,
+    )
+    assert batch_unprotected.items[0].sizing.status == "SIZING_UNAVAILABLE"
+    assert batch_unprotected.items[0].sizing.reason_code == "PENDING_ORDER_UNPROTECTED"
+    assert batch_unprotected.total_reserved_risk_usdt == "0"
+
+    # Unprotected ALGO opening entry order also fails closed
+    algo_entry = _order(
+        order_id="algo-buy-20",
+        symbol="BTCUSDT",
+        side="BUY",
+        order_type="STOP_MARKET",
+        category="ALGO",
+        reduce_only=False,
+        price=None,
+        stop_price="105",
+        orig_qty="20",
+    )
+    sized_algo_unprot = size_position_fixed_r(
+        account=acct,
+        positions=(),
+        symbol="ETHUSDT",
+        direction="LONG",
+        entry_price="100",
+        stop_price="90",
+        instrument=INSTRUMENT,
+        policy=pilot,
+        open_orders=_orders(algo_entry),
+        now_ms=NOW,
+        instrument_leverage="5",
+        maintenance_margin_rate="0.005",
+    )
+    assert sized_algo_unprot.status == "SIZING_UNAVAILABLE"
+    assert sized_algo_unprot.reason_code == "PENDING_ORDER_UNPROTECTED"
+
+    # Partial fill (orig=100, executed=40, remaining=60): stop covering only 30 fails closed!
+    partial_entry = _order(
+        order_id="norm-partial-60",
+        symbol="BTCUSDT",
+        side="BUY",
+        orig_qty="100",
+        executed_qty="40",
+        remaining_qty="60",
+        status="PARTIALLY_FILLED",
+        price="100",
+    )
+    partial_stop = _order(
+        order_id="stop-30",
+        symbol="BTCUSDT",
+        side="SELL",
+        order_type="STOP_MARKET",
+        category="ALGO",
+        reduce_only=True,
+        price=None,
+        stop_price="98",
+        orig_qty="30",
+        remaining_qty="30",
+    )
+    sized_partial_prot = size_position_fixed_r(
+        account=acct,
+        positions=(),
+        symbol="ETHUSDT",
+        direction="LONG",
+        entry_price="100",
+        stop_price="90",
+        instrument=INSTRUMENT,
+        policy=pilot,
+        open_orders=_orders(partial_entry, partial_stop),
+        now_ms=NOW,
+        instrument_leverage="5",
+        maintenance_margin_rate="0.005",
+    )
+    assert sized_partial_prot.status == "SIZING_UNAVAILABLE"
+    assert sized_partial_prot.reason_code == "PENDING_ORDER_PARTIAL_PROTECTION"
+
+    # With full 60-unit protective stop at 98: deducts ONLY unfilled 60-unit pending risk
+    # 60 * (2 + 198 * 0.001) = 131.88 USDT -> remaining portfolio budget from 200 USDT = 68.12 USDT!
+    full_stop = _order(
+        order_id="stop-60",
+        symbol="BTCUSDT",
+        side="SELL",
+        order_type="STOP_MARKET",
+        category="ALGO",
+        reduce_only=True,
+        price=None,
+        stop_price="98",
+        orig_qty="60",
+        remaining_qty="60",
+    )
+    sized_protected = size_position_fixed_r(
+        account=acct,
+        positions=(),
+        symbol="ETHUSDT",
+        direction="LONG",
+        entry_price="100",
+        stop_price="90",
+        instrument=INSTRUMENT,
+        policy=pilot,
+        open_orders=_orders(partial_entry, full_stop),
+        now_ms=NOW,
+        instrument_leverage="5",
+        maintenance_margin_rate="0.005",
+    )
+    assert sized_protected.status == "OK"
+    assert Decimal(sized_protected.existing_portfolio_risk_usdt) == Decimal("131.88")
+    assert Decimal(sized_protected.existing_cluster_risk_usdt) == Decimal("131.88")
+    assert Decimal(sized_protected.remaining_portfolio_risk_budget_usdt) == Decimal("68.12")
+    assert "BTCUSDT" in sized_protected.included_position_symbols
+
+    # Cross-cycle active advisory reservation: explicit fields, non-exchange disclaimer, deduction, expiry & fill reconciliation
+    batch_cycle1 = reserve_portfolio_risk_batch(
+        (req,),
+        account=acct,
+        positions=(),
+        policy=pilot,
+        open_orders=_orders(),
+        now_ms=NOW,
+        reservation_ttl_ms=60_000,
+    )
+    assert batch_cycle1.advisory_reservation_disclaimer == ADVISORY_RESERVATION_DISCLAIMER
+    assert "NOT an exchange order" in batch_cycle1.advisory_reservation_disclaimer
+    active_res = batch_cycle1.items[0].active_reservation
+    assert isinstance(active_res, ActiveAdvisoryReservationV1)
+    assert active_res.reservation_id == batch_cycle1.items[0].reservation_id
+    assert active_res.expires_ms == NOW + 60_000
+    assert active_res.is_exchange_order is False
+    assert active_res.status == "ACTIVE"
+
+    # Next cycle (before expiry, before fill): active reservation deducts from remaining portfolio & cluster budget!
+    sized_cycle2 = size_position_fixed_r(
+        account=acct,
+        positions=(),
+        symbol="SOLUSDT",
+        direction="LONG",
+        entry_price="100",
+        stop_price="90",
+        instrument=INSTRUMENT,
+        policy=pilot,
+        open_orders=_orders(),
+        now_ms=NOW + 10_000,
+        instrument_leverage="5",
+        maintenance_margin_rate="0.005",
+        active_reservations=(active_res,),
+    )
+    assert sized_cycle2.status == "OK"
+    assert Decimal(sized_cycle2.existing_portfolio_risk_usdt) == Decimal(active_res.reserved_risk_usdt)
+    assert Decimal(sized_cycle2.existing_cluster_risk_usdt) == Decimal(active_res.reserved_risk_usdt)
+
+    # Expiry release semantics
+    expired_list = reconcile_active_advisory_reservations((active_res,), now_ms=NOW + 60_000)
+    assert expired_list[0].status == "RELEASED_EXPIRED"
+    assert expired_list[0].release_reason == "RESERVATION_EXPIRED"
+
+    # Explicit cancel release semantics
+    cancelled_list = reconcile_active_advisory_reservations(
+        (active_res,), now_ms=NOW + 5_000, cancelled_ids=(active_res.reservation_id,),
+    )
+    assert cancelled_list[0].status == "RELEASED_CANCELLED"
+    assert cancelled_list[0].release_reason == "EXPLICIT_RELEASE"
+
+    # Fill reconciliation semantics: once ETHUSDT LONG position appears, local reservation reconciles to RECONCILED_FILLED
+    eth_pos = _pos("ETHUSDT", "4.9", "100", "100", "490", side="LONG")
+    reconciled_list = reconcile_active_advisory_reservations(
+        (active_res,), now_ms=NOW + 5_000, positions=(eth_pos,),
+    )
+    assert reconciled_list[0].status == "RECONCILED_FILLED"
+    assert reconciled_list[0].release_reason == "EXCHANGE_EXPOSURE_RECONCILED"
+
+
+def test_t2_f02_latest_lifecycle_disposition_wins_and_contradictions_fail_closed():
+    ep = digest(["t2-f02-ep-btc-intraday"])
+
+    # Exact Sol counterexample: stale WATCH at T, newer INVALID at T + 1000 -> INVALID wins, NEVER resurrected!
+    stale_watch = _v2_card(
+        symbol="BTCUSDT",
+        status="WATCH",
+        direction="LONG",
+        strategy_id="SWEEP_RECLAIM_SHADOW_V1",
+        horizon_lane="INTRADAY",
+        episode_id=ep,
+        scan=1,
+        evaluated_offset_ms=0,
+    )
+    newer_invalid = _v2_card(
+        symbol="BTCUSDT",
+        status="INVALID",
+        direction="LONG",
+        strategy_id="SWEEP_RECLAIM_SHADOW_V1",
+        horizon_lane="INTRADAY",
+        episode_id=ep,
+        scan=2,
+        evaluated_offset_ms=1000,
+    )
+    sel_invalid = select_cross_horizon_opportunities(
+        (
+            TriageCandidateV2(stale_watch, "SWEEP_RECLAIM_SHADOW_V1", "INTRADAY"),
+            TriageCandidateV2(newer_invalid, "SWEEP_RECLAIM_SHADOW_V1", "INTRADAY"),
+        ),
+        tick_ms=TICK,
+        now_ms=NOW,
+    )
+    assert sel_invalid.opportunities == ()
+    assert sel_invalid.deduplicated_count == 1
+    assert len(sel_invalid.dispositions) == 1
+    assert sel_invalid.dispositions[0].market_status == "INVALID"
+    assert sel_invalid.dispositions[0].admitted is False
+    assert sel_invalid.dispositions[0].disposition_status == "REJECTED"
+    assert sel_invalid.dispositions[0].evaluated_ms == newer_invalid["evaluated_ms"]
+
+    # Conflicting chronology: terminal INVALID at T followed by active WATCH at T + 1000 -> fail closed!
+    earlier_invalid = _v2_card(
+        symbol="BTCUSDT",
+        status="INVALID",
+        direction="LONG",
+        strategy_id="SWEEP_RECLAIM_SHADOW_V1",
+        horizon_lane="INTRADAY",
+        episode_id=ep,
+        scan=3,
+        evaluated_offset_ms=0,
+    )
+    later_watch = _v2_card(
+        symbol="BTCUSDT",
+        status="WATCH",
+        direction="LONG",
+        strategy_id="SWEEP_RECLAIM_SHADOW_V1",
+        horizon_lane="INTRADAY",
+        episode_id=ep,
+        scan=4,
+        evaluated_offset_ms=1000,
+    )
+    sel_chrono = select_cross_horizon_opportunities(
+        (
+            TriageCandidateV2(earlier_invalid, "SWEEP_RECLAIM_SHADOW_V1", "INTRADAY"),
+            TriageCandidateV2(later_watch, "SWEEP_RECLAIM_SHADOW_V1", "INTRADAY"),
+        ),
+        tick_ms=TICK,
+        now_ms=NOW,
+    )
+    assert sel_chrono.opportunities == ()
+    assert "CONFLICTING_EPISODE_CHRONOLOGY" in sel_chrono.dispositions[0].reasons
+
+    # Ambiguous equal-timestamp contradictory states (WATCH and INVALID at identical evaluated_ms) -> fail closed!
+    same_ts_watch = _v2_card(
+        symbol="BTCUSDT",
+        status="WATCH",
+        direction="LONG",
+        strategy_id="SWEEP_RECLAIM_SHADOW_V1",
+        horizon_lane="INTRADAY",
+        episode_id=ep,
+        scan=5,
+        evaluated_offset_ms=500,
+    )
+    same_ts_invalid = _v2_card(
+        symbol="BTCUSDT",
+        status="INVALID",
+        direction="LONG",
+        strategy_id="SWEEP_RECLAIM_SHADOW_V1",
+        horizon_lane="INTRADAY",
+        episode_id=ep,
+        scan=6,
+        evaluated_offset_ms=500,
+    )
+    sel_ambiguous = select_cross_horizon_opportunities(
+        (
+            TriageCandidateV2(same_ts_watch, "SWEEP_RECLAIM_SHADOW_V1", "INTRADAY"),
+            TriageCandidateV2(same_ts_invalid, "SWEEP_RECLAIM_SHADOW_V1", "INTRADAY"),
+        ),
+        tick_ms=TICK,
+        now_ms=NOW,
+    )
+    assert sel_ambiguous.opportunities == ()
+    assert "AMBIGUOUS_EQUAL_TIMESTAMP_STATE" in sel_ambiguous.dispositions[0].reasons
+
+
+def test_t2_f03_trusted_owner_grant_and_candidate_bound_metadata_no_fallback_for_new_strategies(private_state):
+    # Exact Sol counterexample: allow_unvalidated_personal_advisory=True with owner_authorization_ref=None fails closed!
+    for bad_ref in (None, "", "   "):
+        with pytest.raises(ValueError, match="OWNER_AUTHORIZATION_REF_REQUIRED"):
+            AdvisoryEligibilityPolicyV1(
+                allow_unvalidated_personal_advisory=True,
+                owner_authorization_ref=bad_ref,
+            )
+
+    record = StrategyQualificationRecordV1(
+        strategy_id="SWEEP_RECLAIM_SHADOW_V1",
+        strategy_version="1",
+        horizon_lane="INTRADAY",
+        advisory_eligibility="ADVISORY_ELIGIBLE",
+        economic_status="UNVALIDATED",
+        legacy_governance_ceiling="SHADOW_ONLY",
+        max_risk_profile="CONSERVATIVE_PILOT",
+    )
+
+    # Revoked grant fails closed
+    revoked_policy = AdvisoryEligibilityPolicyV1.owner_personal_advisory_pilot(
+        owner_authorization_ref="OWNER-GRANT-2026-12-02",
+        policy_version="1.3",
+        revoked=True,
+    )
+    revoked_dec = revoked_policy.evaluate(record, legacy_market_status="WATCH", now_ms=NOW)
+    assert not revoked_dec.eligible and "OWNER_AUTHORIZATION_REVOKED" in revoked_dec.veto_reasons
+
+    # Expired / stale grant fails closed; missing clock on windowed grant fails closed
+    windowed_policy = AdvisoryEligibilityPolicyV1.owner_personal_advisory_pilot(
+        owner_authorization_ref="OWNER-GRANT-2026-12-02",
+        policy_version="1.3",
+        valid_from_ms=NOW - 10_000,
+        valid_until_ms=NOW + 10_000,
+    )
+    assert not windowed_policy.evaluate(record, legacy_market_status="WATCH").eligible
+    assert "POLICY_EVALUATION_CLOCK_REQUIRED" in windowed_policy.evaluate(record, legacy_market_status="WATCH").veto_reasons
+    assert not windowed_policy.evaluate(record, legacy_market_status="WATCH", now_ms=NOW + 10_000).eligible
+    assert "OWNER_AUTHORIZATION_EXPIRED" in windowed_policy.evaluate(record, legacy_market_status="WATCH", now_ms=NOW + 10_000).veto_reasons
+    assert windowed_policy.evaluate(record, legacy_market_status="WATCH", now_ms=NOW).eligible
+
+    # Frozen B2 compatibility preserved when advisory_metadata is omitted
+    b2_card, b2_ctx = _candidate(symbol="BTCUSDT")
+    assert b2_card["strategy"] == "B2_TREND_SETUP_V1"
+    assert render_card(b2_card, market_context=b2_ctx)["header"]["title"]["content"].startswith("BTCUSDT")
+
+    # New-strategy card/event WITHOUT advisory_metadata fails closed everywhere (ZERO metadata-absent fallback!)
+    new_card, new_ctx = _candidate(symbol="BTCUSDT")
+    new_card["strategy"] = "SWEEP_RECLAIM_SHADOW_V1"
+    new_card["strategy_id"] = "SWEEP_RECLAIM_SHADOW_V1"
+    new_card["strategy_version"] = "1"
+    new_card["horizon_lane"] = "INTRADAY"
+    new_card["episode"]["horizon_lane"] = "INTRADAY"
+    bus_missing, new_event = _publish(private_state, "v13-f03-missing-meta", new_card, new_ctx)
+
+    with pytest.raises(BridgeError, match="ADVISORY_METADATA_REQUIRED_FOR_NEW_STRATEGY"):
+        render_card(new_card, market_context=new_ctx)
+    with pytest.raises(ValueError, match="ADVISORY_METADATA_REQUIRED_FOR_NEW_STRATEGY"):
+        render_event_cards_v2(new_card, new_ctx, new_event)
+    with pytest.raises(ValueError, match="ADVISORY_METADATA_REQUIRED_FOR_NEW_STRATEGY"):
+        render_event_advisory_v2(new_event, None)
+    assert route_advisory_tier(new_event, card=new_card) == ("ZERO", ("ADVISORY_METADATA_REQUIRED_FOR_NEW_STRATEGY",))
+
+    called = []
+
+    class TrackingBackend(FixtureAdvisoryV2Backend):
+        def generate(self, prompt, **limits):
+            called.append(True)
+            return super().generate(prompt, **limits)
+
+    missing_gate = EventAdvisoryGate(bus_missing, POLICY, TrackingBackend())
+    missing_out = missing_gate.run_one_v2(
+        clock_ms=lambda: NOW,
+        load_card=lambda _: (new_card, new_ctx),
+        load_context=lambda *_: _assessment(new_card, new_ctx),
+    )
+    assert missing_out["status"] == "REJECTED"
+    assert missing_out["reason"] == "ADVISORY_METADATA_REQUIRED_FOR_NEW_STRATEGY"
+    assert missing_out["card_a_delivery_ready"] is False
+    assert called == []
+
+    # Candidate-bound metadata mismatches, staleness, policy version drift, and revocation all fail closed!
+    valid_dec = windowed_policy.evaluate(record, legacy_market_status="WATCH", now_ms=NOW, card=new_card)
+    valid_meta = AdvisoryMetadataV1.from_decision(valid_dec, card=new_card)
+    require_advisory_metadata_binding(valid_meta, card=new_card, event=new_event, now_ms=NOW, expected_policy_version="1.3")
+
+    for bad_meta, check_now, exp_pv, expected_err in (
+        (replace(valid_meta, strategy_id="TREND_PULLBACK_SHADOW_V1"), NOW, "1.3", "ADVISORY_METADATA_BINDING_MISMATCH"),
+        (replace(valid_meta, strategy_version="2"), NOW, "1.3", "ADVISORY_METADATA_BINDING_MISMATCH"),
+        (replace(valid_meta, episode_id=digest(["wrong-ep"])), NOW, "1.3", "ADVISORY_METADATA_BINDING_MISMATCH"),
+        (replace(valid_meta, candidate_id=digest(["wrong-card"])), NOW, "1.3", "ADVISORY_METADATA_BINDING_MISMATCH"),
+        (replace(valid_meta, source_publication_sha256="f" * 64), NOW, "1.3", "ADVISORY_METADATA_BINDING_MISMATCH"),
+        (valid_meta, NOW, "2.0", "ADVISORY_METADATA_POLICY_VERSION_MISMATCH"),
+        (valid_meta, NOW + 10_000, "1.3", "ADVISORY_METADATA_STALE"),
+        (replace(valid_meta, policy_revoked=True), NOW, "1.3", "ADVISORY_METADATA_REVOKED"),
+    ):
+        with pytest.raises(ValueError, match=expected_err):
+            require_advisory_metadata_binding(
+                bad_meta, card=new_card, event=new_event, now_ms=check_now, expected_policy_version=exp_pv,
+            )
+        with pytest.raises(BridgeError, match=expected_err):
+            render_card(
+                new_card, market_context=new_ctx, advisory_metadata=bad_meta,
+                now_ms=check_now, expected_policy_version=exp_pv,
+            )
+
+
+def test_t2_f04_ordinary_no_setup_and_non_eligible_records_do_not_abort_selection_batch():
+    valid_btc = _v2_card(
+        symbol="BTCUSDT",
+        status="WATCH",
+        direction="LONG",
+        strategy_id="SWEEP_RECLAIM_SHADOW_V1",
+        horizon_lane="INTRADAY",
+        scan=1,
+    )
+    # Exact Sol counterexample: ordinary NO_SETUP with no direction, no episode_id, no plan
+    ordinary_eth_no_setup = _triage_card(symbol="ETHUSDT", status="NO_SETUP", scan=2)
+    ordinary_eth_no_setup["episode_id"] = None
+    ordinary_eth_no_setup["episode"] = None
+    ordinary_eth_no_setup["plan"] = None
+
+    # Source-blocked and insufficient-warmup / NOT_EVALUATED cards without direction/episode/plan
+    sol_source_blocked = _triage_card(symbol="SOLUSDT", status="NO_SETUP", scan=3)
+    sol_source_blocked["market_status"] = "SOURCE_BLOCKED"
+    sol_source_blocked["episode_id"] = None
+    sol_source_blocked["episode"] = None
+    sol_source_blocked["plan"] = None
+    sol_source_blocked["evaluation_receipt"]["source_publication_sha256"] = None
+
+    link_warmup = _triage_card(symbol="LINKUSDT", status="NO_SETUP", scan=4)
+    link_warmup["market_status"] = "NOT_EVALUATED"
+    link_warmup["reasons"] = ["FEATURE_WARMUP:4h"]
+    link_warmup["episode_id"] = None
+    link_warmup["episode"] = None
+    link_warmup["plan"] = None
+
+    selection = select_cross_horizon_opportunities(
+        (
+            TriageCandidateV2(valid_btc, "SWEEP_RECLAIM_SHADOW_V1", "INTRADAY"),
+            TriageCandidateV2(ordinary_eth_no_setup, "TREND_PULLBACK_SHADOW_V1", "SWING_SHORT"),
+            TriageCandidateV2(sol_source_blocked, "SQUEEZE_OI_SHADOW_V1", "SWING_MEDIUM"),
+            TriageCandidateV2(link_warmup, "TREND_PULLBACK_SHADOW_V1", "SWING_SHORT"),
+        ),
+        tick_ms=TICK,
+        now_ms=NOW,
+    )
+
+    # Valid BTC candidate succeeds cleanly without being aborted!
+    assert len(selection.opportunities) == 1
+    assert selection.opportunities[0].symbol == "BTCUSDT"
+    assert selection.opportunities[0].admitted is True
+    assert selection.opportunities[0].rank == 1
+
+    # All 4 records are cleanly captured in dispositions (1 ADMITTED + 3 REJECTED)
+    assert len(selection.dispositions) == 4
+    by_sym = {disp.symbol: disp for disp in selection.dispositions}
+    assert by_sym["BTCUSDT"].disposition_status == "ADMITTED"
+    assert by_sym["BTCUSDT"].opportunity_id == selection.opportunities[0].opportunity_id
+    for sym, expected_status in (
+        ("ETHUSDT", "NO_SETUP"),
+        ("SOLUSDT", "SOURCE_BLOCKED"),
+        ("LINKUSDT", "NOT_EVALUATED"),
+    ):
+        assert by_sym[sym].disposition_status == "REJECTED"
+        assert by_sym[sym].admitted is False
+        assert by_sym[sym].market_status == expected_status
+        assert by_sym[sym].opportunity_id is None
+        assert "STATUS_NOT_ELIGIBLE" in by_sym[sym].reasons
+

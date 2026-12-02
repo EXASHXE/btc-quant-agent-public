@@ -12,6 +12,7 @@ from .advisory_policy import (
     ADVISORY_ELIGIBILITY_LABELS,
     ECONOMIC_STATUS_BADGE_LABELS,
     AdvisoryMetadataV1,
+    require_advisory_metadata_binding,
 )
 from .candidate_events import require_event_card_binding
 from .context_reader import SYMBOLS, ContextValidationError, validate_query_response
@@ -520,7 +521,10 @@ def structure_lines(card):
 def _advisory_metadata_lines(meta: AdvisoryMetadataV1, raw_plan, episode):
     badge = ECONOMIC_STATUS_BADGE_LABELS[meta.economic_status]
     eligibility_label = ADVISORY_ELIGIBILITY_LABELS[meta.advisory_eligibility]
-    yield f"策略ID：{_safe_text(meta.strategy_id)} · 周期通道：{_safe_text(meta.horizon_lane)}"
+    yield (
+        f"策略ID：{_safe_text(meta.strategy_id)}@{_safe_text(meta.strategy_version)} · "
+        f"周期通道：{_safe_text(meta.horizon_lane)} · 策略版本：v{_safe_text(meta.policy_version)}"
+    )
     yield f"辅助资格：{_safe_text(meta.advisory_eligibility)}（{eligibility_label}）"
     yield f"经济性状态：{badge}"
     sizing_frag = ""
@@ -562,8 +566,9 @@ def _advisory_metadata_lines(meta: AdvisoryMetadataV1, raw_plan, episode):
 
 def _advisory_metadata_card_b_lines(meta: AdvisoryMetadataV1):
     yield (
-        f"Strategy: {_safe_text(meta.strategy_id)} · Horizon: {_safe_text(meta.horizon_lane)} · "
-        f"Risk profile: {_safe_text(meta.risk_profile)}"
+        f"Strategy: {_safe_text(meta.strategy_id)}@{_safe_text(meta.strategy_version)} · "
+        f"Horizon: {_safe_text(meta.horizon_lane)} · Risk profile: {_safe_text(meta.risk_profile)} · "
+        f"Policy: v{_safe_text(meta.policy_version)}"
     )
     yield (
         f"Advisory eligibility: {_safe_text(meta.advisory_eligibility)} · "
@@ -583,14 +588,26 @@ def _advisory_metadata_card_b_lines(meta: AdvisoryMetadataV1):
         )
 
 
-def render_card(card, *, market_context=None, symbols=SYMBOLS, advisory_metadata: AdvisoryMetadataV1 | None = None):
+def render_card(
+    card,
+    *,
+    market_context=None,
+    symbols=SYMBOLS,
+    advisory_metadata: AdvisoryMetadataV1 | None = None,
+    now_ms: int | None = None,
+    expected_policy_version: str | None = None,
+):
     if type(card) is not dict:
         raise BridgeError("INVALID_CARD_SCHEMA")
-    if advisory_metadata is not None:
-        if type(advisory_metadata) is not AdvisoryMetadataV1:
-            raise BridgeError("INVALID_ADVISORY_METADATA")
-        if advisory_metadata.eligibility_vetoed:
-            raise BridgeError("ADVISORY_ELIGIBILITY_VETOED")
+    try:
+        require_advisory_metadata_binding(
+            advisory_metadata,
+            card=card,
+            now_ms=now_ms,
+            expected_policy_version=expected_policy_version,
+        )
+    except ValueError as exc:
+        raise BridgeError(str(exc)) from exc
     evidence = card_evidence(card)
     status = card.get("market_status")
     if not isinstance(status, str) or status not in STYLES:
@@ -726,13 +743,16 @@ def render_event_advisory_v2(
     advisory: EventAdvisoryV2 | None,
     *,
     advisory_metadata: AdvisoryMetadataV1 | None = None,
+    now_ms: int | None = None,
+    expected_policy_version: str | None = None,
 ):
     """Render a separate, non-actionable Card B for a verified open-language EventAdvisoryV2."""
-    if advisory_metadata is not None:
-        if type(advisory_metadata) is not AdvisoryMetadataV1:
-            raise ValueError("INVALID_ADVISORY_METADATA")
-        if advisory_metadata.eligibility_vetoed:
-            raise ValueError("ADVISORY_ELIGIBILITY_VETOED")
+    require_advisory_metadata_binding(
+        advisory_metadata,
+        event=event,
+        now_ms=now_ms,
+        expected_policy_version=expected_policy_version,
+    )
     if advisory is None:
         return None
     if (type(advisory) is not EventAdvisoryV2
@@ -830,21 +850,38 @@ def render_event_cards_v2(
     advisory: EventAdvisoryV2 | None = None,
     delivery_label: str | None = None,
     advisory_metadata: AdvisoryMetadataV1 | None = None,
+    now_ms: int | None = None,
+    expected_policy_version: str | None = None,
 ) -> dict:
     """Compose deterministic Card A (labeled on LLM fallback) and optional EventAdvisoryV2 Card B."""
     require_event_card_binding(event, card, market_context)
-    if advisory_metadata is not None:
-        if type(advisory_metadata) is not AdvisoryMetadataV1:
-            raise ValueError("INVALID_ADVISORY_METADATA")
-        if advisory_metadata.eligibility_vetoed:
-            raise ValueError("ADVISORY_ELIGIBILITY_VETOED")
-    card_a = render_card(card, market_context=market_context, symbols=(event.symbol,), advisory_metadata=advisory_metadata)
+    require_advisory_metadata_binding(
+        advisory_metadata,
+        card=card,
+        event=event,
+        now_ms=now_ms,
+        expected_policy_version=expected_policy_version,
+    )
+    card_a = render_card(
+        card,
+        market_context=market_context,
+        symbols=(event.symbol,),
+        advisory_metadata=advisory_metadata,
+        now_ms=now_ms,
+        expected_policy_version=expected_policy_version,
+    )
     effective_label = delivery_label or (advisory.delivery_label if advisory is not None else None)
     if effective_label == DELIVERY_LABEL_FALLBACK:
         card_a = label_deterministic_fallback(card_a)
     return {
         "card_a": card_a,
-        "card_b": render_event_advisory_v2(event, advisory, advisory_metadata=advisory_metadata),
+        "card_b": render_event_advisory_v2(
+            event,
+            advisory,
+            advisory_metadata=advisory_metadata,
+            now_ms=now_ms,
+            expected_policy_version=expected_policy_version,
+        ),
         "delivery_label": effective_label,
     }
 

@@ -18,7 +18,11 @@ from quant_core.opportunity_triage import OpportunityAssessmentV1
 from quant_core.portfolio_risk import PositionSizingV1
 from quant_transport.routes import is_symbol
 
-from .advisory_policy import OPPOSING_HORIZON_CONFLICT, AdvisoryMetadataV1
+from .advisory_policy import (
+    OPPOSING_HORIZON_CONFLICT,
+    AdvisoryMetadataV1,
+    require_advisory_metadata_binding,
+)
 from .context_reader import parse_strict_json
 from .review_privacy import redact_untrusted_text
 
@@ -565,13 +569,22 @@ def route_advisory_tier(
     positions: Sequence[PositionSnapshotV1] = (),
     critical_alert: bool = False,
     advisory_metadata: AdvisoryMetadataV1 | None = None,
+    now_ms: int | None = None,
+    expected_policy_version: str | None = None,
 ) -> tuple[RoutingTier, tuple[str, ...]]:
     """Adaptive tier routing: ZERO (no LLM), FAST (standard), STRONG (conflict/cluster/priority)."""
-    if advisory_metadata is not None:
-        if type(advisory_metadata) is not AdvisoryMetadataV1:
-            raise ValueError("INVALID_ADVISORY_METADATA")
-        if advisory_metadata.eligibility_vetoed:
-            return "ZERO", ("ADVISORY_ELIGIBILITY_VETOED",)
+    try:
+        require_advisory_metadata_binding(
+            advisory_metadata,
+            card=card,
+            event=event,
+            now_ms=now_ms,
+            expected_policy_version=expected_policy_version,
+        )
+    except ValueError as exc:
+        if str(exc) == "INVALID_ADVISORY_METADATA":
+            raise
+        return "ZERO", (str(exc),)
     if critical_alert:
         return "ZERO", ("CRITICAL_DETERMINISTIC_BYPASS",)
     if event.market_status == "INVALID":
@@ -713,6 +726,8 @@ def advisory_prompt_v2(
     journal_notes: Sequence[str] = (),
     public_only: bool = False,
     advisory_metadata: AdvisoryMetadataV1 | None = None,
+    now_ms: int | None = None,
+    expected_policy_version: str | None = None,
 ) -> bytes:
     """Project only typed business facts. Never serialize raw Card A or its sidecar."""
     if (type(event) is not CandidateEventV1 or type(account) is not AccountContextV1 or tier not in ROUTING_TIERS
@@ -723,8 +738,13 @@ def advisory_prompt_v2(
             or (sizing is not None and type(sizing) is not PositionSizingV1)
             or (advisory_metadata is not None and type(advisory_metadata) is not AdvisoryMetadataV1)):
         raise ValueError("ADVISORY_CONTEXT_INVALID")
-    if advisory_metadata is not None and advisory_metadata.eligibility_vetoed:
-        raise ValueError("ADVISORY_ELIGIBILITY_VETOED")
+    require_advisory_metadata_binding(
+        advisory_metadata,
+        card=card,
+        event=event,
+        now_ms=now_ms,
+        expected_policy_version=expected_policy_version,
+    )
     auth_nums = build_authoritative_numbers(
         event, card=card, assessment=assessment, account_risk=account_risk,
         positions=positions, open_orders=open_orders, sizing=sizing,
@@ -787,7 +807,12 @@ def advisory_prompt_v2(
     }
     if advisory_metadata is not None:
         payload["advisory_metadata"] = {
+            "candidate_id": advisory_metadata.candidate_id,
+            "episode_id": advisory_metadata.episode_id,
             "strategy_id": advisory_metadata.strategy_id,
+            "strategy_version": advisory_metadata.strategy_version,
+            "source_publication_sha256": advisory_metadata.source_publication_sha256,
+            "policy_version": advisory_metadata.policy_version,
             "horizon_lane": advisory_metadata.horizon_lane,
             "advisory_eligibility": advisory_metadata.advisory_eligibility,
             "economic_status": advisory_metadata.economic_status,
@@ -959,13 +984,15 @@ def verify_advisory_v2(
     max_output_tokens: int,
     require_evidence_refs: bool = False,
     advisory_metadata: AdvisoryMetadataV1 | None = None,
+    expected_policy_version: str | None = None,
 ) -> EventAdvisoryV2:
     """Verify open-language EventAdvisoryV2 against authoritative Core/Account/Sizing facts."""
-    if advisory_metadata is not None:
-        if type(advisory_metadata) is not AdvisoryMetadataV1:
-            raise ValueError("INVALID_ADVISORY_METADATA")
-        if advisory_metadata.eligibility_vetoed:
-            raise ValueError("ADVISORY_V2_ELIGIBILITY_VETOED")
+    require_advisory_metadata_binding(
+        advisory_metadata,
+        event=event,
+        now_ms=now_ms,
+        expected_policy_version=expected_policy_version,
+    )
     if (type(reply) is not BackendReply or type(reply.output) is not bytes
             or not 0 < len(reply.output) <= 16_384
             or (reply.output_tokens is None and len(reply.output) > max_output_tokens)

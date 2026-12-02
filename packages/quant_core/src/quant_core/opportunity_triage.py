@@ -21,12 +21,22 @@ from .prospective_scorecard import ProspectiveScorecard, ProspectiveSignal
 
 OPPORTUNITY_ASSESSMENT_SCHEMA = "QUANT_OPPORTUNITY_ASSESSMENT_V1"
 CANDIDATE_OPPORTUNITY_V2_SCHEMA = "QUANT_CANDIDATE_OPPORTUNITY_V2"
+OPPORTUNITY_DISPOSITION_V2_SCHEMA = "QUANT_OPPORTUNITY_DISPOSITION_V2"
 CROSS_HORIZON_SELECTION_V2_SCHEMA = "QUANT_CROSS_HORIZON_SELECTION_V2"
 HorizonLane = Literal["INTRADAY", "SWING_SHORT", "SWING_MEDIUM"]
 HORIZON_LANES: tuple[HorizonLane, ...] = ("INTRADAY", "SWING_SHORT", "SWING_MEDIUM")
 OPPOSING_HORIZON_CONFLICT = "OPPOSING_HORIZON_CONFLICT"
 OPPOSING_DIRECTION_CONFLICT = "OPPOSING_DIRECTION_CONFLICT"
 CONFLICT_TAGS: tuple[str, ...] = (OPPOSING_HORIZON_CONFLICT, OPPOSING_DIRECTION_CONFLICT)
+V2_ALLOWED_MARKET_STATUSES: frozenset[str] = frozenset((
+    *MARKET_STATUSES,
+    "NOT_EVALUATED",
+    "SOURCE_BLOCKED",
+    "EXPIRED",
+    "SKIPPED_OFF_SCHEDULE",
+    "SHADOW_EVAL_ERROR",
+))
+_TERMINAL_LIFECYCLE_STATUSES: frozenset[str] = frozenset({"INVALID", "EXPIRED"})
 _SHA = re.compile(SHA256_PATTERN)
 _CODE = re.compile(CODE_PATTERN)
 _DECIMAL = re.compile(DECIMAL_PATTERN)
@@ -387,6 +397,7 @@ def _evaluate_triage_row(
     policy: OpportunityTriagePolicy,
     positions: Sequence[PositionSnapshotV1],
     cluster_map: Mapping[str, str] | None,
+    allow_extended_statuses: bool = False,
 ) -> dict:
     card = item.card
     if type(card) is not dict:
@@ -396,7 +407,8 @@ def _evaluate_triage_row(
     market_status = card.get("market_status")
     if not is_symbol(symbol) or type(card_id) is not str or _SHA.fullmatch(card_id) is None:
         raise ValueError("INVALID_TRIAGE_CARD_IDENTITY")
-    if market_status not in MARKET_STATUSES:
+    allowed_statuses = V2_ALLOWED_MARKET_STATUSES if allow_extended_statuses else MARKET_STATUSES
+    if market_status not in allowed_statuses:
         raise ValueError("INVALID_TRIAGE_CARD_STATUS")
 
     receipt = card.get("evaluation_receipt") if isinstance(card.get("evaluation_receipt"), Mapping) else {}
@@ -537,6 +549,13 @@ def _evaluate_triage_row(
             status_tie = Decimal("0.10") if market_status == "EXECUTABLE" else Decimal("0")
             soft_score_val = rr_component + rs_component + regime_component - corr_penalty + status_tie
 
+    episode_state = card.get("episode_state") or episode.get("state")
+    plan_fingerprint = (
+        direction if direction in ("LONG", "SHORT") else None,
+        str(entry) if entry is not None else None,
+        str(stop) if stop is not None else None,
+        str(target) if target is not None else None,
+    )
     return {
         "sample_id": sample_id,
         "symbol": symbol,
@@ -544,8 +563,12 @@ def _evaluate_triage_row(
         "source_card_id": card_id,
         "source_publication_sha256": pub_sha,
         "episode_id": episode_id,
-        "direction": direction,
-        "evaluated_ms": evaluated_ms if type(evaluated_ms) is int else -1,
+        "episode_state": episode_state if type(episode_state) is str else None,
+        "direction": direction if direction in ("LONG", "SHORT") else None,
+        "evaluated_ms": evaluated_ms if type(evaluated_ms) is int else None,
+        "published_ms": published_ms if type(published_ms) is int else None,
+        "cutoff_ms": cutoff_ms if type(cutoff_ms) is int else None,
+        "plan_fingerprint": plan_fingerprint,
         "market_status": market_status,
         "admitted": admitted,
         "admission_reasons": ("ADMITTED",) if admitted else tuple(dict.fromkeys(hard_failures)),
@@ -864,12 +887,71 @@ class TriageCandidateV2:
 
 
 @dataclass(frozen=True, slots=True)
+class OpportunityDispositionV2:
+    """All-opportunity disposition record (admitted OR rejected, including NO_SETUP/terminal/warmup)."""
+
+    disposition_id: str
+    strategy_id: str
+    horizon_lane: HorizonLane
+    symbol: str
+    source_card_id: str
+    tick_utc: str
+    market_status: str
+    disposition_status: Literal["ADMITTED", "REJECTED"]
+    admitted: bool
+    reasons: tuple[str, ...]
+    evaluated_ms: int | None
+    opportunity_id: str | None = None
+    direction: Literal["LONG", "SHORT"] | None = None
+    episode_id: str | None = None
+    source_publication_sha256: str | None = None
+    evidence_refs: tuple[str, ...] = ()
+    sample_id: str | None = None
+    schema: Literal["QUANT_OPPORTUNITY_DISPOSITION_V2"] = OPPORTUNITY_DISPOSITION_V2_SCHEMA
+
+    def __post_init__(self):
+        if self.schema != OPPORTUNITY_DISPOSITION_V2_SCHEMA:
+            raise ValueError("INVALID_DISPOSITION_V2_SCHEMA")
+        if type(self.disposition_id) is not str or _SHA.fullmatch(self.disposition_id) is None:
+            raise ValueError("INVALID_DISPOSITION_ID")
+        if type(self.strategy_id) is not str or _STRATEGY_ID_RE.fullmatch(self.strategy_id) is None:
+            raise ValueError("INVALID_STRATEGY_ID")
+        if type(self.horizon_lane) is not str or self.horizon_lane not in HORIZON_LANES:
+            raise ValueError("INVALID_HORIZON_LANE")
+        if not is_symbol(self.symbol):
+            raise ValueError("INVALID_DISPOSITION_SYMBOL")
+        if type(self.source_card_id) is not str or _SHA.fullmatch(self.source_card_id) is None:
+            raise ValueError("INVALID_SOURCE_CARD_ID")
+        utc_milliseconds(self.tick_utc)
+        if self.market_status not in V2_ALLOWED_MARKET_STATUSES:
+            raise ValueError("INVALID_MARKET_STATUS")
+        if self.disposition_status not in ("ADMITTED", "REJECTED") or type(self.admitted) is not bool:
+            raise ValueError("INVALID_DISPOSITION_STATUS")
+        if (self.disposition_status == "ADMITTED") != self.admitted:
+            raise ValueError("DISPOSITION_STATUS_FLAG_MISMATCH")
+        if (type(self.reasons) is not tuple or not self.reasons
+                or any(type(code) is not str or _CODE.fullmatch(code) is None for code in self.reasons)):
+            raise ValueError("INVALID_DISPOSITION_REASONS")
+        if self.admitted and self.opportunity_id is None:
+            raise ValueError("ADMITTED_DISPOSITION_REQUIRES_OPPORTUNITY_ID")
+        if self.opportunity_id is not None and (type(self.opportunity_id) is not str or _SHA.fullmatch(self.opportunity_id) is None):
+            raise ValueError("INVALID_OPPORTUNITY_ID")
+
+    def to_json_object(self) -> dict:
+        data = asdict(self)
+        data["reasons"] = list(self.reasons)
+        data["evidence_refs"] = list(self.evidence_refs)
+        return data
+
+
+@dataclass(frozen=True, slots=True)
 class CrossHorizonSelectionV2:
     tick_utc: str
     opportunities: tuple[CandidateOpportunityV2, ...]
     deduplicated_count: int
     deduplicated_opportunity_ids: tuple[str, ...]
     conflict_pairs: tuple[tuple[str, str], ...]
+    dispositions: tuple[OpportunityDispositionV2, ...] = ()
     schema: Literal["QUANT_CROSS_HORIZON_SELECTION_V2"] = CROSS_HORIZON_SELECTION_V2_SCHEMA
 
     def to_json_object(self) -> dict:
@@ -877,6 +959,7 @@ class CrossHorizonSelectionV2:
             "schema": self.schema,
             "tick_utc": self.tick_utc,
             "opportunities": [item.to_json_object() for item in self.opportunities],
+            "dispositions": [item.to_json_object() for item in self.dispositions],
             "deduplicated_count": self.deduplicated_count,
             "deduplicated_opportunity_ids": list(self.deduplicated_opportunity_ids),
             "conflict_pairs": [list(pair) for pair in self.conflict_pairs],
@@ -910,6 +993,93 @@ def _normalize_v2_candidate(item: TriageCandidateV2 | TriageCandidate | dict) ->
     )
 
 
+def _is_terminal_lifecycle_row(row: dict) -> bool:
+    return (
+        row["market_status"] in _TERMINAL_LIFECYCLE_STATUSES
+        or row.get("episode_state") in _TERMINAL_LIFECYCLE_STATUSES
+        or "EPISODE_EXPIRED" in row["admission_reasons"]
+    )
+
+
+def _resolve_episode_group(group: list[dict]) -> tuple[dict, list[dict]]:
+    """Resolve lifecycle records for one episode so latest disposition always controls.
+
+    - Terminal/invalidated/expired episodes can NEVER be resurrected by a stale WATCH/EXECUTABLE.
+    - Conflicting chronology (e.g., active status after terminal status, or source timestamp
+      regression, or opposing directions on the same episode_id) fails closed.
+    - Ambiguous equal-timestamp contradictory states at the latest `evaluated_ms` fail closed.
+    """
+    if len(group) == 1:
+        return group[0], []
+
+    def _row_sort_desc(row: dict) -> tuple:
+        ev = row["evaluated_ms"] if type(row["evaluated_ms"]) is int else -1
+        pub = row["source_publication_sha256"] or ""
+        return (-ev, pub, row["source_card_id"])
+
+    ordered_desc = sorted(group, key=_row_sort_desc)
+    latest_candidate = ordered_desc[0]
+    dropped = ordered_desc[1:]
+
+    def _fail_closed(reason_code: str) -> tuple[dict, list[dict]]:
+        existing_reasons = tuple(r for r in latest_candidate["admission_reasons"] if r != "ADMITTED")
+        failed = dict(latest_candidate)
+        failed["admitted"] = False
+        failed["soft_score_val"] = None
+        failed["admission_reasons"] = tuple(dict.fromkeys((reason_code, *existing_reasons)))
+        return failed, dropped
+
+    # 1. Invalid or missing evaluation timestamps inside a multi-record lifecycle group fail closed.
+    if any(type(row["evaluated_ms"]) is not int or row["evaluated_ms"] <= 0 for row in group):
+        return _fail_closed("CONFLICTING_EPISODE_CHRONOLOGY")
+
+    # 2. Contradictory directions on the exact same episode_id fail closed.
+    directions = {row["direction"] for row in group if row["direction"] in ("LONG", "SHORT")}
+    if len(directions) > 1:
+        return _fail_closed("EPISODE_DIRECTION_CONTRADICTION")
+
+    # 3. Check chronology consistency in ascending evaluated_ms order:
+    #    - No active WATCH/EXECUTABLE after an earlier terminal INVALID/EXPIRED disposition.
+    #    - No source publication / bar cutoff regression as evaluated_ms advances.
+    ordered_asc = sorted(group, key=lambda r: (r["evaluated_ms"], r["source_card_id"]))
+    earliest_terminal_ms: int | None = None
+    prev_eval_ms: int | None = None
+    prev_pub_ms: int | None = None
+    prev_cutoff_ms: int | None = None
+    for row in ordered_asc:
+        ev = row["evaluated_ms"]
+        if _is_terminal_lifecycle_row(row):
+            if earliest_terminal_ms is None:
+                earliest_terminal_ms = ev
+        elif row["market_status"] in ("WATCH", "EXECUTABLE") and earliest_terminal_ms is not None and ev > earliest_terminal_ms:
+            return _fail_closed("CONFLICTING_EPISODE_CHRONOLOGY")
+        pub_ms = row["published_ms"]
+        cut_ms = row["cutoff_ms"]
+        if prev_eval_ms is not None and ev > prev_eval_ms:
+            if (prev_pub_ms is not None and type(pub_ms) is int and pub_ms < prev_pub_ms) or (
+                prev_cutoff_ms is not None and type(cut_ms) is int and cut_ms < prev_cutoff_ms
+            ):
+                return _fail_closed("CONFLICTING_EPISODE_CHRONOLOGY")
+        if prev_eval_ms is None or ev > prev_eval_ms:
+            prev_eval_ms = ev
+            prev_pub_ms = pub_ms if type(pub_ms) is int else prev_pub_ms
+            prev_cutoff_ms = cut_ms if type(cut_ms) is int else prev_cutoff_ms
+
+    # 4. Ambiguous equal-timestamp contradictory states at the latest evaluated_ms fail closed.
+    max_eval = ordered_desc[0]["evaluated_ms"]
+    at_max = [row for row in group if row["evaluated_ms"] == max_eval]
+    if len(at_max) > 1:
+        statuses = {row["market_status"] for row in at_max}
+        admitted_flags = {row["admitted"] for row in at_max}
+        at_max_dirs = {row["direction"] for row in at_max if row["direction"] is not None}
+        at_max_plans = {row["plan_fingerprint"] for row in at_max}
+        if len(statuses) > 1 or len(admitted_flags) > 1 or len(at_max_dirs) > 1 or len(at_max_plans) > 1:
+            return _fail_closed("AMBIGUOUS_EQUAL_TIMESTAMP_STATE")
+
+    # 5. Latest lifecycle disposition strictly controls.
+    return latest_candidate, dropped
+
+
 def select_cross_horizon_opportunities(
     candidates: Sequence[TriageCandidateV2 | TriageCandidate | dict],
     *,
@@ -920,9 +1090,15 @@ def select_cross_horizon_opportunities(
     cluster_map: Mapping[str, str] | None = None,
     scorecard: ProspectiveScorecard | None = None,
 ) -> CrossHorizonSelectionV2:
-    """Unified cross-horizon opportunity selection with deduplication and conflict tagging.
+    """Unified cross-horizon opportunity selection with lifecycle resolution and conflict tagging.
 
-    - Deduplicates same-mechanism / same-episode repeats (`episode_dedupe_key`).
+    - Separates eligible `CandidateOpportunityV2` construction from all-opportunity
+      `OpportunityDispositionV2` records so ordinary `NO_SETUP`, terminal, source-blocked,
+      or insufficient-warmup records without direction/episode/plan never abort valid candidates.
+    - Resolves same-episode repeats so the latest lifecycle disposition (`evaluated_ms`)
+      always wins; terminal (`INVALID`/`EXPIRED`) episodes cannot be resurrected by stale
+      `WATCH`/`EXECUTABLE` records, and conflicting chronology or equal-timestamp contradictions
+      fail closed.
     - Preserves distinct concurrent horizon opportunities (`INTRADAY` + `SWING_SHORT` + `SWING_MEDIUM`).
     - Explicitly tags same-symbol opposing-direction admitted candidates across horizons with
       `OPPOSING_HORIZON_CONFLICT` and linked conflict opportunity IDs, without fabricating
@@ -950,34 +1126,48 @@ def select_cross_horizon_opportunities(
             policy=policy,
             positions=positions,
             cluster_map=cluster_map,
+            allow_extended_statuses=True,
         )
         direction = row["direction"]
         episode_id = row["episode_id"]
         pub_sha = row["source_publication_sha256"]
-        if direction not in ("LONG", "SHORT"):
-            raise ValueError("INVALID_OPPORTUNITY_DIRECTION")
-        if type(episode_id) is not str or _EPISODE_ID_RE.fullmatch(episode_id) is None:
-            raise ValueError("INVALID_EPISODE_ID")
-        if type(pub_sha) is not str or _SHA.fullmatch(pub_sha) is None:
-            raise ValueError("INVALID_SOURCE_PUBLICATION_SHA256")
+        valid_episode_id = type(episode_id) is str and _EPISODE_ID_RE.fullmatch(episode_id) is not None
+        valid_pub_sha = type(pub_sha) is str and _SHA.fullmatch(pub_sha) is not None
+        valid_direction = direction in ("LONG", "SHORT")
 
-        opp_id = candidate_opportunity_v2_id(
-            strategy_id=item.strategy_id,
-            horizon_lane=item.horizon_lane,
-            symbol=row["symbol"],
-            direction=direction,
-            episode_id=episode_id,
-            source_publication_sha256=pub_sha,
-        )
-        dedupe_key = candidate_episode_dedupe_key(
-            strategy_id=item.strategy_id,
-            horizon_lane=item.horizon_lane,
-            symbol=row["symbol"],
-            direction=direction,
-            episode_id=episode_id,
-        )
+        extra_failures: list[str] = []
+        if not valid_episode_id:
+            extra_failures.append("MISSING_EPISODE_ID")
+        if not valid_pub_sha:
+            extra_failures.append("INVALID_SOURCE_PROVENANCE")
+        if extra_failures and row["admitted"]:
+            row["admitted"] = False
+            row["soft_score_val"] = None
+            row["admission_reasons"] = tuple(dict.fromkeys(extra_failures))
+        elif extra_failures:
+            row["admission_reasons"] = tuple(dict.fromkeys((*row["admission_reasons"], *extra_failures)))
+
+        opp_id = None
+        dedupe_key = None
+        if valid_direction and valid_episode_id and valid_pub_sha:
+            opp_id = candidate_opportunity_v2_id(
+                strategy_id=item.strategy_id,
+                horizon_lane=item.horizon_lane,
+                symbol=row["symbol"],
+                direction=direction,
+                episode_id=episode_id,
+                source_publication_sha256=pub_sha,
+            )
+            dedupe_key = candidate_episode_dedupe_key(
+                strategy_id=item.strategy_id,
+                horizon_lane=item.horizon_lane,
+                symbol=row["symbol"],
+                direction=direction,
+                episode_id=episode_id,
+            )
+
         refs = list(row["evidence_refs"])
-        if f"episode:{episode_id}" not in refs:
+        if valid_episode_id and f"episode:{episode_id}" not in refs:
             refs.append(f"episode:{episode_id}")
         refs.append(f"strategy:{item.strategy_id}")
         refs.append(f"horizon:{item.horizon_lane}")
@@ -985,39 +1175,43 @@ def select_cross_horizon_opportunities(
         row.update({
             "opportunity_id": opp_id,
             "episode_dedupe_key": dedupe_key,
+            "episode_group_key": (
+                (item.strategy_id, item.horizon_lane, row["symbol"], episode_id)
+                if valid_episode_id else None
+            ),
             "strategy_id": item.strategy_id,
             "horizon_lane": item.horizon_lane,
             "evidence_refs": tuple(dict.fromkeys(refs)),
         })
         evaluated.append(row)
 
-    # Deduplicate same-mechanism / same-episode repeats deterministically while
-    # preserving distinct concurrent horizons (INTRADAY + SWING_SHORT + SWING_MEDIUM).
-    by_dedupe: dict[str, list[dict]] = {}
+    # Group records sharing an episode identity so the latest lifecycle disposition
+    # strictly controls; non-episode records (ordinary NO_SETUP, SOURCE_BLOCKED,
+    # insufficient warmup) pass straight through as independent rejected dispositions.
+    by_episode: dict[tuple[str, str, str, str], list[dict]] = {}
+    standalone_rows: list[dict] = []
     for row in evaluated:
-        by_dedupe.setdefault(row["episode_dedupe_key"], []).append(row)
+        gkey = row["episode_group_key"]
+        if gkey is None:
+            standalone_rows.append(row)
+        else:
+            by_episode.setdefault(gkey, []).append(row)
 
-    def _winner_key(row: dict) -> tuple:
-        score = row["soft_score_val"] if row["soft_score_val"] is not None else Decimal("-999999")
-        return (
-            0 if row["admitted"] else 1,
-            -row["evaluated_ms"],
-            0 if row["market_status"] == "EXECUTABLE" else 1,
-            -score,
-            row["source_publication_sha256"],
-            row["source_card_id"],
-            row["opportunity_id"],
-        )
-
-    survivors: list[dict] = []
+    survivors: list[dict] = list(standalone_rows)
     deduped_ids: list[str] = []
-    for group in by_dedupe.values():
-        ordered_group = sorted(group, key=_winner_key)
-        survivors.append(ordered_group[0])
-        for dropped in ordered_group[1:]:
-            deduped_ids.append(dropped["opportunity_id"])
+    deduped_count = 0
+    for group in by_episode.values():
+        winner, dropped_rows = _resolve_episode_group(group)
+        survivors.append(winner)
+        deduped_count += len(dropped_rows)
+        for dropped in dropped_rows:
+            if dropped["opportunity_id"] is not None:
+                deduped_ids.append(dropped["opportunity_id"])
 
-    admitted_rows = [row for row in survivors if row["admitted"]]
+    admitted_rows = [
+        row for row in survivors
+        if row["admitted"] and row["opportunity_id"] is not None
+    ]
     admitted_rows.sort(
         key=lambda row: (
             -row["soft_score_val"],
@@ -1031,8 +1225,8 @@ def select_cross_horizon_opportunities(
     rank_by_opp = {row["opportunity_id"]: idx for idx, row in enumerate(admitted_rows, start=1)}
 
     # Detect same-symbol opposing-direction conflicts across admitted opportunities.
-    tags_by_opp: dict[str, set[str]] = {row["opportunity_id"]: set() for row in survivors}
-    links_by_opp: dict[str, set[str]] = {row["opportunity_id"]: set() for row in survivors}
+    tags_by_opp: dict[str, set[str]] = {row["opportunity_id"]: set() for row in admitted_rows}
+    links_by_opp: dict[str, set[str]] = {row["opportunity_id"]: set() for row in admitted_rows}
     conflict_pairs_set: set[tuple[str, str]] = set()
 
     by_symbol: dict[str, list[dict]] = {}
@@ -1058,12 +1252,8 @@ def select_cross_horizon_opportunities(
                 links_by_opp[r_id].add(l_id)
                 conflict_pairs_set.add((l_id, r_id) if l_id < r_id else (r_id, l_id))
 
-    rejected_rows = [row for row in survivors if not row["admitted"]]
-    rejected_rows.sort(key=lambda row: (row["symbol"], HORIZON_LANES.index(row["horizon_lane"]), row["opportunity_id"]))
-
-    ordered_survivors = admitted_rows + rejected_rows
     opportunities: list[CandidateOpportunityV2] = []
-    for row in ordered_survivors:
+    for row in admitted_rows:
         opp_id = row["opportunity_id"]
         ordered_tags = tuple(tag for tag in CONFLICT_TAGS if tag in tags_by_opp[opp_id])
         ordered_links = tuple(sorted(links_by_opp[opp_id]))
@@ -1080,13 +1270,63 @@ def select_cross_horizon_opportunities(
                 source_card_id=row["source_card_id"],
                 tick_utc=row["tick_utc"],
                 market_status=row["market_status"],
-                admitted=row["admitted"],
+                admitted=True,
                 admission_reasons=row["admission_reasons"],
-                soft_score=_text(row["soft_score_val"]) if row["soft_score_val"] is not None else None,
-                rank=rank_by_opp.get(opp_id) if row["admitted"] else None,
-                rr_net_of_cost=_text(row["rr_net_val"]) if row["rr_net_val"] is not None else None,
+                soft_score=_text(row["soft_score_val"]),
+                rank=rank_by_opp[opp_id],
+                rr_net_of_cost=_text(row["rr_net_val"]),
                 conflict_tags=ordered_tags,
                 conflicting_opportunity_ids=ordered_links,
+                evidence_refs=row["evidence_refs"],
+                sample_id=row["sample_id"],
+            )
+        )
+
+    rejected_rows = [row for row in survivors if not (row["admitted"] and row["opportunity_id"] is not None)]
+    rejected_rows.sort(
+        key=lambda row: (
+            row["symbol"],
+            HORIZON_LANES.index(row["horizon_lane"]),
+            row["strategy_id"],
+            row["source_card_id"],
+        )
+    )
+
+    dispositions: list[OpportunityDispositionV2] = []
+    for row in (*admitted_rows, *rejected_rows):
+        is_admitted = bool(row["admitted"] and row["opportunity_id"] is not None)
+        disp_id = digest([
+            OPPORTUNITY_DISPOSITION_V2_SCHEMA,
+            row["strategy_id"],
+            row["horizon_lane"],
+            row["symbol"],
+            row["source_card_id"],
+            row["tick_utc"],
+            row["market_status"],
+            is_admitted,
+            list(row["admission_reasons"]),
+        ])
+        dispositions.append(
+            OpportunityDispositionV2(
+                disposition_id=disp_id,
+                strategy_id=row["strategy_id"],
+                horizon_lane=row["horizon_lane"],
+                symbol=row["symbol"],
+                source_card_id=row["source_card_id"],
+                tick_utc=row["tick_utc"],
+                market_status=row["market_status"],
+                disposition_status="ADMITTED" if is_admitted else "REJECTED",
+                admitted=is_admitted,
+                reasons=row["admission_reasons"],
+                evaluated_ms=row["evaluated_ms"],
+                opportunity_id=row["opportunity_id"] if is_admitted else None,
+                direction=row["direction"],
+                episode_id=row["episode_id"] if type(row["episode_id"]) is str else None,
+                source_publication_sha256=(
+                    row["source_publication_sha256"]
+                    if type(row["source_publication_sha256"]) is str and _SHA.fullmatch(row["source_publication_sha256"])
+                    else None
+                ),
                 evidence_refs=row["evidence_refs"],
                 sample_id=row["sample_id"],
             )
@@ -1095,7 +1335,8 @@ def select_cross_horizon_opportunities(
     return CrossHorizonSelectionV2(
         tick_utc=tick_utc,
         opportunities=tuple(opportunities),
-        deduplicated_count=len(deduped_ids),
+        deduplicated_count=deduped_count,
         deduplicated_opportunity_ids=tuple(sorted(deduped_ids)),
         conflict_pairs=tuple(sorted(conflict_pairs_set)),
+        dispositions=tuple(dispositions),
     )
