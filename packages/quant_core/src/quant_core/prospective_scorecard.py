@@ -12,7 +12,7 @@ from quant_transport.budget import secure_database
 from quant_transport.routes import INTERVALS, is_symbol
 
 from .collection_planner import completed_end
-from .model import digest
+from .model import STRATEGY, digest
 from .monitoring_contracts import utc_milliseconds, utc_timestamp
 from .review_storage import review_db
 from .regime_router import SHADOW_STRATEGY_IDS
@@ -344,6 +344,62 @@ class ProspectiveScorecard:
                 (sample_id, symbol),
             ).fetchone()
             return dict(row) if row is not None else None
+
+    @staticmethod
+    def read_matched_comparison(path, *, symbol, tick_ms, source_publication_sha256):
+        """Export at most one B2/shadow pair per approved shadow strategy for an exact market tick."""
+        _check(is_symbol(symbol) and _matches(source_publication_sha256, _SHA),
+               "SCORECARD_COMPARISON_IDENTITY")
+        tick = utc_timestamp(tick_ms)
+        path = Path(path)
+        rows = {}
+        if path.exists() or path.is_symlink():
+            columns = "sample_id, source_card_id, direction, created_utc, expiry_utc, " + ", ".join(OUTCOME_FIELDS)
+            with review_db(path, _APP_ID) as db:
+                for strategy in (STRATEGY, *SHADOW_STRATEGY_IDS):
+                    reason_clause = "<>" if strategy == STRATEGY else "="
+                    rows[strategy] = tuple(dict(row) for row in db.execute(
+                        f"""SELECT {columns} FROM {SIGNALS}
+                            WHERE symbol=? AND tick_utc=? AND source_publication_sha256=?
+                              AND strategy_id=? AND eligibility_reason {reason_clause} ?
+                            ORDER BY sample_id LIMIT 2""",
+                        (symbol, tick, source_publication_sha256, strategy, SHADOW_SIGNAL_REASON),
+                    ))
+
+        baseline = rows.get(STRATEGY, ())
+        comparisons = []
+        for strategy in SHADOW_STRATEGY_IDS:
+            shadow = rows.get(strategy, ())
+            b2_row = baseline[0] if len(baseline) == 1 else None
+            shadow_row = shadow[0] if len(shadow) == 1 else None
+            if not rows:
+                status = "SCORECARD_UNAVAILABLE"
+            elif len(baseline) > 1 or len(shadow) > 1:
+                status = "AMBIGUOUS_SAMPLE_IDENTITY"
+            elif b2_row is None or shadow_row is None:
+                status = "B2_SAMPLE_UNAVAILABLE" if b2_row is None else "SHADOW_SAMPLE_UNAVAILABLE"
+            else:
+                status = "MATCHED"
+            comparisons.append({"shadow_strategy_id": strategy, "match_status": status,
+                                "b2": b2_row, "shadow": shadow_row})
+        return {
+            "schema": "B2_SHADOW_PROSPECTIVE_COMPARISON_V1",
+            "symbol": symbol,
+            "tick_utc": tick,
+            "source_publication_sha256": source_publication_sha256,
+            "observation_contract": {
+                "matching": "EXACT_SYMBOL_TICK_AND_SOURCE_PUBLICATION",
+                "terminal_statuses": ("COMPLETED", "AMBIGUOUS", "EXPIRED"),
+                "nonterminal_status": "PENDING",
+                "b2_bar_admission": "LEGACY_FIVE_MINUTE_CLOSE_CHECK",
+                "shadow_bar_admission": "FIVE_MINUTE_CLOSE_LE_AVAILABILITY_LE_OBSERVATION",
+                "shadow_finality": "REJECT_NONFINAL_MARKERS_AND_DUPLICATE_VALID_OPENS",
+                "persisted_bar_finality_and_availability": "UNAVAILABLE",
+                "comparison_basis": "DESCRIPTIVE_SAMPLE_OUTCOMES_WITH_INDIVIDUAL_WINDOWS",
+                "promotion_authority": "NONE",
+            },
+            "comparisons": tuple(comparisons),
+        }
 
     def reconcile(self, trade: ActualTrade):
         with self._write() as db:

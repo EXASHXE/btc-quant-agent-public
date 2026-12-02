@@ -2,7 +2,7 @@
 
 from collections import Counter
 from contextlib import closing
-from dataclasses import astuple, dataclass
+from dataclasses import asdict, astuple, dataclass, fields
 import json
 from pathlib import Path
 import sqlite3
@@ -11,6 +11,7 @@ from quant_transport.budget import secure_database
 
 from .collection_planner import CACHE_MODES
 from .monitoring_contracts import utc_milliseconds
+from .review_storage import review_db
 
 _APP_ID = 0x51573254
 DEFAULT_RETENTION = 512
@@ -48,6 +49,38 @@ class CycleTelemetry:
         if (type(outcomes) is not dict or not outcomes.keys() <= DELIVERY_STATES
                 or any(type(value) is not int or not 1 <= value <= 1024 for value in outcomes.values())):
             raise ValueError("TELEMETRY_DELIVERY_OUTCOMES")
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeTelemetryViewV1:
+    """Operational measurements only. Null counters are unavailable, including absent debits."""
+
+    cycle: CycleTelemetry
+
+    def to_json_object(self):
+        data = asdict(self.cycle)
+        data["delivery_outcomes"] = json.loads(data.pop("delivery_outcomes_json"))
+        return {
+            "schema": "RUNTIME_TELEMETRY_VIEW_V1",
+            "timing_sources": {"cycle_utc": "UTC_SCHEDULE_TICK", "duration_ms": "LOCAL_MONOTONIC"},
+            "provider_latency_ms": None,
+            "provider_token_usage": None,
+            **data,
+        }
+
+    @classmethod
+    def read_recent(cls, path, *, limit=50):
+        """Read newest first without initializing a database or changing retention."""
+        if type(limit) is not int or not 1 <= limit <= DEFAULT_RETENTION:
+            raise ValueError("TELEMETRY_VIEW_LIMIT")
+        path = Path(path)
+        if not path.exists() and not path.is_symlink():
+            return ()
+        columns = ", ".join(field.name for field in fields(CycleTelemetry))
+        with review_db(path, _APP_ID) as db:
+            return tuple(cls(CycleTelemetry(*row)) for row in db.execute(
+                f"SELECT {columns} FROM runtime_cycles ORDER BY id DESC LIMIT ?", (limit,),
+            ))
 
 
 def delivery_counts(entries):

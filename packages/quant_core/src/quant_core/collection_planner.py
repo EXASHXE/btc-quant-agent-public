@@ -3,37 +3,20 @@
 from dataclasses import dataclass
 import sqlite3
 
-from quant_transport.routes import INTERVALS, KLINES, Request, SourceBlocked
+from quant_transport.routes import INTERVALS, Request, SourceBlocked
 
 from .rolling_cache import CacheError
 
-WARM_BARS = 32
-CLOSE_GRACE_MS = 2000
+from .plan_manifest import CLOSE_GRACE_MS as CLOSE_GRACE_MS
+from .plan_manifest import WARM_BARS, kline_request
+from .plan_manifest import completed_end as completed_end
+from .plan_manifest import windows as windows
+
 MAX_REPAIR_BARS = 4
 FULL_FALLBACK = "FULL_FALLBACK"
 GAP_REPAIR = "GAP_REPAIR"
 INCREMENTAL = "INCREMENTAL"
 CACHE_MODES = (FULL_FALLBACK, GAP_REPAIR, INCREMENTAL)
-
-
-def completed_end(frame, cutoff):
-    width = INTERVALS[frame]
-    return ((cutoff - CLOSE_GRACE_MS) // width) * width
-
-
-def kline_request(symbol, frame, start, end):
-    width = INTERVALS[frame]
-    return Request(KLINES, {
-        "symbol": symbol, "interval": frame, "limit": (end - start) // width,
-        "startTime": start, "endTime": end - width,
-    })
-
-
-def windows(cutoff, symbols):
-    for symbol in symbols:
-        for frame, width in INTERVALS.items():
-            end = completed_end(frame, cutoff)
-            yield symbol, frame, end - WARM_BARS * width, end
 
 
 @dataclass(frozen=True, slots=True)

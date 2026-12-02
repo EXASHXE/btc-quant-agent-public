@@ -11,7 +11,6 @@ from .account_model import (
     CONTRACT_ID,
     LAYER2_LIVE_AUTHORIZED,
     RADAR_SYMBOLS,
-    SHA256_RE,
     SYNTHETIC_ACCOUNT_BANNER,
     SYNTHETIC_MARKET_BANNER,
     require_positive_epoch_ms,
@@ -19,7 +18,7 @@ from .account_model import (
 )
 from .account_overlay import compute_account_overlay, compute_portfolio_summary
 from .account_store import AccountSnapshotStore, load_account_risk_policy
-from .facade import AgentFacade, BridgeError, card_evidence, source_as_of
+from .facade import AgentFacade, BridgeError, card_evidence
 from .manual_journal import (
     CAUSALITY_CLAIM,
     LINKAGE_TYPES,
@@ -27,6 +26,7 @@ from .manual_journal import (
     TRADE_ID_RE,
     ManualTradeJournal,
 )
+from .read_projection import market_lane, positive_timestamp, sha256_text, source_as_of
 
 _OVERLAY_ARG_KEYS = frozenset({"mode", "symbol", "card_id", "snapshot_id", "include_open_orders"})
 _JOURNAL_ARG_KEYS = frozenset(
@@ -150,10 +150,10 @@ class Stage8Facade:
             raise BridgeError("INVALID_ARGUMENT")
         if symbol is not None and (type(symbol) is not str or symbol not in RADAR_SYMBOLS):
             raise BridgeError("INVALID_ARGUMENT")
-        if card_id is not None and (type(card_id) is not str or not SHA256_RE.fullmatch(card_id)):
+        if card_id is not None and (type(card_id) is not str or not sha256_text(card_id)):
             raise BridgeError("INVALID_ARGUMENT")
         if snapshot_id is not None and (
-            type(snapshot_id) is not str or not SHA256_RE.fullmatch(snapshot_id)
+            type(snapshot_id) is not str or not sha256_text(snapshot_id)
         ):
             raise BridgeError("INVALID_ARGUMENT")
         if mode == "card_overlay" and card_id is None and symbol is None:
@@ -267,7 +267,7 @@ class Stage8Facade:
             raise BridgeError("INVALID_ARGUMENT")
 
         card_id = args.get("card_id")
-        if card_id is not None and (type(card_id) is not str or not SHA256_RE.fullmatch(card_id)):
+        if card_id is not None and (type(card_id) is not str or not sha256_text(card_id)):
             raise BridgeError("INVALID_ARGUMENT")
 
         linkage_type = args.get("linkage_type")
@@ -363,7 +363,7 @@ class Stage8Facade:
             raise BridgeError("INVALID_ARGUMENT")
         if symbol is not None and (type(symbol) is not str or symbol not in RADAR_SYMBOLS):
             raise BridgeError("INVALID_ARGUMENT")
-        if card_id is not None and (type(card_id) is not str or not SHA256_RE.fullmatch(card_id)):
+        if card_id is not None and (type(card_id) is not str or not sha256_text(card_id)):
             raise BridgeError("INVALID_ARGUMENT")
 
         if symbol is not None:
@@ -387,7 +387,7 @@ class Stage8Facade:
         as_of_candidates = [
             item["as_of_ms"]
             for item in items
-            if type(item.get("as_of_ms")) is int and item["as_of_ms"] > 0
+            if positive_timestamp(item.get("as_of_ms"))
         ]
         market_source_ms = max(as_of_candidates) if as_of_candidates else None
 
@@ -395,7 +395,7 @@ class Stage8Facade:
         card_lanes: set[str] = set()
         for item in items:
             cid = item.get("card_id")
-            if type(cid) is str and SHA256_RE.fullmatch(cid) and self.facade.reader.path.exists():
+            if type(cid) is str and sha256_text(cid) and self.facade.reader.path.exists():
                 stored = self.facade.reader.card(cid)
                 if stored is not None:
                     card_lanes.add(card_evidence(stored))
@@ -406,12 +406,7 @@ class Stage8Facade:
             if type(ctx) is dict and ctx.get("basis") == "SYNTHETIC":
                 card_lanes.add("SYNTHETIC")
 
-        if "GENUINE" in card_lanes:
-            mkt_lane = "GENUINE"
-        elif "SYNTHETIC" in card_lanes:
-            mkt_lane = "SYNTHETIC"
-        else:
-            mkt_lane = "UNAVAILABLE"
+        mkt_lane = market_lane(card_lanes)
 
         banners = [SYNTHETIC_MARKET_BANNER] if "SYNTHETIC" in card_lanes else []
 
