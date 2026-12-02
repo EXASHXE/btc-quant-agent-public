@@ -72,3 +72,7 @@ Follow [PRODUCT_ROADMAP](../project/PRODUCT_ROADMAP.md) for configurable Fixed-R
 ## 9. Consolidation and qualification boundary
 
 G0 offline acceptance does not authorize replacing RC3 or enabling recurrence. G1 route-level observations cannot be promoted to standing account authority or full qualification, especially where the aggregate verdict conflicts. G2 implementation, release, service transition, provider, delivery and private GET grants remain separately scoped; G3 observation is separately authorized. G4 report-only design does not authorize source acquisition, trials, outcomes, Holdout access or promotion. Do not infer permission from successful component drills or a plan. Preserve the exact failed and successful receipt lineage.
+
+## v1.3 advisory qualification boundary
+
+ENGINEERING_QUALIFIED means offline engineering evidence, not a live grant. ADVISORY_ELIGIBLE requires a separately approved active versioned Owner policy, candidate-bound metadata, qualified deterministic risk and delivery checks; unvalidated candidates must be explicitly labeled. ECONOMICALLY_QUALIFIED requires separate scientific acceptance. None grants trade execution, S9 activation or Holdout access. G2.5 supports up to 365-day revocable live read-only and recurrence approvals; support is not issuance. Preserve immediate revocation and route-specific scope. R2 Worker delivery, SCI-01 authorization and roadmap concurrence grant no Wave 2 merge or host activation.

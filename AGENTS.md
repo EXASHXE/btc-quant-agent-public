@@ -26,3 +26,7 @@ Follow docs/governance/ROLE_AND_DELIVERABLE_CONTRACT.md (UI-01–UI-06). COMPACT
 For product planning or task admission, read docs/project/PRODUCT_ROADMAP.md (Owner V2.1) before applying earlier peer recommendations. It is not an execution grant.
 
 Current development pin and disposition are read from PROJECT_STATE and ACTIVE_QUEUE, not inferred from historical RC3 or a bootstrap. Treat G0 offline acceptance, G1 route receipts, G2/G3 operational qualification and G4 scientific design as separate scopes. Do not convert an aggregate receipt discrepancy into PASS or a design into a trial.
+
+## Current v1.3 checkpoint discipline
+
+Read PROJECT_STATE section 15 and ACTIVE_QUEUE before any new task. Do not treat a merged v1.2 commit, installed wheel version, Track 1 offline receipt, R2 Worker handoff, or SCI-01 prompt as a live grant or empirical result. Reconcile Track 1/2 shared dependency pins only in an authorized Wave 2 integration; preserve original receipts and isolated branches.

@@ -12,12 +12,12 @@ Current project state, module coverage, permissions and task queue are maintaine
 
 ## 2. Current state snapshot
 
-As of 2026-12-02 05:06 UTC / 2026-12-02 13:06 UTC+08:00:
+As of 2026-12-02 10:46 UTC / 2026-12-02 18:46 UTC+08:00:
 - RC3 frozen; M2 installed-stopped and M3 bounded startup accepted, in-process runtime unverified. Wave I progression closed; Wave 3 LB-06/LB-07 were waived, not technical PASS.
-- G0 Wave II consolidated offline candidate 69bd108be79dfbf51566efb6211d85f09c5356f1 (feat/v1.2-consolidated), P0/P1 parents retained, 1127 tests/mode reported and Neon targeted 25/25 reproduced. No deployment. Original B1 HOLD retained; II-FIX accepted offline, Sol F01/F02 and F03 offline wiring confirmed, residual F04–F06 review and II-A dedicated provenance open.
+- v1.2 consolidated a26b1b71; G0/G2/G4 OI/G2.5 offline accepted. Installed four 1.1.0.dev0 packages; Hermes active, named new timers/ingress not found. RC3 rollback preserved; no live readiness. Original B1 HOLD/II-FIX history and residual F04-F06/II-A review remain.
 - G1 Step 2 reconciled: the probe checked EXCHANGE_HISTORY_AVAILABLE; all three history routes returned SYNC_COMPLETE. Original receipt preserved and temporary grants removed. Static CA pinning and natural nonzero-position protection remain open.
-- G4 certified OI and Shadow-vs-B2 ACCEPTED_DESIGN_ONLY with four pre-enrollment notes. Three shadow families, B2 sole eligible. G2 ACCEPTED_OFFLINE and fast-forwarded to d90b7810. Three symbols/39 GETs default, five/63 opt-in. New services, timers and Layer 2 default off. Path B (PKG-G3-STATIC-CA-5SYM-PREFLIGHT-PLAN-20261202) is OWNER_AUTHORIZED / RUNNING on AGY-B for offline G3/CA planning, with Sol WEB QA. G5 deferred.
-- Owner V2.1: per-trade risk 2% default/4% ceiling, portfolio 6% default/10% ceiling; eligible Card A fallback, critical alarms bypass LLM, sanitized context only, R01–R04. Preserve TRADE=DISABLED, HOLDOUT=LOCKED, S9=DEFAULT_OFF, Proactive AI default-off; F2-B closed/inconclusive, M_global=19, DSR increment=0. Read [state](../../project/PROJECT_STATE.md) and [queue](../../project/ACTIVE_QUEUE.md) for current authority.
+- v1.3 W1 Track 1 dc19a9f3 ACCEPTED_OFFLINE (Router V2, extended warm-up, three horizons); Track 2 a3c5362 and Track 3 f0561a5 R2 delivered awaiting Sol QA. Wave 2 gated. Default BTC/ETH/SOL; HYPE/LINK opt-in. SCI-01 authorized report-only, AGY-B Neon XHigh / Sol QA; ARCH-01 and G5 deferred.
+- STANDARD risk 2%/6%, hard ceilings 4%/10%; proposed CONSERVATIVE_PILOT 0.25%-0.5%/1%-2% gated. Separate engineering/advisory/economic status. Card A fallback, critical bypass, sanitized context. TRADE=DISABLED, HOLDOUT=LOCKED, S9=DEFAULT_OFF, F2-B closed, M_global=19, DSR increment=0. See [state](../../project/PROJECT_STATE.md) and [queue](../../project/ACTIVE_QUEUE.md).
 
 ## 3. Execution admission
 

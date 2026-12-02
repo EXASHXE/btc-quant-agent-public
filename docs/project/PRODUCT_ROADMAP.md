@@ -83,3 +83,18 @@ Only after stable daily use: richer news/on-chain intelligence and portfolio str
 ## 3. Non-negotiable boundaries and open verification
 
 Keep frozen B2/clock guard, causal evidence, separate stores, explicit credentials and GET-only account routes, no trade/order mutation, four-package dependency direction, native Hermes, resource bounds, secure storage and no secret disclosure. II-FIX closes F01–F06 offline. Live operating safeguards still require verification under the applicable grants. Retain each receipt against its reviewed revision. Only the named task and current applicable grant authorize execution. See [PROJECT_STATE](PROJECT_STATE.md) and [ACTIVE_QUEUE](ACTIVE_QUEUE.md).
+
+## 4. v1.3 scientific enhancement and personal advisory roadmap (current overlay)
+
+Joint review CONCUR_WITH_AMENDMENTS under QA-RECEIPT-NEON-PROPOSAL-G4R-V2-20261202; Wave 1 adopted by the Owner per sealed handoffs. This overlay supersedes the earlier zero-weight warm-up proposal and permanent exclusive B2 routing as a future design constraint, not current live eligibility.
+
+| Package / milestone | Scope | Gate |
+|---|---|---|
+| W1 Engine Core | 64/96/168/64/64 finalized bars (1D/4H/1H/15m/5m), 39 GET/57 weight or 63 GET/93 weight; B2 exact 32-bar slice; four-dimensional sparse Router V2; 4-12h / 24-48h / 72-120h lanes | dc19a9f3 ACCEPTED_OFFLINE; full integration tests pending |
+| W1 Risk and Card R2 | STANDARD 2%/6% and proposed CONSERVATIVE_PILOT 0.25%-0.5%/1%-2%; hard ceilings 4%/10%; cross-horizon conflict and sequential reservation, pending exposure, lifecycle, qualification badges and trusted local policy | a3c5362 Worker delivered; Sol QA pending |
+| W1 Research Replay R2 | Donchian+ATR baseline, common-horizon attribution, causal partition binding, modeled fees/funding and bar replay | f0561a5 Worker delivered; Sol QA pending; not observed-cost evidence |
+| W2 Unified Takeover and Release | Reconcile branches/pins, full dual-mode tests including Radar, native Hermes/Feishu integration, exact release/rollback identity, default-off advisory policy | planned, exact Owner grant required after R2 QA |
+| SCI-01 | Mechanism failure diagnosis and prioritized experiments | report-only authorized, no empirical outcomes |
+| Stage 2/3 and G3 | Chosen release, protected static CA/config, separate scoped preflight, actual human round trip and 7-day operational evidence | pending applicable grants; absent natural scenarios NOT_OBSERVED |
+
+L1 engineering qualification is not L2 personal advisory authority; L2 explicit opt-in and economic-status disclosure are not L3 economic qualification. No new strategy becomes EXECUTABLE or orders enabled by a badge. Retain Frozen B2 as reference and rollback. Keep Study 1 unchanged and separate multi-horizon Study 2 (at least 120h purge/embargo, execution delay accounted for). ARCH-01 and G5 remain deferred.

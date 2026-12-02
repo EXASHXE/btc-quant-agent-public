@@ -164,3 +164,16 @@ Candidate 69bd108be79dfbf51566efb6211d85f09c5356f1 accepted offline. P0 and P1 w
 | Research | G4 design reports only; proposed CertifiedOiSeriesV1 and Shadow-vs-B2 protocol | Independent design QA, implementation and qualification separately authorized |
 
 The six private SQLite stores remain separate: account_context, exchange_history, manual_trade_journal, opportunity_watchlist, prospective_scorecard and trade_memory. Use approved owner-only roots, existing schema/application IDs, stable linkage and read-only projections. G0 test logs report 1127 per mode; Neon targeted 25/25 reproduced. No production or research eligibility change.
+
+## v1.3 candidate inventory overlay (not installed or integrated)
+
+| Module / lane | Candidate status | Remaining proof |
+|---|---|---|
+| CertifiedOiSeriesV1 / OI publication / scorecard | G4 accepted offline at 20b26513, merged into v1.2 | Venue semantics, causal tape, scheduled shadow capture |
+| Native daily-use bootstrap / ingress / Guardian | G2/G2.5 accepted offline; installed 1.1.0.dev0, new timers not found | Actual config, grant, real callback, nonzero protection and recurrence |
+| RegimeRouter V2 / multi-horizon discovery / extended collection | Track 1 dc19a9f3 accepted offline | Integration, source pin reconciliation, real data readiness |
+| Portfolio risk and triage / advisory policy and cards | Track 2 a3c5362 R2 Worker delivered | Independent Sol review; durable cross-cycle integration and Owner opt-in |
+| Simple baseline / multi-horizon replay / attribution diagnostics | Track 3 f0561a5 R2 Worker delivered | Independent Sol review; BAR_MODELED_REPLAY only |
+| SCI-01 | Authorized read-only reports | Delivery and independent review pending |
+
+The historical maturity baseline remains unchanged until operational evidence supports re-rating. No runtime import from Core into Research; four packages and native Hermes retained.

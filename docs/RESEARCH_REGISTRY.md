@@ -64,3 +64,9 @@ H33 and H34 were falsified. Historical synthetic results, test counts, and sourc
 ## Wave II shadow design boundary (2026-12-02)
 
 The three G0 shadow strategies are engineering SHADOW_ONLY observations, not additions to this registry's qualified Direction count or LIVE_ELIGIBLE identities. B2 remains the sole eligible deterministic baseline in the Wave II runtime. G4 design PKG-G4-CERTIFIED-OI-PREREG-DESIGN-20261202 is WORKER_DELIVERED / independent QA pending; its proposed 104-week, six-test protocol and OI provenance spec create zero trials. Before any future empirical enrollment, require an approved immutable protocol, causal tape, exact strategy identities and ledger reservation; account for actual cumulative trials. No current registry version change, no new result, M_global=19, DSR increment=0, F2-B closed, HOLDOUT=LOCKED. See [PROJECT_STATE](project/PROJECT_STATE.md).
+
+## v1.3 research planning overlay (no registry mutation)
+
+Joint architecture review QA-RECEIPT-NEON-PROPOSAL-G4R-V2-20261202 preserves existing G4 Study 1 (three intraday shadow arms vs Frozen B2) as design-only until approved enrollment. Separate Study 2 for multi-horizon discovery requires a distinct immutable manifest, independent partitions, at least 120h purge/embargo and execution delay, compatible risk/cost and horizon comparisons, and explicit trial accounting. No outcome-selected expansion of the existing cohort.
+
+Track 1 ENGINEERING_QUALIFIED / UNVALIDATED is not a research promotion. Track 3 R2 f0561a5 delivers a BAR_MODELED_REPLAY research tool (Worker-reported 123 tests; independent QA pending), not observed-cost qualification. SCI-01 is authorized for mechanism audit and experiment proposals only, without accessing real research data or running backtests. Keep F2-B closed, M_global=19, DSR increment=0, HOLDOUT=LOCKED. No machine-readable registry change or new empirical trial is authorized.

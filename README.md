@@ -1,6 +1,6 @@
 # QUANT v1.0 — Engineering Documentation
 
-Personal, local, noncommercial quantitative decision support. This repository documents the frozen RC3 release, consolidated Wave II development architecture, current project state, governance, research qualification, and role handoffs. It is not an execution grant or a profitability claim.
+Personal, local, noncommercial quantitative decision support. This repository documents the frozen RC3 rollback reference, consolidated v1.2 release candidate, v1.3 development architecture, project state, governance, research qualification and role handoffs. It is not an execution grant or profitability claim.
 
 ## Start here
 
@@ -28,4 +28,4 @@ Personal, local, noncommercial quantitative decision support. This repository do
 
 Current state is owned by PROJECT_STATE.md; the task queue is owned by ACTIVE_QUEUE.md. Historical documents are in [the archive](docs/archive/README.md). Full QA receipts and host evidence remain private and are referenced by ID and digest only.
 
-**Current checkpoint (2026-12-02 13:06 UTC+08:00).** RC3 frozen. G0 accepted offline at 69bd108. G2 accepted offline and fast-forwarded to d90b7810, with a 39-GET three-symbol default and an opt-in 63-GET five-symbol preset. The G1 Step 2 enum mismatch is reconciled. Static CA pinning and natural nonzero-position protection remain open. G4 accepted as design only. Path B offline G3/CA planning is running. TRADE=DISABLED, HOLDOUT=LOCKED, S9=DEFAULT_OFF. See [Project State](docs/project/PROJECT_STATE.md) and [Active Queue](docs/project/ACTIVE_QUEUE.md).
+**Current checkpoint (2026-12-02 18:46 UTC+08:00).** v1.2 consolidated a26b1b71 and installed-stopped for daily-use services; four packages 1.1.0.dev0, Hermes gateway running. v1.3 Track 1 Router V2 accepted offline, Track 2/3 R2 awaiting Sol QA. SCI-01 report-only authorized; Wave 2 and live preflight/G3 gated. TRADE=DISABLED, HOLDOUT=LOCKED, S9=DEFAULT_OFF. See [Project State](docs/project/PROJECT_STATE.md) and [Active Queue](docs/project/ACTIVE_QUEUE.md).

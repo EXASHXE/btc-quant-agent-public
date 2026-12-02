@@ -82,3 +82,7 @@ This policy selects a route and resource class only. It does not authorize T3 di
 ## 9. Current Wave II continuation routing (planning reference)
 
 G0 was a shared-heavy offline regression; parallel isolated branches still share one R5 lock. A lock HOLD is preserved until a task-level Owner-authorized resume. G4 report review and G1 receipt/CA preparation are Light when static only; native G2 multi-file integration is normally T3 Sol High with opposite-family QA and Ordinary heavy-test admission; actual deployment or service transitions use the applicable separately approved operational contract and resource class. G3 sustained observation and empirical G4 qualification require their own bounded admission and explicit resource/stop plan. No new dispatch or automatic resume follows from this mapping.
+
+## v1.3 routing overlay
+
+Track 1 Codex Sol High / Neon independent QA (accepted offline); Track 2 AGY-A Neon High and Track 3 AGY-B Neon High / Sol independent QA (R2 delivered). Wave 2 proposed Codex Sol High / Neon independent QA, R5 Ordinary under shared heavy lock for full dual-mode suite. SCI-01 AGY-B Neon XHigh was explicitly selected in its task prompt after catalog review reported Carbon max High; actual provider execution telemetry remains UNKNOWN. Do not generalize that catalog snapshot to other accounts or future tasks. R5 Light for report-only SCI-01, no backtests or heavy lock. ARCH-01 deferred. Verify actual supported model and effort before any authorized dispatch.

@@ -121,3 +121,7 @@ All repository documents, archived Markdown translations, role bootstraps, task 
 ## 7. Cross-revision and aggregate evidence reconciliation
 
 For parallel branches, report both reviewed parents, common baseline, candidate tree, shared changed paths, reconciled source pins and combined tests. Retain each historical HOLD against its original revision; distinguish repaired offline scope from production acceptance. Preserve contradictory aggregate and per-route outcomes verbatim in the evidence summary, escalate for review without automatic replay, and do not collapse drill evidence into daily-use PASS. Namespace finding IDs by source receipt (including historical proactive-AI and B1 F01–F06). Design delivery, independent design QA, approved preregistration, implementation and empirical result are distinct lifecycle states.
+
+## v1.3 handoff and review labels
+
+Track 2/3 R2 handoffs must retain R1 HOLD receipts and report the exact amended commit, each finding, tests and limitations. Controller completeness precheck is not opposite-family QA. Do not label Worker-reported results independently reproduced or treat sealed task prompts as completed execution. For integration/research handoffs distinguish ENGINEERING_QUALIFIED, ADVISORY_ELIGIBLE and ECONOMICALLY_QUALIFIED from legacy market status. Keep UI-01 through UI-06 and English complete copyable receipts; explicitly identify unverified runtime, data or promotion scope.

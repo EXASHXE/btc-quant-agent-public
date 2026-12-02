@@ -1,7 +1,7 @@
 # QUANT v1.0 — Active Queue
 
-**As of:** 2026-12-02 08:20 UTC / 2026-12-02 16:20 UTC+08:00
-**Queue status:** G0/G2/G4-OI/G2.5-UX ACCEPTED_OFFLINE at a26b1b7 and host installed-stopped (0 active timers); next gate is Owner Stage 2 host bootstrap & 1-shot 5-symbol read-only preflight -> G3 7-day observation.
+**As of:** 2026-12-02 12:40 UTC / 2026-12-02 20:40 UTC+08:00
+**Queue status:** QUANT v1.3.0 (e447fa74) ACCEPTED_OFFLINE, merged and host installed-stopped (0 active timers); SCI-01 ACCEPTED_DESIGN_ONLY; next gate is Owner host bootstrap & 1-shot 5-symbol live preflight -> daily-use run.
 
 This is the only live task queue. Project status remains in [PROJECT_STATE.md](PROJECT_STATE.md).
 
@@ -9,7 +9,11 @@ This is the only live task queue. Project status remains in [PROJECT_STATE.md](P
 
 | Priority | Task | Accountable Controller | Independent reviewer | State | Next valid action |
 |---|---|---|---|---|---|
-| P0 | Path B — `PKG-G3-STATIC-CA-5SYM-PREFLIGHT-PLAN-20261202` | Neon WEB | Sol WEB (opposite family for AGY-B) | OWNER_AUTHORIZED / RUNNING | AGY-B is preparing the offline static CA and preflight runbook and G3 plan |
+| P0 | v1.3 W1 Track 2 R2 Risk and Card (a3c5362) | Neon WEB | Sol WEB | WORKER_DELIVERED / QA_PENDING | Independently verify T2-F01..F04; preserve R1 HOLD |
+| P0 | v1.3 W1 Track 3 R2 Research Replay (f0561a5) | Neon WEB | Sol WEB | WORKER_DELIVERED / QA_PENDING | Independently verify T3-F01..F04; preserve R1 HOLD |
+| P0 | PKG-V13-W2-UNIFIED-TAKEOVER-AND-RELEASE | Neon WEB / proposed Codex Sol | Neon WEB | PLANNED / AUTHORIZATION_PENDING | After both R2 acceptances, exact integration grant; reconcile shared pin file and legacy weights; full dual-mode incl. Radar |
+| P1 | SCI-01 Alpha Mechanism Research | Neon WEB | Sol WEB | OWNER_AUTHORIZED / DELIVERY_NOT_OBSERVED | AGY-B Neon XHigh report-only; no real data or trials |
+| P1 | Path B / G3 preflight plan | Neon WEB | Sol WEB | PRIOR_HOLD / OWNER_PRAGMATIC_TRIAGE | Rebase on chosen release and 365-day revocable grant support; actual live preflight separate |
 | P0 | G1 closeout — Static CA Pin & Nonzero Live Protection | Owner decision first | Opposite family | STEP_2_RECONCILED / CLOSEOUT_OPEN | Static CA pinning and natural nonzero-position protection remain open. Live verification requires separate grants and natural positions. |
 | P1 | G3 — 7-Day Bounded Operational Qualification | Owner decision first | Opposite family | PLANNED / LIVE_AUTHORIZATION_PENDING | Qualify cadence, freshness, weights, breaker recovery, LLM usage, and real human callbacks after review of the offline plan |
 | P1 | Sol WEB F04–F06 residual branch recheck & II-A provenance | Neon WEB | Sol WEB | OPEN_REVIEW | Reconcile remaining F04–F06 branches against 69bd108 without claiming cross-family QA of Codex implementation; II-A dedicated receipt remains unverified |
@@ -38,6 +42,9 @@ Canonical delivery and acceptance criteria: [PRODUCT_ROADMAP](PRODUCT_ROADMAP.md
 | G1 Live 5-Route & History Probes | COMPLETED probes on 69bd108 | Bounded route success | Step 1 R2 PASS. Step 2 RECONCILED_PROBE_SCRIPT_ENUM_MISMATCH, original aggregate PARTIAL_OR_FAIL receipt retained. Temporary approvals removed per receipts. Overall qualification open. |
 | G4 Scientific Design | WORKER_DELIVERED on 69bd108 | Report-only, 3/3 seal | Neon ACCEPTED_DESIGN_ONLY with four non-blocking pre-enrollment notes. Owner preregistration decision pending. |
 | G2 Native Daily-Use Runtime & 5-Symbol Expansion | FAST_FORWARDED to d90b7810 | 1137/1137 per mode, Worker-reported | Neon ACCEPTED_OFFLINE and reproduced 85/85 targeted offline. Frozen paths 0 diff. |
+| G4 Certified OI offline implementation | FAST_FORWARDED to 20b26513 | 1056/1056 default testpaths | Neon ACCEPTED_OFFLINE, 145 targeted incl. Radar; venue canary and complete shadow capture remain separate |
+| G2.5 Daily-Use UX | FAST_FORWARDED to a26b1b71 | 1158/1158 incl. 99 Radar, Worker-reported | Neon ACCEPTED_OFFLINE; 365-day grant support, installed-stopped; no live readiness |
+| v1.3 W1 Track 1 Engine Core | DELIVERED dc19a9f3 | 65 targeted independently reproduced | Neon ACCEPTED_OFFLINE; V2 router and multi-horizon candidate engine; full merge gate pending |
 
 No further Worker dispatch is inferred. Exact provenance and limitations: [PROJECT_STATE](PROJECT_STATE.md).
 
@@ -66,4 +73,4 @@ No further Worker dispatch is inferred. Exact provenance and limitations: [PROJE
 
 ## 4. Current execution authority
 
-G0 and G2 are accepted offline. G1 receipts establish bounded route observations, with Step 2 reconciled and temporary grants removed per receipt. G4 is accepted as design only. Path B is authorized for offline planning. Live public recurrence, provider, Feishu, Layer 2, deployment, service operations, and G3 qualification require separate applicable grants. TRADE=DISABLED, HOLDOUT=LOCKED, S9=DEFAULT_OFF. F2-B remains closed and no strategy promotion is authorized.
+G0/G2/G4-OI/G2.5 and v1.3 Track 1 have bounded offline acceptance. R2 deliveries are not QA acceptance. SCI-01 has a report-only grant. Wave 2 integration, host configuration, live public recurrence, provider, Feishu, Layer 2, G3 and advisory takeover require exact applicable Owner authorization. TRADE=DISABLED, HOLDOUT=LOCKED, S9=DEFAULT_OFF; no new trials or promotion.
