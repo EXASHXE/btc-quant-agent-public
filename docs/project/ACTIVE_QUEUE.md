@@ -1,7 +1,7 @@
 # QUANT v1.0 — Active Queue
 
-**As of:** 2026-12-02 05:06 UTC / 2026-12-02 13:06 UTC+08:00
-**Queue status:** G0 and G2 ACCEPTED_OFFLINE, G2 fast-forwarded to d90b7810. G1 Step 2 reconciled, broader closeout open. G4 ACCEPTED_DESIGN_ONLY. Path B offline G3/CA planning running, G5 deferred.
+**As of:** 2026-12-02 08:20 UTC / 2026-12-02 16:20 UTC+08:00
+**Queue status:** G0/G2/G4-OI/G2.5-UX ACCEPTED_OFFLINE at a26b1b7 and host installed-stopped (0 active timers); next gate is Owner Stage 2 host bootstrap & 1-shot 5-symbol read-only preflight -> G3 7-day observation.
 
 This is the only live task queue. Project status remains in [PROJECT_STATE.md](PROJECT_STATE.md).
 
