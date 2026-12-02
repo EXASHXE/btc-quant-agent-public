@@ -5,7 +5,9 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import sqlite3
 
-from quant_core.collector import CANARY, plan_a
+from quant_core.plan_manifest import CANARY as CANARY
+from quant_core.plan_manifest import NominalPlanManifestV1
+from quant_core.plan_manifest import plan_a as plan_a
 from quant_transport.budget import secure_database
 from quant_transport.routes import DAILY_REQUEST_LIMIT, DAILY_WEIGHT_LIMIT, FAMILIES, SYMBOLS
 
@@ -41,16 +43,16 @@ def current_tick(now: datetime, *, normal_minutes=15, active_minutes=5) -> tuple
 
 
 def plan_cost(cutoff_ms: int, assumed_funding: int, symbols=SYMBOLS) -> dict:
-    routes = (*CANARY, *plan_a(cutoff_ms, symbols))
+    plan = NominalPlanManifestV1.for_plan("S3_PLAN_A", cutoff_ms, symbols, assumed_funding)
     weights = Counter()
     calls = Counter()
     families = Counter()
-    for request in routes:
-        weights[request.route] += request.validate(assumed_funding, symbols)[0]
+    for request, weight in zip(plan.requests, plan.weights, strict=True):
+        weights[request.route] += weight
         calls[request.route] += 1
         if request.route in FAMILIES:
             families[FAMILIES[request.route][0]] += 1
-    return {"requests": len(routes), "weight": sum(weights.values()),
+    return {"requests": len(plan.requests), "weight": plan.total_weight,
             "routes": {route: {"gets": calls[route], "weight": weights[route]} for route in calls},
             "families": dict(families)}
 

@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 import json
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,16 +28,18 @@ from quant_core.prospective_scorecard import CausalOutcome, ProspectiveScorecard
 from quant_core.radar_runtime import radar_state_path
 from quant_core.regime_router import SHADOW_STRATEGY_IDS
 from quant_core.rolling_cache import RollingCache
-from quant_core.runtime_telemetry import CycleTelemetry, RuntimeTelemetry, RuntimeTelemetryViewV1
+from quant_core.runtime_telemetry import CycleTelemetry, RuntimeTelemetry, RuntimeTelemetryViewV1, read_operational_summary
 from quant_core.shadow_strategies import SHADOW_SIGNAL_REASON
 from quant_core.strategy_runtime import FixtureInputProvider, StrategyRuntime
 from quant_core.strategy_selection import SelectionManager
 from quant_transport import layer2
+from quant_transport.budget import BudgetLedger
 from quant_transport.layer2_store import Layer2Store
-from quant_transport.routes import SourceBlocked
+from quant_transport.routes import DAILY_USE_SYMBOLS, FAMILIES, KLINES, SYMBOLS, SourceBlocked
 from quant_transport.scope import TransportProfile
 
 from test_i3_layer2_readonly_account import Clock
+from test_s5_cadence import policy as cadence_policy, runner as radar
 from test_s9_strategy_runtime import _make_generation_for_cycle, _private_dir
 from test_w2a_incremental_and_telemetry import _fixture_budget
 from test_w2b2_daily_use_mvp import ACTOR_REF, NOW, START, SYMBOL, THROUGH, _wire_rows
@@ -92,6 +95,108 @@ def test_runtime_view_distinguishes_missing_counters_and_measured_zero(private_s
     assert data["weight_used"] == data["llm_calls_used"] == 0
     assert data["delivery_outcomes"] == {"SENT": 1}
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("symbols", (SYMBOLS, DAILY_USE_SYMBOLS))
+@pytest.mark.parametrize("debit", (1, 5, 17))
+def test_plan_cost_preserves_validated_routes_and_cutoff(symbols, debit):
+    cutoff = NOMINAL_CUTOFF_MS + 3_600_000
+    plan = NominalPlanManifestV1.for_plan("S3_PLAN_A", cutoff, symbols, debit)
+    # Collector wire order is the reference, including the repeated clock route.
+    requests = (*cadence_policy.CANARY, *cadence_policy.plan_a(cutoff, symbols))
+    assert plan.requests == requests
+    cost = cadence_policy.plan_cost(cutoff, debit, symbols)
+    routes, families = {}, Counter()
+    for request in requests:
+        row = routes.setdefault(request.route, {"gets": 0, "weight": 0})
+        row["gets"] += 1
+        row["weight"] += request.validate(debit, symbols)[0]
+        if request.route in FAMILIES:
+            families[FAMILIES[request.route][0]] += 1
+    assert list(cost["routes"].items()) == list(routes.items())
+    assert cost["families"] == families
+    assert (cost["requests"], cost["weight"]) == (len(requests), sum(row["weight"] for row in routes.values()))
+    scope = cli.offline_scope("S2_CANARY", FixtureClock(), symbols)
+    assert NominalPlanManifestV1.for_scope(scope).requests == requests[:2]
+    for selector, hourly_bars in (((), 32), (None, 168)):
+        selected = NominalPlanManifestV1.for_plan("S3_PLAN_A", cutoff, symbols, debit, warmup_frames=selector)
+        assert {r.params["limit"] for r in selected.requests
+                if r.route == KLINES and r.params["interval"] == "1h"} == {hourly_bars}
+    with pytest.raises(SourceBlocked):
+        cadence_policy.plan_cost(1, debit, symbols)
+
+
+def test_operational_summary_matches_only_unique_durable_collections(private_state):
+    store = RuntimeTelemetry(private_state / "telemetry.sqlite")
+    ledger = BudgetLedger(private_state / "public.sqlite", clock=FixtureClock(), boot="summary")
+    expected = []
+
+    def tick(requests, weight, mode, outcome, *, duration=10_000):
+        stamp = TICK + 300_000 * len(expected)
+        store.record(CycleTelemetry(utc_timestamp(stamp), duration, requests, weight, mode, "UNKNOWN",
+                                    None, None, None, "{}", None))
+        expected.append(outcome)
+        return stamp
+
+    def seed(stamp, weights, mode=None, *, state="COMPLETE", late=False, reused=()):
+        with ledger.connection(write=True) as db:
+            started = stamp + 20_000
+            scan = db.execute(
+                "INSERT INTO runs(run_id, scope_sha, stage, origin, scope, started_ms, state) "
+                "VALUES(hex(randomblob(8)), '', 'S3_PLAN_A', 'PERSONAL_TRANSPORT_V3', '{}', ?, ?)",
+                (started, state),
+            ).lastrowid
+            db.executemany("INSERT INTO debits(scan,route,request,weight,boot,wall,mono) "
+                           "VALUES(?,'','{}',?,'fixture',?,0)", [(scan, w, started) for w in weights])
+            if state == "COMPLETE":
+                payload = {"attempts": len(weights), "total_weight": sum(weights)}
+                if mode:
+                    payload["collection"] = {"mode": mode, "reused": reused}
+                wall = started + (90_000 if late else 123)
+                db.execute("INSERT INTO publications VALUES(?,?,?,?,?)",
+                           (scan, wall, json.dumps(payload), "fixture", json.dumps({"wall_ms": wall})))
+
+    cold, warm, gap = "FULL_FALLBACK", "INCREMENTAL", "GAP_REPAIR"
+    for _ in range(4):
+        tick(0, 0, cold, "SKIPPED_ZERO_REQUESTS")
+    seed(tick(1, 1, cold, "INCOMPLETE"), [1], state="FAILED")
+    seed(tick(63, 93, cold, cold), [2] * 30 + [1] * 33, cold)
+    seed(tick(48, 73, warm, warm), [2] * 25 + [1] * 23, warm, reused=[[1, TICK]])
+    tick(None, None, cold, "COUNTERS_UNAVAILABLE")
+    seed(tick(2, 2, gap, gap), [1, 1], gap, reused=[[1, TICK]])
+    seed(tick(2, 2, cold, cold), [1, 1], cold, reused=[[1, TICK]])
+    seed(tick(2, 2, cold, "UNCONFIRMED"), [1, 1])  # Old publication without manifest.
+    seed(tick(2, 2, cold, "UNCONFIRMED"), [1, 1], cold, late=True)
+    seed(tick(2, 2, warm, "UNCONFIRMED"), [1, 1], cold)
+    seed(tick(2, 2, cold, "UNCONFIRMED"), [1, 2], cold)
+    stamp = tick(2, 2, cold, "AMBIGUOUS")
+    seed(stamp, [1, 1], cold)
+    seed(stamp, [1], state="FAILED")
+    before = [path.read_bytes() for path in (store.path, ledger.path)]
+    summary = read_operational_summary(store.path, ledger.path)
+    assert [row["outcome"] for row in reversed(summary)] == expected
+    assert [path.read_bytes() for path in (store.path, ledger.path)] == before
+    assert read_operational_summary(store.path, private_state / "missing.sqlite", limit=1)[0]["outcome"] == "UNCONFIRMED"
+    store.record(CycleTelemetry(utc_timestamp(stamp), 1000, 2, 2, cold, "UNKNOWN", 0, 0, 0, "{}", None))
+    assert read_operational_summary(store.path, ledger.path, limit=1)[0]["outcome"] == "AMBIGUOUS"
+
+
+@pytest.mark.parametrize("field", (False, True))
+@pytest.mark.parametrize(("extra", "status"), (
+    ({}, 0),
+    ({"multi_horizon_advisory_error": "FAILED"}, 1),
+    ({"multi_horizon_delivery": [{"status": "SENT"}, {"status": "NOT_SENT"}]}, 1),
+    ({"multi_horizon_delivery": [{"status": "ALREADY_SENT"}]}, 0),
+    ({"multi_horizon_delivery": [{}]}, 1),
+    ({"event_advisory_delivery": [{"delivery_status": "NOT_SENT"}]}, 1),
+    ({"delivery": [{"state": "UNKNOWN_DELIVERY"}]}, 1),
+))
+def test_horizon_delivery_exit_code(monkeypatch, field, extra, status):
+    result = {"scan": "PUBLISHED", "delivery": [], **extra}
+    monkeypatch.setattr(radar, "run_field" if field else "run_recurrence", lambda **kwargs: result)
+    args = (["--manual-v2-field"] if field else
+            ["--expected-cadence", radar.CADENCE_V2, "--verify-systemd-timer", "--timer-unit", "fixture"])
+    assert radar.main(args) == status
 
 
 def test_private_read_projection_exact_recipient_separate_stores_and_stable_links(private_state):

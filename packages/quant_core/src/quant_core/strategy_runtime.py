@@ -469,6 +469,7 @@ class CausalAdapterInputProvider:
 
     @property
     def underlying_read_count(self) -> int:
+        """Count symbol views consumed, including those read in one batch."""
         return self._underlying_read_count
 
     def acquire(self, *, cycle_ms: int, symbols: tuple[str, ...]) -> SharedMarketGeneration:
@@ -483,10 +484,19 @@ class CausalAdapterInputProvider:
         source_origin: str | None = None
         pub_sha: str | None = None
 
-        for sym in sorted(set(symbols)):
+        universe = tuple(sorted(set(symbols)))
+        for sym in universe:
             require_symbol(sym)
-            as_of_ms = None if scan is not None else cycle_ms
-            if isinstance(self._adapter, CausalAdapter):
+        as_of_ms = None if scan is not None else cycle_ms
+        batch = None
+        # Custom adapters (including subclasses) retain their single-read dispatch.
+        if type(self._adapter) is CausalAdapter and scan is not None and len(universe) > 1:
+            batch = self._adapter.read_views_batch(universe, scan=scan, as_of_ms=as_of_ms)
+
+        for sym in universe:
+            if batch is not None:
+                market, legacy_market = batch[sym]
+            elif isinstance(self._adapter, CausalAdapter):
                 market, legacy_market = self._adapter.read_views(sym, scan=scan, as_of_ms=as_of_ms)
             else:
                 market = legacy_market = self._adapter.read(sym, scan=scan, as_of_ms=as_of_ms)

@@ -105,9 +105,13 @@ class NominalPlanManifestV1:
     @classmethod
     def for_scope(cls, scope, *, warmup_frames=None):
         """Validate the full nominal cap, even when cache reuse can reduce actual spend."""
-        symbols = scope.symbols
-        requests = CANARY if scope.stage == "S2_CANARY" else (
-            *CANARY, *plan_a(NOMINAL_CUTOFF_MS, symbols, warmup_frames=warmup_frames),
+        return cls.for_plan(scope.stage, NOMINAL_CUTOFF_MS, scope.symbols, scope.funding.assumed_debit_d,
+                            warmup_frames=warmup_frames)
+
+    @classmethod
+    def for_plan(cls, stage, cutoff, symbols, assumed_funding, *, warmup_frames=None):
+        requests = CANARY if stage == "S2_CANARY" else (
+            *CANARY, *plan_a(cutoff, symbols, warmup_frames=warmup_frames),
         )
-        weights = tuple(request.validate(scope.funding.assumed_debit_d, symbols)[0] for request in requests)
+        weights = tuple(request.validate(assumed_funding, symbols)[0] for request in requests)
         return cls(requests, weights)

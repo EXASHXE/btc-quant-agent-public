@@ -2,20 +2,21 @@
 
 import ast
 import json
-from dataclasses import replace
+import sqlite3
+from dataclasses import asdict, replace
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from quant_core.admission import CausalAdapter
-from quant_core import cli
+from quant_core import admission, cli
 from quant_core.cli import offline_scope
 from quant_core.collector import ORIGIN_FIXTURE, collect
 from quant_core.engine_v1 import Engine
 from quant_core.fixtures import FixtureClock, FixtureTransport, PRICES, fixture_reply
 from quant_core.journal import Journal
-from quant_core.model import DEFAULT_POLICY
+from quant_core.model import DEFAULT_POLICY, DecisionError, encode
 from quant_core.plan_manifest import (
     NOMINAL_CUTOFF_MS, NominalPlanManifestV1, RESEARCH_WARMUP_FRAMES, publication_warmup_frames,
 )
@@ -46,6 +47,7 @@ from quant_core.strategy_contracts import (
     AdvisoryEligibility,
     EconomicStatus,
     HorizonLane,
+    StrategyContractError,
 )
 from quant_core.strategy_runtime import (
     CausalAdapterInputProvider,
@@ -179,6 +181,11 @@ def test_incremental_collection_reuses_strategy_warmup_without_extra_gets(privat
     )
     assert {frame: len(bars) for frame, bars in market.bars.items()} == EXPECTED_WARMUP
     assert len(market.source["reused_kline_receipts"]) == len(SYMBOLS) * (sum(EXPECTED_WARMUP.values()) - 1)
+    adapter = CausalAdapter(private_state / "market_evidence.sqlite")
+    batch = adapter.read_views_batch(SYMBOLS, scan=warm["scan"])
+    assert all(pair == adapter.read_views(symbol, scan=warm["scan"]) for symbol, pair in batch.items())
+    batch[SYMBOLS[0]][0].source["reused_kline_receipts"][0].clear()
+    assert len(batch[SYMBOLS[1]][0].source["reused_kline_receipts"][0]) == 2
     assert cli.main(["replay", "--state", str(private_state), "--card-id", warm["card_ids"][0]]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "REPLAY_MATCH"
 
@@ -338,6 +345,115 @@ class _TrendTransport(FixtureTransport):
             scale = Decimal(PRICES[symbol]) / 100
             row[1:5] = [format(price * scale, "f") for price in (opened, high, low, close)]
         return fixture_reply(body, headers=reply.headers)
+
+
+@pytest.fixture
+def five_symbol_publication(tmp_path):
+    clock = FixtureClock()
+    ledger = BudgetLedger(tmp_path / "source.sqlite", clock=clock, boot="batch-fixture")
+    publication = collect(ledger, offline_scope("S3_PLAN_A", clock, KNOWN_SYMBOLS),
+                          _TrendTransport(clock), origin=ORIGIN_FIXTURE)
+    return ledger, publication
+
+
+def test_batch_views_match_single_bytes_and_keep_sources_private(five_symbol_publication):
+    ledger, publication = five_symbol_publication
+    adapter = CausalAdapter(ledger.path)
+    scan = publication["scan"]
+
+    def view_bytes(pair):
+        return tuple(encode(asdict(view)).encode() for view in pair)
+
+    singles = {sym: view_bytes(adapter.read_views(sym, scan=scan)) for sym in KNOWN_SYMBOLS}
+    for n in (1, 3, 5):
+        symbols = KNOWN_SYMBOLS[:n]
+        batch = adapter.read_views_batch(symbols, scan=scan)
+        assert tuple(batch) == symbols
+        assert {sym: view_bytes(pair) for sym, pair in batch.items()} == {sym: singles[sym] for sym in symbols}
+    batch[KNOWN_SYMBOLS[0]][0].source["raw_receipts"][0]["request"]["params"]["mutated"] = True
+    batch[KNOWN_SYMBOLS[0]][1].context["depth"]["values"].clear()
+    assert view_bytes(batch[KNOWN_SYMBOLS[1]]) == singles[KNOWN_SYMBOLS[1]]
+
+
+def test_batch_pinned_acquisition_rebuilds_once(five_symbol_publication, monkeypatch):
+    ledger, publication = five_symbol_publication
+    counts = {"rebuild_publication": 0, "publication_row": 0, "read_store": 0}
+
+    def count(name, method):
+        def counted(*args, **kwargs):
+            counts[name] += 1
+            return method(*args, **kwargs)
+        return counted
+
+    for name in counts:
+        monkeypatch.setattr(admission, name, count(name, getattr(admission, name)))
+    cycle = publication["as_of_ms"]
+    singles = CausalAdapterInputProvider(evidence_db=ledger.path)
+    expected = singles.acquire(cycle_ms=cycle, symbols=KNOWN_SYMBOLS)
+    assert set(counts.values()) == {5}
+    provider = CausalAdapterInputProvider(evidence_db=ledger.path, scan_resolver=lambda _: publication["scan"])
+    assert provider.acquire(cycle_ms=cycle, symbols=KNOWN_SYMBOLS) == expected
+    assert set(counts.values()) == {6}
+    assert provider.underlying_read_count == 5 and provider.acquisition_count == 1
+
+
+def test_batch_refuses_missing_future_corrupt_and_mixed_lane(five_symbol_publication):
+    ledger, publication = five_symbol_publication
+    scan = publication["scan"]
+    adapter = CausalAdapter(ledger.path)
+    with pytest.raises(DecisionError, match="UNQUALIFIED_SYMBOL"):
+        adapter.read_views_batch((KNOWN_SYMBOLS[0], "XRPUSDT"), scan=scan)
+    with pytest.raises(DecisionError, match="NO_DURABLE_PUBLICATION_AS_OF"):
+        adapter.read_views_batch(KNOWN_SYMBOLS, scan=scan, as_of_ms=publication["as_of_ms"] - 1)
+    with pytest.raises(DecisionError, match="ORIGIN_BINDING"):
+        CausalAdapter(ledger.path, lineage_origin="PERSONAL_TRANSPORT_V3").read_views_batch(KNOWN_SYMBOLS, scan=scan)
+    with ledger.connection(write=True) as db:
+        db.execute("UPDATE debits SET raw=x'00' WHERE id=(SELECT max(id) FROM debits WHERE "
+                   "json_extract(request,'$.params.symbol')=?)", (KNOWN_SYMBOLS[-1],))
+    with pytest.raises(DecisionError, match="SOURCE_EVIDENCE_INVALID"):
+        adapter.read_views_batch(KNOWN_SYMBOLS, scan=scan)
+
+
+def test_batch_provider_checks_every_projected_lane_and_evaluation_time(five_symbol_publication, monkeypatch):
+    ledger, publication = five_symbol_publication
+    adapter = CausalAdapter(ledger.path)
+    scan = publication["scan"]
+    provider = CausalAdapterInputProvider(adapter=adapter, scan_resolver=lambda _: scan)
+    pairs = adapter.read_views_batch(KNOWN_SYMBOLS, scan=scan)
+    monkeypatch.setattr(adapter, "read_views_batch", lambda *args, **kwargs: pairs)
+    cycle = publication["as_of_ms"]
+    with pytest.raises(StrategyContractError, match="FUTURE_MARKET_PUBLICATION"):
+        provider.acquire(cycle_ms=cycle - 1, symbols=KNOWN_SYMBOLS)
+    market, _ = pairs[sorted(KNOWN_SYMBOLS)[-1]]
+    market.source["source_lane"] = "PERSONAL_PUBLIC_MARKET_GENUINE"
+    with pytest.raises(StrategyContractError, match="MIXED_PUBLICATION_GENERATION"):
+        provider.acquire(cycle_ms=cycle, symbols=KNOWN_SYMBOLS)
+
+
+def test_batch_keeps_first_snapshot_during_concurrent_publication(five_symbol_publication, monkeypatch):
+    ledger, first = five_symbol_publication
+    ledger.clock.advance(STEP)
+    second = collect(ledger, offline_scope("S3_PLAN_A", ledger.clock, KNOWN_SYMBOLS),
+                     _TrendTransport(ledger.clock), origin=ORIGIN_FIXTURE)
+    # WAL permits a real second connection to expose the newer fixture during projection.
+    with sqlite3.connect(ledger.path) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("UPDATE runs SET state='PUBLISH_PENDING' WHERE id=?", (second["scan"],))
+        writer.commit()
+        adapter = CausalAdapter(ledger.path)
+        project = adapter._market
+
+        def concurrent_project(db, row, symbol, **kwargs):
+            if symbol == KNOWN_SYMBOLS[0]:
+                writer.execute("UPDATE runs SET state='COMPLETE' WHERE id=?", (second["scan"],))
+                writer.commit()
+            assert admission.publication_row(db, None, None)["scan"] == first["scan"]
+            return project(db, row, symbol, **kwargs)
+
+        monkeypatch.setattr(adapter, "_market", concurrent_project)
+        batch = adapter.read_views_batch(KNOWN_SYMBOLS, scan=first["scan"])
+        assert all(full.source["source_scan_id"] == first["scan"] for full, _ in batch.values())
+    assert CausalAdapter(ledger.path).read(KNOWN_SYMBOLS[0]).source["source_scan_id"] == second["scan"]
 
 
 def test_all_five_symbols_discover_concurrent_horizons_from_one_publication(tmp_path):

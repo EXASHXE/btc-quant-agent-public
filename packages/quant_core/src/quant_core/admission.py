@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 from contextlib import contextmanager
+from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 
@@ -432,14 +433,30 @@ class CausalAdapter:
     def _read(self, symbol, scan, as_of_ms, *, research):
         if not is_symbol(symbol):
             raise DecisionError("UNQUALIFIED_SYMBOL")
+        with self._publication(scan, as_of_ms) as (db, row):
+            return self._market(db, row, symbol, research=research)
+
+    def read_views_batch(self, symbols, *, scan, as_of_ms=None):
+        """Return all requested full/legacy pairs from one pinned SQLite snapshot."""
+        try:
+            symbols = parse_symbols(symbols)
+        except SourceBlocked as exc:
+            raise DecisionError("INVALID_SYMBOL_UNIVERSE") from exc
+        if type(scan) is not int or scan <= 0:
+            raise DecisionError("PINNED_SCAN_REQUIRED")
+        with self._publication(scan, as_of_ms) as (db, row):
+            verified = self._validated_publication(db, row)
+            return {symbol: self._market(db, row, symbol, research=True, verified=verified)
+                    for symbol in symbols}
+
+    @contextmanager
+    def _publication(self, scan, as_of_ms):
         try:
             with read_store(self.path) as db:
                 row = publication_row(db, scan, as_of_ms)
                 if row is None:
                     raise DecisionError("NO_DURABLE_PUBLICATION_AS_OF")
-                if research:
-                    return self._market(db, row, symbol, research=True)
-                return self._market(db, row, symbol)
+                yield db, row
         except (SourceBlocked, ValueError, TypeError, KeyError, sqlite3.Error, OSError) as exc:
             if isinstance(exc, DecisionError):
                 raise
@@ -460,8 +477,10 @@ class CausalAdapter:
             raise DecisionError("CANARY_NOT_EVALUATED")
         return publication, rebuild_publication(db, row, publication)
 
-    def _market(self, db, row, symbol, *, research=False):
-        publication, (_, _, receipts, cutoff, visible, markets, reused) = self._validated_publication(db, row)
+    def _market(self, db, row, symbol, *, research=False, verified=None):
+        publication, (_, _, receipts, cutoff, visible, markets, reused) = (
+            verified if verified is not None else self._validated_publication(db, row)
+        )
         origin = row["origin"]
         lane = ORIGINS[origin]
         if symbol not in markets:
@@ -485,12 +504,14 @@ class CausalAdapter:
             "schema": RECEIPT, "adapter": ADAPTER, "source_origin": origin, "source_lane": lane,
             "source_scan_id": row["scan"], "source_publication_sha256": row["sha256"],
             "source_published_venue_ms": visible, "bar_cutoff_venue_ms": cutoff,
-            "source_lineage": digest([origin, str(self.path)]), "raw_receipts": publication["receipts"],
+            "source_lineage": digest([origin, str(self.path)]),
+            "raw_receipts": deepcopy(publication["receipts"]) if verified is not None else publication["receipts"],
             "warnings": [QA, "NOT_GENUINE_MARKET"] if lane == QA else [],
         }
         legacy_source = source
         if "collection" in publication:
-            source["reused_kline_receipts"] = publication["collection"]["reused"]
+            refs = publication["collection"]["reused"]
+            source["reused_kline_receipts"] = deepcopy(refs) if verified is not None else refs
             legacy_refs = sorted(
                 [evidence[2].seq, opened]
                 for (_, frame), rows in reused.items()

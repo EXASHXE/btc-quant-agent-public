@@ -2043,6 +2043,16 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _delivery_failed(result):
+    return ("event_advisory_error" in result or "multi_horizon_advisory_error" in result
+            or any(entry["state"] in {"UNKNOWN_DELIVERY", "FAILED", "APPROVAL_CHANGED"}
+                   for entry in result.get("delivery", []))
+            or any(entry.get("delivery_status") != "SENT"
+                   for entry in result.get("event_advisory_delivery", []))
+            or any(entry.get("status") not in {"SENT", "ALREADY_SENT"}
+                   for entry in result.get("multi_horizon_delivery", [])))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -2051,9 +2061,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("Manual V2 Field has its own tick and approvals")
         result = run_field()
         print(json.dumps(result, sort_keys=True))
-        return int(result["scan"] != "PUBLISHED" or "event_advisory_error" in result
-                   or any(entry["state"] in {"UNKNOWN_DELIVERY", "FAILED", "APPROVAL_CHANGED"}
-                          for entry in result["delivery"]))
+        return int(result["scan"] != "PUBLISHED" or _delivery_failed(result))
     if args.expected_cadence is None:
         parser.error("--expected-cadence is required outside manual V2 Field")
     if args.manual_field_run and args.verify_systemd_timer:
@@ -2081,13 +2089,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, sort_keys=True))
         return int(result["scan"] in {"FAILED_RESERVED", "RESULT_BINDING_FAILED", "JOURNAL_BINDING_FAILED",
                                       "CYCLE_RECOVERY_HALTED", "CYCLE_PUBLICATION_BLOCKED"}
-                   or any(key in result for key in (
-                       "candidate_events_error", "context_prune_error", "event_advisory_error",
-                   ))
-                   or any(entry["state"] in {"UNKNOWN_DELIVERY", "FAILED", "APPROVAL_CHANGED"}
-                          for entry in result.get("delivery", []))
-                   or any(entry["delivery_status"] != "SENT"
-                          for entry in result.get("event_advisory_delivery", [])))
+                   or "candidate_events_error" in result or "context_prune_error" in result
+                   or _delivery_failed(result))
     run(
         expected_cadence=args.expected_cadence,
         timer_unit_path=args.timer_unit,

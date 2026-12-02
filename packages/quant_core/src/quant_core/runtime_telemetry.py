@@ -1,13 +1,13 @@
 """Bounded local cycle telemetry with no account, credential, or delivery payloads."""
 
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import asdict, astuple, dataclass, fields
 import json
 from pathlib import Path
 import sqlite3
 
-from quant_transport.budget import secure_database
+from quant_transport.budget import APP_ID as PUBLIC_LEDGER_ID, secure_database
 
 from .collection_planner import CACHE_MODES
 from .monitoring_contracts import utc_milliseconds
@@ -15,6 +15,7 @@ from .review_storage import review_db
 
 _APP_ID = 0x51573254
 DEFAULT_RETENTION = 512
+_MAX_RETENTION = 4096
 BREAKERS = ("CLOSED", "OPEN", "HALF_OPEN", "DISABLED", "UNKNOWN")
 DELIVERY_STATES = frozenset({
     "NOT_ATTEMPTED", "APPROVAL_CHANGED", "SUPPRESSED_DUPLICATE_EFFECT",
@@ -83,6 +84,83 @@ class RuntimeTelemetryViewV1:
             ))
 
 
+def _collection_outcome(cycle, window, windows, public):
+    requests, weight = cycle["requests_used"], cycle["weight_used"]
+    if requests is None or weight is None:
+        return "COUNTERS_UNAVAILABLE"
+    if requests == 0:
+        return "SKIPPED_ZERO_REQUESTS" if weight == 0 else "UNCONFIRMED"
+    if public is None:
+        return "UNCONFIRMED"
+
+    start, end = window
+    runs = public.execute(
+        "SELECT id, state, started_ms FROM runs WHERE stage='S3_PLAN_A' "
+        "AND origin='PERSONAL_TRANSPORT_V3' AND started_ms BETWEEN ? AND ? LIMIT 2",
+        (start, end),
+    ).fetchall()
+    if len(runs) > 1:
+        return "AMBIGUOUS"
+    if not runs:
+        return "UNCONFIRMED"
+    scan, state, started = runs[0]
+    if sum(lo <= started <= hi for lo, hi in windows) > 1:
+        return "AMBIGUOUS"
+    spend = public.execute("SELECT count(*), coalesce(sum(weight),0) FROM debits WHERE scan=?",
+                           (scan,)).fetchone()
+    if tuple(spend) != (requests, weight):
+        return "UNCONFIRMED"
+    if state in {"FAILED", "ABANDONED", "CLAIMED", "PUBLISH_PENDING"}:
+        return "INCOMPLETE"
+    publication = public.execute(
+        """SELECT json_extract(durable_stamp,'$.wall_ms'), json_extract(payload,'$.collection.mode'),
+                  json_extract(payload,'$.attempts'), json_extract(payload,'$.total_weight'),
+                  json_type(payload,'$.collection.reused'), json_array_length(payload,'$.collection.reused')
+           FROM publications WHERE scan=? AND visible_ms>0 AND json_valid(payload) AND json_valid(durable_stamp)""",
+        (scan,),
+    ).fetchone()
+    if state == "COMPLETE" and publication is not None:
+        wall_ms, mode, attempts, total, refs_type, reused = publication
+        if (type(wall_ms) is int and started <= wall_ms <= end
+                and wall_ms - started <= cycle["duration_ms"] + 1
+                and (attempts, total) == (requests, weight)
+                and mode in CACHE_MODES and mode == cycle["cache_mode"]
+                and refs_type == "array" and (mode == "FULL_FALLBACK" or reused > 0)):
+            return mode
+    return "UNCONFIRMED"
+
+
+def read_operational_summary(path, public_path, *, limit=50):
+    """Read newest ticks with independently corroborated collection outcomes.
+
+    Only the matching live Plan A ledger is relevant. FULL_FALLBACK is a
+    scan-level mode and can include partially reused frames.
+    """
+    if type(limit) is not int or not 1 <= limit <= DEFAULT_RETENTION:
+        raise ValueError("TELEMETRY_VIEW_LIMIT")
+    path, public_path = Path(path), Path(public_path)
+    if not path.exists() and not path.is_symlink():
+        return ()
+    with review_db(path, _APP_ID) as db:
+        # Include all retained ticks when checking ambiguity, even for limit=1.
+        cycles = db.execute(
+            """SELECT cycle_utc, duration_ms, requests_used, weight_used, cache_mode
+               FROM runtime_cycles ORDER BY id DESC LIMIT ?""", (_MAX_RETENTION,),
+        ).fetchall()
+    # Dispatch starts 15–45 s after the UTC tick. The recorded monotonic
+    # duration is truncated to milliseconds, giving an outer matching window.
+    windows = []
+    for row in cycles:
+        tick = utc_milliseconds(row["cycle_utc"])
+        windows.append((tick + 15_000, tick + 45_000 + row["duration_ms"] + 1))
+    ledger = (review_db(public_path, PUBLIC_LEDGER_ID) if public_path.exists() or public_path.is_symlink()
+              else nullcontext(None))
+    with ledger as public:
+        return tuple({"cycle_utc": row["cycle_utc"], "requests_used": row["requests_used"],
+                      "weight_used": row["weight_used"], "outcome": _collection_outcome(row, window, windows, public)}
+                     for row, window in zip(cycles[:limit], windows))
+
+
 def delivery_counts(entries):
     states = (entry.get("state") for entry in entries)
     return json.dumps(dict(Counter(state if state in DELIVERY_STATES else "UNKNOWN_DELIVERY" for state in states)),
@@ -102,7 +180,7 @@ def mem_available_mib():
 
 class RuntimeTelemetry:
     def __init__(self, path, *, retention=DEFAULT_RETENTION):
-        if type(retention) is not int or not 1 <= retention <= 4096:
+        if type(retention) is not int or not 1 <= retention <= _MAX_RETENTION:
             raise ValueError("TELEMETRY_RETENTION")
         self.path = Path(path).absolute()
         self.retention = retention
