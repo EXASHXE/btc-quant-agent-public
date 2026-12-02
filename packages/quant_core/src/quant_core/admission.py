@@ -26,7 +26,8 @@ from .collector import (
 from .collection_planner import (
     CACHE_MODES, FULL_FALLBACK, WARM_BARS, CollectionPlanner, completed_end, plan_missing, windows,
 )
-from .rolling_cache import CacheError
+from .plan_manifest import RESEARCH_WARM_BARS, parse_warmup_frames
+from .rolling_cache import RETENTION_OPENS, CacheError
 from .model import RECEIPT, Bar, DecisionError, Market, digest
 from .usd_m import Candle
 
@@ -87,7 +88,7 @@ def publication_row(db, scan, as_of_ms):
     ).fetchone()
 
 
-def read_receipts(db, row, publication, binding):
+def read_receipts(db, row, publication, binding, *, warmup_frames):
     inputs = db.execute("SELECT * FROM debits WHERE scan=? ORDER BY id", (row["scan"],)).fetchall()
     refs = publication["receipts"]
     symbols = parse_symbols(binding.get("symbols", SYMBOLS))
@@ -132,9 +133,9 @@ def read_receipts(db, row, publication, binding):
     first = bracket(receipts[0])
     manifest = publication.get("collection")
     if "collection" in publication:
-        expected, reused = read_collection(db, row, first.lower_ms, symbols, manifest)
+        expected, reused = read_collection(db, row, first.lower_ms, symbols, manifest, warmup_frames=warmup_frames)
     else:
-        expected, reused = tuple(plan_a(first.lower_ms, symbols)), {}
+        expected, reused = tuple(plan_a(first.lower_ms, symbols, warmup_frames=warmup_frames)), {}
     expected = [*CANARY, *expected]
     require(expected == [receipt.request for receipt in receipts], "PLAN_ORDER_MISMATCH")
     weight = sum(receipt.weight for receipt in receipts)
@@ -222,17 +223,45 @@ def _bind_cache_rows(db, rows, scan, cutoff, origin, symbol, frame):
     return result
 
 
-def prepare_collection(path, cache, scan, cutoff, symbols, origin):
+def _older_collection_rows(db, scan, cutoff, origin, symbol, frame, start, end):
+    """Fill opens outside the rolling cache's query limit with durable receipts."""
+    width = INTERVALS[frame]
+    stop = end - RETENTION_OPENS[frame] * width
+    if stop <= start:
+        return {}
+    missing = set(range(start, stop, width))
+    older = {}
+    candidates = db.execute(
+        _PRIOR_KLINES + """ AND json_extract(d.request,'$.params.symbol')=?
+        AND json_extract(d.request,'$.params.interval')=?
+        AND json_extract(d.request,'$.params.endTime')>=?
+        AND json_extract(d.request,'$.params.startTime')<?
+        ORDER BY p.visible_ms DESC,p.scan DESC LIMIT ?""",
+        (KLINES, origin, scan, cutoff, symbol, frame, start, stop, RESEARCH_WARM_BARS),
+    )
+    for item in candidates:
+        _, candles = _prior_kline(item, origin)
+        for opened in missing.intersection(candles):
+            older[opened] = candles[opened]
+        missing.difference_update(candles)
+        if not missing:
+            break
+    return older
+
+
+def prepare_collection(path, cache, scan, cutoff, symbols, origin, *, warmup_frames):
     """A cache miss or bad cache provenance falls back before kline requests are spent."""
     try:
         with cache.snapshot() as snapshot, read_store(path) as db:
             planner = CollectionPlanner(snapshot)
             reused, requests, modes = {}, [], []
-            for symbol, frame, start, end in windows(cutoff, symbols):
-                plan = planner.frame(symbol, frame, start, end, cutoff)
+            for symbol, frame, start, end in windows(cutoff, symbols, warmup_frames=warmup_frames):
                 try:
+                    older = _older_collection_rows(db, scan, cutoff, origin, symbol, frame, start, end)
+                    plan = planner.frame(symbol, frame, start, end, cutoff, prior_opens=older)
                     if plan.cached:
-                        reused[symbol, frame] = _bind_cache_rows(db, plan.cached, scan, cutoff, origin, symbol, frame)
+                        current = _bind_cache_rows(db, plan.cached, scan, cutoff, origin, symbol, frame)
+                        reused[symbol, frame] = {**older, **current}
                 except (ValueError, TypeError, KeyError, sqlite3.Error):
                     mode, full = plan_missing(symbol, frame, start, end, ())
                     modes.append(mode)
@@ -247,13 +276,15 @@ def prepare_collection(path, cache, scan, cutoff, symbols, origin):
                 return (*requests, *observation_plan(cutoff, symbols)), manifest, reused
     except (CacheError, OSError, ValueError, sqlite3.Error):
         pass
-    return tuple(plan_a(cutoff, symbols)), {"mode": FULL_FALLBACK, "reused": []}, {}
+    return tuple(plan_a(cutoff, symbols, warmup_frames=warmup_frames)), {"mode": FULL_FALLBACK, "reused": []}, {}
 
 
-def read_collection(db, row, cutoff, symbols, manifest):
+def read_collection(db, row, cutoff, symbols, manifest, *, warmup_frames):
     require(type(manifest) is dict and manifest.keys() == {"mode", "reused"}, "COLLECTION_MANIFEST")
     refs = manifest["reused"]
-    require(type(refs) is list and len(refs) <= len(symbols) * len(INTERVALS) * WARM_BARS
+    max_refs = len(symbols) * (len(INTERVALS) * WARM_BARS
+                              + len(warmup_frames) * (RESEARCH_WARM_BARS - WARM_BARS))
+    require(type(refs) is list and len(refs) <= max_refs
             and all(type(ref) is list and len(ref) == 2 and all(type(n) is int and n > 0 for n in ref) for ref in refs)
             and refs == [list(pair) for pair in sorted(set(map(tuple, refs)))], "COLLECTION_MANIFEST")
     reused, originals = {}, {}
@@ -268,7 +299,7 @@ def read_collection(db, row, cutoff, symbols, manifest):
         require(opened in candles and opened not in selected, "COLLECTION_CACHE_PROVENANCE")
         selected[opened] = candles[opened]
     requests, modes = [], []
-    for symbol, frame, start, end in windows(cutoff, symbols):
+    for symbol, frame, start, end in windows(cutoff, symbols, warmup_frames=warmup_frames):
         opens = reused.get((symbol, frame), {})
         require(all(start <= opened < end for opened in opens), "COLLECTION_CACHE_WINDOW")
         mode, span = plan_missing(symbol, frame, start, end, opens)
@@ -283,19 +314,22 @@ def rebuild_publication(db, row, publication):
     """Verify the durable source and reproduce both qualification passes."""
     binding = json.loads(row["scope"])
     symbols = parse_symbols(binding.get("symbols", SYMBOLS))
-    first, receipts, reused = read_receipts(db, row, publication, binding)
+    warmup_frames = parse_warmup_frames(publication.get("kline_warmup_frames", ()))
+    first, receipts, reused = read_receipts(db, row, publication, binding, warmup_frames=warmup_frames)
     initial_limits(receipts[1])
     stamp = Sample(**publication["observed_before_publish"])
     check_elapsed(receipts[-1].received, stamp, TIMING_MODEL)
     require(stamp.mono_ms - receipts[0].sent.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")
     closing = bracket(receipts[-1])
     errors = {}
-    cutoff, earlier, _ = build_markets(receipts, first, closing, stamp, symbols, errors=errors, reused=reused)
+    cutoff, earlier, _ = build_markets(receipts, first, closing, stamp, symbols, errors=errors, reused=reused,
+                                       warmup_frames=warmup_frames)
     require(errors == publication.get("symbol_errors", {}), "PUBLICATION_SYMBOL_RESULT")
     durable = Sample(**json.loads(row["durable_stamp"]))
     check_elapsed(stamp, durable, TIMING_MODEL)
     require(durable.mono_ms - receipts[0].sent.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")
-    _, visible, markets = build_markets(receipts, first, closing, durable, symbols, errors={}, reused=reused)
+    _, visible, markets = build_markets(receipts, first, closing, durable, symbols, errors={}, reused=reused,
+                                        warmup_frames=warmup_frames)
     require(cutoff == publication["bar_cutoff_ms"] and earlier == publication["as_of_ms"]
             and visible == row["visible_ms"], "PUBLICATION_CLOCK")
     return first, closing, receipts, cutoff, visible, markets, reused
@@ -385,6 +419,18 @@ class CausalAdapter:
         return None
 
     def read(self, symbol, *, scan=None, as_of_ms=None):
+        return self._read(symbol, scan, as_of_ms, research=False)
+
+    def read_research(self, symbol, *, scan=None, as_of_ms=None):
+        """Expose the complete finalized publication window for research discovery."""
+        research, _ = self.read_views(symbol, scan=scan, as_of_ms=as_of_ms)
+        return research
+
+    def read_views(self, symbol, *, scan=None, as_of_ms=None):
+        """Return the full research and original B2 views of one verified publication."""
+        return self._read(symbol, scan, as_of_ms, research=True)
+
+    def _read(self, symbol, scan, as_of_ms, *, research):
         if not is_symbol(symbol):
             raise DecisionError("UNQUALIFIED_SYMBOL")
         try:
@@ -392,6 +438,8 @@ class CausalAdapter:
                 row = publication_row(db, scan, as_of_ms)
                 if row is None:
                     raise DecisionError("NO_DURABLE_PUBLICATION_AS_OF")
+                if research:
+                    return self._market(db, row, symbol, research=True)
                 return self._market(db, row, symbol)
         except (SourceBlocked, ValueError, TypeError, KeyError, sqlite3.Error, OSError) as exc:
             if isinstance(exc, DecisionError):
@@ -413,7 +461,7 @@ class CausalAdapter:
             raise DecisionError("CANARY_NOT_EVALUATED")
         return publication, rebuild_publication(db, row, publication)
 
-    def _market(self, db, row, symbol):
+    def _market(self, db, row, symbol, *, research=False):
         publication, (_, _, receipts, cutoff, visible, markets, reused) = self._validated_publication(db, row)
         origin = row["origin"]
         lane = ORIGINS[origin]
@@ -421,10 +469,15 @@ class CausalAdapter:
             raise DecisionError("UNQUALIFIED_SYMBOL", symbol)
         parsed, context = markets[symbol]
         raw_frames = kline_receipts(receipts)
+        warmup_frames = parse_warmup_frames(publication.get("kline_warmup_frames", ()))
         bars = {}
         for name in INTERVALS:
-            candles = frame_candles(symbol, name, cutoff, raw_frames, reused)
-            prior = prior_candle_revisions(db, row, symbol, name, parsed[name])
+            candles = frame_candles(symbol, name, cutoff, raw_frames, reused, warmup_frames=warmup_frames)
+            history = parsed[name]
+            if not research:
+                candles = candles[-WARM_BARS:]
+                history = history[-WARM_BARS:]
+            prior = prior_candle_revisions(db, row, symbol, name, history)
             bars[name] = tuple(
                 admit_bar(candle, row_sha, receipt, visible, prior.get(candle.open_ms))
                 for candle, row_sha, receipt in candles
@@ -436,6 +489,18 @@ class CausalAdapter:
             "source_lineage": digest([origin, str(self.path)]), "raw_receipts": publication["receipts"],
             "warnings": [QA, "NOT_GENUINE_MARKET"] if lane == QA else [],
         }
+        legacy_source = source
         if "collection" in publication:
             source["reused_kline_receipts"] = publication["collection"]["reused"]
-        return Market(symbol, visible, cutoff, source, bars, context, True)
+            legacy_refs = sorted(
+                [evidence[2].seq, opened]
+                for (_, frame), rows in reused.items()
+                for opened, evidence in rows.items()
+                if opened >= completed_end(frame, cutoff) - WARM_BARS * INTERVALS[frame]
+            )
+            legacy_source = {**source, "reused_kline_receipts": legacy_refs}
+        legacy_bars = {frame: rows[-WARM_BARS:] for frame, rows in bars.items()}
+        legacy = Market(symbol, visible, cutoff, legacy_source, legacy_bars, context, True)
+        if not research:
+            return legacy
+        return Market(symbol, visible, cutoff, source, bars, context, True), legacy

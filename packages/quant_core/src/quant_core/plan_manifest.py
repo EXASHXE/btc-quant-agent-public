@@ -4,12 +4,14 @@ from dataclasses import dataclass
 
 from quant_transport.routes import (
     DEPTH, FUNDING, FUNDING_LIMIT, FUNDING_WINDOW_MS, INSTRUMENTS, INTERVALS, KLINES,
-    OI_HISTORY, OI_LIMIT, OI_PERIOD_MS, Request, SYMBOLS, TIME, parse_symbols,
+    OI_HISTORY, OI_LIMIT, OI_PERIOD_MS, Request, SYMBOLS, TIME, parse_symbols, require,
 )
 
 from .normalize import FAST, OBSERVATIONS
 
-WARM_BARS = 32
+WARM_BARS = 32  # Frozen B2 and pre-v1.3 publication window.
+RESEARCH_WARM_BARS = 64
+RESEARCH_WARMUP_FRAMES = ("1d", "4h", "1h")
 CLOSE_GRACE_MS = 2000
 CANARY = (Request(TIME, {}), Request(INSTRUMENTS, {}))
 NOMINAL_CUTOFF_MS = 1_735_689_720_000
@@ -28,11 +30,23 @@ def kline_request(symbol, frame, start, end):
     })
 
 
-def windows(cutoff, symbols):
+def parse_warmup_frames(frames):
+    require(isinstance(frames, (tuple, list)) and all(
+        type(frame) is str and frame in RESEARCH_WARMUP_FRAMES for frame in frames
+    ) and len(set(frames)) == len(frames), "INVALID_KLINE_WARMUP_FRAMES")
+    return tuple(frame for frame in RESEARCH_WARMUP_FRAMES if frame in frames)
+
+
+def warmup_bars(frame, warmup_frames):
+    return RESEARCH_WARM_BARS if frame in warmup_frames else WARM_BARS
+
+
+def windows(cutoff, symbols, *, warmup_frames=RESEARCH_WARMUP_FRAMES):
+    warmup_frames = parse_warmup_frames(warmup_frames)
     for symbol in symbols:
         for frame, width in INTERVALS.items():
             end = completed_end(frame, cutoff)
-            yield symbol, frame, end - WARM_BARS * width, end
+            yield symbol, frame, end - warmup_bars(frame, warmup_frames) * width, end
 
 
 def observation_request(name, symbol, cutoff):
@@ -47,9 +61,9 @@ def observation_request(name, symbol, cutoff):
     return Request(route, params)
 
 
-def plan_a(cutoff, symbols=SYMBOLS):
+def plan_a(cutoff, symbols=SYMBOLS, *, warmup_frames=RESEARCH_WARMUP_FRAMES):
     symbols = parse_symbols(symbols)
-    for symbol, frame, start, end in windows(cutoff, symbols):
+    for symbol, frame, start, end in windows(cutoff, symbols, warmup_frames=warmup_frames):
         yield kline_request(symbol, frame, start, end)
     yield from observation_plan(cutoff, symbols)
 
@@ -71,9 +85,11 @@ class NominalPlanManifestV1:
         return sum(self.weights)
 
     @classmethod
-    def for_scope(cls, scope):
+    def for_scope(cls, scope, *, warmup_frames=RESEARCH_WARMUP_FRAMES):
         """Validate the full nominal cap, even when cache reuse can reduce actual spend."""
         symbols = scope.symbols
-        requests = CANARY if scope.stage == "S2_CANARY" else (*CANARY, *plan_a(NOMINAL_CUTOFF_MS, symbols))
+        requests = CANARY if scope.stage == "S2_CANARY" else (
+            *CANARY, *plan_a(NOMINAL_CUTOFF_MS, symbols, warmup_frames=warmup_frames),
+        )
         weights = tuple(request.validate(scope.funding.assumed_debit_d, symbols)[0] for request in requests)
         return cls(requests, weights)

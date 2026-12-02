@@ -27,7 +27,7 @@ import os
 import stat
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -45,11 +45,14 @@ from .journal import Journal
 from .market_context import FundingPoint, OiPoint
 from .model import DEFAULT_POLICY, DecisionError, Market
 from .model import digest as b2_digest
+from .multi_horizon_strategies import SWING_MEDIUM_SPEC, intraday_candidate, swing_candidate
+from .plan_manifest import WARM_BARS
 from .reader import CoreJournalReader
 from .regime_router import NO_ELIGIBLE_STRATEGY, SHADOW_STRATEGY_IDS, SQUEEZE_OI_SHADOW_V1
+from .regime_router_v2 import RegimeRouterV2
 from .rolling_cache import FRAMES_MS as CACHE_FRAMES_MS
 from .rolling_cache import RETENTION_OPENS, RollingCache
-from .strategy_b2_adapter import LegacyB2Adapter
+from .strategy_b2_adapter import B2_STRATEGY_SPEC, LegacyB2Adapter
 from .strategy_catalog import DEFAULT_STRATEGY_CATALOG, CatalogEntry, StrategyCatalog
 from .strategy_contracts import (
     ACTIVE_EPISODE_STATES,
@@ -61,6 +64,7 @@ from .strategy_contracts import (
     WEEK_EPOCH_OFFSET_MS,
     WEEK_MS,
     DerivedBar,
+    HorizonCandidateV1,
     StrategyContractError,
     StrategyEvaluationInput,
     StrategyEvaluationOutput,
@@ -289,7 +293,9 @@ def _strip_future_symbol_snapshot(
         funding=causal_funding,
         oi=causal_oi,
         context=snap.context,
-        legacy_market=legacy_market,
+        legacy_market=replace(legacy_market, bars={
+            frame: bars[-WARM_BARS:] for frame, bars in legacy_market.bars.items()
+        }) if legacy_market is not None else None,
         certified_oi=snap.certified_oi,
     )
 
@@ -479,7 +485,11 @@ class CausalAdapterInputProvider:
 
         for sym in sorted(set(symbols)):
             require_symbol(sym)
-            market = self._adapter.read(sym, scan=scan, as_of_ms=None if scan is not None else cycle_ms)
+            as_of_ms = None if scan is not None else cycle_ms
+            if isinstance(self._adapter, CausalAdapter):
+                market, legacy_market = self._adapter.read_views(sym, scan=scan, as_of_ms=as_of_ms)
+            else:
+                market = legacy_market = self._adapter.read(sym, scan=scan, as_of_ms=as_of_ms)
             self._underlying_read_count += 1
             require_contract(
                 market.evaluated_ms <= cycle_ms,
@@ -564,7 +574,7 @@ class CausalAdapterInputProvider:
                 funding=tuple(funding_pts),
                 oi=tuple(oi_pts),
                 context=market.context,
-                legacy_market=market,
+                legacy_market=legacy_market,
                 certified_oi=certified_oi,
             )
 
@@ -859,6 +869,8 @@ def slice_for_strategy(
                 cycle_ms=generation.cycle_ms,
                 warmup=reqs.warmup_bars[frame],
             )
+            if spec.strategy_id == B2_STRATEGY_SPEC.strategy_id:
+                validated_bars[frame] = validated_bars[frame][-WARM_BARS:]
 
         for dframe in reqs.derived_frames:
             if dframe == "1w":
@@ -947,6 +959,33 @@ def slice_for_strategy(
         ),
         None,
     )
+
+
+def discover_multi_horizon(
+    generation: SharedMarketGeneration,
+) -> tuple[HorizonCandidateV1, ...]:
+    """Evaluate every admitted research mechanism against one existing publication."""
+    router = RegimeRouterV2()
+    candidates = []
+    for symbol in generation.symbols:
+        # Both regime frames are already validated by the medium lane's data requirements.
+        regime_inputs, _ = slice_for_strategy(generation, SWING_MEDIUM_SPEC, symbol)
+        if regime_inputs is None:
+            continue
+        route = router.route(regime_inputs)
+        for strategy_id in route.eligible_strategy_ids:
+            spec = DEFAULT_STRATEGY_CATALOG.get(strategy_id, "1").spec
+            inputs, _ = slice_for_strategy(generation, spec, symbol)
+            if inputs is None:
+                continue
+            evaluate = intraday_candidate if strategy_id in SHADOW_STRATEGY_IDS else swing_candidate
+            try:
+                candidate = evaluate(inputs, spec, route.state.direction)
+            except StrategyContractError:
+                continue
+            if candidate is not None:
+                candidates.append(candidate)
+    return tuple(candidates)
 
 
 @dataclass(frozen=True, slots=True)

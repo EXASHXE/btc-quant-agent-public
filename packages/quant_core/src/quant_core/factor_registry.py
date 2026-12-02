@@ -229,15 +229,20 @@ def _settled_funding(inputs: StrategyEvaluationInput, trigger_ms: int) -> Decima
     return latest[0].rate
 
 
-def _trend_pullback(inputs: StrategyEvaluationInput, windows: _Windows) -> FactorTriggerV1 | None:
+def _trend_pullback(
+    inputs: StrategyEvaluationInput, windows: _Windows, direction: str | None = None,
+) -> FactorTriggerV1 | None:
     prior, trigger = windows["15m"]
     if inputs.cycle_ms - trigger.close_ms >= M5:
         return None
-    daily = _regimes(inputs, {"1d": windows["1d"]})[-1]
-    local = _regimes(inputs, {"4h": windows["4h"]})[-1]
-    if daily != local or daily not in ("TREND_UP", "TREND_DOWN"):
-        return None
-    sign = 1 if daily == "TREND_UP" else -1
+    if direction is None:
+        daily = _regimes(inputs, {"1d": windows["1d"]})[-1]
+        local = _regimes(inputs, {"4h": windows["4h"]})[-1]
+        if daily != local or daily not in ("TREND_UP", "TREND_DOWN"):
+            return None
+        direction = "LONG" if daily == "TREND_UP" else "SHORT"
+    require_contract(direction in ("LONG", "SHORT"), "INVALID_TREND_DIRECTION")
+    sign = 1 if direction == "LONG" else -1
 
     hourly = windows["1h"]
     # A simultaneously closing hourly bar cannot supply the setup.
@@ -290,7 +295,9 @@ class FactorRegistryV1:
         return self.specs[factor_id]
 
     @exact
-    def evaluate(self, factor_id: str, inputs: StrategyEvaluationInput) -> _FactorValue:
+    def evaluate(
+        self, factor_id: str, inputs: StrategyEvaluationInput, *, trend_direction: str | None = None,
+    ) -> _FactorValue:
         spec = self.get(factor_id)
         require_contract(
             inputs.cycle_ms - inputs.bar_cutoff_ms < FRAME_WIDTH_MS["15m"],
@@ -298,6 +305,8 @@ class FactorRegistryV1:
         )
         windows = {frame: _finalized_window(inputs, frame, count)
                    for frame, count in spec.lookback_bars if factor_id != SQUEEZE_OI or frame != "5m"}
+        if factor_id == TREND_PULLBACK and trend_direction is not None:
+            return _trend_pullback(inputs, windows, trend_direction)
         return spec.evaluator(inputs, windows)
 
 

@@ -32,6 +32,7 @@ from quant_transport.routes import (
 )
 
 from . import admission, normalize, usd_m
+from .plan_manifest import WARM_BARS
 from .collector import (
     GENUINE,
     ORIGIN_FIXTURE,
@@ -973,13 +974,15 @@ def admit_publication_bars(
     scan: int | None = None,
     as_of_ms: int | None = None,
     expected_origin: str | None = None,
+    for_collection_cache: bool = False,
 ) -> AdmittedPublication:
     """Read-only admission of verified RC2 durable publication klines (+ settled funding).
 
     Reproduces RC2 CausalAdapter verification, rechecks raw receipt SHA-256 bytes and
     normalized row hashes directly from the read-only SQLite evidence ledger, preserves
     full base and taker volumes, and enforces strict LIVE_PUBLIC vs RESEARCH_OFFLINE
-    lane isolation. Never makes network requests or modifies the ledger.
+    lane isolation. The collection cache may retain more verified bars than the
+    legacy radar window, within its existing retention. Never writes the ledger.
     """
     _require(is_symbol(symbol), "INVALID_SYMBOL", str(symbol))
     _require(type(namespace) is str and namespace in NAMESPACES, "INVALID_NAMESPACE", str(namespace))
@@ -1050,6 +1053,8 @@ def admit_publication_bars(
             }
             write_bars: list[WriteBar] = []
             for frame in FRAME_ORDER:
+                count = RETENTION_OPENS[frame] if for_collection_cache else WARM_BARS
+                floor = completed_end(frame, cutoff) - count * FRAMES_MS[frame]
                 for rcpt in kline_receipts.get(frame, ()):
                     raw_bytes = raw_by_id[rcpt.seq]
                     _require(
@@ -1064,6 +1069,8 @@ def admit_publication_bars(
                     proj.check_width(TIMING_MODEL)
                     for (candle, row_sha), raw_row in zip(candle_pairs, parsed_body, strict=True):
                         _require(hmac.compare_digest(row_sha, digest(raw_row)), "ROW_SHA_MISMATCH", frame)
+                        if candle.open_ms < floor:
+                            continue
                         if namespace == "LIVE_PUBLIC":
                             receipt_ms: int | None = proj.upper_ms
                             available_ms = max(candle.end_ms_exclusive, proj.upper_ms, visible)

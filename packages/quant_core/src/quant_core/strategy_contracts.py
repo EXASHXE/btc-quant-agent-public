@@ -12,6 +12,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -54,6 +55,20 @@ ALLOWED_CADENCES: frozenset[str] = frozenset({"5m", "15m", "1h", "4h", "1d", "1w
 
 KNOWN_SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "HYPEUSDT", "LINKUSDT")
 KNOWN_SYMBOL_SET: frozenset[str] = frozenset(KNOWN_SYMBOLS)
+
+
+class HorizonLane(StrEnum):
+    INTRADAY = "INTRADAY"
+    SWING_SHORT = "SWING_SHORT"
+    SWING_MEDIUM = "SWING_MEDIUM"
+
+
+HORIZON_HOURS_V1: Mapping[HorizonLane, tuple[int, int]] = MappingProxyType({
+    HorizonLane.INTRADAY: (4, 12),
+    HorizonLane.SWING_SHORT: (24, 48),
+    HorizonLane.SWING_MEDIUM: (72, 120),
+})
+UNVALIDATED_RESEARCH_CANDIDATE = "UNVALIDATED_RESEARCH_CANDIDATE"
 
 EPISODE_STATES: frozenset[str] = frozenset(
     {"CANDIDATE", "TRIGGERED", "EXECUTABLE", "INVALID", "EXPIRED"}
@@ -150,6 +165,62 @@ def require_symbol(value: object) -> str:
     if type(value) is not str or SYMBOL_RE.fullmatch(value) is None:
         raise StrategyContractError("INVALID_SYMBOL", repr(value))
     return value
+
+
+@dataclass(frozen=True, slots=True)
+class HorizonCandidateV1:
+    """Causal research geometry for a versioned strategy and horizon lane."""
+
+    symbol: str
+    horizon_lane: HorizonLane
+    strategy_id: str
+    strategy_version: str
+    direction: str
+    trigger_close_ms: int
+    reference_price: Decimal
+    invalidation_price: Decimal
+    staged_targets: tuple[Decimal, Decimal]
+    expiry_ms: int
+    economic_qualification_status: str = field(default=UNVALIDATED_RESEARCH_CANDIDATE, init=False)
+
+    def __post_init__(self) -> None:
+        require_symbol(self.symbol)
+        require_strategy_id(self.strategy_id)
+        require_version(self.strategy_version)
+        require_contract(isinstance(self.horizon_lane, HorizonLane), "INVALID_HORIZON_LANE")
+        require_contract(self.direction in ("LONG", "SHORT"), "INVALID_CANDIDATE_DIRECTION")
+        require_exact_int(self.trigger_close_ms, "trigger_close_ms", minimum=1)
+        require_exact_int(self.expiry_ms, "expiry_ms", minimum=1)
+        minimum, maximum = HORIZON_HOURS_V1[self.horizon_lane]
+        require_contract(
+            minimum * HOUR_MS <= self.expiry_ms - self.trigger_close_ms <= maximum * HOUR_MS,
+            "INVALID_HORIZON_EXPIRY",
+        )
+        require_contract(type(self.staged_targets) is tuple and len(self.staged_targets) == 2,
+                         "INVALID_STAGED_TARGETS")
+        prices = (self.invalidation_price, self.reference_price, *self.staged_targets)
+        require_contract(
+            all(isinstance(price, Decimal) and price.is_finite() and price > 0 for price in prices)
+            and len(set(prices)) == len(prices)
+            and tuple(sorted(prices, reverse=self.direction == "SHORT")) == prices,
+            "INVALID_RESEARCH_GEOMETRY",
+        )
+
+    def to_canonical_dict(self) -> dict[str, Any]:
+        return {
+            "schema": "QUANT_HORIZON_CANDIDATE_V1",
+            "symbol": self.symbol,
+            "horizon_lane": self.horizon_lane.value,
+            "strategy_id": self.strategy_id,
+            "strategy_version": self.strategy_version,
+            "direction": self.direction,
+            "trigger_close_ms": self.trigger_close_ms,
+            "reference_price": self.reference_price,
+            "invalidation_price": self.invalidation_price,
+            "staged_targets": self.staged_targets,
+            "expiry_ms": self.expiry_ms,
+            "economic_qualification_status": self.economic_qualification_status,
+        }
 
 
 def _normalize_for_json(value: object) -> Any:

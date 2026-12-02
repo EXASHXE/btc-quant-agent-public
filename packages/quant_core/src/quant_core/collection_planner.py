@@ -5,10 +5,11 @@ import sqlite3
 
 from quant_transport.routes import INTERVALS, Request, SourceBlocked
 
-from .rolling_cache import CacheError
+from .rolling_cache import RETENTION_OPENS, CacheError
 
 from .plan_manifest import CLOSE_GRACE_MS as CLOSE_GRACE_MS
-from .plan_manifest import WARM_BARS, kline_request
+from .plan_manifest import WARM_BARS as WARM_BARS
+from .plan_manifest import kline_request
 from .plan_manifest import completed_end as completed_end
 from .plan_manifest import windows as windows
 
@@ -50,18 +51,20 @@ class CollectionPlanner:
     def __init__(self, snapshot):
         self.snapshot = snapshot
 
-    def frame(self, symbol, frame, start, end, cutoff):
+    def frame(self, symbol, frame, start, end, cutoff, *, prior_opens=()):
         fallback = (kline_request(symbol, frame, start, end),)
         watermark = freshness = None
         try:
             width = INTERVALS[frame]
+            count = min((end - start) // width, RETENTION_OPENS[frame])
             watermark, rows = self.snapshot.collection_rows(
-                symbol, frame, end_ms=end, count=WARM_BARS, as_of_ms=cutoff,
+                symbol, frame, end_ms=end, count=count, as_of_ms=cutoff,
             )
             if watermark is not None and watermark <= end and watermark % width == 0:
                 freshness = end - watermark
                 if rows and freshness <= MAX_REPAIR_BARS * width:
-                    mode, requests = plan_missing(symbol, frame, start, end, {row[0].open_ms for row in rows})
+                    reuse_opens = {row[0].open_ms for row in rows}.union(prior_opens)
+                    mode, requests = plan_missing(symbol, frame, start, end, reuse_opens)
                     return FramePlan(mode, requests, rows, watermark, freshness)
         except (CacheError, SourceBlocked, OSError, sqlite3.Error, ValueError):
             pass

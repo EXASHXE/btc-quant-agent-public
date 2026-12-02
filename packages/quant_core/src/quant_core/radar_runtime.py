@@ -77,6 +77,7 @@ def assemble_contexts(state: Path, payload: dict, cards: list[dict], *, origin: 
             symbol = card["symbol"]
             current = admit_publication_bars(
                 evidence, symbol, namespace=namespace, scan=scan, as_of_ms=visible, expected_origin=origin,
+                for_collection_cache=True,
             )
             receipt = card.get("evaluation_receipt") or {}
             if (
@@ -97,6 +98,7 @@ def assemble_contexts(state: Path, payload: dict, cards: list[dict], *, origin: 
                     prior = admit_publication_bars(
                         evidence, symbol, namespace=namespace, scan=past_scan, as_of_ms=past_visible,
                         expected_origin=origin,
+                        for_collection_cache=True,
                     )
                     cache.ingest(prior.bars)
                 except (SnapshotError, CacheError, sqlite3.Error, ValueError):

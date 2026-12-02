@@ -45,11 +45,19 @@ from .shadow_strategies import (
     build_sweep_reclaim,
     build_trend_pullback,
 )
+from .multi_horizon_strategies import (
+    SWING_MEDIUM_SPEC,
+    SWING_SHORT_SPEC,
+    build_swing_medium_trend,
+    build_swing_short_trend,
+)
 
-_WAVE_IIC_ENTRIES = (
+_SHADOW_ENTRIES = (
     (SWEEP_RECLAIM_SPEC, build_sweep_reclaim),
     (SQUEEZE_OI_SPEC, build_squeeze_oi),
     (TREND_PULLBACK_SPEC, build_trend_pullback),
+    (SWING_SHORT_SPEC, build_swing_short_trend),
+    (SWING_MEDIUM_SPEC, build_swing_medium_trend),
 )
 
 SYNTHETIC_NOOP_ID = "SYNTHETIC_SHADOW_NOOP_V1"
@@ -178,7 +186,7 @@ class CatalogEntry:
         elif not self.is_synthetic_fixture:
             require_contract(
                 any(self.spec == spec and self.factory is factory
-                    for spec, factory in _WAVE_IIC_ENTRIES)
+                    for spec, factory in _SHADOW_ENTRIES)
                 and self.spec.governance_ceiling == "SHADOW_ONLY",
                 "UNAPPROVED_NON_SYNTHETIC_STRATEGY",
                 self.spec.strategy_id,
@@ -420,7 +428,7 @@ def build_default_catalog() -> StrategyCatalog:
                 is_legacy_b2=False,
                 is_synthetic_fixture=True,
             ),
-            *(CatalogEntry(spec=spec, factory=factory) for spec, factory in _WAVE_IIC_ENTRIES),
+            *(CatalogEntry(spec=spec, factory=factory) for spec, factory in _SHADOW_ENTRIES),
         ),
         allow_synthetic_eligible_for_offline_test=False,
     )

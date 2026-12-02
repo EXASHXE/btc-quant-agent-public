@@ -12,7 +12,10 @@ from quant_transport.routes import (
 )
 
 from . import normalize as norm
-from .plan_manifest import CLOSE_GRACE_MS, WARM_BARS, NominalPlanManifestV1, completed_end
+from .plan_manifest import (
+    CLOSE_GRACE_MS, RESEARCH_WARMUP_FRAMES, NominalPlanManifestV1, completed_end,
+    parse_warmup_frames, warmup_bars,
+)
 from .plan_manifest import CANARY as CANARY
 from .plan_manifest import kline_request as kline_request
 from .plan_manifest import observation_plan as observation_plan
@@ -52,7 +55,8 @@ def bracket(receipt):
     return VenueTime.bracket(receipt.sent, receipt.received, receipt.body.get("serverTime"), TIMING_MODEL)
 
 
-def build_markets(receipts, first, closing, visible, symbols=SYMBOLS, *, errors=None, reused=None):
+def build_markets(receipts, first, closing, visible, symbols=SYMBOLS, *, errors=None, reused=None,
+                  warmup_frames=RESEARCH_WARMUP_FRAMES):
     """Rebuild all Decimal inputs from receipts and the two time witnesses."""
     resolution = first.reconcile(closing, TIMING_MODEL)
     published = resolution.projected(visible, TIMING_MODEL)
@@ -71,7 +75,10 @@ def build_markets(receipts, first, closing, visible, symbols=SYMBOLS, *, errors=
     out = {}
     for symbol in symbols:
         try:
-            out[symbol] = _build_symbol(symbol, index, klines, reused or {}, receipts[1], projected_receipts, cutoff, eval_ms)
+            out[symbol] = _build_symbol(
+                symbol, index, klines, reused or {}, receipts[1], projected_receipts, cutoff, eval_ms,
+                warmup_frames,
+            )
         except SourceBlocked as exc:
             if errors is None:
                 raise
@@ -89,7 +96,7 @@ def kline_receipts(receipts):
     return frames
 
 
-def frame_candles(symbol, frame, cutoff, klines, reused):
+def frame_candles(symbol, frame, cutoff, klines, reused, *, warmup_frames=RESEARCH_WARMUP_FRAMES):
     selected = dict(reused.get((symbol, frame), {}))
     for receipt in klines.get((symbol, frame), ()):
         for candle, row_sha in norm.candles(receipt.request, receipt.body):
@@ -97,15 +104,16 @@ def frame_candles(symbol, frame, cutoff, klines, reused):
             selected[candle.open_ms] = (candle, row_sha, receipt)
     width = INTERVALS[frame]
     end = completed_end(frame, cutoff)
-    expected = range(end - WARM_BARS * width, end, width)
-    require(len(selected) == WARM_BARS and all(opened in selected for opened in expected), "KLINE_FINALITY")
+    count = warmup_bars(frame, warmup_frames)
+    expected = range(end - count * width, end, width)
+    require(len(selected) == count and all(opened in selected for opened in expected), "KLINE_FINALITY")
     return tuple(selected[opened] for opened in expected)
 
 
-def _build_symbol(symbol, index, klines, reused, instrument, projected_receipts, cutoff, eval_ms):
+def _build_symbol(symbol, index, klines, reused, instrument, projected_receipts, cutoff, eval_ms, warmup_frames):
     bars = {}
     for frame in INTERVALS:
-        parsed = frame_candles(symbol, frame, cutoff, klines, reused)
+        parsed = frame_candles(symbol, frame, cutoff, klines, reused, warmup_frames=warmup_frames)
         require(0 <= eval_ms - parsed[-1][0].end_ms_exclusive <= INTERVALS[frame] + CLOSE_GRACE_MS,
                 "STALE_CANDLE_WINDOW", frame)
         bars[frame] = tuple((candle, row_sha) for candle, row_sha, _ in parsed)
@@ -138,21 +146,22 @@ def receipt_body(raw, request, status=200):
         return None
 
 
-def collect(ledger, scope, transport, *, origin, cache=None, oi_policy=None):
+def collect(ledger, scope, transport, *, origin, cache=None, oi_policy=None, warmup_frames=RESEARCH_WARMUP_FRAMES):
     try:
-        return _collect(ledger, scope, transport, origin=origin, cache=cache, oi_policy=oi_policy)
+        return _collect(ledger, scope, transport, origin=origin, cache=cache, oi_policy=oi_policy,
+                        warmup_frames=parse_warmup_frames(warmup_frames))
     finally:
         close = getattr(transport, "close", None)
         if close is not None:
             close()
 
 
-def _collect(ledger, scope, transport, *, origin, cache, oi_policy):
+def _collect(ledger, scope, transport, *, origin, cache, oi_policy, warmup_frames):
     require(origin in ORIGINS, "INVALID_ORIGIN")
     clock = ledger.clock
     stage = scope.stage
     symbols = scope.symbols
-    nominal = NominalPlanManifestV1.for_scope(scope)
+    nominal = NominalPlanManifestV1.for_scope(scope, warmup_frames=warmup_frames)
     require(len(nominal.requests) <= scope.budget.max_requests and nominal.total_weight <= scope.budget.max_weight,
             "PLAN_EXCEEDS_SCOPE")
     scan = ledger.claim(scope, origin)
@@ -195,12 +204,12 @@ def _collect(ledger, scope, transport, *, origin, cache, oi_policy):
         ledger.update_venue_limits(limits)
         receipts = [first_receipt, instruments]
         if stage == "S3_PLAN_A":
-            requests = plan_a(first.lower_ms, symbols)
+            requests = plan_a(first.lower_ms, symbols, warmup_frames=warmup_frames)
             if cache is not None:
                 from .admission import prepare_collection
 
                 requests, manifest, reused = prepare_collection(
-                    ledger.path, cache, scan, first.lower_ms, symbols, origin,
+                    ledger.path, cache, scan, first.lower_ms, symbols, origin, warmup_frames=warmup_frames,
                 )
                 ledger.record_collection_plan(scan, manifest["mode"])
             receipts.extend(obtain(request) for request in requests)
@@ -210,7 +219,10 @@ def _collect(ledger, scope, transport, *, origin, cache, oi_policy):
         closing = bracket(receipts[-1]) if stage == "S3_PLAN_A" else None
         errors = {}
         if closing:
-            cutoff, effective, markets = build_markets(receipts, first, closing, stamp, symbols, errors=errors, reused=reused)
+            cutoff, effective, markets = build_markets(
+                receipts, first, closing, stamp, symbols, errors=errors, reused=reused,
+                warmup_frames=warmup_frames,
+            )
             fast_ages = {s: {f: contexts[f]["age_ms"] for f in norm.FAST} for s, (_, contexts) in markets.items()}
         else:
             cutoff, effective = first.lower_ms, first.projected(stamp, TIMING_MODEL).upper_ms
@@ -224,6 +236,8 @@ def _collect(ledger, scope, transport, *, origin, cache, oi_policy):
         }
         if manifest is not None:
             payload["collection"] = manifest
+        if closing and warmup_frames:
+            payload["kline_warmup_frames"] = list(warmup_frames)
         if symbols != SYMBOLS:
             payload["symbols"] = list(symbols)
         if errors:
@@ -249,7 +263,10 @@ def _collect(ledger, scope, transport, *, origin, cache, oi_policy):
         require(durable.mono_ms - begin.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")
         final_errors = {}
         if closing:
-            _, visible, markets = build_markets(receipts, first, closing, durable, symbols, errors=final_errors, reused=reused)
+            _, visible, markets = build_markets(
+                receipts, first, closing, durable, symbols, errors=final_errors, reused=reused,
+                warmup_frames=warmup_frames,
+            )
             ages = {s: {name: context[name]["age_ms"] for name in norm.FAST}
                     for s, (_, context) in markets.items()}
         else:
