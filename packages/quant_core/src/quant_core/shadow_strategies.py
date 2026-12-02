@@ -38,17 +38,21 @@ def _spec(strategy_id: str, factor_id: str) -> StrategySpec:
     for name in (D1_REGIME, H4_REGIME, factor_id):
         for frame, bars in FACTOR_REGISTRY_V1.get(name).lookback_bars:
             warmup[frame] = max(warmup.get(frame, 0), bars)
-    deps = compute_core_file_digests((
+    files = (
         "shadow_strategies.py", "regime_router.py", "factor_registry.py", "strategy_contracts.py",
         "market_context/contracts.py", "market_context/primitives.py",
         "market_context/structure.py", "market_context/orderflow_proxy.py",
-    ))
+    )
+    if factor_id == SQUEEZE_OI:
+        files += ("certified_oi.py", "oi_publication.py")
+    deps = compute_core_file_digests(files)
     return StrategySpec(
         strategy_id=strategy_id,
         version="1",
         parameters={
             "factor_id": factor_id, "shadow_only": True, "production_eligible": False,
             "observation_window_ms": FRAME_WIDTH_MS["4h"],
+            **({"oi_provenance_schema": "CertifiedOiSeriesV1"} if factor_id == SQUEEZE_OI else {}),
         },
         data_requirements=DataRequirements(
             symbols=KNOWN_SYMBOLS, raw_frames=tuple(warmup), warmup_bars=warmup,
@@ -107,6 +111,8 @@ class _ShadowStrategy:
         }
         if trigger.target is not None:
             signal["target_reference_price"] = trigger.target
+        if trigger.oi_provenance is not None:
+            diagnostics["oi_provenance"] = trigger.oi_provenance
         return StrategyEvaluationOutput(
             market_status="WATCH", reasons=(SHADOW_SIGNAL_REASON,),
             diagnostics={**diagnostics, "shadow_signal": signal},

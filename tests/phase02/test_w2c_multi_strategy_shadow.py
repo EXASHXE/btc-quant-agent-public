@@ -200,29 +200,18 @@ def test_regime_confirmation_uses_distinct_closes_and_abstains_on_bad_evidence()
         assert router.route(invalid).strategy_id == NO_ELIGIBLE_STRATEGY
 
 
-@pytest.mark.parametrize("strategy_id", (SWEEP_RECLAIM_SHADOW_V1, SQUEEZE_OI_SHADOW_V1))
-def test_complementary_shadow_signals_and_causal_oi(strategy_id):
-    inputs = _inputs(squeeze=strategy_id == SQUEEZE_OI_SHADOW_V1)
-    strategy = _strategy(strategy_id)
+def test_sweep_signal_and_uncertified_squeeze_abstention():
+    inputs = _inputs()
+    strategy = _strategy(SWEEP_RECLAIM_SHADOW_V1)
     output = strategy.evaluate_cycle(inputs)
     assert output == strategy.evaluate_cycle(inputs)
     assert output.market_status == "WATCH"
     assert output.episode is output.plan is None
     assert output.diagnostics["shadow_signal"]["direction"] == "LONG"
-    other = next(sid for sid in SHADOW_STRATEGY_IDS if sid != strategy_id)
-    assert _strategy(other).evaluate_cycle(inputs).market_status == "NO_SETUP"
+    assert _strategy(SQUEEZE_OI_SHADOW_V1).evaluate_cycle(inputs).market_status == "NO_SETUP"
     assert strategy.evaluate_cycle(replace(inputs, drain_only=True)).market_status == "NO_SETUP"
-    if strategy_id == SQUEEZE_OI_SHADOW_V1:
-        points = inputs.oi
-        assert output.diagnostics["shadow_signal"]["oi_delta_base"] == Decimal(12)
-        for invalid in (
-            (), points[:-1], tuple(replace(p, event_ms=p.event_ms - STEP) for p in points),
-            (*points[:-1], replace(points[-1], available_ms=TICK + 1)),
-            (*points[:-1], replace(points[-1], receipt_ms=TICK + 1)),
-            (*points[:-1], replace(points[-1], unit_available_ms=TICK + 1)),
-            (*points[:-1], replace(points[-1], unit="UNKNOWN")),
-        ):
-            assert strategy.evaluate_cycle(replace(inputs, oi=invalid)).market_status == "NO_SETUP"
+    blocked = _strategy(SQUEEZE_OI_SHADOW_V1).evaluate_cycle(_inputs(squeeze=True))
+    assert (blocked.market_status, blocked.reasons) == ("NO_SETUP", ("OI_PROVENANCE_UNVERIFIED",))
 
 
 def test_s9_default_off_and_only_frozen_b2_can_be_production(tmp_path):
@@ -322,6 +311,10 @@ def test_cycle_boundary_rollback_and_scorecard_causal_completion(tmp_path):
     samples = []
     for result, strategy_id in zip(rounds[:-1], SHADOW_STRATEGY_IDS, strict=True):
         outcome = next(o for o in result.shadow_outcomes if o.strategy_id == strategy_id)
+        if strategy_id == SQUEEZE_OI_SHADOW_V1:
+            assert (outcome.status, outcome.reason) == ("NO_SETUP", "OI_PROVENANCE_UNVERIFIED")
+            assert score.capture_shadow_cycle(Path(result.cycle_receipt_path), cycle_id=result.cycle_id) == 0
+            continue
         assert outcome.status == "WATCH"
         assert outcome.card_id not in result.production_card_ids
         path = Path(result.cycle_receipt_path)
@@ -341,15 +334,14 @@ def test_cycle_boundary_rollback_and_scorecard_causal_completion(tmp_path):
             score.reconcile(ActualTrade("shadow-link", sample, SYMBOL, "LONG", past, past, "0", "HUMAN_LOGGED"))
     path_bars = tuple(_bar("5m", end, high="104") for end in range(TICK + STEP, end_ms + STEP, STEP))
     path_bars = (*path_bars[:-1], replace(path_bars[-1], available_ms=end_ms + 1))
-    assert score.observe_expired(observed_ms=end_ms, load_bars=lambda _: path_bars) == 3
+    assert score.observe_expired(observed_ms=end_ms, load_bars=lambda _: path_bars) == 2
     with sqlite3.connect(score.path) as db:
         assert db.execute(f"SELECT trade_id FROM {TRADES}").fetchall() == [("manual",)]
         assert db.execute(f"SELECT COUNT(*) FROM {SIGNALS} WHERE hypothetical_net_return_bps IS NOT NULL").fetchone() == (0,)
         with pytest.raises(sqlite3.IntegrityError, match="IMMUTABLE_SIGNAL"):
             db.execute(f"UPDATE {SIGNALS} SET market_status='EXECUTABLE'")
     assert score.read_hypothetical(score.path, sample_id=samples[0], symbol=SYMBOL)["outcome_status"] == "COMPLETED"
-    assert score.read_hypothetical(score.path, sample_id=samples[1], symbol=SYMBOL)["outcome_status"] == "COMPLETED"
-    assert score.read_hypothetical(score.path, sample_id=samples[2], symbol=SYMBOL)["outcome_status"] == "AMBIGUOUS"
+    assert score.read_hypothetical(score.path, sample_id=samples[1], symbol=SYMBOL)["outcome_status"] == "AMBIGUOUS"
 
 
 def test_wave_iic_sources_have_no_dynamic_loading_or_deferred_modules():

@@ -2,12 +2,13 @@
 
 from dataclasses import asdict, dataclass
 from hashlib import sha256
+import sqlite3
 import time
 
 from quant_transport.clock import TIMING_MODEL, Sample, VenueTime, check_elapsed
 from quant_transport.http_entity import json_body
 from quant_transport.routes import (
-    INSTRUMENTS, INTERVALS, KLINES, Request, SYMBOLS, SourceBlocked, is_symbol_rejection, require,
+    INSTRUMENTS, INTERVALS, KLINES, OI_HISTORY, Request, SYMBOLS, SourceBlocked, is_symbol_rejection, require,
 )
 
 from . import normalize as norm
@@ -38,6 +39,8 @@ class Receipt:
     body_sha: str
     tls: dict | None
     weight: int
+    status: int = 200
+    raw: bytes | None = None
 
     def ref(self):
         return {"receipt_id": self.seq, "request": self.request.data(), "sent": asdict(self.sent),
@@ -135,16 +138,16 @@ def receipt_body(raw, request, status=200):
         return None
 
 
-def collect(ledger, scope, transport, *, origin, cache=None):
+def collect(ledger, scope, transport, *, origin, cache=None, oi_policy=None):
     try:
-        return _collect(ledger, scope, transport, origin=origin, cache=cache)
+        return _collect(ledger, scope, transport, origin=origin, cache=cache, oi_policy=oi_policy)
     finally:
         close = getattr(transport, "close", None)
         if close is not None:
             close()
 
 
-def _collect(ledger, scope, transport, *, origin, cache):
+def _collect(ledger, scope, transport, *, origin, cache, oi_policy):
     require(origin in ORIGINS, "INVALID_ORIGIN")
     clock = ledger.clock
     stage = scope.stage
@@ -172,7 +175,8 @@ def _collect(ledger, scope, transport, *, origin, cache):
         require(received.mono_ms - sent.mono_ms <= request_ms
                 and received.mono_ms - begin.mono_ms <= TIMING_MODEL.scan_timeout_ms, "REQUEST_TIMING_MODEL")
         return Receipt(spend.seq, request, sent, received, receipt_body(reply.body, request, reply.status),
-                       sha256(reply.body).hexdigest(), reply.tls, spend.weight)
+                       sha256(reply.body).hexdigest(), reply.tls, spend.weight, reply.status,
+                       reply.body if request.route == OI_HISTORY else None)
 
     breaker = None
     manifest = result = None
@@ -224,6 +228,22 @@ def _collect(ledger, scope, transport, *, origin, cache):
             payload["symbols"] = list(symbols)
         if errors:
             payload["symbol_errors"] = errors
+        if closing and oi_policy is not None:
+            from .admission import CausalAdapter, read_store
+            from .oi_publication import project_publication
+
+            try:
+                with read_store(ledger.path) as db:
+                    projected = project_publication(
+                        db, CausalAdapter(ledger.path, lineage_origin=origin), scan=scan, origin=origin,
+                        first=first, closing=closing, receipts=receipts,
+                        stamp=stamp, cutoff=cutoff, visible=effective, markets=markets, trust=oi_policy,
+                    )
+            except (ValueError, KeyError, TypeError, sqlite3.Error, OSError):
+                # A certification failure cannot suppress the legacy publication.
+                pass
+            else:
+                payload["certified_oi"] = {"policy_sha256": oi_policy.sha256, "symbols": projected}
         durable = ledger.stage_publication(scan, payload)
         check_elapsed(stamp, durable, TIMING_MODEL)
         require(durable.mono_ms - begin.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")

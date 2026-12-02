@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from types import MappingProxyType
 
-from .market_context.contracts import FundingPoint, OiPoint, exact
-from .market_context.orderflow_proxy import evaluate_oi_mask
+from .certified_oi import PROVENANCE, matched_oi, price_bar_refs
+from .market_context.contracts import FundingPoint, exact
+from .oi_publication import OiPublicationReference
 from .market_context.primitives import atr14_series, axis, ema, is_contiguous
 from .market_context.structure import evaluate_pool_map, raw_sfp
 from .strategy_contracts import (
@@ -59,6 +60,7 @@ class FactorTriggerV1:
     invalidation: Decimal
     oi_delta_base: Decimal | None = None
     target: Decimal | None = None
+    oi_provenance: Mapping | None = None
 
 
 _FactorValue = tuple[str, ...] | FactorTriggerV1 | None
@@ -185,46 +187,26 @@ def _squeeze(inputs: StrategyEvaluationInput, windows: _Windows) -> FactorTrigge
         direction, level, invalidation = "SHORT", low, high
     else:
         return None
-    start = trigger.close_ms - H1 - M5
-    end = trigger.close_ms - M5
-    points = tuple(
-        point for point in inputs.oi
-        if isinstance(point, OiPoint) and point.symbol == inputs.symbol
-        and type(point.event_ms) is int and start <= point.event_ms <= end
+    reference = inputs.certified_oi
+    require_contract(isinstance(reference, OiPublicationReference), PROVENANCE)
+    series_sha, points, published, market = reference.verify(
+        symbol=inputs.symbol, origin=inputs.source_origin, lane=inputs.evidence_lane,
+        trigger_ms=trigger.close_ms, cutoff_ms=inputs.bar_cutoff_ms, cycle_ms=inputs.cycle_ms,
+        publication_sha256=inputs.source_publication_sha256,
     )
-    if len(points) != 13 or any(
-        type(point.available_ms) is not int or point.available_ms < point.event_ms
-        or (point.receipt_ms is not None
-            and (type(point.receipt_ms) is not int or point.receipt_ms < point.event_ms))
-        or type(point.unit_available_ms) is not int or type(point.unit_evidence_sha) is not str
-        or not isinstance(point.quantity, Decimal)
-        or (point.notional is not None and not isinstance(point.notional, Decimal))
-        or (point.base_per_contract is not None and not isinstance(point.base_per_contract, Decimal))
-        for point in points
-    ):
-        return None
-    mask = evaluate_oi_mask(
-        symbol=inputs.symbol,
-        namespace="LIVE_PUBLIC" if inputs.evidence_lane == "PERSONAL_PUBLIC_MARKET" else "ARCHIVE",
-        lag_ms=M5, hour_ms=trigger.close_ms, as_of_ms=inputs.cycle_ms, observed_oi=points,
-        m5_by_open={bar.open_ms: bar for bar in windows["5m"]},
+    published_refs = price_bar_refs(market.bars["5m"], trigger_ms=trigger.close_ms, cycle_ms=inputs.cycle_ms)
+    delta, refs = matched_oi(
+        inputs.symbol, points, inputs.bars.get("5m", ()), trigger_ms=trigger.close_ms, cycle_ms=inputs.cycle_ms,
+        direction=direction, published_refs=published_refs,
     )
-    if mask["status"] != "OK":
+    if delta is None:
         return None
-    assert mask["delta_base"] is not None and points[0].quantity is not None
-    delta = Decimal(mask["delta_base"])
-    initial = points[0].quantity
-    if points[0].unit == "CONTRACT":
-        assert points[0].base_per_contract is not None
-        initial *= points[0].base_per_contract
-    if initial <= 0 or delta < Decimal("0.02") * initial:
-        return None
-    # Confirm that price moved in the breakout direction over the matched OI hour.
-    matched = tuple(bar for bar in windows["5m"] if start <= bar.open_ms < end)
-    move = matched[-1].close - matched[0].open
-    if (direction == "LONG" and move <= 0) or (direction == "SHORT" and move >= 0):
-        return None
-    return FactorTriggerV1(trigger.close_ms, direction, trigger.close, level, invalidation, delta)
+    return FactorTriggerV1(
+        trigger.close_ms, direction, trigger.close, level, invalidation, delta,
+        oi_provenance={"series_sha256": series_sha, "policy_sha256": reference.trust.sha256, "source_scan_id": reference.scan,
+                       "publication_exposure_ms": published.exposure_ms, "exposure_sha256": published.exposure_sha256,
+                       "price_bars": refs},
+    )
 
 
 def _settled_funding(inputs: StrategyEvaluationInput, trigger_ms: int) -> Decimal:
@@ -315,7 +297,7 @@ class FactorRegistryV1:
             "FACTOR_STALE_CUTOFF",
         )
         windows = {frame: _finalized_window(inputs, frame, count)
-                   for frame, count in spec.lookback_bars}
+                   for frame, count in spec.lookback_bars if factor_id != SQUEEZE_OI or frame != "5m"}
         return spec.evaluator(inputs, windows)
 
 

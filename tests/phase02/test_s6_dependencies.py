@@ -51,22 +51,25 @@ V11_TRANSPORT_SHA256 = {
 
 V11_CORE_SHA256 = {
     "account_context.py": "e4ca55f0f0ab75a1056415395e6716ab546e8072957084a37c5c067cc02fa23d",
-    "collector.py": "038592ed0137051dceeadc4a6268c6a174d8d6756a1f48cb751959da5d56aae0",
+    "collector.py": "d227cb2b2ea33ddc6dc55aec794fc931caf90df21e8eb8c492ecf5b8e7cd97dd",
     "admission.py": "717544e0e9e6cccb1043706d6aa9914e9083a41ab68fe05b90ea928f953387c5",
     "cli.py": "e7fe5142dfbd629b3cb1baca0bd07fda34266488f944bb5db22281e4c0ff7e53",
 }
 
 V12_CORE_SHA256 = {
+    "certified_oi.py": "47861dfefd640a3cd102e696de261ed51dc7e3b6587df957f3723b23aa91ca84",
+    "oi_publication.py": "c2f144b9a89d8b1704c68a4f088cda898ae44952cd3ceed434ceef795bfcb33e",
+    "strategy_contracts.py": "2723381ef228cf46c6eb4facc08b792858ba655a9f4a2ec038c04db525ba6e31",
     "position_guardian.py": "d003ebd2ed816c2bd3eefa7eeff0c8fbc612b649eaff21c1ea8106a90fde5ffa",
     "portfolio_risk.py": "b77aad60dcf46aa5d2da74753b5404339cc88e1ba7327ff5b3f6d35ed07a93dd",
     "opportunity_triage.py": "989989a51e7373b2cc394441d94590f0a851d951b125079eea109ee6503dd2c2",
     "event_bus.py": "b87fce98ae7c9248951c59c9c783c2b94cd94a81cebca47ec8957134f914d954",
-    "factor_registry.py": "063f1bfd683a6fb2bfd30d3b80ea32413750f701373c4b960e3971e9e2939e71",
-    "prospective_scorecard.py": "62dbf550d38f0bf019fba5be818ddaf4bd64ae2c283eb34e0262c9de07139bdf",
+    "factor_registry.py": "0df24b586077f7b6b8af2cf0fd4d8728c3f12e926e68bd8208657c01d936e9db",
+    "prospective_scorecard.py": "5129f072e8045b01adfbdd3edf4ceee946a9e233659bcb21ea8a6b3a9fc7e852",
     "regime_router.py": "b2fae9df653ddd7c88a728a2c2a56ff32396a8c37bb2450664ce4b17ed751f8b",
-    "shadow_strategies.py": "478e3a96e559bef94c6243facd5fca2d392b3a47d5c641fc6f0a8a7603105fe2",
+    "shadow_strategies.py": "bc6f6164cc4ba80c63caea609a63a44d9cd9e5fbfd565b91575822c49ad7ebd4",
     "strategy_catalog.py": "f347b00ae18fbfd39db9b5833656d8275f6362ed888fe358e7eefd781889551e",
-    "strategy_runtime.py": "f31f9cb9c142c6f2b12337b6135a4021f99902dcfb4752c97998b7b489a43899",
+    "strategy_runtime.py": "ed43d2df21e18c70595582f16803309a0d6ba933e8473e2d0fb144464708a8ef",
 }
 
 V12_P0_BRIDGE_SHA256 = {

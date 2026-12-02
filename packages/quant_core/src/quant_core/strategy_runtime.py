@@ -39,12 +39,14 @@ from quant_transport.routes import SourceBlocked
 from .admission import CausalAdapter
 from .cli import private_state, scan_lock
 from .engine_v1 import MarketSnapshotAdapter
+from .certified_oi import OiCertificationPolicy
+from .oi_publication import OiPublicationReference
 from .journal import Journal
 from .market_context import FundingPoint, OiPoint
 from .model import DEFAULT_POLICY, DecisionError, Market
 from .model import digest as b2_digest
 from .reader import CoreJournalReader
-from .regime_router import NO_ELIGIBLE_STRATEGY, SHADOW_STRATEGY_IDS
+from .regime_router import NO_ELIGIBLE_STRATEGY, SHADOW_STRATEGY_IDS, SQUEEZE_OI_SHADOW_V1
 from .rolling_cache import FRAMES_MS as CACHE_FRAMES_MS
 from .rolling_cache import RETENTION_OPENS, RollingCache
 from .strategy_b2_adapter import LegacyB2Adapter
@@ -188,6 +190,7 @@ class SymbolMarketSnapshot:
     oi: tuple[OiPoint, ...] = ()
     context: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     legacy_market: Market | None = None
+    certified_oi: OiPublicationReference | None = None
 
     def __post_init__(self) -> None:
         require_symbol(self.symbol)
@@ -287,6 +290,7 @@ def _strip_future_symbol_snapshot(
         oi=causal_oi,
         context=snap.context,
         legacy_market=legacy_market,
+        certified_oi=snap.certified_oi,
     )
 
 
@@ -347,6 +351,11 @@ def build_shared_generation(
             ],
             "context": causal.context,
         }
+        if causal.certified_oi is not None:
+            ref = causal.certified_oi
+            digest_body["symbols"][sym]["certified_oi"] = {
+                "publication_sha256": ref.publication_sha256, "scan": ref.scan, "policy_sha256": ref.trust.sha256,
+            }
 
     return SharedMarketGeneration(
         generation_id=canonical_sha256(digest_body),
@@ -436,12 +445,14 @@ class CausalAdapterInputProvider:
         adapter: MarketSnapshotAdapter | None = None,
         lineage_origin: str | None = None,
         scan_resolver: Callable[[int], int | None] | None = None,
+        oi_policy: OiCertificationPolicy | None = None,
     ) -> None:
         if adapter is None:
             require_contract(evidence_db is not None, "EVIDENCE_DB_OR_ADAPTER_REQUIRED")
             assert evidence_db is not None
             adapter = CausalAdapter(evidence_db, lineage_origin=lineage_origin)
         self._adapter = adapter
+        self._oi_policy = oi_policy
         self._scan_resolver = scan_resolver
         self._acquisition_count = 0
         self._underlying_read_count = 0
@@ -542,6 +553,11 @@ class CausalAdapterInputProvider:
                     )
                 )
 
+            certified_oi = None
+            if self._oi_policy is not None and isinstance(self._adapter, CausalAdapter):
+                certified_oi = OiPublicationReference(
+                    self._adapter.path, market.source["source_scan_id"], m_pub_sha, self._oi_policy,
+                )
             snaps[sym] = SymbolMarketSnapshot(
                 symbol=sym,
                 bars=dict(market.bars),
@@ -549,6 +565,7 @@ class CausalAdapterInputProvider:
                 oi=tuple(oi_pts),
                 context=market.context,
                 legacy_market=market,
+                certified_oi=certified_oi,
             )
 
         assert bar_cutoff_ms is not None and evidence_lane is not None
@@ -829,6 +846,9 @@ def slice_for_strategy(
     try:
         for frame in reqs.raw_frames:
             raw_seq = snap.bars.get(frame)
+            if spec.strategy_id == SQUEEZE_OI_SHADOW_V1 and frame == "5m":
+                validated_bars[frame] = raw_seq or ()
+                continue
             if raw_seq is None or len(raw_seq) == 0:
                 return None, f"MISSING_FRAME:{frame}"
             validated_bars[frame] = _validate_raw_frame_tail(
@@ -923,6 +943,7 @@ def slice_for_strategy(
             context=snap.context,
             prior_card=prior_card,
             drain_only=drain_only,
+            certified_oi=snap.certified_oi if spec.strategy_id == SQUEEZE_OI_SHADOW_V1 else None,
         ),
         None,
     )
@@ -973,6 +994,7 @@ class ShadowOutcome:
     journal_path: str | None
     reason: str | None = None
     error_type: str | None = None
+    card_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1109,6 +1131,7 @@ def _shadow_summary_dict(outcome: ShadowOutcome) -> dict[str, Any]:
         "journal_path": outcome.journal_path,
         "reason": outcome.reason,
         "error_type": outcome.error_type,
+        **({"card_sha256": outcome.card_sha256} if outcome.card_sha256 is not None else {}),
     }
 
 
@@ -1172,6 +1195,7 @@ def _cycle_result_from_receipt(
             journal_path=s.get("journal_path"),
             reason=s.get("reason"),
             error_type=s.get("error_type"),
+            card_sha256=s.get("card_sha256"),
         )
         for s in receipt.get("shadow_outcomes", ())
     )
@@ -3671,6 +3695,9 @@ class StrategyRuntime:
                 episode_state=card.get("episode_state"),
                 journal_path=str(journal.path),
                 reason=(card.get("reasons") or [None])[0],
+                card_sha256=canonical_sha256(card) if (
+                    entry.spec.strategy_id == SQUEEZE_OI_SHADOW_V1 and card["market_status"] == "WATCH"
+                ) else None,
             )
         except Exception as exc:  # noqa: BLE001 — intentional shadow fault isolation boundary
             err_type = type(exc).__name__
