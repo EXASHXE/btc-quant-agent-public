@@ -93,9 +93,11 @@ def secure_dir_stat(info):
     require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, "PRIVATE_DIRECTORY_PERMISSIONS")
 
 
-def protected_file(path):
+def protected_file(path, *, max_bytes=MAX_SCOPE_BYTES, root_owned=False):
     with open_directory(path.parent, outside_git=True) as parent:
-        secure_dir_stat(os.fstat(parent))
+        directory = os.fstat(parent)
+        secure_dir_stat(directory)
+        require(not root_owned or directory.st_uid == directory.st_gid == 0, "PRIVATE_DIRECTORY_PERMISSIONS")
         try:
             fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
         except OSError as exc:
@@ -103,10 +105,11 @@ def protected_file(path):
         with os.fdopen(fd, "rb") as stream:
             before = os.fstat(stream.fileno())
             require(stat.S_ISREG(before.st_mode) and before.st_uid == os.getuid() and before.st_nlink == 1
+                    and (not root_owned or before.st_uid == before.st_gid == 0)
                     and stat.S_IMODE(before.st_mode) == 0o600, "PROTECTED_SCOPE_PERMISSIONS")
-            data = stream.read(MAX_SCOPE_BYTES + 1)
+            data = stream.read(max_bytes + 1)
             after = os.fstat(stream.fileno())
-            require(len(data) == before.st_size <= MAX_SCOPE_BYTES and before.st_ctime_ns == after.st_ctime_ns
+            require(len(data) == before.st_size <= max_bytes and before.st_ctime_ns == after.st_ctime_ns
                     and after.st_nlink == 1, "PROTECTED_SCOPE_CHANGED_OR_OVERSIZE")
             return data
 

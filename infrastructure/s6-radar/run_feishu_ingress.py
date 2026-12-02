@@ -1,6 +1,7 @@
 """Receive authenticated Feishu v2 events from the local trusted gateway."""
 
 import argparse
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -46,8 +47,11 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(lengths[0])
         try:
             body = self.rfile.read(length)
-            if len(body) != length or self.server.authorized() is not True:
+            if len(body) != length:
                 self._respond(403, {"error": "FEISHU_GATEWAY_UNAUTHORIZED"})
+                return
+            if self.server.authorized() is not True:
+                self._respond(503, {"error": "CONFIG_RELOAD_REQUIRED"})
                 return
             result = self.server.ingress.handle(
                 body, timestamp=signed[0][0], nonce=signed[1][0], signature=signed[2][0],
@@ -92,32 +96,47 @@ class IngressServer(HTTPServer):
         pass
 
 
+def protected_config_current(config_path, raw, policy):
+    """Keep the startup authority valid until the Owner restarts the service."""
+    try:
+        if protected_file(config_path, root_owned=True) != raw:
+            return False
+        if policy.enabled:
+            approval = protected_file(absolute_path(policy.approval_path), root_owned=True)
+            return sha256(approval).hexdigest() == policy.approval_sha256
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         config_path = absolute_path(str(args.config))
-        raw = protected_file(config_path)
+        raw = protected_file(config_path, root_owned=True)
         config = json_body(raw)
         require(type(config) is dict and type(config.get("enabled")) is bool, "FEISHU_GATEWAY_CONFIG")
         if not config["enabled"]:
             print("FEISHU_GATEWAY_DEFAULT_OFF")
             return 0
-        fields(config, "enabled port state pairing_policy recipient_open_id tls_certificate layer2",
+        required = "enabled port state pairing_policy recipient_open_id tls_certificate layer2"
+        fields(config, required + (" radar_state" if "radar_state" in config else ""),
                "FEISHU_GATEWAY_CONFIG")
         port, recipient = config["port"], config["recipient_open_id"]
         require(type(port) is int and 1024 <= port <= 65535 and type(recipient) is str and OPEN_ID.fullmatch(recipient),
                 "FEISHU_GATEWAY_CONFIG")
         state = absolute_path(config["state"])
-        radar = radar_state_path(state)
+        radar = absolute_path(config["radar_state"]) if "radar_state" in config else radar_state_path(state)
+        policy = Layer2Policy.parse(config["layer2"])
         credentials = absolute_path(os.environ.get("CREDENTIALS_DIRECTORY", ""))
         facade = product_facade(state)
         projection = PrivateReadProjectionV1(
             authorized_recipient=recipient, account_cache_path=radar / "account_context.sqlite",
             exchange_history_path=radar / EXCHANGE_HISTORY_DB, manual_journal_path=radar / JOURNAL_DB_NAME,
             watchlist_path=radar / WATCHLIST_DB, scorecard_path=radar / "prospective_scorecard.sqlite",
-            trade_memory_path=radar / TRADE_MEMORY_DB, layer2_policy=Layer2Policy.parse(config["layer2"]),
+            trade_memory_path=radar / TRADE_MEMORY_DB, layer2_policy=policy,
         )
         interaction = FeishuInteraction(
             policy=absolute_path(config["pairing_policy"]), facade=facade, watchlist=projection.watchlist,
@@ -132,7 +151,10 @@ def main(argv=None):
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.minimum_version = ssl.TLSVersion.TLSv1_2
         tls.load_cert_chain(absolute_path(config["tls_certificate"]), credentials / "quant-feishu-ingress-tls-key")
-        with IngressServer(port, ingress=ingress, tls=tls, authorized=lambda: protected_file(config_path) == raw) as server:
+        def authorized():
+            return protected_config_current(config_path, raw, policy)
+
+        with IngressServer(port, ingress=ingress, tls=tls, authorized=authorized) as server:
             server.serve_forever()
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(getattr(exc, "code", "FEISHU_GATEWAY_UNAVAILABLE"))

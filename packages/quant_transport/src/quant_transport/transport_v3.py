@@ -125,6 +125,7 @@ def pinned_context(path, expected, *, private_ca=False):
                 require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_CA_BYTES, "CA_BUNDLE_FILE")
                 if private_ca:
                     require(info.st_uid == os.geteuid() and info.st_nlink == 1
+                            and (info.st_uid != 0 or info.st_gid == 0)
                             and stat.S_IMODE(info.st_mode) == 0o600, "CA_BUNDLE_PERMISSIONS")
                 pem = stream.read(MAX_CA_BYTES + 1)
                 if private_ca:

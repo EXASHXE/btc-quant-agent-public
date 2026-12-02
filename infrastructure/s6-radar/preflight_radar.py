@@ -582,6 +582,7 @@ def _check_layer1_scope(
     stage: str,
     planned_requests: int,
     *,
+    symbols: tuple[str, ...] | None,
     require_approval: bool,
     runner: Callable[[list[str]], subprocess.CompletedProcess[str]],
 ) -> dict[str, object]:
@@ -629,7 +630,12 @@ def _check_layer1_scope(
         except ValueError as exc:
             errors.append(f"quant doctor invalid JSON: {exc}")
 
-    rehearsal_proc = runner([str(quant_bin), "scan", "--stage", stage])
+    from quant_transport.routes import SYMBOLS
+
+    rehearsal_cmd = [str(quant_bin), "scan", "--stage", stage]
+    if symbols is not None and symbols != SYMBOLS and stage != "S2_CANARY":
+        rehearsal_cmd.extend(["--symbols", *symbols])
+    rehearsal_proc = runner(rehearsal_cmd)
     rehearsal_routes: list[str] = []
     if rehearsal_proc.returncode != 0:
         errors.append(f"quant scan rehearsal exited {rehearsal_proc.returncode}: {rehearsal_proc.stderr.strip()}")
@@ -944,6 +950,7 @@ def run_preflight(
         venv_dir,
         stage,
         planned_requests,
+        symbols=config_res.get("symbols"),
         require_approval=require_approval,
         runner=exec_runner,
     )

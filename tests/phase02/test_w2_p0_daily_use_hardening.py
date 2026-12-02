@@ -273,7 +273,7 @@ def test_v2_preflight_aligns_timer_release_and_activation(tmp_path, monkeypatch)
     approval = tmp_path / "owner-recurrence-v2.json"
     approval.write_text(json.dumps({
         "schema": radar.RECURRING_SCHEMA, "cadence": radar.CADENCE_V2,
-        "approved_destination": HOME_CHAT, "valid_from_utc": "2025-01-01T00:00:00Z",
+        "approved_destination": HOME_CHAT, "valid_from_utc": "2026-01-01T00:00:00Z",
         "valid_until_utc": "2027-01-01T00:00:00Z", "revoked": False, "config_sha256": "a" * 64,
         "policy": radar.load_sibling("cadence_policy").POLICY, "normal_minutes": 15, "active_minutes": 5,
         "summary_hours": 4, "daily_limits": {"cycles": 1, "requests": 100, "weight": 100},

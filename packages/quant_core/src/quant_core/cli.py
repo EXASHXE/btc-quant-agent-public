@@ -224,12 +224,16 @@ def scan(args):
             }
         return response
 
+    rehearsal_symbols = getattr(args, "symbols", None)
+    require(rehearsal_symbols is None or (not args.live and args.state is None),
+            "SYMBOLS_REQUIRE_STATELESS_REHEARSAL")
     if not args.live:
         require(not args.yes, "YES_REQUIRES_LIVE_STAGE")
         require(args.scope is None, "SCOPE_REQUIRES_LIVE_FLAG")
         stage = args.stage or "S3_PLAN_A"
         if args.state is None:
-            nominal = CANARY if stage == "S2_CANARY" else (*CANARY, *plan_a(VENUE_START_MS))
+            symbols = parse_symbols(rehearsal_symbols) if rehearsal_symbols is not None else SYMBOLS
+            nominal = CANARY if stage == "S2_CANARY" else (*CANARY, *plan_a(VENUE_START_MS, symbols))
             return ({"mode": "OFFLINE_REHEARSAL", "stage": stage, "planned_gets": len(nominal),
                     "market_status": "NOT_EVALUATED", "attempts": 0, "retry": 0, "cards": 0,
                     "routes": [request.route for request in nominal]}
@@ -556,6 +560,7 @@ def parser():
     command.add_argument("--radar-normal-minutes", type=int, choices=(15, 30), help=argparse.SUPPRESS)
     command.add_argument("--scope")
     command.add_argument("--stage", choices=STAGES)
+    command.add_argument("--symbols", nargs="+", help="symbols for the stateless offline rehearsal")
     command.add_argument("--state")
     command.add_argument("--yes", action="store_true")
     commands.add_parser("reset-stop", allow_abbrev=False)

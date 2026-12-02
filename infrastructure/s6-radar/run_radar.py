@@ -38,6 +38,7 @@ STAGE = "S3_PLAN_A"
 EXPECTED_APPROVAL_UID = 0
 MAX_JSON_BYTES = 16_384
 APPROVAL_SCHEMA = "QUANT_S6_OWNER_APPROVAL_V1"
+MAX_RECURRENCE = timedelta(days=365)
 RECURRING_SCHEMA = "QUANT_S5_OWNER_RECURRENCE_V2"
 RECURRING_APPROVAL = APPROVAL.with_name("owner-recurrence-v2.json")
 RELEASE_MANIFEST = APPROVAL.with_name("RELEASE_MANIFEST.json")
@@ -653,6 +654,9 @@ def validate_approval(
     if valid_from >= valid_until:
         raise ApprovalError("Approval valid_from_utc must be strictly earlier than valid_until_utc")
 
+    if recurring and valid_until - valid_from > MAX_RECURRENCE:
+        raise ApprovalError("V2 recurrence window exceeds 365 days")
+
     now_utc = (datetime.now(timezone.utc) if now is None else now).astimezone(timezone.utc)
     if now_utc < valid_from:
         raise ApprovalError(
@@ -893,8 +897,11 @@ def verify_runtime_release(manifest_path, manifest_pin):
     site = Path(sysconfig.get_path("purelib"))
     script_dir = Path(__file__).resolve().parent
     scripts = ("run_radar.py", "cadence_policy.py", "preflight_radar.py", "run_analysis.py")
-    if manifest.get("release_profile") == "G2_NATIVE_DAILY_USE":
+    profile = manifest.get("release_profile")
+    if profile in ("G2_NATIVE_DAILY_USE", "G25_DAILY_USE_UX"):
         scripts += ("run_guardian.py", "run_feishu_ingress.py")
+    if profile == "G25_DAILY_USE_UX":
+        scripts += ("bootstrap_daily_use.py",)
     pins = manifest["python_payloads"]
     if not all(any(key.startswith(name + "/") for key in pins)
                for name in ("quant_core", "quant_agent_bridge", "quant_research", "quant_transport")):

@@ -1,4 +1,4 @@
-"""Verify a committed RC3 or G2 build and emit its canonical release manifest."""
+"""Verify a committed RC3, G2 or G25 build and emit its canonical release manifest."""
 
 import argparse
 import csv
@@ -45,6 +45,7 @@ ASSETS = (
     )),
 )
 G2_BASE = "69bd108be79dfbf51566efb6211d85f09c5356f1"
+G25_BASE = "20b265133e0f53160dd7729d06af458e3cc30aa3"
 G2_FROZEN_BASE = "a795203a"
 G2_FROZEN_PATHS = (
     *(f"packages/quant_core/src/quant_core/{name}.py" for name in (
@@ -302,17 +303,20 @@ def generate(repo, commit, wheel_dir, venv):
     }, receipts
 
 
-def generate_g2(repo, commit, wheel_dir, venv):
+def generate_g2(repo, commit, wheel_dir, venv, *, g25=False):
     def git(*args):
         return subprocess.check_output(["git", "--no-replace-objects", "-C", repo, *args])
 
     def blob(path):
         return git("cat-file", "blob", f"{commit}:{path}")
 
+    base = G25_BASE if g25 else G2_BASE
+    profile = "G25_DAILY_USE_UX" if g25 else "G2_NATIVE_DAILY_USE"
+    assets = G2_ASSETS + (RADAR + "bootstrap_daily_use.py",) if g25 else G2_ASSETS
     _require(re.fullmatch(r"[0-9a-f]{40}", commit) and git("rev-parse", f"{commit}^{{commit}}").strip().decode() == commit,
-             "full G2 candidate commit required")
-    _require(git("show", "-s", "--format=%P", commit).strip().decode() == G2_BASE,
-             "G2 candidate parent mismatch")
+             "full candidate commit required")
+    _require(git("show", "-s", "--format=%P", commit).strip().decode() == base,
+             "candidate parent mismatch")
     _require(not git("diff", G2_FROZEN_BASE, commit, "--", *G2_FROZEN_PATHS),
              "G2 frozen path changed")
     sites = list((venv / "lib").glob("python*/site-packages"))
@@ -340,11 +344,11 @@ def generate_g2(repo, commit, wheel_dir, venv):
         )
         payloads.update(wheels[name]["payload_sha256"])
     return {
-        "schema": SCHEMA, "release_profile": "G2_NATIVE_DAILY_USE", "release_version": version,
-        "head": commit, "parent": G2_BASE, "rollback_release": VERSION,
+        "schema": SCHEMA, "release_profile": profile, "release_version": version,
+        "head": commit, "parent": base, "rollback_release": VERSION,
         "tree": git("rev-parse", f"{commit}^{{tree}}").strip().decode(),
         "frozen_source_sha256": {path: _digest(blob(path)) for path in G2_FROZEN_PATHS},
-        "managed_assets": {path: _digest(blob(path)) for path in G2_ASSETS},
+        "managed_assets": {path: _digest(blob(path)) for path in assets},
         "python_payloads": payloads, "wheels": wheels,
     }, receipts
 
@@ -356,10 +360,15 @@ def main(argv=None):
     parser.add_argument("--commit", required=True)
     parser.add_argument("--install-receipt", type=Path)
     parser.add_argument("--verify", action="store_true")
-    parser.add_argument("--g2", action="store_true")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--g2", action="store_true")
+    profile.add_argument("--g25", action="store_true")
     args = parser.parse_args(argv)
-    build = generate_g2 if args.g2 else generate
-    document, receipts = build(args.repo.resolve(), args.commit, args.wheel_dir.absolute(), args.venv.absolute())
+    inputs = (args.repo.resolve(), args.commit, args.wheel_dir.absolute(), args.venv.absolute())
+    if args.g2 or args.g25:
+        document, receipts = generate_g2(*inputs, g25=args.g25)
+    else:
+        document, receipts = generate(*inputs)
     raw = canonical_json(document)
     if args.verify:
         actual = _file(args.manifest.absolute())

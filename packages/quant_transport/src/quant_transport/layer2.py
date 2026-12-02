@@ -42,7 +42,8 @@ OFFLINE_MODE = "OFFLINE_LOOPBACK"
 LIVE_MODE = "LIVE_READONLY"
 LIVE_APPROVAL_FILENAME = "layer2-readonly-approval.json"
 LIVE_APPROVAL_SCHEMA = "QUANT_LAYER2_LIVE_READONLY_APPROVAL_V1"
-MAX_APPROVAL_MS = 86_400_000
+MAX_APPROVAL_MS = 365 * 86_400_000
+MAX_OFFLINE_APPROVAL_MS = 86_400_000
 MAX_TIME_BODY = 512 * 1024
 MAX_ACCOUNT_BODY = 4 * 1024 * 1024
 CAPTURE_TIMEOUT_MS = 30_000
@@ -135,7 +136,7 @@ class Layer2Policy:
             require(data["schema"] == APPROVAL_SCHEMA and data["mode"] == OFFLINE_MODE and data["revoked"] is False,
                     "LAYER2_NOT_AUTHORIZED")
             started = bounded_int(data["not_before_ms"], 1, 2**63 - 1, "LAYER2_NOT_AUTHORIZED")
-            expires = bounded_int(data["expires_ms"], started + 1, min(started + MAX_APPROVAL_MS, 2**63 - 1),
+            expires = bounded_int(data["expires_ms"], started + 1, min(started + MAX_OFFLINE_APPROVAL_MS, 2**63 - 1),
                                   "LAYER2_NOT_AUTHORIZED")
             require(type(now_ms) is int and started <= now_ms < expires and _pin(data["ca_sha256"]),
                     "LAYER2_NOT_AUTHORIZED")
@@ -174,7 +175,7 @@ class LiveLayer2Policy(Layer2Policy):
         try:
             path = absolute_path(value)
             require(path.name == LIVE_APPROVAL_FILENAME, "LAYER2_NOT_AUTHORIZED")
-            return cls(True, value, sha256(protected_file(path)).hexdigest())
+            return cls(True, value, sha256(protected_file(path, root_owned=True)).hexdigest())
         except (OSError, ValueError, TypeError):
             pass
         _raise_sanitized("LAYER2_NOT_AUTHORIZED")
@@ -184,7 +185,7 @@ class LiveLayer2Policy(Layer2Policy):
             require(self.enabled and self.approval_path is not None, "LAYER2_NOT_AUTHORIZED")
             path = absolute_path(self.approval_path)
             require(path.name == LIVE_APPROVAL_FILENAME, "LAYER2_NOT_AUTHORIZED")
-            raw = protected_file(path)
+            raw = protected_file(path, root_owned=True)
             require(hmac.compare_digest(sha256(raw).hexdigest(), self.approval_sha256), "LAYER2_NOT_AUTHORIZED")
             data = fields(
                 json_body(raw),
@@ -308,7 +309,7 @@ class SyntheticCredentials(_Credentials):
 
 def _live_credentials(approval):
     try:
-        raw = protected_file(approval.credential_path)
+        raw = protected_file(approval.credential_path, root_owned=True)
         require(hmac.compare_digest(sha256(raw).hexdigest(), approval.credential_sha256),
                 "LAYER2_CREDENTIALS_UNAVAILABLE")
         data = fields(json_body(raw), "api_key api_secret", "LAYER2_CREDENTIALS_UNAVAILABLE")
