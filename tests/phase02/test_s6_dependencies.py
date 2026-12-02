@@ -61,8 +61,8 @@ V12_CORE_SHA256 = {
     "oi_publication.py": "c2f144b9a89d8b1704c68a4f088cda898ae44952cd3ceed434ceef795bfcb33e",
     "strategy_contracts.py": "ed3e7276e6d432986536f72041f117531ce53a7050649c69958dcc1ce11bb786",
     "position_guardian.py": "d003ebd2ed816c2bd3eefa7eeff0c8fbc612b649eaff21c1ea8106a90fde5ffa",
-    "portfolio_risk.py": "b77aad60dcf46aa5d2da74753b5404339cc88e1ba7327ff5b3f6d35ed07a93dd",
-    "opportunity_triage.py": "989989a51e7373b2cc394441d94590f0a851d951b125079eea109ee6503dd2c2",
+    "portfolio_risk.py": "9dd3e35ba39c115436f2ab9c224f6eea34738b2ce12386510fd00ae0f48e9174",
+    "opportunity_triage.py": "681bd185a19b54c3636b6b14e54e30f2d189f67198e700a764c29bfe46db9919",
     "event_bus.py": "b87fce98ae7c9248951c59c9c783c2b94cd94a81cebca47ec8957134f914d954",
     "factor_registry.py": "97a934c1518a53ede22299e30a1ed1235b92b3b12db632d3444583866a7a5e10",
     "prospective_scorecard.py": "5129f072e8045b01adfbdd3edf4ceee946a9e233659bcb21ea8a6b3a9fc7e852",
@@ -79,9 +79,9 @@ V13_W1_CORE_SHA256 = {
 }
 
 V12_P0_BRIDGE_SHA256 = {
-    "event_advisory.py": "a66bd6c7c91b84dc1138ef715aef79859cb3cddac927c7101b500f10f89473a8",
-    "event_llm_gate.py": "9bdec48740d4e35cbed2d412c7f4ba3bf14d8aeb71dcd016bfc8650e258093f3",
-    "feishu_card.py": "aae672ca570db88d3d4d180d1ab4d6e0b4dde834430a4cb76329e0802cdf2993",
+    "event_advisory.py": "f1df15aa1ae40736aa3ea35cd5a64c4df66c49996223188d350566e70d670449",
+    "event_llm_gate.py": "ed8c44d016e191b62fe25af4c20110ffc664d344749951d9ff99a726eee606b9",
+    "feishu_card.py": "a455f777cbb592b0e73bd77a22124d1660c3377f985995a71c525aad8af0faf2",
     "feishu_interaction.py": "f0c12071bb870f414c7d731d731642b906a259db5ed45102b447c4323c975506",
     "feishu_sender.py": "4c11925e5125a0a145cfeeba0ead18d0f0eb059f620611359df47519aebadfa7",
     "manual_journal.py": "909cc32e6cf904ac997a7dbd56792702f1838a14cfb9a1e1bce9facf8c1b42c4",

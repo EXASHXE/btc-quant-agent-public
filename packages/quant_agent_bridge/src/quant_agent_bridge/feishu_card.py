@@ -8,6 +8,12 @@ from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localco
 from quant_core.model import encode
 from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GUARDIAN_DISCLAIMER, GuardianAlertV1
 
+from .advisory_policy import (
+    ADVISORY_ELIGIBILITY_LABELS,
+    ECONOMIC_STATUS_BADGE_LABELS,
+    AdvisoryMetadataV1,
+    require_advisory_metadata_binding,
+)
 from .candidate_events import require_event_card_binding
 from .context_reader import SYMBOLS, ContextValidationError, validate_query_response
 from .event_advisory import (
@@ -512,9 +518,96 @@ def structure_lines(card):
     yield f"5m 可执行性：{' · '.join(act_parts)}"
 
 
-def render_card(card, *, market_context=None, symbols=SYMBOLS):
+def _advisory_metadata_lines(meta: AdvisoryMetadataV1, raw_plan, episode):
+    badge = ECONOMIC_STATUS_BADGE_LABELS[meta.economic_status]
+    eligibility_label = ADVISORY_ELIGIBILITY_LABELS[meta.advisory_eligibility]
+    yield (
+        f"策略ID：{_safe_text(meta.strategy_id)}@{_safe_text(meta.strategy_version)} · "
+        f"周期通道：{_safe_text(meta.horizon_lane)} · 策略版本：v{_safe_text(meta.policy_version)}"
+    )
+    yield f"辅助资格：{_safe_text(meta.advisory_eligibility)}（{eligibility_label}）"
+    yield f"经济性状态：{badge}"
+    sizing_frag = ""
+    if meta.sizing_status is not None:
+        reason = f"/{_safe_text(meta.sizing_reason_code)}" if meta.sizing_reason_code else ""
+        sizing_frag = f" · 仓位状态：{_safe_text(meta.sizing_status)}{reason}"
+    yield f"风险档位：{_safe_text(meta.risk_profile)}{sizing_frag}"
+    if meta.legacy_governance_ceiling is not None:
+        yield f"旧版治理上限：{_safe_text(meta.legacy_governance_ceiling)}（保持只读不变）"
+    if meta.conflict_tags:
+        tags_text = "、".join(_safe_text(tag) for tag in meta.conflict_tags)
+        ids_text = "、".join(_safe_text(cid, bound_id=True) for cid in meta.conflicting_opportunity_ids) or UNAVAILABLE
+        yield f"冲突标记：{tags_text} · 关联冲突ID：{ids_text}"
+    else:
+        yield "冲突标记：NONE"
+    plan = raw_plan if isinstance(raw_plan, dict) else {}
+    side = plan.get("direction") or (episode.get("direction") if isinstance(episode, dict) else None)
+    entry_zone = meta.conditional_entry_zone
+    if entry_zone is None and plan.get("entry_low") is not None and plan.get("entry_high") is not None:
+        entry_zone = f"{display(plan.get('entry_low'))} – {display(plan.get('entry_high'))}"
+    elif entry_zone is None and plan.get("entry_fill") is not None:
+        entry_zone = display(plan.get("entry_fill"))
+    stop_val = meta.conditional_stop if meta.conditional_stop is not None else plan.get("hard_stop")
+    tp1_val = meta.conditional_tp1
+    if tp1_val is None:
+        for row in plan.get("targets") or ():
+            if isinstance(row, dict) and row.get("label") == "TP1" and row.get("price") is not None:
+                tp1_val = row["price"]
+                break
+    if entry_zone is not None or stop_val is not None or tp1_val is not None:
+        side_label = DIRECTION.get(side, _safe_text(side)) if side else UNAVAILABLE
+        yield (
+            f"条件交易几何：方向 {side_label} · 入场 {display(entry_zone)} · "
+            f"硬止损 {display(stop_val)} · TP1 {display(tp1_val)}"
+        )
+    else:
+        yield "条件交易几何：UNAVAILABLE（未形成完整条件几何）"
+
+
+def _advisory_metadata_card_b_lines(meta: AdvisoryMetadataV1):
+    yield (
+        f"Strategy: {_safe_text(meta.strategy_id)}@{_safe_text(meta.strategy_version)} · "
+        f"Horizon: {_safe_text(meta.horizon_lane)} · Risk profile: {_safe_text(meta.risk_profile)} · "
+        f"Policy: v{_safe_text(meta.policy_version)}"
+    )
+    yield (
+        f"Advisory eligibility: {_safe_text(meta.advisory_eligibility)} · "
+        f"Economic status: {_safe_text(meta.economic_status)}"
+    )
+    if meta.conflict_tags:
+        tags = ", ".join(_safe_text(tag) for tag in meta.conflict_tags)
+        refs = ", ".join(_safe_text(cid, bound_id=True) for cid in meta.conflicting_opportunity_ids) or "NONE"
+        yield f"Conflicts: {tags} · Conflict IDs: {refs}"
+    else:
+        yield "Conflicts: NONE"
+    if (meta.conditional_entry_zone is not None or meta.conditional_stop is not None
+            or meta.conditional_tp1 is not None):
+        yield (
+            f"Conditional geometry: entry={display(meta.conditional_entry_zone)} · "
+            f"stop={display(meta.conditional_stop)} · tp1={display(meta.conditional_tp1)}"
+        )
+
+
+def render_card(
+    card,
+    *,
+    market_context=None,
+    symbols=SYMBOLS,
+    advisory_metadata: AdvisoryMetadataV1 | None = None,
+    now_ms: int | None = None,
+    expected_policy_version: str | None = None,
+):
     if type(card) is not dict:
         raise BridgeError("INVALID_CARD_SCHEMA")
+    try:
+        require_advisory_metadata_binding(
+            advisory_metadata,
+            card=card,
+            now_ms=now_ms,
+            expected_policy_version=expected_policy_version,
+        )
+    except ValueError as exc:
+        raise BridgeError(str(exc)) from exc
     evidence = card_evidence(card)
     status = card.get("market_status")
     if not isinstance(status, str) or status not in STYLES:
@@ -558,6 +651,12 @@ def render_card(card, *, market_context=None, symbols=SYMBOLS):
     elements = []
     if evidence == "SYNTHETIC":
         elements.extend(block("演练 SYNTHETIC", "合成样本 · NOT_A_REAL_TRADE_SIGNAL · 非实盘交易信号"))
+    if (advisory_metadata is not None
+            and advisory_metadata.economic_status == "UNVALIDATED"):
+        elements.extend(block(
+            "研究候选提示 · UNVALIDATED",
+            "该信号来自未完成经济性验证的研究候选（UNVALIDATED）· 仅供个人辅助参考，非实盘验证策略 · TRADE DISABLED",
+        ))
     elements.extend(block(
         "速览 · 扫描时观测",
         f"状态：{label}（{status}）{side_frag} · 账户：{_safe_text(account)} · TRADE DISABLED",
@@ -565,6 +664,8 @@ def render_card(card, *, market_context=None, symbols=SYMBOLS):
         f"标记价：{display(mark_prices.get('markPrice'))} · 资金费率：{funding_percent(mark_prices.get('lastFundingRate'))}",
         f"Core 原因：{reasons_text}",
     ))
+    if advisory_metadata is not None:
+        elements.extend(block("策略资格与跨周期上下文", *_advisory_metadata_lines(advisory_metadata, raw_plan, episode)))
     if status in {"WATCH", "EXECUTABLE"} and raw_plan is not None:
         elements.extend(block("行情侧计划", *plan_lines(raw_plan, episode)))
     elements.extend(block("多周期结构", *structure_lines(card)))
@@ -583,9 +684,18 @@ def render_card(card, *, market_context=None, symbols=SYMBOLS):
     elements.extend(block("时间与新鲜度", *freshness_lines))
     ep_id = card.get("episode_id") or episode.get("episode_id")
     ep_frag = f" · 事件ID：{_safe_text(ep_id, bound_id=ep_id == card.get('episode_id'))}" if isinstance(ep_id, str) and ep_id else ""
+    meta_footer = ""
+    if advisory_metadata is not None:
+        meta_footer = (
+            f" · strategy_id={_safe_text(advisory_metadata.strategy_id)}"
+            f" · horizon={_safe_text(advisory_metadata.horizon_lane)}"
+            f" · advisory_eligibility={_safe_text(advisory_metadata.advisory_eligibility)}"
+            f" · economic_status={_safe_text(advisory_metadata.economic_status)}"
+            f" · risk_profile={_safe_text(advisory_metadata.risk_profile)}"
+        )
     elements.append({"tag": "note", "elements": [{"tag": "plain_text", "content": (
         f"卡片ID：{_safe_text(card_id, bound_id=True)}{ep_frag} · {evidence_label} · {_safe_text(card['evidence'])}\n"
-        f"策略：{_safe_text(card.get('strategy'))} · {account_label} · TRADE DISABLED · 零自动下单 · 请人工核对敞口\n"
+        f"策略：{_safe_text(card.get('strategy'))}{meta_footer} · {account_label} · TRADE DISABLED · 零自动下单 · 请人工核对敞口\n"
         "复核：可 @Azrael 附上方完整卡片ID 查详情/回放/历史分析或发送「记录 NOTE <卡片ID> <备注>」"
     )}]})
     title = f"{_safe_text(symbol)} · {label} · {status}"
@@ -628,8 +738,21 @@ def render_event_cards(card, market_context, event, *, advisory: EventAdvisoryV1
     }
 
 
-def render_event_advisory_v2(event, advisory: EventAdvisoryV2 | None):
+def render_event_advisory_v2(
+    event,
+    advisory: EventAdvisoryV2 | None,
+    *,
+    advisory_metadata: AdvisoryMetadataV1 | None = None,
+    now_ms: int | None = None,
+    expected_policy_version: str | None = None,
+):
     """Render a separate, non-actionable Card B for a verified open-language EventAdvisoryV2."""
+    require_advisory_metadata_binding(
+        advisory_metadata,
+        event=event,
+        now_ms=now_ms,
+        expected_policy_version=expected_policy_version,
+    )
     if advisory is None:
         return None
     if (type(advisory) is not EventAdvisoryV2
@@ -640,9 +763,13 @@ def render_event_advisory_v2(event, advisory: EventAdvisoryV2 | None):
         raise ValueError("ADVISORY_V2_CARD_BINDING")
     if advisory.verification_status != "VERIFIED" or advisory.delivery_label != DELIVERY_LABEL_VERIFIED:
         return None
-    elements = [
-        *block(f"Grounded critique ({advisory.routing_tier})", advisory.grounded_thesis),
-    ]
+    elements = []
+    if advisory_metadata is not None:
+        elements.extend(block(
+            "Advisory Qualification & Scope (Deterministic Core)",
+            *_advisory_metadata_card_b_lines(advisory_metadata),
+        ))
+    elements.extend(block(f"Grounded critique ({advisory.routing_tier})", advisory.grounded_thesis))
     if advisory.contradictory_evidence:
         elements.extend(block("Contradictory evidence", *advisory.contradictory_evidence))
     if advisory.uncertainty_notes:
@@ -650,8 +777,15 @@ def render_event_advisory_v2(event, advisory: EventAdvisoryV2 | None):
     if advisory.failure_scenarios:
         elements.extend(block("Failure scenarios", *advisory.failure_scenarios))
     elements.extend(block("Conditional review playbook", advisory.conditional_playbook))
+    meta_note = ""
+    if advisory_metadata is not None:
+        meta_note = (
+            f" · {advisory_metadata.strategy_id} · {advisory_metadata.horizon_lane} · "
+            f"{advisory_metadata.advisory_eligibility} · {advisory_metadata.economic_status} · "
+            f"{advisory_metadata.risk_profile}"
+        )
     elements.append({"tag": "note", "elements": [{"tag": "plain_text", "content": (
-        f"Core authority · {event.source_card_id} · {event.market_status} · {event.source_lane} · "
+        f"Core authority · {event.source_card_id} · {event.market_status} · {event.source_lane}{meta_note} · "
         f"{advisory.delivery_label} · model={advisory.model_executed}"
     )}]})
     return {
@@ -715,16 +849,39 @@ def render_event_cards_v2(
     *,
     advisory: EventAdvisoryV2 | None = None,
     delivery_label: str | None = None,
+    advisory_metadata: AdvisoryMetadataV1 | None = None,
+    now_ms: int | None = None,
+    expected_policy_version: str | None = None,
 ) -> dict:
     """Compose deterministic Card A (labeled on LLM fallback) and optional EventAdvisoryV2 Card B."""
     require_event_card_binding(event, card, market_context)
-    card_a = render_card(card, market_context=market_context, symbols=(event.symbol,))
+    require_advisory_metadata_binding(
+        advisory_metadata,
+        card=card,
+        event=event,
+        now_ms=now_ms,
+        expected_policy_version=expected_policy_version,
+    )
+    card_a = render_card(
+        card,
+        market_context=market_context,
+        symbols=(event.symbol,),
+        advisory_metadata=advisory_metadata,
+        now_ms=now_ms,
+        expected_policy_version=expected_policy_version,
+    )
     effective_label = delivery_label or (advisory.delivery_label if advisory is not None else None)
     if effective_label == DELIVERY_LABEL_FALLBACK:
         card_a = label_deterministic_fallback(card_a)
     return {
         "card_a": card_a,
-        "card_b": render_event_advisory_v2(event, advisory),
+        "card_b": render_event_advisory_v2(
+            event,
+            advisory,
+            advisory_metadata=advisory_metadata,
+            now_ms=now_ms,
+            expected_policy_version=expected_policy_version,
+        ),
         "delivery_label": effective_label,
     }
 
