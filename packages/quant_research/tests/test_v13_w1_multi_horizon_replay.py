@@ -20,10 +20,17 @@ from quant_research._common import (
 )
 from quant_research.attribution_diagnostics import (
     ATTRIBUTION_REPORT_SCHEMA,
+    COMBINATION_METHODOLOGY_LABEL,
+    EVIDENCE_UNAVAILABLE_OR_CENSORED,
+    EVIDENCE_VERIFIED_NO_ENTRY,
+    INCOMPATIBLE_COMPARISON,
     TradeDiagnosticContext,
     build_b2_attribution_report,
+    check_comparison_compatibility,
+    compare_against_anchor,
     compute_trailing_oi_change_zscore,
     render_attribution_markdown,
+    summarize_strategy_performance,
 )
 from quant_research.costs import CostModel
 from quant_research.data_store import MarketTape
@@ -38,6 +45,9 @@ from quant_research.interfaces import (
 from quant_research.multi_horizon_replay import (
     INTRADAY,
     INTRADAY_STAGED_EXIT_V1,
+    REPLAY_FIDELITY_BAR_MODELED,
+    REPLAY_QUALIFICATION_PARTITIONED,
+    REPLAY_QUALIFICATION_SYNTHETIC,
     SWING_MEDIUM,
     SWING_MEDIUM_STAGED_EXIT_V1,
     SWING_SHORT,
@@ -50,18 +60,22 @@ from quant_research.multi_horizon_replay import (
 )
 from quant_research.records import Funding, Kline, LookaheadError, MarketSlice, OpenInterest
 from quant_research.simple_baseline import (
+    DONCHIAN_ATR_COMMON_HORIZON_PREFIX,
     LOCKED_ATR_PERIOD,
     LOCKED_DONCHIAN_LOOKBACK,
     LOCKED_MAX_HOLD_HOURS,
     LOCKED_SIGNAL_FRAME,
     SIMPLE_DONCHIAN_ATR_BASELINE_ID,
     ZERO_R_REFERENCE_ID,
+    CommonHorizonDonchianComparator,
     SimpleDonchianAtrBaseline,
     ZeroRReferenceStrategy,
+    build_common_horizon_donchian_comparator,
     zero_r_reference_summary,
 )
 from quant_research.simulator import (
     CLOSED_5M_REFERENCE,
+    FIXED_INITIAL_RISK,
     NEXT_BAR_OPEN,
     SimulationConfig,
     SimulationDataGap,
@@ -377,7 +391,9 @@ def test_multi_horizon_replay_multi_8h_funding_crossings_and_signed_reconciliati
     engine = MultiHorizonReplayEngine(
         SimulationConfig(start_ms=start_ms, end_ms=end_ms, quantity=D("1.0"))
     )
-    replay = engine.replay([tape], factory, horizon_bucket=SWING_MEDIUM)
+    replay = engine.replay(
+        [tape], factory, horizon_bucket=SWING_MEDIUM, allow_synthetic_unpartitioned=True
+    )
 
     assert len(replay.baseline_result.trades) == 1
     rec = replay.funding_reconciliation
@@ -408,7 +424,9 @@ def test_multi_horizon_replay_multi_8h_funding_crossings_and_signed_reconciliati
         skip_funding_at={f3},
     )
     with pytest.raises(SimulationDataGap, match="Missing observed-cadence funding"):
-        engine.replay([gapped_tape], factory, horizon_bucket=SWING_MEDIUM)
+        engine.replay(
+            [gapped_tape], factory, horizon_bucket=SWING_MEDIUM, allow_synthetic_unpartitioned=True
+        )
 
 
 def test_multi_horizon_staged_partial_exits_trailing_hard_stop_gap_and_time_exits():
@@ -447,6 +465,7 @@ def test_multi_horizon_staged_partial_exits_trailing_hard_stop_gap_and_time_exit
         [tape_a],
         lambda: _ScheduledIntentStrategy("STAGED_TRAIL", {("BTCUSDT", dec_a): intent_a}, {"1h": 20, "5m": 1}),
         horizon_bucket=SWING_SHORT,
+        allow_synthetic_unpartitioned=True,
     )
     assert res_a.exit_breakdown["trades_with_partial_exits"] == 1
     assert res_a.exit_breakdown["total_partial_exit_fills"] == 2
@@ -473,6 +492,7 @@ def test_multi_horizon_staged_partial_exits_trailing_hard_stop_gap_and_time_exit
         [tape_b],
         lambda: _ScheduledIntentStrategy("GAP_STOP", {("BTCUSDT", dec_a): intent_b}, {"15m": 20, "5m": 1}),
         horizon_bucket=INTRADAY,
+        allow_synthetic_unpartitioned=True,
     )
     assert res_b.exit_breakdown["hard_stop_exits"] == 1
     assert res_b.exit_breakdown["hard_stop_gap_through_exits"] == 1
@@ -485,6 +505,7 @@ def test_multi_horizon_staged_partial_exits_trailing_hard_stop_gap_and_time_exit
         [tape_c],
         lambda: _ScheduledIntentStrategy("TIME_EXIT_STRAT", {("BTCUSDT", dec_a): intent_b}, {"15m": 20, "5m": 1}),
         horizon_bucket=INTRADAY,
+        allow_synthetic_unpartitioned=True,
     )
     assert res_c.exit_breakdown["time_exits"] == 1
     assert res_c.trade_audits[0].time_exit is True
@@ -496,6 +517,7 @@ def test_multi_horizon_staged_partial_exits_trailing_hard_stop_gap_and_time_exit
             [tape_c],
             lambda: _ScheduledIntentStrategy("MISMATCH", {("BTCUSDT", dec_a): intent_b}, {"15m": 20, "5m": 1}),
             horizon_bucket=SWING_MEDIUM,
+            allow_synthetic_unpartitioned=True,
         )
     assert classify_horizon_bucket(8 * HOUR) == INTRADAY
     assert classify_horizon_bucket(36 * HOUR) == SWING_SHORT
@@ -541,6 +563,7 @@ def test_fixed_episode_friction_stress_1x_1_5x_2x_exact_parity():
         [tape],
         lambda: _ScheduledIntentStrategy("FIXED_EP", {("BTCUSDT", dec_ms): intent}, {"5m": 1}),
         horizon_bucket=INTRADAY,
+        allow_synthetic_unpartitioned=True,
     )
     stress = replay.friction_stress
     assert tuple(stress.keys()) == ("1x", "1.5x", "2x")
@@ -935,9 +958,18 @@ def test_end_to_end_simple_donchian_atr_baseline_and_zero_r_through_multi_horizo
     engine = MultiHorizonReplayEngine(
         SimulationConfig(start_ms=start_ms, end_ms=end_ms, quantity=D("1.0"))
     )
-    donchian_replay = engine.replay([tape], SimpleDonchianAtrBaseline, horizon_bucket=SWING_MEDIUM)
+    donchian_replay = engine.replay(
+        [tape],
+        SimpleDonchianAtrBaseline,
+        horizon_bucket=SWING_MEDIUM,
+        allow_synthetic_unpartitioned=True,
+    )
     zero_r_replay = engine.replay(
-        [tape], ZeroRReferenceStrategy, horizon_bucket=SWING_MEDIUM, enforce_horizon_bounds=False
+        [tape],
+        ZeroRReferenceStrategy,
+        horizon_bucket=SWING_MEDIUM,
+        enforce_horizon_bounds=False,
+        allow_synthetic_unpartitioned=True,
     )
 
     assert donchian_replay.strategy_id == SIMPLE_DONCHIAN_ATR_BASELINE_ID
@@ -958,4 +990,377 @@ def test_end_to_end_simple_donchian_atr_baseline_and_zero_r_through_multi_horizo
     assert zero_r_replay.baseline_metrics["cumulative_net_r"] == ZERO
     summary_dict = engine.replay_summary_dict(donchian_replay)
     assert summary_dict["report_hash"] == donchian_replay.report_hash
+
+
+def test_t3_f01_validation_plan_strict_partition_binding_and_synthetic_isolation():
+    """T3-F01: Pre-simulation ValidationPlan binding rejects 2024 plan on 2025 replay & isolates synthetic runs."""
+    # Jan 2025 replay window (BASE_MS = 2025-01-01T00:00:00Z).
+    start_ms = BASE_MS + 10 * DAY
+    end_ms = BASE_MS + 13 * DAY
+    tape = _build_5m_and_4h_tape("BTCUSDT", start_ms=start_ms, end_ms=end_ms, warmup_4h=25)
+    manifest_hash = "a" * 64
+    other_manifest_hash = "b" * 64
+    zero_spec_hash = ZeroRReferenceStrategy().spec.spec_hash
+    wrong_spec_hash = "c" * 64
+
+    engine = MultiHorizonReplayEngine(
+        SimulationConfig(start_ms=start_ms, end_ms=end_ms, quantity=D("1.0"))
+    )
+
+    # 1. Unpartitioned replay WITHOUT explicit synthetic flag fails closed BEFORE simulation.
+    with pytest.raises(ResearchError, match="allow_synthetic_unpartitioned=True"):
+        engine.replay([tape], ZeroRReferenceStrategy, horizon_bucket=SWING_MEDIUM)
+
+    # 2. Mismatched-year 2024 plan attached to Jan 2025 replay MUST fail closed BEFORE simulation.
+    plan_2024 = build_horizon_validation_plan(
+        horizon_bucket=SWING_MEDIUM,
+        utc_boundaries=(
+            "2024-01-01T00:00:00Z",
+            "2024-04-01T00:00:00Z",
+            "2024-07-01T00:00:00Z",
+            "2024-10-01T00:00:00Z",
+            "2024-12-31T00:00:00Z",
+        ),
+        dataset_manifest_hash=manifest_hash,
+    )
+
+    class _FailIfEvaluatedStrategy(ZeroRReferenceStrategy):
+        def accepts_decision_time(self, decision_ms: int) -> bool:
+            raise AssertionError("Simulator ran before ValidationPlan binding check")
+
+    with pytest.raises(ResearchError, match="lies outside permitted ValidationPlan partition"):
+        engine.replay(
+            [tape],
+            _FailIfEvaluatedStrategy,
+            horizon_bucket=SWING_MEDIUM,
+            validation_plan=plan_2024,
+            partition="WF1",
+            dataset_manifest_hash=manifest_hash,
+        )
+
+    # 3. Matching 2025 plan: test holdout rejection, manifest mismatch, spec mismatch, execution delay breach.
+    plan_2025 = build_horizon_validation_plan(
+        horizon_bucket=SWING_MEDIUM,
+        utc_boundaries=(
+            "2024-09-01T00:00:00Z",
+            "2024-12-01T00:00:00Z",
+            "2025-02-01T00:00:00Z",
+            "2025-05-01T00:00:00Z",
+        ),
+        dataset_manifest_hash=manifest_hash,
+        strategy_spec_hash=zero_spec_hash,
+    )
+
+    # Sealed final holdout partition rejected.
+    with pytest.raises(ResearchError, match="holdout is sealed"):
+        engine.replay(
+            [tape],
+            ZeroRReferenceStrategy,
+            horizon_bucket=SWING_MEDIUM,
+            validation_plan=plan_2025,
+            partition="final_holdout",
+            dataset_manifest_hash=manifest_hash,
+        )
+
+    # Mismatched dataset manifest hash rejected.
+    with pytest.raises(ResearchError, match="Dataset manifest hash mismatch"):
+        engine.replay(
+            [tape],
+            ZeroRReferenceStrategy,
+            horizon_bucket=SWING_MEDIUM,
+            validation_plan=plan_2025,
+            partition="WF1",
+            dataset_manifest_hash=other_manifest_hash,
+        )
+
+    # Mismatched strategy spec hash rejected.
+    with pytest.raises(ResearchError, match="Strategy spec hash mismatch"):
+        engine.replay(
+            [tape],
+            ZeroRReferenceStrategy,
+            horizon_bucket=SWING_MEDIUM,
+            validation_plan=plan_2025,
+            partition="WF1",
+            dataset_manifest_hash=manifest_hash,
+            expected_spec_hash=wrong_spec_hash,
+        )
+
+    # Execution delay (entry_delay_bars=1 -> +5m) exceeds exact 120h purge when plan only has 120h purge.
+    delayed_engine = MultiHorizonReplayEngine(
+        SimulationConfig(start_ms=start_ms, end_ms=end_ms, quantity=D("1.0"), entry_delay_bars=1)
+    )
+    with pytest.raises(ResearchError, match="execution delay"):
+        delayed_engine.replay(
+            [tape],
+            ZeroRReferenceStrategy,
+            horizon_bucket=SWING_MEDIUM,
+            validation_plan=plan_2025,
+            partition="WF1",
+            dataset_manifest_hash=manifest_hash,
+        )
+
+    # Valid bound DEV/WF replay succeeds with PARTITIONED_DEV_WF_BOUND & SEALED holdout metadata.
+    bound = engine.replay(
+        [tape],
+        ZeroRReferenceStrategy,
+        horizon_bucket=SWING_MEDIUM,
+        validation_plan=plan_2025,
+        partition="WF1",
+        dataset_manifest_hash=manifest_hash,
+        expected_spec_hash=zero_spec_hash,
+        enforce_horizon_bounds=False,
+    )
+    assert bound.qualification_status == REPLAY_QUALIFICATION_PARTITIONED
+    assert bound.partition_binding is not None
+    assert bound.partition_binding.partition == "WF1"
+    assert bound.partition_binding.final_holdout_status == "SEALED"
+    assert bound.partition_binding.dataset_manifest_hash == manifest_hash
+    assert bound.partition_binding.strategy_spec_hash == zero_spec_hash
+
+    # Explicit synthetic bypass is isolated as SYNTHETIC_NON_QUALIFYING.
+    synth = engine.replay(
+        [tape],
+        ZeroRReferenceStrategy,
+        horizon_bucket=SWING_MEDIUM,
+        allow_synthetic_unpartitioned=True,
+        enforce_horizon_bounds=False,
+    )
+    assert synth.qualification_status == REPLAY_QUALIFICATION_SYNTHETIC
+    assert synth.partition_binding is None
+
+
+def test_t3_f02_bar_modeled_replay_scope_labeling():
+    """T3-F02: Replay outputs and attribution reports explicitly stamp BAR_MODELED_REPLAY."""
+    start_ms = BASE_MS + 10 * DAY
+    end_ms = BASE_MS + 12 * DAY
+    tape = _build_5m_and_4h_tape("BTCUSDT", start_ms=start_ms, end_ms=end_ms, warmup_4h=25)
+    engine = MultiHorizonReplayEngine(
+        SimulationConfig(start_ms=start_ms, end_ms=end_ms, quantity=D("1.0"))
+    )
+    replay = engine.replay(
+        [tape],
+        SimpleDonchianAtrBaseline,
+        horizon_bucket=SWING_MEDIUM,
+        allow_synthetic_unpartitioned=True,
+    )
+    assert replay.replay_fidelity == REPLAY_FIDELITY_BAR_MODELED == "BAR_MODELED_REPLAY"
+    assert replay.observed_cost_scientific_qualification is False
+    assert "5m OHLC bar-modeled fills" in replay.replay_fidelity_disclosure
+
+    summary = engine.replay_summary_dict(replay)
+    assert summary["replay_fidelity"] == "BAR_MODELED_REPLAY"
+    assert summary["observed_cost_scientific_qualification"] is False
+
+    perf = summarize_strategy_performance("DONCHIAN", replay)
+    assert perf["replay_fidelity"] == "BAR_MODELED_REPLAY"
+    assert perf["observed_cost_scientific_qualification"] is False
+
+    report = build_b2_attribution_report(
+        b2_result=replay,
+        simple_baseline_result=replay,
+        min_trades_for_conclusion=1,
+    )
+    assert report["replay_fidelity"] == "BAR_MODELED_REPLAY"
+    assert report["observed_cost_scientific_qualification"] is False
+    assert report["governance"]["replay_fidelity"] == "BAR_MODELED_REPLAY"
+    assert report["governance"]["observed_cost_scientific_qualification"] is False
+    md = render_attribution_markdown(report)
+    assert "BAR_MODELED_REPLAY" in md
+    assert "Observed-Cost Scientific Qualification: `False`" in md
+
+
+def test_t3_f03_attribution_compatibility_evidence_states_and_equal_weight_label():
+    """T3-F03: Enforce comparison compatibility, distinguish verified no-entry vs censored, label equal-weight blend."""
+    start_ms = BASE_MS + 10 * DAY
+    end_ms = BASE_MS + 12 * DAY
+    btc_tape = _build_5m_and_4h_tape("BTCUSDT", start_ms=start_ms, end_ms=end_ms, warmup_4h=25)
+    eth_tape = _build_5m_and_4h_tape("ETHUSDT", start_ms=start_ms, end_ms=end_ms, warmup_4h=25)
+
+    base_cfg = SimulationConfig(start_ms=start_ms, end_ms=end_ms, quantity=D("1.0"))
+    high_fee_cfg = SimulationConfig(
+        start_ms=start_ms,
+        end_ms=end_ms,
+        quantity=D("1.0"),
+        costs=CostModel(taker_fee=D("0.0010")),
+    )
+    risk_sized_cfg = SimulationConfig(
+        start_ms=start_ms,
+        end_ms=end_ms,
+        sizing_mode=FIXED_INITIAL_RISK,
+        target_risk_usdt=D("100"),
+    )
+    next_open_cfg = SimulationConfig(
+        start_ms=start_ms,
+        end_ms=end_ms,
+        quantity=D("1.0"),
+        execution_mode=NEXT_BAR_OPEN,
+    )
+
+    btc_res = Simulator(base_cfg).run([btc_tape], ZeroRReferenceStrategy)
+    eth_res = Simulator(base_cfg).run([eth_tape], ZeroRReferenceStrategy)
+    fee_res = Simulator(high_fee_cfg).run([btc_tape], ZeroRReferenceStrategy)
+    risk_res = Simulator(risk_sized_cfg).run([btc_tape], ZeroRReferenceStrategy)
+    open_res = Simulator(next_open_cfg).run([btc_tape], ZeroRReferenceStrategy)
+
+    # 1. BTCUSDT anchor vs ETHUSDT candidate -> INCOMPATIBLE_COMPARISON (and raises in strict mode).
+    comp_sym = compare_against_anchor(
+        anchor_id="B2_BTC", anchor_item=btc_res, candidate_id="CAND_ETH", candidate_item=eth_res
+    )
+    assert comp_sym["compatibility"]["compatible"] is False
+    assert "SYMBOL_UNIVERSE_MISMATCH" in comp_sym["compatibility"]["mismatch_reasons"]
+    assert "INPUT_COVERAGE_MISMATCH" in comp_sym["compatibility"]["mismatch_reasons"]
+    assert comp_sym["censoring_and_status"]["comparison_status"] == INCOMPATIBLE_COMPARISON
+    assert comp_sym["full_calendar_portfolio_contribution"]["valid_for_comparison"] is False
+    with pytest.raises(ResearchError, match=INCOMPATIBLE_COMPARISON):
+        compare_against_anchor(
+            anchor_id="B2_BTC",
+            anchor_item=btc_res,
+            candidate_id="CAND_ETH",
+            candidate_item=eth_res,
+            strict_compatibility=True,
+        )
+
+    # 2. Differing fee schedule, risk normalization, execution scenario, and manifest identity.
+    comp_fee = check_comparison_compatibility(btc_res, fee_res)
+    assert not comp_fee["compatible"] and "COST_POLICY_MISMATCH" in comp_fee["mismatch_reasons"]
+    comp_risk = check_comparison_compatibility(btc_res, risk_res)
+    assert not comp_risk["compatible"] and "RISK_NORMALIZATION_MISMATCH" in comp_risk["mismatch_reasons"]
+    comp_exec = check_comparison_compatibility(btc_res, open_res)
+    assert not comp_exec["compatible"] and "EXECUTION_SCENARIO_MISMATCH" in comp_exec["mismatch_reasons"]
+    comp_manifest = check_comparison_compatibility(
+        btc_res, btc_res, anchor_manifest_hash="a" * 64, candidate_manifest_hash="b" * 64
+    )
+    assert not comp_manifest["compatible"] and "DATASET_MANIFEST_MISMATCH" in comp_manifest["mismatch_reasons"]
+
+    # 3. Equal-weight daily-return combination explicitly labeled as non-joint replay.
+    comp_ok = compare_against_anchor(
+        anchor_id="B2", anchor_item=btc_res, candidate_id="ZERO_R", candidate_item=btc_res
+    )
+    assert comp_ok["compatibility"]["compatible"] is True
+    assert (
+        comp_ok["full_calendar_portfolio_contribution"]["combination_methodology"]
+        == COMBINATION_METHODOLOGY_LABEL
+        == "DIAGNOSTIC_EQUAL_WEIGHT_NOT_JOINT_PORTFOLIO_REPLAY"
+    )
+
+    # 4. Distinguish VERIFIED_NO_ENTRY vs UNAVAILABLE_OR_CENSORED_EVIDENCE.
+    verified_flat = summarize_strategy_performance("VERIFIED_FLAT", btc_res)
+    assert verified_flat["trade_count"] == 0
+    assert verified_flat["evidence_state"] == EVIDENCE_VERIFIED_NO_ENTRY
+
+    late_dec = end_ms - 2 * HOUR
+    late_intent = TradeIntent(
+        EntrySignal("cen-1", "BTCUSDT", late_dec, "LONG", "TREND", "UP", D("95"), D("105"), late_dec + HOUR),
+        ExitPlan(D("90"), (Target("TP1", D("110"), D("1.0")),), D("10"), 12 * HOUR),
+    )
+    censored_res = Simulator(base_cfg, censor_window_entries=True).run(
+        [btc_tape],
+        lambda: _ScheduledIntentStrategy("CENSORED", {("BTCUSDT", late_dec): late_intent}, {"5m": 1}),
+    )
+    censored_summary = summarize_strategy_performance("CENSORED", censored_res)
+    assert censored_summary["trade_count"] == 0
+    assert censored_summary["evidence_state"] == EVIDENCE_UNAVAILABLE_OR_CENSORED
+
+
+def test_t3_f04_baseline_identity_preserved_and_common_horizon_attribution():
+    """T3-F04: Preserve fixed 96h SIMPLE_DONCHIAN_ATR_BASELINE_V1 & isolate entry via common-horizon comparator."""
+    start_ms = BASE_MS + 10 * DAY
+    end_ms = BASE_MS + 14 * DAY
+    breakout_4h_close = start_ms + 4 * HOUR
+
+    def price_fn(close_ms: int):
+        if close_ms <= breakout_4h_close - FRAMES["5m"]:
+            return (D("100.0"), D("100.8"), D("99.2"), D("100.0"))
+        if close_ms == breakout_4h_close:
+            return (D("100.5"), D("103.5"), D("100.4"), D("103.0"))
+        if close_ms < breakout_4h_close + 8 * HOUR:
+            return (D("103.0"), D("103.2"), D("102.8"), D("103.0"))
+        return (D("103.0"), D("109.0"), D("102.9"), D("108.5"))
+
+    tape = _build_5m_and_4h_tape("BTCUSDT", start_ms=start_ms, end_ms=end_ms, warmup_4h=28, price_fn=price_fn)
+    cfg = SimulationConfig(start_ms=start_ms, end_ms=end_ms, quantity=D("1.0"))
+    engine = MultiHorizonReplayEngine(cfg)
+
+    # Fixed 96h baseline identity remains intact.
+    fixed_baseline = SimpleDonchianAtrBaseline()
+    assert fixed_baseline.spec.strategy_id == SIMPLE_DONCHIAN_ATR_BASELINE_ID
+    assert fixed_baseline.spec.parameters["locked_parameters"]["max_hold_hours"] == 96
+
+    # Common-horizon comparator uses distinct identity and matched INTRADAY 12h exit policy.
+    common_comp_factory = build_common_horizon_donchian_comparator(INTRADAY_STAGED_EXIT_V1)
+    common_comp = common_comp_factory()
+    assert isinstance(common_comp, CommonHorizonDonchianComparator)
+    assert common_comp.spec.strategy_id.startswith(DONCHIAN_ATR_COMMON_HORIZON_PREFIX)
+    assert common_comp.spec.strategy_id != SIMPLE_DONCHIAN_ATR_BASELINE_ID
+    assert common_comp.spec.parameters["parent_baseline_id"] == SIMPLE_DONCHIAN_ATR_BASELINE_ID
+    assert common_comp.spec.parameters["matched_max_hold_hours"] == 12
+
+    fixed_96h_replay = engine.replay(
+        [tape],
+        SimpleDonchianAtrBaseline,
+        horizon_bucket=SWING_MEDIUM,
+        allow_synthetic_unpartitioned=True,
+    )
+    common_12h_replay = engine.replay(
+        [tape],
+        common_comp_factory,
+        horizon_bucket=INTRADAY,
+        allow_synthetic_unpartitioned=True,
+    )
+
+    # Intraday 12h candidate using the exact same INTRADAY_STAGED_EXIT_V1 policy.
+    cand_plan = INTRADAY_STAGED_EXIT_V1.build_exit_plan(
+        ref_entry=D("103.00"), hard_stop=D("99.50"), risk_per_base=D("3.80"), sign=1
+    )
+    cand_intent = TradeIntent(
+        EntrySignal(
+            "intra-cand-1",
+            "BTCUSDT",
+            breakout_4h_close,
+            "LONG",
+            "TREND_INTRADAY",
+            "UP",
+            D("100.0"),
+            D("106.0"),
+            breakout_4h_close + 4 * HOUR,
+        ),
+        cand_plan,
+    )
+    intra_cand_replay = engine.replay(
+        [tape],
+        lambda: _ScheduledIntentStrategy(
+            "INTRADAY_CAND", {("BTCUSDT", breakout_4h_close): cand_intent}, {"15m": 20, "5m": 1}
+        ),
+        horizon_bucket=INTRADAY,
+        allow_synthetic_unpartitioned=True,
+    )
+
+    report = build_b2_attribution_report(
+        b2_result=intra_cand_replay,
+        simple_baseline_result=fixed_96h_replay,
+        candidates={"INTRADAY_CAND": intra_cand_replay},
+        common_horizon_comparators={"INTRADAY_CAND": common_12h_replay},
+        min_trades_for_conclusion=1,
+    )
+
+    # Comparing 12h candidate against fixed 96h Donchian baseline explicitly discloses horizon confounding.
+    vs_fixed = report["comparisons_vs_simple_baseline"]["INTRADAY_CAND"]
+    assert vs_fixed["horizon_attribution"]["horizon_matched"] is False
+    assert (
+        vs_fixed["horizon_attribution"]["horizon_confounding_status"]
+        == "HORIZON_CONFOUNDED_ENTRY_AND_EXIT_MIXED"
+    )
+
+    # Comparing 12h candidate against matched 12h CommonHorizonDonchianComparator isolates entry mechanism.
+    entry_iso = report["common_horizon_entry_attribution"]["INTRADAY_CAND"]
+    assert entry_iso["comparator_id"].startswith(DONCHIAN_ATR_COMMON_HORIZON_PREFIX)
+    iso_ha = entry_iso["comparison"]["horizon_attribution"]
+    assert iso_ha["horizon_matched"] is True
+    assert iso_ha["exit_structure_matched"] is True
+    assert iso_ha["horizon_confounding_status"] == "COMMON_HORIZON_ENTRY_ISOLATED"
+
+    md = render_attribution_markdown(report)
+    assert "Common-Horizon Entry-Mechanism Attribution" in md
+    assert "COMMON_HORIZON_ENTRY_ISOLATED" in md
+
 

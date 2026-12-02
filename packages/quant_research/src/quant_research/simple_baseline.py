@@ -33,6 +33,7 @@ from .interfaces import (
 from .records import MarketSlice, validate_symbol
 
 SIMPLE_DONCHIAN_ATR_BASELINE_ID = "SIMPLE_DONCHIAN_ATR_BASELINE_V1"
+DONCHIAN_ATR_COMMON_HORIZON_PREFIX = "SIMPLE_DONCHIAN_ATR_COMMON_HORIZON_V1"
 ZERO_R_REFERENCE_ID = "ZERO_R_NO_POSITION_REFERENCE_V1"
 SIMPLE_BASELINE_VERSION = "1"
 SIMPLE_BASELINE_SCHEMA = "QUANT_RESEARCH_SIMPLE_BASELINE_V1"
@@ -307,6 +308,208 @@ class SimpleDonchianAtrBaseline:
                 intent=intent,
             ),
         )
+
+
+class CommonHorizonDonchianComparator:
+    """Common-horizon / common-exit comparator isolating Donchian(20)+ATR(14) entry from exit horizon.
+
+    Preserves the locked 96h ``SIMPLE_DONCHIAN_ATR_BASELINE_V1`` as its own separate identity while
+    applying an explicitly supplied versioned ``StagedExitPolicy`` (e.g., INTRADAY 12h, SWING_SHORT
+    48h, or SWING_MEDIUM 120h) so entry-mechanism complexity can be isolated from exit/horizon diffs.
+    """
+
+    def __init__(
+        self,
+        exit_policy,
+        *,
+        instrument: InstrumentModel = DEFAULT_INSTRUMENT,
+        cost_model: CostModel = DEFAULT_SIMPLE_BASELINE_COSTS,
+    ):
+        required_attrs = (
+            "policy_id",
+            "version",
+            "horizon_bucket",
+            "max_hold_hours",
+            "policy_hash",
+            "build_exit_plan",
+            "trail_frame",
+            "trail_atr_period",
+            "trailing_activate_after",
+        )
+        if not all(hasattr(exit_policy, attr) for attr in required_attrs):
+            raise ResearchError("Expected a versioned StagedExitPolicy for common-horizon comparator")
+        if not isinstance(instrument, InstrumentModel):
+            raise ResearchError("Expected an InstrumentModel")
+        if not isinstance(cost_model, CostModel):
+            raise ResearchError("Expected a CostModel")
+
+        self.exit_policy = exit_policy
+        self.instrument = instrument
+        self.cost_model = cost_model
+        warmup = dict(LOCKED_WARMUP_BARS)
+        if exit_policy.trailing_activate_after is not None:
+            trail_frame = exit_policy.trail_frame
+            warmup[trail_frame] = max(
+                warmup.get(trail_frame, 0),
+                exit_policy.trail_atr_period + 2,
+            )
+        strategy_id = (
+            f"{DONCHIAN_ATR_COMMON_HORIZON_PREFIX}_"
+            f"{exit_policy.horizon_bucket}_{exit_policy.max_hold_hours}H_"
+            f"{exit_policy.policy_id}"
+        )
+        if strategy_id == SIMPLE_DONCHIAN_ATR_BASELINE_ID:
+            raise ResearchError("Common-horizon comparator must keep a distinct strategy_id")
+        self.spec = StrategySpec(
+            strategy_id=strategy_id,
+            version=SIMPLE_BASELINE_VERSION,
+            regime="DONCHIAN_4H_BREAKOUT_REGIME_V1",
+            factors=("DONCHIAN_20_CHANNEL_V1", "WILDER_ATR_14_4H_V1"),
+            entry="DONCHIAN_4H_CLOSE_BREAKOUT_ENTRY_V1",
+            exit=f"{exit_policy.policy_id}@v{exit_policy.version}",
+            parameters={
+                "schema_version": SIMPLE_BASELINE_SCHEMA,
+                "comparator_role": "COMMON_HORIZON_ENTRY_ISOLATION_COMPARATOR",
+                "parent_baseline_id": SIMPLE_DONCHIAN_ATR_BASELINE_ID,
+                "entry_signal_frame": LOCKED_SIGNAL_FRAME,
+                "donchian_lookback": LOCKED_DONCHIAN_LOOKBACK,
+                "atr_period": LOCKED_ATR_PERIOD,
+                "stop_atr_multiplier": LOCKED_STOP_ATR_MULTIPLIER,
+                "parameter_locked_entry": True,
+                "optimization_allowed": False,
+                "matched_horizon_bucket": exit_policy.horizon_bucket,
+                "matched_max_hold_hours": exit_policy.max_hold_hours,
+                "matched_exit_policy_id": exit_policy.policy_id,
+                "matched_exit_policy_hash": exit_policy.policy_hash,
+                "cost_model": self.cost_model,
+                "instrument": self.instrument,
+                "warmup_bars": warmup,
+            },
+            warmup_bars=warmup,
+        )
+
+    def reset(self, symbol: str) -> None:
+        validate_symbol(symbol)
+
+    def accepts_decision_time(self, decision_ms: int) -> bool:
+        return timestamp(decision_ms) % FRAMES[LOCKED_SIGNAL_FRAME] == 0
+
+    @exact
+    def evaluate(self, market: MarketSlice) -> tuple[Decision, ...]:
+        now = market.decision_ms
+        if not self.accepts_decision_time(now):
+            return ()
+
+        def rejected(reason: str) -> tuple[Decision, ...]:
+            return (Decision(market.symbol, now, "FILTER_REJECTED", (reason,)),)
+
+        if issue := _validate_contiguous_frame(
+            market, LOCKED_SIGNAL_FRAME, LOCKED_WARMUP_BARS[LOCKED_SIGNAL_FRAME]
+        ):
+            return rejected(issue)
+        if issue := _validate_funding_history(market, LOCKED_WARMUP_BARS["funding"]):
+            return rejected(issue)
+
+        bars = market.bars[LOCKED_SIGNAL_FRAME]
+        current = bars[-1]
+        prior = bars[-(LOCKED_DONCHIAN_LOOKBACK + 1) : -1]
+        channel_high = max(bar.high for bar in prior)
+        channel_low = min(bar.low for bar in prior)
+
+        if current.close > channel_high:
+            direction, sign, regime = "LONG", 1, "BREAKOUT_UP"
+        elif current.close < channel_low:
+            direction, sign, regime = "SHORT", -1, "BREAKOUT_DOWN"
+        else:
+            return (Decision(market.symbol, now, "NO_BREAKOUT", ("INSIDE_DONCHIAN_CHANNEL",)),)
+
+        atr_values = atr_series(bars[-LOCKED_WARMUP_BARS[LOCKED_SIGNAL_FRAME] :], LOCKED_ATR_PERIOD)
+        atr = atr_values[-1]
+        if atr <= 0:
+            return rejected("NON_POSITIVE_ATR")
+
+        tick = self.instrument.tick
+        ref_entry = current.close
+        raw_stop = ref_entry - sign * LOCKED_STOP_ATR_MULTIPLIER * atr
+        hard_stop = round_grid(raw_stop, tick, up=(sign < 0))
+        if hard_stop <= 0 or sign * (ref_entry - hard_stop) <= 0:
+            return rejected("INVALID_STOP_GEOMETRY")
+
+        recent_funding = tuple(row.rate for row in market.funding[-LOCKED_WARMUP_BARS["funding"] :])
+        risk_per_base = _conservative_unit_risk(
+            ref_entry=ref_entry,
+            hard_stop=hard_stop,
+            sign=sign,
+            costs=self.cost_model,
+            funding_rates=recent_funding,
+            max_hold_hours=self.exit_policy.max_hold_hours,
+        )
+        if risk_per_base <= 0:
+            return rejected("NON_POSITIVE_RISK_PER_BASE")
+
+        entry_low = round_grid(ref_entry * (D(1) - LOCKED_ENTRY_BAND_BPS / BPS), tick, up=False)
+        entry_high = round_grid(ref_entry * (D(1) + LOCKED_ENTRY_BAND_BPS / BPS), tick, up=True)
+        if entry_low <= 0:
+            return rejected("INVALID_ENTRY_BAND")
+
+        exit_plan = self.exit_policy.build_exit_plan(
+            ref_entry=ref_entry,
+            hard_stop=hard_stop,
+            risk_per_base=risk_per_base,
+            sign=sign,
+            tick=tick,
+        )
+        signal_id = digest(
+            [
+                self.spec.strategy_id,
+                market.symbol,
+                direction,
+                now,
+                format(channel_high, "f"),
+                format(channel_low, "f"),
+                self.exit_policy.policy_hash,
+            ]
+        )
+        entry = EntrySignal(
+            signal_id=signal_id,
+            symbol=market.symbol,
+            decision_ms=now,
+            direction=direction,
+            family="TREND_DONCHIAN_COMMON_HORIZON",
+            regime=regime,
+            entry_low=entry_low,
+            entry_high=entry_high,
+            expires_ms=now + LOCKED_ENTRY_EXPIRY_HOURS * HOUR,
+        )
+        intent = TradeIntent(entry, exit_plan, entry_invalidation_price=hard_stop)
+        return (
+            Decision(
+                symbol=market.symbol,
+                decision_ms=now,
+                code="EXECUTABLE",
+                reasons=("DONCHIAN_4H_COMMON_HORIZON_COMPARATOR_V1",),
+                episode_id=signal_id,
+                intent=intent,
+            ),
+        )
+
+
+def build_common_horizon_donchian_comparator(
+    exit_policy,
+    *,
+    instrument: InstrumentModel = DEFAULT_INSTRUMENT,
+    cost_model: CostModel = DEFAULT_SIMPLE_BASELINE_COSTS,
+):
+    """Return a zero-arg strategy factory for a common-horizon Donchian+ATR comparator."""
+    # Validate eagerly so invalid policies fail before replay starts.
+    CommonHorizonDonchianComparator(exit_policy, instrument=instrument, cost_model=cost_model)
+
+    def _factory() -> CommonHorizonDonchianComparator:
+        return CommonHorizonDonchianComparator(
+            exit_policy, instrument=instrument, cost_model=cost_model
+        )
+
+    return _factory
 
 
 class ZeroRReferenceStrategy:

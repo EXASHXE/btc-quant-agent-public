@@ -1,4 +1,4 @@
-"""Multi-horizon common observed-cost replay engine composing costs, funding, simulator & validation."""
+"""Multi-horizon BAR_MODELED_REPLAY engine composing costs, funding, simulator & validation."""
 
 from __future__ import annotations
 
@@ -16,8 +16,10 @@ from ._common import (
     ResearchError,
     decimal,
     digest,
+    digest_text,
     exact,
     jsonable,
+    timestamp,
 )
 from .causal import round_grid
 from .costs import CostModel, fill
@@ -29,6 +31,16 @@ from .validation import SplitConfig, ValidationPlan, guard_research_window, spli
 MULTI_HORIZON_REPLAY_SCHEMA = "QUANT_RESEARCH_MULTI_HORIZON_REPLAY_V1"
 STAGED_EXIT_POLICY_SCHEMA = "QUANT_RESEARCH_STAGED_EXIT_POLICY_V1"
 HORIZON_SPLIT_SCHEMA = "QUANT_RESEARCH_HORIZON_SPLIT_V1"
+PARTITION_BINDING_SCHEMA = "QUANT_RESEARCH_PARTITION_BINDING_V1"
+
+REPLAY_FIDELITY_BAR_MODELED = "BAR_MODELED_REPLAY"
+REPLAY_FIDELITY_DISCLOSURE = (
+    "5m OHLC bar-modeled fills, fixed maker/taker fee and adverse bps slippage schedule, "
+    "and archived/proxy 8h funding marks. Does not constitute L2 orderbook/trade-sequence "
+    "observed-cost execution (separately deferred) or observed-cost scientific qualification."
+)
+REPLAY_QUALIFICATION_PARTITIONED = "PARTITIONED_DEV_WF_BOUND"
+REPLAY_QUALIFICATION_SYNTHETIC = "SYNTHETIC_NON_QUALIFYING"
 
 INTRADAY = "INTRADAY"
 SWING_SHORT = "SWING_SHORT"
@@ -134,11 +146,19 @@ class HorizonValidationPlan:
     purge_hours: int
     embargo_hours: int
     plan: ValidationPlan
+    dataset_manifest_hash: str | None = None
+    strategy_spec_hash: str | None = None
+    execution_delay_ms: int = 0
     schema_version: str = HORIZON_SPLIT_SCHEMA
 
     def __post_init__(self):
         spec = get_horizon_spec(self.horizon_bucket)
         required_hours = max(spec.max_hold_hours, self.required_max_hold_hours)
+        timestamp(self.execution_delay_ms)
+        if self.dataset_manifest_hash is not None:
+            digest_text(self.dataset_manifest_hash)
+        if self.strategy_spec_hash is not None:
+            digest_text(self.strategy_spec_hash)
         if self.purge_hours < required_hours or self.embargo_hours < required_hours:
             raise ResearchError(
                 f"Horizon {self.horizon_bucket} requires purge & embargo >= {required_hours}h "
@@ -148,6 +168,7 @@ class HorizonValidationPlan:
             self.plan,
             horizon_bucket=self.horizon_bucket,
             max_hold_hours=required_hours,
+            execution_delay_ms=self.execution_delay_ms,
         )
 
     @property
@@ -155,25 +176,50 @@ class HorizonValidationPlan:
         return self.plan.split_id
 
 
+@dataclass(frozen=True, slots=True)
+class PartitionBinding:
+    """Pre-simulation binding of a replay window to a permitted DEV/WF ValidationPlan partition."""
+
+    partition: str
+    selected_window_start_ms: int
+    selected_window_end_ms: int
+    simulation_start_ms: int
+    simulation_end_ms: int
+    split_id: str
+    dataset_manifest_hash: str
+    strategy_spec_hash: str
+    horizon_bucket: str
+    required_max_hold_hours: int
+    execution_delay_ms: int
+    holdout_seal: str
+    final_holdout_status: str = "SEALED"
+    qualification_status: str = REPLAY_QUALIFICATION_PARTITIONED
+    schema_version: str = PARTITION_BINDING_SCHEMA
+
+
 def assert_horizon_purge_embargo(
     plan: ValidationPlan,
     *,
     horizon_bucket: str,
     max_hold_hours: int | None = None,
+    execution_delay_ms: int = 0,
 ) -> None:
-    """Verify a ValidationPlan satisfies horizon-matched purge & embargo >= max_holding_hours."""
+    """Verify a ValidationPlan satisfies horizon-matched purge & embargo >= horizon + execution_delay."""
     spec = get_horizon_spec(horizon_bucket)
+    timestamp(execution_delay_ms)
     required_hours = max(spec.max_hold_hours, max_hold_hours or 0)
-    required_ms = required_hours * HOUR
+    required_ms = required_hours * HOUR + execution_delay_ms
     if plan.config.purge_ms < required_ms:
         raise ResearchError(
-            f"Purge {plan.config.purge_ms // HOUR}h is smaller than required {required_hours}h "
-            f"for {horizon_bucket}; intraday purge assumptions cannot be inherited"
+            f"Purge {plan.config.purge_ms // HOUR}h ({plan.config.purge_ms}ms) is smaller than "
+            f"required {required_hours}h + {execution_delay_ms}ms execution delay for "
+            f"{horizon_bucket}; intraday purge assumptions cannot be inherited"
         )
     if plan.config.embargo_ms < required_ms:
         raise ResearchError(
-            f"Embargo {plan.config.embargo_ms // HOUR}h is smaller than required {required_hours}h "
-            f"for {horizon_bucket}; intraday embargo assumptions cannot be inherited"
+            f"Embargo {plan.config.embargo_ms // HOUR}h ({plan.config.embargo_ms}ms) is smaller than "
+            f"required {required_hours}h + {execution_delay_ms}ms execution delay for "
+            f"{horizon_bucket}; intraday embargo assumptions cannot be inherited"
         )
     ordered_dev = (plan.train, *plan.walk_forward)
     for earlier, later in pairwise(ordered_dev):
@@ -181,6 +227,100 @@ def assert_horizon_purge_embargo(
             raise ResearchError("Adjacent development windows violate horizon purge + embargo gap")
     if plan.final_holdout.start_ms - ordered_dev[-1].end_ms < required_ms:
         raise ResearchError("Final holdout boundary violates horizon purge requirement")
+
+
+def bind_validation_plan_to_replay(
+    *,
+    validation_plan: HorizonValidationPlan,
+    partition: str | None,
+    config: SimulationConfig,
+    horizon_bucket: str,
+    dataset_manifest_hash: str | None,
+    actual_spec_hash: str,
+    expected_spec_hash: str | None = None,
+    label_horizon_hours: int | None = None,
+) -> PartitionBinding:
+    """Enforce chronological, partition, manifest, spec, and horizon binding BEFORE simulation."""
+    if not isinstance(validation_plan, HorizonValidationPlan):
+        raise ResearchError("Expected a HorizonValidationPlan")
+    if not partition or not isinstance(partition, str):
+        raise ResearchError("Explicit permitted DEV/WF partition name is required when binding a ValidationPlan")
+    if validation_plan.horizon_bucket != horizon_bucket:
+        raise ResearchError(
+            f"Validation plan horizon {validation_plan.horizon_bucket} != {horizon_bucket}"
+        )
+
+    effective_manifest = dataset_manifest_hash or validation_plan.dataset_manifest_hash
+    if effective_manifest is None:
+        raise ResearchError("dataset_manifest_hash is required to bind a ValidationPlan to replay")
+    digest_text(effective_manifest)
+    if (
+        validation_plan.dataset_manifest_hash is not None
+        and validation_plan.dataset_manifest_hash != effective_manifest
+    ):
+        raise ResearchError(
+            "Dataset manifest hash mismatch between ValidationPlan and replay call"
+        )
+
+    digest_text(actual_spec_hash)
+    if expected_spec_hash is not None:
+        digest_text(expected_spec_hash)
+        if actual_spec_hash != expected_spec_hash:
+            raise ResearchError("Strategy spec hash mismatch against expected_spec_hash")
+    if (
+        validation_plan.strategy_spec_hash is not None
+        and validation_plan.strategy_spec_hash != actual_spec_hash
+    ):
+        raise ResearchError(
+            "Strategy spec hash mismatch between ValidationPlan and replayed strategy"
+        )
+
+    spec = get_horizon_spec(horizon_bucket)
+    if label_horizon_hours is not None and (
+        type(label_horizon_hours) is not int or label_horizon_hours <= 0
+    ):
+        raise ResearchError("label_horizon_hours must be a positive integer when provided")
+    required_hours = max(
+        spec.max_hold_hours,
+        validation_plan.required_max_hold_hours,
+        label_horizon_hours or 0,
+    )
+    execution_delay_ms = config.entry_delay_bars * FRAMES["5m"]
+    assert_horizon_purge_embargo(
+        validation_plan.plan,
+        horizon_bucket=horizon_bucket,
+        max_hold_hours=required_hours,
+        execution_delay_ms=execution_delay_ms,
+    )
+
+    # Fails closed for final_holdout / final-holdout and unknown partition names.
+    selected = validation_plan.plan.select(partition)
+    holdout = validation_plan.plan.final_holdout
+    if config.start_ms < holdout.end_ms and config.end_ms > holdout.start_ms:
+        raise ResearchError("Simulation window overlaps the sealed final holdout of ValidationPlan")
+    if config.start_ms < selected.start_ms or config.end_ms > selected.end_ms:
+        raise ResearchError(
+            f"Simulation window [{config.start_ms}, {config.end_ms}] lies outside permitted "
+            f"ValidationPlan partition '{partition}' [{selected.start_ms}, {selected.end_ms}]"
+        )
+
+    sealed = validation_plan.plan.sealed_metadata(effective_manifest, actual_spec_hash, partition)
+    return PartitionBinding(
+        partition=partition,
+        selected_window_start_ms=selected.start_ms,
+        selected_window_end_ms=selected.end_ms,
+        simulation_start_ms=config.start_ms,
+        simulation_end_ms=config.end_ms,
+        split_id=validation_plan.split_id,
+        dataset_manifest_hash=effective_manifest,
+        strategy_spec_hash=actual_spec_hash,
+        horizon_bucket=horizon_bucket,
+        required_max_hold_hours=required_hours,
+        execution_delay_ms=execution_delay_ms,
+        holdout_seal=sealed["holdout_seal"],
+        final_holdout_status=sealed["final_holdout_status"],
+        qualification_status=REPLAY_QUALIFICATION_PARTITIONED,
+    )
 
 
 def build_horizon_validation_plan(
@@ -195,20 +335,26 @@ def build_horizon_validation_plan(
     max_hold_hours: int | None = None,
     purge_hours: int | None = None,
     embargo_hours: int | None = None,
+    dataset_manifest_hash: str | None = None,
+    strategy_spec_hash: str | None = None,
+    execution_delay_ms: int = 0,
 ) -> HorizonValidationPlan:
-    """Build a chronological ValidationPlan with purge and embargo >= max_holding_hours."""
+    """Build a chronological ValidationPlan with purge and embargo >= max_holding_hours + delay."""
     spec = get_horizon_spec(horizon_bucket)
+    timestamp(execution_delay_ms)
     required_hours = max(spec.max_hold_hours, max_hold_hours or 0)
-    effective_purge_hours = required_hours if purge_hours is None else purge_hours
-    effective_embargo_hours = required_hours if embargo_hours is None else embargo_hours
+    delay_hours_ceil = (execution_delay_ms + HOUR - 1) // HOUR if execution_delay_ms else 0
+    min_required_hours = required_hours + delay_hours_ceil
+    effective_purge_hours = min_required_hours if purge_hours is None else purge_hours
+    effective_embargo_hours = min_required_hours if embargo_hours is None else embargo_hours
     if (
         type(effective_purge_hours) is not int
         or type(effective_embargo_hours) is not int
-        or effective_purge_hours < required_hours
-        or effective_embargo_hours < required_hours
+        or effective_purge_hours < min_required_hours
+        or effective_embargo_hours < min_required_hours
     ):
         raise ResearchError(
-            f"Horizon {horizon_bucket} requires integer purge_hours and embargo_hours >= {required_hours}h"
+            f"Horizon {horizon_bucket} requires integer purge_hours and embargo_hours >= {min_required_hours}h"
         )
     purge_ms = effective_purge_hours * HOUR
     embargo_ms = effective_embargo_hours * HOUR
@@ -240,6 +386,9 @@ def build_horizon_validation_plan(
         purge_hours=effective_purge_hours,
         embargo_hours=effective_embargo_hours,
         plan=plan,
+        dataset_manifest_hash=dataset_manifest_hash,
+        strategy_spec_hash=strategy_spec_hash,
+        execution_delay_ms=execution_delay_ms,
     )
 
 
@@ -738,7 +887,7 @@ def run_fixed_episode_friction_stress(
 
 @dataclass(frozen=True, slots=True)
 class MultiHorizonReplayResult:
-    """Unified observed-cost replay output for one strategy & horizon bucket."""
+    """Bar-modeled multi-horizon replay output for one strategy & horizon bucket (non-qualifying)."""
 
     strategy_id: str
     horizon_bucket: str
@@ -750,12 +899,27 @@ class MultiHorizonReplayResult:
     exit_breakdown: dict[str, int]
     friction_stress: MappingProxyType
     validation_plan: HorizonValidationPlan | None = None
+    partition_binding: PartitionBinding | None = None
+    qualification_status: str = REPLAY_QUALIFICATION_SYNTHETIC
+    dataset_manifest_hash: str | None = None
+    replay_fidelity: str = REPLAY_FIDELITY_BAR_MODELED
+    replay_fidelity_disclosure: str = REPLAY_FIDELITY_DISCLOSURE
+    observed_cost_scientific_qualification: bool = False
     schema_version: str = MULTI_HORIZON_REPLAY_SCHEMA
     report_hash: str = field(init=False)
 
     def __post_init__(self):
+        if self.replay_fidelity != REPLAY_FIDELITY_BAR_MODELED:
+            raise ResearchError("MultiHorizonReplayResult fidelity must be BAR_MODELED_REPLAY")
+        if self.observed_cost_scientific_qualification is not False:
+            raise ResearchError("BAR_MODELED_REPLAY cannot claim observed-cost scientific qualification")
         payload = {
             "schema_version": self.schema_version,
+            "replay_fidelity": self.replay_fidelity,
+            "observed_cost_scientific_qualification": self.observed_cost_scientific_qualification,
+            "qualification_status": self.qualification_status,
+            "dataset_manifest_hash": self.dataset_manifest_hash,
+            "partition_binding": self.partition_binding,
             "strategy_id": self.strategy_id,
             "horizon_bucket": self.horizon_bucket,
             "spec_hash": self.baseline_result.spec_hash,
@@ -791,7 +955,9 @@ def _validate_intents_against_horizon(
 
 
 class MultiHorizonReplayEngine:
-    """Common observed-cost replay engine spanning INTRADAY, SWING_SHORT, and SWING_MEDIUM."""
+    """Bar-modeled multi-horizon replay engine (BAR_MODELED_REPLAY) for INTRADAY/SWING_SHORT/SWING_MEDIUM."""
+
+    replay_fidelity = REPLAY_FIDELITY_BAR_MODELED
 
     def __init__(
         self,
@@ -815,26 +981,62 @@ class MultiHorizonReplayEngine:
         *,
         horizon_bucket: str,
         validation_plan: HorizonValidationPlan | None = None,
+        partition: str | None = None,
+        dataset_manifest_hash: str | None = None,
+        expected_spec_hash: str | None = None,
+        label_horizon_hours: int | None = None,
+        allow_synthetic_unpartitioned: bool = False,
         enforce_horizon_bounds: bool = True,
         prepared=None,
     ) -> MultiHorizonReplayResult:
-        """Replay a strategy under unified observed costs, funding reconciliation, and 1x/1.5x/2x stress."""
+        """Replay a strategy under BAR_MODELED_REPLAY with pre-simulation ValidationPlan binding."""
         horizon_spec = get_horizon_spec(horizon_bucket)
-        if validation_plan is not None:
-            if validation_plan.horizon_bucket != horizon_bucket:
-                raise ResearchError(
-                    f"Validation plan horizon {validation_plan.horizon_bucket} != {horizon_bucket}"
-                )
-            assert_horizon_purge_embargo(
-                validation_plan.plan,
-                horizon_bucket=horizon_bucket,
-                max_hold_hours=horizon_spec.max_hold_hours,
-            )
-
         sample_strategy = strategy_factory() if strategy_factory is not None else None
+        if sample_strategy is None and prepared is None:
+            raise ResearchError("Provide either strategy_factory or prepared signals")
+        actual_spec_hash = (
+            sample_strategy.spec.spec_hash if sample_strategy is not None else prepared.spec_hash
+        )
+        if (
+            sample_strategy is not None
+            and prepared is not None
+            and sample_strategy.spec.spec_hash != prepared.spec_hash
+        ):
+            raise ResearchError("Prepared signals spec_hash differs from strategy_factory spec_hash")
         strategy_id = (
             sample_strategy.spec.strategy_id if sample_strategy is not None else "PREPARED_STRATEGY"
         )
+
+        # T3-F01: Strictly enforce chronological & metadata ValidationPlan binding BEFORE simulation.
+        partition_binding: PartitionBinding | None = None
+        if validation_plan is not None:
+            partition_binding = bind_validation_plan_to_replay(
+                validation_plan=validation_plan,
+                partition=partition,
+                config=self.config,
+                horizon_bucket=horizon_bucket,
+                dataset_manifest_hash=dataset_manifest_hash,
+                actual_spec_hash=actual_spec_hash,
+                expected_spec_hash=expected_spec_hash,
+                label_horizon_hours=label_horizon_hours,
+            )
+            qualification_status = partition_binding.qualification_status
+            bound_manifest_hash = partition_binding.dataset_manifest_hash
+        else:
+            if not allow_synthetic_unpartitioned:
+                raise ResearchError(
+                    "Replay requires a bound HorizonValidationPlan, partition, and dataset_manifest_hash; "
+                    "pass allow_synthetic_unpartitioned=True only for SYNTHETIC_NON_QUALIFYING runs"
+                )
+            if dataset_manifest_hash is not None:
+                digest_text(dataset_manifest_hash)
+            if expected_spec_hash is not None:
+                digest_text(expected_spec_hash)
+                if actual_spec_hash != expected_spec_hash:
+                    raise ResearchError("Strategy spec hash mismatch against expected_spec_hash")
+            qualification_status = REPLAY_QUALIFICATION_SYNTHETIC
+            bound_manifest_hash = dataset_manifest_hash
+
         simulator = Simulator(self.config, censor_window_entries=self.censor_window_entries)
         result = simulator.run(tapes, strategy_factory=strategy_factory, prepared=prepared)
 
@@ -876,6 +1078,12 @@ class MultiHorizonReplayEngine:
             exit_breakdown=exit_breakdown,
             friction_stress=MappingProxyType(stress),
             validation_plan=validation_plan,
+            partition_binding=partition_binding,
+            qualification_status=qualification_status,
+            dataset_manifest_hash=bound_manifest_hash,
+            replay_fidelity=REPLAY_FIDELITY_BAR_MODELED,
+            replay_fidelity_disclosure=REPLAY_FIDELITY_DISCLOSURE,
+            observed_cost_scientific_qualification=False,
         )
 
     def replay_summary_dict(self, replay_result: MultiHorizonReplayResult) -> dict:
@@ -884,6 +1092,13 @@ class MultiHorizonReplayEngine:
             {
                 "schema_version": replay_result.schema_version,
                 "report_hash": replay_result.report_hash,
+                "replay_fidelity": replay_result.replay_fidelity,
+                "replay_fidelity_disclosure": replay_result.replay_fidelity_disclosure,
+                "observed_cost_scientific_qualification": (
+                    replay_result.observed_cost_scientific_qualification
+                ),
+                "qualification_status": replay_result.qualification_status,
+                "dataset_manifest_hash": replay_result.dataset_manifest_hash,
                 "strategy_id": replay_result.strategy_id,
                 "spec_hash": replay_result.baseline_result.spec_hash,
                 "horizon_bucket": replay_result.horizon_bucket,
@@ -910,6 +1125,7 @@ class MultiHorizonReplayEngine:
                     }
                     for label, row in replay_result.friction_stress.items()
                 },
+                "partition_binding": replay_result.partition_binding,
                 "validation": (
                     None
                     if replay_result.validation_plan is None
