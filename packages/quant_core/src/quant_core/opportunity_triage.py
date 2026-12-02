@@ -803,6 +803,22 @@ class CandidateOpportunityV2:
         if self.episode_dedupe_key != expected_dedupe:
             raise ValueError("OPPORTUNITY_V2_DEDUPE_KEY_MISMATCH")
 
+    def advisory_assessment(self) -> OpportunityAssessmentV1:
+        """Project the existing ranked facts into the Hermes V2 assessment contract."""
+        return _make_assessment(
+            sample_id=self.sample_id,
+            symbol=self.symbol,
+            tick_utc=self.tick_utc,
+            source_card_id=self.source_card_id,
+            market_status=self.market_status,
+            admitted=self.admitted,
+            admission_reasons=self.admission_reasons,
+            soft_score=self.soft_score,
+            rank=self.rank,
+            rr_net_of_cost=self.rr_net_of_cost,
+            evidence_refs=self.evidence_refs,
+        )
+
     @property
     def identity_tuple(self) -> tuple[str, HorizonLane, str, Literal["LONG", "SHORT"], str, str]:
         return (

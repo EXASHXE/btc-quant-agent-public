@@ -92,7 +92,7 @@ REQUIRED_APPROVAL_KEYS = frozenset({
 })
 OPTIONAL_APPROVAL_KEYS = frozenset({"schema", "approved_by", "approved_at_utc", "note"})
 CONFIG_KEYS = frozenset({"transport_profile", "funding_weight_policy", "budget"})
-OPTIONAL_CONFIG_KEYS = frozenset({"symbols", "event_bus", "event_advisory", "layer2"})
+OPTIONAL_CONFIG_KEYS = frozenset({"symbols", "event_bus", "event_advisory", "layer2", "owner_advisory"})
 
 
 CARD_ID = re.compile(r"[0-9a-f]{64}")
@@ -898,10 +898,12 @@ def verify_runtime_release(manifest_path, manifest_pin):
     script_dir = Path(__file__).resolve().parent
     scripts = ("run_radar.py", "cadence_policy.py", "preflight_radar.py", "run_analysis.py")
     profile = manifest.get("release_profile")
-    if profile in ("G2_NATIVE_DAILY_USE", "G25_DAILY_USE_UX"):
+    if profile in ("G2_NATIVE_DAILY_USE", "G25_DAILY_USE_UX", "V13_MULTI_HORIZON_ADVISORY"):
         scripts += ("run_guardian.py", "run_feishu_ingress.py")
-    if profile == "G25_DAILY_USE_UX":
+    if profile in ("G25_DAILY_USE_UX", "V13_MULTI_HORIZON_ADVISORY"):
         scripts += ("bootstrap_daily_use.py",)
+    if profile == "V13_MULTI_HORIZON_ADVISORY":
+        scripts += ("horizon_advisory.py",)
     pins = manifest["python_payloads"]
     if not all(any(key.startswith(name + "/") for key in pins)
                for name in ("quant_core", "quant_agent_bridge", "quant_research", "quant_transport")):
@@ -1335,7 +1337,8 @@ def _produce_s9(activation, *, tick, symbols, initial, revalidate, now):
 
 
 def _run_event_advisory(bus, policy, root, reader, allowed_cards, universe, *,
-                        authorized, clock_ms, account_provider=None, events=(), tick=None):
+                        authorized, clock_ms, account_provider=None, events=(), tick=None,
+                        horizon_cards=None, horizon_contexts=None):
     from quant_agent_bridge.context_reader import read_card_context
     from quant_agent_bridge.event_advisory import FixtureAdvisoryBackend, FixtureAdvisoryV2Backend
     from quant_agent_bridge.event_llm_gate import EventAdvisoryGate
@@ -1343,7 +1346,12 @@ def _run_event_advisory(bus, policy, root, reader, allowed_cards, universe, *,
     from quant_core.collector import GENUINE
     from quant_core.opportunity_triage import TriageCandidate, triage_opportunities
 
+    horizon_cards = horizon_cards or {}
+    horizon_contexts = horizon_contexts or {}
+
     def load_card(event):
+        if event.source_card_id in horizon_contexts:
+            return horizon_cards[event.source_card_id]
         if event.source_lane != GENUINE or event.source_card_id not in allowed_cards or event.symbol not in universe:
             raise ValueError("EVENT_CARD_OUTSIDE_APPROVAL")
         card = reader.card(event.source_card_id)
@@ -1359,7 +1367,8 @@ def _run_event_advisory(bus, policy, root, reader, allowed_cards, universe, *,
                    if policy.native_provider is not None else FixtureAdvisoryV2Backend())
         candidates = {}
         for event in events:
-            if event.market_status in ("WATCH", "EXECUTABLE") and event.source_card_id not in candidates:
+            if (event.market_status in ("WATCH", "EXECUTABLE")
+                    and event.source_card_id not in candidates and event.source_card_id not in horizon_contexts):
                 card, context = load_card(event)
                 candidates[event.source_card_id] = TriageCandidate(card, context)
         if candidates:
@@ -1372,7 +1381,9 @@ def _run_event_advisory(bus, policy, root, reader, allowed_cards, universe, *,
         if policy.advisory_version == "v2":
             outcome = gate.run_one_v2(
                 clock_ms=clock_ms, load_card=load_card, authorized=authorized,
-                load_context=lambda event, *_: {"assessment": assessments.get(event.source_card_id)},
+                load_context=lambda event, *_: horizon_contexts.get(
+                    event.source_card_id, {"assessment": assessments.get(event.source_card_id)},
+                ),
             )
         else:
             outcome = gate.run_one(clock_ms=clock_ms, load_card=load_card, authorized=authorized)
@@ -1873,7 +1884,16 @@ def _run_v2(
         if event_policy.enabled:
             telemetry["bus_metrics"] = (None, None, None)
         advisory_policy = EventAdvisoryPolicy.parse(config.get("event_advisory", {}))
+        horizon_cards, horizon_contexts = {}, {}
         if event_policy.enabled:
+            class AccountReadClock:
+                def sample(self):
+                    return Sample(int(now_fn().timestamp() * 1000), SystemClock().sample().mono_ms)
+
+            account_provider = layer2_account_provider(
+                root / "account_context.sqlite", Layer2Policy.parse(config.get("layer2", {})),
+                clock=AccountReadClock(), symbols=universe,
+            )
             try:
                 if approve() != initial:
                     raise ApprovalError("V2 event bus binding changed")
@@ -1885,6 +1905,24 @@ def _run_v2(
                         )):
                     raise ApprovalError("V2_EVENT_PUBLICATION_BINDING")
                 events = scan_candidate_events(root, cards, previous, tick_ms=tick, symbols=universe)
+                if not field and activation is None and "owner_advisory" in config:
+                    try:
+                        horizon = load_sibling("horizon_advisory")
+                        owner, terms = horizon.parse_owner_advisory(config["owner_advisory"], universe)
+                        advisory_ms = int(now_fn().timestamp() * 1000)
+                        if horizon.active_owner_grant(owner, advisory_ms) and approve() == initial:
+                            account = account_provider.read_snapshot() if hasattr(account_provider, "read_snapshot") else None
+                            summary_horizon, horizon_cards, horizon_contexts, horizon_events = horizon.plan_horizon_advisories(
+                                state_dir, root, ledger, cards, source, policy=owner, terms=terms,
+                                account=account, tick=tick, now_ms=advisory_ms,
+                                max_events=advisory_policy.max_events_per_cycle,
+                            )
+                            result["multi_horizon_advisory"] = summary_horizon
+                            events = (*events, *horizon_events)
+                    except (OSError, RuntimeError, ValueError, KeyError, sqlite3.Error) as exc:
+                        result["multi_horizon_advisory_error"] = getattr(exc, "code", type(exc).__name__)
+                if horizon_contexts and approve() != initial:
+                    raise ApprovalError("V13_ADVISORY_APPROVAL_CHANGED")
                 bus = EventBus(root / "candidate_events.sqlite", event_policy)
                 telemetry["queue"] = bus
                 result["candidate_events"] = bus.publish(events, now_ms=int(now_fn().timestamp() * 1000))
@@ -1901,19 +1939,12 @@ def _run_v2(
                     try:
                         allowed_cards = set(card_ids) | {card["card_id"] for card in previous}
 
-                        class AccountReadClock:
-                            def sample(self):
-                                return Sample(int(now_fn().timestamp() * 1000), SystemClock().sample().mono_ms)
-
-                        account_provider = layer2_account_provider(
-                            root / "account_context.sqlite", Layer2Policy.parse(config.get("layer2", {})),
-                            clock=AccountReadClock(), symbols=universe,
-                        )
                         key = "event_advisory_native" if native else "event_advisory_dry_run"
                         result[key] = _run_event_advisory(
                             bus, advisory_policy, root, reader, allowed_cards, universe,
                             authorized=authorize_advisory, clock_ms=lambda: int(now_fn().timestamp() * 1000),
                             account_provider=account_provider, events=events, tick=tick,
+                            horizon_cards=horizon_cards, horizon_contexts=horizon_contexts,
                         )
                     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                         result["event_advisory_error"] = getattr(exc, "code", type(exc).__name__)
@@ -1949,6 +1980,39 @@ def _run_v2(
                 result["delivery"], max_age_seconds=advisory_policy.max_event_age_seconds,
                 clock_ms=lambda: int(now_fn().timestamp() * 1000),
             )
+        if horizon_contexts and native_receipts:
+            from quant_agent_bridge.event_advisory import validate_event_advisory_v2
+            from quant_agent_bridge.facade import AgentFacade
+            from quant_agent_bridge.feishu_sender import FeishuSender
+            from quant_core.monitoring_contracts import utc_milliseconds
+
+            by_event_id = {event.event_id: event for event in events}
+            sender = FeishuSender(AgentFacade(state_dir))
+            result["multi_horizon_delivery"] = []
+            for receipt in native_receipts:
+                advisory = receipt.get("advisory")
+                if (not receipt.get("card_a_delivery_ready") or advisory is None
+                        or advisory["source_card_id"] not in horizon_contexts):
+                    continue
+                event = by_event_id[advisory["event_id"]]
+                card, context = horizon_cards[event.source_card_id]
+                binding = horizon_contexts[event.source_card_id]
+                try:
+                    sent = sender.send_horizon_advisory(
+                        event, card, context, validate_event_advisory_v2(advisory),
+                        metadata=binding["advisory_metadata"], owner_policy=binding["authoritative_policy"],
+                        sizing=binding["binding_sizing"], expected_receive_id=initial.approved_destination,
+                        expected_config_sha256=initial.feishu_config_sha256,
+                        authorized=lambda: approve_delivery() == initial and read_s9_product_activation(state_dir) is None,
+                        clock_ms=lambda: int(now_fn().timestamp() * 1000),
+                        deadline_ms=min(card["episode"]["expires_at_ms"],
+                                        utc_milliseconds(event.tick_utc) + advisory_policy.max_event_age_seconds * 1000),
+                    )
+                except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                    sent = {"card_id": event.source_card_id, "status": "NOT_SENT"}
+                result["multi_horizon_delivery"].append(sent)
+                if sent["status"] not in {"SENT", "ALREADY_SENT"}:
+                    break
         result["decision"] = ("SELECTED" if selection else "SUPPRESSED_UNCHANGED" if plan["facts"]
                               else "SUPPRESSED_NO_QUALIFIED_DATA")
         if activation is None and (not field or initial.enqueue_analysis):

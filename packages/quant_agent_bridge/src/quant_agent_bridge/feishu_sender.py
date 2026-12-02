@@ -21,12 +21,15 @@ from quant_transport.http_entity import json_body
 from quant_transport.routes import SourceBlocked
 from quant_transport.scope import protected_file, reject_environment
 
+from .advisory_policy import require_advisory_metadata_binding
+from .candidate_events import require_event_card_binding
 from .analysis_card import freshness, read_analysis, render_analysis
 from .context_reader import read_card_context
 from .event_advisory import EventAdvisoryV2, validate_event_advisory_v2
 from .facade import BridgeError, card_evidence, positive_timestamp, sha256_text, source_as_of
 from .feishu_card import (
-    label_deterministic_fallback, render_card, render_event_advisory_v2, render_guardian_alert_card,
+    label_deterministic_fallback, render_card, render_event_advisory_v2, render_event_cards_v2,
+    render_guardian_alert_card,
     with_review_buttons,
 )
 from .hermes_runs_client import FEISHU_CREDENTIAL_NAME, scoped_credential
@@ -366,6 +369,50 @@ class FeishuSender:
         result = self._send_rendered(outbox, key, config, rendered, revalidate, post_claim_revalidate=revalidate)
         return {"advisory_id": advisory.advisory_id, "status": result["status"],
                 "delivery_status": outbox.delivery_state(key)}
+
+    def send_horizon_advisory(
+        self, event, card, context, advisory, *, metadata, owner_policy, sizing,
+        expected_receive_id, expected_config_sha256, authorized, clock_ms, deadline_ms,
+    ):
+        """Send bound Card A and optional verified Card B through the durable outbox."""
+        if (event.source_lane != "PERSONAL_PUBLIC_MARKET_GENUINE"
+                or type(advisory) is not EventAdvisoryV2 or sizing.status != "OK"
+                or not sha256_text(expected_config_sha256)):
+            raise BridgeError("FEISHU_ADVISORY_NOT_ELIGIBLE")
+        advisory = validate_event_advisory_v2(advisory.to_json_object())
+        generated_ms = utc_milliseconds(advisory.generated_utc)
+
+        def revalidate():
+            now_ms = clock_ms()
+            if authorized() is not True or not generated_ms <= now_ms < deadline_ms:
+                raise BridgeError("FEISHU_ADVISORY_NOT_AUTHORIZED")
+            require_event_card_binding(event, card, context)
+            require_advisory_metadata_binding(
+                metadata, card=card, event=event, now_ms=now_ms,
+                authoritative_policy=owner_policy, sizing=sizing,
+            )
+            current_config = FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
+            if current_config.receive_id != expected_receive_id:
+                raise BridgeError("FEISHU_DESTINATION_MISMATCH")
+            return current_config
+
+        config = revalidate()
+        rendered = render_event_cards_v2(
+            card, context, event, advisory=advisory, advisory_metadata=metadata, now_ms=clock_ms(),
+        )
+        outbox = Outbox(self.facade.state)
+        result = {"card_id": event.source_card_id}
+        for component, identity in (("card_a", event.source_card_id), ("card_b", advisory.advisory_id)):
+            if rendered[component] is None:
+                continue
+            key = DeliveryKey(identity, config.receive_id, digest(rendered[component]))
+            sent = self._send_rendered(outbox, key, config, rendered[component], revalidate,
+                                       post_claim_revalidate=revalidate)
+            result["status"] = sent["status"]
+            result[component] = outbox.delivery_state(key)
+            if sent["status"] not in {"SENT", "ALREADY_SENT"}:
+                break
+        return result
 
     def send_guardian_alert(self, alert, *, expected_receive_id, expected_config_sha256, authorized, clock_ms):
         """Send a typed critical Guardian alert via the shared durable outbox."""

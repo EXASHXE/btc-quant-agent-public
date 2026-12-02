@@ -32,24 +32,24 @@ def test_tick_alignment_cost_grace_and_no_catchup():
     assert policy.current_tick(DAY + timedelta(minutes=5, seconds=46)) is None
     assert policy.current_tick(DAY + timedelta(minutes=15, seconds=16))[1:] == ("NORMAL", False)
     cost = policy.plan_cost(midnight[0], 5)
-    assert (cost["requests"], cost["weight"]) == (39, 54)
-    assert cost["routes"]["/fapi/v1/klines"] == {"gets": 15, "weight": 15}
+    assert (cost["requests"], cost["weight"]) == (39, 57)
+    assert cost["routes"]["/fapi/v1/klines"] == {"gets": 15, "weight": 18}
     assert cost["families"] == {"FUNDING_SHARED": 3, "OI_HISTORY": 3}
-    assert policy.plan_cost(midnight[0], 67)["weight"] == 240
+    assert policy.plan_cost(midnight[0], 66)["weight"] == 240
 
 
 def test_persistent_budgets_retry_fence_day_rollover(private_state):
     path = private_state / "ticks.sqlite"
     tick = int(DAY.timestamp() * 1000)
     cost = policy.plan_cost(tick, 5)
-    assert policy.TickLedger(path).reserve(tick, cost, (1, 39, 54)) == "RESERVED"
-    assert policy.TickLedger(path).reserve(tick, cost, (2, 78, 108)) == "ALREADY_PROCESSED"
-    assert policy.TickLedger(path).reserve(tick + 300000, {}, (1, 39, 54), skip="SKIPPED_NO_ACTIVE") == "SKIPPED_NO_ACTIVE"
-    assert policy.TickLedger(path).reserve(tick + 600000, cost, (1, 39, 54)) == "DAILY_BUDGET"
-    assert policy.TickLedger(path).reserve(tick + 86_400_000, cost, (1, 39, 54)) == "RESERVED"
-    assert policy.TickLedger(path).reserve(tick + 600000, cost, (1, 39, 54)) == "CLOCK_REGRESSION"
+    assert policy.TickLedger(path).reserve(tick, cost, (1, 39, 57)) == "RESERVED"
+    assert policy.TickLedger(path).reserve(tick, cost, (2, 78, 114)) == "ALREADY_PROCESSED"
+    assert policy.TickLedger(path).reserve(tick + 300000, {}, (1, 39, 57), skip="SKIPPED_NO_ACTIVE") == "SKIPPED_NO_ACTIVE"
+    assert policy.TickLedger(path).reserve(tick + 600000, cost, (1, 39, 57)) == "DAILY_BUDGET"
+    assert policy.TickLedger(path).reserve(tick + 86_400_000, cost, (1, 39, 57)) == "RESERVED"
+    assert policy.TickLedger(path).reserve(tick + 600000, cost, (1, 39, 57)) == "CLOCK_REGRESSION"
     with sqlite3.connect(path) as db:
-        assert db.execute("SELECT sum(cycles),sum(requests),sum(weight) FROM ticks").fetchone() == (2, 78, 108)
+        assert db.execute("SELECT sum(cycles),sum(requests),sum(weight) FROM ticks").fetchone() == (2, 78, 114)
 
 
 def test_active_only_fresh_nonexpired_and_latest():
@@ -179,7 +179,7 @@ def test_active_follows_one_plan_and_deterministic_send_precedes_model_queue(sch
         calls.append(command)
         if command == "quant":
             current = publish(card(tick + 15500, 2, "WATCH"))
-            return {"stage": "S3_PLAN_A", "lane": lane, "scan": 2, "retry": 0, "attempts": 39, "total_weight": 54,
+            return {"stage": "S3_PLAN_A", "lane": lane, "scan": 2, "retry": 0, "attempts": 39, "total_weight": 57,
                     "card_ids": [current["card_id"]], "radar_v2": {"scan": "PUBLISHED", "cards": [{"card_id": current["card_id"]}]}}
         return {"card_id": argv[argv.index("--card-id") + 1], "status": "SENT", "radar_v2": {"render": "V2"}}
 

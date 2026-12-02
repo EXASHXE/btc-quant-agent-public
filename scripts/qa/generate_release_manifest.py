@@ -46,6 +46,13 @@ ASSETS = (
 )
 G2_BASE = "69bd108be79dfbf51566efb6211d85f09c5356f1"
 G25_BASE = "20b265133e0f53160dd7729d06af458e3cc30aa3"
+V13_BASE = "a26b1b7105bf86413a376cf3b7bee1d252baab4c"
+V13_INPUTS = (
+    "dc19a9f385d674f5a7148ff330878e4171ce6ed8",
+    "a3c536217220179da48af17eb79860b575925cb8",
+    "f0561a5a676df6721bcd61b0a14a8c34b99a82db",
+)
+V13_PROFILE = "V13_MULTI_HORIZON_ADVISORY"
 G2_FROZEN_BASE = "a795203a"
 G2_FROZEN_PATHS = (
     *(f"packages/quant_core/src/quant_core/{name}.py" for name in (
@@ -303,7 +310,7 @@ def generate(repo, commit, wheel_dir, venv):
     }, receipts
 
 
-def generate_g2(repo, commit, wheel_dir, venv, *, g25=False):
+def generate_g2(repo, commit, wheel_dir, venv, *, g25=False, v13=False):
     def git(*args):
         return subprocess.check_output(["git", "--no-replace-objects", "-C", repo, *args])
 
@@ -315,8 +322,14 @@ def generate_g2(repo, commit, wheel_dir, venv, *, g25=False):
     assets = G2_ASSETS + (RADAR + "bootstrap_daily_use.py",) if g25 else G2_ASSETS
     _require(re.fullmatch(r"[0-9a-f]{40}", commit) and git("rev-parse", f"{commit}^{{commit}}").strip().decode() == commit,
              "full candidate commit required")
-    _require(git("show", "-s", "--format=%P", commit).strip().decode() == base,
-             "candidate parent mismatch")
+    if v13:
+        base, profile = V13_BASE, V13_PROFILE
+        assets = G2_ASSETS + (RADAR + "bootstrap_daily_use.py", RADAR + "horizon_advisory.py")
+        for reference in (base, *V13_INPUTS):
+            git("merge-base", "--is-ancestor", reference, commit)
+    else:
+        _require(git("show", "-s", "--format=%P", commit).strip().decode() == base,
+                 "candidate parent mismatch")
     _require(not git("diff", G2_FROZEN_BASE, commit, "--", *G2_FROZEN_PATHS),
              "G2 frozen path changed")
     sites = list((venv / "lib").glob("python*/site-packages"))
@@ -326,6 +339,8 @@ def generate_g2(repo, commit, wheel_dir, venv, *, g25=False):
     }
     version = projects["quant_core"]["version"]
     _require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.dev[0-9]+|rc[0-9]+)?", version), "G2 version invalid")
+    if v13:
+        _require(version == "1.3.0", "v1.3 version mismatch")
     names = {package: f"{package}-{version}-py3-none-any.whl" for package in PACKAGES}
     _require({entry.name for entry in wheel_dir.iterdir()} == set(names.values()), "expected exactly four G2 wheels")
     _require(_distributions(sites[0]) == {f"{package}-{version}.dist-info" for package in PACKAGES},
@@ -345,7 +360,13 @@ def generate_g2(repo, commit, wheel_dir, venv, *, g25=False):
         payloads.update(wheels[name]["payload_sha256"])
     return {
         "schema": SCHEMA, "release_profile": profile, "release_version": version,
-        "head": commit, "parent": base, "rollback_release": VERSION,
+        "head": commit,
+        **({"source_baseline": base, "integrated_inputs": list(V13_INPUTS),
+            "rollback_baseline": base, "rollback_release": "1.1.0.dev0",
+            "advisory": "DEFAULT_OFF", "s9": "DEFAULT_OFF", "trade": "DISABLED",
+            "research": "BAR_MODELED_REPLAY", "holdout": "LOCKED"} if v13 else {
+                "parent": base, "rollback_release": VERSION,
+            }),
         "tree": git("rev-parse", f"{commit}^{{tree}}").strip().decode(),
         "frozen_source_sha256": {path: _digest(blob(path)) for path in G2_FROZEN_PATHS},
         "managed_assets": {path: _digest(blob(path)) for path in assets},
@@ -363,10 +384,11 @@ def main(argv=None):
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--g2", action="store_true")
     profile.add_argument("--g25", action="store_true")
+    profile.add_argument("--v13", action="store_true")
     args = parser.parse_args(argv)
     inputs = (args.repo.resolve(), args.commit, args.wheel_dir.absolute(), args.venv.absolute())
-    if args.g2 or args.g25:
-        document, receipts = generate_g2(*inputs, g25=args.g25)
+    if args.g2 or args.g25 or args.v13:
+        document, receipts = generate_g2(*inputs, g25=args.g25, v13=args.v13)
     else:
         document, receipts = generate(*inputs)
     raw = canonical_json(document)

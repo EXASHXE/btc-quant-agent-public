@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_EVEN, localcontext
@@ -380,12 +381,9 @@ def reconcile_active_advisory_reservations(
     open_orders: OpenOrdersSnapshotV1 | None = None,
     cancelled_ids: Sequence[str] = (),
 ) -> tuple[ActiveAdvisoryReservationV1, ...]:
-    """Deterministically expire, cancel, or fill-reconcile cross-cycle advisory reservations.
+    """Release expired, cancelled, or explicitly attributable reservations.
 
-    Once an exchange position or active risk-increasing exchange order is observed
-    for the reservation's `(symbol, direction)` (or `reconciled_order_id`), the local
-    advisory reservation transitions to `RECONCILED_FILLED` so exchange exposure is
-    not double-counted alongside the local advisory hold.
+    Aggregate positions do not identify the advisory that caused exposure.
     """
     if type(now_ms) is not int or now_ms <= 0:
         raise ValueError("INVALID_RECONCILIATION_CLOCK")
@@ -400,15 +398,15 @@ def reconcile_active_advisory_reservations(
         seen.add(res.reservation_id)
 
     cancelled = frozenset(cancelled_ids)
-    pos_keys = {(pos.symbol, _position_direction(pos)) for pos in positions}
-    order_ids: set[str] = set()
-    pending_dir_keys: set[tuple[str, str]] = set()
-    if isinstance(open_orders, OpenOrdersSnapshotV1):
-        for order in open_orders.orders:
-            if order.status in _ACTIVE_ORDER_STATUSES:
-                order_ids.add(order.order_id)
-                if _is_risk_increasing_order(order):
-                    pending_dir_keys.add((order.symbol, "LONG" if order.side == "BUY" else "SHORT"))
+    order_keys = Counter()
+    if isinstance(open_orders, OpenOrdersSnapshotV1) and not open_orders.has_duplicate_orders():
+        normal, algo = open_orders.source_statuses(now_ms, _FRESHNESS.max_open_orders_age_ms)
+        order_keys.update(
+            (order.order_id, order.symbol, "LONG" if order.side == "BUY" else "SHORT")
+            for order in open_orders.orders
+            if (normal if order.category == "NORMAL" else algo) == "OK"
+            and order.status in _ACTIVE_ORDER_STATUSES and _is_risk_increasing_order(order)
+        )
 
     reconciled: list[ActiveAdvisoryReservationV1] = []
     for res in reservations:
@@ -431,9 +429,7 @@ def reconcile_active_advisory_reservations(
                 release_reason="RESERVATION_EXPIRED",
             ))
             continue
-        if ((res.symbol, res.direction) in pos_keys
-                or (res.symbol, res.direction) in pending_dir_keys
-                or (res.reconciled_order_id is not None and res.reconciled_order_id in order_ids)):
+        if order_keys[res.reconciled_order_id, res.symbol, res.direction] == 1:
             reconciled.append(replace(
                 res,
                 status="RECONCILED_FILLED",

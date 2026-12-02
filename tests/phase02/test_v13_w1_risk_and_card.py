@@ -695,7 +695,7 @@ def test_advisory_cards_display_required_fields_and_block_veto_and_llm_overrides
         conflicting_opportunity_ids=(conflict_id,),
         card=card,
     )
-    meta = AdvisoryMetadataV1.from_decision(decision, card=card)
+    meta = AdvisoryMetadataV1.from_decision(decision, card=card, authoritative_policy=owner_pilot)
 
     # Opposing horizon conflict escalates routing tier to STRONG
     tier, reasons = route_advisory_tier(event, card=card, advisory_metadata=meta)
@@ -741,7 +741,7 @@ def test_advisory_cards_display_required_fields_and_block_veto_and_llm_overrides
         legacy_market_status="WATCH",
         requested_risk_profile="STANDARD",
     )
-    vetoed_meta = AdvisoryMetadataV1.from_decision(vetoed_decision, card=card)
+    vetoed_meta = AdvisoryMetadataV1.from_decision(vetoed_decision, card=card, authoritative_policy=owner_pilot)
     assert vetoed_meta.eligibility_vetoed is True
 
     with pytest.raises(BridgeError, match="ADVISORY_ELIGIBILITY_VETOED"):
@@ -1076,13 +1076,11 @@ def test_t2_f01_pending_normal_and_algo_exposure_orders_and_cross_cycle_reservat
     assert cancelled_list[0].status == "RELEASED_CANCELLED"
     assert cancelled_list[0].release_reason == "EXPLICIT_RELEASE"
 
-    # Fill reconciliation semantics: once ETHUSDT LONG position appears, local reservation reconciles to RECONCILED_FILLED
+    # Aggregate positions provide no attributable order identity.
     eth_pos = _pos("ETHUSDT", "4.9", "100", "100", "490", side="LONG")
-    reconciled_list = reconcile_active_advisory_reservations(
+    assert reconcile_active_advisory_reservations(
         (active_res,), now_ms=NOW + 5_000, positions=(eth_pos,),
-    )
-    assert reconciled_list[0].status == "RECONCILED_FILLED"
-    assert reconciled_list[0].release_reason == "EXCHANGE_EXPOSURE_RECONCILED"
+    ) == (active_res,)
 
 
 def test_t2_f02_latest_lifecycle_disposition_wins_and_contradictions_fail_closed():
@@ -1273,7 +1271,7 @@ def test_t2_f03_trusted_owner_grant_and_candidate_bound_metadata_no_fallback_for
 
     # Candidate-bound metadata mismatches, staleness, policy version drift, and revocation all fail closed!
     valid_dec = windowed_policy.evaluate(record, legacy_market_status="WATCH", now_ms=NOW, card=new_card)
-    valid_meta = AdvisoryMetadataV1.from_decision(valid_dec, card=new_card)
+    valid_meta = AdvisoryMetadataV1.from_decision(valid_dec, card=new_card, authoritative_policy=windowed_policy)
     require_advisory_metadata_binding(valid_meta, card=new_card, event=new_event, now_ms=NOW, expected_policy_version="1.3")
 
     for bad_meta, check_now, exp_pv, expected_err in (

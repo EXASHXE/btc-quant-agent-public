@@ -209,6 +209,20 @@ def bootstrap(args, *, now):
         rolling["requests"] = max(rolling["requests"], requests)
         market["event_advisory"] = market.get("event_advisory", {"enabled": False}) | {"advisory_version": "v2"}
 
+        if args.owner_advisory_policy is not None:
+            raw = run_radar._read_regular_file_bytes(
+                absolute_path(args.owner_advisory_policy), label="Owner advisory policy",
+                check_owner_uid=0, forbid_group_world_write=True, require_owner_only_mode=True,
+            )
+            market["owner_advisory"] = run_radar._parse_strict_json(raw, "Owner advisory policy")
+        if "owner_advisory" in market:
+            owner_policy, _ = run_radar.load_sibling("horizon_advisory").parse_owner_advisory(
+                market["owner_advisory"], symbols,
+            )
+            if args.owner_advisory_policy and owner_policy.allow_unvalidated_personal_advisory and not owner_policy.revoked:
+                market["event_bus"] = market.get("event_bus", {}) | {"enabled": True}
+                market["event_advisory"]["enabled"] = True
+
         credential = credential or absolute_path(previous_layer2.get(
             "credential_path", str(config_dir / "credentials" / "layer2-read-only.json"),
         ))
@@ -326,6 +340,7 @@ def main(argv=None):
     parser.add_argument("--ttl-days", type=int, default=365, metavar="1..365")
     parser.add_argument("--credential-path")
     parser.add_argument("--release-manifest", help="install and pin the verified release manifest")
+    parser.add_argument("--owner-advisory-policy", help="install a private local v1.3 Owner advisory policy JSON")
     parser.add_argument("--approve-layer2", action="store_true", help="grant read-only capture with a local credential")
     parser.add_argument("--approve-recurrence", action="store_true", help="approve the configured Feishu destination")
     parser.add_argument("--enable-guardian", action="store_true", help="approve the configured Guardian destination")

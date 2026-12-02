@@ -302,7 +302,7 @@ def test_v2_preflight_aligns_timer_release_and_activation(tmp_path, monkeypatch)
                    now=datetime(2026, 12, 2, tzinfo=UTC))
     offline = preflight.run_preflight(**options)
     assert offline["ok"] and offline["execution_mode"] == "OFFLINE_TIMER_FILE"
-    assert offline["release_label"] == "V1_2_DEVELOPMENT" and versions == ["1.1.0.dev0"]
+    assert offline["release_label"] == "V1_3_DAILY_USE" and versions == ["1.3.0"]
     assert offline["activation_matrix"]["controller_review"] == "REQUIRED"
     assert offline["activation_matrix"]["market_recurrence"] == "PENDING"
     required = preflight.run_preflight(**options, require_approval=True)

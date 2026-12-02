@@ -349,7 +349,7 @@ def test_runner_opt_in_fixture_and_default_off(field_fixture, monkeypatch, setti
     monkeypatch.setattr(dispatch, "validate_approval", lambda **_: approved)
     monkeypatch.setattr(dispatch, "_deliver_alerts", lambda *args, **kwargs: [])
     monkeypatch.setattr(cli, "s9_market_publication", lambda state_dir, scan: {
-        "attempts": 39, "total_weight": 54, "retry": 0, "publication_sha256": digest([scan, TICK]),
+        "attempts": 39, "total_weight": 57, "retry": 0, "publication_sha256": digest([scan, TICK]),
     })
     journal = Journal(state / "decision.sqlite", create=True, policy=DEFAULT_POLICY)
     root = cli.private_state(radar_state_path(state))
@@ -370,7 +370,7 @@ def test_runner_opt_in_fixture_and_default_off(field_fixture, monkeypatch, setti
         assert args[:2] == ("quant", "scan")
         card = persist(TICK, "1D_DOWN|4H_RANGE", 2)
         return {
-            "stage": "S3_PLAN_A", "lane": GENUINE, "retry": 0, "attempts": 39, "total_weight": 54,
+            "stage": "S3_PLAN_A", "lane": GENUINE, "retry": 0, "attempts": 39, "total_weight": 57,
             "scan": 2, "card_ids": [card["card_id"]],
             "symbol_errors": {"ETHUSDT": "KLINE_FINALITY", "SOLUSDT": "KLINE_FINALITY"},
             "radar_v2": {"scan": "PUBLISHED", "cards": [{"card_id": card["card_id"]}]},

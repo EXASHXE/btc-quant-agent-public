@@ -18,7 +18,7 @@ def test_opt_in_admits_fixture_and_delivers_only_to_dry_run(private_state, capsy
 
     assert cli.main(["scan", "--radar-v2", "--state", str(private_state)]) == 0
     scan = json.loads(capsys.readouterr().out)
-    assert scan["attempts"] == 39 and scan["total_weight"] == 54 and scan["retry"] == 0
+    assert scan["attempts"] == 39 and scan["total_weight"] == 57 and scan["retry"] == 0
     assert scan["radar_v2"]["scan"] == "PUBLISHED"
     for item in scan["radar_v2"]["cards"]:
         assert item["cache"] == "INGESTED"
@@ -102,7 +102,7 @@ def test_live_entrypoints_with_injected_transport_and_mock_provider(private_stat
     assert cli.main(["scan", "--live", "--stage", "S3_PLAN_A", "--yes", "--radar-v2",
                      "--radar-tick-ms", str(tick), "--radar-config-sha256", sha256(raw).hexdigest()]) == 0
     scan = json.loads(capsys.readouterr().out)
-    assert (scan["attempts"], scan["total_weight"], scan["retry"]) == (39, 54, 0)
+    assert (scan["attempts"], scan["total_weight"], scan["retry"]) == (39, 57, 0)
     assert len(scan["radar_v2"]["cards"]) == 3
     card_id = scan["card_ids"][0]
     radar = scan["radar_v2"]["cards"][0]
@@ -165,7 +165,7 @@ def field_fixture(private_state, tmp_path, monkeypatch):
         "tick_utc": "2025-01-01T00:00:00Z", "valid_from_utc": "2025-01-01T00:00:12Z",
         "valid_until_utc": "2025-01-01T00:05:00Z", "approved_destination": "fixture-room",
         "config_sha256": sha256(config.read_bytes()).hexdigest(), "feishu_config_sha256": sha256(feishu.read_bytes()).hexdigest(),
-        "release_manifest_sha256": sha256(manifest.read_bytes()).hexdigest(), "max_gets": 39, "max_weight": 54, "retry": 0,
+        "release_manifest_sha256": sha256(manifest.read_bytes()).hexdigest(), "max_gets": 39, "max_weight": 57, "retry": 0,
         "demonstrate_no_setup": True, "enqueue_analysis": False, "revoked": False,
         "unit_states": dict.fromkeys(dispatch.FIELD_UNITS, "ABSENT"),
     }

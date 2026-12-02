@@ -51,17 +51,17 @@ def test_nominal_manifest_and_cacheless_replay(private_state, capsys):
     scope = cli.offline_scope("S3_PLAN_A", clock)
     full = NominalPlanManifestV1.for_scope(scope)
     canary = NominalPlanManifestV1.for_scope(cli.offline_scope("S2_CANARY", clock))
-    assert len(full.requests) == 39 and full.total_weight == 54
+    assert len(full.requests) == 39 and full.total_weight == 57
     assert canary.requests == full.requests[:2] and canary.weights == full.weights[:2]
     assert full.requests[6].data()["params"] == {
-        "symbol": "BTCUSDT", "interval": "5m", "limit": 32,
-        "startTime": TICK - 32 * 300_000, "endTime": TICK - 300_000,
+        "symbol": "BTCUSDT", "interval": "5m", "limit": 64,
+        "startTime": TICK - 64 * 300_000, "endTime": TICK - 300_000,
     }
 
     with pytest.raises(SourceBlocked, match="INVALID_SYMBOL_UNIVERSE"):
         NominalPlanManifestV1.for_scope(replace(scope, symbols=("invalid!",)))
     with pytest.raises(SourceBlocked, match="PLAN_EXCEEDS_SCOPE"):
-        collect(SimpleNamespace(clock=clock), replace(scope, budget=replace(scope.budget, max_weight=53)),
+        collect(SimpleNamespace(clock=clock), replace(scope, budget=replace(scope.budget, max_weight=56)),
                 FixtureTransport(clock), origin=ORIGIN_FIXTURE)
 
     _fixture_budget(private_state)

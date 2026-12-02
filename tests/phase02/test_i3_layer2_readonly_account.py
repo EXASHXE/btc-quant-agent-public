@@ -441,7 +441,7 @@ def test_radar_runner_reads_only_authorized_cache_and_preserves_card_a(field_fix
     monkeypatch.setattr(dispatch, "validate_approval", lambda **_: approved)
     monkeypatch.setattr(dispatch, "_deliver_alerts", lambda *args, **kwargs: [])
     monkeypatch.setattr(cli, "s9_market_publication", lambda state_dir, scan: {
-        "attempts": 39, "total_weight": 54, "retry": 0, "publication_sha256": digest([scan, TICK]),
+        "attempts": 39, "total_weight": 57, "retry": 0, "publication_sha256": digest([scan, TICK]),
     })
     journal = Journal(state / "decision.sqlite", create=True, policy=DEFAULT_POLICY)
 
@@ -463,7 +463,7 @@ def test_radar_runner_reads_only_authorized_cache_and_preserves_card_a(field_fix
         card, context = persist(TICK, "1D_DOWN|4H_RANGE", 2)
         rendered_a.update(render_card(card, market_context=context))
         return {
-            "stage": "S3_PLAN_A", "lane": GENUINE, "retry": 0, "attempts": 39, "total_weight": 54,
+            "stage": "S3_PLAN_A", "lane": GENUINE, "retry": 0, "attempts": 39, "total_weight": 57,
             "scan": 2, "card_ids": [card["card_id"]],
             "symbol_errors": {"ETHUSDT": "KLINE_FINALITY", "SOLUSDT": "KLINE_FINALITY"},
             "radar_v2": {"scan": "PUBLISHED", "cards": [{"card_id": card["card_id"]}]},

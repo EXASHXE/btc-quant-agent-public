@@ -55,7 +55,7 @@ def test_static_universe_and_request_allowlist(invalid):
         Request("/fapi/v1/openInterest", {"symbol": "BNBUSDT"}).validate(5)
 
 
-@pytest.mark.parametrize(("universe", "requests", "weight"), [(SYMBOLS, 39, 54), (TEN, 123, 173)])
+@pytest.mark.parametrize(("universe", "requests", "weight"), [(SYMBOLS, 39, 57), (TEN, 123, 183)])
 def test_configured_cli_radar_and_b2_replay(private_state, capsys, universe, requests, weight):
     if universe != SYMBOLS:
         config = default_personal_config()
@@ -367,7 +367,7 @@ def test_successful_scheduled_scan_wires_exact_card_events(field_fixture, monkey
     monkeypatch.setattr(dispatch, "validate_approval", lambda **_: approved)
     monkeypatch.setattr(dispatch, "_deliver_alerts", lambda *args, **kwargs: [])
     monkeypatch.setattr(cli, "s9_market_publication",
-                        lambda state_dir, scan: {"attempts": 39, "total_weight": 54, "retry": 0,
+                        lambda state_dir, scan: {"attempts": 39, "total_weight": 57, "retry": 0,
                                                  "publication_sha256": digest([scan, TICK])})
     journal = Journal(state / "decision.sqlite", create=True, policy=DEFAULT_POLICY)
     root = cli.private_state(radar_state_path(state))
@@ -387,7 +387,7 @@ def test_successful_scheduled_scan_wires_exact_card_events(field_fixture, monkey
     def call(*args):
         assert args[:2] == ("quant", "scan")
         card = persist(TICK, "1D_DOWN|4H_RANGE", 2)
-        return {"stage": "S3_PLAN_A", "lane": GENUINE, "retry": 0, "attempts": 39, "total_weight": 54,
+        return {"stage": "S3_PLAN_A", "lane": GENUINE, "retry": 0, "attempts": 39, "total_weight": 57,
                 "scan": 2, "card_ids": [card["card_id"]], "symbol_errors": {"ETHUSDT": "KLINE_FINALITY",
                                                                          "SOLUSDT": "KLINE_FINALITY"},
                 "radar_v2": {"scan": "PUBLISHED", "cards": [{"card_id": card["card_id"]}]}}
@@ -450,7 +450,7 @@ def test_dynamic_daily_reservation_and_alternate_cadence(field_fixture):
     assert policy.current_tick(off_grid)[1] == "NORMAL"
     assert policy.current_tick(off_grid, normal_minutes=30, active_minutes=30) is None
     cost = policy.plan_cost(TICK, 5, TEN)
-    assert (cost["requests"], cost["weight"]) == (123, 173)
+    assert (cost["requests"], cost["weight"]) == (123, 183)
     ledger = policy.TickLedger(params["state_dir"] / "scheduled.sqlite")
     assert ledger.reserve(TICK, cost, (4, 246, 345)) == "RESERVED"
     assert ledger.reserve(TICK + MS, cost, (4, 246, 345)) == "DAILY_BUDGET"

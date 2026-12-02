@@ -47,7 +47,7 @@ def test_incremental_durable_replay_without_cache(private_state, capsys):
     args = ["scan", "--radar-v2", "--state", str(private_state)]
     assert cli.main(args) == 0
     cold = json.loads(capsys.readouterr().out)
-    assert (cold["attempts"], cold["total_weight"]) == (39, 54)
+    assert (cold["attempts"], cold["total_weight"]) == (39, 57)
     assert cli.main(args) == 0
     warm = json.loads(capsys.readouterr().out)
     assert warm["cache_mode"] == INCREMENTAL
@@ -186,7 +186,7 @@ def test_scorecard_pre_filter_capture_and_completion(field_fixture, monkeypatch)
     current = setup_event(TICK)
     monkeypatch.setattr("quant_core.reader.CoreJournalReader", Reader)
     monkeypatch.setattr(cli, "s9_market_publication", lambda *args: {
-        "attempts": 39, "total_weight": 54, "retry": 0,
+        "attempts": 39, "total_weight": 57, "retry": 0,
         "publication_sha256": card["evaluation_receipt"]["source_publication_sha256"],
     })
 
@@ -198,7 +198,7 @@ def test_scorecard_pre_filter_capture_and_completion(field_fixture, monkeypatch)
     monkeypatch.setattr("quant_agent_bridge.candidate_events.scan_candidate_events", classify)
 
     def call(*_):
-        return {"stage": "S3_PLAN_A", "lane": card["evidence"], "retry": 0, "attempts": 39, "total_weight": 54,
+        return {"stage": "S3_PLAN_A", "lane": card["evidence"], "retry": 0, "attempts": 39, "total_weight": 57,
                 "scan": 1, "card_ids": [card["card_id"]], "symbol_errors": {"ETHUSDT": "TEST", "SOLUSDT": "TEST"},
                 "radar_v2": {"scan": "PUBLISHED", "cards": [{"card_id": card["card_id"]}]}}
 
@@ -231,7 +231,7 @@ def test_scorecard_pre_filter_capture_and_completion(field_fixture, monkeypatch)
     telemetry_path = path.with_name("runtime_telemetry.sqlite")
     with sqlite3.connect(telemetry_path) as db:
         assert db.execute("SELECT requests_used,weight_used,event_bus_depth,llm_calls_used FROM runtime_cycles"
-                          ).fetchone() == (39, 54, 1, 0)
+                          ).fetchone() == (39, 57, 1, 0)
 
 
 def test_telemetry_retention(private_state):

@@ -46,12 +46,12 @@ V11_TRANSPORT_SHA256 = {
     "routes.py": "595025eddd65e305fec580b0bc06572f1dae1147a8f81244ef7a9e13e60463a4",
     "budget.py": "57faea11145d7113fa70801a00d12105a729fb5bcdb83f97d04125e1ec3abda3",
     "transport_v3.py": "085be6933bc3ae419124e2ef1db352de0756e99704df52cfd3e3a45430b828e5",
-    "scope.py": "5918dc9dc3674d638e034fef6c0b27e6db1f2c33ad3038d98bf7890abed4c832",
+    "scope.py": "4e5ae6a62d9a640c4ddd602bdd250363b4288bfe9405cc42948db383bb1d821e",
 }
 
 V11_CORE_SHA256 = {
-    "account_context.py": "e4ca55f0f0ab75a1056415395e6716ab546e8072957084a37c5c067cc02fa23d",
-    "collector.py": "a4c0efb43b11f8208864c34ac5c7edaaff6e09901fe64fed8eb5c144978d1c35",
+    "account_context.py": "0caf0be19c5cee4650529ea712d68c738835f242ceeef3a4deeb4db927afd168",
+    "collector.py": "a25dc615628a21241048c8656b2d30f8a6b05ae030d7fad4cff8f5d140585424",
     "admission.py": "02394be0aa3d0ab1c3cb9b69c8204edc91ca054af43a95a3c5612f9ea0675811",
     "cli.py": "60090455545d530ae8dd3544475da4ff2c9a7f5491f8a1e9e7493af9d6f0f099",
 }
@@ -61,14 +61,14 @@ V12_CORE_SHA256 = {
     "oi_publication.py": "c2f144b9a89d8b1704c68a4f088cda898ae44952cd3ceed434ceef795bfcb33e",
     "strategy_contracts.py": "ed3e7276e6d432986536f72041f117531ce53a7050649c69958dcc1ce11bb786",
     "position_guardian.py": "d003ebd2ed816c2bd3eefa7eeff0c8fbc612b649eaff21c1ea8106a90fde5ffa",
-    "portfolio_risk.py": "9dd3e35ba39c115436f2ab9c224f6eea34738b2ce12386510fd00ae0f48e9174",
-    "opportunity_triage.py": "681bd185a19b54c3636b6b14e54e30f2d189f67198e700a764c29bfe46db9919",
+    "portfolio_risk.py": "7f402e8dcf5aeb23cf4b586cf60dfae501c5819c28f8f89b2c2c772f89c92e31",
+    "opportunity_triage.py": "50daf13199565cfae7941768be5c16710bb494c7d485adbfc3db00f363ef6465",
     "event_bus.py": "b87fce98ae7c9248951c59c9c783c2b94cd94a81cebca47ec8957134f914d954",
     "factor_registry.py": "97a934c1518a53ede22299e30a1ed1235b92b3b12db632d3444583866a7a5e10",
     "prospective_scorecard.py": "5129f072e8045b01adfbdd3edf4ceee946a9e233659bcb21ea8a6b3a9fc7e852",
     "regime_router.py": "b2fae9df653ddd7c88a728a2c2a56ff32396a8c37bb2450664ce4b17ed751f8b",
     "shadow_strategies.py": "bc6f6164cc4ba80c63caea609a63a44d9cd9e5fbfd565b91575822c49ad7ebd4",
-    "strategy_catalog.py": "93392cc64433f0746ccc4a79311ab82ce6ed3aa47db82824eed60771a22b6037",
+    "strategy_catalog.py": "080d23caae9b9836e12758ccd5c8977510cc3a3e20719da4719f90680ec70209",
     "strategy_runtime.py": "7ea9208d14d1eadb5bb47929b58031d8081e1efef623dd4506e9744b7d5c12b1",
 }
 
@@ -79,16 +79,29 @@ V13_W1_CORE_SHA256 = {
 }
 
 V12_P0_BRIDGE_SHA256 = {
-    "event_advisory.py": "f1df15aa1ae40736aa3ea35cd5a64c4df66c49996223188d350566e70d670449",
-    "event_llm_gate.py": "ed8c44d016e191b62fe25af4c20110ffc664d344749951d9ff99a726eee606b9",
-    "feishu_card.py": "a455f777cbb592b0e73bd77a22124d1660c3377f985995a71c525aad8af0faf2",
+    "event_advisory.py": "a7cb5881840026859b44d4fdc561eb58a01b4d0f9cd6c31858cd0c5364647834",
+    "event_llm_gate.py": "c0bdac12ace0222b8979fb40e848a32e3071710fb47f5a15d1bd3eded6c64976",
+    "feishu_card.py": "3df0fef70aecd3008cbf096dd621f13c540e44293356f2589849796654f83a23",
     "feishu_interaction.py": "f0c12071bb870f414c7d731d731642b906a259db5ed45102b447c4323c975506",
-    "feishu_sender.py": "4c11925e5125a0a145cfeeba0ead18d0f0eb059f620611359df47519aebadfa7",
+    "feishu_sender.py": "5b01bc41d44658ef8de137a085bac46431cd0b18e4d2216135436681bbb343ca",
     "manual_journal.py": "909cc32e6cf904ac997a7dbd56792702f1838a14cfb9a1e1bce9facf8c1b42c4",
     "outbox.py": "3e298ec75d64720ede90eb223bb2784ec7987e032002025690aaa7b2469f6ab3",
     "review_reconciliation.py": "6863b3a83f34b06adffd9677c261a712786681abd2e1b45f1f6e00f18e11d1f2",
 }
-V12_P0_PREFLIGHT_SHA256 = "927299ea42fcfd371f2c6af64c6e6c6ee90962a4dad68773b68c5c9da7fe4418"
+V12_P0_PREFLIGHT_SHA256 = "40d8a6667397c8547b8dbc256e39285e67306468d71995f979e4a55c9581c110"
+
+V13_W2_SOURCE_SHA256 = {
+    "packages/quant_core/src/quant_core/collection_planner.py": "b81f06bef8dd4e03e2447b195c8f71afb55c00af24fd398f5213d9ebf3f3555c",
+    "packages/quant_core/src/quant_core/radar_runtime.py": "635763c05cfbaf0db38e069e838056d63f7750c6d944cd1a19d24aa5ac9a42bf",
+    "packages/quant_core/src/quant_core/radar_snapshot.py": "7fb7e806b5ee954c04ca00760d936f36b4db678e88f5a5107050923a2692cc8c",
+    "packages/quant_agent_bridge/src/quant_agent_bridge/advisory_policy.py": "8b9b38ff3fb15a2f16ed7a56e531f8c4298c20fae1466d1d646ff164f6ebd881",
+    "packages/quant_research/src/quant_research/attribution_diagnostics.py": "fa50d741700a375e0c8d9800f91e7579cdf88f4e6667768a228b4ebf0dd79b61",
+    "packages/quant_research/src/quant_research/multi_horizon_replay.py": "065c5a3bccb5166e1001eebb1e671590a9426eefc8866c10f980977af94f9505",
+    "packages/quant_research/src/quant_research/simple_baseline.py": "5d6ba314de2e607eb1bd0e995c3c85cf5041cff844a3ef9ac977ba7eeb44d948",
+    "infrastructure/s6-radar/run_radar.py": "680aa27ccca8b70c2f9ad607983c5e5b4a7afdb3b9ddc455224e52f03ddf7d4c",
+    "infrastructure/s6-radar/horizon_advisory.py": "f2b9eeaa7b3c55317c7da53116286ec7d015ab255ee2bf8b8e9a4c6160dccaab",
+    "infrastructure/s6-radar/bootstrap_daily_use.py": "b3cd86671ae2c1ecf27c8073955017b5b6b4ce1b397bc578f2435a839c0ccafc",
+}
 
 FROZEN_S6_DESIGN_SHA256 = {
     "S6_CACHE_CONTRACT.md": "6a060335a8b7b56b556bc112f7ce3b8ee992ba05a5c74f59fb0da2716ab246c5",
@@ -201,16 +214,16 @@ def test_i01_pyproject_four_distributions_and_no_extra_runtime_deps():
     """Verify exact 4-distribution metadata and zero added third-party runtime dependencies."""
     expected = {
         "quant_transport": ("quant-transport", []),
-        "quant_core": ("quant-core", ["quant-transport==1.1.0.dev0"]),
-        "quant_agent_bridge": ("quant-agent-bridge", ["quant-core==1.1.0.dev0", "quant-transport==1.1.0.dev0"]),
-        "quant_research": ("quant-research", ["quant-core==1.1.0.dev0"]),
+        "quant_core": ("quant-core", ["quant-transport==1.3.0"]),
+        "quant_agent_bridge": ("quant-agent-bridge", ["quant-core==1.3.0", "quant-transport==1.3.0"]),
+        "quant_research": ("quant-research", ["quant-core==1.3.0"]),
     }
     for folder, (dist_name, deps) in expected.items():
         data = tomllib.loads((PACKAGES_DIR / folder / "pyproject.toml").read_text(encoding="utf-8"))
         assert data["project"]["name"] == dist_name
-        assert data["project"]["version"] == "1.1.0.dev0"
+        assert data["project"]["version"] == "1.3.0"
         assert data["project"].get("dependencies", []) == deps
-        assert import_module(folder).__version__ == "1.1.0.dev0"
+        assert import_module(folder).__version__ == "1.3.0"
         command = {"quant_core": "quant", "quant_agent_bridge": "quant-bridge",
                    "quant_research": "quant-research"}.get(folder)
         assert data["project"].get("scripts", {}) == ({command: f"{folder}.cli:main"} if command else {})
@@ -255,6 +268,11 @@ def test_v13_w1_core_source_pins():
     source = PACKAGES_DIR / "quant_core" / "src" / "quant_core"
     for filename, expected_sha in V13_W1_CORE_SHA256.items():
         assert _sha256_file(source / filename) == expected_sha, f"Wave 1 source drift: {filename}"
+
+
+def test_v13_w2_source_pins():
+    for path, expected_sha in V13_W2_SOURCE_SHA256.items():
+        assert _sha256_file(REPO_ROOT / path) == expected_sha, f"Wave 2 source drift: {path}"
 
 
 def test_i04_s6_design_manifests_checksums_and_provenance_annotations():

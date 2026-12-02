@@ -279,7 +279,7 @@ def test_c02_plan_a_exact_call_count_weight_and_canary(tmp_path, d: int) -> None
 
     full = (*CANARY, *plan_a(cutoff))
     assert len(full) == 39
-    assert sum(r.validate(d)[0] for r in full) == 39 + 3 * d
+    assert sum(r.validate(d)[0] for r in full) == 42 + 3 * d
 
     kline_reqs = [r for r in full if r.route == KLINES]
     assert len(kline_reqs) == 15
@@ -287,8 +287,9 @@ def test_c02_plan_a_exact_call_count_weight_and_canary(tmp_path, d: int) -> None
         frame = str(req.params["interval"])
         width = INTERVALS[frame]
         end = completed_end(frame, cutoff)
-        assert req.params["limit"] == 32
-        assert req.params["startTime"] == end - 32 * width
+        count = {"1d": 64, "4h": 96, "1h": 168, "15m": 64, "5m": 64}[frame]
+        assert req.params["limit"] == count
+        assert req.params["startTime"] == end - count * width
         assert req.params["endTime"] == end - width
 
     state = tmp_path / "offline_collect"
@@ -298,7 +299,7 @@ def test_c02_plan_a_exact_call_count_weight_and_canary(tmp_path, d: int) -> None
     scope = _offline_scope(clock, stage="S3_PLAN_A", funding_debit=d)
     pub = collect(ledger, scope, FixtureTransport(clock), origin=ORIGIN_FIXTURE)
     assert pub["attempts"] == 39
-    assert pub["total_weight"] == 39 + 3 * d
+    assert pub["total_weight"] == 42 + 3 * d
 
 
 def test_c02_budget_parse_bounds_and_canary_narrowing(tmp_path) -> None:

@@ -26,6 +26,7 @@ LEDGER_APP_ID = 0x51544D45
 DECISION_APP_ID = 0x51423244
 OUTBOX_APP_ID = 0x51424F58
 LEGACY_RELEASE_VERSION = "1.0.0rc2"
+V13_RELEASE_VERSION = "1.3.0"
 V2_DEVELOPMENT_VERSION = "1.1.0.dev0"
 
 LAYER1_UNSIGNED_GET_ROUTES = frozenset({
@@ -200,6 +201,13 @@ def _check_personal_config(
             )
         )):
             raise ValueError("EVENT_ADVISORY_REQUIRES_ENABLED_BUS_AND_APPROVED_BACKEND")
+        if "owner_advisory" in data:
+            owner_advisory, _ = run_radar.load_sibling("horizon_advisory").parse_owner_advisory(
+                data["owner_advisory"], symbols,
+            )
+            if (owner_advisory.allow_unvalidated_personal_advisory and not owner_advisory.revoked
+                    and not (event_bus.enabled and advisory.enabled and advisory.advisory_version == "v2")):
+                raise ValueError("OWNER_ADVISORY_REQUIRES_EVENT_ADVISORY_V2")
     except ValueError as exc:
         return {"status": "FAIL", "errors": [*errors, str(exc)], "config_sha256": config_sha256}
 
@@ -330,6 +338,7 @@ def _check_personal_config(
         "symbols": symbols,
         "event_bus": data.get("event_bus", {}),
         **({"event_advisory": data["event_advisory"]} if "event_advisory" in data else {}),
+        **({"owner_advisory": data["owner_advisory"]} if "owner_advisory" in data else {}),
         **({"layer2": data["layer2"], "layer2_status": layer2.status(
             time.time_ns() // 1_000_000 if now_ms is None else now_ms, symbols=symbols,
         )} if "layer2" in data else {}),
@@ -933,7 +942,7 @@ def run_preflight(
     v2 = expected_cadence in run_radar.RECURRING_CADENCES
     approval_path = approval_path or (run_radar.RECURRING_APPROVAL if v2 else run_radar.APPROVAL)
     release_manifest_path = release_manifest_path or approval_path.with_name("RELEASE_MANIFEST.json")
-    expected_version = expected_version or (V2_DEVELOPMENT_VERSION if v2 else LEGACY_RELEASE_VERSION)
+    expected_version = expected_version or (V13_RELEASE_VERSION if v2 else LEGACY_RELEASE_VERSION)
 
     config_res = _check_personal_config(state_dir, stage, expected_uid=uid, now_ms=now_wall)
     budget_res = _check_budget_and_headroom(
@@ -1010,7 +1019,8 @@ def run_preflight(
         "execution_mode": approval_res.get("execution_mode"),
         "systemd_timer_verified": approval_res.get("systemd_timer_verified", False),
         "release_label": (
-            "V1_2_DEVELOPMENT" if expected_version == V2_DEVELOPMENT_VERSION
+            "V1_3_DAILY_USE" if expected_version == V13_RELEASE_VERSION
+            else "V1_2_DEVELOPMENT" if expected_version == V2_DEVELOPMENT_VERSION
             else "HISTORICAL_RC2" if expected_version == LEGACY_RELEASE_VERSION
             else "RC3_RELEASE" if expected_version == "1.0.0rc3" else "EXPLICIT_RELEASE_VERSION"
         ),

@@ -17,6 +17,7 @@ from .plan_manifest import (
     parse_warmup_frames, warmup_bars,
 )
 from .plan_manifest import CANARY as CANARY
+from .plan_manifest import WARM_BARS as WARM_BARS
 from .plan_manifest import kline_request as kline_request
 from .plan_manifest import observation_plan as observation_plan
 from .plan_manifest import observation_request as observation_request

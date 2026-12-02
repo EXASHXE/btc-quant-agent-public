@@ -5,18 +5,15 @@ Uses explicit separate fields `advisory_eligibility`
 (`UNVALIDATED` / `FROZEN_CONTROL` / `ECONOMICALLY_QUALIFIED`), avoiding
 overlap with API Layer 1/2/3 terminology.
 
-Enforces trusted local owner authorization (non-empty `owner_authorization_ref`,
-active non-revoked grant window, and `policy_version`) whenever unvalidated
-personal advisory cards are enabled, and binds metadata strictly to
-`(candidate_id / episode_id, strategy_id, strategy_version,
-source_publication_sha256, policy_version)` on all new-strategy paths with
-zero metadata-absent fallback while preserving Frozen B2 compatibility.
+Binds the local Owner grant and catalog qualification to the candidate, its
+conditional geometry, and its local risk allocation. Frozen B2 remains
+compatible with renderers that do not carry advisory metadata.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, fields, replace
 import re
 from typing import Literal
 
@@ -34,7 +31,10 @@ from quant_core.opportunity_triage import (
     HorizonLane,
 )
 from quant_core.portfolio_risk import RISK_PROFILES, PositionSizingV1, RiskProfileName
-from quant_core.strategy_contracts import GOVERNANCE_CEILINGS, VERSION_RE
+from quant_core.strategy_catalog import DEFAULT_STRATEGY_CATALOG
+from quant_core.strategy_contracts import (
+    GOVERNANCE_CEILINGS, VERSION_RE, StrategyContractError, canonical_sha256,
+)
 
 ADVISORY_ELIGIBILITY_POLICY_SCHEMA = "QUANT_ADVISORY_ELIGIBILITY_POLICY_V1"
 ADVISORY_ELIGIBILITY_DECISION_SCHEMA = "QUANT_ADVISORY_ELIGIBILITY_DECISION_V1"
@@ -279,6 +279,23 @@ class AdvisoryEligibilityDecisionV1:
         return data
 
 
+def _conditional_geometry(card: Mapping | None) -> tuple:
+    plan = card.get("plan") if isinstance(card, Mapping) else None
+    if not isinstance(plan, Mapping):
+        return None, (), None, ()
+    entry = tuple((key, str(plan[key])) for key in (
+        "entry_low", "entry_high", "entry_fill",
+    ) if plan.get(key) is not None)
+    stop = str(plan["hard_stop"]) if plan.get("hard_stop") is not None else None
+    try:
+        targets = tuple((str(target["label"]), str(target["price"])) for target in plan.get("targets") or ())
+    except (KeyError, TypeError) as exc:
+        raise ValueError("INVALID_CONDITIONAL_TARGETS") from exc
+    episode = card.get("episode")
+    direction = plan.get("direction") or (episode.get("direction") if isinstance(episode, Mapping) else None)
+    return direction, entry, stop, targets
+
+
 @dataclass(frozen=True, slots=True)
 class AdvisoryMetadataV1:
     """Candidate-bound deterministic metadata rendered on Card A and optional Card B."""
@@ -300,9 +317,18 @@ class AdvisoryMetadataV1:
     conflict_tags: tuple[str, ...] = ()
     conflicting_opportunity_ids: tuple[str, ...] = ()
     legacy_governance_ceiling: Literal["ELIGIBLE_ALLOWED", "SHADOW_ONLY"] | None = None
+    market_status: MarketStatus | None = None
+    strategy_spec_sha256: str | None = None
+    conditional_direction: str | None = None
+    conditional_entry: tuple[tuple[str, str], ...] = ()
     conditional_entry_zone: str | None = None
     conditional_stop: str | None = None
     conditional_tp1: str | None = None
+    conditional_targets: tuple[tuple[str, str], ...] = ()
+    risk_allocation_sha256: str | None = None
+    owner_policy_sha256: str | None = None
+    binding_sha256: str | None = None
+    _authority: AdvisoryEligibilityPolicyV1 | None = field(default=None, repr=False, compare=False)
     sizing_status: Literal["OK", "SIZING_UNAVAILABLE"] | None = None
     sizing_reason_code: str | None = None
     eligibility_vetoed: bool = False
@@ -375,20 +401,15 @@ class AdvisoryMetadataV1:
 
     @property
     def binding_tuple(self) -> tuple[str | None, str, str, str, str, str]:
-        return (
-            self.candidate_id,
-            self.episode_id,
-            self.strategy_id,
-            self.strategy_version,
-            self.source_publication_sha256,
-            self.policy_version,
-        )
+        return (self.candidate_id, self.episode_id, self.strategy_id, self.strategy_version,
+                self.source_publication_sha256, self.policy_version)
 
     @classmethod
     def from_decision(
         cls,
         decision: AdvisoryEligibilityDecisionV1,
         *,
+        authoritative_policy: AdvisoryEligibilityPolicyV1,
         card: Mapping | None = None,
         sizing: PositionSizingV1 | None = None,
         candidate_id: str | None = None,
@@ -399,32 +420,27 @@ class AdvisoryMetadataV1:
             raise ValueError("ADVISORY_ELIGIBILITY_DECISION_REQUIRED")
         if sizing is not None and type(sizing) is not PositionSizingV1:
             raise ValueError("INVALID_POSITION_SIZING")
-        entry_zone = stop_text = tp1_text = None
+        if type(authoritative_policy) is not AdvisoryEligibilityPolicyV1:
+            raise ValueError("AUTHORITATIVE_OWNER_ADVISORY_POLICY_REQUIRED")
+        authoritative_policy.require_grant_binding(decision)
+        direction, entry, stop, targets = _conditional_geometry(card)
+        if sizing is not None and (sizing.risk_profile != decision.effective_risk_profile
+                                   or (card is not None and sizing.symbol not in (card.get("symbol"), None))):
+            raise ValueError("ADVISORY_METADATA_BINDING_MISMATCH")
+        entry_points = dict(entry)
+        low, high = entry_points.get("entry_low"), entry_points.get("entry_high")
+        entry_zone = f"{low} – {high}" if low is not None and high is not None else entry_points.get("entry_fill")
         card_episode_id = card_pub_sha = card_candidate_id = None
         if isinstance(card, Mapping):
             ep_map = card.get("episode") if isinstance(card.get("episode"), Mapping) else {}
             receipt = card.get("evaluation_receipt") if isinstance(card.get("evaluation_receipt"), Mapping) else {}
             card_episode_id = card.get("episode_id") or ep_map.get("episode_id")
             card_pub_sha = receipt.get("source_publication_sha256")
-            card_candidate_id = card.get("opportunity_id") or card.get("card_id")
-            if isinstance(card.get("plan"), Mapping):
-                plan = card["plan"]
-                low, high = plan.get("entry_low"), plan.get("entry_high")
-                if low is not None and high is not None:
-                    entry_zone = f"{low} – {high}"
-                elif plan.get("entry_fill") is not None:
-                    entry_zone = str(plan["entry_fill"])
-                if plan.get("hard_stop") is not None:
-                    stop_text = str(plan["hard_stop"])
-                for target in plan.get("targets") or ():
-                    if isinstance(target, Mapping) and target.get("label") == "TP1" and target.get("price") is not None:
-                        tp1_text = str(target["price"])
-                        break
-
+            card_candidate_id = card.get("card_id")
         bound_episode_id = episode_id or decision.episode_id or card_episode_id
         bound_pub_sha = source_publication_sha256 or decision.source_publication_sha256 or card_pub_sha
         bound_candidate_id = candidate_id or decision.candidate_id or card_candidate_id
-        return cls(
+        metadata = cls(
             strategy_id=decision.strategy_id,
             strategy_version=decision.strategy_version,
             horizon_lane=decision.horizon_lane,
@@ -442,17 +458,35 @@ class AdvisoryMetadataV1:
             conflict_tags=decision.conflict_tags,
             conflicting_opportunity_ids=decision.conflicting_opportunity_ids,
             legacy_governance_ceiling=decision.legacy_governance_ceiling,
+            market_status=decision.legacy_market_status,
+            strategy_spec_sha256=DEFAULT_STRATEGY_CATALOG.get(
+                decision.strategy_id, decision.strategy_version,
+            ).spec.spec_sha256,
+            conditional_direction=direction,
+            conditional_entry=entry,
             conditional_entry_zone=entry_zone,
-            conditional_stop=stop_text,
-            conditional_tp1=tp1_text,
+            conditional_stop=stop,
+            conditional_tp1=dict(targets).get("TP1"),
+            conditional_targets=targets,
+            risk_allocation_sha256=canonical_sha256(sizing.to_json_object()) if sizing is not None else None,
+            owner_policy_sha256=canonical_sha256(asdict(authoritative_policy)),
+            _authority=authoritative_policy,
             sizing_status=sizing.status if sizing is not None else None,
             sizing_reason_code=sizing.reason_code if sizing is not None else None,
             eligibility_vetoed=not decision.eligible,
             eligibility_veto_reasons=decision.veto_reasons,
         )
 
+        return replace(metadata, binding_sha256=metadata.content_sha256())
+
+    def content_sha256(self) -> str:
+        return canonical_sha256({
+            item.name: getattr(self, item.name) for item in fields(self)
+            if item.name not in {"binding_sha256", "_authority"}
+        })
+
     def to_json_object(self) -> dict:
-        data = asdict(self)
+        data = {item.name: getattr(self, item.name) for item in fields(self) if item.name != "_authority"}
         data["conflict_tags"] = list(self.conflict_tags)
         data["conflicting_opportunity_ids"] = list(self.conflicting_opportunity_ids)
         data["eligibility_veto_reasons"] = list(self.eligibility_veto_reasons)
@@ -466,6 +500,8 @@ def require_advisory_metadata_binding(
     event: object | None = None,
     now_ms: int | None = None,
     expected_policy_version: str | None = None,
+    authoritative_policy: AdvisoryEligibilityPolicyV1 | None = None,
+    sizing: PositionSizingV1 | None = None,
 ) -> None:
     """Fail-closed binding verification for candidate-bound qualification & risk metadata.
 
@@ -487,6 +523,18 @@ def require_advisory_metadata_binding(
     if expected_policy_version is not None and advisory_metadata.policy_version != expected_policy_version:
         raise ValueError("ADVISORY_METADATA_POLICY_VERSION_MISMATCH")
 
+    authority = authoritative_policy if authoritative_policy is not None else advisory_metadata._authority
+    if type(authority) is not AdvisoryEligibilityPolicyV1:
+        raise ValueError("AUTHORITATIVE_OWNER_ADVISORY_POLICY_REQUIRED")
+    if (advisory_metadata.owner_policy_sha256 != canonical_sha256(asdict(authority))
+            or advisory_metadata.binding_sha256 != advisory_metadata.content_sha256()):
+        raise ValueError("ADVISORY_METADATA_BINDING_MISMATCH")
+    authority.require_grant_binding(advisory_metadata)
+    if advisory_metadata.advisory_eligibility != "ADVISORY_ELIGIBLE":
+        raise ValueError("ADVISORY_ELIGIBILITY_VETOED")
+    if sizing is not None and advisory_metadata.risk_allocation_sha256 != canonical_sha256(sizing.to_json_object()):
+        raise ValueError("ADVISORY_METADATA_BINDING_MISMATCH")
+
     check_ms = now_ms
     if check_ms is None and isinstance(card, Mapping) and type(card.get("evaluated_ms")) is int:
         check_ms = card["evaluated_ms"]
@@ -506,6 +554,14 @@ def require_advisory_metadata_binding(
             raise ValueError("ADVISORY_METADATA_STALE")
 
     if isinstance(card, Mapping):
+        if card.get("market_status") != advisory_metadata.market_status:
+            raise ValueError("ADVISORY_METADATA_BINDING_MISMATCH")
+        if _conditional_geometry(card) != (
+            advisory_metadata.conditional_direction, advisory_metadata.conditional_entry,
+            advisory_metadata.conditional_stop,
+            advisory_metadata.conditional_targets,
+        ):
+            raise ValueError("ADVISORY_METADATA_BINDING_MISMATCH")
         card_strategy = card.get("strategy_id") or card.get("strategy")
         if (type(card_strategy) is str
                 and _STRATEGY_ID_RE.fullmatch(card_strategy) is not None
@@ -531,6 +587,8 @@ def require_advisory_metadata_binding(
                 raise ValueError("ADVISORY_METADATA_BINDING_MISMATCH")
 
     if event is not None:
+        if getattr(event, "market_status", None) != advisory_metadata.market_status:
+            raise ValueError("ADVISORY_METADATA_BINDING_MISMATCH")
         if getattr(event, "strategy", None) != advisory_metadata.strategy_id:
             raise ValueError("ADVISORY_METADATA_BINDING_MISMATCH")
         if getattr(event, "episode_id", None) != advisory_metadata.episode_id:
@@ -611,6 +669,52 @@ class AdvisoryEligibilityPolicyV1:
             valid_from_ms=valid_from_ms,
             valid_until_ms=valid_until_ms,
         )
+
+    @classmethod
+    def parse(cls, data: object) -> AdvisoryEligibilityPolicyV1:
+        if not isinstance(data, dict) or data.keys() - {item.name for item in fields(cls)}:
+            raise ValueError("INVALID_OWNER_ADVISORY_POLICY")
+        return cls(**data)
+
+    def qualification_for(self, strategy_id: str, strategy_version: str) -> StrategyQualificationRecordV1:
+        try:
+            entry = DEFAULT_STRATEGY_CATALOG.get(strategy_id, strategy_version)
+        except StrategyContractError as exc:
+            raise ValueError("ADVISORY_STRATEGY_NOT_IN_CATALOG") from exc
+        if entry.is_synthetic_fixture or entry.retired_replay_only:
+            raise ValueError("ADVISORY_STRATEGY_NOT_IN_CATALOG")
+        spec = entry.spec
+        return StrategyQualificationRecordV1(
+            strategy_id=spec.strategy_id,
+            strategy_version=spec.version,
+            horizon_lane=spec.parameters.get("horizon_lane", "INTRADAY"),
+            advisory_eligibility=(
+                "ADVISORY_ELIGIBLE" if entry.is_legacy_b2 or self.allow_unvalidated_personal_advisory
+                else "ENGINEERING_QUALIFIED"
+            ),
+            economic_status=entry.economic_status.value,
+            legacy_governance_ceiling=spec.governance_ceiling,
+            max_risk_profile="STANDARD" if entry.is_legacy_b2 else "CONSERVATIVE_PILOT",
+        )
+
+    def require_grant_binding(self, value: AdvisoryEligibilityDecisionV1 | AdvisoryMetadataV1) -> None:
+        if (value.owner_authorization_ref, value.policy_version, value.policy_revoked,
+                value.policy_valid_from_ms, value.policy_valid_until_ms) != (
+            self.owner_authorization_ref, self.policy_version, self.revoked,
+            self.valid_from_ms, self.valid_until_ms,
+        ):
+            raise ValueError("ADVISORY_METADATA_BINDING_MISMATCH")
+        record = self.qualification_for(value.strategy_id, value.strategy_version)
+        if isinstance(value, AdvisoryMetadataV1):
+            spec = DEFAULT_STRATEGY_CATALOG.get(value.strategy_id, value.strategy_version).spec
+            if value.strategy_spec_sha256 != spec.spec_sha256:
+                raise ValueError("ADVISORY_METADATA_BINDING_MISMATCH")
+        if (value.horizon_lane, value.advisory_eligibility, value.economic_status,
+                value.legacy_governance_ceiling) != (
+            record.horizon_lane, record.advisory_eligibility, record.economic_status,
+            record.legacy_governance_ceiling,
+        ):
+            raise ValueError("ADVISORY_METADATA_BINDING_MISMATCH")
 
     def evaluate(
         self,

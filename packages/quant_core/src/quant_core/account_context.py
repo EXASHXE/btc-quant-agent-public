@@ -379,11 +379,14 @@ class AccountSnapshot:
     positions: tuple[PositionExposureV1, ...]
     risk: AccountRiskSnapshotV1 | None = None
     position_snapshots: tuple[PositionSnapshotV1, ...] = ()
+    open_orders: OpenOrdersSnapshotV1 | None = None
 
     def to_json_object(self):
         data = {"context": self.context.to_json_object(), "positions": [asdict(row) for row in self.positions]}
         if self.risk is not None:
             data.update(risk=asdict(self.risk), position_snapshots=[asdict(row) for row in self.position_snapshots])
+        if self.open_orders is not None:
+            data["open_orders"] = self.open_orders.to_json_object()
         return data
 
 
@@ -454,7 +457,8 @@ def normalize_account_capture(capture: AccountCapture) -> AccountSnapshot:
 
 def _validate_snapshot(data, approval: Layer2Approval, captured_ms):
     legacy = {"context", "positions"}
-    require(type(data) is dict and (data.keys() == legacy | {"risk", "position_snapshots"}
+    risk_fields = legacy | {"risk", "position_snapshots"}
+    require(type(data) is dict and (data.keys() in (risk_fields, risk_fields | {"open_orders"})
             or (approval.fixture_port is not None and data.keys() == legacy)), "LAYER2_SNAPSHOT_FIELDS")
     context = validate_account_context_v1(data["context"])
     require(context.status == "FRESH" and context.as_of_utc == utc_timestamp(captured_ms), "LAYER2_SNAPSHOT_CLOCK")
@@ -493,7 +497,16 @@ def _validate_snapshot(data, approval: Layer2Approval, captured_ms):
             amounts = by_symbol.get(row.symbol, {}).values()
             require(sum(amounts) == Decimal(row.net_exposure_usdt)
                     and sum(map(abs, amounts)) == Decimal(row.gross_exposure_usdt), "LAYER2_RISK_TOTALS")
-    return AccountSnapshot(context, positions, risk, details)
+    orders = None
+    if "open_orders" in data:
+        raw = data["open_orders"]
+        require(type(raw) is dict and raw.keys() == {
+            "captured_utc", "normal_orders_status", "algo_orders_status", "orders",
+        } and raw["captured_utc"] == context.as_of_utc, "LAYER2_OPEN_ORDERS_BINDING")
+        orders = OpenOrdersSnapshotV1(**(raw | {
+            "orders": tuple(validate_open_order_snapshot_v1(row) for row in _rows(raw["orders"])),
+        }))
+    return AccountSnapshot(context, positions, risk, details, orders)
 
 
 def capture_guardian_context(policy, store, approval, *, clock=None, boot=None):
@@ -507,6 +520,7 @@ def capture_guardian_context(policy, store, approval, *, clock=None, boot=None):
             orders = normalize_open_orders_capture(capture)
         except (SourceBlocked, DecimalException):
             orders = None
+        snapshot = replace(snapshot, open_orders=orders)
         AccountContextCache.save(capture, snapshot)
     return snapshot, orders
 

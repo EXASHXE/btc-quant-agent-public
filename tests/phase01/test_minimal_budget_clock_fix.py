@@ -123,7 +123,7 @@ def test_bootstrap_headroom_62_allows_later_s3_with_headroom_100(tmp_path):
     scope = offline_scope("S3_PLAN_A", clock)
     scope = replace(scope, budget=replace(scope.budget, headroom_weight=100))
     result = collect(ledger, scope, wire, origin=ORIGIN_FIXTURE)
-    assert result["attempts"] == 39 and result["total_weight"] == 54 and result["retry"] == 0
+    assert result["attempts"] == 39 and result["total_weight"] == 57 and result["retry"] == 0
     assert len(wire.calls) == 41
 
 

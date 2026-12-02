@@ -204,6 +204,10 @@ class CatalogEntry:
     def key(self) -> tuple[str, str]:
         return (self.spec.strategy_id, self.spec.version)
 
+    @property
+    def economic_status(self) -> EconomicStatus:
+        return EconomicStatus.FROZEN_CONTROL if self.is_legacy_b2 else EconomicStatus.UNVALIDATED
+
     def instantiate(self) -> StrategyProtocol:
         instance = self.factory()
         require_contract(
@@ -402,9 +406,7 @@ class StrategyCatalog:
                 "data_requirements": e.spec.data_requirements.to_canonical_dict(),
                 **({
                     "advisory_eligibility": AdvisoryEligibility.ENGINEERING_QUALIFIED.value,
-                    "economic_status": (
-                        EconomicStatus.FROZEN_CONTROL if e.is_legacy_b2 else EconomicStatus.UNVALIDATED
-                    ).value,
+                    "economic_status": e.economic_status.value,
                 } if not e.is_synthetic_fixture else {}),
             }
             for e in self.list_entries()

@@ -459,6 +459,9 @@ class EventAdvisoryGate:
             return finish("REJECTED", "ADVISORY_CONTEXT_INVALID")
         if advisory_metadata is not None and type(advisory_metadata) is not AdvisoryMetadataV1:
             return finish("REJECTED", "ADVISORY_CONTEXT_INVALID")
+        binding_sizing = extra.get("binding_sizing", extra.get("sizing"))
+        if binding_sizing is not None and type(binding_sizing) is not PositionSizingV1:
+            return finish("REJECTED", "ADVISORY_CONTEXT_INVALID")
         try:
             require_advisory_metadata_binding(
                 advisory_metadata,
@@ -466,6 +469,8 @@ class EventAdvisoryGate:
                 event=event,
                 now_ms=now,
                 expected_policy_version=expected_policy_version,
+                authoritative_policy=extra.get("authoritative_policy"),
+                sizing=binding_sizing,
             )
         except ValueError as exc:
             code = str(exc)

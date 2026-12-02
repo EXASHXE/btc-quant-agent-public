@@ -518,7 +518,7 @@ def structure_lines(card):
     yield f"5m 可执行性：{' · '.join(act_parts)}"
 
 
-def _advisory_metadata_lines(meta: AdvisoryMetadataV1, raw_plan, episode):
+def _advisory_metadata_lines(meta: AdvisoryMetadataV1):
     badge = ECONOMIC_STATUS_BADGE_LABELS[meta.economic_status]
     eligibility_label = ADVISORY_ELIGIBILITY_LABELS[meta.advisory_eligibility]
     yield (
@@ -540,25 +540,12 @@ def _advisory_metadata_lines(meta: AdvisoryMetadataV1, raw_plan, episode):
         yield f"冲突标记：{tags_text} · 关联冲突ID：{ids_text}"
     else:
         yield "冲突标记：NONE"
-    plan = raw_plan if isinstance(raw_plan, dict) else {}
-    side = plan.get("direction") or (episode.get("direction") if isinstance(episode, dict) else None)
-    entry_zone = meta.conditional_entry_zone
-    if entry_zone is None and plan.get("entry_low") is not None and plan.get("entry_high") is not None:
-        entry_zone = f"{display(plan.get('entry_low'))} – {display(plan.get('entry_high'))}"
-    elif entry_zone is None and plan.get("entry_fill") is not None:
-        entry_zone = display(plan.get("entry_fill"))
-    stop_val = meta.conditional_stop if meta.conditional_stop is not None else plan.get("hard_stop")
-    tp1_val = meta.conditional_tp1
-    if tp1_val is None:
-        for row in plan.get("targets") or ():
-            if isinstance(row, dict) and row.get("label") == "TP1" and row.get("price") is not None:
-                tp1_val = row["price"]
-                break
-    if entry_zone is not None or stop_val is not None or tp1_val is not None:
-        side_label = DIRECTION.get(side, _safe_text(side)) if side else UNAVAILABLE
+    if meta.conditional_entry or meta.conditional_stop or meta.conditional_targets:
+        side = DIRECTION.get(meta.conditional_direction, UNAVAILABLE)
+        targets = " · ".join(f"{_safe_text(label)} {display(price)}" for label, price in meta.conditional_targets)
         yield (
-            f"条件交易几何：方向 {side_label} · 入场 {display(entry_zone)} · "
-            f"硬止损 {display(stop_val)} · TP1 {display(tp1_val)}"
+            f"条件交易几何：方向 {side} · 入场 {display(meta.conditional_entry_zone)} · "
+            f"硬止损 {display(meta.conditional_stop)} · {targets or UNAVAILABLE}"
         )
     else:
         yield "条件交易几何：UNAVAILABLE（未形成完整条件几何）"
@@ -580,11 +567,11 @@ def _advisory_metadata_card_b_lines(meta: AdvisoryMetadataV1):
         yield f"Conflicts: {tags} · Conflict IDs: {refs}"
     else:
         yield "Conflicts: NONE"
-    if (meta.conditional_entry_zone is not None or meta.conditional_stop is not None
-            or meta.conditional_tp1 is not None):
+    if meta.conditional_entry or meta.conditional_stop or meta.conditional_targets:
+        targets = " · ".join(f"{_safe_text(label)}={display(price)}" for label, price in meta.conditional_targets)
         yield (
             f"Conditional geometry: entry={display(meta.conditional_entry_zone)} · "
-            f"stop={display(meta.conditional_stop)} · tp1={display(meta.conditional_tp1)}"
+            f"stop={display(meta.conditional_stop)} · {targets or UNAVAILABLE}"
         )
 
 
@@ -665,7 +652,7 @@ def render_card(
         f"Core 原因：{reasons_text}",
     ))
     if advisory_metadata is not None:
-        elements.extend(block("策略资格与跨周期上下文", *_advisory_metadata_lines(advisory_metadata, raw_plan, episode)))
+        elements.extend(block("策略资格与跨周期上下文", *_advisory_metadata_lines(advisory_metadata)))
     if status in {"WATCH", "EXECUTABLE"} and raw_plan is not None:
         elements.extend(block("行情侧计划", *plan_lines(raw_plan, episode)))
     elements.extend(block("多周期结构", *structure_lines(card)))

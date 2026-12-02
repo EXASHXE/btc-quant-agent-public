@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quant-core"
-version = "1.1.0.dev0"
+version = "1.3.0"
 requires-python = ">=3.11"
-dependencies = ["quant-transport==1.1.0.dev0"]
+dependencies = ["quant-transport==1.3.0"]
 description = "Public market collection and B2 V1 decision journal"
 
 [project.scripts]
