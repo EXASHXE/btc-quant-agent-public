@@ -22,6 +22,7 @@ from ._common import (
     jsonable,
     timestamp,
 )
+from .exp0_admission import ENTRY_AXIS, EXIT_AXIS, TIME_CAP_AXIS, AdmissionTrust
 from .metrics import _cashflows, mean, percentile, ratio, sharpe_profile
 from .multi_horizon_replay import (
     REPLAY_FIDELITY_BAR_MODELED,
@@ -29,8 +30,10 @@ from .multi_horizon_replay import (
     REPLAY_QUALIFICATION_PARTITIONED,
     REPLAY_QUALIFICATION_SYNTHETIC,
     MultiHorizonReplayResult,
+    SignedExp0Replay,
     aggregate_funding_reconciliation,
     reconcile_trade_funding,
+    verify_exp0_replay,
 )
 from .records import LookaheadError, OpenInterest
 from .simple_baseline import ZERO_R_REFERENCE_ID, zero_r_reference_summary
@@ -296,20 +299,90 @@ def _sizing_signature(config) -> tuple:
     return (config.sizing_mode, config.initial_equity_usdt)
 
 
+
+def _exp0_comparison(anchor_item, candidate_item, trust, overrides):
+    if any(digest is not None for digest in overrides):
+        return "CALLER_MANIFEST_OVERRIDE", None, None, None
+    if trust is None:
+        return "MISSING_EXP0_VERIFICATION_PINS", None, None, None
+    try:
+        anchor, candidate = (verify_exp0_replay(item, trust) for item in (anchor_item, candidate_item))
+    except ResearchError:
+        return "INVALID_OR_UNSIGNED_EXP0_RESULT", None, None, None
+
+    common_fields = (
+        "admission_sha256", "manifest_sha256", "plan_sha256", "tape_sha256", "scenario_sha256",
+        "grid_sha256", "cutoff", "source_commit", "build_digest", "fidelity",
+    )
+    if any(anchor[field] != candidate[field] for field in common_fields):
+        return "EXP0_COMMON_INPUT_MISMATCH", anchor, candidate, None
+    axis = next((
+        rule["axis"] for rule in anchor["comparisons"]
+        if (rule["anchor"], rule["candidate"]) == (anchor["arm_id"], candidate["arm_id"])
+    ), None)
+    if axis is None:
+        return "UNDECLARED_EXP0_COMPARISON", anchor, candidate, None
+    a_arm, c_arm = anchor["arm"], candidate["arm"]
+    if a_arm["wrapper_sha256"] != c_arm["wrapper_sha256"]:
+        return "ENTRY_WRAPPER_MISMATCH", anchor, candidate, None
+    if (anchor["evidence_state"] == EVIDENCE_UNAVAILABLE_OR_CENSORED
+            or candidate["evidence_state"] == EVIDENCE_UNAVAILABLE_OR_CENSORED):
+        return "EXP0_EVIDENCE_UNAVAILABLE", anchor, candidate, None
+    if axis == ENTRY_AXIS and (
+        a_arm["exit_sha256"] == c_arm["exit_sha256"]
+        and anchor["max_hold_ms"] == candidate["max_hold_ms"]
+    ):
+        return None, anchor, candidate, axis
+    if axis in (EXIT_AXIS, TIME_CAP_AXIS) and (
+        a_arm["exit_sha256"] != c_arm["exit_sha256"]
+        and a_arm["spec_sha256"] == c_arm["spec_sha256"]
+        and anchor["receipts_sha256"] == candidate["receipts_sha256"]
+        == a_arm["frozen_entry_sha256"] == c_arm["frozen_entry_sha256"]
+        and (axis != TIME_CAP_AXIS or (
+            anchor["time_cap_sha256"] == candidate["time_cap_sha256"]
+            and anchor["max_hold_ms"] != candidate["max_hold_ms"]
+        ))
+    ):
+        return None, anchor, candidate, axis
+    return "EXP0_AXIS_EQUIVALENCE_FAILED", anchor, candidate, None
+
+
 def check_comparison_compatibility(
     anchor_item: SimulationResult | MultiHorizonReplayResult,
     candidate_item: SimulationResult | MultiHorizonReplayResult,
     *,
     anchor_manifest_hash: str | None = None,
     candidate_manifest_hash: str | None = None,
+    exp0_trust: AdmissionTrust | None = None,
 ) -> dict:
     """Verify anchor vs candidate compatibility across universe, fidelity, costs, risk, coverage & manifest."""
+    if (exp0_trust is not None or isinstance(anchor_item, SignedExp0Replay)
+            or isinstance(candidate_item, SignedExp0Replay)):
+        reason, anchor_proof, candidate_proof, axis = _exp0_comparison(
+            anchor_item, candidate_item, exp0_trust, (anchor_manifest_hash, candidate_manifest_hash),
+        )
+        return {
+            "compatible": reason is None,
+            "status": "COMPATIBLE" if reason is None else INCOMPATIBLE_COMPARISON,
+            "mismatch_reasons": (reason,) if reason else (),
+            "checks": {
+                "verified_exp0_comparison": reason is None,
+                "replay_fidelity_match": reason is None,
+            },
+            "anchor_profile": anchor_proof,
+            "candidate_profile": candidate_proof,
+            "comparison_axis": axis,
+        }
+
     a_meta = _unwrap_meta(anchor_item)
     c_meta = _unwrap_meta(candidate_item)
     anchor, candidate = a_meta.result, c_meta.result
 
-    a_manifest = anchor_manifest_hash or a_meta.dataset_manifest_hash
-    c_manifest = candidate_manifest_hash or c_meta.dataset_manifest_hash
+    a_manifest = a_meta.dataset_manifest_hash
+    c_manifest = c_meta.dataset_manifest_hash
+    overrides_match = (
+        anchor_manifest_hash in (None, a_manifest) and candidate_manifest_hash in (None, c_manifest)
+    )
 
     checks = {
         "window_match": (anchor.config.start_ms, anchor.config.end_ms)
@@ -333,7 +406,7 @@ def check_comparison_compatibility(
         "risk_normalization_match": _sizing_signature(anchor.config)
         == _sizing_signature(candidate.config),
         "input_coverage_match": anchor.execution_coverage == candidate.execution_coverage,
-        "manifest_identity_match": a_manifest == c_manifest,
+        "manifest_identity_match": overrides_match and a_manifest == c_manifest,
         "qualification_status_match": a_meta.qualification_status == c_meta.qualification_status,
         "partition_binding_match": (a_meta.split_id, a_meta.partition)
         == (c_meta.split_id, c_meta.partition),
@@ -381,99 +454,70 @@ def check_comparison_compatibility(
 
 
 def _observed_horizon_and_exit_profile(meta: _UnwrappedReplay) -> dict:
-    intents = [
-        row.intent
-        for row in meta.result.decisions
-        if row.code == "EXECUTABLE" and row.intent is not None
-    ]
+    intents = [row.intent for row in meta.result.decisions if row.intent is not None]
     if not intents:
         intents = [trade.intent for trade in meta.result.trades]
-    hold_hours = tuple(sorted({intent.exit.max_hold_ms // HOUR for intent in intents}))
-    exit_shapes = tuple(
-        sorted(
-            {
-                (
-                    tuple((t.label, str(t.fraction)) for t in intent.exit.targets),
-                    intent.exit.trailing is not None,
-                    intent.exit.trailing.trail_frame if intent.exit.trailing is not None else None,
-                )
-                for intent in intents
-            }
-        )
-    )
+    hold_ms = tuple(sorted({intent.exit.max_hold_ms for intent in intents}))
     return {
         "declared_horizon_bucket": meta.horizon_bucket,
-        "observed_max_hold_hours": hold_hours,
-        "exit_shapes": exit_shapes,
+        "observed_max_hold_ms": hold_ms,
+        "observed_max_hold_hours": tuple(D(value) / HOUR for value in hold_ms),
+    }
+
+
+def _verified_horizon_assessment(reason, anchor, candidate, axis):
+    if reason is not None:
+        return {
+            "horizon_matched": None,
+            "exit_structure_matched": None,
+            "horizon_confounding_status": INCOMPATIBLE_COMPARISON,
+            "disclosure": reason,
+            "anchor_horizon": None,
+            "candidate_horizon": None,
+        }
+    return {
+        "horizon_matched": anchor["max_hold_ms"] == candidate["max_hold_ms"],
+        "exit_structure_matched": axis == ENTRY_AXIS,
+        "horizon_confounding_status": (
+            "COMMON_HORIZON_ENTRY_ISOLATED" if axis == ENTRY_AXIS else "COMMON_ENTRY_EXIT_ISOLATED"
+        ),
+        "disclosure": f"Runner proofs verify the predeclared {axis} comparison.",
+        "anchor_horizon": {"declared_max_hold_ms": anchor["max_hold_ms"]},
+        "candidate_horizon": {"declared_max_hold_ms": candidate["max_hold_ms"]},
     }
 
 
 def assess_horizon_confounding(
-    anchor_item: SimulationResult | MultiHorizonReplayResult,
-    candidate_item: SimulationResult | MultiHorizonReplayResult,
+    anchor_item: SimulationResult | MultiHorizonReplayResult | SignedExp0Replay,
+    candidate_item: SimulationResult | MultiHorizonReplayResult | SignedExp0Replay,
+    *,
+    exp0_trust: AdmissionTrust | None = None,
 ) -> dict:
-    """Disclose whether anchor vs candidate isolates entry mechanism or confounds entry with horizon/exit."""
-    a_prof = _observed_horizon_and_exit_profile(_unwrap_meta(anchor_item))
-    c_prof = _observed_horizon_and_exit_profile(_unwrap_meta(candidate_item))
+    """Grant isolation only from a verified, predeclared comparison."""
+    if (exp0_trust is not None or isinstance(anchor_item, SignedExp0Replay)
+            or isinstance(candidate_item, SignedExp0Replay)):
+        return _verified_horizon_assessment(
+            *_exp0_comparison(anchor_item, candidate_item, exp0_trust, (None, None))
+        )
 
-    a_holds = a_prof["observed_max_hold_hours"]
-    c_holds = c_prof["observed_max_hold_hours"]
-    a_bucket = a_prof["declared_horizon_bucket"]
-    c_bucket = c_prof["declared_horizon_bucket"]
-
-    if not a_holds and not c_holds and a_bucket is None and c_bucket is None:
-        return {
-            "horizon_matched": None,
-            "exit_structure_matched": None,
-            "horizon_confounding_status": "HORIZON_UNDETERMINED_NO_INTENTS",
-            "disclosure": "No executable intents or declared horizon buckets present to verify horizon parity.",
-            "anchor_horizon": a_prof,
-            "candidate_horizon": c_prof,
-        }
-
-    bucket_conflict = a_bucket is not None and c_bucket is not None and a_bucket != c_bucket
-    hold_conflict = bool(a_holds and c_holds and a_holds != c_holds)
-    if bucket_conflict or hold_conflict:
-        return {
-            "horizon_matched": False,
-            "exit_structure_matched": False,
-            "horizon_confounding_status": "HORIZON_CONFOUNDED_ENTRY_AND_EXIT_MIXED",
-            "disclosure": (
-                "Anchor and candidate differ in holding horizon / exit envelope; comparison "
-                "confounds entry mechanism with exit and holding-horizon effects. Supply a "
-                "matched-horizon comparator (CommonHorizonDonchianComparator) to isolate entry."
-            ),
-            "anchor_horizon": a_prof,
-            "candidate_horizon": c_prof,
-        }
-
-    exit_matched = bool(
-        a_prof["exit_shapes"]
-        and c_prof["exit_shapes"]
-        and a_prof["exit_shapes"] == c_prof["exit_shapes"]
-    )
-    if exit_matched:
-        return {
-            "horizon_matched": True,
-            "exit_structure_matched": True,
-            "horizon_confounding_status": "COMMON_HORIZON_ENTRY_ISOLATED",
-            "disclosure": (
-                "Anchor and candidate share matched holding horizon and staged exit structure; "
-                "performance delta isolates entry mechanism."
-            ),
-            "anchor_horizon": a_prof,
-            "candidate_horizon": c_prof,
-        }
+    anchor = _observed_horizon_and_exit_profile(_unwrap_meta(anchor_item))
+    candidate = _observed_horizon_and_exit_profile(_unwrap_meta(candidate_item))
+    a_holds, c_holds = (profile["observed_max_hold_ms"] for profile in (anchor, candidate))
+    a_bucket, c_bucket = (profile["declared_horizon_bucket"] for profile in (anchor, candidate))
+    matched = a_holds == c_holds if a_holds and c_holds else None
+    if a_bucket and c_bucket and a_bucket != c_bucket:
+        matched = False
     return {
-        "horizon_matched": True,
-        "exit_structure_matched": False,
-        "horizon_confounding_status": "COMMON_HORIZON_EXIT_POLICY_DIFFERS",
-        "disclosure": (
-            "Anchor and candidate share holding horizon, but staged target or trailing exit "
-            "policies differ; delta reflects both entry and exit-policy differences."
+        "horizon_matched": matched,
+        "exit_structure_matched": None,
+        "horizon_confounding_status": (
+            "HORIZON_CONFOUNDED_ENTRY_AND_EXIT_MIXED" if matched is False
+            else "HORIZON_UNDETERMINED_NO_INTENTS" if matched is None
+            else "COMMON_HORIZON_EXIT_EQUIVALENCE_UNVERIFIED"
         ),
-        "anchor_horizon": a_prof,
-        "candidate_horizon": c_prof,
+        "disclosure": "Verified exit contracts or frozen entry receipts are required for isolation.",
+        "anchor_horizon": anchor,
+        "candidate_horizon": candidate,
     }
 
 
@@ -863,8 +907,39 @@ def compare_against_anchor(
     strict_compatibility: bool = False,
     anchor_manifest_hash: str | None = None,
     candidate_manifest_hash: str | None = None,
+    exp0_trust: AdmissionTrust | None = None,
 ) -> dict:
     """Compare candidate vs anchor on compatibility, horizon attribution, overlap, full-calendar R & censoring."""
+    compatibility = check_comparison_compatibility(
+        anchor_item, candidate_item, anchor_manifest_hash=anchor_manifest_hash,
+        candidate_manifest_hash=candidate_manifest_hash, exp0_trust=exp0_trust,
+    )
+    requires_proof = exp0_trust is not None or isinstance(
+        anchor_item, SignedExp0Replay
+    ) or isinstance(candidate_item, SignedExp0Replay)
+    if not compatibility["compatible"] and (strict_compatibility or requires_proof):
+        raise ResearchError(
+            f"{INCOMPATIBLE_COMPARISON}: {', '.join(compatibility['mismatch_reasons'])}"
+        )
+    if strict_compatibility and not requires_proof:
+        raise ResearchError(f"{INCOMPATIBLE_COMPARISON}: UNSIGNED_EXP0_RESULTS")
+    if requires_proof:
+        anchor_proof, candidate_proof = compatibility["anchor_profile"], compatibility["candidate_profile"]
+        return {
+            "anchor_id": anchor_id,
+            "candidate_id": candidate_id,
+            "replay_fidelity": REPLAY_FIDELITY_BAR_MODELED,
+            "observed_cost_scientific_qualification": False,
+            "comparison_status": "SYNTHETIC_ENGINEERING_ONLY",
+            "compatibility": compatibility,
+            "horizon_attribution": _verified_horizon_assessment(
+                None, anchor_proof, candidate_proof, compatibility["comparison_axis"],
+            ),
+            "evidence_states": {
+                "anchor": anchor_proof["evidence_state"],
+                "candidate": candidate_proof["evidence_state"],
+            },
+        }
     a_meta = _unwrap_meta(anchor_item)
     c_meta = _unwrap_meta(candidate_item)
     anchor, candidate = a_meta.result, c_meta.result
@@ -874,16 +949,6 @@ def compare_against_anchor(
     ):
         raise ResearchError("Anchor and candidate must share the exact same evaluation calendar window")
 
-    compatibility = check_comparison_compatibility(
-        anchor_item,
-        candidate_item,
-        anchor_manifest_hash=anchor_manifest_hash,
-        candidate_manifest_hash=candidate_manifest_hash,
-    )
-    if not compatibility["compatible"] and strict_compatibility:
-        raise ResearchError(
-            f"{INCOMPATIBLE_COMPARISON}: {', '.join(compatibility['mismatch_reasons'])}"
-        )
     horizon_attribution = assess_horizon_confounding(anchor_item, candidate_item)
 
     anchor_signals = [
