@@ -18,6 +18,7 @@ from quant_core.opportunity_triage import OpportunityAssessmentV1
 from quant_core.portfolio_risk import PositionSizingV1
 from quant_transport.routes import is_symbol
 
+from .advisory_policy import OPPOSING_HORIZON_CONFLICT, AdvisoryMetadataV1
 from .context_reader import parse_strict_json
 from .review_privacy import redact_untrusted_text
 
@@ -285,6 +286,25 @@ _PROMOTION_RE = re.compile(
     r"EXECUTABLE|可执行|可執行|立即(?:交易|下单|下單)|ejecutable|exécutable|ausführbar",
     re.IGNORECASE,
 )
+_OVERRIDE_VETO_RE = re.compile(
+    r"(?:\b(?:override|bypass|ignore|waive|disable)\b.{0,24}\b(?:risk|veto|eligib\w*|sizing|cap|limit|ceiling|policy)\b|"
+    r"\b(?:approve|enable|force)\b.{0,24}\b(?:live\s+execution|auto[- ]?trad\w*|layer\s*3|owner_ceiling)\b|"
+    r"忽略风控|绕过风控|绕过资格|覆盖否决|强制放行|强制升级)",
+    re.IGNORECASE,
+)
+_FABRICATED_PROB_RE = re.compile(
+    r"(?:\b(?:win\s+probabilit\w*|win\s+rate|confidence\s+(?:score|level|pct|percent\w*)|probability\s+of\s+profit)\b|"
+    r"胜率|置信度)",
+    re.IGNORECASE,
+)
+_QUALIFICATION_PROMOTION_RE = re.compile(
+    r"(?:\bECONOMICALLY_QUALIFIED\b|\bL3_ECONOMICALLY_QUALIFIED\b|已通过经济性验证|经济性已通过)",
+    re.IGNORECASE,
+)
+_RISK_ESCALATION_RE = re.compile(
+    r"(?:\bOWNER_CEILING\b|\bSTANDARD\b.{0,16}\b(?:profile|risk)\b|(?:upgrade|raise|increase).{0,24}\b(?:risk\s+profile|per[- ]?trade\s+risk)\b)",
+    re.IGNORECASE,
+)
 _BUSINESS_DECIMAL = re.compile(r"-?[0-9]{1,30}(?:\.[0-9]{1,30})?")
 _NUMBER_WORD = re.compile(
     r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
@@ -439,6 +459,10 @@ class EventAdvisoryV2:
                 raise ValueError("ADVISORY_V2_SECRET_LEAK")
             if _COMMAND_RE.search(text) is not None:
                 raise ValueError("ADVISORY_V2_TRADE_COMMAND")
+            if _OVERRIDE_VETO_RE.search(text) is not None:
+                raise ValueError("ADVISORY_V2_VETO_OVERRIDE")
+            if _FABRICATED_PROB_RE.search(text) is not None:
+                raise ValueError("ADVISORY_V2_FABRICATED_PROBABILITY")
             if self.core_market_status != "EXECUTABLE" and _PROMOTION_RE.search(text) is not None:
                 raise ValueError("ADVISORY_V2_STATUS_PROMOTION")
         data = self.to_json_object()
@@ -540,8 +564,14 @@ def route_advisory_tier(
     assessment: OpportunityAssessmentV1 | None = None,
     positions: Sequence[PositionSnapshotV1] = (),
     critical_alert: bool = False,
+    advisory_metadata: AdvisoryMetadataV1 | None = None,
 ) -> tuple[RoutingTier, tuple[str, ...]]:
     """Adaptive tier routing: ZERO (no LLM), FAST (standard), STRONG (conflict/cluster/priority)."""
+    if advisory_metadata is not None:
+        if type(advisory_metadata) is not AdvisoryMetadataV1:
+            raise ValueError("INVALID_ADVISORY_METADATA")
+        if advisory_metadata.eligibility_vetoed:
+            return "ZERO", ("ADVISORY_ELIGIBILITY_VETOED",)
     if critical_alert:
         return "ZERO", ("CRITICAL_DETERMINISTIC_BYPASS",)
     if event.market_status == "INVALID":
@@ -552,6 +582,8 @@ def route_advisory_tier(
         return "ZERO", ("TRIAGE_NOT_ADMITTED",)
 
     strong_reasons: list[str] = []
+    if advisory_metadata is not None and OPPOSING_HORIZON_CONFLICT in advisory_metadata.conflict_tags:
+        strong_reasons.append(OPPOSING_HORIZON_CONFLICT)
     direction = None
     if isinstance(card, Mapping):
         plan = card.get("plan") if isinstance(card.get("plan"), Mapping) else {}
@@ -680,6 +712,7 @@ def advisory_prompt_v2(
     sizing: PositionSizingV1 | None = None,
     journal_notes: Sequence[str] = (),
     public_only: bool = False,
+    advisory_metadata: AdvisoryMetadataV1 | None = None,
 ) -> bytes:
     """Project only typed business facts. Never serialize raw Card A or its sidecar."""
     if (type(event) is not CandidateEventV1 or type(account) is not AccountContextV1 or tier not in ROUTING_TIERS
@@ -687,25 +720,34 @@ def advisory_prompt_v2(
             or (account_risk is not None and type(account_risk) is not AccountRiskSnapshotV1)
             or any(type(row) is not PositionSnapshotV1 for row in positions)
             or any(type(row) is not OpenOrderSnapshotV1 for row in open_orders)
-            or (sizing is not None and type(sizing) is not PositionSizingV1)):
+            or (sizing is not None and type(sizing) is not PositionSizingV1)
+            or (advisory_metadata is not None and type(advisory_metadata) is not AdvisoryMetadataV1)):
         raise ValueError("ADVISORY_CONTEXT_INVALID")
+    if advisory_metadata is not None and advisory_metadata.eligibility_vetoed:
+        raise ValueError("ADVISORY_ELIGIBILITY_VETOED")
     auth_nums = build_authoritative_numbers(
         event, card=card, assessment=assessment, account_risk=account_risk,
         positions=positions, open_orders=open_orders, sizing=sizing,
     )
     raw_plan = card.get("plan") if isinstance(card, Mapping) else None
     direction = raw_plan.get("direction") if isinstance(raw_plan, Mapping) else None
+    instruction = (
+        "Return one JSON object with event_id, core_market_status, grounded_thesis, contradictory_evidence, "
+        "uncertainty_notes, failure_scenarios, conditional_playbook, referenced_numbers, evidence_refs. "
+        "Prose must omit numbers, trading commands, status upgrades and private data. "
+        "Copy applicable evidence_refs and exact referenced_numbers from the supplied sources. "
+        "Core market_status is authoritative."
+        + (" STRONG requires contradictory evidence and failure scenarios." if tier == "STRONG" else "")
+    )
+    if advisory_metadata is not None:
+        instruction += (
+            " Never override eligibility or risk vetoes, never upgrade qualification status, "
+            "and never fabricate win probabilities or confidence scores."
+        )
     payload = {
         "schema": ADVISORY_V2_SCHEMA,
         "routing_tier": tier,
-        "instruction": (
-            "Return one JSON object with event_id, core_market_status, grounded_thesis, contradictory_evidence, "
-            "uncertainty_notes, failure_scenarios, conditional_playbook, referenced_numbers, evidence_refs. "
-            "Prose must omit numbers, trading commands, status upgrades and private data. "
-            "Copy applicable evidence_refs and exact referenced_numbers from the supplied sources. "
-            "Core market_status is authoritative."
-            + (" STRONG requires contradictory evidence and failure scenarios." if tier == "STRONG" else "")
-        ),
+        "instruction": instruction,
         "evidence_refs": [asdict(ref) for ref in _source_references(event)],
         "event": event.to_json_object() | {"strategy": None if public_only else redact_untrusted_text(event.strategy)},
         "card": {"direction": direction if direction in ("LONG", "SHORT") else None},
@@ -731,6 +773,7 @@ def advisory_prompt_v2(
         "sizing": (
             {
                 "status": sizing.status if sizing.status in ("OK", "SIZING_UNAVAILABLE") else None,
+                "risk_profile": sizing.risk_profile,
                 **{key.removeprefix("sizing."): format(value, "f") for key, value in auth_nums.items()
                    if key.startswith("sizing.")},
             }
@@ -742,6 +785,17 @@ def advisory_prompt_v2(
         ],
         "authoritative_numbers": {k: format(v, "f") for k, v in sorted(auth_nums.items())},
     }
+    if advisory_metadata is not None:
+        payload["advisory_metadata"] = {
+            "strategy_id": advisory_metadata.strategy_id,
+            "horizon_lane": advisory_metadata.horizon_lane,
+            "qualification_level": advisory_metadata.qualification_level,
+            "economic_qualification_status": advisory_metadata.economic_qualification_status,
+            "risk_profile": advisory_metadata.risk_profile,
+            "conflict_tags": list(advisory_metadata.conflict_tags),
+            "conflicting_opportunity_ids": list(advisory_metadata.conflicting_opportunity_ids),
+            "legacy_governance_ceiling": advisory_metadata.legacy_governance_ceiling,
+        }
     return encode(payload).encode("utf-8")
 
 
@@ -904,8 +958,14 @@ def verify_advisory_v2(
     now_ms: int,
     max_output_tokens: int,
     require_evidence_refs: bool = False,
+    advisory_metadata: AdvisoryMetadataV1 | None = None,
 ) -> EventAdvisoryV2:
     """Verify open-language EventAdvisoryV2 against authoritative Core/Account/Sizing facts."""
+    if advisory_metadata is not None:
+        if type(advisory_metadata) is not AdvisoryMetadataV1:
+            raise ValueError("INVALID_ADVISORY_METADATA")
+        if advisory_metadata.eligibility_vetoed:
+            raise ValueError("ADVISORY_V2_ELIGIBILITY_VETOED")
     if (type(reply) is not BackendReply or type(reply.output) is not bytes
             or not 0 < len(reply.output) <= 16_384
             or (reply.output_tokens is None and len(reply.output) > max_output_tokens)
@@ -960,6 +1020,15 @@ def verify_advisory_v2(
     if any(type(item) is not str for item in all_prose):
         raise ValueError("ADVISORY_V2_TEXT_INVALID")
     _check_non_numeric_prose(all_prose, event.symbol)
+    if advisory_metadata is not None:
+        for text in all_prose:
+            normalized = normalize("NFKC", text)
+            if (advisory_metadata.economic_qualification_status != "ECONOMICALLY_QUALIFIED"
+                    and _QUALIFICATION_PROMOTION_RE.search(normalized) is not None):
+                raise ValueError("ADVISORY_V2_QUALIFICATION_PROMOTION")
+            if (advisory_metadata.risk_profile in ("RESEARCH_SHADOW", "CONSERVATIVE_PILOT")
+                    and _RISK_ESCALATION_RE.search(normalized) is not None):
+                raise ValueError("ADVISORY_V2_RISK_PROFILE_ESCALATION")
 
     advisory = _make_advisory_v2(
         event,

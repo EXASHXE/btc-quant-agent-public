@@ -15,6 +15,7 @@ from quant_core.opportunity_triage import OpportunityAssessmentV1, validate_oppo
 from quant_core.portfolio_risk import PositionSizingV1
 from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GuardianAlertV1
 
+from .advisory_policy import AdvisoryMetadataV1
 from .candidate_events import require_event_card_binding
 from .event_advisory import (
     DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, FIXTURE_MODEL, AdvisoryBackend, BackendReply, advisory_prompt,
@@ -452,6 +453,18 @@ class EventAdvisoryGate:
             except Exception:
                 extra = {}
 
+        advisory_metadata = extra.get("advisory_metadata")
+        if advisory_metadata is not None:
+            if type(advisory_metadata) is not AdvisoryMetadataV1:
+                return finish("REJECTED", "ADVISORY_CONTEXT_INVALID")
+            if advisory_metadata.eligibility_vetoed:
+                return finish(
+                    "REJECTED",
+                    "ADVISORY_ELIGIBILITY_VETOED",
+                    tier="ZERO",
+                    tier_reasons=advisory_metadata.eligibility_veto_reasons,
+                )
+
         is_proactive_opportunity = event.market_status in ("WATCH", "EXECUTABLE")
         assessment = extra.get("assessment")
         if is_proactive_opportunity and not _bound_assessment(assessment, event):
@@ -495,7 +508,9 @@ class EventAdvisoryGate:
         except Exception:
             account_error = True
 
-        tier, tier_reasons = route_advisory_tier(event, card=card, assessment=assessment, positions=positions)
+        tier, tier_reasons = route_advisory_tier(
+            event, card=card, assessment=assessment, positions=positions, advisory_metadata=advisory_metadata,
+        )
         if tier == "ZERO":
             return finish("REJECTED", "ROUTED_ZERO_NO_LLM", tier=tier, tier_reasons=tier_reasons)
         selected_model = policy.model_for_tier(tier)
@@ -509,6 +524,7 @@ class EventAdvisoryGate:
             try:
                 fallback_cards = render_event_cards_v2(
                     card, context, event, advisory=adv, delivery_label=DELIVERY_LABEL_FALLBACK,
+                    advisory_metadata=advisory_metadata,
                 )
             except (KeyError, TypeError, ValueError):
                 return finish("REJECTED", "SOURCE_BINDING")
@@ -543,6 +559,7 @@ class EventAdvisoryGate:
                 event, account, tier=tier, card=card, market_context=context, assessment=model_assessment,
                 account_risk=account_risk, positions=positions, open_orders=open_orders,
                 sizing=sizing, journal_notes=journal_notes, public_only=public_only,
+                advisory_metadata=advisory_metadata,
             )
         except (TypeError, ValueError):
             return fallback_v2("ADVISORY_CONTEXT_INVALID", now)
@@ -611,10 +628,11 @@ class EventAdvisoryGate:
             advisory = verify_advisory_v2(
                 reply, event, account, tier=tier, authoritative_numbers=auth_numbers,
                 model_requested=selected_model, now_ms=now, max_output_tokens=policy.max_output_tokens,
-                require_evidence_refs=True,
+                require_evidence_refs=True, advisory_metadata=advisory_metadata,
             )
             verified_cards = render_event_cards_v2(
                 card, context, event, advisory=advisory, delivery_label=DELIVERY_LABEL_VERIFIED,
+                advisory_metadata=advisory_metadata,
             )
         except ValueError:
             return fallback_v2("VERIFIER_REJECTED", now)
