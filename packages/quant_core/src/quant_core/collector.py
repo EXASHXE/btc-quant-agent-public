@@ -13,7 +13,7 @@ from quant_transport.routes import (
 
 from . import normalize as norm
 from .plan_manifest import (
-    CLOSE_GRACE_MS, RESEARCH_WARMUP_FRAMES, NominalPlanManifestV1, completed_end,
+    CLOSE_GRACE_MS, RESEARCH_WARMUP_BARS, NominalPlanManifestV1, completed_end,
     parse_warmup_frames, warmup_bars,
 )
 from .plan_manifest import CANARY as CANARY
@@ -56,7 +56,7 @@ def bracket(receipt):
 
 
 def build_markets(receipts, first, closing, visible, symbols=SYMBOLS, *, errors=None, reused=None,
-                  warmup_frames=RESEARCH_WARMUP_FRAMES):
+                  warmup_frames=None):
     """Rebuild all Decimal inputs from receipts and the two time witnesses."""
     resolution = first.reconcile(closing, TIMING_MODEL)
     published = resolution.projected(visible, TIMING_MODEL)
@@ -96,7 +96,7 @@ def kline_receipts(receipts):
     return frames
 
 
-def frame_candles(symbol, frame, cutoff, klines, reused, *, warmup_frames=RESEARCH_WARMUP_FRAMES):
+def frame_candles(symbol, frame, cutoff, klines, reused, *, warmup_frames=None):
     selected = dict(reused.get((symbol, frame), {}))
     for receipt in klines.get((symbol, frame), ()):
         for candle, row_sha in norm.candles(receipt.request, receipt.body):
@@ -146,7 +146,7 @@ def receipt_body(raw, request, status=200):
         return None
 
 
-def collect(ledger, scope, transport, *, origin, cache=None, oi_policy=None, warmup_frames=RESEARCH_WARMUP_FRAMES):
+def collect(ledger, scope, transport, *, origin, cache=None, oi_policy=None, warmup_frames=None):
     try:
         return _collect(ledger, scope, transport, origin=origin, cache=cache, oi_policy=oi_policy,
                         warmup_frames=parse_warmup_frames(warmup_frames))
@@ -236,8 +236,11 @@ def _collect(ledger, scope, transport, *, origin, cache, oi_policy, warmup_frame
         }
         if manifest is not None:
             payload["collection"] = manifest
-        if closing and warmup_frames:
-            payload["kline_warmup_frames"] = list(warmup_frames)
+        if closing:
+            if warmup_frames is None:
+                payload["kline_warmup_bars"] = dict(RESEARCH_WARMUP_BARS)
+            elif warmup_frames:
+                payload["kline_warmup_frames"] = list(warmup_frames)
         if symbols != SYMBOLS:
             payload["symbols"] = list(symbols)
         if errors:

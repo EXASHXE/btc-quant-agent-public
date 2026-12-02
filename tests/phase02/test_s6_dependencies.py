@@ -51,15 +51,15 @@ V11_TRANSPORT_SHA256 = {
 
 V11_CORE_SHA256 = {
     "account_context.py": "e4ca55f0f0ab75a1056415395e6716ab546e8072957084a37c5c067cc02fa23d",
-    "collector.py": "dd5db25ee0cecfe99baaf9c84f543b93887386ba1ea0a06a00c85dcccdd0e896",
-    "admission.py": "a02452b7f85539524670c18ef6450357f2f6ad424bb3d5eaa5ce5dbfe29c124c",
+    "collector.py": "a4c0efb43b11f8208864c34ac5c7edaaff6e09901fe64fed8eb5c144978d1c35",
+    "admission.py": "02394be0aa3d0ab1c3cb9b69c8204edc91ca054af43a95a3c5612f9ea0675811",
     "cli.py": "60090455545d530ae8dd3544475da4ff2c9a7f5491f8a1e9e7493af9d6f0f099",
 }
 
 V12_CORE_SHA256 = {
     "certified_oi.py": "47861dfefd640a3cd102e696de261ed51dc7e3b6587df957f3723b23aa91ca84",
     "oi_publication.py": "c2f144b9a89d8b1704c68a4f088cda898ae44952cd3ceed434ceef795bfcb33e",
-    "strategy_contracts.py": "452a733be3e703e9651ccc4664f2a4ad223161a31f9d647d6af84cd0ec858b42",
+    "strategy_contracts.py": "ed3e7276e6d432986536f72041f117531ce53a7050649c69958dcc1ce11bb786",
     "position_guardian.py": "d003ebd2ed816c2bd3eefa7eeff0c8fbc612b649eaff21c1ea8106a90fde5ffa",
     "portfolio_risk.py": "b77aad60dcf46aa5d2da74753b5404339cc88e1ba7327ff5b3f6d35ed07a93dd",
     "opportunity_triage.py": "989989a51e7373b2cc394441d94590f0a851d951b125079eea109ee6503dd2c2",
@@ -68,8 +68,14 @@ V12_CORE_SHA256 = {
     "prospective_scorecard.py": "5129f072e8045b01adfbdd3edf4ceee946a9e233659bcb21ea8a6b3a9fc7e852",
     "regime_router.py": "b2fae9df653ddd7c88a728a2c2a56ff32396a8c37bb2450664ce4b17ed751f8b",
     "shadow_strategies.py": "bc6f6164cc4ba80c63caea609a63a44d9cd9e5fbfd565b91575822c49ad7ebd4",
-    "strategy_catalog.py": "bdabbcb0ee394d584d035f80d70b422702f5eda8a4ab1c2064bab27447364256",
+    "strategy_catalog.py": "93392cc64433f0746ccc4a79311ab82ce6ed3aa47db82824eed60771a22b6037",
     "strategy_runtime.py": "7ea9208d14d1eadb5bb47929b58031d8081e1efef623dd4506e9744b7d5c12b1",
+}
+
+V13_W1_CORE_SHA256 = {
+    "multi_horizon_strategies.py": "e12dc52f832889ddf963370414b32fc891fe467f7202d720d2d56709a267c35e",
+    "plan_manifest.py": "e2e4580497214c472e246ca76f8bfee848b5795fd627a7d7c25544db693860a3",
+    "regime_router_v2.py": "6e0f98b57b0075e5d13b8612b0450cd6076bfeb7b3e07250bfe9c481d095d63c",
 }
 
 V12_P0_BRIDGE_SHA256 = {
@@ -243,6 +249,12 @@ def test_reviewed_v12_source_pins():
         assert _sha256_file(bridge / filename) == expected_sha, f"Reviewed v1.2 P0 source drift: {filename}"
     preflight = REPO_ROOT / "infrastructure/s6-radar/preflight_radar.py"
     assert _sha256_file(preflight) == V12_P0_PREFLIGHT_SHA256
+
+
+def test_v13_w1_core_source_pins():
+    source = PACKAGES_DIR / "quant_core" / "src" / "quant_core"
+    for filename, expected_sha in V13_W1_CORE_SHA256.items():
+        assert _sha256_file(source / filename) == expected_sha, f"Wave 1 source drift: {filename}"
 
 
 def test_i04_s6_design_manifests_checksums_and_provenance_annotations():

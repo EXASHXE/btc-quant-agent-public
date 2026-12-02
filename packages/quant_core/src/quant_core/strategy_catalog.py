@@ -23,7 +23,9 @@ from .strategy_b2_adapter import (
 from .strategy_contracts import (
     GOVERNANCE_CEILINGS,
     OBSERVATION_MODES,
+    AdvisoryEligibility,
     DataRequirements,
+    EconomicStatus,
     StrategyContractError,
     StrategyEvaluationInput,
     StrategyEvaluationOutput,
@@ -398,6 +400,12 @@ class StrategyCatalog:
                 "is_synthetic_fixture": e.is_synthetic_fixture,
                 "retired_replay_only": e.retired_replay_only,
                 "data_requirements": e.spec.data_requirements.to_canonical_dict(),
+                **({
+                    "advisory_eligibility": AdvisoryEligibility.ENGINEERING_QUALIFIED.value,
+                    "economic_status": (
+                        EconomicStatus.FROZEN_CONTROL if e.is_legacy_b2 else EconomicStatus.UNVALIDATED
+                    ).value,
+                } if not e.is_synthetic_fixture else {}),
             }
             for e in self.list_entries()
         ]

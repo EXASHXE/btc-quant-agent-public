@@ -68,7 +68,17 @@ HORIZON_HOURS_V1: Mapping[HorizonLane, tuple[int, int]] = MappingProxyType({
     HorizonLane.SWING_SHORT: (24, 48),
     HorizonLane.SWING_MEDIUM: (72, 120),
 })
-UNVALIDATED_RESEARCH_CANDIDATE = "UNVALIDATED_RESEARCH_CANDIDATE"
+
+
+class AdvisoryEligibility(StrEnum):
+    ENGINEERING_QUALIFIED = "ENGINEERING_QUALIFIED"
+    ADVISORY_ELIGIBLE = "ADVISORY_ELIGIBLE"
+
+
+class EconomicStatus(StrEnum):
+    UNVALIDATED = "UNVALIDATED"
+    FROZEN_CONTROL = "FROZEN_CONTROL"
+    ECONOMICALLY_QUALIFIED = "ECONOMICALLY_QUALIFIED"
 
 EPISODE_STATES: frozenset[str] = frozenset(
     {"CANDIDATE", "TRIGGERED", "EXECUTABLE", "INVALID", "EXPIRED"}
@@ -181,7 +191,8 @@ class HorizonCandidateV1:
     invalidation_price: Decimal
     staged_targets: tuple[Decimal, Decimal]
     expiry_ms: int
-    economic_qualification_status: str = field(default=UNVALIDATED_RESEARCH_CANDIDATE, init=False)
+    advisory_eligibility: AdvisoryEligibility = field(default=AdvisoryEligibility.ENGINEERING_QUALIFIED, init=False)
+    economic_status: EconomicStatus = field(default=EconomicStatus.UNVALIDATED, init=False)
 
     def __post_init__(self) -> None:
         require_symbol(self.symbol)
@@ -219,7 +230,8 @@ class HorizonCandidateV1:
             "invalidation_price": self.invalidation_price,
             "staged_targets": self.staged_targets,
             "expiry_ms": self.expiry_ms,
-            "economic_qualification_status": self.economic_qualification_status,
+            "advisory_eligibility": self.advisory_eligibility.value,
+            "economic_status": self.economic_status.value,
         }
 
 

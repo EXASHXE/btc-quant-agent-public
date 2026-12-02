@@ -26,7 +26,7 @@ from .collector import (
 from .collection_planner import (
     CACHE_MODES, FULL_FALLBACK, WARM_BARS, CollectionPlanner, completed_end, plan_missing, windows,
 )
-from .plan_manifest import RESEARCH_WARM_BARS, parse_warmup_frames
+from .plan_manifest import publication_warmup_frames, warmup_bars
 from .rolling_cache import RETENTION_OPENS, CacheError
 from .model import RECEIPT, Bar, DecisionError, Market, digest
 from .usd_m import Candle
@@ -237,7 +237,7 @@ def _older_collection_rows(db, scan, cutoff, origin, symbol, frame, start, end):
         AND json_extract(d.request,'$.params.endTime')>=?
         AND json_extract(d.request,'$.params.startTime')<?
         ORDER BY p.visible_ms DESC,p.scan DESC LIMIT ?""",
-        (KLINES, origin, scan, cutoff, symbol, frame, start, stop, RESEARCH_WARM_BARS),
+        (KLINES, origin, scan, cutoff, symbol, frame, start, stop, (end - start) // width),
     )
     for item in candidates:
         _, candles = _prior_kline(item, origin)
@@ -282,8 +282,7 @@ def prepare_collection(path, cache, scan, cutoff, symbols, origin, *, warmup_fra
 def read_collection(db, row, cutoff, symbols, manifest, *, warmup_frames):
     require(type(manifest) is dict and manifest.keys() == {"mode", "reused"}, "COLLECTION_MANIFEST")
     refs = manifest["reused"]
-    max_refs = len(symbols) * (len(INTERVALS) * WARM_BARS
-                              + len(warmup_frames) * (RESEARCH_WARM_BARS - WARM_BARS))
+    max_refs = len(symbols) * sum(warmup_bars(frame, warmup_frames) for frame in INTERVALS)
     require(type(refs) is list and len(refs) <= max_refs
             and all(type(ref) is list and len(ref) == 2 and all(type(n) is int and n > 0 for n in ref) for ref in refs)
             and refs == [list(pair) for pair in sorted(set(map(tuple, refs)))], "COLLECTION_MANIFEST")
@@ -314,7 +313,7 @@ def rebuild_publication(db, row, publication):
     """Verify the durable source and reproduce both qualification passes."""
     binding = json.loads(row["scope"])
     symbols = parse_symbols(binding.get("symbols", SYMBOLS))
-    warmup_frames = parse_warmup_frames(publication.get("kline_warmup_frames", ()))
+    warmup_frames = publication_warmup_frames(publication)
     first, receipts, reused = read_receipts(db, row, publication, binding, warmup_frames=warmup_frames)
     initial_limits(receipts[1])
     stamp = Sample(**publication["observed_before_publish"])
@@ -469,7 +468,7 @@ class CausalAdapter:
             raise DecisionError("UNQUALIFIED_SYMBOL", symbol)
         parsed, context = markets[symbol]
         raw_frames = kline_receipts(receipts)
-        warmup_frames = parse_warmup_frames(publication.get("kline_warmup_frames", ()))
+        warmup_frames = publication_warmup_frames(publication)
         bars = {}
         for name in INTERVALS:
             candles = frame_candles(symbol, name, cutoff, raw_frames, reused, warmup_frames=warmup_frames)

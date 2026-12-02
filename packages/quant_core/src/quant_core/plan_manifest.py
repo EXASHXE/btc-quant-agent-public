@@ -1,6 +1,7 @@
 """Nominal public collection requests. Wire admission and cache reuse remain separate."""
 
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from quant_transport.routes import (
     DEPTH, FUNDING, FUNDING_LIMIT, FUNDING_WINDOW_MS, INSTRUMENTS, INTERVALS, KLINES,
@@ -10,8 +11,9 @@ from quant_transport.routes import (
 from .normalize import FAST, OBSERVATIONS
 
 WARM_BARS = 32  # Frozen B2 and pre-v1.3 publication window.
-RESEARCH_WARM_BARS = 64
-RESEARCH_WARMUP_FRAMES = ("1d", "4h", "1h")
+RESEARCH_WARMUP_BARS = MappingProxyType({"1d": 64, "4h": 96, "1h": 168, "15m": 64, "5m": 64})
+RESEARCH_WARMUP_FRAMES = ("1d", "4h", "1h")  # Historical 64-bar selector.
+_LEGACY_EXTENDED_BARS = 64
 CLOSE_GRACE_MS = 2000
 CANARY = (Request(TIME, {}), Request(INSTRUMENTS, {}))
 NOMINAL_CUTOFF_MS = 1_735_689_720_000
@@ -31,6 +33,8 @@ def kline_request(symbol, frame, start, end):
 
 
 def parse_warmup_frames(frames):
+    if frames is None:
+        return None
     require(isinstance(frames, (tuple, list)) and all(
         type(frame) is str and frame in RESEARCH_WARMUP_FRAMES for frame in frames
     ) and len(set(frames)) == len(frames), "INVALID_KLINE_WARMUP_FRAMES")
@@ -38,10 +42,24 @@ def parse_warmup_frames(frames):
 
 
 def warmup_bars(frame, warmup_frames):
-    return RESEARCH_WARM_BARS if frame in warmup_frames else WARM_BARS
+    if warmup_frames is None:
+        return RESEARCH_WARMUP_BARS[frame]
+    return _LEGACY_EXTENDED_BARS if frame in warmup_frames else WARM_BARS
 
 
-def windows(cutoff, symbols, *, warmup_frames=RESEARCH_WARMUP_FRAMES):
+def publication_warmup_frames(publication):
+    if "kline_warmup_bars" in publication:
+        counts = publication["kline_warmup_bars"]
+        require("kline_warmup_frames" not in publication and type(counts) is dict
+                and all(type(count) is int for count in counts.values())
+                and counts == RESEARCH_WARMUP_BARS, "INVALID_KLINE_WARMUP_BARS")
+        return None
+    historical_frames = publication.get("kline_warmup_frames", ())
+    require(historical_frames is not None, "INVALID_KLINE_WARMUP_FRAMES")
+    return parse_warmup_frames(historical_frames)
+
+
+def windows(cutoff, symbols, *, warmup_frames=None):
     warmup_frames = parse_warmup_frames(warmup_frames)
     for symbol in symbols:
         for frame, width in INTERVALS.items():
@@ -61,7 +79,7 @@ def observation_request(name, symbol, cutoff):
     return Request(route, params)
 
 
-def plan_a(cutoff, symbols=SYMBOLS, *, warmup_frames=RESEARCH_WARMUP_FRAMES):
+def plan_a(cutoff, symbols=SYMBOLS, *, warmup_frames=None):
     symbols = parse_symbols(symbols)
     for symbol, frame, start, end in windows(cutoff, symbols, warmup_frames=warmup_frames):
         yield kline_request(symbol, frame, start, end)
@@ -85,7 +103,7 @@ class NominalPlanManifestV1:
         return sum(self.weights)
 
     @classmethod
-    def for_scope(cls, scope, *, warmup_frames=RESEARCH_WARMUP_FRAMES):
+    def for_scope(cls, scope, *, warmup_frames=None):
         """Validate the full nominal cap, even when cache reuse can reduce actual spend."""
         symbols = scope.symbols
         requests = CANARY if scope.stage == "S2_CANARY" else (

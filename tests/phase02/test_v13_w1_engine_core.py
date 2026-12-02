@@ -16,7 +16,9 @@ from quant_core.engine_v1 import Engine
 from quant_core.fixtures import FixtureClock, FixtureTransport, PRICES, fixture_reply
 from quant_core.journal import Journal
 from quant_core.model import DEFAULT_POLICY
-from quant_core.plan_manifest import NOMINAL_CUTOFF_MS, NominalPlanManifestV1, RESEARCH_WARMUP_FRAMES
+from quant_core.plan_manifest import (
+    NOMINAL_CUTOFF_MS, NominalPlanManifestV1, RESEARCH_WARMUP_FRAMES, publication_warmup_frames,
+)
 from quant_core.radar_runtime import radar_state_path
 from quant_core.regime_router import (
     SQUEEZE_OI_SHADOW_V1,
@@ -41,7 +43,8 @@ from quant_core.strategy_catalog import DEFAULT_STRATEGY_CATALOG
 from quant_core.strategy_contracts import (
     FRAME_WIDTH_MS,
     KNOWN_SYMBOLS,
-    UNVALIDATED_RESEARCH_CANDIDATE,
+    AdvisoryEligibility,
+    EconomicStatus,
     HorizonLane,
 )
 from quant_core.strategy_runtime import (
@@ -57,25 +60,34 @@ from test_w2a_incremental_and_telemetry import _fixture_budget
 from test_w2c_multi_strategy_shadow import HOUR, LOCAL, STEP, TICK, _bar, _inputs, _trend_inputs
 
 
-@pytest.mark.parametrize(("symbols", "count", "weight"), ((SYMBOLS, 39, 54), (KNOWN_SYMBOLS, 63, 88)))
-@pytest.mark.parametrize("frames", (RESEARCH_WARMUP_FRAMES, ("1d", "4h")))
-def test_extended_plan_uses_same_gets_and_request_weight(symbols, count, weight, frames):
+EXPECTED_WARMUP = {"1d": 64, "4h": 96, "1h": 168, "15m": 64, "5m": 64}
+
+
+@pytest.mark.parametrize(("symbols", "count", "old_weight", "new_weight"), (
+    (SYMBOLS, 39, 54, 57), (KNOWN_SYMBOLS, 63, 88, 93),
+))
+def test_strategy_warmup_keeps_get_count_and_debits_only_hourly_tier(symbols, count, old_weight, new_weight):
     scope = offline_scope("S3_PLAN_A", FixtureClock(), symbols)
-    baseline = NominalPlanManifestV1.for_scope(scope, warmup_frames=())
-    extended = NominalPlanManifestV1.for_scope(scope, warmup_frames=frames)
+    baseline = NominalPlanManifestV1.for_scope(scope, warmup_frames=RESEARCH_WARMUP_FRAMES)
+    extended = NominalPlanManifestV1.for_scope(scope)
     assert len(extended.requests) == len(baseline.requests) == count
-    assert extended.total_weight == baseline.total_weight == weight
-    assert extended.weights == baseline.weights
-    for old, new, debit in zip(baseline.requests, extended.requests, extended.weights, strict=True):
+    assert (baseline.total_weight, extended.total_weight) == (old_weight, new_weight)
+    for old, new, old_debit, debit in zip(
+        baseline.requests, extended.requests, baseline.weights, extended.weights, strict=True,
+    ):
         assert new.method == old.method == "GET"
         if new.route != KLINES:
             assert new == old
+            assert debit == old_debit
             continue
         frame = new.params["interval"]
-        assert debit == 1
-        assert new.params["limit"] == (64 if frame in frames else 32)
+        assert old_debit == 1 and debit == (2 if frame == "1h" else 1)
+        assert new.params["limit"] == EXPECTED_WARMUP[frame]
         assert new.params["endTime"] == old.params["endTime"]
         assert new.params["endTime"] + FRAME_WIDTH_MS[frame] <= NOMINAL_CUTOFF_MS
+        assert new.params["startTime"] == new.params["endTime"] - (
+            EXPECTED_WARMUP[frame] - 1
+        ) * FRAME_WIDTH_MS[frame]
         assert tuple(new.params[key] for key in ("symbol", "interval")) == (
             old.params["symbol"], old.params["interval"],
         )
@@ -91,6 +103,17 @@ def test_collection_rejects_unsupported_warmup_before_spending(tmp_path):
     assert transport.weight == 0
 
 
+@pytest.mark.parametrize("marker", (
+    {"kline_warmup_bars": {**EXPECTED_WARMUP, "4h": 64}},
+    {"kline_warmup_bars": {**EXPECTED_WARMUP, "4h": 96.0}},
+    {"kline_warmup_bars": EXPECTED_WARMUP, "kline_warmup_frames": ["1d"]},
+    {"kline_warmup_frames": None},
+))
+def test_publication_rejects_ambiguous_or_invalid_warmup(marker):
+    with pytest.raises(SourceBlocked, match="INVALID_KLINE_WARMUP"):
+        publication_warmup_frames(marker)
+
+
 def test_legacy_and_extended_publications_keep_exact_b2_tail_and_raw_replay(tmp_path, monkeypatch):
     clock = FixtureClock()
     path = tmp_path / "source.sqlite"
@@ -98,10 +121,14 @@ def test_legacy_and_extended_publications_keep_exact_b2_tail_and_raw_replay(tmp_
     legacy = collect(ledger, offline_scope("S3_PLAN_A", clock), FixtureTransport(clock),
                      origin=ORIGIN_FIXTURE, warmup_frames=())
     clock.advance(STEP)
+    prior_wave = collect(ledger, offline_scope("S3_PLAN_A", clock), FixtureTransport(clock),
+                         origin=ORIGIN_FIXTURE, warmup_frames=RESEARCH_WARMUP_FRAMES)
+    clock.advance(STEP)
     extended = collect(ledger, offline_scope("S3_PLAN_A", clock), FixtureTransport(clock),
-                       origin=ORIGIN_FIXTURE, warmup_frames=("1d", "4h"))
+                       origin=ORIGIN_FIXTURE)
     assert "kline_warmup_frames" not in legacy
-    assert extended["kline_warmup_frames"] == ["1d", "4h"]
+    assert prior_wave["kline_warmup_frames"] == list(RESEARCH_WARMUP_FRAMES)
+    assert extended["kline_warmup_bars"] == EXPECTED_WARMUP
 
     monkeypatch.setattr("quant_core.engine_v1.time.time_ns", lambda: TICK * 1_000_000)
     adapter = CausalAdapter(path)
@@ -110,7 +137,11 @@ def test_legacy_and_extended_publications_keep_exact_b2_tail_and_raw_replay(tmp_
     direct = Journal(tmp_path / "direct.sqlite", create=True, policy=DEFAULT_POLICY)
     shared = Journal(tmp_path / "shared.sqlite", create=True, policy=DEFAULT_POLICY)
     b2 = LegacyB2Adapter()
-    for publication in (legacy, extended):
+    for publication, counts in (
+        (legacy, dict.fromkeys(EXPECTED_WARMUP, 32)),
+        (prior_wave, {frame: 64 if frame in RESEARCH_WARMUP_FRAMES else 32 for frame in EXPECTED_WARMUP}),
+        (extended, EXPECTED_WARMUP),
+    ):
         cycle = (publication["as_of_ms"] // STEP + 1) * STEP
         scan = publication["scan"]
         market = adapter.read(symbol, scan=scan)
@@ -118,10 +149,7 @@ def test_legacy_and_extended_publications_keep_exact_b2_tail_and_raw_replay(tmp_
         snapshot = generation.symbols[symbol]
         assert snapshot.legacy_market == market
         assert all(market.bars[frame] == bars[-32:] for frame, bars in snapshot.bars.items())
-        assert {frame: len(bars) for frame, bars in snapshot.bars.items()} == {
-            frame: 64 if publication is extended and frame in ("1d", "4h") else 32
-            for frame in FRAME_WIDTH_MS if frame != "1w"
-        }
+        assert {frame: len(bars) for frame, bars in snapshot.bars.items()} == counts
         inputs, reason = slice_for_strategy(generation, B2_STRATEGY_SPEC, symbol)
         assert reason is None and inputs.bars == market.bars
         expected = Engine(adapter, direct).evaluate(symbol, scan=scan)
@@ -132,12 +160,12 @@ def test_legacy_and_extended_publications_keep_exact_b2_tail_and_raw_replay(tmp_
                                         symbol=symbol)["status"] == "REPLAY_MATCH"
 
 
-def test_incremental_collection_reuses_extended_window_within_original_budget(private_state, capsys):
+def test_incremental_collection_reuses_strategy_warmup_without_extra_gets(private_state, capsys):
     _fixture_budget(private_state)
     args = ["scan", "--radar-v2", "--state", str(private_state)]
     assert cli.main(args) == 0
     cold = json.loads(capsys.readouterr().out)
-    assert (cold["attempts"], cold["total_weight"]) == (39, 54)
+    assert (cold["attempts"], cold["total_weight"]) == (39, 57)
 
     assert cli.main(args) == 0
     warm = json.loads(capsys.readouterr().out)
@@ -149,8 +177,8 @@ def test_incremental_collection_reuses_extended_window_within_original_budget(pr
     market = CausalAdapter(private_state / "market_evidence.sqlite").read_research(
         SYMBOLS[0], scan=warm["scan"],
     )
-    assert len(market.bars["1d"]) == len(market.bars["4h"]) == len(market.bars["1h"]) == 64
-    assert len(market.source["reused_kline_receipts"]) == len(SYMBOLS) * (3 * 64 + 2 * 32 - 1)
+    assert {frame: len(bars) for frame, bars in market.bars.items()} == EXPECTED_WARMUP
+    assert len(market.source["reused_kline_receipts"]) == len(SYMBOLS) * (sum(EXPECTED_WARMUP.values()) - 1)
     assert cli.main(["replay", "--state", str(private_state), "--card-id", warm["card_ids"][0]]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "REPLAY_MATCH"
 
@@ -325,6 +353,11 @@ def test_all_five_symbols_discover_concurrent_horizons_from_one_publication(tmp_
     assert provider.acquisition_count == 1
     assert provider.underlying_read_count == len(KNOWN_SYMBOLS)
     assert len(transport.requests) == publication["attempts"] == 63
+    assert transport.weight == publication["total_weight"] == 93
+    assert all(
+        {frame: len(bars) for frame, bars in snapshot.bars.items()} == EXPECTED_WARMUP
+        for snapshot in generation.symbols.values()
+    )
     request_ids = {(request.route, tuple(request.params.items())) for request in transport.requests}
     assert len(request_ids) == 62  # The opening and closing venue-time witnesses share a request shape.
 
@@ -340,7 +373,12 @@ def test_all_five_symbols_discover_concurrent_horizons_from_one_publication(tmp_
     for candidate in candidates:
         strategy_id, hours = expected[candidate.horizon_lane]
         assert candidate.strategy_id == strategy_id and candidate.strategy_version == "1"
-        assert candidate.economic_qualification_status == UNVALIDATED_RESEARCH_CANDIDATE
+        assert candidate.advisory_eligibility is AdvisoryEligibility.ENGINEERING_QUALIFIED
+        assert candidate.economic_status is EconomicStatus.UNVALIDATED
+        payload = candidate.to_canonical_dict()
+        assert payload["advisory_eligibility"] == "ENGINEERING_QUALIFIED"
+        assert payload["economic_status"] == "UNVALIDATED"
+        assert "economic_qualification_status" not in payload
         assert candidate.expiry_ms - candidate.trigger_close_ms == hours * HOUR
         assert candidate.trigger_close_ms == TICK
         short = candidate.symbol in KNOWN_SYMBOLS[-2:]
@@ -358,6 +396,17 @@ def test_all_five_symbols_discover_concurrent_horizons_from_one_publication(tmp_
         assert output.diagnostics["research_candidate"] == candidate.to_canonical_dict()
         assert entry.instantiate().evaluate_cycle(replace(inputs, drain_only=True)).market_status == "NO_SETUP"
     assert DEFAULT_STRATEGY_CATALOG.eligible_allowed_keys() == ((B2_STRATEGY_SPEC.strategy_id, "1"),)
+
+
+def test_catalog_labels_research_and_frozen_control_without_promoting_either():
+    entries = DEFAULT_STRATEGY_CATALOG.manifest()["entries"]
+    for entry in entries:
+        if entry["is_synthetic_fixture"]:
+            assert {"advisory_eligibility", "economic_status"}.isdisjoint(entry)
+            continue
+        assert entry["advisory_eligibility"] == "ENGINEERING_QUALIFIED"
+        assert entry["economic_status"] == ("FROZEN_CONTROL" if entry["is_legacy_b2"] else "UNVALIDATED")
+        assert entry["governance_ceiling"] == ("ELIGIBLE_ALLOWED" if entry["is_legacy_b2"] else "SHADOW_ONLY")
 
 
 def test_core_has_no_quant_research_imports():

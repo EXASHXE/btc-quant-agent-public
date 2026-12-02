@@ -6,8 +6,9 @@ from decimal import Decimal
 from .factor_registry import FACTOR_REGISTRY_V1, FactorTriggerV1, _finalized_window
 from .market_context.contracts import exact
 from .market_context.primitives import axis
-from .plan_manifest import RESEARCH_WARM_BARS
-from .regime_router_v2 import Direction, RegimeRouterV2, SWING_MEDIUM_TREND_V1, SWING_SHORT_TREND_V1
+from .regime_router_v2 import (
+    REGIME_WARMUP_BARS, SWING_MEDIUM_TREND_V1, SWING_SHORT_TREND_V1, Direction, RegimeRouterV2,
+)
 from .strategy_b2_adapter import compute_core_file_digests
 from .strategy_contracts import (
     FRAME_WIDTH_MS,
@@ -35,7 +36,7 @@ _SWING_DEPS = compute_core_file_digests((
 
 
 def _swing_spec(strategy_id: str, lane: HorizonLane, setup_frame: str, trigger_frame: str) -> StrategySpec:
-    warmup = {"1d": RESEARCH_WARM_BARS, "4h": RESEARCH_WARM_BARS}
+    warmup = {"1d": REGIME_WARMUP_BARS, "4h": REGIME_WARMUP_BARS}
     warmup.setdefault(trigger_frame, 2)
     duration = HORIZON_HOURS_V1[lane]
     return StrategySpec(

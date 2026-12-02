@@ -8,13 +8,13 @@ from .factor_registry import _FactorBar, _finalized_window
 from .market_context.contracts import exact
 from .market_context.primitives import atr14_series, ema
 from .normalize import FRESH_MS
-from .plan_manifest import RESEARCH_WARM_BARS
 from .regime_router import SQUEEZE_OI_SHADOW_V1, SWEEP_RECLAIM_SHADOW_V1, TREND_PULLBACK_SHADOW_V1
 from .strategy_contracts import FRAME_WIDTH_MS, StrategyContractError, StrategyEvaluationInput
 
 SWING_SHORT_TREND_V1 = "SWING_SHORT_TREND_V1"
 SWING_MEDIUM_TREND_V1 = "SWING_MEDIUM_TREND_V1"
 CONFIRMATION_BARS = 2
+REGIME_WARMUP_BARS = 64
 _CLASSIFICATION_HISTORY = 6
 MAX_SPREAD_BPS = Decimal(15)
 MIN_DEPTH_SIDE_NOTIONAL = Decimal(100)
@@ -131,8 +131,8 @@ def _classify(bars: tuple[_FactorBar, ...]) -> _FrameState:
 
 
 def _regime_history(inputs: StrategyEvaluationInput, frame: str) -> tuple[_FrameState, ...]:
-    bars = _finalized_window(inputs, frame, RESEARCH_WARM_BARS)
-    width = RESEARCH_WARM_BARS - _CLASSIFICATION_HISTORY + 1
+    bars = _finalized_window(inputs, frame, REGIME_WARMUP_BARS)
+    width = REGIME_WARMUP_BARS - _CLASSIFICATION_HISTORY + 1
     return tuple(_classify(bars[i:i + width]) for i in range(_CLASSIFICATION_HISTORY))
 
 
