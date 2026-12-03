@@ -17,6 +17,7 @@ from .feishu_card import REVIEW_BUTTONS, render_card, review_action_id
 from .hermes_adapter import FeishuOrigin, authorize
 from .manual_journal import PROVENANCE
 from .opportunity_watchlist import INTENTION_NOTICE
+from .outbox import CARD_UPDATES_NAME, CardUpdateOutbox
 from .review_privacy import private_text, public_review_payload, redact_query, stable_id
 
 CALLBACK_AUTHORITY_VERIFICATION_STATUS = "NOT_VERIFIED"
@@ -239,12 +240,16 @@ class FeishuInteraction:
         """Consume a unified V4 card callback reusing all authenticity/audience/expiry/replay guards.
 
         Supports only watchlist/ignore/review actions; zero trade actions.
-        Rejects historical/demo cards, synthetic cards (by default), and duplicate deliveries.
+        Rejects historical/demo cards, synthetic cards (by default), stale revisions,
+        terminal episodes, and duplicate deliveries. Ignore/skip suppresses only
+        opportunity notifications and NEVER suppresses Position Guardian critical alerts.
         """
         authorize(origin, self.policy)
+        allowed_optional = {"revision", "card_format"}
+        required_keys = {"action", "episode_id", "card_id", "action_id"}
         if (
             type(payload) is not dict
-            or payload.keys() != {"action", "episode_id", "card_id", "action_id"}
+            or not required_keys <= payload.keys() <= (required_keys | allowed_optional)
             or type(payload["action"]) is not str
             or payload["action"] not in REVIEW_BUTTONS
         ):
@@ -252,8 +257,18 @@ class FeishuInteraction:
         action_id = stable_id(payload["action_id"], hashed=True)
         card_id = stable_id(payload["card_id"], hashed=True)
         episode_id = stable_id(payload["episode_id"], hashed=True)
+        signed_payload = {"action": payload["action"], "card_id": card_id, "episode_id": episode_id}
+        revision = payload.get("revision")
+        if "revision" in payload:
+            if type(revision) is not int or revision < 1:
+                raise BridgeError("REVIEW_CALLBACK_INVALID")
+            signed_payload["revision"] = revision
+        if "card_format" in payload:
+            if payload["card_format"] != "UNIFIED_PREMIUM_V4":
+                raise BridgeError("REVIEW_CALLBACK_INVALID")
+            signed_payload["card_format"] = "UNIFIED_PREMIUM_V4"
         expected = review_action_id(
-            {"action": payload["action"], "card_id": card_id, "episode_id": episode_id},
+            signed_payload,
             chat_id=origin.chat_id,
             sender_open_id=origin.sender_open_id,
             signing_key=signing_key,
@@ -267,6 +282,30 @@ class FeishuInteraction:
         if not allow_synthetic and card_evidence(card) != "GENUINE":
             raise BridgeError("REVIEW_CALLBACK_SYNTHETIC_FORBIDDEN")
 
+        # Verify against durable CardUpdateOutbox revision/terminal status when recorded.
+        updates_path = self.facade.state / CARD_UPDATES_NAME
+        if updates_path.exists():
+            latest = CardUpdateOutbox(self.facade.state).episode_latest_status(
+                receive_id=origin.chat_id, episode_id=episode_id,
+            )
+            if latest is not None:
+                if latest["is_terminal"]:
+                    raise BridgeError("REVIEW_CALLBACK_TERMINAL_FORBIDDEN")
+                if revision is not None and revision < latest["current_revision"]:
+                    raise BridgeError("REVIEW_CALLBACK_STALE_REVISION")
+
+        expiry, evaluated = episode.get("expires_at_ms"), card.get("evaluated_ms")
+        if (
+            card.get("card_id") != card_id
+            or card.get("episode_id") != episode_id
+            or episode.get("episode_id") != episode_id
+            or card.get("market_status") not in ("WATCH", "EXECUTABLE")
+            or type(expiry) is not int
+            or type(evaluated) is not int
+            or not evaluated <= origin.time_ms < expiry
+        ):
+            raise BridgeError("REVIEW_CALLBACK_CARD_INVALID")
+
         was_duplicate = False
         if payload["action"] in _WATCH_ACTIONS:
             path = self.watchlist.path.with_name("feishu_ingress.sqlite")
@@ -279,11 +318,18 @@ class FeishuInteraction:
         if was_duplicate and reject_duplicate_delivery:
             raise BridgeError("REVIEW_CALLBACK_DUPLICATE")
 
-        result = self.handle_callback(origin, payload, signing_key=signing_key)
+        result = self._handle(
+            origin,
+            {"action": payload["action"], "episode_id": episode_id},
+            request_id=action_id,
+            bound_card=card,
+        )
         return result | {
             "duplicate_callback": was_duplicate,
             "callback_authority_status": CALLBACK_AUTHORITY_VERIFICATION_STATUS,
             "trade_execution_enabled": False,
+            "suppresses_guardian_critical_alerts": False,
+            **({"revision": revision} if revision is not None else {}),
         }
 
     def handle(self, origin, request, *, human_text=None):
@@ -429,15 +475,19 @@ class FeishuInteraction:
 class FeishuGatewayIngress:
     """Verify the trusted relay's signature over the exact Feishu v2 event bytes."""
 
-    def __init__(self, interaction, *, nonce_store, gateway_key, action_key, clock_ms):
+    def __init__(self, interaction, *, nonce_store, gateway_key, action_key, clock_ms,
+                 allow_unified_callbacks: bool = CALLBACK_AUTHORITY_DEFAULT_ENABLED):
         if (any(type(key) is not bytes or len(key) < 32 for key in (gateway_key, action_key))
                 or hmac.compare_digest(gateway_key, action_key)):
             raise BridgeError("FEISHU_GATEWAY_KEYS_INVALID")
+        if type(allow_unified_callbacks) is not bool:
+            raise BridgeError("FEISHU_GATEWAY_CONFIG")
         self.interaction = interaction
         self.nonce_store = Path(nonce_store)
         self._gateway_key = gateway_key
         self._action_key = action_key
         self.clock_ms = clock_ms
+        self.allow_unified_callbacks = allow_unified_callbacks
 
     def handle(self, body, *, timestamp, nonce, signature):
         now = self.clock_ms()
@@ -458,6 +508,10 @@ class FeishuGatewayIngress:
                           (nonce, int(timestamp) + GATEWAY_WINDOW_MS)).rowcount != 1:
                 raise BridgeError("FEISHU_GATEWAY_REPLAY")
         if kind == "card.action.trigger":
+            if isinstance(value, dict) and ("card_format" in value or "revision" in value):
+                if not self.allow_unified_callbacks:
+                    raise BridgeError("FEISHU_UNIFIED_CALLBACK_DEFAULT_OFF")
+                return self.interaction.handle_unified_callback(origin, value, signing_key=self._action_key)
             return self.interaction.handle_callback(origin, value, signing_key=self._action_key)
         return self.interaction.handle_text(origin, value)
 

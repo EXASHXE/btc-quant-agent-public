@@ -35,7 +35,7 @@ from .advisory_policy import (
     require_advisory_metadata_binding,
 )
 from .candidate_events import require_event_card_binding
-from .context_reader import SYMBOLS, ContextValidationError, validate_query_response
+from .context_reader import SYMBOLS, ContextValidationError, extract_verified_atr, validate_query_response
 from .event_advisory import (
     DELIVERY_LABEL_FALLBACK,
     DELIVERY_LABEL_VERIFIED,
@@ -134,6 +134,14 @@ def format_tick_decimal(raw: str | Decimal | None, *, grouping: bool = True) -> 
     return f"{sign}{int_formatted}"
 
 
+def _trim_decimal_str(value: Decimal) -> str:
+    """Format finite Decimal trimming only fractional trailing zeros (never integer zeros)."""
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
 def _format_pct_trim(fraction: Decimal) -> str:
     with localcontext(Context(prec=40, rounding=ROUND_HALF_EVEN)):
         pct = fraction * Decimal(100)
@@ -143,7 +151,7 @@ def _format_pct_trim(fraction: Decimal) -> str:
             return text[:-3] + "%"
         if q.copy_abs() < Decimal("1"):
             return text + "%"
-        return text.rstrip("0").rstrip(".") + "%"
+        return _trim_decimal_str(q) + "%"
 
 
 def _format_signed_pct(ratio: Decimal) -> str:
@@ -153,9 +161,7 @@ def _format_signed_pct(ratio: Decimal) -> str:
         quant = Decimal("0.01") if abs_pct >= Decimal("0.01") or abs_pct == 0 else Decimal("0.0001")
         q = pct.quantize(quant, rounding=ROUND_HALF_EVEN)
         sign = "+" if q > 0 else ("−" if q < 0 else "")
-        body = format(q.copy_abs(), "f")
-        if quant == Decimal("0.0001"):
-            body = body.rstrip("0").rstrip(".")
+        body = _trim_decimal_str(q.copy_abs()) if quant == Decimal("0.0001") else format(q.copy_abs(), "f")
         return f"{sign}{body}%"
 
 
@@ -281,6 +287,15 @@ class MarketStateView:
     funding_provenance: str
     key_level_distance: str | None
     quote_provenance: str
+    volatility_source: str = "UNAVAILABLE"
+    liquidity_source: str = "UNAVAILABLE"
+    atr_1h: str | None = None
+    atr_unit: str | None = None
+    atr_source: str = "UNAVAILABLE"
+    atr_event_ms: int | None = None
+    atr_available_ms: int | None = None
+    atr_source_sha: str | None = None
+    atr_lane: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,6 +363,8 @@ class UnifiedOpportunityViewV1:
     market_state: MarketStateView
     risk: RiskSummaryView
     advisory: AdvisoryPanelView
+    entry_kind: str = "UNAVAILABLE"
+    stop_semantics: str = "UNAVAILABLE"
     trade_execution_enabled: Literal[False] = False
     schema: Literal["QUANT_UNIFIED_OPPORTUNITY_VIEW_V1"] = UNIFIED_VIEW_SCHEMA
 
@@ -359,6 +376,7 @@ def _extract_market_state(
     entry_dec: Decimal | None,
     stop_dec: Decimal | None,
     atr_4h_override: Decimal | str | None,
+    router_state: Mapping | None = None,
 ) -> MarketStateView:
     features_view = card.get("features_view") if isinstance(card.get("features_view"), Mapping) else {}
     four_raw = (
@@ -369,6 +387,7 @@ def _extract_market_state(
     four = four_raw if isinstance(four_raw, Mapping) else {}
     ctx = validated_context.get("context") if isinstance(validated_context, Mapping) else None
     ctx_features = ctx.get("features") if isinstance(ctx, Mapping) and isinstance(ctx.get("features"), Mapping) else {}
+    router = router_state if isinstance(router_state, Mapping) else {}
 
     # 1. Market structure label & semantic color
     structure_label = "未提供"
@@ -397,20 +416,28 @@ def _extract_market_state(
         else:
             structure_label = {"RANGE": "4H 震荡", "TRANSITION": "4H 过渡"}[state]
 
-    # 2. Volatility label (from verified Radar V2 compression or explicit ATR)
+    # 2. Volatility label: prefer verified Router V2 price volatility; otherwise label
+    #    compression.z accurately as taker-flow variance proxy (never plain price volatility).
     volatility_label = "未提供"
-    comp_blk = ctx_features.get("compression") if isinstance(ctx_features.get("compression"), Mapping) else None
-    if comp_blk and comp_blk.get("status") == "OK":
-        z_dec = _parse_decimal((comp_blk.get("values") or {}).get("z"))
-        if z_dec is not None:
-            if z_dec >= Decimal("1.0"):
-                volatility_label = "压缩偏低"
-            elif z_dec <= Decimal("-1.0"):
-                volatility_label = "扩张偏高"
-            else:
-                volatility_label = "正常"
+    volatility_source = "UNAVAILABLE"
+    router_vol = router.get("volatility")
+    if router_vol in ("LOW", "NORMAL", "HIGH"):
+        volatility_label = {"LOW": "低波动 (Router V2)", "NORMAL": "正常波动 (Router V2)", "HIGH": "高波动 (Router V2)"}[router_vol]
+        volatility_source = "ROUTER_V2"
+    else:
+        comp_blk = ctx_features.get("compression") if isinstance(ctx_features.get("compression"), Mapping) else None
+        if comp_blk and comp_blk.get("status") == "OK":
+            z_dec = _parse_decimal((comp_blk.get("values") or {}).get("z"))
+            if z_dec is not None:
+                volatility_source = "TAKER_FLOW_VARIANCE_PROXY"
+                if z_dec >= Decimal("1.0"):
+                    volatility_label = "流方差压缩(代理)"
+                elif z_dec <= Decimal("-1.0"):
+                    volatility_label = "流方差扩张(代理)"
+                else:
+                    volatility_label = "流方差正常(代理)"
 
-    # 3. Orderbook / quote actionability label
+    # 3. Orderbook / liquidity label: never confuse quote observed with proven liquidity normal.
     reasons = [r for r in (card.get("reasons") or ()) if isinstance(r, str)]
     card_ctx = card.get("card_context") if isinstance(card.get("card_context"), Mapping) else {}
     quote_obs = card_ctx.get("quote") if isinstance(card_ctx.get("quote"), Mapping) else {}
@@ -418,31 +445,77 @@ def _extract_market_state(
     mark_obs = card_ctx.get("mark") if isinstance(card_ctx.get("mark"), Mapping) else {}
     quote_vals = quote_obs.get("values") if isinstance(quote_obs.get("values"), Mapping) else {}
     mark_vals = mark_obs.get("values") if isinstance(mark_obs.get("values"), Mapping) else {}
+    router_liq = router.get("liquidity")
+    liquidity_source = "UNAVAILABLE"
 
     if "REFERENCE_DEPTH_INSUFFICIENT" in reasons:
         orderbook_label = "深度不足"
+        liquidity_source = "CORE_REASON"
     elif "QUOTE_DEPTH_INCONSISTENT" in reasons:
         orderbook_label = "盘口异常"
+        liquidity_source = "CORE_REASON"
     elif "MARK_INDEX_BASIS_LIMIT" in reasons:
         orderbook_label = "基差超限"
+        liquidity_source = "CORE_REASON"
+    elif router_liq in ("NORMAL", "STRESS"):
+        orderbook_label = "流动性正常 (Router V2)" if router_liq == "NORMAL" else "流动性承压 (STRESS)"
+        liquidity_source = "ROUTER_V2"
     elif quote_vals.get("bidPrice") is not None and quote_vals.get("askPrice") is not None:
-        orderbook_label = "报价已采" if not depth_obs else "盘口已采"
+        orderbook_label = "盘口已采(流动性未证)" if depth_obs else "报价已采(流动性未证)"
+        liquidity_source = "QUOTE_OBSERVED_ONLY"
     else:
         orderbook_label = "未复核"
 
-    # 4. ATR (only from verified explicit field or explicit typed override; never fabricated)
+    # 4. Authoritative causal ATR (prefer verified QUANT_CAUSAL_ATR_EXT_V1 extension or typed override)
+    ext_atr_4h = extract_verified_atr(validated_context, frame="4h")
+    ext_atr_1h = extract_verified_atr(validated_context, frame="1h")
+    atr_1h_str = ext_atr_1h["value"] if ext_atr_1h is not None else None
+    atr_unit: str | None = None
+    atr_source = "UNAVAILABLE"
+    atr_event_ms: int | None = None
+    atr_available_ms: int | None = None
+    atr_source_sha: str | None = None
+    atr_lane: str | None = None
+
     atr_raw = atr_4h_override
+    if atr_raw is not None:
+        atr_source = "EXPLICIT_VERIFIED_INPUT"
+        atr_unit = "QUOTE_PRICE_USDT"
+    elif ext_atr_4h is not None:
+        atr_raw = ext_atr_4h["value"]
+        atr_source = "RADAR_V2_ATR_EXT_V1"
+        atr_unit = ext_atr_4h["unit"]
+        atr_event_ms = ext_atr_4h["event_ms"]
+        atr_available_ms = ext_atr_4h["available_ms"]
+        atr_source_sha = ext_atr_4h["source_sha"]
+        atr_lane = f"{ext_atr_4h['namespace']}/{ext_atr_4h['basis']}"
     if atr_raw is None:
         atr_blk = ctx_features.get("atr") if isinstance(ctx_features.get("atr"), Mapping) else None
         if atr_blk and atr_blk.get("status") == "OK":
             atr_raw = (atr_blk.get("values") or {}).get("atr_4h")
+            if atr_raw is not None:
+                atr_source = "RADAR_V2_FEATURE"
+                atr_unit = "QUOTE_PRICE_USDT"
     if atr_raw is None and isinstance(features_view.get("atr_4h"), (str, Decimal, int)):
         atr_raw = features_view.get("atr_4h")
+        atr_source = "CARD_FEATURES_VIEW"
+        atr_unit = "QUOTE_PRICE_USDT"
     plan = card.get("plan") if isinstance(card.get("plan"), Mapping) else {}
     if atr_raw is None and isinstance(plan.get("atr_4h"), (str, Decimal, int)):
         atr_raw = plan.get("atr_4h")
+        atr_source = "CARD_PLAN"
+        atr_unit = "QUOTE_PRICE_USDT"
     atr_dec = _parse_decimal(atr_raw)
-    atr_4h_str = _exact_decimal_str(atr_raw) if atr_dec is not None and atr_dec > 0 else None
+    if atr_dec is not None and atr_dec > 0:
+        atr_4h_str = _exact_decimal_str(atr_raw)
+    else:
+        atr_4h_str = None
+        atr_source = "UNAVAILABLE"
+        atr_unit = ext_atr_1h["unit"] if ext_atr_1h is not None else None
+        atr_event_ms = ext_atr_1h["event_ms"] if ext_atr_1h is not None else None
+        atr_available_ms = ext_atr_1h["available_ms"] if ext_atr_1h is not None else None
+        atr_source_sha = ext_atr_1h["source_sha"] if ext_atr_1h is not None else None
+        atr_lane = f"{ext_atr_1h['namespace']}/{ext_atr_1h['basis']}" if ext_atr_1h is not None else None
 
     stop_to_atr_ratio = None
     if atr_dec is not None and atr_dec > 0 and entry_dec is not None and stop_dec is not None:
@@ -500,6 +573,15 @@ def _extract_market_state(
         funding_provenance=funding_provenance,
         key_level_distance=key_level_distance,
         quote_provenance=quote_provenance,
+        volatility_source=volatility_source,
+        liquidity_source=liquidity_source,
+        atr_1h=atr_1h_str,
+        atr_unit=atr_unit,
+        atr_source=atr_source,
+        atr_event_ms=atr_event_ms,
+        atr_available_ms=atr_available_ms,
+        atr_source_sha=atr_source_sha,
+        atr_lane=atr_lane,
     )
 
 
@@ -546,7 +628,7 @@ def _extract_risk_summary(
     if lev_cap_dec is None and risk_policy is not None:
         lev_cap_dec = risk_policy.max_leverage_cap
     if lev_cap_dec is not None and lev_cap_dec > 0:
-        lev_text = format(lev_cap_dec, "f").rstrip("0").rstrip(".")
+        lev_text = _trim_decimal_str(lev_cap_dec)
         leverage_cap = f"{lev_text}x"
     else:
         leverage_cap = "未提供"
@@ -767,6 +849,7 @@ def build_unified_opportunity_view(
     risk_policy: OwnerRiskPolicy | None = None,
     instrument_leverage: Decimal | str | None = None,
     atr_4h: Decimal | str | None = None,
+    router_state: Mapping | None = None,
     exit_fractions: Mapping[str, Decimal | str] | Sequence[tuple[str, Decimal | str]] | None = None,
     runner_note: str | None = None,
     revision: int | None = None,
@@ -901,17 +984,33 @@ def build_unified_opportunity_view(
 
     if entry_fill is not None:
         entry_reference = entry_fill
+        entry_kind = "FILL"
     elif entry_low is not None and entry_high is not None and low_dec == high_dec:
         entry_reference = entry_low
+        entry_kind = "REFERENCE"
     elif direction == "LONG" and entry_high is not None:
         entry_reference = entry_high
+        entry_kind = "BAND" if is_entry_band else "REFERENCE"
     elif direction == "SHORT" and entry_low is not None:
         entry_reference = entry_low
+        entry_kind = "BAND" if is_entry_band else "REFERENCE"
     else:
         entry_reference = entry_low or entry_high
+        entry_kind = "BAND" if is_entry_band else ("REFERENCE" if entry_reference is not None else "UNAVAILABLE")
 
     hard_stop = _exact_decimal_str(plan.get("hard_stop"))
     invalidation_price = _exact_decimal_str(plan.get("invalidation_price"))
+    if hard_stop is not None and invalidation_price is not None:
+        if hard_stop == invalidation_price or plan.get("stop_semantics") == "INVALIDATION_ALIASED_AS_HARD_STOP":
+            stop_semantics = "SAME_LEVEL_INVALIDATION_AS_HARD_STOP"
+        else:
+            stop_semantics = "DISTINCT_HARD_STOP_AND_INVALIDATION"
+    elif hard_stop is not None:
+        stop_semantics = "HARD_STOP_ONLY"
+    elif invalidation_price is not None:
+        stop_semantics = "INVALIDATION_ONLY"
+    else:
+        stop_semantics = "UNAVAILABLE"
     effective_stop_str = hard_stop if hard_stop is not None else invalidation_price
     entry_dec = _parse_decimal(entry_reference)
     stop_dec = _parse_decimal(effective_stop_str)
@@ -1029,7 +1128,12 @@ def build_unified_opportunity_view(
 
     # Market state & risk summary
     market_state = _extract_market_state(
-        card, validated_context, entry_dec=entry_dec, stop_dec=stop_dec, atr_4h_override=atr_4h,
+        card,
+        validated_context,
+        entry_dec=entry_dec,
+        stop_dec=stop_dec,
+        atr_4h_override=atr_4h,
+        router_state=router_state,
     )
     risk = _extract_risk_summary(
         card,
@@ -1144,4 +1248,6 @@ def build_unified_opportunity_view(
         market_state=market_state,
         risk=risk,
         advisory=advisory_panel,
+        entry_kind=entry_kind,
+        stop_semantics=stop_semantics,
     )

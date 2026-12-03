@@ -23,7 +23,7 @@ from .advisory_policy import (
     AdvisoryMetadataV1,
     require_advisory_metadata_binding,
 )
-from .context_reader import parse_strict_json
+from .context_reader import extract_verified_atr, parse_strict_json
 from .review_privacy import redact_untrusted_text
 
 ADVISORY_SCHEMA = "QUANT_EVENT_ADVISORY_V1"
@@ -647,6 +647,7 @@ def build_authoritative_numbers(
     sizing: PositionSizingV1 | None = None,
     risk_policy: OwnerRiskPolicy | None = None,
     atr_4h: Decimal | str | None = None,
+    market_context: Mapping | None = None,
 ) -> dict[str, Decimal]:
     """Build deterministic authoritative numeric registry bound to Core/Account/Sizing facts."""
     registry: dict[str, Decimal] = {}
@@ -677,10 +678,17 @@ def build_authoritative_numbers(
         if isinstance(mark_vals, Mapping):
             put("funding_rate", mark_vals.get("lastFundingRate"))
 
-    if atr_4h is not None:
-        atr_dec = _dec_or_none(atr_4h)
+    ext_atr_4h = extract_verified_atr(market_context, frame="4h")
+    ext_atr_1h = extract_verified_atr(market_context, frame="1h")
+    effective_atr_4h = atr_4h if atr_4h is not None else (ext_atr_4h["value"] if ext_atr_4h is not None else None)
+    if effective_atr_4h is not None:
+        atr_dec = _dec_or_none(effective_atr_4h)
         if atr_dec is not None and atr_dec > 0:
             put("atr_4h", atr_dec)
+    if ext_atr_1h is not None:
+        atr1_dec = _dec_or_none(ext_atr_1h["value"])
+        if atr1_dec is not None and atr1_dec > 0:
+            put("atr_1h", atr1_dec)
 
     if type(risk_policy) is OwnerRiskPolicy:
         put("policy.fee_bps", risk_policy.fee_bps)
@@ -732,18 +740,27 @@ CORE_CAUSAL_CONTEXT_INTERFACE_PROPOSAL = {
     "status": "PROPOSED_NOT_IMPLEMENTED_IN_CORE",
     "missing_fields": (
         {
-            "field": "radar_context.features.atr",
-            "expected_values": ("atr_4h", "atr_1h", "bar_cutoff_ms"),
-            "current_state": "COMPUTED_INTERNALLY_IN_MARKET_CONTEXT_NOT_EXPORTED",
-            "bridge_behavior": "UNAVAILABLE_NEVER_FABRICATED",
+            "field": "envelope.extensions.atr_v1",
+            "expected_values": ("atr_4h", "atr_1h", "unit", "event_ms", "available_ms", "source_sha"),
+            "current_state": "EXPORTED_VIA_QUANT_CAUSAL_ATR_EXT_V1_OPTIONAL_EXTENSION",
+            "bridge_behavior": "READ_VERIFIED_OR_UNAVAILABLE_NEVER_FABRICATED",
         },
         {
-            "field": "horizon_candidate.exit_fractions_and_invalidation",
-            "expected_values": ("exit_fractions", "invalidation_price", "hard_stop", "entry_band"),
+            "field": "horizon_candidate.exit_fractions_and_trailing_rule",
+            "expected_values": ("exit_fractions", "trailing_rule"),
             "current_state": "NOT_EMITTED_BY_MULTI_HORIZON_CANDIDATE_V1",
             "bridge_behavior": "UNAVAILABLE_NEVER_FABRICATED",
         },
     ),
+}
+
+CORE_CAUSAL_ATR_EXTENSION_CONTRACT_V1 = {
+    "schema": "QUANT_CAUSAL_ATR_EXT_V1",
+    "status": "IMPLEMENTED_OPTIONAL_SIDECAR_EXTENSION_V1",
+    "frames": ("1h", "4h"),
+    "period": 14,
+    "unit": "QUOTE_PRICE_USDT",
+    "preserves_market_context_v1_blocks": 9,
 }
 
 
@@ -823,28 +840,62 @@ def build_causal_advisory_context(
         "trigger_end_ms": trigger_end_ms,
     }
 
-    # ATR: strictly from explicit verified fields or typed override; never fabricated
+    # ATR: strictly from explicit verified fields or QUANT_CAUSAL_ATR_EXT_V1; never fabricated
+    ext_atr_4h = extract_verified_atr(market_context, frame="4h")
+    ext_atr_1h = extract_verified_atr(market_context, frame="1h")
     atr_raw = atr_4h
     atr_source = "EXPLICIT_VERIFIED_INPUT" if atr_raw is not None else "UNAVAILABLE"
+    atr_unit = "QUOTE_PRICE_USDT" if atr_raw is not None else None
+    atr_event_ms = None
+    atr_available_ms = None
+    atr_source_sha = None
+    atr_lane = None
+    if atr_raw is None and ext_atr_4h is not None:
+        atr_raw = ext_atr_4h["value"]
+        atr_source = "RADAR_V2_ATR_EXT_V1"
+        atr_unit = ext_atr_4h["unit"]
+        atr_event_ms = ext_atr_4h["event_ms"]
+        atr_available_ms = ext_atr_4h["available_ms"]
+        atr_source_sha = ext_atr_4h["source_sha"]
+        atr_lane = f"{ext_atr_4h['namespace']}/{ext_atr_4h['basis']}"
     if atr_raw is None:
         atr_blk = ctx_features.get("atr") if isinstance(ctx_features.get("atr"), Mapping) else None
         if atr_blk and atr_blk.get("status") == "OK":
             atr_raw = (atr_blk.get("values") or {}).get("atr_4h")
             if atr_raw is not None:
                 atr_source = "RADAR_V2_FEATURE"
+                atr_unit = "QUOTE_PRICE_USDT"
     if atr_raw is None and features_view.get("atr_4h") is not None:
         atr_raw = features_view.get("atr_4h")
         atr_source = "CARD_FEATURES_VIEW"
+        atr_unit = "QUOTE_PRICE_USDT"
     if atr_raw is None and plan.get("atr_4h") is not None:
         atr_raw = plan.get("atr_4h")
         atr_source = "CARD_PLAN"
+        atr_unit = "QUOTE_PRICE_USDT"
     atr_dec = _dec_or_none(atr_raw)
     atr_valid = atr_dec is not None and atr_dec > 0
+    atr_1h_val = ext_atr_1h["value"] if ext_atr_1h is not None else None
+    has_atr_ext = (
+        isinstance(market_context, Mapping)
+        and isinstance(market_context.get("context_extensions"), Mapping)
+        and "atr_v1" in market_context["context_extensions"]
+    )
     atr_context = {
-        "status": "AVAILABLE" if atr_valid else "UNAVAILABLE",
-        "source": atr_source if atr_valid else "UNAVAILABLE",
+        "status": "AVAILABLE" if (atr_valid or atr_1h_val is not None) else "UNAVAILABLE",
+        "source": atr_source if atr_valid else ("RADAR_V2_ATR_EXT_V1" if atr_1h_val is not None else "UNAVAILABLE"),
+        "unit": atr_unit if atr_valid else (ext_atr_1h["unit"] if ext_atr_1h is not None else None),
         "atr_4h": _exact_num_str(atr_raw) if atr_valid else None,
-        "core_interface_gap": None if atr_valid else "CORE_ATR_EXPORT_PROPOSED",
+        "atr_1h": atr_1h_val,
+        "event_ms": atr_event_ms if atr_valid else (ext_atr_1h["event_ms"] if ext_atr_1h is not None else None),
+        "available_ms": atr_available_ms if atr_valid else (ext_atr_1h["available_ms"] if ext_atr_1h is not None else None),
+        "source_sha": atr_source_sha if atr_valid else (ext_atr_1h["source_sha"] if ext_atr_1h is not None else None),
+        "lane": atr_lane if atr_valid else (f"{ext_atr_1h['namespace']}/{ext_atr_1h['basis']}" if ext_atr_1h is not None else None),
+        "core_interface_gap": (
+            None
+            if (atr_valid or atr_1h_val is not None)
+            else ("CORE_ATR_UNAVAILABLE" if has_atr_ext else "CORE_ATR_EXPORT_PROPOSED")
+        ),
     }
 
     # Fees / slippage assumptions
@@ -964,7 +1015,7 @@ def advisory_prompt_v2(
     auth_nums = build_authoritative_numbers(
         event, card=card, assessment=assessment, account_risk=account_risk,
         positions=positions, open_orders=open_orders, sizing=sizing,
-        risk_policy=risk_policy, atr_4h=atr_4h,
+        risk_policy=risk_policy, atr_4h=atr_4h, market_context=market_context,
     )
     causal_context = build_causal_advisory_context(
         event, card=card, market_context=market_context, risk_policy=risk_policy, atr_4h=atr_4h,

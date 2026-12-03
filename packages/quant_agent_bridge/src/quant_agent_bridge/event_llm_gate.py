@@ -478,6 +478,9 @@ class EventAdvisoryGate:
         if risk_policy is not None and type(risk_policy) is not OwnerRiskPolicy:
             return finish("REJECTED", "ADVISORY_CONTEXT_INVALID")
         atr_4h = extra.get("atr_4h")
+        router_state = extra.get("router_state")
+        if router_state is not None and not isinstance(router_state, dict):
+            return finish("REJECTED", "ADVISORY_CONTEXT_INVALID")
         exit_fractions = extra.get("exit_fractions")
         runner_note = extra.get("runner_note")
         instrument_leverage = extra.get("instrument_leverage")
@@ -568,6 +571,7 @@ class EventAdvisoryGate:
                     risk_policy=risk_policy,
                     instrument_leverage=instrument_leverage,
                     atr_4h=atr_4h,
+                    router_state=router_state,
                     exit_fractions=exit_fractions,
                     runner_note=runner_note,
                     revision=revision,
@@ -622,7 +626,7 @@ class EventAdvisoryGate:
             auth_numbers = build_authoritative_numbers(
                 event, card=card, assessment=model_assessment, account_risk=account_risk,
                 positions=positions, open_orders=open_orders, sizing=sizing,
-                risk_policy=risk_policy, atr_4h=atr_4h,
+                risk_policy=risk_policy, atr_4h=atr_4h, market_context=context,
             )
             prompt = advisory_prompt_v2(
                 event, account, tier=tier, card=card, market_context=context, assessment=model_assessment,

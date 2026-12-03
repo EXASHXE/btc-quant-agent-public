@@ -1342,7 +1342,7 @@ def _run_event_advisory(bus, policy, root, reader, allowed_cards, universe, *,
     from quant_agent_bridge.context_reader import read_card_context
     from quant_agent_bridge.event_advisory import FixtureAdvisoryBackend, FixtureAdvisoryV2Backend
     from quant_agent_bridge.event_llm_gate import EventAdvisoryGate
-    from quant_agent_bridge.hermes_adapter import native_advisory_backend
+    from quant_agent_bridge.hermes_runs_client import hermes_loopback_advisory_backend
     from quant_core.collector import GENUINE
     from quant_core.opportunity_triage import TriageCandidate, triage_opportunities
 
@@ -1363,7 +1363,7 @@ def _run_event_advisory(bus, policy, root, reader, allowed_cards, universe, *,
     if policy.advisory_version == "v1":
         backend = FixtureAdvisoryBackend()
     else:
-        backend = (native_advisory_backend(os.environ.get("CREDENTIALS_DIRECTORY"), policy.native_provider)
+        backend = (hermes_loopback_advisory_backend(os.environ.get("CREDENTIALS_DIRECTORY"), policy.native_provider)
                    if policy.native_provider is not None else FixtureAdvisoryV2Backend())
         candidates = {}
         for event in events:
@@ -1954,11 +1954,14 @@ def _run_v2(
             result["context_prune_error"] = getattr(exc, "code", type(exc).__name__)
         try:
             plan = plan_scan(root, previous=previous, cards=cards, tick_ms=tick, summary=summary,
-                             now_ms=int(now_fn().timestamp() * 1000))
+                             now_ms=int(now_fn().timestamp() * 1000), symbols=universe)
         except ValueError:
             return result | {"decision": "SUPPRESSED_STALE_OR_UNBOUND", "analysis": "NOT_ENQUEUED"}
+        unified_mode = advisory_policy.render_mode == "UNIFIED_PREMIUM_V4"
         demonstrate = field_id if field and initial.demonstrate_no_setup else None
-        selection = delivery_selection(plan, cards, field_id=demonstrate, include_summary=not field)
+        selection = delivery_selection(
+            plan, cards, field_id=demonstrate, include_summary=not field, aggregate_summary=unified_mode,
+        )
         def approve_delivery():
             if activation is not None:
                 revalidate_s9()
@@ -1967,16 +1970,66 @@ def _run_v2(
         native_receipts = result.get("event_advisory_native", ())
         native_advisories = [row["advisory"] for row in native_receipts if row.get("card_a_delivery_ready")
                              and row.get("advisory") is not None]
+        unified_b2_receipts = [
+            row for row in native_receipts
+            if unified_mode and row.get("card_a_delivery_ready")
+            and row.get("render_mode") == "UNIFIED_PREMIUM_V4"
+            and row.get("advisory") is not None
+            and row["advisory"]["source_card_id"] not in horizon_contexts
+        ]
+        unified_b2_card_ids = {row["advisory"]["source_card_id"] for row in unified_b2_receipts}
+        card_a_selection = (
+            [(card, evs) for card, evs in selection if card["card_id"] not in unified_b2_card_ids]
+            if unified_b2_card_ids else selection
+        )
         fallback_cards = {
-            row["source_card_id"] for row in native_advisories if row["verification_status"] == "REJECTED_FALLBACK"
+            row["source_card_id"] for row in native_advisories
+            if row["verification_status"] == "REJECTED_FALLBACK" and row["source_card_id"] not in unified_b2_card_ids
         }
         result["delivery"] = _deliver_alerts(
-            ledger, state_dir, selection, initial, approve_delivery, call, s9_binding=s9_binding,
+            ledger, state_dir, card_a_selection, initial, approve_delivery, call, s9_binding=s9_binding,
             **({"fallback_cards": fallback_cards} if fallback_cards else {}),
         )
-        if native_advisories:
+        if unified_b2_receipts:
+            from quant_agent_bridge.context_reader import read_card_context
+            from quant_agent_bridge.event_advisory import validate_event_advisory_v2
+            from quant_agent_bridge.facade import AgentFacade
+            from quant_agent_bridge.feishu_sender import FeishuSender
+            from quant_core.monitoring_contracts import utc_milliseconds
+
+            by_event_id = {event.event_id: event for event in events}
+            by_card_id = {card["card_id"]: card for card in cards}
+            sender = FeishuSender(AgentFacade(state_dir))
+            result["unified_opportunity_delivery"] = []
+            for receipt in unified_b2_receipts:
+                advisory = receipt["advisory"]
+                event = by_event_id.get(advisory["event_id"])
+                card = by_card_id.get(advisory["source_card_id"])
+                if event is None or card is None:
+                    continue
+                ctx = read_card_context(root, card, card_lane="GENUINE", symbols=universe)
+                try:
+                    sent = sender.send_unified_opportunity(
+                        card=card,
+                        market_context=ctx,
+                        event=event,
+                        advisory=validate_event_advisory_v2(advisory),
+                        delivery_label=receipt.get("delivery_label"),
+                        expected_receive_id=initial.approved_destination,
+                        expected_config_sha256=initial.feishu_config_sha256,
+                        authorized=lambda: approve_delivery() == initial,
+                        clock_ms=lambda: int(now_fn().timestamp() * 1000),
+                        deadline_ms=utc_milliseconds(event.tick_utc) + advisory_policy.max_event_age_seconds * 1000,
+                    )
+                except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                    sent = {"card_id": card["card_id"], "status": "NOT_SENT", "delivery_status": "NOT_SENT"}
+                result["unified_opportunity_delivery"].append(sent)
+                if sent["status"] not in {"SENT", "ALREADY_SENT"}:
+                    break
+        dual_advisories = [row for row in native_advisories if row["source_card_id"] not in unified_b2_card_ids]
+        if dual_advisories and not unified_mode:
             result["event_advisory_delivery"] = _deliver_native_advisories(
-                native_advisories, events, state_dir, initial, approve_delivery,
+                dual_advisories, events, state_dir, initial, approve_delivery,
                 result["delivery"], max_age_seconds=advisory_policy.max_event_age_seconds,
                 clock_ms=lambda: int(now_fn().timestamp() * 1000),
             )
@@ -2007,13 +2060,82 @@ def _run_v2(
                         clock_ms=lambda: int(now_fn().timestamp() * 1000),
                         deadline_ms=min(card["episode"]["expires_at_ms"],
                                         utc_milliseconds(event.tick_utc) + advisory_policy.max_event_age_seconds * 1000),
+                        render_mode=advisory_policy.render_mode,
+                        risk_policy=binding.get("risk_policy"),
+                        instrument_leverage=binding.get("instrument_leverage"),
+                        router_state=binding.get("router_state"),
                     )
                 except (OSError, RuntimeError, ValueError, sqlite3.Error):
                     sent = {"card_id": event.source_card_id, "status": "NOT_SENT"}
                 result["multi_horizon_delivery"].append(sent)
                 if sent["status"] not in {"SENT", "ALREADY_SENT"}:
                     break
-        result["decision"] = ("SELECTED" if selection else "SUPPRESSED_UNCHANGED" if plan["facts"]
+        if unified_mode and summary and not field:
+            # Isolated aggregate 4H ALL-SYMBOL summary: never suppresses independent candidate or critical alerts.
+            from quant_agent_bridge.context_reader import read_card_context
+            from quant_agent_bridge.facade import AgentFacade
+            from quant_agent_bridge.feishu_sender import FeishuSender
+            from quant_agent_bridge.market_summary_view import (
+                SUMMARY_MAX_AGE_MS,
+                build_market_summary_view,
+                extract_causal_4h_change_from_bars,
+            )
+
+            try:
+                contexts_by_symbol = {
+                    card["symbol"]: read_card_context(root, card, card_lane="GENUINE", symbols=universe)
+                    for card in cards
+                }
+                causal_4h_changes = {}
+                if (state_dir / "market_evidence.sqlite").exists():
+                    summary_adapter = CausalAdapter(state_dir / "market_evidence.sqlite")
+                    for card in cards:
+                        sym = card["symbol"]
+                        rcpt = card.get("evaluation_receipt") or {}
+                        try:
+                            bars_4h = summary_adapter.read(sym, scan=scan["scan"]).bars.get("4h", ())
+                            ch = extract_causal_4h_change_from_bars(
+                                bars_4h,
+                                bar_cutoff_ms=rcpt.get("bar_cutoff_venue_ms"),
+                                as_of_ms=rcpt.get("source_published_venue_ms"),
+                                source_publication_sha256=rcpt.get("source_publication_sha256"),
+                            )
+                            if ch is not None:
+                                causal_4h_changes[sym] = ch
+                        except (OSError, DecisionError, ValueError, sqlite3.Error):
+                            pass
+                hz_assessment = (result.get("multi_horizon_advisory") or {}).get("horizon_assessment")
+                summary_view = build_market_summary_view(
+                    configured_symbols=universe,
+                    tick_ms=tick,
+                    now_ms=int(now_fn().timestamp() * 1000),
+                    cards=cards,
+                    contexts_by_symbol=contexts_by_symbol,
+                    symbol_errors=reported_errors,
+                    causal_4h_change_by_symbol=causal_4h_changes,
+                    horizon_assessment=hz_assessment,
+                    expected_publication_sha256=(source["publication_sha256"] if source is not None else None),
+                    config_sha256=initial.config_sha256,
+                )
+                if not summary_view.deliverable_publication_ready:
+                    result["market_summary_delivery"] = {
+                        "status": "SKIPPED_NO_VALID_PUBLICATION",
+                        "valid_fact_count": summary_view.valid_fact_count,
+                    }
+                else:
+                    summary_sender = FeishuSender(AgentFacade(state_dir))
+                    result["market_summary_delivery"] = summary_sender.send_market_summary(
+                        summary_view,
+                        config_identity_sha256=initial.config_sha256,
+                        expected_receive_id=initial.approved_destination,
+                        expected_config_sha256=initial.feishu_config_sha256,
+                        authorized=lambda: approve_delivery() == initial,
+                        clock_ms=lambda: int(now_fn().timestamp() * 1000),
+                        deadline_ms=tick + SUMMARY_MAX_AGE_MS,
+                    )
+            except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+                result["market_summary_error"] = getattr(exc, "code", type(exc).__name__)
+        result["decision"] = ("SELECTED" if (selection or result.get("market_summary_delivery")) else "SUPPRESSED_UNCHANGED" if plan["facts"]
                               else "SUPPRESSED_NO_QUALIFIED_DATA")
         if activation is None and (not field or initial.enqueue_analysis):
             try:

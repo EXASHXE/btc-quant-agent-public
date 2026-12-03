@@ -8,6 +8,11 @@ from typing import Any
 
 from .contracts import (
     ALGORITHM_VERSION,
+    ATR_EXTENSION_SCHEMA,
+    ATR_FRAMES,
+    ATR_MIN_BARS,
+    ATR_PERIOD,
+    ATR_UNIT,
     BASES,
     FEATURE_ORDER,
     FRAME_ORDER,
@@ -16,6 +21,8 @@ from .contracts import (
     RETAINED_COUNTS,
     SCHEMA_VERSION,
     SYMBOLS,
+    AtrFrameValueV1,
+    CausalAtrExtensionV1,
     CoverageV1,
     FundingPoint,
     MarketContextV1,
@@ -769,4 +776,143 @@ def build_market_context(
         "descriptive_only": True,
         "candle_completeness": candle_completeness,
         "features": features,
+    }  # type: ignore[return-value]
+
+
+@exact
+def build_causal_atr_extension(
+    *,
+    symbol: str,
+    namespace: str,
+    basis: str,
+    as_of_ms: int,
+    end_ms: int,
+    source_sha: str,
+    generation: int,
+    bars: Mapping[str, Sequence[OhlcvBar]],
+    issues: Mapping[str, str],
+    symbols: tuple[str, ...] = SYMBOLS,
+) -> CausalAtrExtensionV1:
+    """Build versioned causal 1H/4H Wilder ATR14 sidecar extension without altering MarketContextV1.
+
+    Uses only finalized contiguous bars with ``bar.close_ms <= frame_end`` and
+    ``bar.available_ms <= as_of_ms``. Future, late, gapped, insufficient (<15 bars),
+    zero, or non-finite ATR values remain explicitly unavailable (``value=None``,
+    ``available_ms=None``).
+    """
+    if not isinstance(symbol, str) or symbol not in symbols:
+        raise ValueError("INVALID_INPUT")
+    if not isinstance(namespace, str) or namespace not in NAMESPACES:
+        raise ValueError("INVALID_INPUT")
+    if not isinstance(basis, str) or basis not in BASES:
+        raise ValueError("INVALID_INPUT")
+    if namespace == "LIVE_PUBLIC" and basis != "DURABLE_PUBLICATION":
+        raise ValueError("INVALID_INPUT")
+    if namespace == "RESEARCH_OFFLINE" and basis not in ("ARCHIVE_FINAL_BAR", "SYNTHETIC"):
+        raise ValueError("INVALID_INPUT")
+
+    require_timestamp(as_of_ms)
+    require_timestamp(end_ms)
+    if end_ms > as_of_ms or end_ms % FRAMES_MS["5m"] != 0:
+        raise ValueError("INVALID_INPUT")
+
+    require_digest(source_sha)
+    require_int(generation, minimum=0)
+
+    if not isinstance(bars, Mapping) or not isinstance(issues, Mapping):
+        raise ValueError("INVALID_INPUT")  # noqa: TRY004
+    for frame in bars:
+        if frame not in FRAMES_MS:
+            raise ValueError("INVALID_INPUT")
+    validated_issues: dict[str, str] = {}
+    for frame, reason in issues.items():
+        if frame not in FRAMES_MS or not isinstance(reason, str):
+            raise ValueError("INVALID_INPUT")
+        validated_issues[frame] = reason
+
+    frames_out: dict[str, AtrFrameValueV1] = {}
+    for frame in ATR_FRAMES:
+        raw_seq = bars.get(frame, ())
+        if isinstance(raw_seq, (str, bytes)):
+            raise ValueError("INVALID_INPUT")  # noqa: TRY004
+        prev_open = -1
+        checked: list[OhlcvBar] = []
+        for raw_bar in raw_seq:
+            bar = validate_ohlcv_bar(
+                raw_bar,
+                expected_symbol=symbol,
+                expected_frame=frame,
+                basis=basis,
+            )
+            if bar.open_ms <= prev_open:
+                raise ValueError("INVALID_INPUT")
+            prev_open = bar.open_ms
+            checked.append(bar)
+
+        width = FRAMES_MS[frame]
+        frame_end = (end_ms // width) * width
+        visible = tuple(
+            bar for bar in checked if bar.close_ms <= frame_end and bar.available_ms <= as_of_ms
+        )
+        suffix, has_gap = contiguous_suffix(visible, frame_end, width, RETAINED_COUNTS[frame])
+        caller_issue = validated_issues.get(frame, "")
+        window, err_status, err_reason = _require_window(
+            frame, suffix, has_gap, caller_issue, ATR_MIN_BARS
+        )
+        if window is None:
+            assert err_status is not None and err_reason is not None
+            frames_out[frame] = {
+                "status": err_status,
+                "reason": err_reason,
+                "frame": frame,
+                "period": ATR_PERIOD,
+                "unit": ATR_UNIT,
+                "event_ms": frame_end,
+                "available_ms": None,
+                "basis": "ESTIMATED_OHLCV_PROXY",
+                "bar_count": len(suffix),
+                "value": None,
+            }  # type: ignore[typeddict-item]
+            continue
+
+        atr_val = atr14_series(suffix, period=ATR_PERIOD)[-1]
+        if not atr_val.is_finite() or atr_val <= 0:
+            frames_out[frame] = {
+                "status": "INVALID_INPUT",
+                "reason": f"INVALID_ATR:{frame}",
+                "frame": frame,
+                "period": ATR_PERIOD,
+                "unit": ATR_UNIT,
+                "event_ms": frame_end,
+                "available_ms": None,
+                "basis": "ESTIMATED_OHLCV_PROXY",
+                "bar_count": len(suffix),
+                "value": None,
+            }  # type: ignore[typeddict-item]
+            continue
+
+        avail_ms = max(bar.available_ms for bar in suffix)
+        frames_out[frame] = {
+            "status": "OK",
+            "reason": "",
+            "frame": frame,
+            "period": ATR_PERIOD,
+            "unit": ATR_UNIT,
+            "event_ms": frame_end,
+            "available_ms": avail_ms,
+            "basis": "ESTIMATED_OHLCV_PROXY",
+            "bar_count": len(suffix),
+            "value": format_decimal(atr_val),
+        }  # type: ignore[typeddict-item]
+
+    return {
+        "schema": ATR_EXTENSION_SCHEMA,
+        "symbol": symbol,
+        "namespace": namespace,
+        "basis": basis,
+        "as_of_ms": as_of_ms,
+        "end_ms": end_ms,
+        "source_sha": source_sha,
+        "generation": generation,
+        "frames": frames_out,
     }  # type: ignore[return-value]

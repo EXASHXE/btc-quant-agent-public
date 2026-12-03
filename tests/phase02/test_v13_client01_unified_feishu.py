@@ -499,6 +499,32 @@ def test_varying_tp_fractions_tick_precision_entry_band_and_unavailable_fields()
     assert "减仓50%" not in nf_blob and "TP1 50%" not in nf_blob and "119,038.30" not in nf_blob
 
 
+@pytest.mark.parametrize(
+    ("raw_leverage", "expected"),
+    [
+        (Decimal("1"), "1x"),
+        (Decimal("3"), "3x"),
+        (Decimal("3.0"), "3x"),
+        (Decimal("3.50"), "3.5x"),
+        (Decimal("10"), "10x"),
+        (Decimal("20"), "20x"),
+        (Decimal("100"), "100x"),
+        ("10", "10x"),
+        ("10.00", "10x"),
+    ],
+)
+def test_integer_and_decimal_leverage_formatting_preserves_trailing_integer_zeros(raw_leverage, expected):
+    from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
+
+    policy = _owner_policy()
+    card, _ = _horizon_card_and_context(symbol="BTCUSDT")
+    meta = _bound_metadata(card, policy)
+    view = build_unified_opportunity_view(
+        card, advisory_metadata=meta, authoritative_policy=policy, instrument_leverage=raw_leverage, now_ms=NOW,
+    )
+    assert view.risk.leverage_cap == expected
+
+
 def test_actual_risk_profile_sizing_not_fixed_two_percent():
     policy = _owner_policy()
     acct = _fresh_account(equity="10000", available="10000", initial="0", gross="0", net="0", lev="0", count=0, now=NOW)

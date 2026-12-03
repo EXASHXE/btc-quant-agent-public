@@ -18,6 +18,11 @@ from typing import Any, Literal, ParamSpec, Protocol, TypedDict, TypeVar, runtim
 SCHEMA_VERSION = "QUANT_MARKET_CONTEXT_V1"
 ALGORITHM_VERSION = "S6.1"
 VP_VERSION = "ROLLING_VP_FIXED_POINT_V1"
+ATR_EXTENSION_SCHEMA = "QUANT_CAUSAL_ATR_EXT_V1"
+ATR_FRAMES: tuple[str, ...] = ("1h", "4h")
+ATR_PERIOD = 14
+ATR_MIN_BARS = ATR_PERIOD + 1
+ATR_UNIT = "QUOTE_PRICE_USDT"
 
 COMPRESSION_PROXY_ID = "flow_var_5m_pop48_z288_v1"
 COMPRESSION_STAGE7_DISTINCTION = (
@@ -458,6 +463,40 @@ class MarketContextV1(TypedDict):
     descriptive_only: Literal[True]
     candle_completeness: CandleCompletenessMap
     features: FeaturesV1
+
+
+class AtrFrameValueV1(TypedDict):
+    status: FeatureStatus
+    reason: str
+    frame: Literal["1h", "4h"]
+    period: Literal[14]
+    unit: Literal["QUOTE_PRICE_USDT"]
+    event_ms: int
+    available_ms: int | None
+    basis: Literal["ESTIMATED_OHLCV_PROXY"]
+    bar_count: int
+    value: str | None
+
+
+AtrFramesMap = TypedDict(
+    "AtrFramesMap",
+    {
+        "1h": AtrFrameValueV1,
+        "4h": AtrFrameValueV1,
+    },
+)
+
+
+class CausalAtrExtensionV1(TypedDict):
+    schema: Literal["QUANT_CAUSAL_ATR_EXT_V1"]
+    symbol: str
+    namespace: Literal["LIVE_PUBLIC", "RESEARCH_OFFLINE"]
+    basis: Literal["DURABLE_PUBLICATION", "ARCHIVE_FINAL_BAR", "SYNTHETIC"]
+    as_of_ms: int
+    end_ms: int
+    source_sha: str
+    generation: int
+    frames: AtrFramesMap
 
 
 _OHLCV_REQUIRED_ATTRS: tuple[str, ...] = (

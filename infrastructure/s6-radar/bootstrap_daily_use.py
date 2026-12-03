@@ -21,6 +21,8 @@ import cadence_policy
 import run_radar
 from quant_agent_bridge.feishu_sender import FeishuConfig
 from quant_agent_bridge.hermes_adapter import OPEN_ID
+from quant_agent_bridge.hermes_runs_client import CREDENTIAL_NAME
+from quant_agent_bridge.unified_opportunity_view import RENDER_MODES
 from quant_core.radar_runtime import radar_state_path
 from quant_transport.http_entity import json_body
 from quant_transport.layer2 import LIVE_APPROVAL_FILENAME, LIVE_APPROVAL_SCHEMA, LIVE_MODE, OPEN_ORDER_ROUTES, READ_ONLY_ROUTES
@@ -208,6 +210,26 @@ def bootstrap(args, *, now):
         rolling = market["budget"]["rolling_60s"]
         rolling["requests"] = max(rolling["requests"], requests)
         market["event_advisory"] = market.get("event_advisory", {"enabled": False}) | {"advisory_version": "v2"}
+        if getattr(args, "advisory_render_mode", None) is not None:
+            require(args.advisory_render_mode in RENDER_MODES, "BOOTSTRAP_ADVISORY_RENDER_MODE_INVALID")
+            market["event_advisory"]["render_mode"] = args.advisory_render_mode
+        if getattr(args, "hermes_credentials_dir", None) is not None:
+            cred_dir = absolute_path(args.hermes_credentials_dir)
+            with open_directory(cred_dir, outside_git=True) as cred_fd:
+                dir_info = os.fstat(cred_fd)
+                require(
+                    dir_info.st_uid == 0 and stat.S_IMODE(dir_info.st_mode) in (0o500, 0o700),
+                    "BOOTSTRAP_HERMES_CREDENTIAL_PERMISSIONS",
+                )
+                cred_info = os.stat(CREDENTIAL_NAME, dir_fd=cred_fd, follow_symlinks=False)
+                require(
+                    stat.S_ISREG(cred_info.st_mode)
+                    and cred_info.st_uid == 0
+                    and cred_info.st_nlink == 1
+                    and stat.S_IMODE(cred_info.st_mode) in (0o400, 0o600)
+                    and 16 <= cred_info.st_size <= 513,
+                    "BOOTSTRAP_HERMES_CREDENTIAL_PERMISSIONS",
+                )
 
         if args.owner_advisory_policy is not None:
             raw = run_radar._read_regular_file_bytes(
@@ -341,6 +363,16 @@ def main(argv=None):
     parser.add_argument("--credential-path")
     parser.add_argument("--release-manifest", help="install and pin the verified release manifest")
     parser.add_argument("--owner-advisory-policy", help="install a private local v1.3 Owner advisory policy JSON")
+    parser.add_argument(
+        "--advisory-render-mode",
+        choices=RENDER_MODES,
+        default=None,
+        help="opt-in event advisory card render mode (default preserves DUAL_CARD)",
+    )
+    parser.add_argument(
+        "--hermes-credentials-dir",
+        help="validate root-only permissions of local Hermes Runs credential directory without reading secrets",
+    )
     parser.add_argument("--approve-layer2", action="store_true", help="grant read-only capture with a local credential")
     parser.add_argument("--approve-recurrence", action="store_true", help="approve the configured Feishu destination")
     parser.add_argument("--enable-guardian", action="store_true", help="approve the configured Guardian destination")

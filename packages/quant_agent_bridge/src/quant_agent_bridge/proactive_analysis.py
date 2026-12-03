@@ -13,7 +13,7 @@ from quant_core.collector import GENUINE, ORIGIN_GENUINE
 from quant_core.model import digest, encode
 from quant_transport.budget import secure_database
 from quant_transport.http_entity import json_body
-from quant_transport.routes import SYMBOLS
+from quant_transport.routes import DAILY_USE_SYMBOLS, SYMBOLS
 
 from .analysis_card import LEDGER_VERSION, VOCABULARY, make_artifact, observation, parse_interpretation
 from .context_reader import read_card_context
@@ -43,13 +43,13 @@ LABELS = frozenset({"WATCH_FOR_CONFIRMATION", "REVIEW_ENTRY_ZONE", "REVIEW_MARKE
 RULES = "Select applicable interpretation labels only. Observations are separately sourced and fixed."
 
 
-def _fresh(card, now_ms):
+def _fresh(card, now_ms, *, symbols=SYMBOLS):
     receipt = card.get("evaluation_receipt") or {}
     visible = receipt.get("source_published_venue_ms")
     cutoff = receipt.get("bar_cutoff_venue_ms")
     stamp = card.get("evaluated_ms")
     return (
-        card.get("symbol") in SYMBOLS
+        card.get("symbol") in symbols
         and card.get("evidence") == receipt.get("source_lane") == GENUINE
         and receipt.get("source_origin") == ORIGIN_GENUINE
         and type(cutoff) is int and type(visible) is int and type(stamp) is int
@@ -153,13 +153,23 @@ def _summary_id(tick_ms, symbol=None):
     return digest([TRANSITION_POLICY, "FOUR_HOUR_SUMMARY", tick_ms, symbol])
 
 
-def delivery_selection(plan, cards, *, field_id=None, include_summary=True):
-    """Coalesce one exact-card delivery per symbol, preserving semantic event IDs."""
+def delivery_selection(plan, cards, *, field_id=None, include_summary=True, aggregate_summary=False):
+    """Coalesce one exact-card delivery per symbol, preserving semantic event IDs.
+
+    When ``aggregate_summary=True`` (V4 unified 4H summary mode), per-symbol
+    FOUR_HOUR_SUMMARY events are omitted here so only genuine candidate
+    transitions remain on individual symbol cards while one aggregate summary
+    is delivered separately for the whole configured universe.
+    """
     by_symbol = {}
     for event in plan["events"]:
         if "symbol" in event:
             by_symbol.setdefault(event["symbol"], []).append(event)
-    summary = include_summary and any(event["code"] == "FOUR_HOUR_SUMMARY" for event in plan["events"])
+    summary = (
+        include_summary
+        and not aggregate_summary
+        and any(event["code"] == "FOUR_HOUR_SUMMARY" for event in plan["events"])
+    )
     facts = {fact["card_id"] for fact in plan["facts"]}
     selected = []
     for card in cards:
@@ -177,12 +187,18 @@ def delivery_selection(plan, cards, *, field_id=None, include_summary=True):
     return sorted(selected, key=lambda item: (not any(event["important"] for event in item[1]), item[0]["symbol"]))
 
 
-def plan_scan(root, *, previous, cards, tick_ms, summary, now_ms):
+def plan_scan(root, *, previous, cards, tick_ms, summary, now_ms, symbols=SYMBOLS):
     """Plan one semantic batch for one scan. Missing observations remain explicit."""
     if type(tick_ms) is not int or tick_ms <= 0 or tick_ms % 300_000 or summary != (tick_ms % SUMMARY_MS == 0):
         raise ValueError("ANALYSIS_TICK_BINDING")
     if type(now_ms) is not int or not tick_ms <= now_ms <= tick_ms + MAX_AGE_MS:
         raise ValueError("ANALYSIS_SCAN_STALE")
+    if isinstance(symbols, (str, bytes)):
+        raise ValueError("ANALYSIS_SYMBOLS_INVALID")
+    universe = tuple(symbols)
+    if (not universe or len(set(universe)) != len(universe)
+            or any(type(sym) is not str or sym not in DAILY_USE_SYMBOLS for sym in universe)):
+        raise ValueError("ANALYSIS_SYMBOLS_INVALID")
     by_episode = {}
     for card in previous:
         if (card.get("episode_id") and card.get("strategy_evaluated") is True and card.get("evidence") == GENUINE
@@ -191,11 +207,11 @@ def plan_scan(root, *, previous, cards, tick_ms, summary, now_ms):
     facts, events = [], []
     scans = set()
     for card in cards:
-        if not _fresh(card, now_ms) or card["evaluation_receipt"]["bar_cutoff_venue_ms"] < tick_ms:
+        if not _fresh(card, now_ms, symbols=universe) or card["evaluation_receipt"]["bar_cutoff_venue_ms"] < tick_ms:
             continue
         symbol = card["symbol"]
         # Use the identical verified snapshot reader used for deterministic delivery.
-        resolved = read_card_context(root, card, card_lane="GENUINE")
+        resolved = read_card_context(root, card, card_lane="GENUINE", symbols=universe)
         context = resolved["context"] or {}
         card_events = _events(card, by_episode.get((symbol, card.get("episode_id"), card.get("strategy")), ()))
         receipt = card["evaluation_receipt"]
@@ -222,7 +238,7 @@ def plan_scan(root, *, previous, cards, tick_ms, summary, now_ms):
     if summary and facts:
         events.append({"id": _summary_id(tick_ms), "code": "FOUR_HOUR_SUMMARY", "important": False})
     return {"tick_ms": tick_ms, "facts": facts, "events": events,
-            "missing_symbols": sorted(set(SYMBOLS) - {item["symbol"] for item in facts}) if summary else []}
+            "missing_symbols": sorted(set(universe) - {item["symbol"] for item in facts}) if summary else []}
 
 
 class AnalysisQueue:
