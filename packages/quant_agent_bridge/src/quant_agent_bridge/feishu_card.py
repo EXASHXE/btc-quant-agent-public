@@ -1615,8 +1615,28 @@ def with_unified_review_buttons(
     now_ms: int | None = None,
     allow_synthetic: bool = False,
     include_intended_action: bool = False,
+    include_trade_actions: bool = False,
+    trade_mode: str = "DISABLED",
 ) -> dict:
-    """Attach HMAC-bound review actions (watchlist/skip/details; zero trade actions) to a V4 card."""
+    """Attach HMAC-bound review actions (or opt-in V4 Opportunity trade actions) to a V4 card."""
+    if type(include_trade_actions) is not bool:
+        raise BridgeError("REVIEW_CALLBACK_INVALID")
+    if include_trade_actions:
+        from .trade_cards import with_opportunity_trade_buttons
+
+        return with_opportunity_trade_buttons(
+            rendered_v4,
+            card,
+            chat_id=chat_id,
+            sender_open_id=sender_open_id,
+            signing_key=signing_key,
+            view=view,
+            revision=revision,
+            trade_mode=trade_mode,
+            is_historical_demo=is_historical_demo,
+            now_ms=now_ms,
+            allow_synthetic=allow_synthetic,
+        )
     if type(rendered_v4) is not dict or rendered_v4.get("schema") != "2.0" or type(rendered_v4.get("body")) is not dict:
         raise BridgeError("UNIFIED_V4_CARD_REQUIRED")
     if is_historical_demo or (view is not None and view.is_historical_demo) or card.get("historical_demo") is True:

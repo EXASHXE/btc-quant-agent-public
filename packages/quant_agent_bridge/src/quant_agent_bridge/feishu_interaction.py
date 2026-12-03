@@ -1,6 +1,6 @@
 """Structured human review actions for the native Hermes Feishu gateway."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 import hmac
 import json
@@ -12,13 +12,28 @@ from quant_core.review_storage import review_db
 from quant_transport.http_entity import json_body
 from quant_transport.routes import DAILY_USE_SYMBOLS, is_symbol
 
-from .facade import BridgeError, card_evidence
+from .facade import BridgeError, card_evidence, positive_timestamp, sha256_text
 from .feishu_card import REVIEW_BUTTONS, render_card, review_action_id
 from .hermes_adapter import FeishuOrigin, authorize
 from .manual_journal import PROVENANCE
 from .opportunity_watchlist import INTENTION_NOTICE
 from .outbox import CARD_UPDATES_NAME, CardUpdateOutbox
 from .review_privacy import private_text, public_review_payload, redact_query, stable_id
+from .trade_cards import (
+    CONFIRMATION_CARD_BUTTONS,
+    DEFAULT_TRADE_MODE,
+    OPPORTUNITY_TRADE_BUTTONS,
+    ORDER_CARD_BUTTONS,
+    POSITION_CARD_BUTTONS,
+    TRADE_CARD_TYPES,
+    TradeAction,
+    TradeMode,
+    build_trade_confirmation,
+    get_contract_field,
+    normalize_trade_mode,
+    trade_card_action_token,
+    trade_confirmation_token_id,
+)
 
 CALLBACK_AUTHORITY_VERIFICATION_STATUS = "NOT_VERIFIED"
 CALLBACK_AUTHORITY_DEFAULT_ENABLED = False
@@ -43,6 +58,21 @@ _INGRESS_SCHEMA = (
     ) WITHOUT ROWID""",
     "CREATE INDEX watch_actions_episode ON watch_actions(episode_id, origin_ms)",
 )
+_TRADE_CALLBACK_APP_ID = 0x51465443
+_TRADE_CALLBACK_SCHEMA = (
+    """CREATE TABLE trade_confirmations (
+        callback_token_id TEXT PRIMARY KEY,
+        owner_principal TEXT NOT NULL,
+        intent_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        plan_sha256 TEXT NOT NULL,
+        confirmed_at_ms INTEGER NOT NULL,
+        confirmation_id TEXT NOT NULL,
+        result_json TEXT NOT NULL
+    ) WITHOUT ROWID""",
+    "CREATE INDEX trade_confirmations_intent ON trade_confirmations(intent_id, revision)",
+)
+_OPPORTUNITY_WATCH_MAP = {"WATCH": "track", "SKIP": "skip"}
 
 
 _WATCH_ACTIONS = {"track": "WATCH", "skip": "SKIP", "intended_action": "INTENDED_ACTION"}
@@ -118,7 +148,19 @@ def _advisory_details(advisory, public):
 
 
 class FeishuInteraction:
-    def __init__(self, *, policy, facade, watchlist, journal, memory, market_context, private_projection=None):
+    def __init__(
+        self,
+        *,
+        policy,
+        facade,
+        watchlist,
+        journal,
+        memory,
+        market_context,
+        private_projection=None,
+        trade_coordinator=None,
+        trade_mode: str = DEFAULT_TRADE_MODE,
+    ):
         self.policy = policy
         self.facade = facade
         self.watchlist = watchlist
@@ -126,6 +168,8 @@ class FeishuInteraction:
         self.memory = memory
         self.market_context = market_context
         self.private_projection = private_projection
+        self.trade_coordinator = trade_coordinator
+        self.trade_mode = normalize_trade_mode(trade_mode)
 
     def _card(self, episode_id, symbol, *, before_ms=None):
         if (episode_id is None) == (symbol is None):
@@ -332,6 +376,341 @@ class FeishuInteraction:
             **({"revision": revision} if revision is not None else {}),
         }
 
+    def handle_trade_card_action(
+        self,
+        origin,
+        payload,
+        *,
+        signing_key,
+        allow_synthetic: bool = False,
+    ) -> dict:
+        """Consume a non-executing V4 Opportunity/Position/Order card action.
+
+        NEVER submits or executes an order directly. Action buttons either update
+        watchlist state (WATCH/SKIP), trigger a read-only refresh, or request a
+        draft/preview that requires a separate Owner confirmation callback.
+        """
+        authorize(origin, self.policy)
+        if type(payload) is not dict or "card_type" not in payload or "action" not in payload or "action_id" not in payload:
+            raise BridgeError("TRADE_CALLBACK_INVALID")
+        card_type = payload.get("card_type")
+        action = payload.get("action")
+        allowed_by_type = {
+            "OPPORTUNITY_CARD": OPPORTUNITY_TRADE_BUTTONS,
+            "POSITION_CARD": POSITION_CARD_BUTTONS,
+            "ORDER_CARD": ORDER_CARD_BUTTONS,
+        }
+        if card_type not in allowed_by_type or type(action) is not str or action not in allowed_by_type[card_type]:
+            raise BridgeError("TRADE_CALLBACK_INVALID")
+        if payload.get("card_format") != "UNIFIED_PREMIUM_V4":
+            raise BridgeError("TRADE_CALLBACK_INVALID")
+        mode = normalize_trade_mode(payload.get("trade_mode"))
+        action_id = stable_id(payload.get("action_id"), hashed=True)
+        signed_body = {k: v for k, v in payload.items() if k != "action_id"}
+        expected = trade_card_action_token(
+            signed_body,
+            chat_id=origin.chat_id,
+            sender_open_id=origin.sender_open_id,
+            signing_key=signing_key,
+        )
+        if not hmac.compare_digest(action_id, expected):
+            raise BridgeError("TRADE_CALLBACK_SIGNATURE_INVALID")
+
+        owner_principal = "human:" + digest(["feishu-human", origin.sender_open_id])
+        if card_type == "OPPORTUNITY_CARD":
+            card_id = stable_id(payload.get("card_id"), hashed=True)
+            episode_id = stable_id(payload.get("episode_id"), hashed=True)
+            revision = payload.get("revision")
+            if type(revision) is not int or revision < 1:
+                raise BridgeError("TRADE_CALLBACK_INVALID")
+            card = self.facade.card_detail(card_id)
+            episode = card.get("episode") or {}
+            if card.get("historical_demo") is True or episode.get("historical_demo") is True:
+                raise BridgeError("REVIEW_CALLBACK_HISTORICAL_FORBIDDEN")
+            if not allow_synthetic and card_evidence(card) != "GENUINE":
+                raise BridgeError("REVIEW_CALLBACK_SYNTHETIC_FORBIDDEN")
+            updates_path = self.facade.state / CARD_UPDATES_NAME
+            if updates_path.exists():
+                latest = CardUpdateOutbox(self.facade.state).episode_latest_status(
+                    receive_id=origin.chat_id, episode_id=episode_id,
+                )
+                if latest is not None:
+                    if latest["is_terminal"]:
+                        raise BridgeError("REVIEW_CALLBACK_TERMINAL_FORBIDDEN")
+                    if revision < latest["current_revision"]:
+                        raise BridgeError("REVIEW_CALLBACK_STALE_REVISION")
+            expiry, evaluated = episode.get("expires_at_ms"), card.get("evaluated_ms")
+            if (
+                card.get("card_id") != card_id
+                or card.get("episode_id") != episode_id
+                or episode.get("episode_id") != episode_id
+                or card.get("market_status") not in ("WATCH", "EXECUTABLE")
+                or type(expiry) is not int
+                or type(evaluated) is not int
+                or not evaluated <= origin.time_ms < expiry
+            ):
+                raise BridgeError("REVIEW_CALLBACK_CARD_INVALID")
+
+            if action in _OPPORTUNITY_WATCH_MAP:
+                result = self._handle(
+                    origin,
+                    {"action": _OPPORTUNITY_WATCH_MAP[action], "episode_id": episode_id},
+                    request_id=action_id,
+                    bound_card=card,
+                )
+                return result | {
+                    "card_type": card_type,
+                    "trade_action": action,
+                    "trade_mode": mode,
+                    "execution_triggered": False,
+                    "trade_execution_enabled": False,
+                    "suppresses_guardian_critical_alerts": False,
+                    "revision": revision,
+                }
+
+            return {
+                "schema": "QUANT_FEISHU_TRADE_ACTION_V1",
+                "card_type": card_type,
+                "action": action,
+                "owner_principal": owner_principal,
+                "action_id": action_id,
+                "symbol": card["symbol"],
+                "card_id": card_id,
+                "episode_id": episode_id,
+                "revision": revision,
+                "trade_mode": mode,
+                "execution_triggered": False,
+                "requires_owner_confirmation": True,
+                "next_step": "RENDER_TRADE_CONFIRMATION_PREVIEW",
+            }
+
+        symbol = payload.get("symbol")
+        if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{2,15}USDT", symbol):
+            raise BridgeError("TRADE_CALLBACK_INVALID")
+        is_refresh = action in {"REFRESH_POSITION", "REFRESH_ORDER"}
+        return {
+            "schema": "QUANT_FEISHU_TRADE_ACTION_V1",
+            "card_type": card_type,
+            "action": action,
+            "owner_principal": owner_principal,
+            "action_id": action_id,
+            "symbol": symbol,
+            "trade_mode": mode,
+            "execution_triggered": False,
+            "requires_owner_confirmation": not is_refresh,
+            "next_step": "READ_ONLY_REFRESH" if is_refresh else "RENDER_TRADE_CONFIRMATION_PREVIEW",
+            **({"position_id": payload["position_id"]} if "position_id" in payload else {}),
+            **({"client_order_id": payload["client_order_id"]} if "client_order_id" in payload else {}),
+            **({"exchange_order_id": payload["exchange_order_id"]} if "exchange_order_id" in payload else {}),
+        }
+
+    def handle_trade_confirmation_callback(
+        self,
+        origin,
+        payload,
+        *,
+        signing_key,
+        expected_intent=None,
+        expected_plan=None,
+        trade_coordinator=None,
+        trade_mode: str | None = None,
+        expires_at_ms: int | None = None,
+    ) -> dict:
+        """Verify an HMAC-signed Owner confirmation callback and invoke TradeCoordinator.
+
+        Produces a TradeConfirmationV1-compatible payload bound strictly to
+        (intent_id, revision, plan_sha256, owner_principal, callback_token_id).
+        Fails closed when TRADE_MODE=DISABLED or LIVE_OWNER_CONFIRMED offline.
+        Duplicate callback tokens are idempotent and never invoke the coordinator twice.
+        """
+        authorize(origin, self.policy)
+        required_keys = {
+            "card_type",
+            "card_format",
+            "action",
+            "intent_id",
+            "revision",
+            "plan_sha256",
+            "symbol",
+            "trade_action",
+            "account_scope",
+            "trade_mode",
+            "callback_token_id",
+        }
+        optional_keys = {"episode_id", "expires_at_ms"}
+        if (
+            type(payload) is not dict
+            or not required_keys <= payload.keys() <= (required_keys | optional_keys)
+            or payload.get("card_type") != "TRADE_CONFIRMATION_CARD"
+            or payload.get("card_format") != "UNIFIED_PREMIUM_V4"
+            or payload.get("action") not in CONFIRMATION_CARD_BUTTONS
+        ):
+            raise BridgeError("TRADE_CALLBACK_INVALID")
+
+        intent_id = stable_id(payload["intent_id"])
+        revision = payload["revision"]
+        if type(revision) is not int or revision < 1:
+            raise BridgeError("TRADE_CALLBACK_INVALID")
+        plan_sha256 = payload["plan_sha256"]
+        if not sha256_text(plan_sha256):
+            raise BridgeError("TRADE_CALLBACK_INVALID")
+        symbol = payload["symbol"]
+        if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{2,15}USDT", symbol):
+            raise BridgeError("TRADE_CALLBACK_INVALID")
+        trade_action = payload["trade_action"]
+        if trade_action not in {a.value for a in TradeAction}:
+            raise BridgeError("TRADE_CALLBACK_INVALID")
+        account_scope = payload["account_scope"]
+        if not isinstance(account_scope, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", account_scope):
+            raise BridgeError("TRADE_CALLBACK_INVALID")
+        payload_mode = normalize_trade_mode(payload["trade_mode"])
+        callback_token_id = stable_id(payload["callback_token_id"], hashed=True)
+        if "episode_id" in payload:
+            stable_id(payload["episode_id"])
+        if "expires_at_ms" in payload and not positive_timestamp(payload["expires_at_ms"]):
+            raise BridgeError("TRADE_CALLBACK_INVALID")
+
+        signed_body = {k: v for k, v in payload.items() if k != "callback_token_id"}
+        expected_token = trade_confirmation_token_id(
+            signed_body,
+            chat_id=origin.chat_id,
+            sender_open_id=origin.sender_open_id,
+            signing_key=signing_key,
+        )
+        if not hmac.compare_digest(callback_token_id, expected_token):
+            raise BridgeError("TRADE_CALLBACK_SIGNATURE_INVALID")
+
+        effective_expiry = expires_at_ms if expires_at_ms is not None else payload.get("expires_at_ms")
+        if effective_expiry is not None:
+            if not positive_timestamp(effective_expiry) or origin.time_ms >= effective_expiry:
+                raise BridgeError("TRADE_CONFIRMATION_EXPIRED")
+
+        if expected_intent is not None:
+            if (
+                str(get_contract_field(expected_intent, "intent_id")) != intent_id
+                or int(get_contract_field(expected_intent, "revision")) != revision
+                or str(get_contract_field(expected_intent, "symbol")) != symbol
+                or str(get_contract_field(expected_intent, "action")) != trade_action
+                or str(get_contract_field(expected_intent, "account_scope")) != account_scope
+            ):
+                raise BridgeError("TRADE_CONFIRMATION_BINDING_MISMATCH")
+        if expected_plan is not None:
+            if (
+                str(get_contract_field(expected_plan, "plan_sha256")) != plan_sha256
+                or not bool(get_contract_field(expected_plan, "valid", False))
+            ):
+                raise BridgeError("TRADE_CONFIRMATION_BINDING_MISMATCH")
+
+        owner_principal = "human:" + digest(["feishu-human", origin.sender_open_id])
+        action = payload["action"]
+        if action != "CONFIRM_TRADE_PLAN":
+            return {
+                "schema": "QUANT_FEISHU_TRADE_CALLBACK_V1",
+                "action": action,
+                "intent_id": intent_id,
+                "revision": revision,
+                "plan_sha256": plan_sha256,
+                "owner_principal": owner_principal,
+                "callback_token_id": callback_token_id,
+                "trade_mode": payload_mode,
+                "execution_triggered": False,
+                "status": "DRAFT_CANCELED" if action == "CANCEL_DRAFT" else "EDIT_REQUESTED",
+            }
+
+        effective_mode = normalize_trade_mode(trade_mode if trade_mode is not None else self.trade_mode)
+        if effective_mode != payload_mode:
+            raise BridgeError("TRADE_MODE_MISMATCH")
+        if effective_mode == TradeMode.DISABLED.value:
+            raise BridgeError("TRADE_MODE_DISABLED")
+        if effective_mode == TradeMode.LIVE_OWNER_CONFIRMED.value:
+            raise BridgeError("LIVE_TRADING_DISABLED")
+
+        cb_db_path = self.watchlist.path.with_name("feishu_trade_callbacks.sqlite")
+        with review_db(cb_db_path, _TRADE_CALLBACK_APP_ID, schema=_TRADE_CALLBACK_SCHEMA) as db:
+            prior = db.execute(
+                "SELECT owner_principal, intent_id, revision, plan_sha256, confirmed_at_ms, confirmation_id, result_json "
+                "FROM trade_confirmations WHERE callback_token_id=?",
+                (callback_token_id,),
+            ).fetchone()
+            if prior is not None:
+                if (
+                    prior["owner_principal"],
+                    prior["intent_id"],
+                    prior["revision"],
+                    prior["plan_sha256"],
+                ) != (owner_principal, intent_id, revision, plan_sha256):
+                    raise BridgeError("TRADE_CALLBACK_IDENTITY_CONFLICT")
+                stored = json.loads(prior["result_json"])
+                return stored | {"duplicate_callback": True}
+
+        confirmation_id = digest([
+            "QUANT_TRADE_CONFIRMATION_V1",
+            intent_id,
+            revision,
+            plan_sha256,
+            owner_principal,
+            callback_token_id,
+        ])
+        confirmation = build_trade_confirmation(
+            confirmation_id=confirmation_id,
+            intent_id=intent_id,
+            revision=revision,
+            plan_sha256=plan_sha256,
+            owner_principal=owner_principal,
+            confirmed_at_ms=origin.time_ms,
+            callback_token_id=callback_token_id,
+        )
+
+        coordinator = trade_coordinator if trade_coordinator is not None else self.trade_coordinator
+        if coordinator is None:
+            raise BridgeError("TRADE_COORDINATOR_UNAVAILABLE")
+        if hasattr(coordinator, "confirm") and callable(coordinator.confirm):
+            execution_result = coordinator.confirm(confirmation)
+        elif hasattr(coordinator, "confirm_and_execute") and callable(coordinator.confirm_and_execute):
+            execution_result = coordinator.confirm_and_execute(confirmation)
+        elif callable(coordinator):
+            execution_result = coordinator(confirmation)
+        else:
+            raise BridgeError("TRADE_COORDINATOR_INVALID")
+
+        serialized_confirmation = (
+            asdict(confirmation) if is_dataclass(confirmation) and not isinstance(confirmation, type) else dict(confirmation)
+        )
+        serialized_execution = (
+            asdict(execution_result)
+            if is_dataclass(execution_result) and not isinstance(execution_result, type)
+            else execution_result
+        )
+        response = {
+            "schema": "QUANT_FEISHU_TRADE_CALLBACK_V1",
+            "action": action,
+            "intent_id": intent_id,
+            "revision": revision,
+            "plan_sha256": plan_sha256,
+            "owner_principal": owner_principal,
+            "callback_token_id": callback_token_id,
+            "trade_mode": effective_mode,
+            "confirmation": serialized_confirmation,
+            "execution_result": serialized_execution,
+            "execution_triggered": True,
+            "duplicate_callback": False,
+        }
+        with review_db(cb_db_path, _TRADE_CALLBACK_APP_ID, schema=_TRADE_CALLBACK_SCHEMA) as db:
+            db.execute(
+                "INSERT OR IGNORE INTO trade_confirmations VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    callback_token_id,
+                    owner_principal,
+                    intent_id,
+                    revision,
+                    plan_sha256,
+                    origin.time_ms,
+                    confirmation_id,
+                    json.dumps(response, ensure_ascii=False, sort_keys=True, default=str),
+                ),
+            )
+        return response
+
     def handle(self, origin, request, *, human_text=None):
         """Consume a text command using the gateway's authenticated human origin."""
         authorize(origin, self.policy)
@@ -475,12 +854,21 @@ class FeishuInteraction:
 class FeishuGatewayIngress:
     """Verify the trusted relay's signature over the exact Feishu v2 event bytes."""
 
-    def __init__(self, interaction, *, nonce_store, gateway_key, action_key, clock_ms,
-                 allow_unified_callbacks: bool = CALLBACK_AUTHORITY_DEFAULT_ENABLED):
+    def __init__(
+        self,
+        interaction,
+        *,
+        nonce_store,
+        gateway_key,
+        action_key,
+        clock_ms,
+        allow_unified_callbacks: bool = CALLBACK_AUTHORITY_DEFAULT_ENABLED,
+        allow_trade_callbacks: bool = False,
+    ):
         if (any(type(key) is not bytes or len(key) < 32 for key in (gateway_key, action_key))
                 or hmac.compare_digest(gateway_key, action_key)):
             raise BridgeError("FEISHU_GATEWAY_KEYS_INVALID")
-        if type(allow_unified_callbacks) is not bool:
+        if type(allow_unified_callbacks) is not bool or type(allow_trade_callbacks) is not bool:
             raise BridgeError("FEISHU_GATEWAY_CONFIG")
         self.interaction = interaction
         self.nonce_store = Path(nonce_store)
@@ -488,6 +876,7 @@ class FeishuGatewayIngress:
         self._action_key = action_key
         self.clock_ms = clock_ms
         self.allow_unified_callbacks = allow_unified_callbacks
+        self.allow_trade_callbacks = allow_trade_callbacks
 
     def handle(self, body, *, timestamp, nonce, signature):
         now = self.clock_ms()
@@ -508,6 +897,16 @@ class FeishuGatewayIngress:
                           (nonce, int(timestamp) + GATEWAY_WINDOW_MS)).rowcount != 1:
                 raise BridgeError("FEISHU_GATEWAY_REPLAY")
         if kind == "card.action.trigger":
+            if isinstance(value, dict) and value.get("card_type") in TRADE_CARD_TYPES:
+                if not self.allow_trade_callbacks:
+                    raise BridgeError("FEISHU_TRADE_CALLBACK_DEFAULT_OFF")
+                if value["card_type"] == "TRADE_CONFIRMATION_CARD":
+                    return self.interaction.handle_trade_confirmation_callback(
+                        origin, value, signing_key=self._action_key,
+                    )
+                return self.interaction.handle_trade_card_action(
+                    origin, value, signing_key=self._action_key,
+                )
             if isinstance(value, dict) and ("card_format" in value or "revision" in value):
                 if not self.allow_unified_callbacks:
                     raise BridgeError("FEISHU_UNIFIED_CALLBACK_DEFAULT_OFF")
