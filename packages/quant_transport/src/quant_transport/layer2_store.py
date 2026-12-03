@@ -28,6 +28,13 @@ DDL = (
         boot TEXT NOT NULL, payload TEXT NOT NULL, sha256 TEXT NOT NULL
     )""",
 )
+CAPTURE_STATUS_DDL = """CREATE TABLE capture_status (
+    id INTEGER PRIMARY KEY CHECK(id IN (1, 2)), attempt INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('PENDING', 'AVAILABLE', 'FAILED', 'NO_SNAPSHOT')),
+    reason TEXT, route TEXT, step INTEGER
+)"""
+ACCOUNT_CAPTURE = 1
+AUXILIARY_CAPTURE = 2
 
 
 class Layer2Store:
@@ -79,11 +86,43 @@ class Layer2Store:
                     for statement in DDL:
                         db.execute(statement)
                     db.execute(f"PRAGMA application_id={APP_ID}")
-                    db.execute("PRAGMA user_version=1")
-                else:
-                    require((app, version) == (APP_ID, 1), "LAYER2_CACHE_SCHEMA")
+                    app, version = APP_ID, 1
+                require(app == APP_ID and version in (1, 2), "LAYER2_CACHE_SCHEMA")
+                if write and version == 1:
+                    db.execute(CAPTURE_STATUS_DDL)
+                    db.execute("PRAGMA user_version=2")
+                    # A v1 snapshot has no failed-attempt history. Preserve its
+                    # existing approval, integrity and TTL checks during migration.
+                    db.execute(
+                        "INSERT INTO capture_status SELECT 1,0,'AVAILABLE',NULL,NULL,NULL"
+                        " FROM account_snapshot WHERE id=1"
+                    )
                 yield db
                 self._check_files(parent)
+
+    @staticmethod
+    def start_capture(db, scope):
+        db.execute(
+            """INSERT INTO capture_status VALUES (?,1,'PENDING',NULL,NULL,NULL)
+               ON CONFLICT(id) DO UPDATE SET attempt=attempt+1, status='PENDING',
+                   reason=NULL, route=NULL, step=NULL""",
+            (scope,),
+        )
+        return db.execute("SELECT attempt FROM capture_status WHERE id=?", (scope,)).fetchone()[0]
+
+    @staticmethod
+    def finish_capture(db, scope, status, *, reason=None, route=None, step=None, pending_only=False):
+        db.execute(
+            """UPDATE capture_status SET status=?,reason=?,route=?,step=?
+               WHERE id=? AND (NOT ? OR status='PENDING')""",
+            (status, reason, route, step, scope, pending_only),
+        )
+
+    @staticmethod
+    def require_snapshot_available(db):
+        if db.execute("PRAGMA user_version").fetchone() == (2,):
+            result = db.execute("SELECT status FROM capture_status WHERE id=?", (ACCOUNT_CAPTURE,)).fetchone()
+            require(result == ("AVAILABLE",), "LAYER2_SNAPSHOT_UNAVAILABLE")
 
     @staticmethod
     def require_ready(db, stamp, boot):
@@ -115,4 +154,4 @@ class Layer2Store:
                 (boot, stamp.mono_ms + duration, stamp.wall_ms + duration, stamp.wall_ms),
             )
             raise SourceBlocked("VENUE_COOLDOWN")
-        require(status == 200, "LAYER2_HTTP_STATUS")
+        require(status == 200, "HTTP_ERROR")

@@ -310,7 +310,7 @@ def test_fixture_tls_requires_exact_pin_and_hostname(private_state, pki, fault):
         policy = approval_policy(private_state, ca, server.server_address[1], clock,
                                  **({"ca_sha256": "0" * 64} if fault == "ca-pin" else {}))
         store = Layer2Store(private_state / "account.sqlite")
-        code = "CA_BUNDLE_PIN_MISMATCH" if fault == "ca-pin" else "LAYER2_CAPTURE_FAILED"
+        code = "CA_BUNDLE_PIN_MISMATCH" if fault == "ca-pin" else "TLS_ERROR"
         with pytest.raises(SourceBlocked, match=code), Layer2Transport(policy, store, clock=clock).capture():
             pytest.fail("unverified endpoint reached the normalizer")
         assert server.records == []

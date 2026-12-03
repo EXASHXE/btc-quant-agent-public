@@ -34,7 +34,7 @@ from quant_core.strategy_runtime import FixtureInputProvider, StrategyRuntime
 from quant_core.strategy_selection import SelectionManager
 from quant_transport import layer2
 from quant_transport.budget import BudgetLedger
-from quant_transport.layer2_store import Layer2Store
+from quant_transport.layer2_store import ACCOUNT_CAPTURE, Layer2Store
 from quant_transport.routes import DAILY_USE_SYMBOLS, FAMILIES, KLINES, SYMBOLS, SourceBlocked
 from quant_transport.scope import TransportProfile
 
@@ -212,6 +212,7 @@ def test_private_read_projection_exact_recipient_separate_stores_and_stable_link
     policy = SimpleNamespace(require_approval=lambda _: approval)
     store = Layer2Store(paths["account_cache"])
     with store.connection(write=True) as db:
+        store.start_capture(db, ACCOUNT_CAPTURE)
         context = AccountContextV1(ACCOUNT_SCHEMA, "FRESH", utc_timestamp(NOW), "2", "2", "1", "1", "9")
         snapshot = AccountSnapshot(context, (PositionExposureV1(SYMBOL, "2", "2"),))
         AccountContextCache.save(layer2.AccountCapture(approval, clock.sample(), "fixture", {}, db), snapshot)
