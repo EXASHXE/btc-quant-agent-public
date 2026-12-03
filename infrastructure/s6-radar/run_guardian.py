@@ -5,9 +5,11 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import ssl
 from types import SimpleNamespace
 
 from cadence_policy import TickLedger, guardian_tick
+from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_sender import FeishuSender
 from quant_core.account_context import capture_guardian_context
 from quant_core.position_guardian import PositionGuardian
@@ -19,6 +21,28 @@ from quant_transport.routes import require
 from quant_transport.scope import absolute_path, fields, protected_file
 
 MAX_GETS_PER_CYCLE = 2 + len(FETCH_ORDER) + len(OPEN_ORDER_FETCH_ORDER)
+
+_DELIVERY_BRIDGE_CODES = (
+    "CRITICAL_GUARDIAN_ALERT_REQUIRED", "FEISHU_CONFIG_BINDING_CHANGED", "FEISHU_CONFIG_BINDING_INVALID",
+    "FEISHU_CONFIG_INVALID", "FEISHU_CONFIG_PERMISSIONS", "FEISHU_CONFIG_UNAVAILABLE",
+    "FEISHU_DESTINATION_MISMATCH", "FEISHU_TOKEN_FAILED", "GUARDIAN_DELIVERY_NOT_AUTHORIZED",
+    "OUTBOX_WRONG_SCHEMA", "OUTBOX_ATTEMPT_NOT_OPEN", "OUTBOX_ACK_INVALID",
+)
+
+
+def _delivery_error(exc):
+    if isinstance(exc, BridgeError):
+        code = exc.code if exc.code in _DELIVERY_BRIDGE_CODES else "DELIVERY_BRIDGE_ERROR"
+        return code, "BridgeError"
+    if isinstance(exc, sqlite3.Error):
+        return "DELIVERY_STORAGE_ERROR", "OperationalError" if isinstance(exc, sqlite3.OperationalError) else "Error"
+    if isinstance(exc, TimeoutError):
+        return "DELIVERY_TIMEOUT", "TimeoutError"
+    if isinstance(exc, ssl.SSLError):
+        return "DELIVERY_TLS_ERROR", "SSLError"
+    if isinstance(exc, OSError):
+        return "DELIVERY_IO_ERROR", "OSError"
+    return "DELIVERY_VALIDATION_ERROR", "ValueError"
 
 
 def run_guardian(*, enabled=False, state=None, policy=None, clock=None, authorize=lambda: False, sink=None):
@@ -67,8 +91,9 @@ def run_guardian(*, enabled=False, state=None, policy=None, clock=None, authoriz
         try:
             if sink is not None and current_authority():
                 outcome = sink(alert, authorized=current_authority)
-        except (OSError, ValueError, sqlite3.Error):
-            pass
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            error_code, error_class = _delivery_error(exc)
+            outcome.update(delivery_error_code=error_code, delivery_error_class=error_class)
         deliveries.append(outcome)
     result = {"status": status, "guardian": findings.to_json_object(), "delivery": deliveries}
     return result | {"reason": reason} if reason is not None else result

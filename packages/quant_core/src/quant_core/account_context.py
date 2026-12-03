@@ -11,6 +11,7 @@ from quant_transport.clock import Sample, TIMING_MODEL, check_elapsed
 from quant_transport.layer2 import (
     ACCOUNT, BALANCE, OPEN_ALGO_ORDERS, OPEN_ORDERS, POSITION_RISK, AccountCapture, Layer2Approval, Layer2Transport,
 )
+from quant_transport.layer2_store import ACCOUNT_CAPTURE, Layer2Store
 from quant_transport.routes import SourceBlocked, is_symbol, require
 
 from .model import encode
@@ -552,12 +553,14 @@ class AccountContextCache:
         require(len(raw) <= MAX_SNAPSHOT_BYTES, "LAYER2_SNAPSHOT_SIZE")
         binding = (capture.approval.sha256, capture.captured_ms, capture.captured.mono_ms, capture.boot)
         capture._db.execute(
-            "INSERT INTO account_snapshot VALUES (1,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO account_snapshot VALUES (1,?,?,?,?,?,?)",
             (*binding, payload, _snapshot_pin(*binding, payload)),
         )
+        Layer2Store.finish_capture(capture._db, ACCOUNT_CAPTURE, "AVAILABLE", pending_only=True)
 
     def read(self, approval, clock, boot):
         with self.store.connection() as db:
+            self.store.require_snapshot_available(db)
             row = db.execute(
                 """SELECT approval_sha256,captured_ms,captured_mono_ms,boot,payload,sha256 FROM account_snapshot
                    WHERE id=1 AND length(CAST(payload AS BLOB))<=?""", (MAX_SNAPSHOT_BYTES,),

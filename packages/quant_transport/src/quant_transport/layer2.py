@@ -8,12 +8,14 @@ import http.client
 from pathlib import Path
 import re
 import sqlite3
+import ssl
+from subprocess import TimeoutExpired
 import time
 
 from .budget import boot_id
 from .clock import SystemClock, TIMING_MODEL, VenueTime, check_elapsed
 from .http_entity import BoundedRead, ResponseSocket, WireLimits, entity, json_body, remaining
-from .layer2_store import Layer2Store
+from .layer2_store import ACCOUNT_CAPTURE, AUXILIARY_CAPTURE, Layer2Store
 from .routes import HOST, PORT, TIME, SourceBlocked, is_symbol, parse_symbols, require
 from .scope import TransportProfile, absolute_path, bounded_int, fields, protected_file, reject_environment
 from .transport_v3 import pinned_context, proxy_connect, public_ipv4, resolve_direct, socket_to
@@ -53,6 +55,12 @@ CA_FILENAME = "synthetic-ca.pem"
 _SHA = re.compile(r"[a-f0-9]{64}")
 _SYNTHETIC_VALUE = re.compile(r"fixture_[A-Za-z0-9_-]{8,96}")
 
+_DISCONNECTED = (ConnectionError, ssl.SSLEOFError, ssl.SSLZeroReturnError)
+_RETAIN_SNAPSHOT = frozenset({
+    "CONNECT_TIMEOUT", "READ_TIMEOUT", "TLS_ERROR", "REMOTE_DISCONNECTED", "HTTP_ERROR",
+    "STORAGE_ERROR", "VENUE_COOLDOWN", "LAYER2_CAPTURE_DEADLINE", "DIRECT_DNS_FAILED",
+})
+
 
 def _pin(value):
     return type(value) is str and _SHA.fullmatch(value) is not None
@@ -65,12 +73,15 @@ def _approved_routes(routes):
     return frozenset(routes)
 
 
-def _raise_sanitized(code):
+def _raise_sanitized(code, *, route=None, step=None):
     # A generator's __exit__ can inject an active exception even after a local
     # except block has ended. Clear implicit chaining before a bare re-raise.
+    failure = SourceBlocked(code)
+    if step is not None:
+        failure.capture_route, failure.capture_step = route, step
     try:
-        raise SourceBlocked(code)
-    except SourceBlocked as failure:
+        raise failure from None
+    except SourceBlocked:
         failure.__context__ = None
         raise
 
@@ -324,7 +335,7 @@ def _live_credentials(approval):
 def _wire_get(target, *, api_key=None):
     private = b"X-MBX-APIKEY: " + api_key + b"\r\n" if api_key is not None else b""
     return (b"GET " + target + f" HTTP/1.1\r\nHost: {HOST}\r\n".encode("ascii")
-            + private + b"Accept: application/json\r\nConnection: close\r\n\r\n")
+            + private + b"Accept: application/json\r\nConnection: keep-alive\r\n\r\n")
 
 
 class AccountCapture:
@@ -380,16 +391,8 @@ class Layer2Transport:
         if include_algo_orders:
             routes.append(OPEN_ALGO_ORDERS)
         optional = frozenset({OPEN_ALGO_ORDERS}) if include_algo_orders and allow_algo_unsupported else frozenset()
-        try:
-            with self._capture(routes=tuple(routes), optional_unsupported=optional,
-                               clear_account_snapshot=True) as snapshot:
-                yield snapshot
-            return
-        except SourceBlocked as exc:
-            code = exc.code
-        except (OSError, ValueError, TypeError, sqlite3.Error, http.client.HTTPException):
-            code = "LAYER2_CAPTURE_FAILED"
-        _raise_sanitized(code)
+        with self._capture(routes=tuple(routes), optional_unsupported=optional) as snapshot:
+            yield snapshot
 
     @contextmanager
     def capture_guardian(self, approval):
@@ -407,16 +410,9 @@ class Layer2Transport:
         optional = {OPEN_ORDERS}
         if include_algo_orders and allow_algo_unsupported:
             optional.add(OPEN_ALGO_ORDERS)
-        try:
-            with self._capture(routes=routes, optional_unsupported=frozenset(optional),
-                               clear_account_snapshot=False) as snapshot:
-                yield snapshot
-            return
-        except SourceBlocked as exc:
-            code = exc.code
-        except (OSError, ValueError, TypeError, sqlite3.Error, http.client.HTTPException):
-            code = "LAYER2_CAPTURE_FAILED"
-        _raise_sanitized(code)
+        with self._capture(routes=routes, optional_unsupported=frozenset(optional),
+                           account_capture=False) as snapshot:
+            yield snapshot
 
     def require_history_approval(self, page: HistoryPage):
         require(type(page) is HistoryPage, "LAYER2_HISTORY_QUERY_INVALID")
@@ -443,75 +439,118 @@ class Layer2Transport:
     def history_page(self, page: HistoryPage) -> list:
         """Fetch one verified history page without clearing the account snapshot."""
         require(type(page) is HistoryPage, "LAYER2_HISTORY_QUERY_INVALID")
-        try:
-            with self._capture(routes=(page.route,), clear_account_snapshot=False, history_page=page) as snapshot:
-                rows = snapshot._read_json(page.route)
-                require(type(rows) is list and len(rows) <= page.limit, "LAYER2_HISTORY_RESPONSE_INVALID")
-            return rows
-        except SourceBlocked as exc:
-            code = exc.code
-        except (OSError, ValueError, TypeError, sqlite3.Error, http.client.HTTPException):
-            code = "LAYER2_CAPTURE_FAILED"
-        _raise_sanitized(code)
+        with self._capture(routes=(page.route,), account_capture=False, history_page=page) as snapshot:
+            rows = snapshot._read_json(page.route)
+            require(type(rows) is list and len(rows) <= page.limit, "LAYER2_HISTORY_RESPONSE_INVALID")
+        return rows
 
     @contextmanager
-    def _capture(self, *, routes=FETCH_ORDER, optional_unsupported=frozenset(), clear_account_snapshot=True,
+    def _capture(self, *, routes=FETCH_ORDER, optional_unsupported=frozenset(), account_capture=True,
                  history_page=None, expected_approval=None):
-        initial = self.clock.sample()
-        approval = self.policy.require_approval(initial.wall_ms)
-        require(expected_approval is None or approval == expected_approval, "LAYER2_NOT_AUTHORIZED")
-        require(type(routes) is tuple and len(routes) > 0, "LAYER2_ROUTE_FORBIDDEN")
-        for route in routes:
-            require_read_only(route, "GET")
-            require(route in approval.allowed_routes, "LAYER2_NOT_AUTHORIZED")
-        if history_page is not None:
-            self._check_history_scope(history_page, approval, initial.wall_ms)
-        boot = self.boot if self.boot is not None else boot_id()
+        scope = ACCOUNT_CAPTURE if account_capture else AUXILIARY_CAPTURE
+        route, step = None, 0
         failure = None
-        with self.store.connection(write=True) as db:
-            self.store.require_ready(db, initial, boot)
-            if clear_account_snapshot:
-                db.execute("DELETE FROM account_snapshot")
-            bodies = {}
-            route_statuses = {}
+        try:
+            initial = self.clock.sample()
             try:
-                reject_environment(approval.profile)
-                tls = pinned_context(approval.ca_path, approval.ca_sha256, private_ca=True)
-                self._recheck(approval, self.clock.sample().wall_ms)
-                creds = (SyntheticCredentials.load(str(approval.credential_path))
-                         if approval.fixture_port is not None else _live_credentials(approval))
-                deadline = time.monotonic() + CAPTURE_TIMEOUT_MS / 1000
-                sent, received, body = self._request(db, boot, approval, tls, initial, deadline, TIME)
-                first = VenueTime.bracket(sent, received, self._venue_ms(body))
-                for route in routes:
-                    _, _, body = self._request(
-                        db, boot, approval, tls, initial, deadline, route, first, creds,
-                        allow_unsupported=route in optional_unsupported,
-                        history_page=history_page,
-                    )
-                    if body is None:
-                        route_statuses[route] = "UNSUPPORTED"
-                    else:
-                        bodies[route] = body
-                        route_statuses[route] = "OK"
-                sent, received, body = self._request(db, boot, approval, tls, initial, deadline, TIME)
-                closing = VenueTime.bracket(sent, received, self._venue_ms(body))
-                first.reconcile(closing).check_width()
-                self._recheck(approval, received.wall_ms)
-                yield AccountCapture(approval, first.anchor, boot, bodies, db, route_statuses)
-                completed = self.clock.sample()
-                check_elapsed(received, completed, TIMING_MODEL)
-                self._recheck(approval, completed.wall_ms)
-            except SourceBlocked as exc:
-                failure = SourceBlocked(exc.code)
-            except (OSError, ValueError, TypeError, sqlite3.Error, http.client.HTTPException):
-                failure = SourceBlocked("LAYER2_CAPTURE_FAILED")
-            finally:
-                bodies.clear()
-            if failure is not None and clear_account_snapshot:
-                db.execute("DELETE FROM account_snapshot")
+                approval = self.policy.require_approval(initial.wall_ms)
+                require(expected_approval is None or approval == expected_approval, "LAYER2_NOT_AUTHORIZED")
+            except SourceBlocked:
+                if account_capture and self.store.path.exists():
+                    with self.store.connection(write=True) as db:
+                        self.store.start_capture(db, scope)
+                        db.execute("DELETE FROM account_snapshot")
+                        self.store.finish_capture(db, scope, "FAILED", reason="LAYER2_NOT_AUTHORIZED", step=0)
+                raise
+            require(type(routes) is tuple and len(routes) > 0, "LAYER2_ROUTE_FORBIDDEN")
+            for requested in routes:
+                require_read_only(requested, "GET")
+                require(requested in approval.allowed_routes, "LAYER2_NOT_AUTHORIZED")
+            if history_page is not None:
+                self._check_history_scope(history_page, approval, initial.wall_ms)
+            boot = self.boot if self.boot is not None else boot_id()
+            if account_capture:
+                # Commit the lockout before network I/O. It survives a failed
+                # capture transaction or an interrupted process.
+                with self.store.connection(write=True) as db:
+                    attempt = self.store.start_capture(db, scope)
+            with self.store.connection(write=True) as db:
+                if account_capture:
+                    require(db.execute(
+                        "SELECT attempt,status FROM capture_status WHERE id=?", (scope,),
+                    ).fetchone() == (attempt, "PENDING"), "LAYER2_CAPTURE_SUPERSEDED")
+                else:
+                    self.store.start_capture(db, scope)
+                bodies = {}
+                route_statuses = {}
+                try:
+                    self.store.require_ready(db, initial, boot)
+                    reject_environment(approval.profile)
+                    context = pinned_context(approval.ca_path, approval.ca_sha256, private_ca=True)
+                    self._recheck(approval, self.clock.sample().wall_ms)
+                    creds = (SyntheticCredentials.load(str(approval.credential_path))
+                             if approval.fixture_port is not None else _live_credentials(approval))
+                    deadline = time.monotonic() + CAPTURE_TIMEOUT_MS / 1000
+                    with ExitStack() as connection:
+                        route, step = TIME, 1
+                        sent, received, body, tls = self._request(
+                            db, boot, approval, context, initial, deadline, route, connection, None,
+                        )
+                        first = VenueTime.bracket(sent, received, self._venue_ms(body))
+                        for step, route in enumerate(routes, 2):
+                            _, _, body, tls = self._request(
+                                db, boot, approval, context, initial, deadline, route, connection, tls, first, creds,
+                                allow_unsupported=route in optional_unsupported, history_page=history_page,
+                            )
+                            if body is not None:
+                                bodies[route] = body
+                            route_statuses[route] = "UNSUPPORTED" if body is None else "OK"
+                        route, step = TIME, step + 1
+                        sent, received, body, _ = self._request(
+                            db, boot, approval, context, initial, deadline, route, connection, tls,
+                        )
+                        closing = VenueTime.bracket(sent, received, self._venue_ms(body))
+                        first.reconcile(closing).check_width()
+                        self._recheck(approval, received.wall_ms)
+                    route, step = None, step + 1
+                    db.execute("SAVEPOINT normalize_snapshot")
+                    try:
+                        yield AccountCapture(approval, first.anchor, boot, bodies, db, route_statuses)
+                        completed = self.clock.sample()
+                        check_elapsed(received, completed, TIMING_MODEL)
+                        self._recheck(approval, completed.wall_ms)
+                    except BaseException:
+                        db.execute("ROLLBACK TO normalize_snapshot")
+                        raise
+                    finally:
+                        db.execute("RELEASE normalize_snapshot")
+                except (OSError, ValueError, TypeError, sqlite3.Error, http.client.HTTPException) as exc:
+                    failure = self._capture_failure_code(exc)
+                finally:
+                    bodies.clear()
+                if failure is not None:
+                    if failure == "STICKY_VENUE_STOP" or (account_capture and failure not in _RETAIN_SNAPSHOT):
+                        db.execute("DELETE FROM account_snapshot")
+                    self.store.finish_capture(db, scope, "FAILED", reason=failure, route=route, step=step)
+                else:
+                    self.store.finish_capture(db, scope, "NO_SNAPSHOT" if account_capture else "AVAILABLE",
+                                              pending_only=True)
+        except (OSError, ValueError, TypeError, sqlite3.Error, http.client.HTTPException) as exc:
+            failure = self._capture_failure_code(exc)
         if failure is not None:
-            raise failure from None
+            _raise_sanitized(failure, route=route, step=step)
+
+    @staticmethod
+    def _capture_failure_code(exc):
+        if isinstance(exc, SourceBlocked):
+            return exc.code
+        if isinstance(exc, ssl.SSLError):
+            return "TLS_ERROR"
+        if isinstance(exc, (sqlite3.Error, OSError)):
+            return "STORAGE_ERROR"
+        if isinstance(exc, http.client.HTTPException):
+            return "HTTP_ERROR"
+        return "PARSE_OR_CONTRACT_ERROR"
 
     def _recheck(self, approval, now_ms):
         require(self.policy.require_approval(now_ms) == approval, "LAYER2_NOT_AUTHORIZED")
@@ -525,54 +564,96 @@ class Layer2Transport:
             pass
         raise SourceBlocked("LAYER2_TIME_SCHEMA")
 
-    def _request(self, db, boot, approval, context, initial, capture_deadline, route, first=None, credentials=None,
-                 *, allow_unsupported=False, history_page=None):
+    def _connect(self, db, boot, approval, context, deadline, connection):
+        if approval.profile.proxy_port is not None or approval.fixture_port is not None:
+            peer, port = "127.0.0.1", approval.profile.proxy_port or approval.fixture_port
+        else:
+            peer, port = resolve_direct(deadline), PORT
+            require(public_ipv4(peer), "NON_PUBLIC_DIRECT_DNS")
+        conn = connection.enter_context(socket_to(peer, port, deadline))
+        if approval.profile.mode == "EXPLICIT_LOCAL_PROXY":
+            terminal = proxy_connect(conn, deadline, TIMING_MODEL.idle_ms, loopback_port=approval.fixture_port)
+            if terminal is not None:
+                self.store.require_success(db, terminal.status, terminal.headers.get("retry-after"),
+                                           self.clock.sample(), boot)
+        conn.settimeout(remaining(deadline))
+        tls = connection.enter_context(context.wrap_socket(conn, server_hostname=HOST))
+        require(tls.version() in {"TLSv1.2", "TLSv1.3"} and tls.selected_alpn_protocol() in {None, "http/1.1"}
+                and bool(tls.getpeercert(binary_form=True)), "TLS_PROTOCOL_INVALID")
+        return tls
+
+    @staticmethod
+    def _peer_open(tls):
+        # With no pipelining, bytes here would precede the next request.
+        tls.setblocking(False)
+        try:
+            data = tls.recv(1)
+        except ssl.SSLWantReadError:
+            return True
+        except _DISCONNECTED:
+            return False
+        require(not data, "UNEXPECTED_HTTP_DATA")
+        return False
+
+    def _request(self, db, boot, approval, context, initial, capture_deadline, route, connection, tls,
+                 first=None, credentials=None, *, allow_unsupported=False, history_page=None):
         started = time.monotonic()
         sent = self.clock.sample()
         self._recheck(approval, sent.wall_ms)
         check_elapsed(initial, sent, TIMING_MODEL)
-        elapsed = sent.mono_ms - initial.mono_ms
-        require(elapsed < CAPTURE_TIMEOUT_MS, "LAYER2_CAPTURE_DEADLINE")
+        require(sent.mono_ms - initial.mono_ms < CAPTURE_TIMEOUT_MS, "LAYER2_CAPTURE_DEADLINE")
         deadline = min(capture_deadline, started + TIMING_MODEL.request_timeout_ms / 1000)
         conn_deadline = min(deadline, started + TIMING_MODEL.connect_ms / 1000)
-        with ExitStack() as stack:
-            if approval.profile.proxy_port is not None or approval.fixture_port is not None:
-                peer, port = "127.0.0.1", approval.profile.proxy_port or approval.fixture_port
-            else:
-                peer, port = resolve_direct(conn_deadline), PORT
-                require(public_ipv4(peer), "NON_PUBLIC_DIRECT_DNS")
-            conn = stack.enter_context(socket_to(peer, port, conn_deadline))
-            if approval.profile.mode == "EXPLICIT_LOCAL_PROXY":
-                terminal = proxy_connect(conn, conn_deadline, TIMING_MODEL.idle_ms, loopback_port=approval.fixture_port)
-                if terminal is not None:
-                    self.store.require_success(db, terminal.status, terminal.headers.get("retry-after"),
-                                               self.clock.sample(), boot)
-            conn.settimeout(remaining(conn_deadline))
-            tls = stack.enter_context(context.wrap_socket(conn, server_hostname=HOST))
-            require(tls.version() in {"TLSv1.2", "TLSv1.3"} and tls.selected_alpn_protocol() in {None, "http/1.1"}
-                    and bool(tls.getpeercert(binary_form=True)), "TLS_PROTOCOL_INVALID")
-            wire_time = self.clock.sample()
-            self._recheck(approval, wire_time.wall_ms)
-            check_elapsed(sent, wire_time, TIMING_MODEL)
-            if credentials is not None:
-                check_elapsed(first.anchor, wire_time, TIMING_MODEL)
-                venue = first.projected(wire_time)
-                venue.check_width()
-                require(venue.upper_ms - venue.lower_ms < self.recv_window, "CLOCK_UNCERTAIN")
-                wire = credentials.sign(
-                    route, timestamp=venue.lower_ms, recv_window=self.recv_window, history_page=history_page,
-                )._wire
-            else:
-                require(route == TIME, "LAYER2_ROUTE_FORBIDDEN")
-                wire = _wire_get(TIME.encode("ascii"))
-            tls.settimeout(min(remaining(deadline), TIMING_MODEL.idle_ms / 1000))
-            tls.sendall(wire)
-            limits = WireLimits(
-                connect_ms=TIMING_MODEL.connect_ms,
-                idle_ms=TIMING_MODEL.idle_ms,
-                max_transfer_bytes=MAX_ACCOUNT_BODY,
-                max_decoded_bytes=MAX_ACCOUNT_BODY if route in ALL_READ_ONLY_ROUTES else MAX_TIME_BODY,
-            )
+        limits = WireLimits(
+            connect_ms=TIMING_MODEL.connect_ms,
+            idle_ms=TIMING_MODEL.idle_ms,
+            max_transfer_bytes=MAX_ACCOUNT_BODY,
+            max_decoded_bytes=MAX_ACCOUNT_BODY if route in ALL_READ_ONLY_ROUTES else MAX_TIME_BODY,
+        )
+        timeout_code = "CONNECT_TIMEOUT"
+        try:
+            if tls is not None and not self._peer_open(tls):
+                connection.close()
+                tls = None
+            while True:
+                reused = tls is not None
+                if not reused:
+                    timeout_code = "CONNECT_TIMEOUT"
+                    tls = self._connect(db, boot, approval, context, conn_deadline, connection)
+                timeout_code = "READ_TIMEOUT"
+                wire_time = self.clock.sample()
+                self._recheck(approval, wire_time.wall_ms)
+                check_elapsed(sent, wire_time, TIMING_MODEL)
+                if credentials is not None:
+                    check_elapsed(first.anchor, wire_time, TIMING_MODEL)
+                    venue = first.projected(wire_time)
+                    venue.check_width()
+                    require(venue.upper_ms - venue.lower_ms < self.recv_window, "CLOCK_UNCERTAIN")
+                    wire = credentials.sign(
+                        route, timestamp=venue.lower_ms, recv_window=self.recv_window, history_page=history_page,
+                    )._wire
+                else:
+                    require(route == TIME, "LAYER2_ROUTE_FORBIDDEN")
+                    wire = _wire_get(TIME.encode("ascii"))
+                tls.settimeout(min(remaining(deadline), TIMING_MODEL.idle_ms / 1000))
+                # Only reconnect before any request bytes are accepted by
+                # TLS. A response failure after send consumes this GET.
+                try:
+                    written = tls.send(wire)
+                except _DISCONNECTED:
+                    if not reused:
+                        raise
+                    written = 0
+                if written == 0 and reused:
+                    connection.close()
+                    tls = None
+                    continue
+                require(written > 0, "REMOTE_DISCONNECTED")
+                if written < len(wire):
+                    tls.settimeout(min(remaining(deadline), TIMING_MODEL.idle_ms / 1000))
+                    tls.sendall(wire[written:])
+                break
+
             raw = BoundedRead(tls, deadline, limits)
             with http.client.HTTPResponse(ResponseSocket(raw), method="GET") as response:
                 response.begin()
@@ -586,6 +667,31 @@ class Layer2Transport:
                             "LAYER2_RESPONSE_TYPE")
                     body, _ = entity(response, limits.max_decoded_bytes, deadline)
                     remaining(deadline)
+                explicit_close = any(token.strip().lower() == "close"
+                                     for value in response.headers.get_all("Connection", [])
+                                     for token in value.split(","))
+                reusable = body is not None and response.version == 11 and not response.will_close and not explicit_close
+            if reusable:
+                require(raw.read_ahead == 0, "UNEXPECTED_HTTP_DATA")
+            else:
+                connection.close()
+                tls = None
+        except SourceBlocked as exc:
+            if exc.code == "DIRECT_DNS_FAILED" and isinstance(exc.__cause__, TimeoutExpired):
+                raise SourceBlocked("CONNECT_TIMEOUT") from None
+            if exc.code in {"TRUNCATED_HTTP_BODY", "PROXY_CONNECT_TRUNCATED"}:
+                raise SourceBlocked("REMOTE_DISCONNECTED") from None
+            raise
+        except TimeoutError:
+            raise SourceBlocked(timeout_code) from None
+        except (*_DISCONNECTED, http.client.IncompleteRead) as exc:
+            if timeout_code == "CONNECT_TIMEOUT" and isinstance(exc, ssl.SSLError):
+                raise SourceBlocked("TLS_ERROR") from None
+            raise SourceBlocked("REMOTE_DISCONNECTED") from None
+        except ssl.SSLError:
+            raise SourceBlocked("TLS_ERROR") from None
+        except (http.client.HTTPException, OSError):
+            raise SourceBlocked("HTTP_ERROR") from None
         received = self.clock.sample()
         check_elapsed(sent, received, TIMING_MODEL)
         check_elapsed(initial, received, TIMING_MODEL)
@@ -593,4 +699,4 @@ class Layer2Transport:
                 and received.mono_ms - sent.mono_ms <= TIMING_MODEL.request_timeout_ms, "LAYER2_CAPTURE_DEADLINE")
         if first is not None:
             first.projected(received).check_width()
-        return sent, received, body
+        return sent, received, body, tls
