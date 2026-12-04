@@ -603,6 +603,7 @@ class FeishuSender:
         review_signing_key: bytes | None = None,
         include_trade_actions: bool = False,
         trade_mode: str = DEFAULT_TRADE_MODE,
+        before_send=None,
     ) -> dict:
         """Isolated, default-off original-message card update primitive (NOT_VERIFIED live API).
 
@@ -747,6 +748,7 @@ class FeishuSender:
         review_signing_key: bytes | None = None,
         include_trade_actions: bool = False,
         trade_mode: str = DEFAULT_TRADE_MODE,
+        before_send=None,
     ) -> dict:
         """Send one bounded JSON 2.0 V4 unified opportunity card for a B2 control card via Outbox."""
         if card_evidence(card) != "GENUINE" or not sha256_text(expected_config_sha256):
@@ -809,6 +811,17 @@ class FeishuSender:
         payload_digest = digest(unified_card)
         outbox = Outbox(self.facade.state)
         key = DeliveryKey(card["card_id"], config.receive_id, payload_digest)
+        if before_send is not None:
+            if not callable(before_send):
+                raise BridgeError("FEISHU_BEFORE_SEND_INVALID")
+            if before_send(key) is False:
+                return {
+                    "card_id": card["card_id"],
+                    "render_mode": RENDER_MODE_UNIFIED_PREMIUM_V4,
+                    "status": "SKIPPED",
+                    "delivery_status": "SUPPRESSED_DUPLICATE_EFFECT",
+                    "revision": revision,
+                }
         sent = self._send_rendered(
             outbox, key, config, unified_card, revalidate, post_claim_revalidate=revalidate,
         )

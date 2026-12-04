@@ -16,7 +16,8 @@ import re
 from typing import Literal
 
 from quant_core.collector import GENUINE, ORIGIN_GENUINE
-from quant_core.model import digest
+from quant_core.model import Bar, digest
+from quant_core.rolling_cache import BASES as CACHE_BASES, WriteBar
 from quant_transport.routes import DAILY_USE_SYMBOLS, SYMBOLS
 
 from .context_reader import ContextValidationError, extract_verified_atr, validate_query_response
@@ -264,10 +265,60 @@ class MarketSummaryViewV1:
     schema: Literal["QUANT_MARKET_SUMMARY_VIEW_V1"] = SUMMARY_VIEW_SCHEMA
 
 
-def _bar_attr(bar, name: str, default=None):
-    if isinstance(bar, Mapping):
-        return bar.get(name, default)
-    return getattr(bar, name, default)
+def _extract_certified_4h_bar_prices(
+    bar: object,
+    *,
+    expected_close_ms: int,
+    as_of_ms: int,
+) -> tuple[Decimal, Decimal] | None:
+    """Validate one certified Core ``Bar`` or ``WriteBar`` for exact finalized 4H return."""
+    if isinstance(bar, Bar):
+        open_ms, close_ms = bar.open_ms, bar.end_ms
+        if (
+            type(open_ms) is not int
+            or type(close_ms) is not int
+            or close_ms != expected_close_ms
+            or close_ms - open_ms != SUMMARY_CADENCE_MS
+        ):
+            return None
+        source = bar.source
+        if not isinstance(source, Mapping):
+            return None
+        if source.get("finality") != "COMPLETE":
+            return None
+        avail_ms = source.get("source_available_venue_ms")
+        if type(avail_ms) is not int or not (close_ms <= avail_ms <= as_of_ms):
+            return None
+        opened = _parse_decimal(bar.open)
+        closed = _parse_decimal(bar.close)
+        if opened is None or closed is None or opened <= 0 or closed <= 0:
+            return None
+        return opened, closed
+
+    if isinstance(bar, WriteBar):
+        open_ms, close_ms, avail_ms = bar.open_ms, bar.close_ms, bar.available_ms
+        if (
+            bar.frame != "4h"
+            or bar.basis not in CACHE_BASES
+            or type(bar.source_sha) is not str
+            or _DIGEST_RE.fullmatch(bar.source_sha) is None
+            or type(bar.row_sha) is not str
+            or _DIGEST_RE.fullmatch(bar.row_sha) is None
+            or type(open_ms) is not int
+            or type(close_ms) is not int
+            or type(avail_ms) is not int
+            or close_ms != expected_close_ms
+            or close_ms - open_ms != SUMMARY_CADENCE_MS
+            or not (close_ms <= avail_ms <= as_of_ms)
+        ):
+            return None
+        opened = _parse_decimal(bar.open)
+        closed = _parse_decimal(bar.close)
+        if opened is None or closed is None or opened <= 0 or closed <= 0:
+            return None
+        return opened, closed
+
+    return None
 
 
 def extract_causal_4h_change_from_bars(
@@ -277,15 +328,19 @@ def extract_causal_4h_change_from_bars(
     as_of_ms: int,
     source_publication_sha256: str,
 ) -> dict | None:
-    """Compute exact finalized 4H bar open-to-close return from same-publication causal bars.
+    """Compute exact finalized 4H bar open-to-close return from certified causal bars.
 
-    Supports ``quant_core.model.Bar`` (``end_ms``), ``WriteBar`` (``close_ms``),
-    ``Candle`` (``end_ms_exclusive``), and mapping objects. Returns None when no
-    single finalized 4H bar ends exactly at ``floor(bar_cutoff_ms / 4h) * 4h``
-    or when visibility/prices/duration are invalid; never carries stale bars forward.
+    Accepts ONLY certified ``quant_core.model.Bar`` (requiring explicit
+    ``source['finality'] == 'COMPLETE'`` and ``source['source_available_venue_ms']``)
+    or ``quant_core.rolling_cache.WriteBar`` (requiring ``frame == '4h'``, certified
+    ``basis``/digests, exact 4H width, and ``close_ms <= available_ms <= as_of_ms``).
+    Rejects uncertified mappings, missing provenance/availability, wrong bar width,
+    and unfinalized/late/stale/ambiguous bars fail-closed by returning ``None``.
     """
     if (
-        not positive_timestamp(bar_cutoff_ms)
+        isinstance(bars_4h, (str, bytes))
+        or not isinstance(bars_4h, Sequence)
+        or not positive_timestamp(bar_cutoff_ms)
         or not positive_timestamp(as_of_ms)
         or bar_cutoff_ms > as_of_ms
         or type(source_publication_sha256) is not str
@@ -295,38 +350,16 @@ def extract_causal_4h_change_from_bars(
     expected_close_ms = (bar_cutoff_ms // SUMMARY_CADENCE_MS) * SUMMARY_CADENCE_MS
     if expected_close_ms <= 0:
         return None
-    matched = []
+    matched: list[tuple[Decimal, Decimal]] = []
     for bar in bars_4h:
-        close_ms = _bar_attr(bar, "close_ms")
-        if close_ms is None:
-            close_ms = _bar_attr(bar, "end_ms")
-        if close_ms is None:
-            close_ms = _bar_attr(bar, "end_ms_exclusive")
-        if type(close_ms) is not int or close_ms != expected_close_ms:
-            continue
-        open_ms = _bar_attr(bar, "open_ms")
-        if open_ms is not None and (type(open_ms) is not int or close_ms - open_ms != SUMMARY_CADENCE_MS):
-            continue
-        source = _bar_attr(bar, "source")
-        if isinstance(source, Mapping):
-            finality = source.get("finality")
-            if finality is not None and finality != "COMPLETE":
-                continue
-        avail_ms = _bar_attr(bar, "available_ms")
-        if avail_ms is None and isinstance(source, Mapping):
-            avail_ms = source.get("source_available_venue_ms")
-        if avail_ms is None:
-            avail_ms = close_ms
-        if type(avail_ms) is not int or not (close_ms <= avail_ms <= as_of_ms):
-            continue
-        matched.append(bar)
+        prices = _extract_certified_4h_bar_prices(
+            bar, expected_close_ms=expected_close_ms, as_of_ms=as_of_ms,
+        )
+        if prices is not None:
+            matched.append(prices)
     if len(matched) != 1:
         return None
-    target = matched[0]
-    opened = _parse_decimal(_bar_attr(target, "open"))
-    closed = _parse_decimal(_bar_attr(target, "close"))
-    if opened is None or closed is None or opened <= 0 or closed <= 0:
-        return None
+    opened, closed = matched[0]
     with localcontext(Context(prec=40, rounding=ROUND_HALF_EVEN)):
         ratio = (closed - opened) / opened
     return {

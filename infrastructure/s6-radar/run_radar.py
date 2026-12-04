@@ -2010,9 +2010,14 @@ def _run_v2(
                         and row.get("render_mode") == "UNIFIED_PREMIUM_V4"
                         and isinstance(adv_obj, dict)):
                     cid = adv_obj.get("source_card_id")
+                    ev_id = adv_obj.get("event_id") or row.get("event_id")
                     if cid and cid not in horizon_contexts and cid not in seen_unified_ids and cid in by_card_id:
                         seen_unified_ids.add(cid)
-                        unified_targets.append((by_card_id[cid], [], row))
+                        receipt_events = (
+                            [{"id": digest(["UNIFIED_V4_RECEIPT", cid, ev_id]), "code": "UNIFIED_RECEIPT"}]
+                            if isinstance(ev_id, str) and ev_id else []
+                        )
+                        unified_targets.append((by_card_id[cid], receipt_events, row))
 
             if unified_targets:
                 sender = FeishuSender(AgentFacade(state_dir))
@@ -2040,55 +2045,59 @@ def _run_v2(
                         })
                         stopped = True
                         continue
-                    attempt = None
-                    if sel_events:
-                        attempt, _ = ledger.reserve_alert(
-                            initial.approved_destination, cid, digest(card), sel_events,
-                        )
-                        if attempt is None:
-                            result["unified_opportunity_delivery"].append({
-                                "card_id": cid,
-                                "render_mode": "UNIFIED_PREMIUM_V4",
-                                "status": "SKIPPED",
-                                "delivery_status": "SUPPRESSED_DUPLICATE_EFFECT",
-                            })
-                            continue
-                    ctx = read_card_context(root, card, card_lane="GENUINE", symbols=universe)
-                    advisory_obj = None
-                    matched_event = None
-                    delivery_label = None
-                    advisory_note = None
-                    if (isinstance(receipt, dict) and receipt.get("card_a_delivery_ready")
-                            and isinstance(receipt.get("advisory"), dict)):
-                        raw_adv = receipt["advisory"]
-                        matched_event = by_event_id.get(raw_adv.get("event_id"))
-                        advisory_obj = validate_event_advisory_v2(raw_adv)
-                        delivery_label = receipt.get("delivery_label")
-                        if raw_adv.get("verification_status") != "VERIFIED":
-                            advisory_note = receipt.get("reason")
-                    else:
-                        matched_event = by_card_id_events.get(cid)
-                        if matched_event is not None and ctx.get("context") is None:
-                            matched_event = None
-                        if not advisory_policy.enabled:
-                            delivery_label = "AI_DISABLED"
-                        else:
-                            delivery_label = "AI_UNAVAILABLE"
-                            advisory_note = (
-                                receipt.get("reason")
-                                if isinstance(receipt, dict)
-                                else result.get("event_advisory_error")
-                            )
-                    if matched_event is not None:
-                        deadline_ms = utc_milliseconds(matched_event.tick_utc) + advisory_policy.max_event_age_seconds * 1000
-                    else:
-                        as_of = source_as_of(card)
-                        deadline_ms = (
-                            as_of + 240_000
-                            if positive_timestamp(as_of)
-                            else tick + advisory_policy.max_event_age_seconds * 1000
-                        )
+                    reserved_state = {"attempt": None, "card_digest": None}
                     try:
+                        ctx = read_card_context(root, card, card_lane="GENUINE", symbols=universe)
+                        advisory_obj = None
+                        matched_event = None
+                        delivery_label = None
+                        advisory_note = None
+                        if (isinstance(receipt, dict) and receipt.get("card_a_delivery_ready")
+                                and isinstance(receipt.get("advisory"), dict)):
+                            raw_adv = receipt["advisory"]
+                            matched_event = by_event_id.get(raw_adv.get("event_id"))
+                            advisory_obj = validate_event_advisory_v2(raw_adv)
+                            delivery_label = receipt.get("delivery_label")
+                            if raw_adv.get("verification_status") != "VERIFIED":
+                                advisory_note = receipt.get("reason")
+                        else:
+                            matched_event = by_card_id_events.get(cid)
+                            if matched_event is not None and ctx.get("context") is None:
+                                matched_event = None
+                            if not advisory_policy.enabled:
+                                delivery_label = "AI_DISABLED"
+                            else:
+                                delivery_label = "AI_UNAVAILABLE"
+                                advisory_note = (
+                                    receipt.get("reason")
+                                    if isinstance(receipt, dict)
+                                    else result.get("event_advisory_error")
+                                )
+                        if matched_event is not None:
+                            deadline_ms = utc_milliseconds(matched_event.tick_utc) + advisory_policy.max_event_age_seconds * 1000
+                        else:
+                            as_of = source_as_of(card)
+                            deadline_ms = (
+                                as_of + 240_000
+                                if positive_timestamp(as_of)
+                                else tick + advisory_policy.max_event_age_seconds * 1000
+                            )
+
+                        def reserve_before_send(delivery_key):
+                            if not sel_events:
+                                return True
+                            attempt, _ = ledger.reserve_alert(
+                                delivery_key.receive_id,
+                                delivery_key.card_id,
+                                delivery_key.card_digest,
+                                sel_events,
+                            )
+                            if attempt is None:
+                                return False
+                            reserved_state["attempt"] = attempt
+                            reserved_state["card_digest"] = delivery_key.card_digest
+                            return True
+
                         sent = sender.send_unified_opportunity(
                             card=card,
                             market_context=ctx,
@@ -2101,23 +2110,37 @@ def _run_v2(
                             authorized=lambda: approve_delivery() == initial,
                             clock_ms=lambda: int(now_fn().timestamp() * 1000),
                             deadline_ms=deadline_ms,
+                            before_send=reserve_before_send,
                         )
-                    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                    except (OSError, RuntimeError, ValueError, KeyError, TypeError, sqlite3.Error):
                         sent = {
                             "card_id": cid,
                             "render_mode": "UNIFIED_PREMIUM_V4",
                             "status": "NOT_SENT",
                             "delivery_status": "NOT_SENT",
                         }
-                    if attempt is not None:
-                        finish_state = (
-                            sent["status"]
-                            if sent["status"] in {"SENT", "ALREADY_SENT", "FAILED", "UNKNOWN_DELIVERY"}
-                            else "FAILED"
-                        )
-                        ledger.finish_alert(attempt, finish_state, "V4_UNIFIED")
+                    if reserved_state["attempt"] is not None:
+                        finish_state = sent["status"]
+                        if finish_state not in {"SENT", "ALREADY_SENT", "FAILED"}:
+                            finish_state = (
+                                _outbox_status(
+                                    state_dir,
+                                    initial.approved_destination,
+                                    cid,
+                                    reserved_state["card_digest"],
+                                )
+                                or "UNKNOWN_DELIVERY"
+                            )
+                            if sent["status"] == "NOT_SENT":
+                                sent = {
+                                    "card_id": cid,
+                                    "render_mode": "UNIFIED_PREMIUM_V4",
+                                    "status": finish_state,
+                                    "delivery_status": "SENT" if finish_state == "SENT" else "NOT_SENT",
+                                }
+                        ledger.finish_alert(reserved_state["attempt"], finish_state, "V4_UNIFIED")
                     result["unified_opportunity_delivery"].append(sent)
-                    if sent["status"] not in {"SENT", "ALREADY_SENT"}:
+                    if sent["status"] not in {"SENT", "ALREADY_SENT", "SKIPPED"}:
                         stopped = True
         else:
             fallback_cards = {

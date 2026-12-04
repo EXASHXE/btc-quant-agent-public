@@ -751,6 +751,91 @@ def test_f05_extract_causal_4h_change_supports_core_bar_and_rejects_invalid():
         (one_hour,), bar_cutoff_ms=DAY_4H + 5_000, as_of_ms=DAY_4H + 15_000, source_publication_sha256=PUB_SHA,
     ) is None
 
+    # C02-BLOCK-02 counterexample 1: Bar with empty/missing provenance source={} MUST return None (never 0.05)
+    bar_empty_source = Bar(
+        open_ms=DAY_4H - SUMMARY_CADENCE_MS,
+        end_ms=DAY_4H,
+        open=Decimal("100"),
+        high=Decimal("106"),
+        low=Decimal("99"),
+        close=Decimal("105"),
+        volume=Decimal("10"),
+        source={},
+    )
+    assert extract_causal_4h_change_from_bars(
+        (bar_empty_source,), bar_cutoff_ms=DAY_4H + 5_000, as_of_ms=DAY_4H + 15_000, source_publication_sha256=PUB_SHA,
+    ) is None
+
+    # Bar missing source_available_venue_ms or missing finality or availability < end_ms rejected
+    bar_no_avail = replace(bar_empty_source, source={"finality": "COMPLETE"})
+    bar_no_finality = replace(bar_empty_source, source={"source_available_venue_ms": DAY_4H + 10_000})
+    bar_early_avail = replace(bar_empty_source, source={"finality": "COMPLETE", "source_available_venue_ms": DAY_4H - 1})
+    for bad_bar in (bar_no_avail, bar_no_finality, bar_early_avail):
+        assert extract_causal_4h_change_from_bars(
+            (bad_bar,), bar_cutoff_ms=DAY_4H + 5_000, as_of_ms=DAY_4H + 15_000, source_publication_sha256=PUB_SHA,
+        ) is None
+
+    # C02-BLOCK-02 counterexample 2: Mapping explicitly unfinalized (finalized=False / finality="OPEN") -> None
+    unfinalized_mapping = {
+        "open_ms": DAY_4H - SUMMARY_CADENCE_MS,
+        "close_ms": DAY_4H,
+        "available_ms": DAY_4H,
+        "open": "100",
+        "close": "105",
+        "finalized": False,
+        "finality": "OPEN",
+    }
+    assert extract_causal_4h_change_from_bars(
+        (unfinalized_mapping,), bar_cutoff_ms=DAY_4H + 5_000, as_of_ms=DAY_4H + 15_000, source_publication_sha256=PUB_SHA,
+    ) is None
+
+    # C02-BLOCK-02 counterexample 3: Mapping missing width, availability, and finality -> None
+    bare_mapping = {"close_ms": DAY_4H, "open": "100", "close": "105"}
+    assert extract_causal_4h_change_from_bars(
+        (bare_mapping,), bar_cutoff_ms=DAY_4H + 5_000, as_of_ms=DAY_4H + 15_000, source_publication_sha256=PUB_SHA,
+    ) is None
+
+    # Ambiguous duplicate valid bars at expected_close_ms -> None
+    assert extract_causal_4h_change_from_bars(
+        (valid_bar, valid_bar), bar_cutoff_ms=DAY_4H + 5_000, as_of_ms=DAY_4H + 15_000, source_publication_sha256=PUB_SHA,
+    ) is None
+
+    # Invalid WriteBar (wrong frame / premature availability / invalid digest) -> None
+    from quant_core.rolling_cache import WriteBar
+
+    valid_wb = WriteBar(
+        symbol="BTCUSDT",
+        frame="4h",
+        open_ms=DAY_4H - SUMMARY_CADENCE_MS,
+        close_ms=DAY_4H,
+        available_ms=DAY_4H + 1_000,
+        open=Decimal("100"),
+        high=Decimal("106"),
+        low=Decimal("99"),
+        close=Decimal("105"),
+        volume=Decimal("10"),
+        quote_volume=Decimal("1000"),
+        trade_count=10,
+        taker_buy_volume=Decimal("5"),
+        taker_buy_quote_volume=Decimal("500"),
+        basis="DURABLE_PUBLICATION",
+        receipt_ms=DAY_4H,
+        source_sha="1" * 64,
+        row_sha="2" * 64,
+    )
+    assert Decimal(extract_causal_4h_change_from_bars(
+        (valid_wb,), bar_cutoff_ms=DAY_4H + 5_000, as_of_ms=DAY_4H + 15_000, source_publication_sha256=PUB_SHA,
+    )["ratio"]) == Decimal("0.05")
+    for bad_wb in (
+        replace(valid_wb, frame="1h"),
+        replace(valid_wb, available_ms=DAY_4H - 1),
+        replace(valid_wb, available_ms=DAY_4H + 20_000),
+        replace(valid_wb, source_sha="not-a-sha"),
+    ):
+        assert extract_causal_4h_change_from_bars(
+            (bad_wb,), bar_cutoff_ms=DAY_4H + 5_000, as_of_ms=DAY_4H + 15_000, source_publication_sha256=PUB_SHA,
+        ) is None
+
 
 def test_f05_run_radar_4h_summary_wires_causal_4h_change_from_existing_publication(private_state, tmp_path, monkeypatch):
     """End-to-end _run_v2 on a 4H tick populates all 5 symbols' 4H returns from CausalAdapter with 0 extra network calls."""
@@ -807,3 +892,308 @@ def test_f05_run_radar_4h_summary_wires_causal_4h_change_from_existing_publicati
             source_publication_sha256=env["scan_state"]["pub_info"]["publication_sha256"],
         )
         assert ch is not None
+
+
+# ---------------------------------------------------------------------------
+# R2 Remediation Tests: C02-BLOCK-01 Crash/Restart Reconciliation, Prep Errors,
+# and Repeated Receipt / AI Availability Change Deduplication
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("provider_outcome", "expected_reconciled_state"),
+    [
+        ("PROVIDER_ACK", "SENT"),
+        ("FAILED", "FAILED"),
+        ("UNKNOWN_DELIVERY", "UNKNOWN_DELIVERY"),
+    ],
+)
+def test_c02_block01_v4_crash_restart_reconciliation_ack_failed_unknown(
+    private_state, tmp_path, monkeypatch, provider_outcome, expected_reconciled_state,
+):
+    """Exact rendered DeliveryKey digest in TickLedger reconciles ACK/FAILED/UNKNOWN after crash without blind retry."""
+    import sqlite3
+
+    env = _setup_recurrence_env(
+        private_state,
+        tmp_path,
+        monkeypatch,
+        tick_ms=TICK_15M,
+        event_bus_enabled=False,
+        event_advisory={"enabled": False, "advisory_version": "v2", "render_mode": RENDER_MODE_UNIFIED_PREMIUM_V4},
+        cards_status_by_symbol={"BTCUSDT": "WATCH"},
+    )
+    dispatch = env["dispatch"]
+    cadence = load_infra(monkeypatch, "cadence_policy")
+    posted_cards = []
+
+    def mock_post(host, port, ctx, path, body, *, token=None):
+        if "tenant_access_token" in path:
+            return 200, {"code": 0, "tenant_access_token": "tok_r2_crash"}
+        posted_cards.append(json.loads(body["content"]))
+        if provider_outcome == "PROVIDER_ACK":
+            return 200, {"code": 0, "data": {"message_id": "om_r2_crash_ack_1"}}
+        if provider_outcome == "FAILED":
+            return 400, {"code": 99991}
+        return None, {}
+
+    monkeypatch.setattr(feishu_sender, "post_json", mock_post)
+
+    # Simulate a process crash right AFTER Outbox committed the provider outcome and BEFORE finish_alert ran.
+    orig_finish_alert = cadence.TickLedger.finish_alert
+
+    class SimulatedCrashBeforeFinish(BaseException):
+        pass
+
+    def crash_on_finish(self, *args, **kwargs):
+        raise SimulatedCrashBeforeFinish("simulated crash before finish_alert")
+
+    monkeypatch.setattr(cadence.TickLedger, "finish_alert", crash_on_finish)
+    monkeypatch.setattr(dispatch, "load_sibling", lambda name: cadence if name == "cadence_policy" else load_infra(monkeypatch, name))
+
+    with pytest.raises(SimulatedCrashBeforeFinish):
+        dispatch._run_v2(
+            timer_unit_path=env["timer_path"],
+            systemd_runner=env["systemd_runner"],
+            now=env["now_dt"],
+            approval_path=env["approval_path"],
+            state_dir=private_state,
+            release_manifest_path=env["manifest"],
+            expected_uid=os.geteuid(),
+            call=lambda cmd, *args: env["execute_scan"]() if cmd == "quant" else pytest.fail("legacy send"),
+            release_verifier=lambda *_: None,
+        )
+
+    assert len(posted_cards) == 1
+    rendered_digest = digest(posted_cards[0])
+    btc_card = next(c for c in env["scan_state"]["cards"] if c["symbol"] == "BTCUSDT")
+    assert rendered_digest != digest(btc_card)
+
+    # Verify TickLedger holds exact rendered digest in RESERVED state (matching bridge_outbox.sqlite 1-for-1)
+    root = radar_state_path(private_state)
+    with sqlite3.connect(root / "recurrence.sqlite") as db:
+        row = db.execute("SELECT card_id, card_digest, state FROM alert_attempts").fetchone()
+    assert row == (btc_card["card_id"], rendered_digest, "RESERVED")
+
+    # Verify exact reconciliation does NOT use a loose card_id-only lookup
+    assert dispatch._outbox_status(private_state, HOME_CHAT, btc_card["card_id"], digest(btc_card)) is None
+    assert dispatch._outbox_status(private_state, HOME_CHAT, btc_card["card_id"], rendered_digest) == expected_reconciled_state
+
+    # Restore finish_alert and run restart reconciliation
+    monkeypatch.setattr(cadence.TickLedger, "finish_alert", orig_finish_alert)
+    ledger = cadence.TickLedger(root / "recurrence.sqlite")
+    reconciled = dispatch._reconcile_alerts(ledger, private_state, HOME_CHAT)
+    assert reconciled == [{"card_id": btc_card["card_id"], "state": expected_reconciled_state}]
+
+    with sqlite3.connect(root / "recurrence.sqlite") as db:
+        after_row = db.execute("SELECT card_id, card_digest, state FROM alert_attempts").fetchone()
+    assert after_row == (btc_card["card_id"], rendered_digest, expected_reconciled_state)
+
+    # Attempting to re-reserve the same semantic event is suppressed with zero blind retry
+    with sqlite3.connect(root / "recurrence.sqlite") as db:
+        ev_id = db.execute("SELECT event_id FROM alert_events WHERE destination=?", (HOME_CHAT,)).fetchone()[0]
+    retry_attempt, retry_fresh = ledger.reserve_alert(
+        HOME_CHAT, btc_card["card_id"], rendered_digest, [{"id": ev_id, "code": "NEW_WATCH"}],
+    )
+    assert retry_attempt is None and retry_fresh == []
+    assert len(posted_cards) == 1
+
+
+@pytest.mark.parametrize("failure_mode", ["malformed_advisory", "malformed_context"])
+def test_c02_block01_v4_preparation_failures_leave_zero_stuck_reservations(
+    private_state, tmp_path, monkeypatch, failure_mode,
+):
+    """Preparation errors (malformed advisory or context) fail closed before TickLedger reservation and provider I/O."""
+    import sqlite3
+
+    is_adv_mode = failure_mode == "malformed_advisory"
+    env = _setup_recurrence_env(
+        private_state,
+        tmp_path,
+        monkeypatch,
+        tick_ms=TICK_15M,
+        event_bus_enabled=is_adv_mode,
+        event_advisory=(
+            {
+                "enabled": True,
+                "advisory_version": "v2",
+                "render_mode": RENDER_MODE_UNIFIED_PREMIUM_V4,
+                "native_provider": "local-hermes",
+                "model_requested": "gpt-5-fast",
+            }
+            if is_adv_mode
+            else {"enabled": False, "advisory_version": "v2", "render_mode": RENDER_MODE_UNIFIED_PREMIUM_V4}
+        ),
+        cards_status_by_symbol={"BTCUSDT": "WATCH"},
+    )
+    dispatch = env["dispatch"]
+
+    if failure_mode == "malformed_advisory":
+        def bad_advisory(*args, **kwargs):
+            btc_card = next(c for c in env["scan_state"]["cards"] if c["symbol"] == "BTCUSDT")
+            return [{
+                "event_id": "e" * 64,
+                "status": "READY_FOR_DELIVERY",
+                "reason": "DRY_RUN_VERIFIED",
+                "card_a_delivery_ready": True,
+                "render_mode": RENDER_MODE_UNIFIED_PREMIUM_V4,
+                "delivery_label": DELIVERY_LABEL_VERIFIED,
+                # Malformed EventAdvisoryV2 payload -> validate_event_advisory_v2 raises ValueError
+                "advisory": {"source_card_id": btc_card["card_id"], "event_id": "e" * 64, "broken": True},
+            }]
+
+        monkeypatch.setattr(dispatch, "_run_event_advisory", bad_advisory)
+    else:
+        import quant_agent_bridge.context_reader as ctx_reader
+
+        monkeypatch.setattr(
+            ctx_reader,
+            "read_card_context",
+            lambda *args, **kwargs: {"schema": "CORRUPT_CONTEXT", "context": {"bad": True}},
+        )
+
+    posts = []
+
+    def fail_if_called(*args, **kwargs):
+        posts.append(args)
+        raise AssertionError("Provider HTTP I/O must not execute on preparation failure")
+
+    monkeypatch.setattr(feishu_sender, "post_json", fail_if_called)
+
+    result = dispatch._run_v2(
+        timer_unit_path=env["timer_path"],
+        systemd_runner=env["systemd_runner"],
+        now=env["now_dt"],
+        approval_path=env["approval_path"],
+        state_dir=private_state,
+        release_manifest_path=env["manifest"],
+        expected_uid=os.geteuid(),
+        call=lambda cmd, *args: env["execute_scan"]() if cmd == "quant" else pytest.fail("legacy send"),
+        release_verifier=lambda *_: None,
+    )
+
+    assert result["scan"] == "PUBLISHED"
+    assert posts == []
+    assert len(result["unified_opportunity_delivery"]) == 1
+    assert result["unified_opportunity_delivery"][0]["status"] == "NOT_SENT"
+    assert dispatch._delivery_failed(result) is True
+
+    # Zero stuck RESERVED rows or consumed events in TickLedger!
+    root = radar_state_path(private_state)
+    with sqlite3.connect(root / "recurrence.sqlite") as db:
+        attempts = db.execute("SELECT * FROM alert_attempts").fetchall()
+        alert_events = db.execute("SELECT * FROM alert_events").fetchall()
+    assert attempts == []
+    assert alert_events == []
+
+
+def test_c02_block01_v4_repeated_receipt_and_ai_availability_change_dedup(private_state, tmp_path, monkeypatch):
+    """AI availability flip on a repeated semantic event/receipt suppresses duplicate send without blocking other symbols."""
+    import sqlite3
+
+    env = _setup_recurrence_env(
+        private_state,
+        tmp_path,
+        monkeypatch,
+        tick_ms=TICK_15M,
+        event_bus_enabled=True,
+        event_advisory={
+            "enabled": True,
+            "advisory_version": "v2",
+            "render_mode": RENDER_MODE_UNIFIED_PREMIUM_V4,
+            "native_provider": "local-hermes",
+            "model_requested": "gpt-5-fast",
+        },
+        cards_status_by_symbol={"BTCUSDT": "WATCH", "ETHUSDT": "WATCH"},
+    )
+    dispatch = env["dispatch"]
+    cadence = load_infra(monkeypatch, "cadence_policy")
+    posted = []
+
+    def ok_post(host, port, ctx, path, body, *, token=None):
+        if "tenant_access_token" in path:
+            return 200, {"code": 0, "tenant_access_token": "tok_r2_repeat"}
+        posted.append(json.loads(body["content"]))
+        return 200, {"code": 0, "data": {"message_id": f"om_r2_rep_{len(posted)}"}}
+
+    monkeypatch.setattr(feishu_sender, "post_json", ok_post)
+
+    # Run scan inside call("quant", ...) and pre-seed BTCUSDT's NEW_WATCH semantic event in TickLedger
+    # as already SENT under AI_UNAVAILABLE (different rendered digest), while ETHUSDT is brand-new
+    # and AI returns VERIFIED for BOTH. This simulates a repeated receipt / AI availability flip.
+    from quant_agent_bridge.proactive_analysis import TRANSITION_POLICY
+
+    def scan_with_preseeded_btc():
+        payload = env["execute_scan"]()
+        btc_card = next(c for c in env["scan_state"]["cards"] if c["symbol"] == "BTCUSDT")
+        btc_new_watch_id = digest([
+            TRANSITION_POLICY, "BTCUSDT", btc_card["strategy"], btc_card["episode_id"], "NEW_WATCH", (), 1,
+        ])
+        root = radar_state_path(private_state)
+        ledger = cadence.TickLedger(root / "recurrence.sqlite")
+        prior_attempt, _ = ledger.reserve_alert(
+            HOME_CHAT, btc_card["card_id"], "f" * 64, [{"id": btc_new_watch_id, "code": "NEW_WATCH"}],
+        )
+        assert prior_attempt is not None
+        ledger.finish_alert(prior_attempt, "SENT", "V4_UNIFIED")
+        return payload
+
+    def verified_for_both(bus, policy, root_dir, reader, allowed_cards, universe, *,
+                          authorized, clock_ms, account_provider=None, events=(), tick=None,
+                          horizon_cards=None, horizon_contexts=None):
+        from quant_agent_bridge.context_reader import read_card_context
+
+        btc_card = next(c for c in env["scan_state"]["cards"] if c["symbol"] == "BTCUSDT")
+        eth_card = next(c for c in env["scan_state"]["cards"] if c["symbol"] == "ETHUSDT")
+        acct = LockedAccountContextProvider().read()
+        out = []
+        for target_card in (btc_card, eth_card):
+            ev = next(e for e in events if e.source_card_id == target_card["card_id"])
+            ctx = read_card_context(root_dir, target_card, card_lane="GENUINE", symbols=universe)
+            prompt = advisory_prompt_v2(ev, acct, tier="FAST", card=target_card, market_context=ctx, now_ms=clock_ms())
+            reply = FixtureAdvisoryV2Backend(model_executed="gpt-5-fast").generate(
+                prompt, model_requested="gpt-5-fast", max_input_tokens=16_384, max_output_tokens=2048, timeout_ms=5000,
+            )
+            adv = verify_advisory_v2(
+                reply, ev, acct, tier="FAST",
+                authoritative_numbers=build_authoritative_numbers(ev, card=target_card, market_context=ctx),
+                model_requested="gpt-5-fast", now_ms=clock_ms(), max_output_tokens=2048,
+            )
+            out.append({
+                "event_id": ev.event_id,
+                "status": "READY_FOR_DELIVERY",
+                "reason": "DRY_RUN_VERIFIED",
+                "card_a_delivery_ready": True,
+                "render_mode": RENDER_MODE_UNIFIED_PREMIUM_V4,
+                "delivery_label": DELIVERY_LABEL_VERIFIED,
+                "advisory": adv.to_json_object(),
+            })
+        return out
+
+    monkeypatch.setattr(dispatch, "_run_event_advisory", verified_for_both)
+
+    result = dispatch._run_v2(
+        timer_unit_path=env["timer_path"],
+        systemd_runner=env["systemd_runner"],
+        now=env["now_dt"],
+        approval_path=env["approval_path"],
+        state_dir=private_state,
+        release_manifest_path=env["manifest"],
+        expected_uid=os.geteuid(),
+        call=lambda cmd, *args: scan_with_preseeded_btc() if cmd == "quant" else pytest.fail("legacy send"),
+        release_verifier=lambda *_: None,
+    )
+
+    btc_card = next(c for c in env["scan_state"]["cards"] if c["symbol"] == "BTCUSDT")
+    eth_card = next(c for c in env["scan_state"]["cards"] if c["symbol"] == "ETHUSDT")
+    assert result["scan"] == "PUBLISHED"
+    by_cid = {entry["card_id"]: entry for entry in result["unified_opportunity_delivery"]}
+    # BTCUSDT was already sent under AI_UNAVAILABLE -> MUST be suppressed even though AI is now VERIFIED!
+    assert by_cid[btc_card["card_id"]]["status"] == "SKIPPED"
+    assert by_cid[btc_card["card_id"]]["delivery_status"] == "SUPPRESSED_DUPLICATE_EFFECT"
+    # ETHUSDT is fresh -> MUST still be sent (SKIPPED on BTCUSDT does NOT halt ETHUSDT)!
+    assert by_cid[eth_card["card_id"]]["status"] == "SENT"
+    assert len(posted) == 1
+    assert "ETHUSDT" in json.dumps(posted[0], ensure_ascii=False)
+    assert DELIVERY_LABEL_VERIFIED in json.dumps(posted[0], ensure_ascii=False)
+    assert dispatch._delivery_failed(result) is False
