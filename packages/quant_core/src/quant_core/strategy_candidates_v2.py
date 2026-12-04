@@ -32,12 +32,22 @@ from typing import Any, Literal
 
 from .market_context.contracts import ONE, ZERO, exact
 from .opportunity_scoring_v2 import (
+    ADMISSION_STATUS_ECONOMICALLY_VERIFIED,
+    ADMISSION_STATUS_INCOMPLETE_RESEARCH_ONLY,
+    ADMISSION_STATUS_REJECTED,
     COMPRESSION_SEMANTICS_V3,
+    FROZEN_B2_EXEMPT_STRATEGY_ID,
     FUNDING_SETTLEMENT_INTERVAL_HOURS,
+    PRICE_ONLY_SQUEEZE_48H_ID,
+    PURE_RANGE_SWEEP_12H_24H_ID,
     REGIME_V3_ADMITTING_STATES,
     REGIME_V3_PRIMARY_STATES,
+    RESEARCH_CANDIDATE_ADMISSION_MATRIX_V2,
+    RH1_SWING_SHORT_48H_ID,
+    SIMPLE_DONCHIAN_ATR_BASELINE_ID,
     VALID_TRADE_DIRECTIONS,
     ActiveExposureV2,
+    AdmissionStatusV2,
     RegimeSnapshotV3Protocol,
     conservative_funding_settlement_ceiling,
     count_utc_8h_funding_settlements,
@@ -73,10 +83,10 @@ V2_VOLATILITY_LOW_THRESHOLD = Decimal("0.70")
 V3_COMPRESSION_THRESHOLD = Decimal("0.65")
 
 # Canonical versioned candidate IDs.
-SIMPLE_DONCHIAN_ATR_BASELINE_V1 = "SIMPLE_DONCHIAN_ATR_BASELINE_V1"
-RH1_SWING_SHORT_48H_V1 = "RH1_SWING_SHORT_48H_V1"
-PURE_RANGE_SWEEP_12H_24H_V1 = "PURE_RANGE_SWEEP_12H_24H_V1"
-PRICE_ONLY_SQUEEZE_48H_V1 = "PRICE_ONLY_SQUEEZE_48H_V1"
+SIMPLE_DONCHIAN_ATR_BASELINE_V1 = SIMPLE_DONCHIAN_ATR_BASELINE_ID
+RH1_SWING_SHORT_48H_V1 = RH1_SWING_SHORT_48H_ID
+PURE_RANGE_SWEEP_12H_24H_V1 = PURE_RANGE_SWEEP_12H_24H_ID
+PRICE_ONLY_SQUEEZE_48H_V1 = PRICE_ONLY_SQUEEZE_48H_ID
 
 CANDIDATE_IDS_V2: tuple[str, ...] = (
     SIMPLE_DONCHIAN_ATR_BASELINE_V1,
@@ -243,6 +253,11 @@ class StrategyCandidateDescriptorV2:
     def __post_init__(self) -> None:
         require_contract(self.schema_version == CANDIDATE_DESCRIPTOR_SCHEMA_V2, "INVALID_DESCRIPTOR_SCHEMA")
         require_strategy_id(self.strategy_id)
+        require_contract(
+            self.strategy_id != FROZEN_B2_EXEMPT_STRATEGY_ID,
+            "FORBIDDEN_FROZEN_B2_INJECTION",
+            self.strategy_id,
+        )
         require_version(self.version)
         require_contract(type(self.family) is str and bool(self.family), "INVALID_STRATEGY_FAMILY")
         require_contract(isinstance(self.horizon_lane, HorizonLane), "INVALID_HORIZON_LANE")
@@ -542,6 +557,20 @@ CANDIDATE_POOL_V2: Mapping[str, StrategyCandidateDescriptorV2] = MappingProxyTyp
     }
 )
 
+# Compile-time synchronization invariant between CANDIDATE_POOL_V2 and RESEARCH_CANDIDATE_ADMISSION_MATRIX_V2.
+for _state in REGIME_V3_PRIMARY_STATES:
+    _expected_ids = tuple(
+        desc.strategy_id
+        for desc in sorted(
+            (d for d in CANDIDATE_POOL_V2.values() if d.regime_compatibility_v3[_state] > ZERO),
+            key=lambda d: (-d.regime_compatibility_v3[_state], d.priority_rank_default, d.strategy_id),
+        )
+    )
+    assert RESEARCH_CANDIDATE_ADMISSION_MATRIX_V2[_state] == _expected_ids, (
+        f"Research candidate admission drift for {_state}: "
+        f"{RESEARCH_CANDIDATE_ADMISSION_MATRIX_V2[_state]} != {_expected_ids}"
+    )
+
 
 def get_candidate_descriptor_v2(strategy_id: str) -> StrategyCandidateDescriptorV2:
     """Return immutable versioned candidate descriptor for ``strategy_id``."""
@@ -636,6 +665,7 @@ class PortfolioConflictPolicyV2:
         require_contract(
             type(self.priority_tie_break_order) is tuple
             and all(type(sid) is str and bool(sid) for sid in self.priority_tie_break_order)
+            and FROZEN_B2_EXEMPT_STRATEGY_ID not in self.priority_tie_break_order
             and len(set(self.priority_tie_break_order)) == len(self.priority_tie_break_order),
             "INVALID_PRIORITY_TIE_BREAK_ORDER",
         )
@@ -657,6 +687,7 @@ class ConflictCandidateInputV2:
     horizon_lane: HorizonLane
     composite_score: Decimal | None
     admitted: bool = True
+    admission_status: AdmissionStatusV2 | None = None
     planned_entry_ms: int | None = None
     planned_hold_hours: int | None = None
 
@@ -668,12 +699,34 @@ class ConflictCandidateInputV2:
         require_symbol(self.symbol)
         require_strategy_id(self.strategy_id)
         require_contract(
+            self.strategy_id != FROZEN_B2_EXEMPT_STRATEGY_ID,
+            "FORBIDDEN_FROZEN_B2_INJECTION",
+            self.strategy_id,
+        )
+        require_contract(
             type(self.direction) is str and self.direction in VALID_TRADE_DIRECTIONS,
             "INVALID_CANDIDATE_DIRECTION",
             repr(self.direction),
         )
         require_contract(isinstance(self.horizon_lane, HorizonLane), "INVALID_HORIZON_LANE")
         _require_bool(self.admitted, "admitted")
+        if self.admission_status is not None:
+            require_contract(
+                self.admission_status
+                in (
+                    ADMISSION_STATUS_ECONOMICALLY_VERIFIED,
+                    ADMISSION_STATUS_INCOMPLETE_RESEARCH_ONLY,
+                    ADMISSION_STATUS_REJECTED,
+                ),
+                "INVALID_ADMISSION_STATUS",
+                repr(self.admission_status),
+            )
+            if self.admission_status != ADMISSION_STATUS_ECONOMICALLY_VERIFIED:
+                require_contract(
+                    not self.admitted,
+                    "UNVERIFIED_CANDIDATE_CANNOT_BE_ADMITTED",
+                    self.admission_status,
+                )
         if self.composite_score is not None:
             score = _require_decimal(self.composite_score, "composite_score")
             require_contract(ZERO <= score <= ONE, "COMPOSITE_SCORE_OUT_OF_RANGE")
