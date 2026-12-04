@@ -441,7 +441,9 @@ class FeishuSender:
     def send_horizon_advisory(
         self, event, card, context, advisory, *, metadata, owner_policy, sizing,
         expected_receive_id, expected_config_sha256, authorized, clock_ms, deadline_ms,
-        render_mode=RENDER_MODE_DUAL_CARD, risk_policy=None, instrument_leverage=None,
+        render_mode=RENDER_MODE_DUAL_CARD, delivery_label: str | None = None,
+        advisory_note: str | None = None,
+        risk_policy=None, instrument_leverage=None,
         atr_4h=None, router_state=None, exit_fractions=None, runner_note=None,
         revision: int = 1,
         review_audience: str | None = None,
@@ -492,6 +494,8 @@ class FeishuSender:
                 market_context=context,
                 event=event,
                 advisory=advisory,
+                delivery_label=delivery_label,
+                advisory_note=advisory_note,
                 advisory_metadata=metadata,
                 authoritative_policy=owner_policy,
                 sizing=sizing,
@@ -726,6 +730,7 @@ class FeishuSender:
         event=None,
         advisory: EventAdvisoryV2 | None = None,
         delivery_label: str | None = None,
+        advisory_note: str | None = None,
         assessment=None,
         sizing=None,
         risk_policy=None,
@@ -777,6 +782,7 @@ class FeishuSender:
             event=event,
             advisory=advisory,
             delivery_label=delivery_label,
+            advisory_note=advisory_note,
             assessment=assessment,
             sizing=sizing,
             risk_policy=risk_policy,
@@ -798,6 +804,7 @@ class FeishuSender:
             include_trade_actions=include_trade_actions,
             trade_mode=trade_mode,
             now_ms=now_render_ms,
+            skip_if_terminal=True,
         )
         payload_digest = digest(unified_card)
         outbox = Outbox(self.facade.state)

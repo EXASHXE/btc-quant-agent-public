@@ -51,6 +51,8 @@ RENDER_MODE_DUAL_CARD = "DUAL_CARD"
 RENDER_MODES: tuple[str, ...] = (RENDER_MODE_UNIFIED_PREMIUM_V4, RENDER_MODE_DUAL_CARD)
 DEFAULT_CANDIDATE_RENDER_MODE = RENDER_MODE_UNIFIED_PREMIUM_V4
 DEFAULT_MAX_ADVISORY_AGE_MS = 300_000
+DELIVERY_LABEL_AI_DISABLED = "AI_DISABLED"
+DELIVERY_LABEL_AI_UNAVAILABLE = "AI_UNAVAILABLE"
 
 TERMINAL_MARKET_STATUSES = frozenset({"INVALID", "EXPIRED", "SUPERSEDED"})
 KNOWN_CARD_STATUSES = frozenset(
@@ -314,6 +316,7 @@ class AdvisoryPanelView:
     failure_scenarios: tuple[str, ...]
     conditional_playbook: str | None
     referenced_numbers: tuple[tuple[str, str], ...]
+    rejection_note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -699,10 +702,12 @@ def _bind_advisory_panel(
     event: CandidateEventV1 | None,
     advisory: EventAdvisoryV2 | None,
     delivery_label: str | None,
+    advisory_note: str | None,
     now_ms: int | None,
     max_advisory_age_ms: int,
     stale_advisory_policy: Literal["REJECT", "FALLBACK"],
 ) -> AdvisoryPanelView:
+    cleaned_note = redact_untrusted_text(advisory_note) if isinstance(advisory_note, str) and advisory_note.strip() else None
     if advisory is None:
         if delivery_label == DELIVERY_LABEL_FALLBACK:
             return AdvisoryPanelView(
@@ -720,6 +725,43 @@ def _bind_advisory_panel(
                 failure_scenarios=(),
                 conditional_playbook=None,
                 referenced_numbers=(),
+                rejection_note=cleaned_note,
+            )
+        if delivery_label == DELIVERY_LABEL_AI_UNAVAILABLE:
+            return AdvisoryPanelView(
+                state="FALLBACK",
+                delivery_label=DELIVERY_LABEL_AI_UNAVAILABLE,
+                routing_tier=None,
+                advisory_id=None,
+                model_requested=None,
+                model_executed=None,
+                generated_utc=None,
+                summary_line="AI 研判暂不可用 · 仅展示确定性 Core 事实，不改变几何、资格或风控。",
+                grounded_thesis=None,
+                contradictory_evidence=(),
+                uncertainty_notes=(),
+                failure_scenarios=(),
+                conditional_playbook=None,
+                referenced_numbers=(),
+                rejection_note=cleaned_note,
+            )
+        if delivery_label == DELIVERY_LABEL_AI_DISABLED:
+            return AdvisoryPanelView(
+                state="ABSENT",
+                delivery_label=DELIVERY_LABEL_AI_DISABLED,
+                routing_tier=None,
+                advisory_id=None,
+                model_requested=None,
+                model_executed=None,
+                generated_utc=None,
+                summary_line="AI 研判未启用 · 仅展示确定性 Core 事实，不改变几何、资格或风控。",
+                grounded_thesis=None,
+                contradictory_evidence=(),
+                uncertainty_notes=(),
+                failure_scenarios=(),
+                conditional_playbook=None,
+                referenced_numbers=(),
+                rejection_note=cleaned_note,
             )
         return AdvisoryPanelView(
             state="ABSENT",
@@ -736,6 +778,7 @@ def _bind_advisory_panel(
             failure_scenarios=(),
             conditional_playbook=None,
             referenced_numbers=(),
+            rejection_note=cleaned_note,
         )
 
     if type(advisory) is not EventAdvisoryV2:
@@ -781,6 +824,7 @@ def _bind_advisory_panel(
             failure_scenarios=(),
             conditional_playbook=None,
             referenced_numbers=(),
+            rejection_note=cleaned_note or verified.verification_status,
         )
 
     # Freshness / staleness enforcement
@@ -842,6 +886,7 @@ def build_unified_opportunity_view(
     event: CandidateEventV1 | None = None,
     advisory: EventAdvisoryV2 | None = None,
     delivery_label: str | None = None,
+    advisory_note: str | None = None,
     advisory_metadata: AdvisoryMetadataV1 | None = None,
     authoritative_policy: AdvisoryEligibilityPolicyV1 | None = None,
     sizing: PositionSizingV1 | None = None,
@@ -1150,6 +1195,7 @@ def build_unified_opportunity_view(
         event=event,
         advisory=advisory,
         delivery_label=delivery_label,
+        advisory_note=advisory_note,
         now_ms=now_ms,
         max_advisory_age_ms=max_advisory_age_ms,
         stale_advisory_policy=stale_advisory_policy,
@@ -1199,7 +1245,9 @@ def build_unified_opportunity_view(
         reason_frag = f"（{risk.sizing_reason_code}）" if risk.sizing_reason_code else ""
         notices.append(f"仓位未分配{reason_frag}")
     if advisory_panel.state == "FALLBACK":
-        notices.append(DELIVERY_LABEL_FALLBACK)
+        notices.append(advisory_panel.delivery_label)
+    elif advisory_panel.delivery_label == DELIVERY_LABEL_AI_DISABLED:
+        notices.append(DELIVERY_LABEL_AI_DISABLED)
     notices.append("TRADE=DISABLED · 零自动下单")
 
     return UnifiedOpportunityViewV1(

@@ -65,6 +65,111 @@ _ROUTINE_WATCH = frozenset({
     "OUTSIDE_ENTRY_ZONE",
 })
 
+SUMMARY_REASON_LABELS: dict[str, str] = {
+    "NO_FAMILY_MATCH": "暂无有效形态",
+    "NO_SETUP_CLEAN": "暂无有效形态",
+    "REGIME_NOT_DIRECTIONAL": "4H 方向不明",
+    "ONE_HOUR_TREND_NOT_ALIGNED": "1H 趋势未对齐",
+    "INDEPENDENT_15M_PENDING": "等待15分钟触发确认",
+    "SIGNAL_K_TOO_OLD_FOR_INDEPENDENT_TRIGGER": "信号K线已过触发窗口",
+    "WICK_ONLY_BREAKOUT": "仅影线突破未确认",
+    "REVISED_TRIGGER_WITHHELD": "触发K线修订暂缓",
+    "TRIGGER_BODY_NOT_CONFIRMED": "触发实体未确认",
+    "TRIGGER_DEADLINE_PASSED": "触发窗口已过",
+    "TRIGGER_REVISION_CHANGED": "15分钟触发修订变动",
+    "WAITING_TRIGGER": "等待触发确认",
+    "FIVE_MINUTE_ADVERSE_MOMENTUM": "5分钟反向动量受阻",
+    "OUTSIDE_ENTRY_ZONE": "价格偏离入场区间",
+    "MISSED_NO_CHASE": "错过入场禁追",
+    "REFERENCE_DEPTH_INSUFFICIENT": "参考深度不足",
+    "QUOTE_DEPTH_INCONSISTENT": "盘口深度异常",
+    "MARK_INDEX_BASIS_LIMIT": "标记/指数基差超限",
+    "FIRST_OBSTACLE_ROOM_INSUFFICIENT": "首障碍净空间不足",
+    "TP1_AFTER_COST_R_INSUFFICIENT": "扣费净盈亏比不足",
+    "STRUCTURAL_INVALIDATION": "结构失效",
+    "OPPOSING_4H_REGIME": "4H 方向反转失效",
+    "TERMINAL_EPISODE": "信号已终态失效",
+    "FEATURE_WARMUP": "指标热身不足",
+    "EXPLICIT_STRATEGY_EVALUATION_REQUIRED": "待策略评估",
+    "SYMBOL_ABSENT_FROM_SCAN": "本轮扫描缺失",
+    "INVALID_CARD_EVIDENCE": "卡片证据无效",
+    "SYNTHETIC_LANE_REJECTED": "演练样本已拒收",
+    "MISSING_EVALUATION_RECEIPT": "缺少评估回执",
+    "STALE_OR_UNBOUND_RECEIPT": "数据过期或未绑定",
+    "LANE_PROVENANCE_MISMATCH": "证据通道不一致",
+    "COLLECT_TIMEOUT": "数据采集超时",
+    "SOURCE_BLOCKED": "数据源阻断",
+}
+
+
+def translate_summary_reason(code: str | None) -> str | None:
+    """Map raw strategy/summary reason code to concise user-facing Chinese text."""
+    if not isinstance(code, str) or not code.strip():
+        return None
+    cleaned = code.strip()
+    if cleaned in SUMMARY_REASON_LABELS:
+        return SUMMARY_REASON_LABELS[cleaned]
+    if cleaned.startswith("FEATURE_WARMUP:"):
+        return f"{cleaned.split(':', 1)[1]} 热身不足"
+    if cleaned.startswith("DATA_GAP:"):
+        return f"{cleaned.split(':', 1)[1]} K线缺口"
+    if cleaned.startswith("INVALID_ATR:"):
+        return f"{cleaned.split(':', 1)[1]} ATR 无效"
+    return "条件未满足"
+
+
+def format_display_price(raw: str | Decimal | None) -> str:
+    """Display-only UI price formatter; never mutates authoritative Decimal payloads.
+
+    Examples:
+        51155.00000000 -> 51,155.00
+        1556.99000000  -> 1,556.99
+        64.28000000    -> 64.28
+        62.29800000    -> 62.298
+        8.31210000     -> 8.3121
+    """
+    dec = _parse_decimal(raw)
+    if dec is None:
+        return "-"
+    abs_val = dec.copy_abs()
+    if abs_val >= Decimal("100"):
+        quant, min_frac = Decimal("0.01"), 2
+    elif abs_val >= Decimal("10"):
+        quant, min_frac = Decimal("0.001"), 2
+    elif abs_val >= Decimal("1"):
+        quant, min_frac = Decimal("0.0001"), 2
+    elif abs_val >= Decimal("0.01"):
+        quant, min_frac = Decimal("0.0001"), 4
+    else:
+        quant, min_frac = Decimal("0.000001"), 4
+
+    with localcontext(Context(prec=40, rounding=ROUND_HALF_EVEN)):
+        q = dec.quantize(quant, rounding=ROUND_HALF_EVEN)
+    if q == 0 and dec != 0:
+        return format_tick_decimal(raw, grouping=False)
+
+    text = format(q, "f")
+    sign = ""
+    if text[0] in ("+", "-"):
+        sign, text = text[0], text[1:]
+    if "." in text:
+        int_part, frac_part = text.split(".", 1)
+        while len(frac_part) > min_frac and frac_part.endswith("0"):
+            frac_part = frac_part[:-1]
+    else:
+        int_part, frac_part = text, "0" * min_frac
+    int_clean = int_part.lstrip("0") or "0"
+    if len(int_clean) >= 4:
+        chunks = []
+        while len(int_clean) > 3:
+            chunks.append(int_clean[-3:])
+            int_clean = int_clean[:-3]
+        chunks.append(int_clean)
+        int_formatted = ",".join(reversed(chunks))
+    else:
+        int_formatted = int_clean
+    return f"{sign}{int_formatted}.{frac_part}" if frac_part else f"{sign}{int_formatted}"
+
 
 @dataclass(frozen=True, slots=True)
 class SummarySymbolRowV1:
@@ -94,6 +199,10 @@ class SummarySymbolRowV1:
     horizon_candidate_count: int | None
     horizon_lanes_active: tuple[str, ...]
     coverage_note: str
+    dominant_blocker_zh: str | None = None
+    raw_reasons: tuple[str, ...] = ()
+    direction: str | None = None
+    watch_proximity_usdt: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +264,12 @@ class MarketSummaryViewV1:
     schema: Literal["QUANT_MARKET_SUMMARY_VIEW_V1"] = SUMMARY_VIEW_SCHEMA
 
 
+def _bar_attr(bar, name: str, default=None):
+    if isinstance(bar, Mapping):
+        return bar.get(name, default)
+    return getattr(bar, name, default)
+
+
 def extract_causal_4h_change_from_bars(
     bars_4h: Sequence,
     *,
@@ -164,8 +279,10 @@ def extract_causal_4h_change_from_bars(
 ) -> dict | None:
     """Compute exact finalized 4H bar open-to-close return from same-publication causal bars.
 
-    Returns None when no finalized 4H bar ends exactly at ``floor(bar_cutoff_ms / 4h) * 4h``
-    or when visibility/prices are invalid; never carries stale bars forward as fresh.
+    Supports ``quant_core.model.Bar`` (``end_ms``), ``WriteBar`` (``close_ms``),
+    ``Candle`` (``end_ms_exclusive``), and mapping objects. Returns None when no
+    single finalized 4H bar ends exactly at ``floor(bar_cutoff_ms / 4h) * 4h``
+    or when visibility/prices/duration are invalid; never carries stale bars forward.
     """
     if (
         not positive_timestamp(bar_cutoff_ms)
@@ -178,17 +295,36 @@ def extract_causal_4h_change_from_bars(
     expected_close_ms = (bar_cutoff_ms // SUMMARY_CADENCE_MS) * SUMMARY_CADENCE_MS
     if expected_close_ms <= 0:
         return None
-    matched = None
+    matched = []
     for bar in bars_4h:
-        close_ms = getattr(bar, "close_ms", getattr(bar, "end_ms_exclusive", None))
-        avail_ms = getattr(bar, "available_ms", close_ms)
-        if close_ms == expected_close_ms and type(avail_ms) is int and avail_ms <= as_of_ms:
-            matched = bar
-            break
-    if matched is None:
+        close_ms = _bar_attr(bar, "close_ms")
+        if close_ms is None:
+            close_ms = _bar_attr(bar, "end_ms")
+        if close_ms is None:
+            close_ms = _bar_attr(bar, "end_ms_exclusive")
+        if type(close_ms) is not int or close_ms != expected_close_ms:
+            continue
+        open_ms = _bar_attr(bar, "open_ms")
+        if open_ms is not None and (type(open_ms) is not int or close_ms - open_ms != SUMMARY_CADENCE_MS):
+            continue
+        source = _bar_attr(bar, "source")
+        if isinstance(source, Mapping):
+            finality = source.get("finality")
+            if finality is not None and finality != "COMPLETE":
+                continue
+        avail_ms = _bar_attr(bar, "available_ms")
+        if avail_ms is None and isinstance(source, Mapping):
+            avail_ms = source.get("source_available_venue_ms")
+        if avail_ms is None:
+            avail_ms = close_ms
+        if type(avail_ms) is not int or not (close_ms <= avail_ms <= as_of_ms):
+            continue
+        matched.append(bar)
+    if len(matched) != 1:
         return None
-    opened = _parse_decimal(getattr(matched, "open", None))
-    closed = _parse_decimal(getattr(matched, "close", None))
+    target = matched[0]
+    opened = _parse_decimal(_bar_attr(target, "open"))
+    closed = _parse_decimal(_bar_attr(target, "close"))
     if opened is None or closed is None or opened <= 0 or closed <= 0:
         return None
     with localcontext(Context(prec=40, rounding=ROUND_HALF_EVEN)):
@@ -532,6 +668,8 @@ def build_market_summary_view(
                     horizon_candidate_count=hz_count,
                     horizon_lanes_active=hz_lanes,
                     coverage_note=note,
+                    dominant_blocker_zh=translate_summary_reason(blocker),
+                    raw_reasons=(blocker,) if blocker else (),
                 )
             )
             continue
@@ -590,7 +728,7 @@ def build_market_summary_view(
 
         latest_price, price_source = _extract_price(card)
 
-        # Causal 4H change ONLY if verified bound to exact same publication & bar_cutoff
+        # Causal 4H change ONLY if verified bound to exact same publication, bar_cutoff & finalized 4H bar
         change_4h_pct = None
         change_4h_avail = False
         ch_entry = change_map.get(sym)
@@ -599,10 +737,13 @@ def build_market_summary_view(
             and ch_entry.get("source_publication_sha256") == receipt["source_publication_sha256"]
             and ch_entry.get("bar_cutoff_ms") == receipt["bar_cutoff_venue_ms"]
         ):
-            ratio_dec = _parse_decimal(ch_entry.get("ratio"))
-            if ratio_dec is not None:
-                change_4h_pct = _format_signed_pct(ratio_dec)
-                change_4h_avail = True
+            expected_close = (receipt["bar_cutoff_venue_ms"] // SUMMARY_CADENCE_MS) * SUMMARY_CADENCE_MS
+            bar_close = ch_entry.get("bar_close_ms")
+            if bar_close is None or bar_close == expected_close:
+                ratio_dec = _parse_decimal(ch_entry.get("ratio"))
+                if ratio_dec is not None:
+                    change_4h_pct = _format_signed_pct(ratio_dec)
+                    change_4h_avail = True
 
         # Funding & OI & verified ATR
         ctx_features = ctx_obj.get("features") if isinstance(ctx_obj, Mapping) and isinstance(ctx_obj.get("features"), Mapping) else {}
@@ -640,6 +781,14 @@ def build_market_summary_view(
         atr_unit = (atr_4h_info or atr_1h_info or {}).get("unit")
 
         blocker = _dominant_blocker(card, disp, sym_error)
+        raw_reasons = tuple(str(r).strip() for r in (card.get("reasons") or ()) if isinstance(r, str) and r.strip())
+        if sym_error and str(sym_error) not in raw_reasons:
+            raw_reasons = (str(sym_error), *raw_reasons)
+        plan_blk = card.get("plan") if isinstance(card.get("plan"), Mapping) else {}
+        ep_blk = card.get("episode") if isinstance(card.get("episode"), Mapping) else {}
+        raw_dir = plan_blk.get("direction") or ep_blk.get("direction")
+        direction = raw_dir if raw_dir in ("LONG", "SHORT") else None
+        watch_prox = _exact_decimal_str(card.get("watch_proximity_usdt"))
         if disp == "NO_SETUP" and horizon_counts.coverage_status != "MULTI_HORIZON_COMPLETE":
             cov_note = "B2 无形态（多周期覆盖不完整）"
         elif disp == "NO_SETUP":
@@ -675,6 +824,10 @@ def build_market_summary_view(
                 horizon_candidate_count=hz_count,
                 horizon_lanes_active=hz_lanes,
                 coverage_note=cov_note,
+                dominant_blocker_zh=translate_summary_reason(blocker),
+                raw_reasons=raw_reasons,
+                direction=direction,
+                watch_proximity_usdt=watch_prox,
             )
         )
 
@@ -704,30 +857,68 @@ def build_market_summary_view(
         unavailable_symbols=struct_counts["UNAVAILABLE"],
     )
 
-    # Concise deterministic summary (never fabricated)
+    # Concise deterministic summary (informative synthesis, never just repeating KPI counts)
+    def _short_sym(s: str) -> str:
+        return s[:-4] if s.endswith("USDT") and len(s) > 4 else s
+
+    def _bias_phrase() -> str:
+        up, down, rng, trans = dist.up_symbols, dist.down_symbols, dist.range_symbols, dist.transition_symbols
+        known = up + down + rng + trans
+        if known == 0:
+            return "结构暂缺"
+        if up > down and up >= rng and up >= trans:
+            return "整体偏多" if down == 0 else "偏多分化"
+        if down > up and down >= rng and down >= trans:
+            return "整体偏空" if up == 0 else "偏空分化"
+        if rng >= up and rng >= down and rng >= trans:
+            return "以震荡为主"
+        if trans > 0 and up == down:
+            return "处于过渡期"
+        return "多空分化"
+
+    exec_syms = [_short_sym(r.symbol) for r in rows if r.disposition == "EXECUTABLE"]
+    watch_rows = [r for r in rows if r.disposition == "WATCH"]
+    abnormal_syms = [
+        _short_sym(r.symbol) for r in rows
+        if r.disposition in ("INVALID", "SOURCE_BLOCKED", "NOT_EVALUATED", "MISSING_DATA", "INVALID_DATA", "UNSUPPORTED_DATA")
+    ]
+    mh_total = (
+        (horizon_counts.intraday_candidates or 0)
+        + (horizon_counts.swing_short_candidates or 0)
+        + (horizon_counts.swing_medium_candidates or 0)
+    )
+    if horizon_counts.coverage_status == "MULTI_HORIZON_COMPLETE":
+        scope_tail = f"多周期完整评估（共 {mh_total} 条候选）"
+    elif horizon_counts.coverage_status == "MULTI_HORIZON_PARTIAL":
+        scope_tail = f"多周期部分覆盖（{len(horizon_counts.evaluated_symbols)}/{len(universe)}）"
+    else:
+        scope_tail = "当前仅基础 B2 评估"
+
     if coverage_status == "ZERO_VALID_FACTS":
         det_summary = (
-            f"本 4H 窗口覆盖 {len(universe)} 个配置标的，但有效事实为 0（不可发送实盘汇总）。"
-            "请核查采集与发布状态。"
+            f"本 4H 窗口覆盖 {len(universe)} 个配置标的，但有效事实为 0（已阻止实盘发送），请核查采集与发布状态。"
         )
-    elif disp_counts["EXECUTABLE"] == 0 and disp_counts["WATCH"] == 0 and coverage_status == "COMPLETE":
-        scope_note = (
-            "所有配置标的均完成基础 B2 评估且为 NO_SETUP，但多周期策略覆盖不完整。"
-            if horizon_counts.coverage_status != "MULTI_HORIZON_COMPLETE"
-            else (
-                f"全部 {len(universe)} 个标的 B2 无形态；多周期共发现 "
-                f"{(horizon_counts.intraday_candidates or 0) + (horizon_counts.swing_short_candidates or 0) + (horizon_counts.swing_medium_candidates or 0)} 条候选。"
+    elif exec_syms or watch_rows:
+        parts = [f"结构{_bias_phrase()}"]
+        if exec_syms:
+            parts.append(f"{'、'.join(exec_syms)} 达行情侧可执行条件")
+        if watch_rows:
+            watch_desc = "、".join(
+                f"{_short_sym(r.symbol)}（{r.dominant_blocker_zh or '待触发确认'}）"
+                for r in watch_rows[:2]
             )
-        )
-        det_summary = scope_note
+            if len(watch_rows) > 2:
+                watch_desc += f" 等 {len(watch_rows)} 标的"
+            parts.append(f"重点关注 {watch_desc}")
+        if abnormal_syms:
+            parts.append(f"异常/待核查：{'、'.join(abnormal_syms)}")
+        parts.append(scope_tail)
+        det_summary = "；".join(parts) + "。"
+    elif coverage_status == "COMPLETE" and not abnormal_syms:
+        det_summary = f"结构{_bias_phrase()}，全部标的暂无有效 B2 入场形态，保持观望；{scope_tail}。"
     else:
-        det_summary = (
-            f"本 4H 窗口覆盖 {valid_count}/{len(universe)} 个有效标的："
-            f"可执行 {disp_counts['EXECUTABLE']}、观察 {disp_counts['WATCH']}、"
-            f"无形态 {disp_counts['NO_SETUP']}、失效 {disp_counts['INVALID']}、"
-            f"阻断/缺失 {disp_counts['SOURCE_BLOCKED'] + disp_counts['NOT_EVALUATED'] + disp_counts['MISSING_OR_INVALID']}。"
-            f"{horizon_counts.coverage_note}。"
-        )
+        abn_frag = f"{'、'.join(abnormal_syms)} 数据异常或未评估" if abnormal_syms else "部分标的覆盖不完整"
+        det_summary = f"结构{_bias_phrase()}，{abn_frag}，其余有效标的暂无形态；{scope_tail}。"
 
     return MarketSummaryViewV1(
         summary_id=summary_id,

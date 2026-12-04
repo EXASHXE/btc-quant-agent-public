@@ -22,11 +22,17 @@ from .event_advisory import (
 from .review_privacy import redact_untrusted_text
 from .facade import BridgeError, card_evidence, positive_timestamp, source_as_of
 from .hermes_adapter import HOME_CHAT, OPEN_ID
-from .market_summary_view import MarketSummaryViewV1
+from .market_summary_view import (
+    MarketSummaryViewV1,
+    format_display_price,
+    translate_summary_reason,
+)
 from .review_privacy import stable_id
 from .unified_opportunity_view import (
     DEFAULT_CANDIDATE_RENDER_MODE,
     DEFAULT_MAX_ADVISORY_AGE_MS,
+    DELIVERY_LABEL_AI_DISABLED,
+    DELIVERY_LABEL_AI_UNAVAILABLE,
     HORIZON_LABELS,
     RENDER_MODE_DUAL_CARD,
     RENDER_MODE_UNIFIED_PREMIUM_V4,
@@ -850,6 +856,7 @@ def render_event_cards_v2(
     *,
     advisory: EventAdvisoryV2 | None = None,
     delivery_label: str | None = None,
+    advisory_note: str | None = None,
     advisory_metadata: AdvisoryMetadataV1 | None = None,
     now_ms: int | None = None,
     expected_policy_version: str | None = None,
@@ -1149,7 +1156,12 @@ def _v4_banner(view: UnifiedOpportunityViewV1) -> dict:
         tags.append('<text_tag color="neutral">ENGINEERING_QUALIFIED</text_tag>')
 
     if view.advisory.state == "FALLBACK":
-        tags.append('<text_tag color="orange">确定性降级 FALLBACK</text_tag>')
+        if view.advisory.delivery_label == DELIVERY_LABEL_AI_UNAVAILABLE:
+            tags.append('<text_tag color="orange">AI 暂不可用 AI_UNAVAILABLE</text_tag>')
+        else:
+            tags.append('<text_tag color="orange">确定性降级 FALLBACK</text_tag>')
+    elif view.advisory.delivery_label == DELIVERY_LABEL_AI_DISABLED:
+        tags.append('<text_tag color="neutral">AI 已关闭 AI_DISABLED</text_tag>')
 
     for conflict in view.conflict_tags:
         tags.append(f'<text_tag color="red">{_safe_text(conflict)}</text_tag>')
@@ -1163,7 +1175,9 @@ def _v4_banner(view: UnifiedOpportunityViewV1) -> dict:
         reason = f"（{_safe_text(view.risk.sizing_reason_code)}）" if view.risk.sizing_reason_code else ""
         second_line_parts.append(f"仓位未分配{reason}")
     if view.advisory.state == "FALLBACK":
-        second_line_parts.append(DELIVERY_LABEL_FALLBACK)
+        second_line_parts.append(view.advisory.delivery_label)
+    elif view.advisory.delivery_label == DELIVERY_LABEL_AI_DISABLED:
+        second_line_parts.append(DELIVERY_LABEL_AI_DISABLED)
 
     content = " ".join(tags) + "\n" + " · ".join(second_line_parts)
     return _v4_md(content, text_size="notation")
@@ -1389,11 +1403,14 @@ def _v4_risk_section(view: UnifiedOpportunityViewV1) -> list[dict]:
 def _v4_ai_blue_section(view: UnifiedOpportunityViewV1) -> dict:
     adv = view.advisory
     tier_tag = f" ({_safe_text(adv.routing_tier)})" if adv.routing_tier else ""
-    summary_prefix = {
-        "VERIFIED": f"**{DELIVERY_LABEL_VERIFIED}{tier_tag}**",
-        "FALLBACK": f"**{DELIVERY_LABEL_FALLBACK}**",
-        "ABSENT": "**确定性核心模式**",
-    }[adv.state]
+    if adv.state == "VERIFIED":
+        summary_prefix = f"**{DELIVERY_LABEL_VERIFIED}{tier_tag}**"
+    elif adv.state == "FALLBACK":
+        summary_prefix = f"**{_safe_text(adv.delivery_label)}**"
+    elif adv.delivery_label == DELIVERY_LABEL_AI_DISABLED:
+        summary_prefix = f"**{DELIVERY_LABEL_AI_DISABLED}**"
+    else:
+        summary_prefix = "**确定性核心模式**"
 
     panel_elements: list[dict] = []
     if adv.state == "VERIFIED":
@@ -1418,9 +1435,13 @@ def _v4_ai_blue_section(view: UnifiedOpportunityViewV1) -> dict:
             for field_name, val in adv.referenced_numbers:
                 panel_elements.append(_v4_kv_row(_safe_text(field_name), format_tick_decimal(val, grouping=False)))
     else:
+        note_line = (
+            f"\n拒绝/降级原因：{_safe_text(adv.rejection_note)}"
+            if adv.rejection_note else ""
+        )
         panel_elements.append(
             _v4_md(
-                f"**确定性回退说明**\n{_escape_v4_text(adv.summary_line, max_len=400)}\n"
+                f"**确定性回退说明**\n{_escape_v4_text(adv.summary_line, max_len=400)}{note_line}\n"
                 "AI 未改变任何入场/止损/目标几何、资格状态、风险预算或生命周期判定。"
             )
         )
@@ -1442,6 +1463,12 @@ def _v4_ai_blue_section(view: UnifiedOpportunityViewV1) -> dict:
     )
     panel_elements.append(_v4_md(f"<font color='grey-600'>{model_meta}</font>", text_size="notation"))
 
+    panel_title = (
+        "完整 AI 复核（展开）"
+        if adv.state == "VERIFIED"
+        else ("AI 降级说明（展开）" if adv.state == "FALLBACK" else "AI 状态说明（展开）")
+    )
+
     return {
         "tag": "column_set",
         "flex_mode": "none",
@@ -1457,7 +1484,7 @@ def _v4_ai_blue_section(view: UnifiedOpportunityViewV1) -> dict:
                 "elements": [
                     _v4_md("<font color='blue'>**AI 机会研判**</font>", text_size="heading-4"),
                     _v4_md(f"{summary_prefix} · {_escape_v4_text(adv.summary_line, max_len=240)}"),
-                    _v4_collapsible("完整 AI 复核（展开）", panel_elements),
+                    _v4_collapsible(panel_title, panel_elements),
                 ],
                 "background_style": "cus-3",
             }
@@ -1722,6 +1749,7 @@ def render_opportunity_candidate(
     event=None,
     advisory: EventAdvisoryV2 | None = None,
     delivery_label: str | None = None,
+    advisory_note: str | None = None,
     advisory_metadata: AdvisoryMetadataV1 | None = None,
     authoritative_policy=None,
     sizing=None,
@@ -1786,6 +1814,7 @@ def render_opportunity_candidate(
         event=event,
         advisory=advisory,
         delivery_label=delivery_label,
+        advisory_note=advisory_note,
         advisory_metadata=advisory_metadata,
         authoritative_policy=authoritative_policy,
         sizing=sizing,
@@ -1816,19 +1845,78 @@ def render_opportunity_candidate(
 
 _SUMMARY_DISP_STYLE = {
     "EXECUTABLE": ("green", "可执行"),
-    "WATCH": ("orange", "观察"),
-    "NO_SETUP": ("neutral", "无形态"),
+    "WATCH": ("orange", "观察中"),
+    "NO_SETUP": ("grey-600", "无形态"),
     "INVALID": ("red", "已失效"),
     "SOURCE_BLOCKED": ("red", "源阻断"),
     "NOT_EVALUATED": ("blue", "未评估"),
     "MISSING_DATA": ("red", "缺失"),
     "INVALID_DATA": ("red", "数据无效"),
-    "UNSUPPORTED_DATA": ("neutral", "不支持"),
+    "UNSUPPORTED_DATA": ("grey-600", "不支持"),
 }
 
 
+def _short_summary_symbol(symbol: str) -> str:
+    return symbol[:-4] if symbol.endswith("USDT") and len(symbol) > 4 else symbol
+
+
+def _compact_structure_cell(structure_label: str, bucket: str) -> str:
+    compact_map = {
+        "1D/4H 多头": "<font color='green'>1D/4H多</font>",
+        "1D/4H 空头": "<font color='red'>1D/4H空</font>",
+        "4H 多头": "<font color='green'>4H多</font>",
+        "4H 空头": "<font color='red'>4H空</font>",
+        "4H 震荡": "<font color='grey-600'>4H震荡</font>",
+        "4H 过渡": "<font color='orange'>4H过渡</font>",
+        "未提供": "<font color='grey-600'>-</font>",
+    }
+    if structure_label in compact_map:
+        return compact_map[structure_label]
+    abbreviated = (
+        structure_label.replace("上行", "多")
+        .replace("下行", "空")
+        .replace("震荡", "震")
+        .replace("过渡", "渡")
+    )
+    color = {"UP": "green", "DOWN": "red", "TRANSITION": "orange"}.get(bucket, "grey-600")
+    return f"<font color='{color}'>{_escape_v4_text(abbreviated, max_len=24)}</font>"
+
+
+def _compact_change_cell(change_pct: str | None, available: bool) -> str:
+    if not available or change_pct is None:
+        return "<font color='grey-600'>-</font>"
+    escaped = _escape_v4_text(change_pct, max_len=16)
+    if change_pct.startswith("+"):
+        return f"<font color='green'>{escaped}</font>"
+    if change_pct.startswith(("−", "-")):
+        return f"<font color='red'>{escaped}</font>"
+    return f"<font color='grey-600'>{escaped}</font>"
+
+
+def _v4_compact_kpi(
+    label: str,
+    value: str,
+    *,
+    bg: str,
+    value_color: str = "grey-950",
+) -> dict:
+    return {
+        "tag": "column",
+        "width": "weighted",
+        "weight": 1,
+        "vertical_align": "top",
+        "padding": "6px",
+        "vertical_spacing": "2px",
+        "elements": [
+            _v4_md(f"<font color='grey-600'>{label}</font>", text_size="notation", text_align="center"),
+            _v4_md(f"<font color='{value_color}'>**{value}**</font>", text_size="heading-2", text_align="center"),
+        ],
+        "background_style": bg,
+    }
+
+
 def render_market_summary_card(view: MarketSummaryViewV1) -> dict:
-    """Render one native JSON 2.0 V4 Premium four-hour ALL-SYMBOL market summary card."""
+    """Render one mobile-first JSON 2.0 V4 Premium 4H ALL-SYMBOL market summary card."""
     if type(view) is not MarketSummaryViewV1:
         raise BridgeError("MARKET_SUMMARY_VIEW_REQUIRED")
 
@@ -1844,116 +1932,251 @@ def render_market_summary_card(view: MarketSummaryViewV1) -> dict:
         template = "grey"
 
     prefix = "演练 · " if view.evidence_lane == "SYNTHETIC" else ""
-    cov_text = {
-        "COMPLETE": f"完整 {view.valid_fact_count}/{len(view.configured_symbols)}",
-        "PARTIAL": f"部分有效 {view.valid_fact_count}/{len(view.configured_symbols)}",
-        "ZERO_VALID_FACTS": f"零有效事实 0/{len(view.configured_symbols)}",
-    }[view.coverage_status]
+    total_syms = len(view.configured_symbols)
+    cov_compact = f"{view.valid_fact_count}/{total_syms}"
+    if view.coverage_status == "ZERO_VALID_FACTS":
+        subtitle = f"{utc8_short(view.tick_ms)} · 4H · 零有效事实 {cov_compact}"
+    elif view.coverage_status == "PARTIAL":
+        subtitle = f"{utc8_short(view.tick_ms)} · 4H · 部分覆盖 {cov_compact}"
+    else:
+        subtitle = f"{utc8_short(view.tick_ms)} · 4H · {cov_compact}"
+
     header = {
         "template": template,
-        "title": {"tag": "plain_text", "content": f"{prefix}QUANT · 4H 全标的概览（{len(view.configured_symbols)} 标的）"},
-        "subtitle": {"tag": "plain_text", "content": f"{utc8_compact(view.tick_ms)} · {cov_text}"},
+        "title": {"tag": "plain_text", "content": f"{prefix}QUANT · 市场全景"},
+        "subtitle": {"tag": "plain_text", "content": subtitle},
     }
 
-    banner_tags = [
-        f'<text_tag color="blue">{len(view.configured_symbols)} 标的宇宙</text_tag>',
-        f'<text_tag color="{"green" if view.coverage_status == "COMPLETE" else ("orange" if view.coverage_status == "PARTIAL" else "red")}">{cov_text}</text_tag>',
+    dist = view.structure_distribution
+    dist_parts = [
+        f"<font color='green'>多 {dist.up_symbols}</font>",
+        f"<font color='red'>空 {dist.down_symbols}</font>",
+        f"<font color='grey-600'>震荡 {dist.range_symbols}</font>",
+        f"<font color='orange'>过渡 {dist.transition_symbols}</font>",
     ]
-    if view.horizon_counts.coverage_status == "B2_ONLY":
-        banner_tags.append('<text_tag color="orange">仅基础 B2（多周期未覆盖）</text_tag>')
-    elif view.horizon_counts.coverage_status == "MULTI_HORIZON_PARTIAL":
-        banner_tags.append('<text_tag color="orange">多周期覆盖不完整</text_tag>')
-    else:
-        banner_tags.append('<text_tag color="green">多周期完整评估</text_tag>')
-    if view.evidence_lane == "SYNTHETIC":
-        banner_tags.append('<text_tag color="red">SYNTHETIC 演练</text_tag>')
-    banner_tags.append('<text_tag color="neutral">AI汇总 OFF</text_tag>')
+    if dist.unavailable_symbols > 0:
+        dist_parts.append(f"<font color='grey-600'>未知 {dist.unavailable_symbols}</font>")
 
-    banner = _v4_md(
-        " ".join(banner_tags)
-        + "\n4H 固定窗口 · 零额外采集 · TRADE=DISABLED · 仅同发布因果事实",
+    scope_tags: list[str] = []
+    if view.evidence_lane == "SYNTHETIC":
+        scope_tags.append('<text_tag color="red">演练</text_tag>')
+    if view.coverage_status == "ZERO_VALID_FACTS":
+        scope_tags.append('<text_tag color="red">零有效事实</text_tag>')
+    elif view.coverage_status == "PARTIAL":
+        scope_tags.append(f'<text_tag color="orange">覆盖 {cov_compact}</text_tag>')
+    if view.horizon_counts.coverage_status == "B2_ONLY":
+        scope_tags.append('<text_tag color="orange">仅基础 B2</text_tag>')
+    elif view.horizon_counts.coverage_status == "MULTI_HORIZON_PARTIAL":
+        scope_tags.append('<text_tag color="orange">多周期部分</text_tag>')
+    else:
+        scope_tags.append('<text_tag color="green">多周期完整</text_tag>')
+
+    direction_strip = _v4_md(
+        f"**方向分布**  {' · '.join(dist_parts)}  {' '.join(scope_tags)}",
         text_size="notation",
     )
 
-    abnormal = view.invalid_count + view.source_blocked_count + view.not_evaluated_count + view.missing_or_invalid_count
+    # Compact 3-column KPI strip (drop repetitive units; surface abnormal only when > 0)
     kpi_row = {
         "tag": "column_set",
         "flex_mode": "none",
         "horizontal_spacing": "6px",
         "columns": [
-            _v4_kpi_column("可执行", str(view.executable_count), "个标的", bg="cus-2" if view.executable_count else "cus-0", value_size="heading-2", value_color="green" if view.executable_count else "grey-950"),
-            _v4_kpi_column("重点观察", str(view.watch_count), "个标的", bg="cus-3" if view.watch_count else "cus-0", value_size="heading-2", value_color="blue" if view.watch_count else "grey-950"),
-            _v4_kpi_column("无形态", str(view.no_setup_count), "个标的(B2)", bg="cus-0", value_size="heading-2"),
-            _v4_kpi_column("失效/缺失", str(abnormal), "个标的", bg="cus-1" if abnormal else "cus-0", value_size="heading-2", value_color="red" if abnormal else "grey-950"),
+            _v4_compact_kpi(
+                "可执行",
+                str(view.executable_count),
+                bg="cus-2" if view.executable_count else "cus-0",
+                value_color="green" if view.executable_count else "grey-950",
+            ),
+            _v4_compact_kpi(
+                "观察中",
+                str(view.watch_count),
+                bg="cus-3" if view.watch_count else "cus-0",
+                value_color="blue" if view.watch_count else "grey-950",
+            ),
+            _v4_compact_kpi(
+                "无形态",
+                str(view.no_setup_count),
+                bg="cus-0",
+                value_color="grey-950",
+            ),
         ],
     }
 
-    dist = view.structure_distribution
-    struct_line = _v4_md(
-        f"**市场结构分布（单位：个标的）**  "
-        f"多头 **{dist.up_symbols}** · 空头 **{dist.down_symbols}** · "
-        f"震荡 **{dist.range_symbols}** · 过渡 **{dist.transition_symbols}** · "
-        f"未知 **{dist.unavailable_symbols}**",
-        text_size="notation",
-    )
+    abnormal = view.invalid_count + view.source_blocked_count + view.not_evaluated_count + view.missing_or_invalid_count
+    abnormal_banner = None
+    if abnormal > 0:
+        abn_items = []
+        if view.invalid_count:
+            abn_items.append(f"已失效 {view.invalid_count}")
+        if view.source_blocked_count:
+            abn_items.append(f"源阻断 {view.source_blocked_count}")
+        if view.not_evaluated_count:
+            abn_items.append(f"未评估 {view.not_evaluated_count}")
+        if view.missing_or_invalid_count:
+            abn_items.append(f"缺失/无效 {view.missing_or_invalid_count}")
+        abnormal_banner = {
+            "tag": "column_set",
+            "flex_mode": "none",
+            "horizontal_spacing": "6px",
+            "columns": [
+                {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 1,
+                    "vertical_align": "top",
+                    "padding": "6px 8px",
+                    "vertical_spacing": "2px",
+                    "elements": [
+                        _v4_md(
+                            f"<font color='red'>**异常/缺失 {abnormal}**</font>  "
+                            f"<font color='grey-600'>{' · '.join(abn_items)}</font>",
+                            text_size="notation",
+                        )
+                    ],
+                    "background_style": "cus-1",
+                }
+            ],
+        }
 
-    symbol_elements: list[dict] = [_v4_md("**全标的明细（每标的唯一一行）**", text_size="heading-4")]
-    for row in view.rows:
-        tag_color, disp_zh = _SUMMARY_DISP_STYLE[row.disposition]
-        price_str = format_tick_decimal(row.latest_price) if row.latest_price is not None else "未提供"
-        chg_str = row.change_4h_pct if row.change_4h_available and row.change_4h_pct is not None else "4H涨跌未提供"
-        blocker_frag = f" · 阻断：{_escape_v4_text(row.dominant_blocker, max_len=80)}" if row.dominant_blocker else ""
-        left_md = (
-            f"**{_safe_text(row.symbol)}**  <text_tag color=\"{tag_color}\">{disp_zh}</text_tag>\n"
-            f"<font color='grey-600'>{_escape_v4_text(row.structure_label, max_len=40)}{blocker_frag}</font>"
-        )
-        right_md = (
-            f"**{price_str}**\n"
-            f"<font color='grey-600'>{_escape_v4_text(chg_str, max_len=32)}</font>"
-        )
-        symbol_elements.append(
-            {
-                "tag": "column_set",
-                "flex_mode": "none",
-                "horizontal_spacing": "6px",
-                "columns": [
-                    {
-                        "tag": "column",
-                        "width": "weighted",
-                        "weight": 3,
-                        "vertical_align": "top",
-                        "padding": "6px",
-                        "vertical_spacing": "2px",
-                        "elements": [_v4_md(left_md, text_size="notation")],
-                        "background_style": "cus-0",
-                    },
-                    {
-                        "tag": "column",
-                        "width": "weighted",
-                        "weight": 2,
-                        "vertical_align": "top",
-                        "padding": "6px",
-                        "vertical_spacing": "2px",
-                        "elements": [_v4_md(right_md, text_size="notation", text_align="right")],
-                        "background_style": "cus-0",
-                    },
-                ],
+    # Priority Watch / Executable section placed BEFORE the full symbol table
+    priority_rows = [
+        *[r for r in view.rows if r.disposition == "EXECUTABLE"],
+        *[r for r in view.rows if r.disposition == "WATCH"],
+    ]
+    priority_section = None
+    if priority_rows:
+        priority_elements: list[dict] = [_v4_md("<font color='blue'>**重点关注**</font>", text_size="heading-4")]
+        for prow in priority_rows:
+            dir_zh = f" · {DIRECTION[prow.direction]}" if prow.direction in DIRECTION else ""
+            tag_color = "green" if prow.disposition == "EXECUTABLE" else "orange"
+            disp_zh = _SUMMARY_DISP_STYLE[prow.disposition][1]
+            price_disp = format_display_price(prow.latest_price)
+            reason_zh = (
+                prow.dominant_blocker_zh
+                or translate_summary_reason(prow.dominant_blocker)
+                or ("满足行情侧执行条件" if prow.disposition == "EXECUTABLE" else "等待触发确认")
+            )
+            prox_frag = (
+                f" · 距确认线 {format_display_price(prow.watch_proximity_usdt)}"
+                if prow.watch_proximity_usdt is not None else ""
+            )
+            priority_elements.append(
+                _v4_md(
+                    f"**{_safe_text(prow.symbol)}**{dir_zh}  <text_tag color=\"{tag_color}\">{disp_zh}</text_tag>  "
+                    f"**{price_disp}**\n"
+                    f"<font color='grey-600'>{_escape_v4_text(reason_zh, max_len=64)}{prox_frag}</font>",
+                    text_size="notation",
+                )
+            )
+        priority_section = {
+            "tag": "column_set",
+            "flex_mode": "none",
+            "horizontal_spacing": "6px",
+            "columns": [
+                {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 1,
+                    "vertical_align": "top",
+                    "padding": "8px",
+                    "vertical_spacing": "4px",
+                    "elements": priority_elements,
+                    "background_style": "cus-2" if view.executable_count else "cus-3",
+                }
+            ],
+        }
+
+    # Compact 1-row-per-symbol table: Symbol | Formatted Price | 1D/4H Structure | 4H Change | Concise Status
+    col_weights = (2, 3, 3, 2, 2)
+
+    def _table_row(cells: tuple[tuple[str, str], ...], *, bg: str | None = None) -> dict:
+        cols = []
+        for weight, (text, align) in zip(col_weights, cells, strict=True):
+            col: dict = {
+                "tag": "column",
+                "width": "weighted",
+                "weight": weight,
+                "vertical_align": "center",
+                "padding": "4px 2px",
+                "vertical_spacing": "0",
+                "elements": [_v4_md(text, text_size="notation", text_align=align)],
             }
+            if bg is not None:
+                col["background_style"] = bg
+            cols.append(col)
+        return {
+            "tag": "column_set",
+            "flex_mode": "none",
+            "horizontal_spacing": "4px",
+            "columns": cols,
+        }
+
+    table_elements: list[dict] = [
+        _table_row(
+            (
+                ("<font color='grey-600'>标的</font>", "left"),
+                ("<font color='grey-600'>价格(USDT)</font>", "right"),
+                ("<font color='grey-600'>1D/4H结构</font>", "center"),
+                ("<font color='grey-600'>4H涨跌</font>", "right"),
+                ("<font color='grey-600'>状态</font>", "right"),
+            )
+        )
+    ]
+    any_missing_4h_change = False
+    for row in view.rows:
+        disp_color, disp_zh = _SUMMARY_DISP_STYLE[row.disposition]
+        sym_cell = f"**{_safe_text(_short_summary_symbol(row.symbol))}**"
+        price_cell = f"**{format_display_price(row.latest_price)}**" if row.latest_price is not None else "<font color='grey-600'>-</font>"
+        struct_cell = _compact_structure_cell(row.structure_label, row.structure_bucket)
+        if not row.change_4h_available or row.change_4h_pct is None:
+            any_missing_4h_change = True
+        chg_cell = _compact_change_cell(row.change_4h_pct, row.change_4h_available)
+        if row.disposition in ("EXECUTABLE", "WATCH"):
+            status_cell = f"<font color='{disp_color}'>**{disp_zh}**</font>"
+        else:
+            status_cell = f"<font color='{disp_color}'>{disp_zh}</font>"
+        row_bg = "cus-2" if row.disposition == "EXECUTABLE" else ("cus-3" if row.disposition == "WATCH" else "cus-0")
+        table_elements.append(
+            _table_row(
+                (
+                    (sym_cell, "left"),
+                    (price_cell, "right"),
+                    (struct_cell, "center"),
+                    (chg_cell, "right"),
+                    (status_cell, "right"),
+                ),
+                bg=row_bg,
+            )
+        )
+    if any_missing_4h_change:
+        table_elements.append(
+            _v4_md(
+                "<font color='grey-600'>注：4H涨跌 “-” 表示本轮发布暂无可验证的已收盘4H涨跌幅。</font>",
+                text_size="notation",
+            )
         )
 
+    # Compact multi-horizon radar counts (4–12h / 24–48h / 72–120h)
     hc = view.horizon_counts
 
     def _hc_val(count: int | None) -> str:
-        return f"{count} 条候选" if count is not None else "未覆盖"
+        return str(count) if count is not None else "-"
+
+    hc_scope = {
+        "B2_ONLY": "仅基础 B2",
+        "MULTI_HORIZON_PARTIAL": f"覆盖 {len(hc.evaluated_symbols)}/{total_syms}",
+        "MULTI_HORIZON_COMPLETE": f"完整 {len(hc.evaluated_symbols)}/{total_syms}",
+    }[hc.coverage_status]
 
     horizon_block = {
         "tag": "column_set",
         "flex_mode": "none",
         "horizontal_spacing": "6px",
         "columns": [
-            _v4_kpi_column("日内 4–12h", _hc_val(hc.intraday_candidates), "单位：条候选", bg="cus-0", value_size="heading-3"),
-            _v4_kpi_column("短波段 24–48h", _hc_val(hc.swing_short_candidates), "单位：条候选", bg="cus-0", value_size="heading-3"),
-            _v4_kpi_column("中波段 72–120h", _hc_val(hc.swing_medium_candidates), "单位：条候选", bg="cus-0", value_size="heading-3"),
+            _v4_compact_kpi("4–12h", _hc_val(hc.intraday_candidates), bg="cus-0", value_color="green" if hc.intraday_candidates else "grey-950"),
+            _v4_compact_kpi("24–48h", _hc_val(hc.swing_short_candidates), bg="cus-0", value_color="blue" if hc.swing_short_candidates else "grey-950"),
+            _v4_compact_kpi("72–120h", _hc_val(hc.swing_medium_candidates), bg="cus-0", value_color="blue" if hc.swing_medium_candidates else "grey-950"),
         ],
     }
 
@@ -1970,7 +2193,7 @@ def render_market_summary_card(view: MarketSummaryViewV1) -> dict:
                 "padding": "8px",
                 "vertical_spacing": "4px",
                 "elements": [
-                    _v4_md("<font color='blue'>**确定性市场概览（AI 汇总默认关闭）**</font>", text_size="heading-4"),
+                    _v4_md("<font color='blue'>**市场结论**</font>", text_size="heading-4"),
                     _v4_md(_escape_v4_text(view.deterministic_summary, max_len=400), text_size="notation"),
                 ],
                 "background_style": "cus-3",
@@ -1978,21 +2201,30 @@ def render_market_summary_card(view: MarketSummaryViewV1) -> dict:
         ],
     }
 
+    # Technical metadata, exact prices, Funding/OI/ATR, and raw reason codes preserved in collapsed details
     quality_elements: list[dict] = []
     for row in view.rows:
+        exact_price = format_tick_decimal(row.latest_price, grouping=False) if row.latest_price is not None else "UNAVAILABLE"
         fund_txt = f"{row.funding_rate}({row.funding_provenance})" if row.funding_rate is not None else "未提供"
         oi_txt = row.oi_delta_base if row.oi_delta_base is not None else row.oi_status
         atr4_txt = format_tick_decimal(row.atr_4h) if row.atr_4h is not None else "未提供"
         atr1_txt = format_tick_decimal(row.atr_1h) if row.atr_1h is not None else "未提供"
         miss_txt = ",".join(row.missing_features) if row.missing_features else "无"
+        raw_codes = (
+            ", ".join(_safe_text(code) for code in row.raw_reasons)
+            if row.raw_reasons
+            else (_safe_text(row.dominant_blocker) if row.dominant_blocker else "NONE")
+        )
+        zh_note = f"（{_escape_v4_text(row.dominant_blocker_zh, max_len=48)}）" if row.dominant_blocker_zh else ""
         quality_elements.append(
             _v4_md(
-                f"**{_safe_text(row.symbol)}** · 上下文 {row.context_status} · 费率 {fund_txt} · "
-                f"OI {oi_txt} · 4H ATR {atr4_txt} · 1H ATR {atr1_txt} · 缺失项 {miss_txt}",
+                f"**{_safe_text(row.symbol)}** · 原价 {exact_price}({row.price_source}) · 原始原因 {raw_codes}{zh_note}\n"
+                f"<font color='grey-600'>上下文 {row.context_status} · 费率 {fund_txt} · "
+                f"OI {oi_txt} · 4H ATR {atr4_txt} · 1H ATR {atr1_txt} · 缺失 {miss_txt}</font>",
                 text_size="notation",
             )
         )
-    quality_panel = _v4_collapsible("数据质量与指标详情（费率 / OI / ATR）", quality_elements)
+    quality_panel = _v4_collapsible("指标与原因详情（费率 / OI / ATR / 原始代码）", quality_elements)
 
     audit_lines = [
         f"4H 窗口时间：{utc8_compact(view.tick_ms)}",
@@ -2000,18 +2232,35 @@ def render_market_summary_card(view: MarketSummaryViewV1) -> dict:
         f"汇总 ID：{_safe_text(view.summary_id, bound_id=True)}",
         f"Publication SHA-256：{_safe_text(view.source_publication_sha256, bound_id=True)}",
         f"Config SHA-256：{_safe_text(view.config_sha256, bound_id=True)}",
-        f"配置标的（{len(view.configured_symbols)}）：{', '.join(view.configured_symbols)}",
+        f"配置标的（{total_syms}）：{', '.join(view.configured_symbols)}",
         f"多周期覆盖：{hc.coverage_status} · {hc.coverage_note}",
         f"证据通道：{view.evidence_lane} · 可交付状态：{'READY' if view.deliverable_publication_ready else 'NOT_DELIVERABLE'}",
-        "AI_SUMMARY=OFF（零按标的模型调用） · TRADE=DISABLED",
+        "AI汇总 OFF（AI_SUMMARY=OFF · 零额外采集 · 仅同发布因果事实） · TRADE=DISABLED",
     ]
-    audit_panel = _v4_collapsible("策略覆盖与审计记录", [_v4_md("\n".join(audit_lines), text_size="notation")])
+    audit_panel = _v4_collapsible("覆盖范围与审计记录", [_v4_md("\n".join(audit_lines), text_size="notation")])
 
     footer = _v4_md(
-        f"<font color='grey-600'>QUANT · 4H 全标的概览 · {utc8_short(view.tick_ms)} · TRADE=DISABLED</font>",
+        f"<font color='grey-600'>QUANT · 市场全景 · {utc8_short(view.tick_ms)}</font>",
         text_size="notation",
         text_align="center",
     )
+
+    body_elements: list[dict] = [direction_strip, kpi_row]
+    if abnormal_banner is not None:
+        body_elements.append(abnormal_banner)
+    if priority_section is not None:
+        body_elements.append(priority_section)
+    body_elements.extend([
+        {"tag": "hr"},
+        *table_elements,
+        {"tag": "hr"},
+        _v4_md(f"**多周期雷达**  <font color='grey-600'>{hc_scope}</font>", text_size="notation"),
+        horizon_block,
+        summary_box,
+        quality_panel,
+        audit_panel,
+        footer,
+    ])
 
     return {
         "schema": "2.0",
@@ -2024,19 +2273,6 @@ def render_market_summary_card(view: MarketSummaryViewV1) -> dict:
             "direction": "vertical",
             "padding": "12px 12px 12px 12px",
             "vertical_spacing": "8px",
-            "elements": [
-                banner,
-                kpi_row,
-                struct_line,
-                {"tag": "hr"},
-                *symbol_elements,
-                {"tag": "hr"},
-                _v4_md(f"**多周期候选统计**  <font color='grey-600'>{_escape_v4_text(hc.coverage_note, max_len=160)}</font>", text_size="notation"),
-                horizon_block,
-                summary_box,
-                quality_panel,
-                audit_panel,
-                footer,
-            ],
+            "elements": body_elements,
         },
     }

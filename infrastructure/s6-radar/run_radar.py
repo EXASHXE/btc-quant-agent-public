@@ -1884,6 +1884,7 @@ def _run_v2(
         if event_policy.enabled:
             telemetry["bus_metrics"] = (None, None, None)
         advisory_policy = EventAdvisoryPolicy.parse(config.get("event_advisory", {}))
+        events = ()
         horizon_cards, horizon_contexts = {}, {}
         if event_policy.enabled:
             class AccountReadClock:
@@ -1970,106 +1971,277 @@ def _run_v2(
         native_receipts = result.get("event_advisory_native", ())
         native_advisories = [row["advisory"] for row in native_receipts if row.get("card_a_delivery_ready")
                              and row.get("advisory") is not None]
-        unified_b2_receipts = [
-            row for row in native_receipts
-            if unified_mode and row.get("card_a_delivery_ready")
-            and row.get("render_mode") == "UNIFIED_PREMIUM_V4"
-            and row.get("advisory") is not None
-            and row["advisory"]["source_card_id"] not in horizon_contexts
-        ]
-        unified_b2_card_ids = {row["advisory"]["source_card_id"] for row in unified_b2_receipts}
-        card_a_selection = (
-            [(card, evs) for card, evs in selection if card["card_id"] not in unified_b2_card_ids]
-            if unified_b2_card_ids else selection
-        )
-        fallback_cards = {
-            row["source_card_id"] for row in native_advisories
-            if row["verification_status"] == "REJECTED_FALLBACK" and row["source_card_id"] not in unified_b2_card_ids
-        }
-        result["delivery"] = _deliver_alerts(
-            ledger, state_dir, card_a_selection, initial, approve_delivery, call, s9_binding=s9_binding,
-            **({"fallback_cards": fallback_cards} if fallback_cards else {}),
-        )
-        if unified_b2_receipts:
+        if unified_mode and s9_binding is None:
             from quant_agent_bridge.context_reader import read_card_context
             from quant_agent_bridge.event_advisory import validate_event_advisory_v2
-            from quant_agent_bridge.facade import AgentFacade
+            from quant_agent_bridge.facade import AgentFacade, positive_timestamp, source_as_of
             from quant_agent_bridge.feishu_sender import FeishuSender
+            from quant_core.model import digest
             from quant_core.monitoring_contracts import utc_milliseconds
 
+            result["delivery"] = []
             by_event_id = {event.event_id: event for event in events}
+            by_card_id_events = {}
+            for event in events:
+                if event.source_card_id not in horizon_contexts and event.source_card_id not in by_card_id_events:
+                    by_card_id_events[event.source_card_id] = event
             by_card_id = {card["card_id"]: card for card in cards}
-            sender = FeishuSender(AgentFacade(state_dir))
-            result["unified_opportunity_delivery"] = []
-            for receipt in unified_b2_receipts:
-                advisory = receipt["advisory"]
-                event = by_event_id.get(advisory["event_id"])
-                card = by_card_id.get(advisory["source_card_id"])
-                if event is None or card is None:
-                    continue
-                ctx = read_card_context(root, card, card_lane="GENUINE", symbols=universe)
-                try:
-                    sent = sender.send_unified_opportunity(
-                        card=card,
-                        market_context=ctx,
-                        event=event,
-                        advisory=validate_event_advisory_v2(advisory),
-                        delivery_label=receipt.get("delivery_label"),
-                        expected_receive_id=initial.approved_destination,
-                        expected_config_sha256=initial.feishu_config_sha256,
-                        authorized=lambda: approve_delivery() == initial,
-                        clock_ms=lambda: int(now_fn().timestamp() * 1000),
-                        deadline_ms=utc_milliseconds(event.tick_utc) + advisory_policy.max_event_age_seconds * 1000,
-                    )
-                except (OSError, RuntimeError, ValueError, sqlite3.Error):
-                    sent = {"card_id": card["card_id"], "status": "NOT_SENT", "delivery_status": "NOT_SENT"}
-                result["unified_opportunity_delivery"].append(sent)
-                if sent["status"] not in {"SENT", "ALREADY_SENT"}:
-                    break
-        dual_advisories = [row for row in native_advisories if row["source_card_id"] not in unified_b2_card_ids]
-        if dual_advisories and not unified_mode:
-            result["event_advisory_delivery"] = _deliver_native_advisories(
-                dual_advisories, events, state_dir, initial, approve_delivery,
-                result["delivery"], max_age_seconds=advisory_policy.max_event_age_seconds,
-                clock_ms=lambda: int(now_fn().timestamp() * 1000),
+            receipt_by_card_id = {}
+            for row in native_receipts:
+                adv_obj = row.get("advisory")
+                cid = adv_obj.get("source_card_id") if isinstance(adv_obj, dict) else None
+                if cid is None:
+                    ev_obj = by_event_id.get(row.get("event_id"))
+                    cid = ev_obj.source_card_id if ev_obj is not None else None
+                if cid is not None and cid not in horizon_contexts:
+                    existing = receipt_by_card_id.get(cid)
+                    if existing is None or (row.get("card_a_delivery_ready") and not existing.get("card_a_delivery_ready")):
+                        receipt_by_card_id[cid] = row
+
+            unified_targets = []
+            seen_unified_ids = set()
+            for card, sel_events in selection:
+                cid = card["card_id"]
+                seen_unified_ids.add(cid)
+                unified_targets.append((card, sel_events, receipt_by_card_id.get(cid)))
+            for row in native_receipts:
+                adv_obj = row.get("advisory")
+                if (row.get("card_a_delivery_ready")
+                        and row.get("render_mode") == "UNIFIED_PREMIUM_V4"
+                        and isinstance(adv_obj, dict)):
+                    cid = adv_obj.get("source_card_id")
+                    if cid and cid not in horizon_contexts and cid not in seen_unified_ids and cid in by_card_id:
+                        seen_unified_ids.add(cid)
+                        unified_targets.append((by_card_id[cid], [], row))
+
+            if unified_targets:
+                sender = FeishuSender(AgentFacade(state_dir))
+                result["unified_opportunity_delivery"] = []
+                stopped = False
+                for card, sel_events, receipt in unified_targets:
+                    cid = card["card_id"]
+                    if stopped:
+                        result["unified_opportunity_delivery"].append({
+                            "card_id": cid,
+                            "render_mode": "UNIFIED_PREMIUM_V4",
+                            "status": "NOT_ATTEMPTED",
+                            "delivery_status": "NOT_ATTEMPTED",
+                        })
+                        continue
+                    try:
+                        if approve_delivery() != initial:
+                            raise ApprovalError("V2 delivery binding changed")
+                    except (OSError, ValueError, RuntimeError):
+                        result["unified_opportunity_delivery"].append({
+                            "card_id": cid,
+                            "render_mode": "UNIFIED_PREMIUM_V4",
+                            "status": "APPROVAL_CHANGED",
+                            "delivery_status": "APPROVAL_CHANGED",
+                        })
+                        stopped = True
+                        continue
+                    attempt = None
+                    if sel_events:
+                        attempt, _ = ledger.reserve_alert(
+                            initial.approved_destination, cid, digest(card), sel_events,
+                        )
+                        if attempt is None:
+                            result["unified_opportunity_delivery"].append({
+                                "card_id": cid,
+                                "render_mode": "UNIFIED_PREMIUM_V4",
+                                "status": "SKIPPED",
+                                "delivery_status": "SUPPRESSED_DUPLICATE_EFFECT",
+                            })
+                            continue
+                    ctx = read_card_context(root, card, card_lane="GENUINE", symbols=universe)
+                    advisory_obj = None
+                    matched_event = None
+                    delivery_label = None
+                    advisory_note = None
+                    if (isinstance(receipt, dict) and receipt.get("card_a_delivery_ready")
+                            and isinstance(receipt.get("advisory"), dict)):
+                        raw_adv = receipt["advisory"]
+                        matched_event = by_event_id.get(raw_adv.get("event_id"))
+                        advisory_obj = validate_event_advisory_v2(raw_adv)
+                        delivery_label = receipt.get("delivery_label")
+                        if raw_adv.get("verification_status") != "VERIFIED":
+                            advisory_note = receipt.get("reason")
+                    else:
+                        matched_event = by_card_id_events.get(cid)
+                        if matched_event is not None and ctx.get("context") is None:
+                            matched_event = None
+                        if not advisory_policy.enabled:
+                            delivery_label = "AI_DISABLED"
+                        else:
+                            delivery_label = "AI_UNAVAILABLE"
+                            advisory_note = (
+                                receipt.get("reason")
+                                if isinstance(receipt, dict)
+                                else result.get("event_advisory_error")
+                            )
+                    if matched_event is not None:
+                        deadline_ms = utc_milliseconds(matched_event.tick_utc) + advisory_policy.max_event_age_seconds * 1000
+                    else:
+                        as_of = source_as_of(card)
+                        deadline_ms = (
+                            as_of + 240_000
+                            if positive_timestamp(as_of)
+                            else tick + advisory_policy.max_event_age_seconds * 1000
+                        )
+                    try:
+                        sent = sender.send_unified_opportunity(
+                            card=card,
+                            market_context=ctx,
+                            event=matched_event,
+                            advisory=advisory_obj,
+                            delivery_label=delivery_label,
+                            advisory_note=advisory_note,
+                            expected_receive_id=initial.approved_destination,
+                            expected_config_sha256=initial.feishu_config_sha256,
+                            authorized=lambda: approve_delivery() == initial,
+                            clock_ms=lambda: int(now_fn().timestamp() * 1000),
+                            deadline_ms=deadline_ms,
+                        )
+                    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                        sent = {
+                            "card_id": cid,
+                            "render_mode": "UNIFIED_PREMIUM_V4",
+                            "status": "NOT_SENT",
+                            "delivery_status": "NOT_SENT",
+                        }
+                    if attempt is not None:
+                        finish_state = (
+                            sent["status"]
+                            if sent["status"] in {"SENT", "ALREADY_SENT", "FAILED", "UNKNOWN_DELIVERY"}
+                            else "FAILED"
+                        )
+                        ledger.finish_alert(attempt, finish_state, "V4_UNIFIED")
+                    result["unified_opportunity_delivery"].append(sent)
+                    if sent["status"] not in {"SENT", "ALREADY_SENT"}:
+                        stopped = True
+        else:
+            fallback_cards = {
+                row["source_card_id"] for row in native_advisories
+                if row["verification_status"] == "REJECTED_FALLBACK"
+            }
+            result["delivery"] = _deliver_alerts(
+                ledger, state_dir, selection, initial, approve_delivery, call, s9_binding=s9_binding,
+                **({"fallback_cards": fallback_cards} if fallback_cards else {}),
             )
-        if horizon_contexts and native_receipts:
+            if native_advisories and not unified_mode:
+                result["event_advisory_delivery"] = _deliver_native_advisories(
+                    native_advisories, events, state_dir, initial, approve_delivery,
+                    result["delivery"], max_age_seconds=advisory_policy.max_event_age_seconds,
+                    clock_ms=lambda: int(now_fn().timestamp() * 1000),
+                )
+        if horizon_contexts and (native_receipts or unified_mode):
             from quant_agent_bridge.event_advisory import validate_event_advisory_v2
             from quant_agent_bridge.facade import AgentFacade
             from quant_agent_bridge.feishu_sender import FeishuSender
             from quant_core.monitoring_contracts import utc_milliseconds
 
             by_event_id = {event.event_id: event for event in events}
+            by_horizon_card_event = {
+                event.source_card_id: event for event in events if event.source_card_id in horizon_contexts
+            }
             sender = FeishuSender(AgentFacade(state_dir))
             result["multi_horizon_delivery"] = []
-            for receipt in native_receipts:
-                advisory = receipt.get("advisory")
-                if (not receipt.get("card_a_delivery_ready") or advisory is None
-                        or advisory["source_card_id"] not in horizon_contexts):
-                    continue
-                event = by_event_id[advisory["event_id"]]
-                card, context = horizon_cards[event.source_card_id]
-                binding = horizon_contexts[event.source_card_id]
-                try:
-                    sent = sender.send_horizon_advisory(
-                        event, card, context, validate_event_advisory_v2(advisory),
-                        metadata=binding["advisory_metadata"], owner_policy=binding["authoritative_policy"],
-                        sizing=binding["binding_sizing"], expected_receive_id=initial.approved_destination,
-                        expected_config_sha256=initial.feishu_config_sha256,
-                        authorized=lambda: approve_delivery() == initial and read_s9_product_activation(state_dir) is None,
-                        clock_ms=lambda: int(now_fn().timestamp() * 1000),
-                        deadline_ms=min(card["episode"]["expires_at_ms"],
-                                        utc_milliseconds(event.tick_utc) + advisory_policy.max_event_age_seconds * 1000),
-                        render_mode=advisory_policy.render_mode,
-                        risk_policy=binding.get("risk_policy"),
-                        instrument_leverage=binding.get("instrument_leverage"),
-                        router_state=binding.get("router_state"),
-                    )
-                except (OSError, RuntimeError, ValueError, sqlite3.Error):
-                    sent = {"card_id": event.source_card_id, "status": "NOT_SENT"}
-                result["multi_horizon_delivery"].append(sent)
-                if sent["status"] not in {"SENT", "ALREADY_SENT"}:
-                    break
+            if not unified_mode:
+                for receipt in native_receipts:
+                    advisory = receipt.get("advisory")
+                    if (not receipt.get("card_a_delivery_ready") or advisory is None
+                            or advisory["source_card_id"] not in horizon_contexts):
+                        continue
+                    event = by_event_id[advisory["event_id"]]
+                    card, context = horizon_cards[event.source_card_id]
+                    binding = horizon_contexts[event.source_card_id]
+                    try:
+                        sent = sender.send_horizon_advisory(
+                            event, card, context, validate_event_advisory_v2(advisory),
+                            metadata=binding["advisory_metadata"], owner_policy=binding["authoritative_policy"],
+                            sizing=binding["binding_sizing"], expected_receive_id=initial.approved_destination,
+                            expected_config_sha256=initial.feishu_config_sha256,
+                            authorized=lambda: approve_delivery() == initial and read_s9_product_activation(state_dir) is None,
+                            clock_ms=lambda: int(now_fn().timestamp() * 1000),
+                            deadline_ms=min(card["episode"]["expires_at_ms"],
+                                            utc_milliseconds(event.tick_utc) + advisory_policy.max_event_age_seconds * 1000),
+                            render_mode=advisory_policy.render_mode,
+                            risk_policy=binding.get("risk_policy"),
+                            instrument_leverage=binding.get("instrument_leverage"),
+                            router_state=binding.get("router_state"),
+                        )
+                    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                        sent = {"card_id": event.source_card_id, "status": "NOT_SENT"}
+                    result["multi_horizon_delivery"].append(sent)
+                    if sent["status"] not in {"SENT", "ALREADY_SENT"}:
+                        break
+            else:
+                hz_suppressed_reasons = {
+                    "ADVISORY_ELIGIBILITY_VETOED", "EVENT_STALE", "DELIVERY_AUTHORITY_CHANGED",
+                    "SOURCE_BINDING", "ASSESSMENT_UNVERIFIED",
+                }
+                hz_receipt_by_card = {}
+                for receipt in native_receipts:
+                    adv_obj = receipt.get("advisory")
+                    cid = adv_obj.get("source_card_id") if isinstance(adv_obj, dict) else None
+                    if cid is None:
+                        ev_obj = by_event_id.get(receipt.get("event_id"))
+                        cid = ev_obj.source_card_id if ev_obj is not None else None
+                    if cid in horizon_contexts:
+                        existing = hz_receipt_by_card.get(cid)
+                        if existing is None or (receipt.get("card_a_delivery_ready") and not existing.get("card_a_delivery_ready")):
+                            hz_receipt_by_card[cid] = receipt
+                for cid, binding in horizon_contexts.items():
+                    event = by_horizon_card_event.get(cid)
+                    if event is None or cid not in horizon_cards:
+                        continue
+                    receipt = hz_receipt_by_card.get(cid)
+                    if (isinstance(receipt, dict) and not receipt.get("card_a_delivery_ready")
+                            and receipt.get("reason") in hz_suppressed_reasons):
+                        continue
+                    card, context = horizon_cards[cid]
+                    advisory_obj = None
+                    delivery_label = None
+                    advisory_note = None
+                    if (isinstance(receipt, dict) and receipt.get("card_a_delivery_ready")
+                            and isinstance(receipt.get("advisory"), dict)):
+                        raw_adv = receipt["advisory"]
+                        advisory_obj = validate_event_advisory_v2(raw_adv)
+                        delivery_label = receipt.get("delivery_label")
+                        if raw_adv.get("verification_status") != "VERIFIED":
+                            advisory_note = receipt.get("reason")
+                    else:
+                        if not advisory_policy.enabled:
+                            delivery_label = "AI_DISABLED"
+                        else:
+                            delivery_label = "AI_UNAVAILABLE"
+                            advisory_note = (
+                                receipt.get("reason")
+                                if isinstance(receipt, dict)
+                                else result.get("event_advisory_error")
+                            )
+                    try:
+                        sent = sender.send_horizon_advisory(
+                            event, card, context, advisory_obj,
+                            metadata=binding["advisory_metadata"], owner_policy=binding["authoritative_policy"],
+                            sizing=binding["binding_sizing"], expected_receive_id=initial.approved_destination,
+                            expected_config_sha256=initial.feishu_config_sha256,
+                            authorized=lambda: approve_delivery() == initial and read_s9_product_activation(state_dir) is None,
+                            clock_ms=lambda: int(now_fn().timestamp() * 1000),
+                            deadline_ms=min(card["episode"]["expires_at_ms"],
+                                            utc_milliseconds(event.tick_utc) + advisory_policy.max_event_age_seconds * 1000),
+                            render_mode=advisory_policy.render_mode,
+                            delivery_label=delivery_label,
+                            advisory_note=advisory_note,
+                            risk_policy=binding.get("risk_policy"),
+                            instrument_leverage=binding.get("instrument_leverage"),
+                            router_state=binding.get("router_state"),
+                        )
+                    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                        sent = {"card_id": event.source_card_id, "status": "NOT_SENT"}
+                    result["multi_horizon_delivery"].append(sent)
+                    if sent["status"] not in {"SENT", "ALREADY_SENT"}:
+                        break
         if unified_mode and summary and not field:
             # Isolated aggregate 4H ALL-SYMBOL summary: never suppresses independent candidate or critical alerts.
             from quant_agent_bridge.context_reader import read_card_context
@@ -2093,7 +2265,11 @@ def _run_v2(
                         sym = card["symbol"]
                         rcpt = card.get("evaluation_receipt") or {}
                         try:
-                            bars_4h = summary_adapter.read(sym, scan=scan["scan"]).bars.get("4h", ())
+                            market = summary_adapter.read(sym, scan=scan["scan"])
+                            if (market.source.get("source_publication_sha256") != rcpt.get("source_publication_sha256")
+                                    or market.cutoff_ms != rcpt.get("bar_cutoff_venue_ms")):
+                                continue
+                            bars_4h = market.bars.get("4h", ())
                             ch = extract_causal_4h_change_from_bars(
                                 bars_4h,
                                 bar_cutoff_ms=rcpt.get("bar_cutoff_venue_ms"),
@@ -2135,7 +2311,7 @@ def _run_v2(
                     )
             except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                 result["market_summary_error"] = getattr(exc, "code", type(exc).__name__)
-        result["decision"] = ("SELECTED" if (selection or result.get("market_summary_delivery")) else "SUPPRESSED_UNCHANGED" if plan["facts"]
+        result["decision"] = ("SELECTED" if (selection or result.get("market_summary_delivery") or result.get("unified_opportunity_delivery")) else "SUPPRESSED_UNCHANGED" if plan["facts"]
                               else "SUPPRESSED_NO_QUALIFIED_DATA")
         if activation is None and (not field or initial.enqueue_analysis):
             try:

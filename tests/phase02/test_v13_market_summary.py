@@ -137,15 +137,23 @@ def test_c3_3sym_and_5sym_all_no_setup_b2_only_vs_multi_horizon(universe):
     rendered = render_market_summary_card(view_b2)
     assert rendered["schema"] == "2.0"
     assert rendered["config"]["update_multi"] is True
+    assert rendered["header"]["title"]["content"] == "QUANT · 市场全景"
+    assert f"{len(universe)}/{len(universe)}" in rendered["header"]["subtitle"]["content"]
     panels = [el for el in rendered["body"]["elements"] if el.get("tag") == "collapsible_panel"]
     assert len(panels) == 2 and all(p["expanded"] is False for p in panels)
     blob = json.dumps(rendered, ensure_ascii=False)
     for sym in universe:
         assert sym in blob
     assert "仅基础 B2" in blob
-    assert "单位：个标的" in blob
-    assert "单位：条候选" in blob
+    assert "4–12h" in blob and "24–48h" in blob and "72–120h" in blob
     assert "AI汇总 OFF" in blob
+    # Repetitive units dropped from main view; TRADE=DISABLED & raw metadata live in collapsed details
+    main_elements = [el for el in rendered["body"]["elements"] if el.get("tag") != "collapsible_panel"]
+    main_blob = json.dumps(main_elements, ensure_ascii=False)
+    assert "个标的" not in main_blob
+    assert "单位：条候选" not in main_blob
+    assert "TRADE=DISABLED" not in main_blob
+    assert "TRADE=DISABLED" in json.dumps(panels, ensure_ascii=False)
 
     # With complete multi-horizon assessment -> MULTI_HORIZON_COMPLETE
     hz = {
