@@ -178,6 +178,7 @@ except ImportError:
         plan_sha256: str
         valid: bool = True
         rejection_reasons: tuple[str, ...] = ()
+        reward_risk_ratio: str | None = None
 
 
 @runtime_checkable
@@ -395,7 +396,7 @@ def intent_to_dict(intent: Any) -> dict[str, Any]:
 
 def order_plan_to_dict(order_plan: Any) -> dict[str, Any]:
     """Extract the exact locked OrderPlanV1 fields into a plain dict."""
-    return {
+    out = {
         "legs": _serialize_contract(get_contract_field(order_plan, "legs") or ()),
         "risk_direction": str(get_contract_field(order_plan, "risk_direction", "INCREASING")),
         "estimated_fee": _str_or_none(get_contract_field(order_plan, "estimated_fee")),
@@ -406,6 +407,10 @@ def order_plan_to_dict(order_plan: Any) -> dict[str, Any]:
         "valid": bool(get_contract_field(order_plan, "valid", False)),
         "rejection_reasons": list(get_contract_field(order_plan, "rejection_reasons") or ()),
     }
+    reward_risk_ratio = _str_or_none(get_contract_field(order_plan, "reward_risk_ratio"))
+    if reward_risk_ratio is not None:
+        out["reward_risk_ratio"] = reward_risk_ratio
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1183,6 +1188,7 @@ def render_trade_confirmation_card(
         raise BridgeError("TRADE_PLAN_RISK_DIRECTION_INVALID")
     estimated_fee = get_contract_field(order_plan, "estimated_fee")
     estimated_risk_r = get_contract_field(order_plan, "estimated_risk_r")
+    reward_risk_ratio = get_contract_field(order_plan, "reward_risk_ratio")
     account_mode = str(get_contract_field(order_plan, "account_mode") or "UNKNOWN")
     position_mode = str(get_contract_field(order_plan, "position_mode") or "UNKNOWN")
     plan_valid = bool(get_contract_field(order_plan, "valid", False))
@@ -1198,9 +1204,24 @@ def render_trade_confirmation_card(
         template = "carmine"
 
     action_label = _TRADE_ACTION_LABELS.get(action, _safe_text(action))
-    fee_text = f"{format_tick_decimal(estimated_fee)} USDT" if estimated_fee is not None else "UNAVAILABLE"
-    risk_r_text = f"{format_tick_decimal(estimated_risk_r)}R" if estimated_risk_r is not None else "UNAVAILABLE"
+    if estimated_fee is None or str(estimated_fee).strip().upper() in {"", "UNAVAILABLE"}:
+        fee_text = "UNAVAILABLE"
+    else:
+        fee_text = f"{format_tick_decimal(estimated_fee)} USDT"
+    if estimated_risk_r is None or str(estimated_risk_r).strip().upper() in {"", "UNAVAILABLE"}:
+        risk_r_text = "UNAVAILABLE"
+    else:
+        risk_r_text = f"{format_tick_decimal(estimated_risk_r)}R"
+    if reward_risk_ratio is None or str(reward_risk_ratio).strip().upper() in {"", "UNAVAILABLE"}:
+        rr_text = "UNAVAILABLE"
+    else:
+        rr_text = f"{format_tick_decimal(reward_risk_ratio)}:1"
     entry_price_text = format_tick_decimal(price) if price is not None else ("市价 MARKET" if order_type == "MARKET" else "未指定")
+
+    kpi_risk_sub = f"预估风险 {risk_r_text}"
+    if rr_text != "UNAVAILABLE":
+        kpi_risk_sub += f" · 盈亏比 {rr_text}"
+    kpi_risk_sub += f" · {risk_direction}"
 
     kpi_row = {
         "tag": "column_set",
@@ -1209,7 +1230,7 @@ def render_trade_confirmation_card(
         "columns": [
             _v4_kpi_column("标的 / 动作", f"{symbol}", f"{side} · {action}", bg="cus-0", value_size="heading-3"),
             _v4_kpi_column("数量 / 入场价", format_tick_decimal(quantity, grouping=False), f"{order_type} · {entry_price_text}", bg="cus-0", value_size="heading-3"),
-            _v4_kpi_column("预计费用 / 风险", fee_text, f"预估风险 {risk_r_text} · {risk_direction}", bg="cus-3" if plan_valid else "cus-1", value_size="heading-3"),
+            _v4_kpi_column("预计费用 / 风险", fee_text, kpi_risk_sub, bg="cus-3" if plan_valid else "cus-1", value_size="heading-3"),
         ],
     }
 
@@ -1223,6 +1244,8 @@ def render_trade_confirmation_card(
         _v4_kv_row("预计手续费 (estimated_fee)", fee_text),
         _v4_kv_row("预计风险 (estimated_risk_r)", risk_r_text),
     ]
+    if rr_text != "UNAVAILABLE":
+        binding_section.append(_v4_kv_row("预计盈亏比 (reward_risk_ratio)", rr_text))
 
     leg_elements: list[dict] = [_v4_md(f"**规范化订单腿（共 {len(legs)} 条）**", text_size="heading-4")]
     if legs:

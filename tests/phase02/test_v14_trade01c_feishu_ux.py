@@ -365,8 +365,10 @@ def test_v4_opportunity_position_order_and_confirmation_cards():
         account_scope="SIM_PRIMARY",
         created_at_ms=NOW_MS,
     )
-    plan = build_offline_order_plan(intent)
+    plan = build_offline_order_plan(intent, risk_unit_usdt="75")
     assert plan.valid is True
+    assert plan.estimated_risk_r == "1.00"
+    assert plan.reward_risk_ratio == "2.00"
     confirm_card = render_trade_confirmation_card(
         intent,
         plan,
@@ -377,7 +379,15 @@ def test_v4_opportunity_position_order_and_confirmation_cards():
         expires_at_ms=NOW_MS + 600_000,
     )
     confirm_json = json.dumps(confirm_card, ensure_ascii=False)
-    for expected in (intent.intent_id, "rev 1", plan.plan_sha256, plan.estimated_fee, f"{plan.estimated_risk_r}R", "TRADE_MODE=SIMULATION"):
+    for expected in (
+        intent.intent_id,
+        "rev 1",
+        plan.plan_sha256,
+        plan.estimated_fee,
+        "1.00R",
+        "2.00:1",
+        "TRADE_MODE=SIMULATION",
+    ):
         assert expected in confirm_json
     confirm_buttons = _collect_buttons(confirm_card)
     assert [b["value"]["action"] for b in confirm_buttons] == [
@@ -1006,3 +1016,389 @@ def test_reconciled_fill_journal_linkage_no_hypothetical_blending(tmp_path):
     assert linked["trade_id"] in summary.journal_entry_ids
     assert summary.hypothetical_mfe_mae_outcome is None
     assert summary.realized_pnl is None
+
+
+# ---------------------------------------------------------------------------
+# 6. QA Remediation Regressions (C-BLOCK-01, C-BLOCK-02, C-BLOCK-03)
+# ---------------------------------------------------------------------------
+
+
+def test_c_block_01_estimated_risk_r_and_market_fee_semantics(tmp_path):
+    """C-BLOCK-01: estimated_risk_r is true risk in R (never R:R), and missing market ref price -> fee UNAVAILABLE."""
+    # Exact QA reproduction: entry=100, stop=90, TP=120, qty=1.0 without risk_unit_usdt
+    intent = TradeIntentV1(
+        intent_id="ti_cblock01_001",
+        revision=1,
+        source="NL_DRAFT",
+        episode_id=None,
+        symbol="SOLUSDT",
+        action=TradeAction.OPEN_POSITION.value,
+        side="BUY",
+        order_type="LIMIT",
+        quantity="1",
+        price="100",
+        tp_targets=("120",),
+        sl_price="90",
+        account_scope="SIM_PRIMARY",
+        created_at_ms=NOW_MS,
+    )
+    plan_no_unit = build_offline_order_plan(intent)
+    assert plan_no_unit.valid is True
+    assert plan_no_unit.estimated_risk_r is None
+    assert plan_no_unit.reward_risk_ratio == "2.00"
+    assert plan_no_unit.estimated_fee == "0.0200"
+
+    card_no_unit = render_trade_confirmation_card(intent, plan_no_unit, trade_mode="DISABLED")
+    card_no_unit_json = json.dumps(card_no_unit, ensure_ascii=False)
+    assert "预估风险 2.00R" not in card_no_unit_json
+    assert "UNAVAILABLE" in card_no_unit_json
+    assert "预计盈亏比 (reward_risk_ratio)" in card_no_unit_json
+    assert "2.00:1" in card_no_unit_json
+
+    # With explicit 1R risk_unit_usdt=10 -> true risk = |100-90|*1 / 10 = 1.00R; reward/risk stays 2.00:1
+    plan_1r = build_offline_order_plan(intent, risk_unit_usdt="10")
+    assert plan_1r.estimated_risk_r == "1.00"
+    assert plan_1r.reward_risk_ratio == "2.00"
+
+    # With risk_unit_usdt=20 -> true risk = 10 / 20 = 0.50R; reward/risk stays 2.00:1
+    plan_half_r = build_offline_order_plan(intent, risk_unit_usdt="20")
+    assert plan_half_r.estimated_risk_r == "0.50"
+    assert plan_half_r.reward_risk_ratio == "2.00"
+
+    # Market entry without reference price: fee MUST be UNAVAILABLE (never TP/SL fallback or 0.0000)
+    mkt_intent = TradeIntentV1(
+        intent_id="ti_cblock01_mkt",
+        revision=1,
+        source="NL_DRAFT",
+        episode_id=None,
+        symbol="SOLUSDT",
+        action=TradeAction.OPEN_POSITION.value,
+        side="BUY",
+        order_type="MARKET",
+        quantity="1",
+        price=None,
+        tp_targets=("120",),
+        sl_price="90",
+        account_scope="SIM_PRIMARY",
+        created_at_ms=NOW_MS,
+    )
+    mkt_plan = build_offline_order_plan(mkt_intent)
+    assert mkt_plan.valid is True
+    assert mkt_plan.estimated_fee == "UNAVAILABLE"
+    assert mkt_plan.estimated_risk_r is None
+    assert mkt_plan.reward_risk_ratio is None
+
+    mkt_card = render_trade_confirmation_card(mkt_intent, mkt_plan, trade_mode="DISABLED")
+    mkt_card_json = json.dumps(mkt_card, ensure_ascii=False)
+    assert "UNAVAILABLE USDT" not in mkt_card_json
+    assert "0.0000 USDT" not in mkt_card_json
+    assert "预计手续费 (estimated_fee)" in mkt_card_json
+
+    # Market entry WITH explicit caller reference_price computes taker fee accurately
+    mkt_plan_with_ref = build_offline_order_plan(mkt_intent, reference_price="100", risk_unit_usdt="10")
+    assert mkt_plan_with_ref.estimated_fee == "0.0500"
+    assert mkt_plan_with_ref.estimated_risk_r == "1.00"
+    assert mkt_plan_with_ref.reward_risk_ratio == "2.00"
+
+
+def test_c_block_02_offline_fallback_rejects_unsupported_actions(tmp_path):
+    """C-BLOCK-02: Offline fallback rejects non-entry/incomplete-context actions and never fabricates legs."""
+    policy = _write_policy(tmp_path)
+    origin = _make_origin(msg_id="om_cblock02_001")
+
+    unsupported_cases = [
+        (TradeAction.CANCEL_ORDER.value, "TARGET_ORDER_ID_REQUIRED_FOR_TRADE01B_PLANNER"),
+        (TradeAction.AMEND_ORDER.value, "TARGET_ORDER_ID_REQUIRED_FOR_TRADE01B_PLANNER"),
+        (TradeAction.SET_TP_SL.value, "POSITION_AND_PROTECTION_CONTEXT_REQUIRED_FOR_TRADE01B_PLANNER"),
+        (TradeAction.REPLACE_TP_SL.value, "POSITION_AND_PROTECTION_CONTEXT_REQUIRED_FOR_TRADE01B_PLANNER"),
+        (TradeAction.REDUCE_POSITION.value, "POSITION_CONTEXT_REQUIRED_FOR_TRADE01B_PLANNER"),
+        (TradeAction.CLOSE_POSITION.value, "POSITION_CONTEXT_REQUIRED_FOR_TRADE01B_PLANNER"),
+    ]
+
+    for action, expected_context_reason in unsupported_cases:
+        intent = TradeIntentV1(
+            intent_id=f"ti_cblock02_{action.lower()}",
+            revision=1,
+            source="NL_DRAFT",
+            episode_id=None,
+            symbol="BTCUSDT",
+            action=action,
+            side="BUY",
+            order_type="LIMIT",
+            quantity="0.05",
+            price="65000",
+            tp_targets=(),
+            sl_price=None,
+            account_scope="SIM_PRIMARY",
+            created_at_ms=NOW_MS,
+        )
+        plan = build_offline_order_plan(intent)
+        assert plan.valid is False, f"{action} must NOT be marked valid in offline fallback"
+        assert plan.legs == (), f"{action} must NOT fabricate legs"
+        assert plan.estimated_fee == "UNAVAILABLE"
+        assert plan.estimated_risk_r is None
+        assert f"OFFLINE_FALLBACK_UNSUPPORTED_ACTION:{action}" in plan.rejection_reasons
+        assert expected_context_reason in plan.rejection_reasons
+
+        draft = draft_trade_intent(
+            origin,
+            {
+                "symbol": "BTCUSDT",
+                "action": action,
+                "side": "BUY",
+                "order_type": "LIMIT",
+                "quantity": "0.05",
+                "price": "65000",
+                "account_scope": "SIM_PRIMARY",
+            },
+            policy=policy,
+            trade_mode="SIMULATION",
+            signing_key=ACTION_KEY,
+        )
+        assert draft["state"] == "REJECTED"
+        assert draft["order_plan"]["valid"] is False
+        assert draft["order_plan"]["legs"] == []
+        actions = [b["value"]["action"] for b in _collect_buttons(draft["confirmation_card"])]
+        assert "CONFIRM_TRADE_PLAN" not in actions
+        assert actions == ["EDIT_TRADE_PLAN", "CANCEL_DRAFT"]
+
+    # Supported entry actions (OPEN_POSITION, ADD_POSITION) continue to work cleanly
+    for entry_action in (TradeAction.OPEN_POSITION.value, TradeAction.ADD_POSITION.value):
+        draft_ok = draft_trade_intent(
+            origin,
+            {
+                "symbol": "BTCUSDT",
+                "action": entry_action,
+                "side": "BUY",
+                "order_type": "LIMIT",
+                "quantity": "0.05",
+                "price": "65000",
+                "sl_price": "63500",
+                "tp_targets": ["68000"],
+                "account_scope": "SIM_PRIMARY",
+            },
+            policy=policy,
+            trade_mode="DISABLED",
+            signing_key=ACTION_KEY,
+        )
+        assert draft_ok["state"] == "PREVIEWED"
+        assert draft_ok["order_plan"]["valid"] is True
+        assert draft_ok["order_plan"]["legs"][0]["leg_role"] == "ENTRY"
+
+    # Injecting a deterministic TRADE-01B-compatible planner still supports non-entry actions
+    seen_intents = []
+
+    def _custom_planner(intent_obj):
+        seen_intents.append(intent_obj)
+        from quant_agent_bridge.trade_cards import OrderPlanV1
+
+        return OrderPlanV1(
+            legs=(),
+            risk_direction="REDUCING",
+            estimated_fee="0.0000",
+            estimated_risk_r=None,
+            account_mode="SIM",
+            position_mode="ONE_WAY",
+            plan_sha256="d" * 64,
+            valid=True,
+            rejection_reasons=(),
+        )
+
+    delegated = draft_trade_intent(
+        origin,
+        {
+            "symbol": "BTCUSDT",
+            "action": "CANCEL_ORDER",
+            "side": "BUY",
+            "order_type": "LIMIT",
+            "quantity": "0.05",
+            "price": "65000",
+        },
+        policy=policy,
+        planner=_custom_planner,
+        trade_mode="SIMULATION",
+    )
+    assert len(seen_intents) == 1 and seen_intents[0].action == "CANCEL_ORDER"
+    assert delegated["state"] == "PREVIEWED"
+    assert delegated["order_plan"]["valid"] is True
+
+
+def test_c_block_03_journal_fill_linkage_separates_entry_and_protective_exits(tmp_path):
+    """C-BLOCK-03: Never double-count ENTRY + TP/SL quantities; emit separate exit events with exact IDs."""
+    card = _make_genuine_card()
+    state, facade, _ = _setup_state_with_card(tmp_path, card)
+    journal = ManualTradeJournal(state, decision_db_path=facade.reader.path)
+
+    intent = TradeIntentV1(
+        intent_id="ti_cblock03_001",
+        revision=1,
+        source="OPPORTUNITY_CARD",
+        episode_id=card["episode_id"],
+        symbol="BTCUSDT",
+        action=TradeAction.OPEN_POSITION.value,
+        side="BUY",
+        order_type="LIMIT",
+        quantity="1",
+        price="100",
+        tp_targets=("120", "130"),
+        sl_price="90",
+        account_scope="SIM_PRIMARY",
+        created_at_ms=NOW_MS,
+    )
+
+    # Exact QA reproduction: ENTRY=1.0 + TP=0.5 MUST write TRADE_OPEN(quantity_base="1") + TRADE_PARTIAL_CLOSE("0.5")
+    partial_tp_result = ExecutionResultV1(
+        intent_id=intent.intent_id,
+        revision=1,
+        state=TradeOrderState.FILLED.value,
+        mode=TradeMode.SIMULATION.value,
+        leg_results=(
+            {
+                "leg_role": "ENTRY",
+                "status": "FILLED",
+                "exchange_order_id": "1001",
+                "client_order_id": "q14_entry_1001",
+                "executed_qty": "1.0",
+                "avg_price": "100",
+                "reduce_only": False,
+                "is_algo": False,
+            },
+            {
+                "leg_role": "TP_1",
+                "status": "FILLED",
+                "exchange_order_id": "1002",
+                "client_order_id": "q14_tp1_1002",
+                "executed_qty": "0.5",
+                "avg_price": "120",
+                "reduce_only": True,
+                "is_algo": True,
+                "realized_pnl_usdt": "10.00",
+            },
+        ),
+        partial_failure=False,
+        reconcile_required=False,
+        journal_link_id=None,
+        message="Entry + TP1 filled",
+    )
+
+    linked = link_execution_result_to_journal(
+        partial_tp_result,
+        intent=intent,
+        journal=journal,
+        operator_id=OWNER_OPEN_ID,
+        reported_venue_ms=NOW_MS,
+        linked_card_id=card["card_id"],
+        fees_usdt="0.0200",
+    )
+    expected_trade_id = derive_trade_journal_link_id(intent.intent_id, "1001")
+    assert linked["trade_id"] == expected_trade_id
+    assert linked["exchange_order_id"] == "1001"
+    assert linked["exchange_order_ids"] == ("1001", "1002")
+    assert linked["numeric_order_ids"] == (1001, 1002)
+    assert linked["realized_fill"]["executed_qty"] == "1"
+    assert linked["journal_event"]["event_kind"] == "TRADE_OPEN"
+    assert linked["journal_event"]["quantity_base"] == "1"
+    assert linked["journal_event"]["entry_price"] == "100"
+    assert linked["journal_event"]["exit_price"] is None
+    assert "order:1001" in linked["journal_event"]["tags"]
+
+    assert len(linked["exit_journal_events"]) == 1
+    tp_ev = linked["exit_journal_events"][0]
+    assert tp_ev["trade_id"] == expected_trade_id
+    assert tp_ev["event_kind"] == "TRADE_PARTIAL_CLOSE"
+    assert tp_ev["quantity_base"] == "0.5"
+    assert tp_ev["entry_price"] is None
+    assert tp_ev["exit_price"] == "120"
+    assert tp_ev["realized_pnl_usdt"] == "10.00"
+    assert "order:1002" in tp_ev["tags"]
+    assert "role:TP_1" in tp_ev["tags"]
+
+    events = journal.list_events()
+    assert len(events) == 2
+    assert [e["event_kind"] for e in events] == ["TRADE_OPEN", "TRADE_PARTIAL_CLOSE"]
+    assert [e["quantity_base"] for e in events] == ["1", "0.5"]
+
+    # Idempotent retry does NOT duplicate either event
+    linked_again = link_execution_result_to_journal(
+        partial_tp_result,
+        intent=intent,
+        journal=journal,
+        operator_id=OWNER_OPEN_ID,
+        reported_venue_ms=NOW_MS,
+        linked_card_id=card["card_id"],
+        fees_usdt="0.0200",
+    )
+    assert linked_again["trade_id"] == expected_trade_id
+    assert len(journal.list_events()) == 2
+
+    # Full close via order_plan client_order_id mapping (acks carry no leg_role field)
+    intent2 = TradeIntentV1(
+        intent_id="ti_cblock03_002",
+        revision=1,
+        source="NL_DRAFT",
+        episode_id=None,
+        symbol="ETHUSDT",
+        action=TradeAction.OPEN_POSITION.value,
+        side="BUY",
+        order_type="LIMIT",
+        quantity="1",
+        price="100",
+        tp_targets=("120", "130"),
+        sl_price="90",
+        account_scope="SIM_PRIMARY",
+        created_at_ms=NOW_MS,
+    )
+    plan2 = build_offline_order_plan(intent2)
+    coid_by_role = {leg.leg_role: leg.client_order_id for leg in plan2.legs}
+    full_close_result = ExecutionResultV1(
+        intent_id=intent2.intent_id,
+        revision=1,
+        state=TradeOrderState.FILLED.value,
+        mode=TradeMode.SIMULATION.value,
+        leg_results=(
+            _FakeLegAck("FILLED", "2001", coid_by_role["ENTRY"], "1.0", "100"),
+            _FakeLegAck("FILLED", "2002", coid_by_role["TP_1"], "0.5", "120"),
+            _FakeLegAck("FILLED", "2003", coid_by_role["TP_2"], "0.5", "130"),
+        ),
+        partial_failure=False,
+        reconcile_required=False,
+        journal_link_id=None,
+        message="Entry + TP1 + TP2 filled",
+    )
+    linked2 = link_execution_result_to_journal(
+        full_close_result,
+        intent=intent2,
+        journal=journal,
+        operator_id=OWNER_OPEN_ID,
+        reported_venue_ms=NOW_MS,
+        order_plan=plan2,
+    )
+    t2_events = [e for e in journal.list_events() if e["trade_id"] == linked2["trade_id"]]
+    assert [e["event_kind"] for e in t2_events] == ["TRADE_OPEN", "TRADE_PARTIAL_CLOSE", "TRADE_CLOSE"]
+    assert [e["quantity_base"] for e in t2_events] == ["1", "0.5", "0.5"]
+    assert linked2["exchange_order_ids"] == ("2001", "2002", "2003")
+    assert [f["exchange_order_id"] for f in linked2["protective_exit_fills"]] == ["2002", "2003"]
+
+    # Ambiguous multi-leg fill without any role/order_plan disambiguation fails closed
+    ambiguous_result = ExecutionResultV1(
+        intent_id=intent2.intent_id,
+        revision=2,
+        state=TradeOrderState.FILLED.value,
+        mode=TradeMode.SIMULATION.value,
+        leg_results=(
+            _FakeLegAck("FILLED", "3001", "opaque_coid_a", "1.0", "100"),
+            _FakeLegAck("FILLED", "3002", "opaque_coid_b", "0.5", "120"),
+        ),
+        partial_failure=False,
+        reconcile_required=False,
+        journal_link_id=None,
+        message="Ambiguous legs",
+    )
+    with pytest.raises(BridgeError, match="TRADE_JOURNAL_LEG_ROLE_AMBIGUOUS"):
+        link_execution_result_to_journal(
+            ambiguous_result,
+            intent=intent2,
+            journal=journal,
+            operator_id=OWNER_OPEN_ID,
+            reported_venue_ms=NOW_MS,
+        )

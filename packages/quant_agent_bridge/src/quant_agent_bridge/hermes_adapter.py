@@ -164,6 +164,16 @@ TRADE_STATUS_TOOL_NAME = "quant_trade_status"
 NL_MAX_CHARS = 2000
 DRAFT_DEFAULT_TTL_MS = 15 * 60 * 1000
 RECONCILED_FILL_STATES = frozenset({"PARTIALLY_FILLED", "FILLED"})
+OFFLINE_FALLBACK_SUPPORTED_ACTIONS = frozenset({"OPEN_POSITION", "ADD_POSITION"})
+_PROTECTIVE_ORDER_TYPES = frozenset({
+    "TAKE_PROFIT",
+    "TAKE_PROFIT_MARKET",
+    "STOP",
+    "STOP_MARKET",
+    "TRAILING_STOP_MARKET",
+})
+_COID_TP_RE = re.compile(r"(?:^|[_-])tp(?:[_-]?\d+)?(?:$|[_-])", re.IGNORECASE)
+_COID_SL_RE = re.compile(r"(?:^|[_-])sl(?:[_-]?\d+)?(?:$|[_-])", re.IGNORECASE)
 
 _NL_SYMBOL_RE = re.compile(r"\b([A-Z0-9]{2,15}USDT)\b", re.IGNORECASE)
 _NL_SHORT_SYMBOL_RE = re.compile(r"\b(BTC|ETH|SOL|BNB|XRP|DOGE|ADA|AVAX|LINK)\b", re.IGNORECASE)
@@ -208,6 +218,8 @@ _TRADE_DRAFT_REQUEST_KEYS = frozenset({
     "intent_id",
     "account_mode",
     "position_mode",
+    "reference_price",
+    "risk_unit_usdt",
 })
 _TRADE_STATUS_REQUEST_KEYS = frozenset({"intent_id", "symbol", "limit"})
 _MAKER_FEE_RATE = Decimal("0.0002")
@@ -414,14 +426,40 @@ def parse_nl_trade_request(
     }
 
 
+def _build_order_plan_instance(**kwargs: Any) -> Any:
+    from dataclasses import fields as dataclass_fields
+    from .trade_cards import OrderPlanV1
+
+    if is_dataclass(OrderPlanV1):
+        known = {f.name for f in dataclass_fields(OrderPlanV1)}
+        filtered = {k: v for k, v in kwargs.items() if k in known}
+        return OrderPlanV1(**filtered)
+    return OrderPlanV1(**kwargs)
+
+
 def build_offline_order_plan(
     intent: Any,
     *,
     account_mode: str = "OFFLINE_PREVIEW",
     position_mode: str = "ONE_WAY",
+    reference_price: Any = None,
+    risk_unit_usdt: Any = None,
 ) -> Any:
-    """Build a deterministic OrderPlanV1 preview when no external TRADE-01B planner is injected."""
-    from .trade_cards import OrderLegV1, OrderPlanV1, TradeAction, get_contract_field
+    """Build a deterministic OrderPlanV1 preview when no external TRADE-01B planner is injected.
+
+    Safety & truthfulness invariants (C-BLOCK-01 / C-BLOCK-02):
+    - Strictly limited to supported entry draft actions (OPEN_POSITION, ADD_POSITION).
+      Non-entry or context-dependent actions (CANCEL_ORDER, AMEND_ORDER, SET_TP_SL,
+      REPLACE_TP_SL, REDUCE_POSITION, CLOSE_POSITION) fail closed with valid=False,
+      legs=(), and machine-readable rejection reasons rather than fabricating legs.
+    - estimated_risk_r represents true risk in R units (stop_loss_usdt / risk_unit_usdt)
+      when risk_unit_usdt is explicitly supplied, otherwise None (UNAVAILABLE) — NEVER
+      reward_distance / stop_distance.
+    - reward_risk_ratio is exposed separately when entry, SL, and TP are known.
+    - estimated_fee is UNAVAILABLE whenever an entry reference price is absent (never
+      substitutes a TP/SL price and never silently emits 0.0000).
+    """
+    from .trade_cards import OrderLegV1, TradeAction, get_contract_field
 
     intent_id = str(get_contract_field(intent, "intent_id"))
     revision = int(get_contract_field(intent, "revision"))
@@ -432,28 +470,14 @@ def build_offline_order_plan(
     qty_dec = _parse_positive_decimal(get_contract_field(intent, "quantity"))
     price_raw = get_contract_field(intent, "price")
     price_dec = _parse_positive_decimal(price_raw) if price_raw is not None else None
+    ref_price_dec = _parse_positive_decimal(reference_price) if reference_price is not None else None
+    risk_unit_dec = _parse_positive_decimal(risk_unit_usdt) if risk_unit_usdt is not None else None
     sl_raw = get_contract_field(intent, "sl_price")
     sl_dec = _parse_positive_decimal(sl_raw) if sl_raw is not None else None
     tp_raw = get_contract_field(intent, "tp_targets") or ()
     tp_decs = [_parse_positive_decimal(item["price"] if isinstance(item, Mapping) else item) for item in tp_raw]
     account_scope = str(get_contract_field(intent, "account_scope"))
 
-    rejection_reasons: list[str] = []
-    if order_type == "LIMIT" and price_dec is None:
-        rejection_reasons.append("LIMIT_ORDER_PRICE_REQUIRED")
-    if price_dec is not None and action in {TradeAction.OPEN_POSITION.value, TradeAction.ADD_POSITION.value}:
-        if sl_dec is not None:
-            if side == "BUY" and sl_dec >= price_dec:
-                rejection_reasons.append("BUY_SL_MUST_BE_BELOW_ENTRY")
-            elif side == "SELL" and sl_dec <= price_dec:
-                rejection_reasons.append("SELL_SL_MUST_BE_ABOVE_ENTRY")
-        for idx, tp_dec in enumerate(tp_decs, start=1):
-            if side == "BUY" and tp_dec <= price_dec:
-                rejection_reasons.append(f"BUY_TP{idx}_MUST_BE_ABOVE_ENTRY")
-            elif side == "SELL" and tp_dec >= price_dec:
-                rejection_reasons.append(f"SELL_TP{idx}_MUST_BE_BELOW_ENTRY")
-
-    reduce_only = action in {TradeAction.REDUCE_POSITION.value, TradeAction.CLOSE_POSITION.value}
     risk_direction = (
         "REDUCING"
         if action in {
@@ -463,30 +487,101 @@ def build_offline_order_plan(
         }
         else "INCREASING"
     )
+
+    if action not in OFFLINE_FALLBACK_SUPPORTED_ACTIONS:
+        rejection_reasons: list[str] = [f"OFFLINE_FALLBACK_UNSUPPORTED_ACTION:{action}"]
+        if action in {TradeAction.CANCEL_ORDER.value, TradeAction.AMEND_ORDER.value}:
+            rejection_reasons.append("TARGET_ORDER_ID_REQUIRED_FOR_TRADE01B_PLANNER")
+        elif action in {TradeAction.SET_TP_SL.value, TradeAction.REPLACE_TP_SL.value}:
+            rejection_reasons.append("POSITION_AND_PROTECTION_CONTEXT_REQUIRED_FOR_TRADE01B_PLANNER")
+        elif action in {TradeAction.REDUCE_POSITION.value, TradeAction.CLOSE_POSITION.value}:
+            rejection_reasons.append("POSITION_CONTEXT_REQUIRED_FOR_TRADE01B_PLANNER")
+
+        plan_payload = {
+            "schema": "QUANT_ORDER_PLAN_V1",
+            "intent_id": intent_id,
+            "revision": revision,
+            "symbol": symbol,
+            "action": action,
+            "side": side,
+            "account_scope": account_scope,
+            "account_mode": account_mode,
+            "position_mode": position_mode,
+            "risk_direction": risk_direction,
+            "estimated_fee": "UNAVAILABLE",
+            "estimated_risk_r": None,
+            "reward_risk_ratio": None,
+            "legs": [],
+            "rejection_reasons": rejection_reasons,
+        }
+        return _build_order_plan_instance(
+            legs=(),
+            risk_direction=risk_direction,
+            estimated_fee="UNAVAILABLE",
+            estimated_risk_r=None,
+            reward_risk_ratio=None,
+            account_mode=account_mode,
+            position_mode=position_mode,
+            plan_sha256=digest(plan_payload),
+            valid=False,
+            rejection_reasons=tuple(rejection_reasons),
+        )
+
+    rejection_reasons = []
+    if order_type == "LIMIT" and price_dec is None:
+        rejection_reasons.append("LIMIT_ORDER_PRICE_REQUIRED")
+
+    # Entry reference price comes ONLY from explicit entry limit price or explicit caller reference_price.
+    # Never substitute TP or SL prices for a missing market entry price.
+    entry_ref = price_dec if price_dec is not None else ref_price_dec
+    sl_valid_side = True
+    tp_valid_side = True
+    if entry_ref is not None:
+        if sl_dec is not None:
+            if side == "BUY" and sl_dec >= entry_ref:
+                rejection_reasons.append("BUY_SL_MUST_BE_BELOW_ENTRY")
+                sl_valid_side = False
+            elif side == "SELL" and sl_dec <= entry_ref:
+                rejection_reasons.append("SELL_SL_MUST_BE_ABOVE_ENTRY")
+                sl_valid_side = False
+        for idx, tp_dec in enumerate(tp_decs, start=1):
+            if side == "BUY" and tp_dec <= entry_ref:
+                rejection_reasons.append(f"BUY_TP{idx}_MUST_BE_ABOVE_ENTRY")
+                tp_valid_side = False
+            elif side == "SELL" and tp_dec >= entry_ref:
+                rejection_reasons.append(f"SELL_TP{idx}_MUST_BE_BELOW_ENTRY")
+                tp_valid_side = False
+    elif sl_dec is not None and tp_decs:
+        for idx, tp_dec in enumerate(tp_decs, start=1):
+            if side == "BUY" and tp_dec <= sl_dec:
+                rejection_reasons.append(f"BUY_TP{idx}_MUST_BE_ABOVE_SL")
+                tp_valid_side = False
+            elif side == "SELL" and tp_dec >= sl_dec:
+                rejection_reasons.append(f"SELL_TP{idx}_MUST_BE_BELOW_SL")
+                tp_valid_side = False
+
     opposite_side = "SELL" if side == "BUY" else "BUY"
     position_side = "BOTH" if position_mode == "ONE_WAY" else ("LONG" if side == "BUY" else "SHORT")
 
     def _coid(leg_role: str) -> str:
         return "q14_" + digest(["QUANT_TRADE_COID_V1", intent_id, revision, leg_role])[:24]
 
-    legs: list[OrderLegV1] = []
-    if action not in {TradeAction.SET_TP_SL.value, TradeAction.REPLACE_TP_SL.value}:
-        legs.append(
-            OrderLegV1(
-                leg_role="ENTRY" if not reduce_only else action,
-                client_order_id=_coid("ENTRY"),
-                symbol=symbol,
-                side=side,
-                position_side=position_side,
-                order_type=order_type,
-                quantity=_format_decimal(qty_dec),
-                price=_format_decimal(price_dec) if price_dec is not None else None,
-                stop_price=None,
-                reduce_only=reduce_only,
-                time_in_force="GTC" if order_type == "LIMIT" else None,
-                is_algo=False,
-            )
+    legs: list[OrderLegV1] = [
+        OrderLegV1(
+            leg_role="ENTRY",
+            client_order_id=_coid("ENTRY"),
+            symbol=symbol,
+            side=side,
+            position_side=position_side,
+            order_type=order_type,
+            quantity=_format_decimal(qty_dec),
+            price=_format_decimal(price_dec) if price_dec is not None else None,
+            stop_price=None,
+            reduce_only=False,
+            time_in_force="GTC" if order_type == "LIMIT" else None,
+            is_algo=False,
         )
+    ]
 
     if tp_decs:
         tp_count = len(tp_decs)
@@ -533,21 +628,22 @@ def build_offline_order_plan(
         )
 
     fee_rate = _MAKER_FEE_RATE if order_type == "LIMIT" else _TAKER_FEE_RATE
-    ref_price = price_dec or (tp_decs[0] if tp_decs else sl_dec)
     estimated_fee = (
-        format((qty_dec * ref_price * fee_rate).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP), "f")
-        if ref_price is not None
-        else "0.0000"
+        format((qty_dec * entry_ref * fee_rate).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP), "f")
+        if entry_ref is not None
+        else "UNAVAILABLE"
     )
 
     estimated_risk_r: str | None = None
-    if price_dec is not None and sl_dec is not None and sl_dec != price_dec:
-        risk_dist = abs(price_dec - sl_dec)
-        if tp_decs and risk_dist > 0:
-            reward_dist = abs(tp_decs[0] - price_dec)
-            estimated_risk_r = format((reward_dist / risk_dist).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
-        else:
-            estimated_risk_r = "1.00"
+    reward_risk_ratio: str | None = None
+    if entry_ref is not None and sl_dec is not None and sl_dec != entry_ref and sl_valid_side:
+        stop_dist = abs(entry_ref - sl_dec)
+        if risk_unit_dec is not None:
+            stop_loss_usdt = stop_dist * qty_dec
+            estimated_risk_r = format((stop_loss_usdt / risk_unit_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
+        if tp_decs and tp_valid_side and stop_dist > 0:
+            reward_dist = abs(tp_decs[0] - entry_ref)
+            reward_risk_ratio = format((reward_dist / stop_dist).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
 
     legs_tuple = tuple(legs)
     plan_payload = {
@@ -563,14 +659,16 @@ def build_offline_order_plan(
         "risk_direction": risk_direction,
         "estimated_fee": estimated_fee,
         "estimated_risk_r": estimated_risk_r,
+        "reward_risk_ratio": reward_risk_ratio,
         "legs": [asdict(leg) if is_dataclass(leg) else dict(leg) for leg in legs_tuple],
     }
     plan_sha256 = digest(plan_payload)
-    return OrderPlanV1(
+    return _build_order_plan_instance(
         legs=legs_tuple,
         risk_direction=risk_direction,
         estimated_fee=estimated_fee,
         estimated_risk_r=estimated_risk_r,
+        reward_risk_ratio=reward_risk_ratio,
         account_mode=account_mode,
         position_mode=position_mode,
         plan_sha256=plan_sha256,
@@ -685,6 +783,8 @@ def draft_trade_intent(
             intent,
             account_mode=str(request.get("account_mode") or "OFFLINE_PREVIEW"),
             position_mode=str(request.get("position_mode") or "ONE_WAY"),
+            reference_price=request.get("reference_price"),
+            risk_unit_usdt=request.get("risk_unit_usdt"),
         )
 
     plan_valid = bool(get_contract_field(order_plan, "valid", False))
@@ -882,6 +982,87 @@ def _safe_tag(prefix: str, raw: str) -> str:
     return f"{prefix}{cleaned[:max_body]}"
 
 
+def _classify_filled_leg_role(
+    leg: Any,
+    *,
+    intent_action: str,
+    intent_side: str,
+    coid_role_map: Mapping[str, str],
+    total_filled_legs: int,
+) -> tuple[str, str]:
+    """Classify one filled leg into ('ENTRY' | 'EXIT', normalized_role_label).
+
+    Fail-closed: when an OPEN/ADD intent has multiple filled legs and a leg carries
+    no role/order_type/side/reduce_only/is_algo/client_order_id/order_plan signal,
+    raise BridgeError('TRADE_JOURNAL_LEG_ROLE_AMBIGUOUS') rather than double-counting.
+    """
+    from .trade_cards import TradeAction, get_contract_field
+
+    raw_role = get_contract_field(leg, "leg_role") or get_contract_field(leg, "role")
+    coid = str(get_contract_field(leg, "client_order_id") or "").strip()
+    if raw_role is None and coid and coid in coid_role_map:
+        raw_role = coid_role_map[coid]
+
+    if raw_role is not None and str(raw_role).strip():
+        role = str(raw_role).strip().upper()
+        if role in {"ENTRY", "OPEN", "OPEN_POSITION", "ADD", "ADD_POSITION"}:
+            return "ENTRY", role
+        if (
+            role.startswith("TP")
+            or role.startswith("TAKE_PROFIT")
+            or role.startswith("SL")
+            or role.startswith("STOP")
+            or role in {"EXIT", "PROTECTIVE_EXIT", "REDUCE", "REDUCE_POSITION", "CLOSE", "CLOSE_POSITION"}
+        ):
+            return "EXIT", role
+
+    order_type = str(get_contract_field(leg, "order_type") or "").strip().upper()
+    if order_type in _PROTECTIVE_ORDER_TYPES:
+        role_lbl = "TP" if "TAKE_PROFIT" in order_type else "SL"
+        return "EXIT", role_lbl
+
+    is_entry_intent = intent_action in {TradeAction.OPEN_POSITION.value, TradeAction.ADD_POSITION.value}
+    if not is_entry_intent:
+        return "EXIT", intent_action
+
+    if bool(get_contract_field(leg, "is_algo", False)) or bool(get_contract_field(leg, "reduce_only", False)):
+        return "EXIT", "PROTECTIVE_EXIT"
+
+    leg_side = get_contract_field(leg, "side")
+    if isinstance(leg_side, str) and leg_side.strip().upper() in {"BUY", "SELL"}:
+        if leg_side.strip().upper() != intent_side:
+            return "EXIT", "PROTECTIVE_EXIT"
+        return "ENTRY", "ENTRY"
+
+    if coid:
+        if _COID_TP_RE.search(coid):
+            return "EXIT", "TP"
+        if _COID_SL_RE.search(coid):
+            return "EXIT", "SL"
+
+    if total_filled_legs == 1:
+        return "ENTRY", "ENTRY"
+
+    raise BridgeError("TRADE_JOURNAL_LEG_ROLE_AMBIGUOUS")
+
+
+def _weighted_avg_price(legs: Sequence[Mapping[str, Any]]) -> str | None:
+    weighted_sum = Decimal("0")
+    total_qty = Decimal("0")
+    for leg in legs:
+        raw_price = leg.get("avg_price")
+        if raw_price is None:
+            continue
+        price_dec = _parse_positive_decimal(raw_price, field_error="TRADE_JOURNAL_LINK_INVALID")
+        qty_dec = leg["executed_qty"]
+        weighted_sum += price_dec * qty_dec
+        total_qty += qty_dec
+    if total_qty <= 0:
+        return None
+    avg = (weighted_sum / total_qty).quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
+    return _format_decimal(avg)
+
+
 def link_execution_result_to_journal(
     execution_result: Any,
     *,
@@ -892,6 +1073,7 @@ def link_execution_result_to_journal(
     linked_card_id: str | None = None,
     linkage_type: str | None = None,
     trade_id: str | None = None,
+    order_plan: Any = None,
     realized_pnl_usdt: str | None = None,
     fees_usdt: str | None = None,
     funding_usdt: str | None = None,
@@ -904,6 +1086,9 @@ def link_execution_result_to_journal(
     Enforces:
     - Reconciled fills only (PARTIALLY_FILLED / FILLED with reconcile_required=False and exchange_order_id).
     - ACKNOWLEDGED orders are strictly rejected (never treated as filled).
+    - Lifecycle-role separation (C-BLOCK-03): entry quantity sums ONLY entry leg(s); protective
+      TP/SL and exit fills are emitted as separate TRADE_PARTIAL_CLOSE / TRADE_CLOSE events with
+      their own exact exchange_order_id and executed_qty (never added to entry quantity_base).
     - Realized fills are NEVER blended with hypothetical research outcomes.
     """
     from .trade_cards import TradeAction, TradeMode, get_contract_field, normalize_trade_mode
@@ -922,8 +1107,37 @@ def link_execution_result_to_journal(
     if not intent_id or intent_id != str(get_contract_field(intent, "intent_id") or ""):
         raise BridgeError("TRADE_JOURNAL_LINK_MISMATCH")
 
+    symbol = str(get_contract_field(intent, "symbol") or "").upper()
+    action = str(get_contract_field(intent, "action") or "").upper()
+    side = str(get_contract_field(intent, "side") or "").upper()
+    if side not in {"BUY", "SELL"}:
+        raise BridgeError("TRADE_JOURNAL_LINK_INVALID")
+
+    if action == TradeAction.OPEN_POSITION.value:
+        primary_event_kind = "TRADE_OPEN"
+        direction = "LONG" if side == "BUY" else "SHORT"
+    elif action == TradeAction.ADD_POSITION.value:
+        primary_event_kind = "TRADE_ADD"
+        direction = "LONG" if side == "BUY" else "SHORT"
+    elif action == TradeAction.REDUCE_POSITION.value:
+        primary_event_kind = "TRADE_PARTIAL_CLOSE"
+        direction = "LONG" if side == "SELL" else "SHORT"
+    elif action == TradeAction.CLOSE_POSITION.value:
+        primary_event_kind = "TRADE_CLOSE"
+        direction = "LONG" if side == "SELL" else "SHORT"
+    else:
+        raise BridgeError("TRADE_JOURNAL_LINK_ACTION_UNSUPPORTED")
+
+    coid_role_map: dict[str, str] = {}
+    if order_plan is not None:
+        for planned_leg in tuple(get_contract_field(order_plan, "legs") or ()):
+            p_coid = str(get_contract_field(planned_leg, "client_order_id") or "").strip()
+            p_role = get_contract_field(planned_leg, "leg_role") or get_contract_field(planned_leg, "role")
+            if p_coid and p_role is not None and str(p_role).strip():
+                coid_role_map[p_coid] = str(p_role).strip().upper()
+
     leg_results = tuple(get_contract_field(execution_result, "leg_results") or ())
-    filled_legs: list[dict[str, Any]] = []
+    raw_filled: list[tuple[Any, dict[str, Any]]] = []
     for leg in leg_results:
         ex_id = get_contract_field(leg, "exchange_order_id")
         exec_qty = get_contract_field(leg, "executed_qty")
@@ -936,56 +1150,43 @@ def link_execution_result_to_journal(
                 continue
             if not qty_dec.is_finite() or qty_dec <= 0:
                 continue
-            filled_legs.append({
-                "exchange_order_id": str(ex_id).strip(),
-                "client_order_id": get_contract_field(leg, "client_order_id"),
-                "executed_qty": qty_dec,
-                "avg_price": get_contract_field(leg, "avg_price"),
-                "status": str(get_contract_field(leg, "status") or state).upper(),
-            })
+            raw_filled.append((
+                leg,
+                {
+                    "exchange_order_id": str(ex_id).strip(),
+                    "client_order_id": get_contract_field(leg, "client_order_id"),
+                    "executed_qty": qty_dec,
+                    "avg_price": get_contract_field(leg, "avg_price"),
+                    "status": str(get_contract_field(leg, "status") or state).upper(),
+                    "fees_usdt": get_contract_field(leg, "fees_usdt"),
+                    "realized_pnl_usdt": get_contract_field(leg, "realized_pnl_usdt"),
+                    "reported_venue_ms": get_contract_field(leg, "reported_venue_ms"),
+                },
+            ))
 
-    if not filled_legs:
+    if not raw_filled:
         raise BridgeError("TRADE_FILL_NOT_RECONCILED")
 
-    primary_leg = filled_legs[0]
-    primary_order_id = primary_leg["exchange_order_id"]
-    all_order_ids = tuple(dict.fromkeys(leg["exchange_order_id"] for leg in filled_legs))
+    entry_legs: list[dict[str, Any]] = []
+    exit_legs: list[dict[str, Any]] = []
+    for raw_leg, info in raw_filled:
+        bucket, role_label = _classify_filled_leg_role(
+            raw_leg,
+            intent_action=action,
+            intent_side=side,
+            coid_role_map=coid_role_map,
+            total_filled_legs=len(raw_filled),
+        )
+        enriched = info | {"role": role_label, "lifecycle_bucket": bucket}
+        if bucket == "ENTRY":
+            entry_legs.append(enriched)
+        else:
+            exit_legs.append(enriched)
+
+    all_filled_ordered = [*entry_legs, *exit_legs]
+    all_order_ids = tuple(dict.fromkeys(leg["exchange_order_id"] for leg in all_filled_ordered))
     numeric_order_ids = tuple(sorted({int(oid) for oid in all_order_ids if oid.isdigit()}))
 
-    symbol = str(get_contract_field(intent, "symbol") or "").upper()
-    action = str(get_contract_field(intent, "action") or "").upper()
-    side = str(get_contract_field(intent, "side") or "").upper()
-    if side not in {"BUY", "SELL"}:
-        raise BridgeError("TRADE_JOURNAL_LINK_INVALID")
-
-    if action == TradeAction.OPEN_POSITION.value:
-        event_kind = "TRADE_OPEN"
-        direction = "LONG" if side == "BUY" else "SHORT"
-    elif action == TradeAction.ADD_POSITION.value:
-        event_kind = "TRADE_ADD"
-        direction = "LONG" if side == "BUY" else "SHORT"
-    elif action == TradeAction.REDUCE_POSITION.value:
-        event_kind = "TRADE_PARTIAL_CLOSE"
-        direction = "LONG" if side == "SELL" else "SHORT"
-    elif action == TradeAction.CLOSE_POSITION.value:
-        event_kind = "TRADE_CLOSE"
-        direction = "LONG" if side == "SELL" else "SHORT"
-    else:
-        raise BridgeError("TRADE_JOURNAL_LINK_ACTION_UNSUPPORTED")
-
-    resolved_trade_id = trade_id or derive_trade_journal_link_id(intent_id, primary_order_id)
-    if event_kind != "TRADE_OPEN" and trade_id is None:
-        # First journal entry for a newly derived trade_id must begin with TRADE_OPEN
-        # unless the caller links onto an existing trade_id lifecycle.
-        existing = journal.list_events(missing_ok=True)
-        if not any(ev["trade_id"] == resolved_trade_id for ev in existing):
-            raise BridgeError("TRADE_JOURNAL_BASE_TRADE_REQUIRED")
-
-    total_qty = sum((leg["executed_qty"] for leg in filled_legs), Decimal("0"))
-    avg_price_raw = primary_leg["avg_price"]
-    avg_price_str = _format_decimal(_parse_positive_decimal(avg_price_raw, field_error="TRADE_JOURNAL_LINK_INVALID")) if avg_price_raw is not None else None
-    entry_price = avg_price_str if event_kind in {"TRADE_OPEN", "TRADE_ADD"} else None
-    exit_price = avg_price_str if event_kind in {"TRADE_PARTIAL_CLOSE", "TRADE_CLOSE"} else None
     sl_raw = get_contract_field(intent, "sl_price")
     planned_stop_price = _format_decimal(_parse_positive_decimal(sl_raw, field_error="TRADE_JOURNAL_LINK_INVALID")) if sl_raw is not None else None
     tp_targets = get_contract_field(intent, "tp_targets") or ()
@@ -1008,47 +1209,233 @@ def link_execution_result_to_journal(
         if linkage_type is not None
         else ("PRIMARY_SIGNAL_ALIGNED" if linked_card_id is not None else "NO_CARD_DISCRETIONARY")
     )
-    operator_event_id = "fill:" + digest([
-        "QUANT_TRADE_FILL_LINK_V1",
-        intent_id,
-        revision,
-        primary_order_id,
-        state,
-        event_kind,
-    ])[:48]
-    tags = [
-        _safe_tag("intent:", intent_id),
-        _safe_tag("order:", primary_order_id),
-        _safe_tag("mode:", mode),
-        "trade01_reconciled_fill",
-    ]
-    base_note = f"intent_id={intent_id} rev={revision} exchange_order_id={primary_order_id} state={state} mode={mode}"
-    full_note = f"{base_note} | {note}".strip() if note else base_note
 
-    journal_event = journal.record_event(
-        trade_id=resolved_trade_id,
-        event_kind=event_kind,
-        operator_id=operator_id,
-        operator_event_id=operator_event_id,
-        symbol=symbol,
-        direction=direction,
-        reported_venue_ms=reported_venue_ms,
-        linkage_type=effective_linkage_type,
-        linked_card_id=linked_card_id,
-        reconciliation_status=reconciliation_status,
-        exchange_fill_verification=exchange_fill_verification,
-        entry_price=entry_price,
-        exit_price=exit_price,
-        quantity_base=_format_decimal(total_qty),
-        planned_stop_price=planned_stop_price,
-        planned_tp_price=planned_tp_price,
-        realized_pnl_usdt=realized_pnl_usdt,
-        fees_usdt=fees_usdt,
-        funding_usdt=funding_usdt,
-        note=full_note[:2000],
-        tags=tags,
-        recorded_wall_ms=recorded_wall_ms,
-    )
+    emitted_events: list[dict[str, Any]] = []
+    exit_events: list[dict[str, Any]] = []
+    protective_exit_fills: list[dict[str, Any]] = []
+
+    if action in {TradeAction.OPEN_POSITION.value, TradeAction.ADD_POSITION.value} and entry_legs:
+        primary_leg = entry_legs[0]
+        primary_order_id = primary_leg["exchange_order_id"]
+        resolved_trade_id = trade_id or derive_trade_journal_link_id(intent_id, primary_order_id)
+        if primary_event_kind != "TRADE_OPEN" and trade_id is None:
+            existing = journal.list_events(missing_ok=True)
+            if not any(ev["trade_id"] == resolved_trade_id for ev in existing):
+                raise BridgeError("TRADE_JOURNAL_BASE_TRADE_REQUIRED")
+
+        entry_qty = sum((leg["executed_qty"] for leg in entry_legs), Decimal("0"))
+        entry_avg_price = _weighted_avg_price(entry_legs)
+        entry_op_event_id = "fill:" + digest([
+            "QUANT_TRADE_FILL_LINK_V1",
+            intent_id,
+            revision,
+            primary_order_id,
+            state,
+            primary_event_kind,
+            "ENTRY",
+        ])[:48]
+        entry_tags = [
+            _safe_tag("intent:", intent_id),
+            _safe_tag("order:", primary_order_id),
+            _safe_tag("role:", primary_leg["role"]),
+            _safe_tag("mode:", mode),
+            "trade01_reconciled_fill",
+        ]
+        entry_base_note = (
+            f"intent_id={intent_id} rev={revision} role={primary_leg['role']} "
+            f"exchange_order_id={primary_order_id} state={state} mode={mode}"
+        )
+        entry_note = f"{entry_base_note} | {note}".strip() if note else entry_base_note
+        entry_event = journal.record_event(
+            trade_id=resolved_trade_id,
+            event_kind=primary_event_kind,
+            operator_id=operator_id,
+            operator_event_id=entry_op_event_id,
+            symbol=symbol,
+            direction=direction,
+            reported_venue_ms=reported_venue_ms,
+            linkage_type=effective_linkage_type,
+            linked_card_id=linked_card_id,
+            reconciliation_status=reconciliation_status,
+            exchange_fill_verification=exchange_fill_verification,
+            entry_price=entry_avg_price,
+            exit_price=None,
+            quantity_base=_format_decimal(entry_qty),
+            planned_stop_price=planned_stop_price,
+            planned_tp_price=planned_tp_price,
+            realized_pnl_usdt=None if exit_legs else realized_pnl_usdt,
+            fees_usdt=primary_leg.get("fees_usdt") if primary_leg.get("fees_usdt") is not None else fees_usdt,
+            funding_usdt=funding_usdt,
+            note=entry_note[:2000],
+            tags=entry_tags,
+            recorded_wall_ms=recorded_wall_ms,
+        )
+        emitted_events.append(entry_event)
+
+        # Emit protective TP/SL / exit fills as separate close or partial-close events.
+        cumulative_exit_qty = Decimal("0")
+        for idx, ex_leg in enumerate(exit_legs):
+            ex_qty = ex_leg["executed_qty"]
+            cumulative_exit_qty += ex_qty
+            is_last_exit = idx == len(exit_legs) - 1
+            exit_event_kind = "TRADE_CLOSE" if cumulative_exit_qty >= entry_qty else "TRADE_PARTIAL_CLOSE"
+            ex_price_raw = ex_leg["avg_price"]
+            ex_price_str = (
+                _format_decimal(_parse_positive_decimal(ex_price_raw, field_error="TRADE_JOURNAL_LINK_INVALID"))
+                if ex_price_raw is not None
+                else None
+            )
+            ex_order_id = ex_leg["exchange_order_id"]
+            ex_role = ex_leg["role"]
+            ex_venue_ms = ex_leg.get("reported_venue_ms")
+            effective_ex_venue_ms = ex_venue_ms if isinstance(ex_venue_ms, int) and ex_venue_ms >= reported_venue_ms else reported_venue_ms
+            ex_op_event_id = "fill:" + digest([
+                "QUANT_TRADE_FILL_LINK_V1",
+                intent_id,
+                revision,
+                ex_order_id,
+                ex_role,
+                exit_event_kind,
+                _format_decimal(ex_qty),
+            ])[:48]
+            ex_tags = [
+                _safe_tag("intent:", intent_id),
+                _safe_tag("order:", ex_order_id),
+                _safe_tag("role:", ex_role),
+                _safe_tag("mode:", mode),
+                "trade01_reconciled_fill",
+            ]
+            ex_note = (
+                f"intent_id={intent_id} rev={revision} role={ex_role} "
+                f"exchange_order_id={ex_order_id} state={ex_leg['status']} mode={mode}"
+            )
+            ex_pnl = ex_leg.get("realized_pnl_usdt")
+            if ex_pnl is None and is_last_exit:
+                ex_pnl = realized_pnl_usdt
+            ex_event = journal.record_event(
+                trade_id=resolved_trade_id,
+                event_kind=exit_event_kind,
+                operator_id=operator_id,
+                operator_event_id=ex_op_event_id,
+                symbol=symbol,
+                direction=direction,
+                reported_venue_ms=effective_ex_venue_ms,
+                linkage_type=effective_linkage_type,
+                linked_card_id=linked_card_id,
+                reconciliation_status=reconciliation_status,
+                exchange_fill_verification=exchange_fill_verification,
+                entry_price=None,
+                exit_price=ex_price_str,
+                quantity_base=_format_decimal(ex_qty),
+                planned_stop_price=planned_stop_price,
+                planned_tp_price=planned_tp_price,
+                realized_pnl_usdt=ex_pnl,
+                fees_usdt=ex_leg.get("fees_usdt"),
+                funding_usdt=None,
+                note=ex_note[:2000],
+                tags=ex_tags,
+                recorded_wall_ms=recorded_wall_ms,
+            )
+            emitted_events.append(ex_event)
+            exit_events.append(ex_event)
+            protective_exit_fills.append({
+                "role": ex_role,
+                "event_kind": exit_event_kind,
+                "exchange_order_id": ex_order_id,
+                "client_order_id": ex_leg["client_order_id"],
+                "executed_qty": _format_decimal(ex_qty),
+                "avg_price": ex_price_str,
+            })
+
+        primary_event = entry_event
+        primary_qty_str = _format_decimal(entry_qty)
+        primary_avg_price = entry_avg_price
+    else:
+        # Exit-only reconciliation (REDUCE_POSITION, CLOSE_POSITION, or standalone TP/SL fill on existing trade_id)
+        if not exit_legs:
+            raise BridgeError("TRADE_FILL_NOT_RECONCILED")
+        primary_leg = exit_legs[0]
+        primary_order_id = primary_leg["exchange_order_id"]
+        resolved_trade_id = trade_id or derive_trade_journal_link_id(intent_id, primary_order_id)
+        existing = journal.list_events(missing_ok=True)
+        if not any(ev["trade_id"] == resolved_trade_id for ev in existing):
+            raise BridgeError("TRADE_JOURNAL_BASE_TRADE_REQUIRED")
+
+        for idx, ex_leg in enumerate(exit_legs):
+            is_last = idx == len(exit_legs) - 1
+            exit_event_kind = (
+                "TRADE_CLOSE"
+                if (action == TradeAction.CLOSE_POSITION.value and is_last)
+                else "TRADE_PARTIAL_CLOSE"
+            )
+            ex_qty = ex_leg["executed_qty"]
+            ex_price_raw = ex_leg["avg_price"]
+            ex_price_str = (
+                _format_decimal(_parse_positive_decimal(ex_price_raw, field_error="TRADE_JOURNAL_LINK_INVALID"))
+                if ex_price_raw is not None
+                else None
+            )
+            ex_order_id = ex_leg["exchange_order_id"]
+            ex_role = ex_leg["role"]
+            ex_op_event_id = "fill:" + digest([
+                "QUANT_TRADE_FILL_LINK_V1",
+                intent_id,
+                revision,
+                ex_order_id,
+                ex_role,
+                exit_event_kind,
+                _format_decimal(ex_qty),
+            ])[:48]
+            ex_tags = [
+                _safe_tag("intent:", intent_id),
+                _safe_tag("order:", ex_order_id),
+                _safe_tag("role:", ex_role),
+                _safe_tag("mode:", mode),
+                "trade01_reconciled_fill",
+            ]
+            ex_base_note = (
+                f"intent_id={intent_id} rev={revision} role={ex_role} "
+                f"exchange_order_id={ex_order_id} state={ex_leg['status']} mode={mode}"
+            )
+            ex_note = f"{ex_base_note} | {note}".strip() if (note and idx == 0) else ex_base_note
+            ex_event = journal.record_event(
+                trade_id=resolved_trade_id,
+                event_kind=exit_event_kind,
+                operator_id=operator_id,
+                operator_event_id=ex_op_event_id,
+                symbol=symbol,
+                direction=direction,
+                reported_venue_ms=reported_venue_ms,
+                linkage_type=effective_linkage_type,
+                linked_card_id=linked_card_id,
+                reconciliation_status=reconciliation_status,
+                exchange_fill_verification=exchange_fill_verification,
+                entry_price=None,
+                exit_price=ex_price_str,
+                quantity_base=_format_decimal(ex_qty),
+                planned_stop_price=planned_stop_price,
+                planned_tp_price=planned_tp_price,
+                realized_pnl_usdt=ex_leg.get("realized_pnl_usdt") if ex_leg.get("realized_pnl_usdt") is not None else (realized_pnl_usdt if is_last else None),
+                fees_usdt=ex_leg.get("fees_usdt") if ex_leg.get("fees_usdt") is not None else (fees_usdt if idx == 0 else None),
+                funding_usdt=funding_usdt if idx == 0 else None,
+                note=ex_note[:2000],
+                tags=ex_tags,
+                recorded_wall_ms=recorded_wall_ms,
+            )
+            emitted_events.append(ex_event)
+            exit_events.append(ex_event)
+            protective_exit_fills.append({
+                "role": ex_role,
+                "event_kind": exit_event_kind,
+                "exchange_order_id": ex_order_id,
+                "client_order_id": ex_leg["client_order_id"],
+                "executed_qty": _format_decimal(ex_qty),
+                "avg_price": ex_price_str,
+            })
+
+        primary_event = emitted_events[0]
+        primary_qty_str = _format_decimal(sum((leg["executed_qty"] for leg in exit_legs), Decimal("0")))
+        primary_avg_price = _weighted_avg_price(exit_legs)
 
     return {
         "schema": "QUANT_TRADE_JOURNAL_FILL_LINK_V1",
@@ -1063,17 +1450,21 @@ def link_execution_result_to_journal(
         "mode": mode,
         "reconciliation_status": reconciliation_status,
         "exchange_fill_verification": exchange_fill_verification,
-        "journal_event": journal_event,
+        "journal_event": primary_event,
+        "journal_events": emitted_events,
+        "exit_journal_events": exit_events,
         "realized_fill": {
             "symbol": symbol,
             "side": side,
             "direction": direction,
-            "event_kind": event_kind,
-            "executed_qty": _format_decimal(total_qty),
-            "avg_price": avg_price_str,
+            "event_kind": primary_event["event_kind"],
+            "exchange_order_id": primary_order_id,
+            "executed_qty": primary_qty_str,
+            "avg_price": primary_avg_price,
             "fees_usdt": fees_usdt,
             "realized_pnl_usdt": realized_pnl_usdt,
         },
+        "protective_exit_fills": protective_exit_fills,
         # Hypothetical research outcomes remain strictly segregated and read-only.
         "hypothetical_research_outcome": dict(hypothetical_outcome) if hypothetical_outcome is not None else None,
         "blended_with_hypothetical": False,
