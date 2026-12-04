@@ -11,8 +11,11 @@ Scientific invariants enforced (V3-Core):
   hysteresis (``V3-Full`` hysteretic retention is deferred to v1.5).
 - Mutually exclusive State B vs State E (``DRIFTING_RANGE``): State B requires
   confirmed 1D macro trend with strictly neutral 4H range (``dir_4h == NEUTRAL``),
-  so any directional drifting range deterministically maps to State E.
-- Explicit 1D and 4H shock entry and 2-bar calm cooldown semantics;
+  so under non-shocked, non-compressed conditions (when Rule 1 ``F`` and Rule 2
+  Compression ``D`` do not apply) any directional drifting range deterministically
+  maps to State E (precedence: ``F`` > ``D`` > ``A/B/C`` > ``E``).
+- Explicit 1D and 4H shock entry and bounded 3-bar finite-window cooldown
+  semantics (``b=61..63``, zero unbounded/undefined hysteresis);
   ``allow_high_vol_swing`` is permanently absent.
 - Unified 4H compression threshold ``vol_ratio_4h < Decimal("0.65")``, clearly
   distinguished from V2 ``Volatility.LOW < Decimal("0.70")``.
@@ -72,8 +75,9 @@ WARMUP_V3 = 64
 HIST_LEN = 9
 _STEP_START = WARMUP_V3 - HIST_LEN  # 55 (steps b = 55..63 inclusive)
 CONFIRM_IN = 2
-SHOCK_COOLDOWN_CALM_BARS_1D = 2
-SHOCK_COOLDOWN_CALM_BARS_4H = 2
+SHOCK_FINITE_WINDOW_BARS = 3  # Bounded stateless shock evaluation window (b=61, b=62, b=63)
+SHOCK_COOLDOWN_CALM_BARS_1D = 2  # Post-shock slots (b=62, b=63) within the finite 3-bar 1D window
+SHOCK_COOLDOWN_CALM_BARS_4H = 2  # Post-shock slots (b=62, b=63) within the finite 3-bar 4H window
 
 # V3-Core single-threshold parameters (zero retention hysteresis knobs).
 THETA_ER_IN = Decimal("0.55")
@@ -215,6 +219,30 @@ _ZERO_MEMBERSHIP_SCORES: Mapping[str, Decimal] = MappingProxyType(
 )
 
 
+_VALID_LIQUIDITY_STATUSES: frozenset[str] = frozenset(
+    {
+        Liquidity.NORMAL.value,
+        Liquidity.STRESS.value,
+        Liquidity.UNKNOWN.value,
+        REASON_BYPASSED_NO_HISTORICAL_L2,
+    }
+)
+_ADMITTED_NORMAL_VOL_STATES: frozenset[RegimeStateV3] = frozenset(
+    {
+        RegimeStateV3.ALIGNED_TREND,
+        RegimeStateV3.TREND_PULLBACK_CONTINUATION,
+        RegimeStateV3.PURE_RANGE,
+    }
+)
+_FAIL_CLOSED_ZERO_SCORE_STATES: frozenset[RegimeStateV3] = frozenset(
+    {
+        RegimeStateV3.SHOCK_DISLOCATION,
+        RegimeStateV3.INSUFFICIENT_WARMUP,
+        RegimeStateV3.UNKNOWN,
+    }
+)
+
+
 def _require_finite_decimal(value: object, field_name: str) -> Decimal:
     if not isinstance(value, Decimal) or not value.is_finite():
         raise StrategyContractError("INVALID_DECIMAL", field_name)
@@ -306,8 +334,34 @@ class RegimeSnapshotV3:
             raise StrategyContractError("INVALID_CYCLE_MS", repr(self.cycle_ms))
         if type(self.symbol) is not str:
             raise StrategyContractError("INVALID_SYMBOL", repr(self.symbol))
+        if not isinstance(self.direction, Direction):
+            raise StrategyContractError("INVALID_DIRECTION", repr(self.direction))
+        if not isinstance(self.direction_1d, Direction):
+            raise StrategyContractError("INVALID_DIRECTION_1D", repr(self.direction_1d))
+        if not isinstance(self.direction_4h, Direction):
+            raise StrategyContractError("INVALID_DIRECTION_4H", repr(self.direction_4h))
+        if not isinstance(self.structure_1d, Structure):
+            raise StrategyContractError("INVALID_STRUCTURE_1D", repr(self.structure_1d))
+        if not isinstance(self.structure_4h, Structure):
+            raise StrategyContractError("INVALID_STRUCTURE_4H", repr(self.structure_4h))
+        if not isinstance(self.vol_state_4h, VolStateV3):
+            raise StrategyContractError("INVALID_VOL_STATE_4H", repr(self.vol_state_4h))
         if not isinstance(self.liquidity_mode, LiquidityModeV3):
             raise StrategyContractError("INVALID_LIQUIDITY_MODE", repr(self.liquidity_mode))
+        if type(self.liquidity_status) is not str or self.liquidity_status not in _VALID_LIQUIDITY_STATUSES:
+            raise StrategyContractError("INVALID_LIQUIDITY_STATUS", repr(self.liquidity_status))
+        if self.liquidity_heuristic_label != PROVISIONAL_LIQUIDITY_HEURISTIC_LABEL:
+            raise StrategyContractError(
+                "INVALID_LIQUIDITY_HEURISTIC_LABEL", repr(self.liquidity_heuristic_label)
+            )
+        if self.membership_scores_semantic != MEMBERSHIP_SCORES_SEMANTIC:
+            raise StrategyContractError(
+                "INVALID_MEMBERSHIP_SCORES_SEMANTIC", repr(self.membership_scores_semantic)
+            )
+        if self.compression_semantics != COMPRESSION_SEMANTICS:
+            raise StrategyContractError(
+                "INVALID_COMPRESSION_SEMANTICS", repr(self.compression_semantics)
+            )
         if type(self.eligible_strategy_ids) is not tuple or not all(
             type(sid) is str and bool(sid) for sid in self.eligible_strategy_ids
         ):
@@ -329,6 +383,176 @@ class RegimeSnapshotV3:
         selected = _require_finite_decimal(self.selected_membership_score, "selected_membership_score")
         if not (ZERO <= selected <= ONE):
             raise StrategyContractError("SELECTED_MEMBERSHIP_SCORE_OUT_OF_RANGE")
+
+        # Cross-field M-03 contract invariants (B-BLOCK-01).
+        # 1) State <-> admission matrix consistency.
+        expected_eligible = SHADOW_ADMISSION_MATRIX_V3[self.state]
+        if self.eligible_strategy_ids != expected_eligible:
+            raise StrategyContractError(
+                "INCONSISTENT_ELIGIBLE_STRATEGIES_FOR_STATE",
+                f"state={self.state.value} expected={expected_eligible!r} got={self.eligible_strategy_ids!r}",
+            )
+
+        # 2) Warmup <-> state & metric availability invariants.
+        metrics = (self.er_1d, self.er_4h, self.vol_ratio_4h)
+        all_metrics_none = all(val is None for val in metrics)
+        all_metrics_present = all(val is not None for val in metrics)
+        if not (all_metrics_none or all_metrics_present):
+            raise StrategyContractError("INCONSISTENT_PARTIAL_INDICATOR_METRICS")
+        if all_metrics_present:
+            assert self.er_1d is not None and self.er_4h is not None and self.vol_ratio_4h is not None
+            if not (ZERO <= self.er_1d <= ONE):
+                raise StrategyContractError("ER_1D_OUT_OF_RANGE", repr(self.er_1d))
+            if not (ZERO <= self.er_4h <= ONE):
+                raise StrategyContractError("ER_4H_OUT_OF_RANGE", repr(self.er_4h))
+            if self.vol_ratio_4h <= ZERO:
+                raise StrategyContractError("NON_POSITIVE_VOL_RATIO_4H", repr(self.vol_ratio_4h))
+
+        if self.state == RegimeStateV3.INSUFFICIENT_WARMUP and self.warmup_ok:
+            raise StrategyContractError("INCONSISTENT_WARMUP_OK_FOR_INSUFFICIENT_WARMUP")
+        if not self.warmup_ok:
+            if self.state not in (RegimeStateV3.INSUFFICIENT_WARMUP, RegimeStateV3.UNKNOWN):
+                raise StrategyContractError(
+                    "WARMUP_FALSE_WITH_PRIMARY_STATE", repr(self.state.value)
+                )
+            if not all_metrics_none:
+                raise StrategyContractError("WARMUP_FALSE_WITH_POPULATED_METRICS")
+            if self.vol_state_4h != VolStateV3.UNKNOWN:
+                raise StrategyContractError("WARMUP_FALSE_WITH_KNOWN_VOL_STATE", repr(self.vol_state_4h))
+            if self.shock_active or self.shock_1d_active or self.shock_4h_active:
+                raise StrategyContractError("WARMUP_FALSE_WITH_ACTIVE_SHOCK")
+            if self.compression_active or self.comp_release_bar:
+                raise StrategyContractError("WARMUP_FALSE_WITH_ACTIVE_COMPRESSION")
+            if self.observed_cost_scientific_qualification:
+                raise StrategyContractError("WARMUP_FALSE_WITH_OBSERVED_COST_QUALIFICATION")
+        elif self.state in PRIMARY_STATES_V3 and not all_metrics_present:
+            raise StrategyContractError("PRIMARY_STATE_MISSING_INDICATOR_METRICS", repr(self.state.value))
+
+        # 3) Membership scores & selected_membership_score consistency.
+        if frozen_scores[RegimeStateV3.TRANSITION_OR_DRIFTING_RANGE.value] != ZERO:
+            raise StrategyContractError("NONZERO_STATE_E_MEMBERSHIP_SCORE")
+        if frozen_scores[RegimeStateV3.SHOCK_DISLOCATION.value] != ZERO:
+            raise StrategyContractError("NONZERO_STATE_F_MEMBERSHIP_SCORE")
+        if self.state in _FAIL_CLOSED_ZERO_SCORE_STATES:
+            if any(score != ZERO for score in frozen_scores.values()):
+                raise StrategyContractError(
+                    "NONZERO_MEMBERSHIP_SCORE_FOR_FAIL_CLOSED_STATE", repr(self.state.value)
+                )
+            if selected != ZERO:
+                raise StrategyContractError(
+                    "INCONSISTENT_SELECTED_MEMBERSHIP_SCORE",
+                    f"state={self.state.value} expected=0 got={selected}",
+                )
+        else:
+            expected_selected = frozen_scores[self.state.value]
+            if selected != expected_selected:
+                raise StrategyContractError(
+                    "INCONSISTENT_SELECTED_MEMBERSHIP_SCORE",
+                    f"state={self.state.value} expected={expected_selected} got={selected}",
+                )
+
+        # 4) Shock & volatility flag invariants.
+        if self.shock_active != (self.shock_1d_active or self.shock_4h_active):
+            raise StrategyContractError(
+                "INCONSISTENT_SHOCK_FLAGS",
+                f"shock_active={self.shock_active} 1d={self.shock_1d_active} 4h={self.shock_4h_active}",
+            )
+        if self.shock_active and self.state != RegimeStateV3.SHOCK_DISLOCATION:
+            raise StrategyContractError(
+                "ACTIVE_SHOCK_REQUIRES_STATE_F", repr(self.state.value)
+            )
+        if self.state == RegimeStateV3.SHOCK_DISLOCATION and not self.shock_active:
+            if not (
+                self.liquidity_mode == LiquidityModeV3.LIVE_L2_STRICT
+                and self.liquidity_status == Liquidity.STRESS.value
+            ):
+                raise StrategyContractError(
+                    "STATE_F_REQUIRES_SHOCK_OR_LIVE_L2_STRESS",
+                    f"mode={self.liquidity_mode.value} status={self.liquidity_status}",
+                )
+
+        if self.compression_active != (self.vol_state_4h == VolStateV3.LOW_COMP):
+            raise StrategyContractError(
+                "INCONSISTENT_COMPRESSION_ACTIVE_FLAG",
+                f"compression_active={self.compression_active} vol_state_4h={self.vol_state_4h.value}",
+            )
+        if self.comp_release_bar != (self.vol_state_4h == VolStateV3.RELEASE):
+            raise StrategyContractError(
+                "INCONSISTENT_COMP_RELEASE_BAR_FLAG",
+                f"comp_release_bar={self.comp_release_bar} vol_state_4h={self.vol_state_4h.value}",
+            )
+        if self.state in _ADMITTED_NORMAL_VOL_STATES and self.vol_state_4h != VolStateV3.NORMAL:
+            raise StrategyContractError(
+                "NORMAL_VOL_REQUIRED_FOR_STATE",
+                f"state={self.state.value} vol_state_4h={self.vol_state_4h.value}",
+            )
+        if self.state == RegimeStateV3.VOLATILITY_COMPRESSION_SQUEEZE and self.vol_state_4h not in (
+            VolStateV3.LOW_COMP,
+            VolStateV3.RELEASE,
+        ):
+            raise StrategyContractError(
+                "COMPRESSION_VOL_REQUIRED_FOR_STATE_D",
+                f"vol_state_4h={self.vol_state_4h.value}",
+            )
+        if self.vol_state_4h == VolStateV3.HIGH and self.state in (
+            *_ADMITTED_NORMAL_VOL_STATES,
+            RegimeStateV3.VOLATILITY_COMPRESSION_SQUEEZE,
+        ):
+            raise StrategyContractError(
+                "HIGH_VOL_FORBIDDEN_IN_ADMITTED_STATE", repr(self.state.value)
+            )
+
+        # 5) Direction & liquidity mode/qualification consistency.
+        if self.state in (
+            RegimeStateV3.ALIGNED_TREND,
+            RegimeStateV3.TREND_PULLBACK_CONTINUATION,
+        ) and self.direction not in _DIRECTIONAL:
+            raise StrategyContractError(
+                "DIRECTIONAL_STATE_REQUIRES_UP_OR_DOWN",
+                f"state={self.state.value} direction={self.direction.value}",
+            )
+        if self.state == RegimeStateV3.PURE_RANGE and self.direction != Direction.NEUTRAL:
+            raise StrategyContractError("PURE_RANGE_REQUIRES_NEUTRAL_DIRECTION", repr(self.direction.value))
+        if self.state == RegimeStateV3.VOLATILITY_COMPRESSION_SQUEEZE and self.direction == Direction.UNKNOWN:
+            raise StrategyContractError("STATE_D_REQUIRES_KNOWN_DIRECTION")
+        if self.state in (
+            RegimeStateV3.TRANSITION_OR_DRIFTING_RANGE,
+            *_FAIL_CLOSED_ZERO_SCORE_STATES,
+        ) and self.direction != Direction.UNKNOWN:
+            raise StrategyContractError(
+                "NON_ADMITTED_STATE_REQUIRES_UNKNOWN_DIRECTION",
+                f"state={self.state.value} direction={self.direction.value}",
+            )
+
+        if self.liquidity_mode == LiquidityModeV3.STAGE2A_HISTORICAL_NO_L2:
+            if self.liquidity_status != REASON_BYPASSED_NO_HISTORICAL_L2:
+                raise StrategyContractError(
+                    "STAGE2A_REQUIRES_BYPASSED_LIQUIDITY_STATUS", repr(self.liquidity_status)
+                )
+            if self.liquidity_heuristic_ok is not None:
+                raise StrategyContractError("STAGE2A_REQUIRES_NONE_LIQUIDITY_HEURISTIC")
+            if self.observed_cost_scientific_qualification:
+                raise StrategyContractError("STAGE2A_FORBIDS_OBSERVED_COST_QUALIFICATION")
+        else:
+            if self.liquidity_status == REASON_BYPASSED_NO_HISTORICAL_L2:
+                raise StrategyContractError("LIVE_L2_STRICT_FORBIDS_BYPASSED_STATUS")
+            if self.liquidity_status != Liquidity.NORMAL.value and self.observed_cost_scientific_qualification:
+                raise StrategyContractError("NON_NORMAL_L2_FORBIDS_OBSERVED_COST_QUALIFICATION")
+            if (
+                self.state
+                in (
+                    RegimeStateV3.ALIGNED_TREND,
+                    RegimeStateV3.TREND_PULLBACK_CONTINUATION,
+                    RegimeStateV3.PURE_RANGE,
+                    RegimeStateV3.VOLATILITY_COMPRESSION_SQUEEZE,
+                    RegimeStateV3.TRANSITION_OR_DRIFTING_RANGE,
+                )
+                and self.liquidity_status != Liquidity.NORMAL.value
+            ):
+                raise StrategyContractError(
+                    "LIVE_L2_STRICT_NON_SHOCK_STATE_REQUIRES_NORMAL_LIQUIDITY",
+                    f"state={self.state.value} status={self.liquidity_status}",
+                )
 
     def to_canonical_dict(self) -> dict[str, Any]:
         """Float-free canonical dictionary representation for shadow telemetry."""
@@ -646,18 +870,22 @@ def _compute_single_pass_steps(bars: tuple[_FactorBar, ...], frame: str) -> tupl
 
 
 def _evaluate_shock_window(steps: tuple[_StepFeatures, ...], frame: str) -> tuple[bool, tuple[str, ...]]:
-    """Explicit 1D and 4H shock entry and 2-bar calm cooldown semantics.
+    """Bounded stateless 3-bar finite-window shock and aftershock semantics (1D & 4H).
 
-    For either timeframe ``f in {"1d", "4h"}`` (latest bar is ``steps[-1]``,
-    index ``b = 63``):
-    - Entry (0-bar lag): ``is_shock(b=63)`` -> ``SHOCK_<F>_ACTIVE``.
-    - Bar-1 cooldown: ``is_shock(b=62)`` -> ``SHOCK_<F>_COOLDOWN`` (only 1 calm
-      close elapsed; requires 2 calm closes to exit).
-    - Bar-2 aftershock extension: ``is_shock(b=61)`` and either ``b=62`` or
-      ``b=63`` breaches ``K_b > 2.2`` or ``G_b > 1.8`` ->
-      ``SHOCK_<F>_COOLDOWN_AFTERSHOCK``.
-    - Clearance: once 2 consecutive calm closes (``K <= 2.2`` and ``G <= 1.8``)
-      follow a shock bar, cooldown clears deterministically.
+    Evaluates strictly the last 3 finalized bars ``(b=61, b=62, b=63)`` for
+    ``frame in {"1d", "4h"}`` (zero unbounded/undefined hysteresis):
+    - ``b=63`` is shock (``K_b > 3.0`` or ``G_b > 2.5``):
+      ``SHOCK_<F>_ACTIVE`` (0-bar entry lag -> State F).
+    - ``b=62`` is shock (bar ``+1`` after shock):
+      ``SHOCK_<F>_COOLDOWN`` (State F).
+    - ``b=61`` is shock AND (``b=62`` or ``b=63`` is a sub-shock aftershock
+      breaching ``K_b > 2.2`` or ``G_b > 1.8``):
+      ``SHOCK_<F>_COOLDOWN_AFTERSHOCK`` (State F at bar ``+2`` after shock).
+    - Otherwise (including bar ``+3`` of ``shock -> calm -> aftershock -> calm``
+      once the triggering shock has aged past ``b=61``): clears deterministically
+      (``shock_active = False``). A sub-shock aftershock (``K <= 3.0`` and
+      ``G <= 2.5``) does NOT reset an unbounded cooldown cycle; full reset occurs
+      only if a new bar itself satisfies ``is_shock``.
     """
     active_code = REASON_SHOCK_1D_ACTIVE if frame == "1d" else REASON_SHOCK_4H_ACTIVE
     cooldown_code = REASON_SHOCK_1D_COOLDOWN if frame == "1d" else REASON_SHOCK_4H_COOLDOWN
@@ -827,14 +1055,23 @@ def _classify_v3_core(
 ) -> tuple[RegimeStateV3, Direction, tuple[str, ...]]:
     """Deterministic top-to-bottom precedence ladder over mutually exclusive A-F.
 
+    Precedence order (per SCI-03 Section 3.2.4):
+    Rule 1 (``F`` shock / live L2 failure) > Rule 2 (``D`` unified 4H compression
+    coil/release unless opposing 1D/4H directions) > Rules 3-5 (``A/B/C`` under
+    ``NORMAL`` 4H vol) > Rule 6 (``E`` catch-all).
+
     Overlap resolution (Sol Amendment #2):
     - State B requires ``struct_1d == TREND`` and ``dir_1d in {UP, DOWN}`` AND
-      ``struct_4h == RANGE`` and ``dir_4h == NEUTRAL`` (strictly non-drifting 4H).
-    - Any directional drifting range (``struct == RANGE`` with
+      ``struct_4h == RANGE`` and ``dir_4h == NEUTRAL`` (strictly non-drifting 4H)
+      with ``vol_state_4h == NORMAL``.
+    - Under non-shocked, non-compressed conditions (when Rules 1-2 do not match),
+      any directional drifting range (``struct == RANGE`` with
       ``dir in {UP, DOWN}`` on 1D or 4H) deterministically maps to State E
-      (``DRIFTING_RANGE`` or ``OPPOSING_TREND``).
+      (``DRIFTING_RANGE`` or ``OPPOSING_TREND``). When 4H is in unified
+      compression (``LOW_COMP`` / ``RELEASE``) without opposing directions,
+      Rule 2 (``D``) precedes Rule 6 (``E``).
     - ``allow_high_vol_swing`` is permanently absent: ``vol_state_4h == HIGH``
-      always maps to State E (``HIGH_VOL_EXCLUSION``).
+      always maps to State E (``HIGH_VOL_EXCLUSION``) when non-shocked.
     """
     reasons: list[str] = []
     shock_any = d1.shock_active or h4.shock_active

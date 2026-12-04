@@ -52,6 +52,7 @@ from quant_core.regime_router_v3 import (
     REASON_V3_COMPRESSION_COIL,
     REASON_V3_COMPRESSION_RELEASE,
     SCHEMA_VERSION,
+    SHOCK_FINITE_WINDOW_BARS,
     WARMUP_V3,
     LiquidityModeV3,
     RegimeRouterV3,
@@ -917,3 +918,159 @@ def test_router_v3_constructor_validation_and_exhaustive_state_set():
     observed = {expected: router.route(inp).state for expected, inp in scenarios.items()}
     assert observed == {state: state for state in RegimeStateV3}
 
+
+def test_b_block_01_snapshot_cross_field_invariants_reject_contradictory_replace():
+    """B-BLOCK-01: RegimeSnapshotV3.__post_init__ rejects contradictory dataclasses.replace mutations."""
+    router = RegimeRouterV3()
+    valid_a = router.route(
+        _eval_input(_series_trend("1d", direction=1), _series_trend("4h", direction=1))
+    )
+    valid_d = router.route(
+        _eval_input(
+            _series_pure_range("1d"),
+            _series_pure_range(
+                "4h", half_range=Decimal("1.00"), tail_half_range=Decimal("0.40"), tail_start=44
+            ),
+        )
+    )
+    valid_warmup = router.route(
+        _eval_input(_series_trend("1d", count=45), _series_trend("4h", count=90))
+    )
+    valid_unknown_l2 = router.route(
+        _eval_input(_series_pure_range("1d"), _series_pure_range("4h"), context={})
+    )
+    valid_stage2a = RegimeRouterV3(liquidity_mode=LiquidityModeV3.STAGE2A_HISTORICAL_NO_L2).route(
+        _eval_input(_series_trend("1d", direction=1), _series_trend("4h", direction=1), context={})
+    )
+
+    # 1) Counterexample 1 from Sol QA: warmup_ok=False with admitted primary state A / non-empty strategies.
+    with pytest.raises(ValueError, match="WARMUP_FALSE_WITH_PRIMARY_STATE"):
+        replace(valid_a, warmup_ok=False)
+    with pytest.raises(ValueError, match="INCONSISTENT_ELIGIBLE_STRATEGIES_FOR_STATE"):
+        replace(valid_warmup, eligible_strategy_ids=(SWING_SHORT_TREND_V1,))
+    with pytest.raises(ValueError, match="INCONSISTENT_WARMUP_OK_FOR_INSUFFICIENT_WARMUP"):
+        replace(valid_warmup, warmup_ok=True)
+    with pytest.raises(ValueError, match="WARMUP_FALSE_WITH_POPULATED_METRICS"):
+        replace(valid_unknown_l2, warmup_ok=False)
+
+    # 2) Counterexample 2 from Sol QA: selected_membership_score inconsistent with membership_scores[state].
+    assert valid_a.selected_membership_score > Decimal("0")
+    with pytest.raises(ValueError, match="INCONSISTENT_SELECTED_MEMBERSHIP_SCORE"):
+        replace(valid_a, selected_membership_score=Decimal("0"))
+    with pytest.raises(ValueError, match="NONZERO_MEMBERSHIP_SCORE_FOR_FAIL_CLOSED_STATE"):
+        replace(
+            valid_warmup,
+            membership_scores={**valid_warmup.membership_scores, RegimeStateV3.ALIGNED_TREND.value: Decimal("0.5")},
+        )
+    with pytest.raises(ValueError, match="NONZERO_STATE_E_MEMBERSHIP_SCORE"):
+        replace(
+            valid_a,
+            membership_scores={
+                **valid_a.membership_scores,
+                RegimeStateV3.TRANSITION_OR_DRIFTING_RANGE.value: Decimal("0.1"),
+            },
+        )
+
+    # 3) Counterexample 3 from Sol QA: probabilistic / tampered canonical semantic labels.
+    with pytest.raises(ValueError, match="INVALID_MEMBERSHIP_SCORES_SEMANTIC"):
+        replace(valid_a, membership_scores_semantic="CALIBRATED_POSTERIOR")
+    with pytest.raises(ValueError, match="INVALID_LIQUIDITY_HEURISTIC_LABEL"):
+        replace(valid_a, liquidity_heuristic_label="VERIFIED_HARD_VETO")
+    with pytest.raises(ValueError, match="INVALID_COMPRESSION_SEMANTICS"):
+        replace(valid_a, compression_semantics="V2_LOW_LT_0_70")
+
+    # 4) State / admission matrix mismatch (including B2 injection or empty admitted strategies).
+    with pytest.raises(ValueError, match="INCONSISTENT_ELIGIBLE_STRATEGIES_FOR_STATE"):
+        replace(valid_a, eligible_strategy_ids=())
+    with pytest.raises(ValueError, match="INCONSISTENT_ELIGIBLE_STRATEGIES_FOR_STATE"):
+        replace(valid_a, eligible_strategy_ids=("B2_TREND_SETUP_V1",))
+
+    # 5) Shock and volatility flag cross-field invariants.
+    with pytest.raises(ValueError, match="INCONSISTENT_SHOCK_FLAGS"):
+        replace(valid_a, shock_active=True)
+    with pytest.raises(ValueError, match="ACTIVE_SHOCK_REQUIRES_STATE_F"):
+        replace(valid_a, shock_active=True, shock_4h_active=True)
+    with pytest.raises(ValueError, match="INCONSISTENT_COMPRESSION_ACTIVE_FLAG"):
+        replace(valid_a, compression_active=True)
+    with pytest.raises(ValueError, match="INCONSISTENT_COMP_RELEASE_BAR_FLAG"):
+        replace(valid_d, comp_release_bar=True)
+    with pytest.raises(ValueError, match="NORMAL_VOL_REQUIRED_FOR_STATE"):
+        replace(valid_a, vol_state_4h=VolStateV3.HIGH)
+    with pytest.raises(ValueError, match="STAGE2A_FORBIDS_OBSERVED_COST_QUALIFICATION"):
+        replace(valid_stage2a, observed_cost_scientific_qualification=True)
+    with pytest.raises(ValueError, match="STAGE2A_REQUIRES_NONE_LIQUIDITY_HEURISTIC"):
+        replace(valid_stage2a, liquidity_heuristic_ok=True)
+
+
+@pytest.mark.parametrize(("frame", "step_ms"), (("4h", H4_MS), ("1d", DAY_MS)))
+def test_b_obs_01_finite_3bar_shock_calm_aftershock_calm_window(frame: str, step_ms: int):
+    """B-OBS-01: Pin bounded 3-bar finite shock window (b=61..63) on shock -> calm -> aftershock -> calm.
+
+    Verifies for BOTH 1D and 4H (zero undefined/unbounded hysteresis):
+    - t=0 (shock at b=63): State F (SHOCK_<F>_ACTIVE)
+    - t+1 (calm at b=63, shock at b=62): State F (SHOCK_<F>_COOLDOWN)
+    - t+2 (aftershock at b=63, shock at b=61): State F (SHOCK_<F>_COOLDOWN_AFTERSHOCK)
+    - t+3 (calm at b=63, aftershock at b=62, original shock aged out past b=61):
+      shock_active clears deterministically without unbounded reset (exits State F).
+    """
+    assert SHOCK_FINITE_WINDOW_BARS == 3
+    router = RegimeRouterV3()
+    other_frame = "1d" if frame == "4h" else "4h"
+    active_code = REASON_SHOCK_4H_ACTIVE if frame == "4h" else REASON_SHOCK_1D_ACTIVE
+    cooldown_code = REASON_SHOCK_4H_COOLDOWN if frame == "4h" else REASON_SHOCK_1D_COOLDOWN
+    aftershock_code = (
+        REASON_SHOCK_4H_COOLDOWN_AFTERSHOCK if frame == "4h" else REASON_SHOCK_1D_COOLDOWN_AFTERSHOCK
+    )
+
+    clean = _series_pure_range(frame, half_range=Decimal("1.00"), end_ms=TICK)
+    shock_t0 = (*clean[:-1], replace(clean[-1], high=Decimal("108.0")))
+
+    def _route_at(series: tuple[_SynthBar, ...], tick_ms: int) -> RegimeSnapshotV3:
+        other = _series_pure_range(other_frame, half_range=Decimal("1.00"), end_ms=tick_ms)
+        if frame == "4h":
+            return router.route(_eval_input(other, series, cycle_ms=tick_ms))
+        return router.route(_eval_input(series, other, cycle_ms=tick_ms))
+
+    # t=0: shock
+    s0 = _route_at(shock_t0, TICK)
+    assert s0.state == RegimeStateV3.SHOCK_DISLOCATION
+    assert s0.shock_active is True
+    assert active_code in s0.reason_codes
+
+    # t+1: calm
+    t1 = TICK + step_ms
+    calm_1 = _make_bar(frame, t1, opened="100", high="101", low="99", close="100")
+    s1 = _route_at((*shock_t0[1:], calm_1), t1)
+    assert s1.state == RegimeStateV3.SHOCK_DISLOCATION
+    assert s1.shock_active is True
+    assert cooldown_code in s1.reason_codes
+
+    # t+2: sub-shock aftershock (K > 2.2, <= 3.0) while original shock is at b=61
+    t2 = TICK + 2 * step_ms
+    aftershock_2 = _make_bar(frame, t2, opened="100", high="105.6", low="99.8", close="100")
+    s2 = _route_at((*shock_t0[2:], calm_1, aftershock_2), t2)
+    assert s2.state == RegimeStateV3.SHOCK_DISLOCATION
+    assert s2.shock_active is True
+    assert aftershock_code in s2.reason_codes
+
+    # t+3: calm (only 1 calm close after the sub-shock aftershock; original shock aged out past b=61)
+    t3 = TICK + 3 * step_ms
+    calm_3 = _make_bar(frame, t3, opened="100", high="101", low="99", close="100")
+    s3 = _route_at((*shock_t0[3:], calm_1, aftershock_2, calm_3), t3)
+    assert s3.shock_active is False
+    assert (s3.shock_4h_active if frame == "4h" else s3.shock_1d_active) is False
+    assert s3.state == RegimeStateV3.PURE_RANGE
+
+
+def test_b_obs_02_compression_d_precedes_drifting_range_e():
+    """B-OBS-02: Verify Rule 2 Compression D precedes Rule 6 Drifting Range E when non-opposing."""
+    bars_1d_drift_up = _series_drifting_range("1d", direction=1)
+    bars_4h_coil = _series_pure_range(
+        "4h", half_range=Decimal("1.00"), tail_half_range=Decimal("0.40"), tail_start=44
+    )
+    snap = RegimeRouterV3().route(_eval_input(bars_1d_drift_up, bars_4h_coil))
+    assert snap.structure_1d == Structure.RANGE and snap.direction_1d == Direction.UP
+    assert snap.vol_state_4h == VolStateV3.LOW_COMP
+    assert snap.state == RegimeStateV3.VOLATILITY_COMPRESSION_SQUEEZE
+    assert snap.state_code == "D"
+    assert REASON_V3_COMPRESSION_COIL in snap.reason_codes
