@@ -70,6 +70,15 @@ SWING_SHORT = "SWING_SHORT"
 SWING_MEDIUM = "SWING_MEDIUM"
 
 FRICTION_STRESS_MULTIPLIERS: tuple[Decimal, ...] = (D("1.0"), D("1.5"), D("2.0"))
+TIER_3_ALL_TAKER_LABEL = "tier_3_all_taker_18bps"
+TIER_3_ALL_TAKER_COSTS = CostModel(
+    taker_fee=D("0.0005"),
+    entry_slippage_bps=D(4),
+    exit_slippage_bps=D(4),
+    entry_liquidity="TAKER",
+    target_liquidity="TAKER",
+    exit_liquidity="TAKER",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -809,7 +818,7 @@ def reprice_trade_friction(trade: Trade, scaled_costs: CostModel) -> Trade:
 
 @dataclass(frozen=True, slots=True)
 class FrictionStressScenario:
-    """One fixed-episode friction stress evaluation (1x / 1.5x / 2x)."""
+    """Fixed-episode cost stress with signed settlement and stressed debit reported separately."""
 
     multiplier: Decimal
     label: str
@@ -824,6 +833,7 @@ class FrictionStressScenario:
     signed_net_pnl_usdt: Decimal
     signed_cumulative_net_r: Decimal
     signed_net_expectancy_r: Decimal | None
+    stressed_adverse_funding_debit_usdt: Decimal
     adverse_funding_net_pnl_usdt: Decimal
     adverse_funding_cumulative_net_r: Decimal
     adverse_funding_net_expectancy_r: Decimal | None
@@ -837,50 +847,49 @@ def run_fixed_episode_friction_stress(
     *,
     multipliers: Sequence[Decimal] = FRICTION_STRESS_MULTIPLIERS,
 ) -> dict[str, FrictionStressScenario]:
-    """Apply 1x / 1.5x / 2x friction stress on the exact fixed realized episodes of a 1x replay."""
+    """Reprice fixed episodes at the requested multipliers and the 18 bps all-taker rung."""
     mults = tuple(decimal(m) for m in multipliers)
     if not mults or any(m <= 0 for m in mults):
         raise ResearchError("Friction stress multipliers must be nonempty and positive")
     baseline_ids = tuple(trade.intent.entry.signal_id for trade in baseline_result.trades)
-    scenarios: dict[str, FrictionStressScenario] = {}
-    for mult in mults:
-        label = f"{format(mult.normalize(), 'f')}x"
-        scaled = scale_cost_model(baseline_result.config.costs, mult)
-        repriced_trades = tuple(
-            reprice_trade_friction(trade, scaled) for trade in baseline_result.trades
+    funding_rec = aggregate_funding_reconciliation(baseline_result.trades)
+    adverse_debits = tuple(
+        reconcile_trade_funding(trade).adverse_funding_debit_usdt
+        for trade in baseline_result.trades
+    )
+    rungs = [
+        (
+            f"{format(mult.normalize(), 'f')}x",
+            mult,
+            scale_cost_model(baseline_result.config.costs, mult),
         )
-        stressed_result = SimulationResult(
-            config=replace(baseline_result.config, costs=scaled),
-            spec_hash=baseline_result.spec_hash,
-            symbols=baseline_result.symbols,
-            decisions=baseline_result.decisions,
+        for mult in mults
+    ]
+    # Tier 3 is an absolute execution-cost schedule with the baseline funding debit.
+    rungs.append((TIER_3_ALL_TAKER_LABEL, D(1), TIER_3_ALL_TAKER_COSTS))
+    scenarios: dict[str, FrictionStressScenario] = {}
+    for label, mult, costs in rungs:
+        repriced_trades = tuple(
+            reprice_trade_friction(trade, costs) for trade in baseline_result.trades
+        )
+        stressed_result = replace(
+            baseline_result,
+            config=replace(baseline_result.config, costs=costs),
             trades=repriced_trades,
-            ambiguous_intrabar_count=baseline_result.ambiguous_intrabar_count,
-            data_gap_count=baseline_result.data_gap_count,
-            canceled_entry_count=baseline_result.canceled_entry_count,
-            suppressed_entry_count=baseline_result.suppressed_entry_count,
-            execution_coverage=baseline_result.execution_coverage,
-            occupancy_suppression_count=baseline_result.occupancy_suppression_count,
-            censored_entry_count=baseline_result.censored_entry_count,
         )
         ids = tuple(trade.intent.entry.signal_id for trade in repriced_trades)
         gross_pnl = sum((trade.gross_pnl for trade in repriced_trades), ZERO)
         fees = sum((trade.fees for trade in repriced_trades), ZERO)
         slippage = sum((trade.slippage for trade in repriced_trades), ZERO)
-        funding_rec = aggregate_funding_reconciliation(repriced_trades)
         signed_net_pnl = sum((trade.net_pnl for trade in repriced_trades), ZERO)
         signed_cum_r = sum((trade.net_r for trade in repriced_trades), ZERO)
-        adverse_net_pnl = gross_pnl - fees - slippage - funding_rec.adverse_funding_debit_usdt
+        stressed_debit = funding_rec.adverse_funding_debit_usdt * mult
+        adverse_net_pnl = gross_pnl - fees - slippage - stressed_debit
         adverse_cum_r = sum(
             (
-                (
-                    trade.gross_pnl
-                    - trade.fees
-                    - trade.slippage
-                    - reconcile_trade_funding(trade).adverse_funding_debit_usdt
-                )
+                (trade.gross_pnl - trade.fees - trade.slippage - debit * mult)
                 / trade.initial_risk
-                for trade in repriced_trades
+                for trade, debit in zip(repriced_trades, adverse_debits, strict=True)
             ),
             ZERO,
         )
@@ -888,7 +897,7 @@ def run_fixed_episode_friction_stress(
         scenarios[label] = FrictionStressScenario(
             multiplier=mult,
             label=label,
-            costs=scaled,
+            costs=costs,
             trade_count=n,
             episode_ids=ids,
             fixed_episode_parity=(ids == baseline_ids),
@@ -899,6 +908,7 @@ def run_fixed_episode_friction_stress(
             signed_net_pnl_usdt=signed_net_pnl,
             signed_cumulative_net_r=signed_cum_r,
             signed_net_expectancy_r=(signed_cum_r / D(n)) if n else None,
+            stressed_adverse_funding_debit_usdt=stressed_debit,
             adverse_funding_net_pnl_usdt=adverse_net_pnl,
             adverse_funding_cumulative_net_r=adverse_cum_r,
             adverse_funding_net_expectancy_r=(adverse_cum_r / D(n)) if n else None,
@@ -949,13 +959,16 @@ class MultiHorizonReplayResult:
             "ledger_hash": self.baseline_result.ledger_hash,
             "funding_reconciliation": self.funding_reconciliation,
             "exit_breakdown": self.exit_breakdown,
+            "mark_to_market": self.baseline_metrics.get("mark_to_market"),
             "friction_stress": {
                 label: {
                     "multiplier": row.multiplier,
+                    "costs": row.costs,
                     "trade_count": row.trade_count,
                     "fixed_episode_parity": row.fixed_episode_parity,
                     "ledger_hash": row.ledger_hash,
                     "signed_cumulative_net_r": row.signed_cumulative_net_r,
+                    "stressed_adverse_funding_debit_usdt": row.stressed_adverse_funding_debit_usdt,
                     "adverse_funding_cumulative_net_r": row.adverse_funding_cumulative_net_r,
                 }
                 for label, row in self.friction_stress.items()
@@ -1060,6 +1073,7 @@ class MultiHorizonReplayEngine:
             qualification_status = REPLAY_QUALIFICATION_SYNTHETIC
             bound_manifest_hash = dataset_manifest_hash
 
+        tapes = tuple(tapes)
         simulator = Simulator(self.config, censor_window_entries=self.censor_window_entries)
         result = simulator.run(tapes, strategy_factory=strategy_factory, prepared=prepared)
 
@@ -1089,7 +1103,7 @@ class MultiHorizonReplayEngine:
         stress = run_fixed_episode_friction_stress(
             result, multipliers=self.friction_multipliers
         )
-        metrics = calculate_metrics(result)
+        metrics = calculate_metrics(result, tapes=tapes)
         return MultiHorizonReplayResult(
             strategy_id=strategy_id,
             horizon_bucket=horizon_bucket,
@@ -1129,9 +1143,11 @@ class MultiHorizonReplayEngine:
                 "ledger_hash": replay_result.baseline_result.ledger_hash,
                 "funding_reconciliation": replay_result.funding_reconciliation,
                 "exit_breakdown": replay_result.exit_breakdown,
+                "mark_to_market": replay_result.baseline_metrics.get("mark_to_market"),
                 "friction_stress": {
                     label: {
                         "multiplier": row.multiplier,
+                        "costs": row.costs,
                         "trade_count": row.trade_count,
                         "fixed_episode_parity": row.fixed_episode_parity,
                         "gross_pnl_usdt": row.gross_pnl_usdt,
@@ -1141,6 +1157,7 @@ class MultiHorizonReplayEngine:
                         "signed_net_pnl_usdt": row.signed_net_pnl_usdt,
                         "signed_cumulative_net_r": row.signed_cumulative_net_r,
                         "signed_net_expectancy_r": row.signed_net_expectancy_r,
+                        "stressed_adverse_funding_debit_usdt": row.stressed_adverse_funding_debit_usdt,
                         "adverse_funding_net_pnl_usdt": row.adverse_funding_net_pnl_usdt,
                         "adverse_funding_cumulative_net_r": row.adverse_funding_cumulative_net_r,
                         "adverse_funding_net_expectancy_r": row.adverse_funding_net_expectancy_r,

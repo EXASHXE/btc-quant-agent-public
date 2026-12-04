@@ -1,12 +1,14 @@
-"""Reproducible Decimal reporting on realized fills and cash flows."""
+"""Reproducible Decimal reporting on realized cash flows and marked equity."""
 
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import replace
 from itertools import pairwise
+from math import isqrt
 from random import Random
 from statistics import NormalDist
 
-from ._common import DAY, FRAMES, HOUR, ZERO, D, exact
+from ._common import DAY, FRAMES, HOUR, ZERO, D, ResearchError, exact
 from .simulator import (
     CLOSED_5M_REFERENCE,
     FIXED_INITIAL_RISK,
@@ -119,7 +121,66 @@ def _equity(result):
 
 
 @exact
-def calculate_metrics(result):
+def mark_to_market_daily(result, tapes):
+    """Value remaining fills at the last 5m close before each exclusive UTC cut."""
+    config = result.config
+    daily_cash = defaultdict(lambda: ZERO)
+    for stamp, (cash, _) in _cashflows(result.trades).items():
+        daily_cash[stamp // DAY] += cash
+
+    bars_by_symbol = {tape.symbol: tape.bars.get("5m", ()) for tape in tapes}
+    marks = {}
+    unrealized = defaultdict(lambda: ZERO)
+    width = FRAMES["5m"]
+    for trade in result.trades:
+        symbol = trade.intent.entry.symbol
+        sign = trade.intent.entry.sign
+        remaining = trade.opened.quantity
+        exit_index = 0
+        for day in range(trade.opened.time_ms // DAY, trade.closed_ms // DAY):
+            cut = (day + 1) * DAY
+            while trade.exits[exit_index].time_ms < cut:
+                remaining -= trade.exits[exit_index].quantity
+                exit_index += 1
+            key = (symbol, day)
+            if key not in marks:
+                bars = bars_by_symbol.get(symbol, ())
+                index = bisect_left(bars, cut, key=lambda bar: bar.available_ms) - 1
+                if index < 0 or bars[index].close_ms != cut - width:
+                    raise ResearchError(f"Missing 5m mark for {symbol} before UTC cut {cut}")
+                marks[key] = bars[index].close
+            unrealized[day] += sign * remaining * (marks[key] - trade.opened.price)
+
+    balance = previous = peak = config.initial_equity_usdt
+    series = []
+    for day in range(config.start_ms // DAY, (config.end_ms - 1) // DAY + 1):
+        balance += daily_cash[day]
+        equity = balance + unrealized[day]
+        peak = max(peak, equity)
+        series.append(
+            {
+                "day_start_ms": day * DAY,
+                "cutoff_ms_exclusive": min((day + 1) * DAY, config.end_ms),
+                "equity_usdt": equity,
+                "unrealized_pnl_usdt": unrealized[day],
+                "drawdown_usdt": peak - equity,
+                "drawdown_percent": (peak - equity) / peak * 100,
+                "return": (equity - previous) / previous if previous > 0 else None,
+            }
+        )
+        previous = equity
+    returns = [row["return"] for row in series]
+    return {
+        "basis": "MARK_TO_MARKET_5M_CLOSE",
+        "raw_calendar_days": len(series),
+        "daily_series": series,
+        "max_drawdown_percent": max(row["drawdown_percent"] for row in series),
+        "daily_sharpe_profile": None if None in returns else sharpe_profile(returns),
+    }
+
+
+@exact
+def calculate_metrics(result, *, tapes=None):
     trades = result.trades
     wins = [t.net_r for t in trades if t.net_r > 0]
     losses = [t.net_r for t in trades if t.net_r < 0]
@@ -139,7 +200,7 @@ def calculate_metrics(result):
         if row.code == "EXECUTABLE" and row.intent is not None
     ]
     executable = len(signals)
-    return {
+    metrics = {
         "schema_version": METRICS_SCHEMA,
         "executable_signal_count": executable,
         "fill_rate": ratio(D(len(trades)), executable),
@@ -175,6 +236,9 @@ def calculate_metrics(result):
         "canceled_entry_count": result.canceled_entry_count,
         "suppressed_entry_count": result.suppressed_entry_count,
     }
+    if tapes is not None:
+        metrics["mark_to_market"] = mark_to_market_daily(result, tapes)
+    return metrics
 
 
 def run_cost_sensitivity(tapes, strategy_factory, config, *, prepared=None):
@@ -280,19 +344,37 @@ def bootstrap_expectancy_p_value(
 
 
 @exact
-def sharpe_profile(returns):
+def sharpe_profile(returns, *, day_indices=None):
+    """Daily moments and effective days from Bartlett-weighted autocorrelation.
+
+    Use lags through floor(sqrt(n)) and cap effective days at the observed count.
+    Optional UTC day indices leave gaps unobserved instead of treating them as adjacent.
+    """
     sample = tuple(returns)
     size = len(sample)
+    days = tuple(range(size) if day_indices is None else day_indices)
+    if len(days) != size or any(left >= right for left, right in pairwise(days)):
+        raise ValueError("Daily returns require one strictly increasing index per observation")
+    counts = {"observations": size, "raw_calendar_days": size, "n_eff_days": D(size)}
     if size < 2:
-        return {"observations": size, "sharpe": None, "skewness": None, "kurtosis": None}
+        return {**counts, "sharpe": None, "skewness": None, "kurtosis": None}
     average = mean(sample)
     centered = tuple(value - average for value in sample)
     sums = sum((value**2 for value in centered), ZERO)
     if not sums:
-        return {"observations": size, "sharpe": None, "skewness": None, "kurtosis": None}
+        return {**counts, "n_eff_days": None, "sharpe": None, "skewness": None, "kurtosis": None}
     variance = sums / size
+    by_day = dict(zip(days, centered, strict=True))
+    bandwidth = isqrt(size)
+    dependence = D(1)
+    for lag in range(1, bandwidth + 1):
+        covariance_sum = sum(
+            (value * by_day.get(day - lag, ZERO) for day, value in by_day.items()), ZERO
+        )
+        dependence += 2 * (1 - D(lag) / (bandwidth + 1)) * covariance_sum / sums
     return {
-        "observations": size,
+        **counts,
+        "n_eff_days": D(size) / max(D(1), dependence),
         "sharpe": average / (sums / (size - 1)).sqrt(),
         "skewness": mean([value**3 for value in centered]) / (variance * variance.sqrt()),
         "kurtosis": mean([value**4 for value in centered]) / variance**2,
@@ -316,10 +398,11 @@ def deflated_sharpe_ratio(profile, trial_sharpes, trial_count):
         quantile_1 = D(str(normal.inv_cdf(1 - 1 / trial_count)))
         quantile_2 = D(str(normal.inv_cdf(1 - 1 / (2.718281828459045 * trial_count))))
         benchmark = sigma * ((1 - euler) * quantile_1 + euler * quantile_2)
-    if sr is not None and benchmark is not None and profile["observations"] >= 3:
+    n_eff_days = profile.get("n_eff_days")
+    if sr is not None and benchmark is not None and n_eff_days is not None and n_eff_days >= 3:
         variance = 1 - profile["skewness"] * sr + (profile["kurtosis"] - 1) / 4 * sr**2
         if variance > 0:
-            z = (sr - benchmark) * (D(profile["observations"] - 1) / variance).sqrt()
+            z = (sr - benchmark) * ((n_eff_days - 1) / variance).sqrt()
             score = D(str(NormalDist().cdf(float(z))))
     return {
         "value": score,
@@ -350,12 +433,15 @@ def r_metrics(results, *, inference=False):
         peak = max(peak, equity)
         max_drawdown = max(max_drawdown, peak - equity)
         daily[ms // DAY] += flow
-    returns = [
-        daily[day]
-        for result in results
-        for day in range(result.config.start_ms // DAY, (result.config.end_ms - 1) // DAY + 1)
-    ]
-    profile = sharpe_profile(returns)
+    days = sorted(
+        {
+            day
+            for result in results
+            for day in range(result.config.start_ms // DAY, (result.config.end_ms - 1) // DAY + 1)
+        }
+    )
+    returns = [daily[day] for day in days]
+    profile = sharpe_profile(returns, day_indices=days)
     signals = [
         row.intent.entry
         for result in results

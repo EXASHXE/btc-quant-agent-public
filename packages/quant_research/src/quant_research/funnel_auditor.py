@@ -8,7 +8,12 @@ from enum import StrEnum
 from itertools import pairwise
 from types import MappingProxyType
 
-from quant_core.factor_registry import _compression, _finalized_window
+from quant_core.factor_registry import (
+    _CROWDED_FUNDING,
+    _compression,
+    _finalized_window,
+    _settled_funding,
+)
 from quant_core.market_context.contracts import SYMBOL_BASE_ASSET, OiPoint
 from quant_core.market_context.primitives import atr14_series, axis, ema
 from quant_core.multi_horizon_strategies import SWING_MEDIUM_SPEC, SWING_SHORT_SPEC
@@ -28,6 +33,7 @@ from quant_core.strategy_contracts import StrategyContractError, StrategyEvaluat
 
 from ._common import FRAMES, SYMBOLS, ResearchError, digest_text, exact, timestamp
 from .exp0_admission import domain_digest
+from .exp0_causal_adapter import funding_points
 from .records import MarketSlice
 
 BYPASSED_NO_HISTORICAL_L2 = "BYPASSED_NO_HISTORICAL_L2"
@@ -268,7 +274,7 @@ def _oi_masks(points, inputs, trigger_ms):
     except ResearchError:
         return ("OI_MISSING_OR_UNCERTIFIED",) * len(OI_LAGS_MS)
     if any(
-        point.unit != "BASE_ASSET"
+        point.unit not in ("BASE", "BASE_ASSET")
         or point.base_asset != SYMBOL_BASE_ASSET[inputs.symbol]
         or type(point.quantity) is not Decimal
         or not point.quantity.is_finite()
@@ -348,15 +354,21 @@ def _strategy_predicates(lane, publication, inputs, route, trend):
     if trend is None:
         return None, {}, None
     setup, pullback, reversal, trigger = trend
-    return (
-        {
-            "SETUP_UNAVAILABLE": setup,
-            "PULLBACK_ABSENT": pullback,
-            "REVERSAL_ABSENT": reversal,
-        },
-        {},
-        trigger,
-    )
+    predicates = {
+        "SETUP_UNAVAILABLE": setup,
+        "PULLBACK_ABSENT": pullback,
+        "REVERSAL_ABSENT": reversal,
+    }
+    if lane == TREND_PULLBACK_SHADOW_V1 and all(predicates.values()):
+        sign = 1 if route.state.direction == Direction.UP else -1
+        try:
+            rate = _settled_funding(inputs, trigger)
+        except StrategyContractError as exc:
+            predicates[exc.code] = False
+        else:
+            predicates["TREND_FUNDING_UNAVAILABLE"] = True
+            predicates["TREND_FUNDING_CROWDED"] = sign * rate < _CROWDED_FUNDING
+    return predicates, {}, trigger
 
 
 @dataclass(frozen=True, slots=True)
@@ -477,7 +489,7 @@ def _audit_cut(cut, publication, lanes, stage_2a, candidate_ids):
         source_origin=cut.venue,
         source_publication_sha256=publication.publication_digest,
         bars=publication.market.bars,
-        funding=publication.market.funding,
+        funding=funding_points(publication.market),
         oi=(),
         context={} if stage_2a else publication.book,
     )
