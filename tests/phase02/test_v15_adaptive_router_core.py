@@ -1074,3 +1074,100 @@ def test_b_obs_02_compression_d_precedes_drifting_range_e():
     assert snap.state == RegimeStateV3.VOLATILITY_COMPRESSION_SQUEEZE
     assert snap.state_code == "D"
     assert REASON_V3_COMPRESSION_COIL in snap.reason_codes
+
+
+def test_b_r2_f01_state_a_to_d_constituent_frame_and_direction_invariants():
+    """B-R2-F01: Bind aggregate state & direction to constituent 1D/4H direction/structure for A-D."""
+    router = RegimeRouterV3()
+    valid_a_up = router.route(
+        _eval_input(_series_trend("1d", direction=1), _series_trend("4h", direction=1))
+    )
+    valid_b_up = router.route(
+        _eval_input(_series_trend("1d", direction=1), _series_pure_range("4h"))
+    )
+    valid_c = router.route(
+        _eval_input(_series_pure_range("1d"), _series_pure_range("4h"))
+    )
+    valid_d_neutral = router.route(
+        _eval_input(
+            _series_pure_range("1d"),
+            _series_pure_range(
+                "4h", half_range=Decimal("1.00"), tail_half_range=Decimal("0.40"), tail_start=44
+            ),
+        )
+    )
+    valid_d_up = router.route(
+        _eval_input(
+            _series_trend("1d", direction=1),
+            _series_pure_range(
+                "4h", half_range=Decimal("1.00"), tail_half_range=Decimal("0.40"), tail_start=44
+            ),
+        )
+    )
+
+    # State A (ALIGNED_TREND UP) Sol probes + structure/direction mismatches:
+    with pytest.raises(ValueError, match="STATE_A_REQUIRES_ALIGNED_FRAME_DIRECTIONS"):
+        replace(valid_a_up, direction_4h=Direction.DOWN)
+    with pytest.raises(ValueError, match="STATE_A_REQUIRES_TREND_STRUCTURES"):
+        replace(valid_a_up, structure_4h=Structure.RANGE)
+    with pytest.raises(ValueError, match="STATE_A_REQUIRES_TREND_STRUCTURES"):
+        replace(valid_a_up, structure_1d=Structure.RANGE)
+    with pytest.raises(ValueError, match="STATE_A_DIRECTION_MISMATCH"):
+        replace(valid_a_up, direction=Direction.DOWN)
+    with pytest.raises(ValueError, match="STATE_A_REQUIRES_ALIGNED_FRAME_DIRECTIONS"):
+        replace(valid_a_up, direction_1d=Direction.NEUTRAL, direction_4h=Direction.NEUTRAL)
+
+    # State B (TREND_PULLBACK_CONTINUATION UP) contradictions:
+    with pytest.raises(ValueError, match="STATE_B_REQUIRES_NEUTRAL_4H_RANGE"):
+        replace(valid_b_up, direction_4h=Direction.UP)
+    with pytest.raises(ValueError, match="STATE_B_REQUIRES_NEUTRAL_4H_RANGE"):
+        replace(valid_b_up, structure_4h=Structure.TREND)
+    with pytest.raises(ValueError, match="STATE_B_REQUIRES_DIRECTIONAL_1D_TREND"):
+        replace(valid_b_up, structure_1d=Structure.RANGE)
+    with pytest.raises(ValueError, match="STATE_B_REQUIRES_DIRECTIONAL_1D_TREND"):
+        replace(valid_b_up, direction_1d=Direction.NEUTRAL)
+    with pytest.raises(ValueError, match="STATE_B_DIRECTION_MISMATCH"):
+        replace(valid_b_up, direction=Direction.DOWN)
+
+    # State C (PURE_RANGE) contradictions:
+    with pytest.raises(ValueError, match="STATE_C_REQUIRES_NEUTRAL_RANGES_BOTH_FRAMES"):
+        replace(valid_c, direction_1d=Direction.UP)
+    with pytest.raises(ValueError, match="STATE_C_REQUIRES_NEUTRAL_RANGES_BOTH_FRAMES"):
+        replace(valid_c, direction_4h=Direction.DOWN)
+    with pytest.raises(ValueError, match="STATE_C_REQUIRES_NEUTRAL_RANGES_BOTH_FRAMES"):
+        replace(valid_c, structure_1d=Structure.TREND)
+    with pytest.raises(ValueError, match="STATE_C_REQUIRES_NEUTRAL_RANGES_BOTH_FRAMES"):
+        replace(valid_c, structure_4h=Structure.TREND)
+    with pytest.raises(ValueError, match="PURE_RANGE_REQUIRES_NEUTRAL_DIRECTION"):
+        replace(valid_c, direction=Direction.UP)
+
+    # State D (VOLATILITY_COMPRESSION_SQUEEZE) contradictions & valid direction selection:
+    assert valid_d_neutral.direction == Direction.NEUTRAL
+    assert valid_d_up.direction == Direction.UP
+    with pytest.raises(ValueError, match="STATE_D_FORBIDS_OPPOSING_DIRECTIONS"):
+        replace(valid_d_up, direction_1d=Direction.UP, direction_4h=Direction.DOWN)
+    with pytest.raises(ValueError, match="STATE_D_DIRECTION_MISMATCH"):
+        replace(valid_d_neutral, direction=Direction.UP)
+    with pytest.raises(ValueError, match="STATE_D_DIRECTION_MISMATCH"):
+        replace(valid_d_up, direction=Direction.DOWN)
+    with pytest.raises(ValueError, match="STATE_D_DIRECTION_MISMATCH"):
+        replace(valid_d_neutral, direction_4h=Direction.DOWN)
+    # Valid State D with 1D NEUTRAL and 4H DOWN selects aggregate direction DOWN.
+    valid_d_4h_down = replace(
+        valid_d_neutral, direction_1d=Direction.NEUTRAL, direction_4h=Direction.DOWN, direction=Direction.DOWN
+    )
+    assert valid_d_4h_down.direction == Direction.DOWN
+
+    # Legitimate E, F, UNKNOWN, and INSUFFICIENT_WARMUP remain preserved.
+    valid_e = router.route(
+        _eval_input(_series_trend("1d", direction=1), _series_trend("4h", direction=-1))
+    )
+    bars_4h_flat = _series_pure_range("4h")
+    valid_f = router.route(
+        _eval_input(
+            _series_pure_range("1d"),
+            (*bars_4h_flat[:-1], replace(bars_4h_flat[-1], high=Decimal("108.0"))),
+        )
+    )
+    assert valid_e.state == RegimeStateV3.TRANSITION_OR_DRIFTING_RANGE
+    assert valid_f.state == RegimeStateV3.SHOCK_DISLOCATION

@@ -502,20 +502,70 @@ class RegimeSnapshotV3:
                 "HIGH_VOL_FORBIDDEN_IN_ADMITTED_STATE", repr(self.state.value)
             )
 
-        # 5) Direction & liquidity mode/qualification consistency.
-        if self.state in (
-            RegimeStateV3.ALIGNED_TREND,
-            RegimeStateV3.TREND_PULLBACK_CONTINUATION,
-        ) and self.direction not in _DIRECTIONAL:
-            raise StrategyContractError(
-                "DIRECTIONAL_STATE_REQUIRES_UP_OR_DOWN",
-                f"state={self.state.value} direction={self.direction.value}",
+        # 5) State-specific constituent 1D/4H frame & aggregate direction invariants (B-R2-F01).
+        if self.state == RegimeStateV3.ALIGNED_TREND:
+            if self.structure_1d != Structure.TREND or self.structure_4h != Structure.TREND:
+                raise StrategyContractError(
+                    "STATE_A_REQUIRES_TREND_STRUCTURES",
+                    f"1d={self.structure_1d.value} 4h={self.structure_4h.value}",
+                )
+            if self.direction_1d not in _DIRECTIONAL or self.direction_4h != self.direction_1d:
+                raise StrategyContractError(
+                    "STATE_A_REQUIRES_ALIGNED_FRAME_DIRECTIONS",
+                    f"1d={self.direction_1d.value} 4h={self.direction_4h.value}",
+                )
+            if self.direction != self.direction_1d:
+                raise StrategyContractError(
+                    "STATE_A_DIRECTION_MISMATCH",
+                    f"direction={self.direction.value} expected={self.direction_1d.value}",
+                )
+        elif self.state == RegimeStateV3.TREND_PULLBACK_CONTINUATION:
+            if self.structure_1d != Structure.TREND or self.direction_1d not in _DIRECTIONAL:
+                raise StrategyContractError(
+                    "STATE_B_REQUIRES_DIRECTIONAL_1D_TREND",
+                    f"structure_1d={self.structure_1d.value} direction_1d={self.direction_1d.value}",
+                )
+            if self.structure_4h != Structure.RANGE or self.direction_4h != Direction.NEUTRAL:
+                raise StrategyContractError(
+                    "STATE_B_REQUIRES_NEUTRAL_4H_RANGE",
+                    f"structure_4h={self.structure_4h.value} direction_4h={self.direction_4h.value}",
+                )
+            if self.direction != self.direction_1d:
+                raise StrategyContractError(
+                    "STATE_B_DIRECTION_MISMATCH",
+                    f"direction={self.direction.value} expected={self.direction_1d.value}",
+                )
+        elif self.state == RegimeStateV3.PURE_RANGE:
+            if (
+                self.structure_1d != Structure.RANGE
+                or self.direction_1d != Direction.NEUTRAL
+                or self.structure_4h != Structure.RANGE
+                or self.direction_4h != Direction.NEUTRAL
+            ):
+                raise StrategyContractError(
+                    "STATE_C_REQUIRES_NEUTRAL_RANGES_BOTH_FRAMES",
+                    f"1d=({self.structure_1d.value},{self.direction_1d.value}) "
+                    f"4h=({self.structure_4h.value},{self.direction_4h.value})",
+                )
+            if self.direction != Direction.NEUTRAL:
+                raise StrategyContractError("PURE_RANGE_REQUIRES_NEUTRAL_DIRECTION", repr(self.direction.value))
+        elif self.state == RegimeStateV3.VOLATILITY_COMPRESSION_SQUEEZE:
+            if {self.direction_1d, self.direction_4h} == _DIRECTIONAL:
+                raise StrategyContractError(
+                    "STATE_D_FORBIDS_OPPOSING_DIRECTIONS",
+                    f"1d={self.direction_1d.value} 4h={self.direction_4h.value}",
+                )
+            expected_d_dir = (
+                self.direction_1d
+                if self.direction_1d in _DIRECTIONAL
+                else (self.direction_4h if self.direction_4h in _DIRECTIONAL else Direction.NEUTRAL)
             )
-        if self.state == RegimeStateV3.PURE_RANGE and self.direction != Direction.NEUTRAL:
-            raise StrategyContractError("PURE_RANGE_REQUIRES_NEUTRAL_DIRECTION", repr(self.direction.value))
-        if self.state == RegimeStateV3.VOLATILITY_COMPRESSION_SQUEEZE and self.direction == Direction.UNKNOWN:
-            raise StrategyContractError("STATE_D_REQUIRES_KNOWN_DIRECTION")
-        if self.state in (
+            if self.direction != expected_d_dir:
+                raise StrategyContractError(
+                    "STATE_D_DIRECTION_MISMATCH",
+                    f"direction={self.direction.value} expected={expected_d_dir.value}",
+                )
+        elif self.state in (
             RegimeStateV3.TRANSITION_OR_DRIFTING_RANGE,
             *_FAIL_CLOSED_ZERO_SCORE_STATES,
         ) and self.direction != Direction.UNKNOWN:
