@@ -568,6 +568,7 @@ class ManualTradeJournal:
         provenance: str = PROVENANCE,
         causality_claim: str = CAUSALITY_CLAIM,
         human_lifecycle: bool = False,
+        enforce_position_quantity: bool = False,
     ) -> dict[str, Any]:
         """Validate, cross-check against decision.sqlite read-only, and append one event."""
         _require_mj(type(symbol) is str and ANY_SYMBOL_RE.fullmatch(symbol))
@@ -621,7 +622,9 @@ class ManualTradeJournal:
             "tags": list(tags),
         }
         validated = validate_journal_entry(candidate)
-        return self._append_validated_entry(validated, human_lifecycle=human_lifecycle)
+        return self._append_validated_entry(
+            validated, human_lifecycle=human_lifecycle, enforce_position_quantity=enforce_position_quantity,
+        )
 
     def record_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
         """Validate a raw ManualTradeJournalEntryV1 payload and append after card cross-check."""
@@ -638,7 +641,10 @@ class ManualTradeJournal:
         _require_mj(validated["linked_card_market_status_at_link"] == linked_status)
         return self._append_validated_entry(validated)
 
-    def _append_validated_entry(self, validated: dict[str, Any], *, human_lifecycle: bool = False) -> dict[str, Any]:
+    def _append_validated_entry(
+        self, validated: dict[str, Any], *, human_lifecycle: bool = False,
+        enforce_position_quantity: bool = False,
+    ) -> dict[str, Any]:
         event_id = digest(["QMTJ_V1", validated["operator_event_id"]])
         self._init_db()
 
@@ -678,6 +684,21 @@ class ManualTradeJournal:
                     if (validated["event_kind"] != "TRADE_NOTE"
                             and any(ev["event_kind"] == "TRADE_CLOSE" for ev in trade_events)):
                         raise BridgeError("MANUAL_JOURNAL_ALREADY_CLOSED")
+
+            if enforce_position_quantity:
+                entry_kinds = {"TRADE_OPEN", "TRADE_ADD"}
+                exit_kinds = {"TRADE_PARTIAL_CLOSE", "TRADE_CLOSE"}
+                entries = [ev for ev in trade_events if ev["event_kind"] in entry_kinds]
+                exits = [ev for ev in trade_events if ev["event_kind"] in exit_kinds]
+                if any(ev["quantity_base"] is None for ev in [*entries, *exits, validated]):
+                    raise BridgeError("TRADE_JOURNAL_POSITION_QUANTITY_UNKNOWN")
+                entry_qty = sum((Decimal(ev["quantity_base"]) for ev in entries), Decimal(0))
+                exit_qty = sum((Decimal(ev["quantity_base"]) for ev in [*exits, validated]), Decimal(0))
+                if exit_qty > entry_qty:
+                    raise BridgeError("TRADE_JOURNAL_OVER_CLOSE")
+                order_tags = {tag for tag in validated["tags"] if tag.startswith("order:")}
+                if any(order_tags.intersection(ev["tags"]) for ev in exits):
+                    raise BridgeError("TRADE_JOURNAL_EXIT_ALREADY_LINKED")
 
             next_seq = (verified[-1][0]["seq"] + 1) if verified else 1
             prior_sha = verified[-1][0]["chain_sha"] if verified else None

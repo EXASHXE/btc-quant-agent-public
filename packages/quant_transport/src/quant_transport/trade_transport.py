@@ -94,7 +94,7 @@ class TradeTransportAdapter:
         except (TypeError, ValueError):
             raise SourceBlocked("TRADE_MODE_INVALID") from None
 
-        self._fixture: TradeTransport | None = None
+        self._fixture: FixtureExchange | None = None
         if self._mode is TradeMode.LIVE_OWNER_CONFIRMED:
             require(live_opt_in is True, "TRADE_LIVE_OPT_IN_REQUIRED")
             require(
@@ -117,7 +117,7 @@ class TradeTransportAdapter:
     def mode(self) -> TradeMode:
         return self._mode
 
-    def _exchange(self) -> TradeTransport:
+    def _exchange(self) -> "FixtureExchange":
         if self._fixture is None:
             raise SourceBlocked("TRADE_DISABLED")
         return self._fixture
@@ -125,11 +125,30 @@ class TradeTransportAdapter:
     def submit(self, request: TradeOrderRequestV1) -> TradeOrderAckV1:
         return self._exchange().submit(request)
 
-    def query(self, symbol: str, client_order_id: str, *, is_algo: bool = False) -> TradeOrderAckV1:
-        return self._exchange().query(symbol, client_order_id, is_algo=is_algo)
+    def query(
+        self, symbol: str, client_order_id: str | None = None, *,
+        is_algo: bool = False, exchange_order_id: str | None = None,
+    ) -> TradeOrderAckV1:
+        return self._exchange().query(
+            symbol, client_order_id, is_algo=is_algo, exchange_order_id=exchange_order_id,
+        )
 
     def amend(self, request: TradeOrderRequestV1) -> TradeOrderAckV1:
         return self._exchange().amend(request)
 
-    def cancel(self, symbol: str, client_order_id: str, *, is_algo: bool = False) -> TradeOrderAckV1:
-        return self._exchange().cancel(symbol, client_order_id, is_algo=is_algo)
+    def cancel(
+        self, symbol: str, client_order_id: str | None = None, *,
+        is_algo: bool = False, exchange_order_id: str | None = None,
+    ) -> TradeOrderAckV1:
+        return self._exchange().cancel(
+            symbol, client_order_id, is_algo=is_algo, exchange_order_id=exchange_order_id,
+        )
+
+    def amend_order(
+        self, symbol: str, *, client_order_id: str | None, exchange_order_id: str | None,
+        side: str, quantity: str, price: str,
+    ) -> TradeOrderAckV1:
+        return self._exchange().amend_order(
+            symbol, client_order_id=client_order_id, exchange_order_id=exchange_order_id,
+            side=side, quantity=quantity, price=price,
+        )

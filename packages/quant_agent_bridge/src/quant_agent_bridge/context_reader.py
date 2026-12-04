@@ -15,6 +15,10 @@ from typing import Any
 ENVELOPE_SCHEMA = "S6_CARD_CONTEXT_V1"
 QUERY_RESPONSE_SCHEMA = "S6_CONTEXT_QUERY_V1"
 MARKET_CONTEXT_SCHEMA = "QUANT_MARKET_CONTEXT_V1"
+ATR_EXTENSION_SCHEMA = "QUANT_CAUSAL_ATR_EXT_V1"
+ATR_FRAMES = ("1h", "4h")
+ATR_PERIOD = 14
+ATR_UNIT = "QUOTE_PRICE_USDT"
 ALGORITHM_VERSION = "S6.1"
 MAX_CONTEXT_BYTES = 131_072
 MAX_TIMESTAMP = 9_223_372_036_854_775_807
@@ -73,6 +77,31 @@ BLOCK_BASIS = {
 }
 
 ENVELOPE_KEYS = frozenset({"schema", "card_id", "card_sha", "context_sha", "context"})
+OPTIONAL_ENVELOPE_KEYS = frozenset({"extensions", "extensions_sha"})
+ALLOWED_EXTENSION_KEYS = frozenset({"atr_v1"})
+ATR_EXTENSION_KEYS = frozenset({
+    "schema",
+    "symbol",
+    "namespace",
+    "basis",
+    "as_of_ms",
+    "end_ms",
+    "source_sha",
+    "generation",
+    "frames",
+})
+ATR_FRAME_KEYS = frozenset({
+    "status",
+    "reason",
+    "frame",
+    "period",
+    "unit",
+    "event_ms",
+    "available_ms",
+    "basis",
+    "bar_count",
+    "value",
+})
 MARKET_CONTEXT_KEYS = frozenset({
     "schema_version",
     "algorithm_version",
@@ -396,13 +425,105 @@ def validate_market_context(ctx: object, *, symbols=SYMBOLS) -> dict[str, Any]:
     return obj
 
 
+def _validate_atr_extension(atr: object, ctx: dict[str, Any], *, symbols=SYMBOLS) -> dict[str, Any]:
+    obj = _require_exact_dict(atr, ATR_EXTENSION_KEYS, "ATR_EXTENSION")
+    _require(obj["schema"] == ATR_EXTENSION_SCHEMA, "ATR_EXT_SCHEMA")
+    _require(type(obj["symbol"]) is str and obj["symbol"] in symbols and obj["symbol"] == ctx["symbol"], "ATR_EXT_SYMBOL")
+    _require(obj["namespace"] == ctx["namespace"] and obj["basis"] == ctx["basis"], "ATR_EXT_LANE")
+    _require(obj["as_of_ms"] == ctx["as_of_ms"] and obj["end_ms"] == ctx["end_ms"], "ATR_EXT_TIME")
+    _require(obj["source_sha"] == ctx["source_sha"] and obj["generation"] == ctx["generation"], "ATR_EXT_SOURCE")
+    frames = _require_exact_dict(obj["frames"], frozenset(ATR_FRAMES), "ATR_EXT_FRAMES")
+    for frame in ATR_FRAMES:
+        blk = _require_exact_dict(frames[frame], ATR_FRAME_KEYS, f"ATR_EXT_{frame}")
+        _require(blk["frame"] == frame, f"ATR_EXT_FRAME_{frame}")
+        _require(type(blk["period"]) is int and blk["period"] == ATR_PERIOD, f"ATR_EXT_PERIOD_{frame}")
+        _require(blk["unit"] == ATR_UNIT, f"ATR_EXT_UNIT_{frame}")
+        _require(blk["basis"] == "ESTIMATED_OHLCV_PROXY", f"ATR_EXT_BASIS_{frame}")
+        _require(_is_timestamp(blk["event_ms"]) and blk["event_ms"] <= ctx["end_ms"] <= ctx["as_of_ms"], f"ATR_EXT_EVENT_{frame}")
+        _require(_is_nonneg_int(blk["bar_count"]), f"ATR_EXT_BARS_{frame}")
+        status = blk["status"]
+        _require(type(status) is str and status in FEATURE_STATUSES, f"ATR_EXT_STATUS_{frame}")
+        if status == "OK":
+            _require(
+                blk["reason"] == ""
+                and _is_timestamp(blk["available_ms"])
+                and blk["available_ms"] <= ctx["as_of_ms"]
+                and blk["available_ms"] >= blk["event_ms"]
+                and _is_decimal_string(blk["value"])
+                and Decimal(blk["value"]) > 0,
+                f"ATR_EXT_OK_{frame}",
+            )
+        else:
+            _require(
+                type(blk["reason"]) is str
+                and len(blk["reason"]) >= 1
+                and blk["available_ms"] is None
+                and blk["value"] is None,
+                f"ATR_EXT_ERR_{frame}",
+            )
+    return obj
+
+
+def validate_context_extensions(extensions: object, ctx: dict[str, Any], *, symbols=SYMBOLS) -> dict[str, Any]:
+    """Validate optional bounded sidecar extensions bound to a validated MarketContextV1."""
+    _require(type(extensions) is dict and bool(extensions) and set(extensions) <= ALLOWED_EXTENSION_KEYS, "CONTEXT_EXTENSIONS")
+    assert isinstance(extensions, dict)
+    if "atr_v1" in extensions:
+        _validate_atr_extension(extensions["atr_v1"], ctx, symbols=symbols)
+    return extensions
+
+
+def extract_verified_atr(response: object, *, frame: str = "4h") -> dict[str, Any] | None:
+    """Return verified ATR frame metadata from a validated S6_CONTEXT_QUERY_V1 response, else None."""
+    if type(response) is not dict or frame not in ATR_FRAMES:
+        return None
+    exts = response.get("context_extensions")
+    if type(exts) is not dict:
+        return None
+    atr = exts.get("atr_v1")
+    if type(atr) is not dict or atr.get("schema") != ATR_EXTENSION_SCHEMA:
+        return None
+    frames = atr.get("frames")
+    if type(frames) is not dict:
+        return None
+    blk = frames.get(frame)
+    if type(blk) is not dict or blk.get("status") != "OK":
+        return None
+    val = blk.get("value")
+    if not _is_decimal_string(val) or Decimal(val) <= 0:
+        return None
+    return {
+        "frame": frame,
+        "period": blk["period"],
+        "unit": blk["unit"],
+        "value": val,
+        "event_ms": blk["event_ms"],
+        "available_ms": blk["available_ms"],
+        "bar_count": blk["bar_count"],
+        "source_sha": atr["source_sha"],
+        "namespace": atr["namespace"],
+        "basis": atr["basis"],
+        "as_of_ms": atr["as_of_ms"],
+        "end_ms": atr["end_ms"],
+    }
+
+
 def validate_envelope(envelope: object, *, symbols=SYMBOLS) -> dict[str, Any]:
-    """Validate S6_CARD_CONTEXT_V1 sidecar envelope shape and nested MarketContextV1."""
-    obj = _require_exact_dict(envelope, ENVELOPE_KEYS, "ENVELOPE")
+    """Validate S6_CARD_CONTEXT_V1 sidecar envelope shape, MarketContextV1, and optional extensions."""
+    _require(
+        type(envelope) is dict
+        and (envelope.keys() == ENVELOPE_KEYS or envelope.keys() == (ENVELOPE_KEYS | OPTIONAL_ENVELOPE_KEYS)),
+        "ENVELOPE",
+    )
+    assert isinstance(envelope, dict)
+    obj = envelope
     _require(obj["schema"] == ENVELOPE_SCHEMA, "ENVELOPE_SCHEMA")
     for digest_field in ("card_id", "card_sha", "context_sha"):
         _require(_is_digest(obj[digest_field]), f"ENVELOPE_{digest_field}")
-    validate_market_context(obj["context"], symbols=symbols)
+    ctx = validate_market_context(obj["context"], symbols=symbols)
+    if "extensions" in obj:
+        _require(_is_digest(obj["extensions_sha"]), "ENVELOPE_extensions_sha")
+        validate_context_extensions(obj["extensions"], ctx, symbols=symbols)
     return obj
 
 
@@ -463,7 +584,13 @@ def validate_query_response(
     symbols=SYMBOLS,
 ) -> dict[str, Any]:
     """Validate $defs/queryResponse (S6_CONTEXT_QUERY_V1) and optional card/lane bindings."""
-    obj = _require_exact_dict(response, QUERY_RESPONSE_KEYS, "QUERY_RESPONSE")
+    _require(
+        type(response) is dict
+        and (response.keys() == QUERY_RESPONSE_KEYS or response.keys() == (QUERY_RESPONSE_KEYS | {"context_extensions"})),
+        "QUERY_RESPONSE",
+    )
+    assert isinstance(response, dict)
+    obj = response
     _require(obj["schema"] == QUERY_RESPONSE_SCHEMA, "QUERY_SCHEMA")
     _require(_is_digest(obj["card_id"]), "QUERY_CARD_ID")
     _require(type(obj["symbol"]) is str and obj["symbol"] in symbols, "QUERY_SYMBOL")
@@ -474,9 +601,11 @@ def validate_query_response(
     _require(type(reason) is str and reason in QUERY_REASONS, "QUERY_REASON")
     if reason == "":
         _require(_is_timestamp(obj["as_of_ms"]), "QUERY_OK_AS_OF")
-        validate_market_context(obj["context"], symbols=symbols)
+        ctx = validate_market_context(obj["context"], symbols=symbols)
+        if "context_extensions" in obj:
+            validate_context_extensions(obj["context_extensions"], ctx, symbols=symbols)
     else:
-        _require(obj["context"] is None, "QUERY_ERR_CONTEXT")
+        _require(obj["context"] is None and "context_extensions" not in obj, "QUERY_ERR_CONTEXT")
 
     if card is not None:
         _require(obj["card_id"] == card.get("card_id"), "QUERY_CARD_MISMATCH")
@@ -619,8 +748,12 @@ def read_card_context(state_dir: Path | str, card: dict[str, Any], *, card_lane:
     market_status = card.get("market_status")
     as_of_ms = _card_source_as_of(card)
 
-    def response(reason: str, context: dict[str, Any] | None = None) -> dict[str, Any]:
-        return {
+    def response(
+        reason: str,
+        context: dict[str, Any] | None = None,
+        extensions: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "schema": QUERY_RESPONSE_SCHEMA,
             "card_id": card_id,
             "symbol": symbol,
@@ -630,6 +763,9 @@ def read_card_context(state_dir: Path | str, card: dict[str, Any], *, card_lane:
             "context": context,
             "reason": reason,
         }
+        if extensions is not None:
+            payload["context_extensions"] = extensions
+        return payload
 
     if as_of_ms is None:
         return response("UNVERIFIED_BINDING")
@@ -663,6 +799,11 @@ def read_card_context(state_dir: Path | str, card: dict[str, Any], *, card_lane:
             hmac.compare_digest(envelope["context_sha"], canonical_sha256(envelope["context"])),
             "BINDING_CONTEXT_SHA",
         )
+        if "extensions" in envelope:
+            _require(
+                hmac.compare_digest(envelope["extensions_sha"], canonical_sha256(envelope["extensions"])),
+                "BINDING_EXTENSIONS_SHA",
+            )
         _validate_context_binding(
             envelope["context"],
             symbol=symbol,
@@ -672,4 +813,4 @@ def read_card_context(state_dir: Path | str, card: dict[str, Any], *, card_lane:
     except ContextValidationError:
         return response("CONTEXT_INVALID")
 
-    return response("", envelope["context"])
+    return response("", envelope["context"], envelope.get("extensions"))

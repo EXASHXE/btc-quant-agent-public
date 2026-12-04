@@ -811,11 +811,6 @@ def plan_trade(
                 reasons=reasons,
             )
             legs.extend(prot_legs)
-            if eff_ref is not None and base_protection_qty > ZERO:
-                exit_fee = (base_protection_qty * eff_ref * rules.taker_fee_rate).quantize(
-                    Decimal("0.00000001"), rounding=ROUND_HALF_EVEN
-                )
-                estimated_fee = (estimated_fee + exit_fee).quantize(Decimal("0.00000001"), rounding=ROUND_HALF_EVEN)
         else:
             warnings.append("NO_STOP_LOSS_SPECIFIED")
 
@@ -823,7 +818,7 @@ def plan_trade(
             norm_sl = normalize_price(raw_sl, rules.tick_size)
             stop_distance = (eff_ref - norm_sl).copy_abs()
             if stop_distance > ZERO:
-                stop_risk_usdt = stop_distance * norm_qty + estimated_fee
+                stop_risk_usdt = stop_distance * norm_qty
                 risk_unit = None
                 if position is not None:
                     if position.risk_unit_usdt is not None:

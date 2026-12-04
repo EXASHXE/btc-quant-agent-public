@@ -18,7 +18,9 @@ from quant_core.portfolio_risk import (
     reconcile_active_advisory_reservations,
     reserve_portfolio_risk_batch,
 )
+from quant_core.regime_router_v2 import RegimeRouterV2
 from quant_core.risk_v1 import filters
+from quant_core.strategy_contracts import StrategyContractError, StrategyEvaluationInput
 from quant_core.strategy_runtime import CausalAdapterInputProvider, discover_multi_horizon
 
 
@@ -74,6 +76,8 @@ def _candidate_card(candidate, control):
                     "horizon_lane": candidate.horizon_lane.value},
         "plan": {"direction": candidate.direction, "entry_low": entry, "entry_high": entry,
                  "hard_stop": format(candidate.invalidation_price, "f"),
+                 "invalidation_price": format(candidate.invalidation_price, "f"),
+                 "stop_semantics": "INVALIDATION_ALIASED_AS_HARD_STOP",
                  "targets": [{"label": f"TP{index}", "price": format(price, "f")}
                              for index, price in enumerate(candidate.staged_targets, 1)]},
     }
@@ -96,11 +100,52 @@ def plan_horizon_advisories(
         symbol: read_card_context(root, card, card_lane=lane, symbols=by_symbol)
         for symbol, card in by_symbol.items()
     }
+    router = RegimeRouterV2()
+    router_states = {}
+    for symbol, snap in generation.symbols.items():
+        try:
+            eval_input = StrategyEvaluationInput(
+                generation_id=generation.generation_id,
+                cycle_ms=generation.cycle_ms,
+                bar_cutoff_ms=generation.bar_cutoff_ms,
+                symbol=symbol,
+                evidence_lane=generation.evidence_lane,
+                source_origin=generation.source_origin,
+                source_publication_sha256=generation.source_publication_sha256,
+                bars=snap.bars,
+                funding=snap.funding,
+                oi=snap.oi,
+                context=snap.legacy_market.context,
+            )
+            routed = router.route(eval_input)
+            router_states[symbol] = {
+                "direction": routed.state.direction.value,
+                "structure": routed.state.structure.value,
+                "volatility": routed.state.volatility.value,
+                "liquidity": routed.state.liquidity.value,
+                "eligible_strategy_ids": list(routed.eligible_strategy_ids),
+                "reason": routed.reason,
+            }
+        except (StrategyContractError, ValueError, KeyError, TypeError):
+            router_states[symbol] = None
+
     candidates = {}
-    for candidate in discover_multi_horizon(generation):
+    discovered = tuple(discover_multi_horizon(generation))
+    lane_counts = {"INTRADAY": 0, "SWING_SHORT": 0, "SWING_MEDIUM": 0}
+    symbol_horizon_candidates = {symbol: [] for symbol in by_symbol}
+    for candidate in discovered:
         card = _candidate_card(candidate, by_symbol[candidate.symbol])
         context = control_context[candidate.symbol] | {"card_id": card["card_id"], "market_status": "WATCH"}
         candidates[card["card_id"]] = (card, context)
+        if candidate.horizon_lane.value in lane_counts:
+            lane_counts[candidate.horizon_lane.value] += 1
+        if candidate.symbol in symbol_horizon_candidates:
+            symbol_horizon_candidates[candidate.symbol].append({
+                "horizon_lane": candidate.horizon_lane.value,
+                "strategy_id": candidate.strategy_id,
+                "direction": candidate.direction,
+                "card_id": card["card_id"],
+            })
 
     selection = select_cross_horizon_opportunities(
         tuple(TriageCandidateV2(card, card["strategy"], card["horizon_lane"], context)
@@ -186,14 +231,37 @@ def plan_horizon_advisories(
                 reservation.reservation_id, reservation.expires_ms,
                 json.dumps(reservation.to_json_object(), sort_keys=True),
             ))
+            symbol_terms = terms.get(card["symbol"])
+            symbol_leverage = symbol_terms[0] if symbol_terms is not None else None
             contexts[card["card_id"]] = {
                 "assessment": opportunity.advisory_assessment(), "advisory_metadata": metadata,
                 "authoritative_policy": policy, "binding_sizing": item.sizing,
+                "sizing": item.sizing, "risk_policy": risk_policy,
+                "instrument_leverage": symbol_leverage,
+                "router_state": router_states.get(card["symbol"]),
             }
             active_holds.append(reservation)
             events.append(event)
 
-    summary = {"selection": selection.to_json_object(), "sizing_status": statuses}
+    summary = {
+        "selection": selection.to_json_object(),
+        "sizing_status": statuses,
+        "horizon_assessment": {
+            "coverage_status": "MULTI_HORIZON_COMPLETE",
+            "evaluated_symbols": list(by_symbol),
+            "source_publication_sha256": generation.source_publication_sha256,
+            "lane_counts": lane_counts,
+            "count_unit": "candidates",
+            "by_symbol": {
+                symbol: {
+                    "candidates": symbol_horizon_candidates[symbol],
+                    "candidate_count": len(symbol_horizon_candidates[symbol]),
+                    "router_state": router_states.get(symbol),
+                }
+                for symbol in by_symbol
+            },
+        },
+    }
     if standard_controls:
         # Size the Frozen B2 control with STANDARD without claiming a new delivery or local hold.
         standard = reserve_portfolio_risk_batch(

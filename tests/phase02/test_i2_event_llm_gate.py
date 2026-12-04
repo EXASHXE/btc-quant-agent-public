@@ -456,3 +456,15 @@ def test_policy_event_age_rechecked_at_commit(bus):
         "advisory_status": "NOT_GENERATED", "delivery_status": "NOT_SENT",
     }
     assert bus.outcome(event.event_id, now_ms=now + 1000)["advisory"] is None
+
+
+def test_event_advisory_policy_keeps_dual_card_default_and_gates_unified_v4():
+    default = EventAdvisoryPolicy()
+    assert default.render_mode == "DUAL_CARD"
+    assert default.advisory_version == "v1"
+    with pytest.raises(ValueError, match="^INVALID_EVENT_ADVISORY_POLICY$"):
+        EventAdvisoryPolicy(enabled=True, advisory_version="v1", render_mode="UNIFIED_PREMIUM_V4")
+    with pytest.raises(ValueError, match="^INVALID_EVENT_ADVISORY_POLICY$"):
+        EventAdvisoryPolicy(enabled=True, advisory_version="v2", render_mode="UNKNOWN_MODE")
+    opt_in = EventAdvisoryPolicy(enabled=True, advisory_version="v2", render_mode="UNIFIED_PREMIUM_V4")
+    assert opt_in.render_mode == "UNIFIED_PREMIUM_V4"

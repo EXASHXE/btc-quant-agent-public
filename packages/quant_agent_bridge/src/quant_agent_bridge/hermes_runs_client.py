@@ -10,7 +10,7 @@ import re
 import socket
 import stat
 from threading import Timer
-from time import monotonic
+from time import monotonic, sleep
 
 from quant_core.model import encode
 from quant_transport.http_entity import json_body
@@ -20,6 +20,17 @@ PORT = 8642
 DECLARED_SESSION = "quant:proactive:v1"
 ADVISORY_SESSION = "quant:event-advisory:v2"
 SOURCE_REVISION = "8fc0374447313e276f6b9a2764bfc750190c966a"
+HERMES_RUNS_CONTRACT_V1 = {
+    "schema": "QUANT_HERMES_RUNS_CLIENT_CONTRACT_V1",
+    "host": HOST,
+    "proposed_port": PORT,
+    "session_key": ADVISORY_SESSION,
+    "credential_name": "quant-hermes-runs",
+    "source_revision": SOURCE_REVISION,
+    "routes": ("POST /v1/runs", "GET /v1/runs/{run_id}", "POST /v1/runs/{run_id}/stop"),
+    "live_socket_verification": "NOT_VERIFIED",
+    "live_model_calls_authorized": False,
+}
 CREDENTIAL_NAME = "quant-hermes-runs"
 FEISHU_CREDENTIAL_NAME = "quant-feishu-analysis"
 FEISHU_GATEWAY_KEY = "quant-feishu-gateway-key"
@@ -102,6 +113,8 @@ def make_request(*, observation, vocabulary, provider, model, request_scope):
 def make_advisory_request(prompt, *, provider, model):
     if not all(isinstance(value, str) and IDENTITY.fullmatch(value) for value in (provider, model)):
         raise RunsError("RUNS_REQUEST_MODEL")
+    if type(prompt) is not bytes or not prompt:
+        raise RunsError("RUNS_REQUEST_INPUT")
     body = {
         "provider": provider, "model": model,
         "instructions": (
@@ -111,6 +124,15 @@ def make_advisory_request(prompt, *, provider, model):
         "input": prompt.decode("utf-8"),
     }
     return _run_request(body, "event-advisory-v2", ADVISORY_SESSION)
+
+
+def make_tiered_advisory_request(prompt, *, provider, model, routing_tier):
+    """Build a bounded EventAdvisoryV2 Runs request; ZERO tier is strictly forbidden."""
+    if routing_tier == "ZERO":
+        raise RunsError("RUNS_TIER_ZERO_FORBIDDEN")
+    if routing_tier not in ("FAST", "STRONG"):
+        raise RunsError("RUNS_TIER_INVALID")
+    return make_advisory_request(prompt, provider=provider, model=model)
 
 
 def _run_request(body, request_scope, session_key):
@@ -150,14 +172,27 @@ def normalized_telemetry(status):
 class HermesRunsClient:
     """Fixed loopback endpoint for the approved native Hermes host."""
 
-    def __init__(self, credentials_directory):
+    def __init__(self, credentials_directory, *, port: int | None = None):
+        if port is not None and (type(port) is not int or not 1 <= port <= 65535):
+            raise RunsError("RUNS_PORT_INVALID")
         self._directory = Path(credentials_directory)
+        self._port = port
+
+    @property
+    def port(self) -> int:
+        resolved = PORT if self._port is None else self._port
+        if type(resolved) is not int or not 1 <= resolved <= 65535:
+            raise RunsError("RUNS_PORT_INVALID")
+        return resolved
+
+    def __repr__(self) -> str:
+        return f"HermesRunsClient(host={HOST!r}, port={self.port})"
 
     def _wire(self, method, path, *, body=None, request=None, deadline):
         left = deadline - monotonic()
         if left <= 0:
             raise RunsError("RUNS_WIRE_DEADLINE")
-        connection = http.client.HTTPConnection(HOST, PORT, timeout=min(3, left))
+        connection = http.client.HTTPConnection(HOST, self.port, timeout=min(3, left))
         timer = None
         try:
             headers = {"Authorization": "Bearer " + private_credential(self._directory),
@@ -234,3 +269,85 @@ class HermesRunsClient:
         if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
             raise RunsError("RUNS_RUN_ID")
         return "/v1/runs/" + run_id
+
+
+def hermes_loopback_advisory_backend(
+    credentials_directory,
+    provider: str,
+    *,
+    port: int | None = None,
+    poll_interval_s: float = 0.05,
+    public_only: bool = True,
+):
+    """Build a bounded loopback-only Hermes Runs advisory backend (default 127.0.0.1:8642).
+
+    Never reads credentials until invocation, never probes a listening socket,
+    never approves waiting_for_approval runs, and always enforces ZERO-tier block
+    and strict provider/model echo validation.
+    """
+    from .event_advisory import BackendReply, NativeHermesAdvisoryBackend
+
+    if not isinstance(provider, str) or not IDENTITY.fullmatch(provider):
+        raise RunsError("RUNS_REQUEST_MODEL")
+    if port is not None and (type(port) is not int or not 1 <= port <= 65535):
+        raise RunsError("RUNS_PORT_INVALID")
+    if not isinstance(poll_interval_s, (int, float)) or not 0 < poll_interval_s <= 1.0:
+        raise RunsError("RUNS_POLL_INTERVAL_INVALID")
+    if type(public_only) is not bool:
+        raise RunsError("RUNS_PUBLIC_ONLY_INVALID")
+
+    client = HermesRunsClient(credentials_directory, port=port) if credentials_directory is not None else None
+
+    def invoke(prompt, *, model_requested, max_input_tokens, max_output_tokens, timeout_ms):
+        if client is None or type(prompt) is not bytes or len(prompt) > max_input_tokens:
+            raise RunsError("ADVISORY_NATIVE_HOST_UNAVAILABLE")
+        if type(timeout_ms) is not int or timeout_ms <= 0:
+            raise RunsError("RUNS_WIRE_DEADLINE")
+        parsed = json_body(prompt)
+        if type(parsed) is not dict:
+            raise RunsError("RUNS_REQUEST_INPUT")
+        tier = parsed.get("routing_tier")
+        request = make_tiered_advisory_request(
+            prompt, provider=provider, model=model_requested, routing_tier=tier,
+        )
+        deadline = monotonic() + timeout_ms / 1000
+        run_deadline = deadline - min(0.25, timeout_ms / 4000)
+        run_id = client.start(request, deadline=run_deadline)
+        terminal = False
+        try:
+            while monotonic() < run_deadline:
+                status = client.status(run_id, deadline=run_deadline)
+                state = status["status"]
+                terminal = state in ("completed", "failed", "cancelled", "interrupted")
+                if state == "completed":
+                    telemetry = normalized_telemetry(status)
+                    output = status.get("output")
+                    if (
+                        type(output) is not str
+                        or telemetry["provider"] not in (None, provider)
+                        or telemetry["model"] not in (None, model_requested)
+                    ):
+                        raise RunsError("ADVISORY_NATIVE_OUTPUT_UNCONFIRMED")
+                    counters = telemetry["normalized"]
+                    return BackendReply(
+                        output.encode("utf-8"),
+                        telemetry["model"],
+                        counters["input_tokens"],
+                        counters["output_tokens"],
+                    )
+                if state == "waiting_for_approval":
+                    raise RunsError("ADVISORY_NATIVE_APPROVAL_BLOCKED")
+                if terminal or state not in ("queued", "running"):
+                    raise RunsError("ADVISORY_NATIVE_RUN_FAILED")
+                sleep(max(0.0, min(poll_interval_s, run_deadline - monotonic())))
+            raise TimeoutError("ADVISORY_NATIVE_DEADLINE")
+        except RunsError:
+            if monotonic() >= run_deadline:
+                raise TimeoutError("ADVISORY_NATIVE_DEADLINE") from None
+            raise
+        finally:
+            if not terminal and monotonic() < deadline:
+                with suppress(RunsError):
+                    client.stop(run_id, deadline=deadline)
+
+    return NativeHermesAdvisoryBackend(invoke, public_only=public_only)

@@ -231,6 +231,8 @@ class TradeCoordinator:
                 )
         if self.transport is None:
             raise TradeExecutionError("TRADE_TRANSPORT_UNCONFIGURED", f"mode={self.mode.value}")
+        if self.transport.mode != self.mode:
+            raise TradeExecutionError("TRADE_TRANSPORT_MODE_MISMATCH", f"mode={self.mode.value}")
         return self.transport
 
     def draft_intent(self, intent: TradeIntentV1) -> TradeIntentV1:
@@ -1246,7 +1248,12 @@ class TradeCoordinator:
             if overall_state == TradeOrderState.ACKNOWLEDGED and plan_has_prot and not prot_legs:
                 reconcile_required = True
             if overall_state in (TradeOrderState.PARTIALLY_FILLED, TradeOrderState.FILLED) and plan_has_prot:
-                if not prot_legs or any(p.state not in _ACTIVE_PROTECTION_STATES for p in prot_legs):
+                planned_indices = {leg.leg_index for leg in plan.legs if leg.role in ("TP", "SL")}
+                closed = (intent.action == TradeAction.OPEN_POSITION and overall_state == TradeOrderState.FILLED
+                          and sum((_dec_or_zero(leg.executed_qty) for leg in prot_legs), ZERO)
+                          == _dec_or_zero(primary_legs[0].executed_qty))
+                if not closed and (planned_indices != {leg.leg_index for leg in prot_legs}
+                                   or any(p.state not in _ACTIVE_PROTECTION_STATES for p in prot_legs)):
                     partial_failure = True
                     reconcile_required = True
                     if not prot_legs:
@@ -1287,9 +1294,13 @@ class TradeCoordinator:
             duplicate_confirmation=duplicate_confirmation,
         )
 
-    def reconcile_intent(self, intent_id: str, revision: int) -> ExecutionResultV1:
-        """Reconcile all non-terminal legs of an intent via transport query (never resubmits)."""
+    def reconcile_intent(
+        self, intent_id: str, revision: int, *, submit_deferred_protection: bool = False,
+    ) -> ExecutionResultV1:
+        """Query recorded legs and optionally submit deferred, preconfirmed simulation protection."""
         transport = self._assert_execution_mode_allowed()
+        if submit_deferred_protection and self.mode != TradeMode.SIMULATION:
+            raise TradeExecutionError("TRADE_DEFERRED_PROTECTION_SIMULATION_ONLY")
         intent_rec = self.store.get_intent_record(intent_id, revision)
         if intent_rec is None:
             raise TradeExecutionError("TRADE_INTENT_NOT_FOUND", f"{intent_id}:{revision}")
@@ -1307,6 +1318,16 @@ class TradeCoordinator:
                 TradeOrderState.PARTIALLY_FILLED,
             ):
                 self._reconcile_leg_row(transport, row)
+
+        if (submit_deferred_protection and plan is not None and conf is not None
+                and intent.action in (TradeAction.OPEN_POSITION, TradeAction.ADD_POSITION)):
+            observed = {row["leg_index"]: row for row in self.store.list_legs_for_intent(intent_id, revision)}
+            entry = next((row for row in observed.values() if row["role"] in ("ENTRY", "ADD")), None)
+            if (entry is not None and entry["state"] == TradeOrderState.FILLED
+                    and Decimal(entry["executed_qty"]) == Decimal(entry["requested_qty"])):
+                for leg in plan.legs:
+                    if leg.role in ("TP", "SL") and leg.leg_index not in observed:
+                        self._submit_and_reconcile_leg(transport=transport, intent=intent, leg=leg)
 
         result = self._build_result_from_store(
             intent=intent,

@@ -122,8 +122,11 @@ def main(argv=None):
             print("FEISHU_GATEWAY_DEFAULT_OFF")
             return 0
         required = "enabled port state pairing_policy recipient_open_id tls_certificate layer2"
-        fields(config, required + (" radar_state" if "radar_state" in config else ""),
-               "FEISHU_GATEWAY_CONFIG")
+        optional_fields = ("radar_state", "enable_unified_callbacks")
+        extras = "".join(f" {name}" for name in optional_fields if name in config)
+        fields(config, required + extras, "FEISHU_GATEWAY_CONFIG")
+        enable_unified_callbacks = config.get("enable_unified_callbacks", False)
+        require(type(enable_unified_callbacks) is bool, "FEISHU_GATEWAY_CONFIG")
         port, recipient = config["port"], config["recipient_open_id"]
         require(type(port) is int and 1024 <= port <= 65535 and type(recipient) is str and OPEN_ID.fullmatch(recipient),
                 "FEISHU_GATEWAY_CONFIG")
@@ -147,6 +150,7 @@ def main(argv=None):
             interaction, nonce_store=radar / "feishu_gateway_nonces.sqlite",
             gateway_key=scoped_credential(credentials, FEISHU_GATEWAY_KEY),
             action_key=scoped_credential(credentials, FEISHU_ACTION_KEY), clock_ms=lambda: time.time_ns() // 1_000_000,
+            allow_unified_callbacks=enable_unified_callbacks,
         )
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.minimum_version = ssl.TLSVersion.TLSv1_2

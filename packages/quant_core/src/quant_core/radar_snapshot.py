@@ -51,6 +51,8 @@ from .market_context import (
     RollingVpAccumulator,
     build_market_context,
 )
+from .market_context.context import build_causal_atr_extension
+from .market_context.contracts import ATR_EXTENSION_SCHEMA, ATR_FRAMES, ATR_PERIOD, ATR_UNIT
 from .model import CARD, SYNTHETIC, digest
 from .rolling_cache import (
     BASES,
@@ -73,6 +75,8 @@ FRAME_ORDER: tuple[str, ...] = ("5m", "15m", "1h", "4h", "1d")
 RADAR_ROOT_DIR = "radar-v2"
 CARD_CONTEXT_DIR = "card-context"
 ENVELOPE_KEYS = frozenset({"schema", "card_id", "card_sha", "context_sha", "context"})
+OPTIONAL_ENVELOPE_KEYS = frozenset({"extensions", "extensions_sha"})
+ALLOWED_EXTENSION_KEYS = frozenset({"atr_v1"})
 EVIDENCE_ALLOWED_KEYS = frozenset(
     {
         "publication_sha",
@@ -652,6 +656,19 @@ def build_snapshot(
         funding=funding_obs,
         accumulator=accumulator,
     )
+    atr_ext = build_causal_atr_extension(
+        symbol=symbol,
+        symbols=(symbol,),
+        namespace=namespace,
+        basis=basis,
+        as_of_ms=as_of_ms,
+        end_ms=end_ms,
+        source_sha=source_sha,
+        generation=generation,
+        bars=bars_by_frame,
+        issues=issues,
+    )
+    extensions: dict[str, Any] = {"atr_v1": atr_ext}
 
     envelope: dict[str, Any] = {
         "schema": ENVELOPE_SCHEMA,
@@ -659,16 +676,81 @@ def build_snapshot(
         "card_sha": canonical_sha256(card_dict),
         "context_sha": canonical_sha256(context),
         "context": context,
+        "extensions_sha": canonical_sha256(extensions),
+        "extensions": extensions,
     }
     encoded = canonical_json_bytes(envelope)
     _require(len(encoded) <= MAX_CONTEXT_BYTES, "ENVELOPE_TOO_LARGE", str(len(encoded)))
     return envelope
 
 
+def _validate_envelope_extensions(extensions: object, ctx: Mapping[str, Any]) -> None:
+    _require(isinstance(extensions, Mapping), "INVALID_ENVELOPE", "extensions mapping required")
+    ext_keys = set(extensions)
+    _require(bool(ext_keys) and ext_keys <= ALLOWED_EXTENSION_KEYS, "INVALID_ENVELOPE", "unknown extension key")
+    if "atr_v1" in extensions:
+        atr = extensions["atr_v1"]
+        _require(isinstance(atr, Mapping), "INVALID_ENVELOPE", "atr_v1 mapping required")
+        _require(
+            atr.get("schema") == ATR_EXTENSION_SCHEMA
+            and atr.get("symbol") == ctx.get("symbol")
+            and atr.get("namespace") == ctx.get("namespace")
+            and atr.get("basis") == ctx.get("basis")
+            and atr.get("as_of_ms") == ctx.get("as_of_ms")
+            and atr.get("end_ms") == ctx.get("end_ms")
+            and atr.get("source_sha") == ctx.get("source_sha")
+            and atr.get("generation") == ctx.get("generation"),
+            "INVALID_ENVELOPE",
+            "atr_v1 binding mismatch",
+        )
+        frames = atr.get("frames")
+        _require(isinstance(frames, Mapping) and set(frames) == set(ATR_FRAMES), "INVALID_ENVELOPE", "atr_v1 frames")
+        as_of_ms = ctx.get("as_of_ms")
+        end_ms = ctx.get("end_ms")
+        for frame in ATR_FRAMES:
+            blk = frames[frame]
+            _require(isinstance(blk, Mapping), "INVALID_ENVELOPE", f"atr_v1.{frame}")
+            _require(
+                blk.get("frame") == frame
+                and blk.get("period") == ATR_PERIOD
+                and blk.get("unit") == ATR_UNIT
+                and blk.get("basis") == "ESTIMATED_OHLCV_PROXY"
+                and _is_int64(blk.get("event_ms"))
+                and _is_int64(blk.get("bar_count"))
+                and blk["event_ms"] <= end_ms <= as_of_ms,
+                "INVALID_ENVELOPE",
+                f"atr_v1.{frame} metadata",
+            )
+            if blk.get("status") == "OK":
+                _require(
+                    blk.get("reason") == ""
+                    and _is_int64(blk.get("available_ms"))
+                    and blk["available_ms"] <= as_of_ms
+                    and type(blk.get("value")) is str
+                    and Decimal(blk["value"]) > 0,
+                    "INVALID_ENVELOPE",
+                    f"atr_v1.{frame} OK value",
+                )
+            else:
+                _require(
+                    type(blk.get("reason")) is str
+                    and bool(blk["reason"])
+                    and blk.get("available_ms") is None
+                    and blk.get("value") is None,
+                    "INVALID_ENVELOPE",
+                    f"atr_v1.{frame} non-OK",
+                )
+
+
 def _validate_envelope_for_publish(envelope: Mapping[str, Any]) -> tuple[str, bytes]:
     _require(isinstance(envelope, Mapping), "INVALID_ENVELOPE", "mapping required")
     env_dict = dict(envelope)
-    _require(set(env_dict) == ENVELOPE_KEYS, "INVALID_ENVELOPE", "exact envelope keys required")
+    env_keys = set(env_dict)
+    _require(
+        env_keys == ENVELOPE_KEYS or env_keys == (ENVELOPE_KEYS | OPTIONAL_ENVELOPE_KEYS),
+        "INVALID_ENVELOPE",
+        "exact envelope keys required",
+    )
     _require(env_dict["schema"] == ENVELOPE_SCHEMA, "INVALID_ENVELOPE", "schema mismatch")
     card_id = _require_sha256(env_dict["card_id"], "card_id")
     _require_sha256(env_dict["card_sha"], "card_sha")
@@ -688,6 +770,14 @@ def _validate_envelope_for_publish(envelope: Mapping[str, Any]) -> tuple[str, by
     )
     computed_ctx_sha = canonical_sha256(ctx_dict)
     _require(hmac.compare_digest(context_sha, computed_ctx_sha), "INVALID_ENVELOPE", "context_sha mismatch")
+    if "extensions" in env_dict:
+        ext_sha = _require_sha256(env_dict["extensions_sha"], "extensions_sha")
+        _validate_envelope_extensions(env_dict["extensions"], ctx_dict)
+        _require(
+            hmac.compare_digest(ext_sha, canonical_sha256(env_dict["extensions"])),
+            "INVALID_ENVELOPE",
+            "extensions_sha mismatch",
+        )
 
     payload = canonical_json_bytes(env_dict)
     _require(len(payload) <= MAX_CONTEXT_BYTES, "ENVELOPE_TOO_LARGE", str(len(payload)))

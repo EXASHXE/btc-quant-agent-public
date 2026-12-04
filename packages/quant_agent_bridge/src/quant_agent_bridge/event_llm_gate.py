@@ -12,7 +12,7 @@ from quant_core.account_context import AccountRiskSnapshotV1, OpenOrderSnapshotV
 from quant_core.event_bus import MAX_COOLDOWN_SECONDS, MAX_DAILY_CALLS, EventBus, advisory_outcome_fields
 from quant_core.monitoring_contracts import AccountContextV1, LockedAccountContextProvider, utc_milliseconds
 from quant_core.opportunity_triage import OpportunityAssessmentV1, validate_opportunity_assessment_v1
-from quant_core.portfolio_risk import PositionSizingV1
+from quant_core.portfolio_risk import OwnerRiskPolicy, PositionSizingV1
 from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GuardianAlertV1
 
 from .advisory_policy import AdvisoryMetadataV1, require_advisory_metadata_binding
@@ -24,9 +24,14 @@ from .event_advisory import (
 )
 from .feishu_card import (
     render_event_advisory, render_event_advisory_v2, render_event_cards, render_event_cards_v2,
-    render_guardian_alert_card,
+    render_guardian_alert_card, render_opportunity_candidate,
 )
 from .opportunity_watchlist import WATCHLIST_DB, OpportunityWatchlist
+from .unified_opportunity_view import (
+    RENDER_MODE_DUAL_CARD,
+    RENDER_MODE_UNIFIED_PREMIUM_V4,
+    RENDER_MODES,
+)
 
 MAX_FRESH_ACCOUNT_MS = 300_000
 
@@ -72,6 +77,7 @@ class EventAdvisoryPolicy:
     fast_model_requested: str | None = None
     strong_model_requested: str | None = None
     native_provider: str | None = None
+    render_mode: Literal["DUAL_CARD", "UNIFIED_PREMIUM_V4"] = RENDER_MODE_DUAL_CARD
 
     def __post_init__(self):
         bounds = (
@@ -85,6 +91,8 @@ class EventAdvisoryPolicy:
         )
         if (type(self.enabled) is not bool or not valid_model(self.model_requested)
                 or self.advisory_version not in ("v1", "v2")
+                or self.render_mode not in RENDER_MODES
+                or (self.render_mode == RENDER_MODE_UNIFIED_PREMIUM_V4 and self.advisory_version != "v2")
                 or (self.native_provider is not None and (
                     self.advisory_version != "v2" or type(self.native_provider) is not str
                     or re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", self.native_provider) is None
@@ -394,6 +402,10 @@ class EventAdvisoryGate:
             if cards is not None:
                 result["card_a"] = cards["card_a"]
                 result["card_b"] = cards["card_b"]
+                if "card_unified" in cards:
+                    result["card_unified"] = cards["card_unified"]
+                if "render_mode" in cards:
+                    result["render_mode"] = cards["render_mode"]
             return result
 
         bound_card = assessment = None
@@ -462,6 +474,17 @@ class EventAdvisoryGate:
         binding_sizing = extra.get("binding_sizing", extra.get("sizing"))
         if binding_sizing is not None and type(binding_sizing) is not PositionSizingV1:
             return finish("REJECTED", "ADVISORY_CONTEXT_INVALID")
+        risk_policy = extra.get("risk_policy")
+        if risk_policy is not None and type(risk_policy) is not OwnerRiskPolicy:
+            return finish("REJECTED", "ADVISORY_CONTEXT_INVALID")
+        atr_4h = extra.get("atr_4h")
+        router_state = extra.get("router_state")
+        if router_state is not None and not isinstance(router_state, dict):
+            return finish("REJECTED", "ADVISORY_CONTEXT_INVALID")
+        exit_fractions = extra.get("exit_fractions")
+        runner_note = extra.get("runner_note")
+        instrument_leverage = extra.get("instrument_leverage")
+        revision = extra.get("revision")
         try:
             require_advisory_metadata_binding(
                 advisory_metadata,
@@ -532,6 +555,41 @@ class EventAdvisoryGate:
             return finish("REJECTED", "ROUTED_ZERO_NO_LLM", tier=tier, tier_reasons=tier_reasons)
         selected_model = policy.model_for_tier(tier)
 
+        def _compose_cards(*, adv, label, now_ms):
+            if policy.render_mode == RENDER_MODE_UNIFIED_PREMIUM_V4:
+                composed = render_opportunity_candidate(
+                    card,
+                    render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4,
+                    market_context=context,
+                    event=event,
+                    advisory=adv,
+                    delivery_label=label,
+                    advisory_metadata=advisory_metadata,
+                    authoritative_policy=extra.get("authoritative_policy"),
+                    sizing=binding_sizing,
+                    assessment=assessment,
+                    risk_policy=risk_policy,
+                    instrument_leverage=instrument_leverage,
+                    atr_4h=atr_4h,
+                    router_state=router_state,
+                    exit_fractions=exit_fractions,
+                    runner_note=runner_note,
+                    revision=revision,
+                    now_ms=now_ms,
+                    expected_policy_version=expected_policy_version,
+                )
+                return {
+                    "render_mode": RENDER_MODE_UNIFIED_PREMIUM_V4,
+                    "card_unified": composed["card_unified"],
+                    "card_a": None,
+                    "card_b": None,
+                }
+            return render_event_cards_v2(
+                card, context, event, advisory=adv, delivery_label=label,
+                advisory_metadata=advisory_metadata, now_ms=now_ms,
+                expected_policy_version=expected_policy_version,
+            )
+
         def fallback_v2(reason, now_ms):
             if not is_proactive_opportunity:
                 return finish("REJECTED", reason, tier=tier, tier_reasons=tier_reasons)
@@ -539,11 +597,7 @@ class EventAdvisoryGate:
                 event, account, tier=tier, model_requested=selected_model, now_ms=now_ms,
             )
             try:
-                fallback_cards = render_event_cards_v2(
-                    card, context, event, advisory=adv, delivery_label=DELIVERY_LABEL_FALLBACK,
-                    advisory_metadata=advisory_metadata, now_ms=now_ms,
-                    expected_policy_version=expected_policy_version,
-                )
+                fallback_cards = _compose_cards(adv=adv, label=DELIVERY_LABEL_FALLBACK, now_ms=now_ms)
             except (KeyError, TypeError, ValueError):
                 return finish("REJECTED", "SOURCE_BINDING")
             return finish(
@@ -572,6 +626,7 @@ class EventAdvisoryGate:
             auth_numbers = build_authoritative_numbers(
                 event, card=card, assessment=model_assessment, account_risk=account_risk,
                 positions=positions, open_orders=open_orders, sizing=sizing,
+                risk_policy=risk_policy, atr_4h=atr_4h, market_context=context,
             )
             prompt = advisory_prompt_v2(
                 event, account, tier=tier, card=card, market_context=context, assessment=model_assessment,
@@ -579,6 +634,7 @@ class EventAdvisoryGate:
                 sizing=sizing, journal_notes=journal_notes, public_only=public_only,
                 advisory_metadata=advisory_metadata, now_ms=now,
                 expected_policy_version=expected_policy_version,
+                risk_policy=risk_policy, atr_4h=atr_4h,
             )
         except (TypeError, ValueError):
             return fallback_v2("ADVISORY_CONTEXT_INVALID", now)
@@ -650,11 +706,7 @@ class EventAdvisoryGate:
                 require_evidence_refs=True, advisory_metadata=advisory_metadata,
                 expected_policy_version=expected_policy_version,
             )
-            verified_cards = render_event_cards_v2(
-                card, context, event, advisory=advisory, delivery_label=DELIVERY_LABEL_VERIFIED,
-                advisory_metadata=advisory_metadata, now_ms=now,
-                expected_policy_version=expected_policy_version,
-            )
+            verified_cards = _compose_cards(adv=advisory, label=DELIVERY_LABEL_VERIFIED, now_ms=now)
         except ValueError:
             return fallback_v2("VERIFIER_REJECTED", now)
         return finish(

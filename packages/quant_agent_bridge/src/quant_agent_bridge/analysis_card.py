@@ -10,7 +10,7 @@ from pathlib import Path
 
 from quant_core.model import digest, encode
 from quant_transport.http_entity import json_body
-from quant_transport.routes import SYMBOLS
+from quant_transport.routes import DAILY_USE_SYMBOLS, SYMBOLS
 
 from .context_reader import _is_owner_private_file, _open_state_dir_fd
 from .hermes_runs_client import DECLARED_SESSION, IDENTITY, RUN_ID, SHA
@@ -59,9 +59,13 @@ def _codes(values):
             and all(isinstance(value, str) and CODE.fullmatch(value) for value in values))
 
 
+SUPPORTED_ANALYSIS_SYMBOLS = frozenset(DAILY_USE_SYMBOLS)
+MAX_OBSERVED_SYMBOLS = len(DAILY_USE_SYMBOLS)
+
+
 def _observed(row):
     if (
-        type(row) is not dict or set(row) != OBSERVED_KEYS or row["symbol"] not in SYMBOLS
+        type(row) is not dict or set(row) != OBSERVED_KEYS or row["symbol"] not in SUPPORTED_ANALYSIS_SYMBOLS
         or row["market_state"] not in STATES or not all(_sha(row[key]) for key in ("card_id", "card_sha", "publication_sha"))
         or any(row[key] is not None and not _sha(row[key]) for key in ("context_sha", "source_sha", "episode_id"))
         or not _positive(row["cutoff_ms"]) or not _positive(row["as_of_ms"]) or row["cutoff_ms"] > row["as_of_ms"]
@@ -93,7 +97,8 @@ def _validate_observation(value):
     if type(value) is not dict or set(value) != {"facts", "events", "missing_symbols"}:
         raise AnalysisCardError("ANALYSIS_OBSERVATION_INVALID")
     facts, events, missing = (value[key] for key in ("facts", "events", "missing_symbols"))
-    if type(facts) is not list or not 1 <= len(facts) <= 3 or type(events) is not list or not 1 <= len(events) <= 24:
+    if (type(facts) is not list or not 1 <= len(facts) <= MAX_OBSERVED_SYMBOLS
+            or type(events) is not list or not 1 <= len(events) <= 24):
         raise AnalysisCardError("ANALYSIS_BATCH_LIMIT")
     symbols = {_observed(fact)["symbol"] for fact in facts}
     if len(symbols) != len(facts) or len({fact["card_id"] for fact in facts}) != len(facts):
@@ -109,7 +114,10 @@ def _validate_observation(value):
         if event["code"] in required_state and states[event["symbol"]] != required_state[event["code"]]:
             raise AnalysisCardError("ANALYSIS_EVENT_FACT_CONFLICT")
         ids.add(event["id"])
-    if type(missing) is not list or len(missing) > 3 or any(item not in set(SYMBOLS) - symbols for item in missing):
+    if (type(missing) is not list or len(missing) > MAX_OBSERVED_SYMBOLS
+            or len(missing) != len(set(missing))
+            or len(symbols) + len(missing) > MAX_OBSERVED_SYMBOLS
+            or any(item not in SUPPORTED_ANALYSIS_SYMBOLS - symbols for item in missing)):
         raise AnalysisCardError("ANALYSIS_MISSING_SYMBOL_INVALID")
     return value
 

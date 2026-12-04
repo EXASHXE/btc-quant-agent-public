@@ -252,3 +252,31 @@ def test_native_reservation_is_atomic_and_ledger_migration_rolls_back_without_re
         assert db.execute("PRAGMA user_version").fetchone()[0] == 2
         assert db.execute("SELECT phase FROM native_runs").fetchone()[0] == "INTENT"
         assert db.execute("SELECT state,bucket FROM jobs WHERE tick=?", (DAY,)).fetchone() == ("MODEL_FAILED", "ORDINARY")
+
+
+def test_five_symbol_universe_plan_scan_and_aggregate_summary_selection(private_state):
+    from quant_agent_bridge.analysis_card import observation
+    from quant_agent_bridge.proactive_analysis import delivery_selection
+    from quant_transport.routes import DAILY_USE_SYMBOLS
+
+    cards = [
+        market(DAY, "NO_SETUP", card_id=f"{i + 1:064x}") | {"symbol": sym, "episode_id": None}
+        for i, sym in enumerate(DAILY_USE_SYMBOLS)
+    ]
+    plan = plan_scan(
+        private_state, previous=[], cards=cards, tick_ms=DAY, summary=True,
+        now_ms=DAY + 18_000, symbols=DAILY_USE_SYMBOLS,
+    )
+    assert [f["symbol"] for f in plan["facts"]] == list(DAILY_USE_SYMBOLS)
+    assert plan["missing_symbols"] == []
+    obs = observation(plan)
+    assert len(obs["facts"]) == 5 and obs["missing_symbols"] == []
+    # Legacy mode selects 5 per-symbol summary cards; aggregate_summary mode omits per-symbol summaries.
+    assert len(delivery_selection(plan, cards, aggregate_summary=False)) == 5
+    assert delivery_selection(plan, cards, aggregate_summary=True) == []
+    # Partial 3-of-5 scan reports missing HYPEUSDT/LINKUSDT accurately.
+    partial_plan = plan_scan(
+        private_state, previous=[], cards=cards[:3], tick_ms=DAY, summary=True,
+        now_ms=DAY + 18_000, symbols=DAILY_USE_SYMBOLS,
+    )
+    assert partial_plan["missing_symbols"] == ["HYPEUSDT", "LINKUSDT"]

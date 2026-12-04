@@ -217,6 +217,8 @@ def _normalize_tp_targets(raw: Any) -> tuple[dict[str, Any], ...]:
     _require(isinstance(raw, (list, tuple)), "TRADE_CONTRACT_INVALID_TP_TARGETS")
     normalized: list[dict[str, Any]] = []
     for idx, item in enumerate(raw):
+        if isinstance(item, str):
+            item = {"price": item}
         _require(isinstance(item, dict), "TRADE_CONTRACT_INVALID_TP_TARGETS", f"tp_targets[{idx}]")
         _require("price" in item, "TRADE_CONTRACT_INVALID_TP_TARGETS", f"tp_targets[{idx}].price")
         entry: dict[str, Any] = {
@@ -318,6 +320,9 @@ class TradeOrderAckLike(Protocol):
 @runtime_checkable
 class TradeTransport(Protocol):
     """Structural protocol for Layer 3 trade execution transport (TRADE-01A / fixture)."""
+
+    @property
+    def mode(self) -> TradeMode: ...
 
     def submit_order(self, request: TradeOrderRequestV1) -> TradeOrderAckLike: ...
 
@@ -461,7 +466,7 @@ class TradeIntentV1:
             target_order_id=payload.get("target_order_id"),
             target_client_order_id=payload.get("target_client_order_id"),
             existing_protection_order_ids=tuple(payload.get("existing_protection_order_ids", ())),
-            reduce_only=bool(payload.get("reduce_only", False)),
+            reduce_only=payload.get("reduce_only", False),
         )
 
 

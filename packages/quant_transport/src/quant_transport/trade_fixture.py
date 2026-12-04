@@ -32,7 +32,7 @@ def _positive(value: Decimal | str | int | None) -> Decimal:
     return number
 
 
-def _valid_identity(symbol: str, client_order_id: str) -> bool:
+def _valid_identity(symbol: str, client_order_id: str | None) -> bool:
     return is_symbol(symbol) and type(client_order_id) is str and bool(_CLIENT_ID.fullmatch(client_order_id))
 
 
@@ -124,11 +124,14 @@ class FixtureExchange:
                 )
             return ack
 
-    def query(self, symbol: str, client_order_id: str, *, is_algo: bool = False) -> TradeOrderAckV1:
+    def query(
+        self, symbol: str, client_order_id: str | None = None, *,
+        is_algo: bool = False, exchange_order_id: str | None = None,
+    ) -> TradeOrderAckV1:
         order_route("GET", is_algo=is_algo)
         with self._lock:
-            order = self._lookup(symbol, client_order_id, is_algo)
-            return order.ack if order is not None else _rejected(client_order_id, "ORDER_NOT_FOUND")
+            order = self._lookup(symbol, client_order_id, is_algo, exchange_order_id)
+            return order.ack if order is not None else _rejected(client_order_id or "", "ORDER_NOT_FOUND")
 
     def amend(self, request: TradeOrderRequestV1) -> TradeOrderAckV1:
         order_route("PUT", is_algo=request.is_algo)
@@ -142,24 +145,46 @@ class FixtureExchange:
             order = self._lookup(request.symbol, client_id, False)
             if order is None:
                 return _rejected(client_id, "ORDER_NOT_FOUND")
-            if order.ack.status not in _ACTIVE or order.request.order_type != "LIMIT":
-                return _rejected(client_id, "ORDER_NOT_AMENDABLE")
-            if replace(order.request, quantity=request.quantity, price=request.price) != request:
-                return _rejected(client_id, "AMEND_FIELDS_FORBIDDEN")
-            remaining = request.quantity - order.ack.executed_qty
-            if remaining <= 0:
-                return _rejected(client_id, "AMEND_QUANTITY_TOO_SMALL")
-            if request.reduce_only and remaining > self._reducible(request):
-                return _rejected(client_id, "REDUCE_ONLY_VIOLATION")
-            order.request = request
-            return order.ack
+            return self._amend(order, request)
 
-    def cancel(self, symbol: str, client_order_id: str, *, is_algo: bool = False) -> TradeOrderAckV1:
+    def amend_order(
+        self, symbol: str, *, client_order_id: str | None, exchange_order_id: str | None,
+        side: str, quantity: str, price: str,
+    ) -> TradeOrderAckV1:
+        order_route("PUT", is_algo=False)
+        with self._lock, localcontext(_ARITHMETIC):
+            order = self._lookup(symbol, client_order_id, False, exchange_order_id)
+            if order is None:
+                return _rejected(client_order_id or "", "ORDER_NOT_FOUND")
+            try:
+                request = _normalize(replace(order.request, side=side, quantity=quantity, price=price))
+            except (TypeError, ValueError) as error:
+                return _rejected(order.request.client_order_id, str(error))
+            return self._amend(order, request)
+
+    def _amend(self, order: _Order, request: TradeOrderRequestV1) -> TradeOrderAckV1:
+        client_id = request.client_order_id
+        if order.ack.status not in _ACTIVE or order.request.order_type != "LIMIT":
+            return _rejected(client_id, "ORDER_NOT_AMENDABLE")
+        if replace(order.request, quantity=request.quantity, price=request.price) != request:
+            return _rejected(client_id, "AMEND_FIELDS_FORBIDDEN")
+        remaining = request.quantity - order.ack.executed_qty
+        if remaining <= 0:
+            return _rejected(client_id, "AMEND_QUANTITY_TOO_SMALL")
+        if request.reduce_only and remaining > self._reducible(request):
+            return _rejected(client_id, "REDUCE_ONLY_VIOLATION")
+        order.request = request
+        return order.ack
+
+    def cancel(
+        self, symbol: str, client_order_id: str | None = None, *,
+        is_algo: bool = False, exchange_order_id: str | None = None,
+    ) -> TradeOrderAckV1:
         order_route("DELETE", is_algo=is_algo)
         with self._lock:
-            order = self._lookup(symbol, client_order_id, is_algo)
+            order = self._lookup(symbol, client_order_id, is_algo, exchange_order_id)
             if order is None:
-                return _rejected(client_order_id, "ORDER_NOT_FOUND")
+                return _rejected(client_order_id or "", "ORDER_NOT_FOUND")
             if order.ack.status in _ACTIVE:
                 order.ack = replace(order.ack, status=TradeOrderState.CANCELED)
             return order.ack
@@ -230,11 +255,19 @@ class FixtureExchange:
             )
             return order.ack
 
-    def _lookup(self, symbol: str, client_order_id: str, is_algo: bool) -> _Order | None:
-        if not _valid_identity(symbol, client_order_id):
+    def _lookup(
+        self, symbol: str, client_order_id: str | None, is_algo: bool,
+        exchange_order_id: str | None = None,
+    ) -> _Order | None:
+        if client_order_id is None and exchange_order_id is not None:
+            order = next((row for row in self._orders.values()
+                          if row.ack.exchange_order_id == exchange_order_id), None)
+        elif _valid_identity(symbol, client_order_id):
+            order = self._orders.get(client_order_id)
+        else:
             return None
-        order = self._orders.get(client_order_id)
-        if order is not None and order.request.symbol == symbol and order.request.is_algo is is_algo:
+        if (order is not None and order.request.symbol == symbol and order.request.is_algo is is_algo
+                and (exchange_order_id is None or order.ack.exchange_order_id == exchange_order_id)):
             return order
         return None
 

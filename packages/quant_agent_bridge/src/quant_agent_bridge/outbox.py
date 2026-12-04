@@ -1,6 +1,7 @@
 """Durable append-only delivery outcomes with one send attempt per delivery key."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import os
 from pathlib import Path
 from typing import NamedTuple
@@ -14,8 +15,18 @@ from quant_transport.budget import secure_database
 from .facade import BridgeError, CONTRACT_ID
 
 APP_ID = 0x51424F58
+CARD_UPDATES_APP_ID = 0x51425550
+SUMMARY_DELIVERY_APP_ID = 0x5142534D
 OUTBOX_NAME = "bridge_outbox.sqlite"
 READY_NAME = "bridge_outbox_ready.sqlite"
+CARD_UPDATES_NAME = "bridge_card_updates.sqlite"
+SUMMARY_DELIVERY_NAME = "bridge_summary_deliveries.sqlite"
+CARD_UPDATE_TERMINAL_STATUSES = frozenset({"INVALID", "EXPIRED", "SUPERSEDED"})
+CARD_UPDATE_LIFECYCLE_STATUSES = frozenset(
+    {"WATCH", "EXECUTABLE", "NO_SETUP", "INVALID", "EXPIRED", "SUPERSEDED"}
+)
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_ENTITY_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 SCHEMA = """
 CREATE TABLE delivery_events (
     seq INTEGER PRIMARY KEY,
@@ -178,3 +189,786 @@ class Outbox:
                 raise BridgeError("OUTBOX_DELIVERY_NOT_AMBIGUOUS")
             self._append(db, key, "PROVIDER_ACK", message_id)
             return {"status": "SENT", "card_id": key.card_id, "message_id": message_id}
+
+    def card_updates(self) -> "CardUpdateOutbox":
+        """Return the isolated append-only card-update outbox in the same state directory."""
+        return CardUpdateOutbox(self.path.parent)
+
+    def summary_deliveries(self) -> "SummaryDeliveryOutbox":
+        """Return the isolated append-only 4H market-summary ledger in the same state directory."""
+        return SummaryDeliveryOutbox(self.path.parent)
+
+
+CARD_UPDATES_SCHEMA = (
+    """CREATE TABLE card_message_anchors (
+        original_message_id TEXT PRIMARY KEY,
+        receive_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL,
+        created_ms INTEGER NOT NULL
+    ) WITHOUT ROWID""",
+    """CREATE TABLE card_update_events (
+        seq INTEGER PRIMARY KEY,
+        original_message_id TEXT NOT NULL REFERENCES card_message_anchors(original_message_id),
+        receive_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL,
+        candidate_id TEXT NOT NULL,
+        source_publication_sha256 TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK(revision >= 1),
+        lifecycle_status TEXT NOT NULL CHECK(lifecycle_status IN ('WATCH','EXECUTABLE','NO_SETUP','INVALID','EXPIRED','SUPERSEDED')),
+        is_terminal INTEGER NOT NULL CHECK(is_terminal IN (0, 1)),
+        payload_digest TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('ATTEMPTED','PROVIDER_ACK','FAILED','UNKNOWN_UPDATE')),
+        time_ms INTEGER NOT NULL,
+        UNIQUE(original_message_id, revision, state)
+    )""",
+    "CREATE INDEX card_update_msg_rev ON card_update_events(original_message_id, revision, seq)",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CardUpdateKey:
+    """Identity binding one card revision update to an original Feishu message."""
+
+    original_message_id: str
+    receive_id: str
+    episode_id: str
+    candidate_id: str
+    source_publication_sha256: str
+    revision: int
+    lifecycle_status: str
+    payload_digest: str
+
+    def __post_init__(self):
+        if (
+            type(self.original_message_id) is not str
+            or MESSAGE_ID.fullmatch(self.original_message_id) is None
+            or type(self.receive_id) is not str
+            or MESSAGE_ID.fullmatch(self.receive_id) is None
+            or type(self.episode_id) is not str
+            or _ENTITY_ID.fullmatch(self.episode_id) is None
+            or type(self.candidate_id) is not str
+            or _ENTITY_ID.fullmatch(self.candidate_id) is None
+            or type(self.source_publication_sha256) is not str
+            or _SHA256.fullmatch(self.source_publication_sha256) is None
+            or type(self.revision) is not int
+            or self.revision < 1
+            or type(self.lifecycle_status) is not str
+            or self.lifecycle_status not in CARD_UPDATE_LIFECYCLE_STATUSES
+            or type(self.payload_digest) is not str
+            or _SHA256.fullmatch(self.payload_digest) is None
+        ):
+            raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+
+    @property
+    def is_terminal(self) -> bool:
+        return self.lifecycle_status in CARD_UPDATE_TERMINAL_STATUSES
+
+    def update_uuid(self) -> str:
+        return "qv13u-" + digest(
+            [
+                CONTRACT_ID,
+                "FEISHU_CARD_UPDATE_V1",
+                self.original_message_id,
+                self.receive_id,
+                self.episode_id,
+                self.candidate_id,
+                self.source_publication_sha256,
+                self.revision,
+                self.lifecycle_status,
+                self.payload_digest,
+            ]
+        )[:36]
+
+
+class CardUpdateOutbox:
+    """Isolated append-only revision ledger for original-message card updates.
+
+    Enforces:
+    - immutable (original_message_id -> receive_id, episode_id) anchor binding,
+    - strictly monotonic revision numbers per original message,
+    - fail-closed rejection of stale revisions, revision payload conflicts, and
+      terminal resurrection (INVALID / EXPIRED / SUPERSEDED -> active),
+    - explicit PROVIDER_ACK / FAILED / UNKNOWN_UPDATE (ambiguous) preservation
+      with zero uncontrolled automatic resends.
+    """
+
+    def __init__(self, state):
+        self.path = Path(state).absolute() / CARD_UPDATES_NAME
+        secure_database(self.path)
+        with self._connection(write=True) as db:
+            identity = db.execute("PRAGMA application_id").fetchone()[0]
+            if identity == 0:
+                if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+                    raise BridgeError("OUTBOX_WRONG_SCHEMA")
+                for stmt in CARD_UPDATES_SCHEMA:
+                    db.execute(stmt)
+                for table in ("card_message_anchors", "card_update_events"):
+                    for op in ("UPDATE", "DELETE"):
+                        db.execute(
+                            f"CREATE TRIGGER no_{op.lower()}_{table} BEFORE {op} ON {table} "
+                            "BEGIN SELECT RAISE(ABORT,'OUTBOX_APPEND_ONLY'); END"
+                        )
+                db.execute(f"PRAGMA application_id={CARD_UPDATES_APP_ID}")
+                db.execute("PRAGMA user_version=1")
+            elif identity != CARD_UPDATES_APP_ID or db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise BridgeError("OUTBOX_WRONG_SCHEMA")
+
+    @contextmanager
+    def _connection(self, *, write=False):
+        mode = "rw" if write else "ro"
+        db = sqlite3.connect(self.path.as_uri() + f"?mode={mode}", uri=True, timeout=3)
+        try:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA trusted_schema=OFF")
+            if write:
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("BEGIN IMMEDIATE")
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    @staticmethod
+    def _exact_rows(db, key: CardUpdateKey):
+        return db.execute(
+            "SELECT * FROM card_update_events WHERE original_message_id=? AND revision=? ORDER BY seq DESC",
+            (key.original_message_id, key.revision),
+        ).fetchall()
+
+    @staticmethod
+    def _matches_key(row, key: CardUpdateKey) -> bool:
+        return (
+            row["receive_id"] == key.receive_id
+            and row["episode_id"] == key.episode_id
+            and row["candidate_id"] == key.candidate_id
+            and row["source_publication_sha256"] == key.source_publication_sha256
+            and row["lifecycle_status"] == key.lifecycle_status
+            and row["payload_digest"] == key.payload_digest
+        )
+
+    @staticmethod
+    def _format_result(key: CardUpdateKey, state: str, *, fresh_ack: bool = False) -> dict:
+        base = {
+            "original_message_id": key.original_message_id,
+            "episode_id": key.episode_id,
+            "candidate_id": key.candidate_id,
+            "source_publication_sha256": key.source_publication_sha256,
+            "revision": key.revision,
+            "lifecycle_status": key.lifecycle_status,
+        }
+        if state == "PROVIDER_ACK":
+            return base | {
+                "status": "UPDATED" if fresh_ack else "ALREADY_UPDATED",
+                "update_status": "UPDATED",
+                "confirmation_status": "PROVIDER_ACK",
+            }
+        if state in ("ATTEMPTED", "UNKNOWN_UPDATE"):
+            return base | {
+                "status": "UNKNOWN_UPDATE",
+                "update_status": "NOT_CONFIRMED",
+                "confirmation_status": "AMBIGUOUS",
+            }
+        return base | {
+            "status": "FAILED",
+            "update_status": "FAILED",
+            "confirmation_status": "REJECTED",
+        }
+
+    def prior_result(self, key: CardUpdateKey) -> dict | None:
+        if type(key) is not CardUpdateKey:
+            raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        with self._connection() as db:
+            rows = self._exact_rows(db, key)
+            if not rows:
+                return None
+            latest = rows[0]
+            if not self._matches_key(latest, key):
+                raise BridgeError("CARD_UPDATE_REVISION_CONFLICT")
+            return self._format_result(key, latest["state"])
+
+    def update_state(self, key: CardUpdateKey) -> str:
+        if type(key) is not CardUpdateKey:
+            raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        with self._connection() as db:
+            rows = self._exact_rows(db, key)
+            if not rows:
+                return "NOT_UPDATED"
+            latest = rows[0]
+            if not self._matches_key(latest, key):
+                raise BridgeError("CARD_UPDATE_REVISION_CONFLICT")
+            return {
+                "PROVIDER_ACK": "UPDATED",
+                "FAILED": "FAILED",
+                "ATTEMPTED": "AMBIGUOUS",
+                "UNKNOWN_UPDATE": "AMBIGUOUS",
+            }[latest["state"]]
+
+    def current_status(self, original_message_id: str) -> dict | None:
+        if type(original_message_id) is not str or MESSAGE_ID.fullmatch(original_message_id) is None:
+            raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        with self._connection() as db:
+            anchor = db.execute(
+                "SELECT * FROM card_message_anchors WHERE original_message_id=?",
+                (original_message_id,),
+            ).fetchone()
+            if anchor is None:
+                return None
+            latest = db.execute(
+                "SELECT * FROM card_update_events WHERE original_message_id=? ORDER BY revision DESC, seq DESC LIMIT 1",
+                (original_message_id,),
+            ).fetchone()
+            return {
+                "original_message_id": anchor["original_message_id"],
+                "receive_id": anchor["receive_id"],
+                "episode_id": anchor["episode_id"],
+                "current_revision": latest["revision"] if latest else 0,
+                "candidate_id": latest["candidate_id"] if latest else None,
+                "source_publication_sha256": latest["source_publication_sha256"] if latest else None,
+                "lifecycle_status": latest["lifecycle_status"] if latest else None,
+                "is_terminal": bool(latest["is_terminal"]) if latest else False,
+                "state": latest["state"] if latest else None,
+            }
+
+    def episode_latest_status(self, *, receive_id: str, episode_id: str) -> dict | None:
+        """Return latest anchored message status for (receive_id, episode_id), or None."""
+        if (
+            type(receive_id) is not str
+            or MESSAGE_ID.fullmatch(receive_id) is None
+            or type(episode_id) is not str
+            or _ENTITY_ID.fullmatch(episode_id) is None
+        ):
+            raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        with self._connection() as db:
+            row = db.execute(
+                "SELECT * FROM card_update_events WHERE receive_id=? AND episode_id=? "
+                "ORDER BY revision DESC, seq DESC LIMIT 1",
+                (receive_id, episode_id),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "original_message_id": row["original_message_id"],
+                "receive_id": row["receive_id"],
+                "episode_id": row["episode_id"],
+                "current_revision": row["revision"],
+                "candidate_id": row["candidate_id"],
+                "source_publication_sha256": row["source_publication_sha256"],
+                "lifecycle_status": row["lifecycle_status"],
+                "is_terminal": bool(row["is_terminal"]),
+                "state": row["state"],
+            }
+
+    def record_initial_delivery(self, key: CardUpdateKey, *, state: str = "PROVIDER_ACK") -> dict:
+        """Idempotently record the original Feishu message anchor and initial revision=1 state."""
+        if type(key) is not CardUpdateKey or key.revision != 1:
+            raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        if state not in ("PROVIDER_ACK", "FAILED", "UNKNOWN_UPDATE"):
+            raise BridgeError("OUTBOX_ACK_INVALID")
+        now_ms = time.time_ns() // 1_000_000
+        with self._connection(write=True) as db:
+            anchor = db.execute(
+                "SELECT receive_id, episode_id FROM card_message_anchors WHERE original_message_id=?",
+                (key.original_message_id,),
+            ).fetchone()
+            if anchor is not None and (anchor["receive_id"], anchor["episode_id"]) != (key.receive_id, key.episode_id):
+                raise BridgeError("CARD_UPDATE_IDENTITY_MISMATCH")
+            same_rev = self._exact_rows(db, key)
+            if same_rev:
+                latest_same = same_rev[0]
+                if not self._matches_key(latest_same, key):
+                    raise BridgeError("CARD_UPDATE_REVISION_CONFLICT")
+                return self._format_result(key, latest_same["state"])
+            if anchor is None:
+                db.execute(
+                    "INSERT INTO card_message_anchors(original_message_id, receive_id, episode_id, created_ms) "
+                    "VALUES (?,?,?,?)",
+                    (key.original_message_id, key.receive_id, key.episode_id, now_ms),
+                )
+            db.execute(
+                "INSERT INTO card_update_events("
+                "original_message_id, receive_id, episode_id, candidate_id, source_publication_sha256, "
+                "revision, lifecycle_status, is_terminal, payload_digest, state, time_ms"
+                ") VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    key.original_message_id,
+                    key.receive_id,
+                    key.episode_id,
+                    key.candidate_id,
+                    key.source_publication_sha256,
+                    key.revision,
+                    key.lifecycle_status,
+                    int(key.is_terminal),
+                    key.payload_digest,
+                    state,
+                    now_ms,
+                ),
+            )
+        return self._format_result(key, state, fresh_ack=(state == "PROVIDER_ACK"))
+
+    def claim(self, key: CardUpdateKey) -> dict | None:
+        if type(key) is not CardUpdateKey:
+            raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        now_ms = time.time_ns() // 1_000_000
+        with self._connection(write=True) as db:
+            anchor = db.execute(
+                "SELECT receive_id, episode_id FROM card_message_anchors WHERE original_message_id=?",
+                (key.original_message_id,),
+            ).fetchone()
+            if anchor is not None and (anchor["receive_id"], anchor["episode_id"]) != (key.receive_id, key.episode_id):
+                raise BridgeError("CARD_UPDATE_IDENTITY_MISMATCH")
+
+            # Exact revision idempotency / conflict check
+            same_rev = self._exact_rows(db, key)
+            if same_rev:
+                latest_same = same_rev[0]
+                if not self._matches_key(latest_same, key):
+                    raise BridgeError("CARD_UPDATE_REVISION_CONFLICT")
+                return self._format_result(key, latest_same["state"])
+
+            # Terminal resurrection & monotonic revision check across prior revisions
+            terminal_row = db.execute(
+                "SELECT revision, state FROM card_update_events "
+                "WHERE original_message_id=? AND is_terminal=1 ORDER BY revision DESC, seq DESC LIMIT 1",
+                (key.original_message_id,),
+            ).fetchone()
+            if terminal_row is not None:
+                if not key.is_terminal:
+                    raise BridgeError("CARD_UPDATE_TERMINAL_RESURRECTION")
+                if terminal_row["state"] == "PROVIDER_ACK":
+                    raise BridgeError("CARD_UPDATE_ALREADY_TERMINAL")
+
+            latest = db.execute(
+                "SELECT revision, state FROM card_update_events "
+                "WHERE original_message_id=? ORDER BY revision DESC, seq DESC LIMIT 1",
+                (key.original_message_id,),
+            ).fetchone()
+            if latest is not None:
+                if key.revision <= latest["revision"]:
+                    raise BridgeError("CARD_UPDATE_STALE_REVISION")
+                if latest["state"] in ("ATTEMPTED", "UNKNOWN_UPDATE"):
+                    raise BridgeError("CARD_UPDATE_PRIOR_AMBIGUOUS")
+
+            if anchor is None:
+                db.execute(
+                    "INSERT INTO card_message_anchors(original_message_id, receive_id, episode_id, created_ms) "
+                    "VALUES (?,?,?,?)",
+                    (key.original_message_id, key.receive_id, key.episode_id, now_ms),
+                )
+            db.execute(
+                "INSERT INTO card_update_events("
+                "original_message_id, receive_id, episode_id, candidate_id, source_publication_sha256, "
+                "revision, lifecycle_status, is_terminal, payload_digest, state, time_ms"
+                ") VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    key.original_message_id,
+                    key.receive_id,
+                    key.episode_id,
+                    key.candidate_id,
+                    key.source_publication_sha256,
+                    key.revision,
+                    key.lifecycle_status,
+                    int(key.is_terminal),
+                    key.payload_digest,
+                    "ATTEMPTED",
+                    now_ms,
+                ),
+            )
+            return None
+
+    def finish(self, key: CardUpdateKey, state: str) -> dict:
+        if type(key) is not CardUpdateKey:
+            raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        if state not in ("PROVIDER_ACK", "FAILED", "UNKNOWN_UPDATE"):
+            raise BridgeError("OUTBOX_ACK_INVALID")
+        now_ms = time.time_ns() // 1_000_000
+        with self._connection(write=True) as db:
+            rows = self._exact_rows(db, key)
+            if not rows:
+                raise BridgeError("OUTBOX_ATTEMPT_NOT_OPEN")
+            latest = rows[0]
+            if not self._matches_key(latest, key):
+                raise BridgeError("CARD_UPDATE_REVISION_CONFLICT")
+            if latest["state"] == "PROVIDER_ACK":
+                return self._format_result(key, "PROVIDER_ACK")
+            if latest["state"] != "ATTEMPTED":
+                raise BridgeError("OUTBOX_ATTEMPT_NOT_OPEN")
+            db.execute(
+                "INSERT INTO card_update_events("
+                "original_message_id, receive_id, episode_id, candidate_id, source_publication_sha256, "
+                "revision, lifecycle_status, is_terminal, payload_digest, state, time_ms"
+                ") VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    key.original_message_id,
+                    key.receive_id,
+                    key.episode_id,
+                    key.candidate_id,
+                    key.source_publication_sha256,
+                    key.revision,
+                    key.lifecycle_status,
+                    int(key.is_terminal),
+                    key.payload_digest,
+                    state,
+                    now_ms,
+                ),
+            )
+        return self._format_result(key, state, fresh_ack=(state == "PROVIDER_ACK"))
+
+    def acknowledge_reconciled(self, key: CardUpdateKey) -> dict:
+        """Record an independently verified provider ACK for an ambiguous card update."""
+        if type(key) is not CardUpdateKey:
+            raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        now_ms = time.time_ns() // 1_000_000
+        with self._connection(write=True) as db:
+            rows = self._exact_rows(db, key)
+            if not rows:
+                raise BridgeError("OUTBOX_DELIVERY_NOT_AMBIGUOUS")
+            latest = rows[0]
+            if not self._matches_key(latest, key):
+                raise BridgeError("CARD_UPDATE_REVISION_CONFLICT")
+            if latest["state"] == "PROVIDER_ACK":
+                return self._format_result(key, "PROVIDER_ACK")
+            if latest["state"] not in ("ATTEMPTED", "UNKNOWN_UPDATE"):
+                raise BridgeError("OUTBOX_DELIVERY_NOT_AMBIGUOUS")
+            db.execute(
+                "INSERT INTO card_update_events("
+                "original_message_id, receive_id, episode_id, candidate_id, source_publication_sha256, "
+                "revision, lifecycle_status, is_terminal, payload_digest, state, time_ms"
+                ") VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    key.original_message_id,
+                    key.receive_id,
+                    key.episode_id,
+                    key.candidate_id,
+                    key.source_publication_sha256,
+                    key.revision,
+                    key.lifecycle_status,
+                    int(key.is_terminal),
+                    key.payload_digest,
+                    "PROVIDER_ACK",
+                    now_ms,
+                ),
+            )
+        return self._format_result(key, "PROVIDER_ACK", fresh_ack=True)
+
+
+SUMMARY_DELIVERY_SCHEMA = (
+    """CREATE TABLE summary_slots (
+        receive_id TEXT NOT NULL,
+        tick_ms INTEGER NOT NULL CHECK(tick_ms > 0 AND tick_ms % 14400000 = 0),
+        config_sha256 TEXT NOT NULL,
+        source_publication_sha256 TEXT NOT NULL,
+        summary_id TEXT NOT NULL,
+        universe_digest TEXT NOT NULL,
+        payload_digest TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        PRIMARY KEY(receive_id, tick_ms, config_sha256)
+    ) WITHOUT ROWID""",
+    """CREATE TABLE summary_delivery_events (
+        seq INTEGER PRIMARY KEY,
+        receive_id TEXT NOT NULL,
+        tick_ms INTEGER NOT NULL,
+        config_sha256 TEXT NOT NULL,
+        source_publication_sha256 TEXT NOT NULL,
+        summary_id TEXT NOT NULL,
+        payload_digest TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('ATTEMPTED','PROVIDER_ACK','FAILED','UNKNOWN_DELIVERY')),
+        time_ms INTEGER NOT NULL,
+        message_id TEXT,
+        UNIQUE(receive_id, tick_ms, config_sha256, state),
+        CHECK ((state = 'PROVIDER_ACK') = (message_id IS NOT NULL)),
+        FOREIGN KEY(receive_id, tick_ms, config_sha256)
+            REFERENCES summary_slots(receive_id, tick_ms, config_sha256)
+    )""",
+    "CREATE INDEX summary_delivery_slot ON summary_delivery_events(receive_id, tick_ms, config_sha256, seq)",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryDeliveryKey:
+    """At-most-one identity for one 4H all-symbol summary bound to destination, tick, config, and publication."""
+
+    receive_id: str
+    tick_ms: int
+    config_sha256: str
+    source_publication_sha256: str
+    summary_id: str
+    universe_digest: str
+    payload_digest: str
+
+    def __post_init__(self):
+        if (
+            type(self.receive_id) is not str
+            or MESSAGE_ID.fullmatch(self.receive_id) is None
+            or type(self.tick_ms) is not int
+            or self.tick_ms <= 0
+            or self.tick_ms % 14_400_000 != 0
+            or any(
+                type(val) is not str or _SHA256.fullmatch(val) is None
+                for val in (
+                    self.config_sha256,
+                    self.source_publication_sha256,
+                    self.summary_id,
+                    self.universe_digest,
+                    self.payload_digest,
+                )
+            )
+        ):
+            raise BridgeError("SUMMARY_DELIVERY_IDENTITY_INVALID")
+
+    def provider_uuid(self) -> str:
+        return "qv13s-" + digest(
+            [
+                CONTRACT_ID,
+                "FEISHU_MARKET_SUMMARY_V4",
+                self.receive_id,
+                self.tick_ms,
+                self.config_sha256,
+                self.source_publication_sha256,
+                self.summary_id,
+                self.payload_digest,
+            ]
+        )[:36]
+
+
+class SummaryDeliveryOutbox:
+    """Isolated append-only ledger enforcing at-most-one 4H summary delivery per (destination, tick, config)."""
+
+    def __init__(self, state):
+        self.path = Path(state).absolute() / SUMMARY_DELIVERY_NAME
+        secure_database(self.path)
+        with self._connection(write=True) as db:
+            identity = db.execute("PRAGMA application_id").fetchone()[0]
+            if identity == 0:
+                if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+                    raise BridgeError("OUTBOX_WRONG_SCHEMA")
+                for stmt in SUMMARY_DELIVERY_SCHEMA:
+                    db.execute(stmt)
+                for table in ("summary_slots", "summary_delivery_events"):
+                    for op in ("UPDATE", "DELETE"):
+                        db.execute(
+                            f"CREATE TRIGGER no_{op.lower()}_{table} BEFORE {op} ON {table} "
+                            "BEGIN SELECT RAISE(ABORT,'OUTBOX_APPEND_ONLY'); END"
+                        )
+                db.execute(f"PRAGMA application_id={SUMMARY_DELIVERY_APP_ID}")
+                db.execute("PRAGMA user_version=1")
+            elif identity != SUMMARY_DELIVERY_APP_ID or db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise BridgeError("OUTBOX_WRONG_SCHEMA")
+
+    @contextmanager
+    def _connection(self, *, write=False):
+        mode = "rw" if write else "ro"
+        db = sqlite3.connect(self.path.as_uri() + f"?mode={mode}", uri=True, timeout=3)
+        try:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA trusted_schema=OFF")
+            if write:
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("BEGIN IMMEDIATE")
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    @staticmethod
+    def _slot_row(db, key: SummaryDeliveryKey):
+        return db.execute(
+            "SELECT * FROM summary_slots WHERE receive_id=? AND tick_ms=? AND config_sha256=?",
+            (key.receive_id, key.tick_ms, key.config_sha256),
+        ).fetchone()
+
+    @staticmethod
+    def _matches_slot(slot, key: SummaryDeliveryKey) -> bool:
+        return (
+            slot["source_publication_sha256"] == key.source_publication_sha256
+            and slot["summary_id"] == key.summary_id
+            and slot["universe_digest"] == key.universe_digest
+            and slot["payload_digest"] == key.payload_digest
+        )
+
+    @staticmethod
+    def _last_event(db, key: SummaryDeliveryKey):
+        return db.execute(
+            "SELECT state, message_id FROM summary_delivery_events "
+            "WHERE receive_id=? AND tick_ms=? AND config_sha256=? ORDER BY seq DESC LIMIT 1",
+            (key.receive_id, key.tick_ms, key.config_sha256),
+        ).fetchone()
+
+    @staticmethod
+    def _format_result(key: SummaryDeliveryKey, state: str, message_id: str | None = None, *, fresh_ack: bool = False) -> dict:
+        base = {
+            "summary_id": key.summary_id,
+            "tick_ms": key.tick_ms,
+            "source_publication_sha256": key.source_publication_sha256,
+        }
+        if state == "PROVIDER_ACK":
+            return base | {
+                "status": "SENT" if fresh_ack else "ALREADY_SENT",
+                "delivery_status": "SENT",
+                "message_id": message_id,
+            }
+        if state in ("ATTEMPTED", "UNKNOWN_DELIVERY"):
+            return base | {
+                "status": "UNKNOWN_DELIVERY",
+                "delivery_status": "AMBIGUOUS",
+                "confirmation_status": "AMBIGUOUS",
+            }
+        return base | {"status": "FAILED", "delivery_status": "NOT_SENT"}
+
+    def prior_result(self, key: SummaryDeliveryKey) -> dict | None:
+        if type(key) is not SummaryDeliveryKey:
+            raise BridgeError("SUMMARY_DELIVERY_IDENTITY_INVALID")
+        with self._connection() as db:
+            slot = self._slot_row(db, key)
+            if slot is None:
+                return None
+            if not self._matches_slot(slot, key):
+                raise BridgeError("SUMMARY_DELIVERY_SLOT_CONFLICT")
+            last = self._last_event(db, key)
+            if last is None:
+                return None
+            return self._format_result(key, last["state"], last["message_id"])
+
+    def delivery_state(self, key: SummaryDeliveryKey) -> str:
+        if type(key) is not SummaryDeliveryKey:
+            raise BridgeError("SUMMARY_DELIVERY_IDENTITY_INVALID")
+        with self._connection() as db:
+            slot = self._slot_row(db, key)
+            if slot is None:
+                return "NOT_SENT"
+            if not self._matches_slot(slot, key):
+                raise BridgeError("SUMMARY_DELIVERY_SLOT_CONFLICT")
+            last = self._last_event(db, key)
+            if last is None:
+                return "NOT_SENT"
+            return {
+                "PROVIDER_ACK": "SENT",
+                "FAILED": "NOT_SENT",
+                "ATTEMPTED": "AMBIGUOUS",
+                "UNKNOWN_DELIVERY": "AMBIGUOUS",
+            }[last["state"]]
+
+    def claim(self, key: SummaryDeliveryKey) -> dict | None:
+        if type(key) is not SummaryDeliveryKey:
+            raise BridgeError("SUMMARY_DELIVERY_IDENTITY_INVALID")
+        now_ms = time.time_ns() // 1_000_000
+        with self._connection(write=True) as db:
+            slot = self._slot_row(db, key)
+            if slot is not None:
+                if not self._matches_slot(slot, key):
+                    raise BridgeError("SUMMARY_DELIVERY_SLOT_CONFLICT")
+                last = self._last_event(db, key)
+                if last is not None:
+                    return self._format_result(key, last["state"], last["message_id"])
+            else:
+                db.execute(
+                    "INSERT INTO summary_slots("
+                    "receive_id, tick_ms, config_sha256, source_publication_sha256, "
+                    "summary_id, universe_digest, payload_digest, created_ms"
+                    ") VALUES (?,?,?,?,?,?,?,?)",
+                    (
+                        key.receive_id,
+                        key.tick_ms,
+                        key.config_sha256,
+                        key.source_publication_sha256,
+                        key.summary_id,
+                        key.universe_digest,
+                        key.payload_digest,
+                        now_ms,
+                    ),
+                )
+            db.execute(
+                "INSERT INTO summary_delivery_events("
+                "receive_id, tick_ms, config_sha256, source_publication_sha256, "
+                "summary_id, payload_digest, state, time_ms, message_id"
+                ") VALUES (?,?,?,?,?,?,?,?,NULL)",
+                (
+                    key.receive_id,
+                    key.tick_ms,
+                    key.config_sha256,
+                    key.source_publication_sha256,
+                    key.summary_id,
+                    key.payload_digest,
+                    "ATTEMPTED",
+                    now_ms,
+                ),
+            )
+            return None
+
+    def finish(self, key: SummaryDeliveryKey, state: str, message_id: str | None = None) -> dict:
+        if type(key) is not SummaryDeliveryKey:
+            raise BridgeError("SUMMARY_DELIVERY_IDENTITY_INVALID")
+        if (
+            state not in ("PROVIDER_ACK", "FAILED", "UNKNOWN_DELIVERY")
+            or (state == "PROVIDER_ACK" and (type(message_id) is not str or MESSAGE_ID.fullmatch(message_id) is None))
+            or (state != "PROVIDER_ACK" and message_id is not None)
+        ):
+            raise BridgeError("OUTBOX_ACK_INVALID")
+        now_ms = time.time_ns() // 1_000_000
+        with self._connection(write=True) as db:
+            slot = self._slot_row(db, key)
+            if slot is None:
+                raise BridgeError("OUTBOX_ATTEMPT_NOT_OPEN")
+            if not self._matches_slot(slot, key):
+                raise BridgeError("SUMMARY_DELIVERY_SLOT_CONFLICT")
+            last = self._last_event(db, key)
+            if last is not None and last["state"] == "PROVIDER_ACK":
+                return self._format_result(key, "PROVIDER_ACK", last["message_id"])
+            if last is None or last["state"] != "ATTEMPTED":
+                raise BridgeError("OUTBOX_ATTEMPT_NOT_OPEN")
+            db.execute(
+                "INSERT INTO summary_delivery_events("
+                "receive_id, tick_ms, config_sha256, source_publication_sha256, "
+                "summary_id, payload_digest, state, time_ms, message_id"
+                ") VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    key.receive_id,
+                    key.tick_ms,
+                    key.config_sha256,
+                    key.source_publication_sha256,
+                    key.summary_id,
+                    key.payload_digest,
+                    state,
+                    now_ms,
+                    message_id,
+                ),
+            )
+        return self._format_result(key, state, message_id, fresh_ack=(state == "PROVIDER_ACK"))
+
+    def acknowledge_reconciled(self, key: SummaryDeliveryKey, message_id: str) -> dict:
+        """Record an independently verified provider ACK for an ambiguous summary delivery."""
+        if type(key) is not SummaryDeliveryKey:
+            raise BridgeError("SUMMARY_DELIVERY_IDENTITY_INVALID")
+        if type(message_id) is not str or MESSAGE_ID.fullmatch(message_id) is None:
+            raise BridgeError("OUTBOX_ACK_INVALID")
+        now_ms = time.time_ns() // 1_000_000
+        with self._connection(write=True) as db:
+            slot = self._slot_row(db, key)
+            if slot is None:
+                raise BridgeError("OUTBOX_DELIVERY_NOT_AMBIGUOUS")
+            if not self._matches_slot(slot, key):
+                raise BridgeError("SUMMARY_DELIVERY_SLOT_CONFLICT")
+            last = self._last_event(db, key)
+            if last is not None and (last["state"], last["message_id"]) == ("PROVIDER_ACK", message_id):
+                return self._format_result(key, "PROVIDER_ACK", message_id)
+            if last is None or last["state"] not in ("ATTEMPTED", "UNKNOWN_DELIVERY"):
+                raise BridgeError("OUTBOX_DELIVERY_NOT_AMBIGUOUS")
+            db.execute(
+                "INSERT INTO summary_delivery_events("
+                "receive_id, tick_ms, config_sha256, source_publication_sha256, "
+                "summary_id, payload_digest, state, time_ms, message_id"
+                ") VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    key.receive_id,
+                    key.tick_ms,
+                    key.config_sha256,
+                    key.source_publication_sha256,
+                    key.summary_id,
+                    key.payload_digest,
+                    "PROVIDER_ACK",
+                    now_ms,
+                    message_id,
+                ),
+            )
+        return self._format_result(key, "PROVIDER_ACK", message_id, fresh_ack=True)

@@ -81,6 +81,8 @@ class FakeClock:
 class StubTransport:
     """Deterministic offline TradeTransport stub recording exact call order and payloads."""
 
+    mode = TradeMode.SIMULATION
+
     def __init__(
         self,
         *,

@@ -1910,3 +1910,21 @@ def test_manual_v2_field_flag_refuses_legacy_or_timer_arguments(monkeypatch):
         with pytest.raises(SystemExit) as caught:
             run_radar.main(["--manual-v2-field", *extra])
         assert caught.value.code == 2
+
+
+@pytest.mark.parametrize(("delivery", "expected_exit"), [
+    ({"multi_horizon_advisory_error": "FAILED"}, 1),
+    ({"multi_horizon_delivery": [{"status": "FAILED"}]}, 1),
+    ({"unified_opportunity_delivery": [{"status": "NOT_SENT"}]}, 1),
+    ({"market_summary_delivery": {"status": "UNKNOWN_DELIVERY"}}, 1),
+    ({"market_summary_error": "SUMMARY_MIXED_PUBLICATION"}, 1),
+    ({
+        "multi_horizon_delivery": [{"status": "SENT"}],
+        "unified_opportunity_delivery": [{"status": "ALREADY_SENT"}, {"status": "SKIPPED"}],
+        "market_summary_delivery": {"status": "SKIPPED_NO_VALID_PUBLICATION"},
+    }, 0),
+    ({"market_summary_delivery": {"status": "ALREADY_SENT"}}, 0),
+])
+def test_manual_v2_field_reports_combined_delivery_status(monkeypatch, delivery, expected_exit):
+    monkeypatch.setattr(run_radar, "run_field", lambda: {"scan": "PUBLISHED"} | delivery)
+    assert run_radar.main(["--manual-v2-field"]) == expected_exit
