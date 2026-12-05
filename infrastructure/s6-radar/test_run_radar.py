@@ -19,7 +19,7 @@ import run_radar
 
 CARD_IDS = ["a" * 64, "b" * 64, "c" * 64]
 NOW = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
-DEFAULT_DEST = "oc_76abb4b61114d408b94248bd4d9e646a"
+DEFAULT_DEST = "oc_placeholder_chat_id"
 SCAN = {
     "stage": "S3_PLAN_A",
     "lane": "PERSONAL_PUBLIC_MARKET_GENUINE",
@@ -193,7 +193,7 @@ def make_outbox_db(path: Path, states: list[tuple[str, str, str | None]]) -> Non
         for card_id, state, msg_id in states:
             db.execute(
                 "INSERT INTO delivery_events(card_id, receive_id, card_digest, state, time_ms, message_id) "
-                "VALUES (?, 'oc_76abb4b61114d408b94248bd4d9e646a', 'dig', ?, 1700000000000, ?)",
+                "VALUES (?, 'oc_placeholder_chat_id', 'dig', ?, 1700000000000, ?)",
                 (card_id, state, msg_id),
             )
         db.commit()

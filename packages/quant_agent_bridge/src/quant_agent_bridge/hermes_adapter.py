@@ -66,7 +66,7 @@ def native_advisory_backend(credentials_directory, provider):
     return NativeHermesAdvisoryBackend(invoke, public_only=True)
 
 
-HOME_CHAT = "oc_76abb4b61114d408b94248bd4d9e646a"
+HOME_CHAT = "oc_placeholder_chat_id"
 OPEN_ID = re.compile(r"ou_[A-Za-z0-9_-]{1,64}")
 MESSAGE_ID = re.compile(r"om_[A-Za-z0-9_-]{1,100}")
 POLICY_MAX_BYTES = 128 * 1024

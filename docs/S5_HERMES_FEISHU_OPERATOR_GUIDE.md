@@ -4,7 +4,7 @@
 
 ## 本机安装
 
-- 飞书群 `oc_76abb4b61114d408b94248bd4d9e646a` 使用 Azrael。QUANT 原生工具 `quant_query` 和 `quant_feedback` 从已配对的飞书入站事件核对群、发件人和消息。群内模型工具仅开放 QUANT 查询、人工反馈和技能查看。
+- 飞书群 `oc_placeholder_chat_id` 使用 Azrael。QUANT 原生工具 `quant_query` 和 `quant_feedback` 从已配对的飞书入站事件核对群、发件人和消息。群内模型工具仅开放 QUANT 查询、人工反馈和技能查看。
 - 技能在 `/root/.hermes/skills/quant/SKILL.md`。角色说明追加到 `/root/.hermes/SOUL.md`。原生记忆在 `/root/.hermes/memories/USER.md` 和 `/root/.hermes/memories/MEMORY.md`。
 - 插件在 `/root/.hermes/plugins/quant-s5/`。`/root/.hermes/config.yaml` 启用插件，原生 `memory_char_limit` 和 `user_char_limit` 分别为 4000 和 2000。
 - CLI 在 `/root/.quant-v080-venv/bin/quant-bridge`。行情卡统一由 QUANT bridge 的 outbox 发送。回放仅读本地历史。群内反馈以真实 Open ID 记入本地日志，每条飞书消息最多记录一次，成交状态始终为 `UNKNOWN`。
