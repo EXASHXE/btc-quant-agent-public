@@ -1,4 +1,4 @@
-"""Typed, fail-closed four-hour ALL-SYMBOL market overview aggregator (V4 Premium).
+"""Typed, fail-closed four-hour ALL-SYMBOL market overview aggregator.
 
 Builds one deterministic multi-symbol 4H market overview from already-collected
 same-publication scan artifacts without extra network requests or per-symbol LLM
@@ -100,6 +100,12 @@ SUMMARY_REASON_LABELS: dict[str, str] = {
     "LANE_PROVENANCE_MISMATCH": "证据通道不一致",
     "COLLECT_TIMEOUT": "数据采集超时",
     "SOURCE_BLOCKED": "数据源阻断",
+    "TARGET_BEYOND_FIRST_OBSTACLE": "目标超出首道障碍",
+    "FIRST_OBSTACLE_UNESTABLISHED": "首道障碍未建立",
+    "PENDING_CONFIRMED_FEASIBILITY": "待触发后评估",
+    "EPISODE_EXPIRED": "候选已到期",
+    "4H_REGIME_PAUSED": "4H 方向待确认",
+    "INSTRUMENT_TICK_CHANGED": "最小价位已变",
 }
 
 
@@ -110,12 +116,14 @@ def translate_summary_reason(code: str | None) -> str | None:
     cleaned = code.strip()
     if cleaned in SUMMARY_REASON_LABELS:
         return SUMMARY_REASON_LABELS[cleaned]
-    if cleaned.startswith("FEATURE_WARMUP:"):
-        return f"{cleaned.split(':', 1)[1]} 热身不足"
-    if cleaned.startswith("DATA_GAP:"):
-        return f"{cleaned.split(':', 1)[1]} K线缺口"
-    if cleaned.startswith("INVALID_ATR:"):
-        return f"{cleaned.split(':', 1)[1]} ATR 无效"
+    family, _, frame = cleaned.partition(":")
+    label = {
+        "FEATURE_WARMUP": "指标热身不足",
+        "DATA_GAP": "K线缺口",
+        "INVALID_ATR": "ATR 无效",
+    }.get(family)
+    if label:
+        return f"{frame} {label}" if frame in ("5m", "15m", "1h", "4h", "1d") else label
     return "条件未满足"
 
 
@@ -204,6 +212,7 @@ class SummarySymbolRowV1:
     raw_reasons: tuple[str, ...] = ()
     direction: str | None = None
     watch_proximity_usdt: str | None = None
+    spread_usdt: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +225,21 @@ class MarketStructureDistributionV1:
     transition_symbols: int
     unavailable_symbols: int
     count_unit: Literal["symbols"] = "symbols"
+
+    @property
+    def bias_label(self) -> str:
+        up, down, rng, trans = self.up_symbols, self.down_symbols, self.range_symbols, self.transition_symbols
+        if up + down + rng + trans == 0:
+            return "结构暂缺"
+        if up > down and up >= rng and up >= trans:
+            return "整体偏多" if down == 0 else "偏多分化"
+        if down > up and down >= rng and down >= trans:
+            return "整体偏空" if up == 0 else "偏空分化"
+        if rng >= up and rng >= down and rng >= trans:
+            return "以震荡为主"
+        if trans > 0 and up == down:
+            return "处于过渡期"
+        return "多空分化"
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,7 +258,7 @@ class HorizonCountsV1:
 
 @dataclass(frozen=True, slots=True)
 class MarketSummaryViewV1:
-    """Immutable typed view for rendering a native JSON 2.0 V4 4H ALL-SYMBOL summary."""
+    """Immutable typed view for rendering a native JSON 2.0 4H ALL-SYMBOL summary."""
 
     summary_id: str
     universe_digest: str
@@ -861,6 +885,7 @@ def build_market_summary_view(
                 raw_reasons=raw_reasons,
                 direction=direction,
                 watch_proximity_usdt=watch_prox,
+                spread_usdt=_exact_decimal_str(plan_blk.get("spread_usdt")),
             )
         )
 
@@ -894,21 +919,6 @@ def build_market_summary_view(
     def _short_sym(s: str) -> str:
         return s[:-4] if s.endswith("USDT") and len(s) > 4 else s
 
-    def _bias_phrase() -> str:
-        up, down, rng, trans = dist.up_symbols, dist.down_symbols, dist.range_symbols, dist.transition_symbols
-        known = up + down + rng + trans
-        if known == 0:
-            return "结构暂缺"
-        if up > down and up >= rng and up >= trans:
-            return "整体偏多" if down == 0 else "偏多分化"
-        if down > up and down >= rng and down >= trans:
-            return "整体偏空" if up == 0 else "偏空分化"
-        if rng >= up and rng >= down and rng >= trans:
-            return "以震荡为主"
-        if trans > 0 and up == down:
-            return "处于过渡期"
-        return "多空分化"
-
     exec_syms = [_short_sym(r.symbol) for r in rows if r.disposition == "EXECUTABLE"]
     watch_rows = [r for r in rows if r.disposition == "WATCH"]
     abnormal_syms = [
@@ -932,7 +942,7 @@ def build_market_summary_view(
             f"本 4H 窗口覆盖 {len(universe)} 个配置标的，但有效事实为 0（已阻止实盘发送），请核查采集与发布状态。"
         )
     elif exec_syms or watch_rows:
-        parts = [f"结构{_bias_phrase()}"]
+        parts = [f"结构{dist.bias_label}"]
         if exec_syms:
             parts.append(f"{'、'.join(exec_syms)} 达行情侧可执行条件")
         if watch_rows:
@@ -948,10 +958,10 @@ def build_market_summary_view(
         parts.append(scope_tail)
         det_summary = "；".join(parts) + "。"
     elif coverage_status == "COMPLETE" and not abnormal_syms:
-        det_summary = f"结构{_bias_phrase()}，全部标的暂无有效 B2 入场形态，保持观望；{scope_tail}。"
+        det_summary = f"结构{dist.bias_label}，全部标的暂无有效 B2 入场形态，保持观望；{scope_tail}。"
     else:
         abn_frag = f"{'、'.join(abnormal_syms)} 数据异常或未评估" if abnormal_syms else "部分标的覆盖不完整"
-        det_summary = f"结构{_bias_phrase()}，{abn_frag}，其余有效标的暂无形态；{scope_tail}。"
+        det_summary = f"结构{dist.bias_label}，{abn_frag}，其余有效标的暂无形态；{scope_tail}。"
 
     return MarketSummaryViewV1(
         summary_id=summary_id,

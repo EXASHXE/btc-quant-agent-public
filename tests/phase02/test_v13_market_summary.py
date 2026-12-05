@@ -1,4 +1,4 @@
-"""Offline tests for C3 four-hour ALL-SYMBOL unified V4 Premium market summary."""
+"""Offline tests for C3 four-hour ALL-SYMBOL unified market summary."""
 
 from __future__ import annotations
 
@@ -145,7 +145,7 @@ def test_c3_3sym_and_5sym_all_no_setup_b2_only_vs_multi_horizon(universe):
     for sym in universe:
         assert sym in blob
     assert "仅基础 B2" in blob
-    assert "4–12h" in blob and "24–48h" in blob and "72–120h" in blob
+    assert "4-12h" in blob and "24-48h" in blob and "72-120h" in blob
     assert "AI汇总 OFF" in blob
     # Repetitive units dropped from main view; TRADE=DISABLED & raw metadata live in collapsed details
     main_elements = [el for el in rendered["body"]["elements"] if el.get("tag") != "collapsible_panel"]

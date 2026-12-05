@@ -298,6 +298,11 @@ class MarketStateView:
     atr_available_ms: int | None = None
     atr_source_sha: str | None = None
     atr_lane: str | None = None
+    obstacle_levels: tuple[tuple[str, str], ...] = ()
+    first_obstacle_price: str | None = None
+    oi_base: str | None = None
+    oi_delta_base: str | None = None
+    spread_usdt: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,7 +326,7 @@ class AdvisoryPanelView:
 
 @dataclass(frozen=True, slots=True)
 class UnifiedOpportunityViewV1:
-    """Typed, immutable view model for rendering JSON 2.0 V4 unified Feishu cards."""
+    """Typed, immutable view model for rendering JSON 2.0 unified Feishu cards."""
 
     symbol: str
     base_asset: str
@@ -370,6 +375,11 @@ class UnifiedOpportunityViewV1:
     stop_semantics: str = "UNAVAILABLE"
     trade_execution_enabled: Literal[False] = False
     schema: Literal["QUANT_UNIFIED_OPPORTUNITY_VIEW_V1"] = UNIFIED_VIEW_SCHEMA
+    source_schema: str | None = None
+    blocker_actual_r: str | None = None
+    blocker_required_r: str | None = None
+    confirmation_line: str | None = None
+    invalidation_observed_price: str | None = None
 
 
 def _extract_market_state(
@@ -555,6 +565,21 @@ def _extract_market_state(
         r_note = f" · 净空间 {first_r}R" if first_r is not None else ""
         key_level_distance = f"{format_tick_decimal(first_price)}{frame_note}{r_note}"
 
+    levels = []
+    for frame in ("4h", "1d"):
+        level = obstacles.get(frame)
+        price = _exact_decimal_str(level.get("price")) if isinstance(level, Mapping) else None
+        if price is not None:
+            levels.append((frame.upper(), price))
+
+    oi = ctx_features.get("oi")
+    oi_values = oi.get("values") if isinstance(oi, Mapping) and oi.get("status") == "OK" else None
+    lag5 = oi_values.get("lag5") if isinstance(oi_values, Mapping) else None
+    oi_delta = (
+        _exact_decimal_str(lag5.get("delta_base"))
+        if isinstance(lag5, Mapping) and lag5.get("status") == "OK" else None
+    )
+
     # 7. Quote provenance note
     receipt = card.get("evaluation_receipt") if isinstance(card.get("evaluation_receipt"), Mapping) else {}
     origin = receipt.get("source_origin") or "UNAVAILABLE"
@@ -585,6 +610,11 @@ def _extract_market_state(
         atr_available_ms=atr_available_ms,
         atr_source_sha=atr_source_sha,
         atr_lane=atr_lane,
+        obstacle_levels=tuple(levels),
+        first_obstacle_price=first_price,
+        oi_base=_exact_decimal_str(plan.get("open_interest_base")),
+        oi_delta_base=oi_delta,
+        spread_usdt=_exact_decimal_str(plan.get("spread_usdt")),
     )
 
 
@@ -1076,6 +1106,18 @@ def build_unified_opportunity_view(
     # Targets & actual weighted exit fractions (no hardcoded fractions!)
     targets_raw = [row for row in (plan.get("targets") or ()) if isinstance(row, Mapping)]
     fractions_map = _extract_exit_fractions(targets_raw, exit_fractions)
+    # Core publishes its B2 exit policy as an ordered TP1–TP3 vector.
+    core_fractions = plan.get("partial_exit_fractions")
+    if (
+        exit_fractions is None
+        and not fractions_map
+        and plan.get("schema") == "B2_MARKET_PLAN_V1"
+        and isinstance(core_fractions, (list, tuple))
+        and len(core_fractions) == 3
+    ):
+        fractions_map = _extract_exit_fractions(
+            targets_raw, tuple(zip(("TP1", "TP2", "TP3"), core_fractions, strict=True)),
+        )
     target_views: list[TargetLevelView] = []
     first_net_r: str | None = None
 
@@ -1250,6 +1292,26 @@ def build_unified_opportunity_view(
         notices.append(DELIVERY_LABEL_AI_DISABLED)
     notices.append("TRADE=DISABLED · 零自动下单")
 
+    reasons = tuple(r for r in (raw_reasons or ()) if isinstance(r, str) and r.strip())
+    primary_reason = reasons[0] if reasons else None
+    policy = card.get("policy") if isinstance(card.get("policy"), Mapping) else {}
+    blocker_actual_r = blocker_required_r = None
+    if primary_reason == "FIRST_OBSTACLE_ROOM_INSUFFICIENT":
+        blocker_actual_r = _exact_decimal_str(plan.get("first_obstacle_after_cost_r"))
+        blocker_required_r = _exact_decimal_str(policy.get("min_obstacle_after_cost_r"))
+    elif primary_reason == "TP1_AFTER_COST_R_INSUFFICIENT":
+        blocker_actual_r = next((target.net_r for target in target_views if target.label == "TP1"), None)
+        blocker_required_r = _exact_decimal_str(policy.get("min_tp1_after_cost_r"))
+
+    mark_price = None
+    if status == "INVALID":
+        context = card.get("card_context")
+        mark = context.get("mark") if isinstance(context, Mapping) else None
+        values = mark.get("values") if isinstance(mark, Mapping) else None
+        price = _parse_decimal(values.get("markPrice")) if isinstance(values, Mapping) else None
+        if price is not None and price > 0:
+            mark_price = _exact_decimal_str(values["markPrice"])
+
     return UnifiedOpportunityViewV1(
         symbol=symbol,
         base_asset=base_asset,
@@ -1278,7 +1340,7 @@ def build_unified_opportunity_view(
             advisory_metadata.conflicting_opportunity_ids if advisory_metadata is not None else ()
         ),
         critical_notices=tuple(notices),
-        reasons=tuple(str(r) for r in (raw_reasons or ()) if isinstance(r, str)),
+        reasons=reasons,
         evaluated_ms=evaluated_ms,
         source_as_of_ms=source_as_of_ms,
         expires_at_ms=expires_at_ms,
@@ -1298,4 +1360,11 @@ def build_unified_opportunity_view(
         advisory=advisory_panel,
         entry_kind=entry_kind,
         stop_semantics=stop_semantics,
+        source_schema=card.get("schema") if isinstance(card.get("schema"), str) else None,
+        blocker_actual_r=blocker_actual_r,
+        blocker_required_r=blocker_required_r,
+        confirmation_line=(
+            _exact_decimal_str(episode.get("confirmation_line")) if not card.get("trigger") else None
+        ),
+        invalidation_observed_price=mark_price,
     )
