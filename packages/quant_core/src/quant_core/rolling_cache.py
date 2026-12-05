@@ -43,7 +43,7 @@ RETENTION_OPENS = MappingProxyType({
     "15m": 96,
     "1h": 168,
     "4h": 90,
-    "1d": 45,
+    "1d": 64,
 })
 MAX_VERSIONS_PER_KEY = 16
 CHUNK_LIMIT = 499
