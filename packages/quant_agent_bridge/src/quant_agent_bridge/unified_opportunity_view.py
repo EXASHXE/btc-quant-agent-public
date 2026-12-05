@@ -53,6 +53,7 @@ DEFAULT_CANDIDATE_RENDER_MODE = RENDER_MODE_UNIFIED_PREMIUM_V4
 DEFAULT_MAX_ADVISORY_AGE_MS = 300_000
 DELIVERY_LABEL_AI_DISABLED = "AI_DISABLED"
 DELIVERY_LABEL_AI_UNAVAILABLE = "AI_UNAVAILABLE"
+DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY = "DETERMINISTIC_CORE_ONLY"
 
 TERMINAL_MARKET_STATUSES = frozenset({"INVALID", "EXPIRED", "SUPERSEDED"})
 KNOWN_CARD_STATUSES = frozenset(
@@ -793,9 +794,31 @@ def _bind_advisory_panel(
                 referenced_numbers=(),
                 rejection_note=cleaned_note,
             )
+        if delivery_label == DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY:
+            return AdvisoryPanelView(
+                state="ABSENT",
+                delivery_label=DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY,
+                routing_tier=None,
+                advisory_id=None,
+                model_requested=None,
+                model_executed=None,
+                generated_utc=None,
+                summary_line=(
+                    "AI 研判按策略/冷却跳过 · 仅展示确定性 Core 事实，不改变几何、资格或风控。"
+                    if cleaned_note
+                    else "未附加 AI 研判 · 仅展示确定性 Core 事实，不改变状态或风控。"
+                ),
+                grounded_thesis=None,
+                contradictory_evidence=(),
+                uncertainty_notes=(),
+                failure_scenarios=(),
+                conditional_playbook=None,
+                referenced_numbers=(),
+                rejection_note=cleaned_note,
+            )
         return AdvisoryPanelView(
             state="ABSENT",
-            delivery_label="DETERMINISTIC_CORE_ONLY",
+            delivery_label=DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY,
             routing_tier=None,
             advisory_id=None,
             model_requested=None,

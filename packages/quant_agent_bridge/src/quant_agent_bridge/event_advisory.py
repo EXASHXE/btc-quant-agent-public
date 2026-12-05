@@ -63,6 +63,17 @@ def valid_model(value: object) -> bool:
             and _SECRET_MARKER.search(value) is None)
 
 
+def estimate_tokens(payload: bytes | str) -> int:
+    """Conservative upper-bound token estimate from UTF-8 byte length (ceil(bytes / 3))."""
+    if type(payload) is bytes:
+        byte_len = len(payload)
+    elif type(payload) is str:
+        byte_len = len(payload.encode("utf-8"))
+    else:
+        raise TypeError("ESTIMATE_TOKENS_PAYLOAD_INVALID")
+    return (byte_len + 2) // 3
+
+
 @dataclass(frozen=True, slots=True)
 class EventAdvisoryV1:
     schema: Literal["QUANT_EVENT_ADVISORY_V1"]
@@ -561,6 +572,277 @@ EVENT_ADVISORY_V2_JSON_SCHEMA = {
 }
 
 
+WATCH_ADVISORY_PRE_TRIGGER_ELIGIBLE = "PRE_TRIGGER_FAST_ELIGIBLE"
+WATCH_ADVISORY_POLICY_INELIGIBLE = "POLICY_INELIGIBLE"
+PRE_TRIGGER_PREVIEW_PLAN_SCHEMA = "B2_MARKET_PLAN_PREVIEW_V1"
+_PRE_TRIGGER_PREVIEW_PLAN_SCHEMAS = frozenset({PRE_TRIGGER_PREVIEW_PLAN_SCHEMA})
+_OBSTACLE_FRAMES = frozenset({"4h", "1d"})
+_PRE_TRIGGER_TARGET_REASONS = frozenset({
+    "PENDING_CONFIRMED_FEASIBILITY",
+    "PENDING_TRIGGER_CONFIRMATION",
+    "WAITING_TRIGGER",
+})
+_PRE_TRIGGER_CARD_REASONS = frozenset({
+    "INDEPENDENT_15M_PENDING",
+    "WICK_ONLY_BREAKOUT",
+    "TRIGGER_BODY_NOT_CONFIRMED",
+    "WAITING_TRIGGER",
+    "PENDING_CONFIRMED_FEASIBILITY",
+    "PENDING_TRIGGER_CONFIRMATION",
+})
+_ECONOMIC_OR_OBSTACLE_TARGET_VETOES = frozenset({
+    "TARGET_BEYOND_FIRST_OBSTACLE",
+    "FIRST_OBSTACLE_ROOM_INSUFFICIENT",
+    "TP1_AFTER_COST_R_INSUFFICIENT",
+    "FIRST_OBSTACLE_UNESTABLISHED",
+    "TARGET_GEOMETRY_UNESTABLISHED",
+    "TARGET_INSTRUMENT_FILTER",
+})
+
+
+def _has_established_tp1(card: Mapping | None) -> bool:
+    if not isinstance(card, Mapping):
+        return False
+    plan = card.get("plan")
+    if not isinstance(plan, Mapping):
+        return False
+    for row in plan.get("targets") or ():
+        if isinstance(row, Mapping) and row.get("label") == "TP1" and row.get("price") is not None:
+            price = _dec_or_none(row.get("price"))
+            if price is not None and price > 0:
+                return True
+    return False
+
+
+def _valid_pre_trigger_watch_geometry(card: Mapping) -> bool:
+    """Return True iff `card` is a structurally valid pre-trigger WATCH preview with zero vetoes.
+
+    Aligned with frozen B2 `engine_v1.preview()` / `strategy_v1.setup_candidates()` semantics:
+    - Requires explicit preview schema (`B2_MARKET_PLAN_PREVIEW_V1`); rejects `B2_MARKET_PLAN_V1`
+      and any missing or unknown `plan.schema`.
+    - Fails closed on obstacle provenance: requires non-missing, canonically identical
+      `plan.obstacles` and `episode.obstacles` with a known, positive `obstacles.first.price`.
+    - Validates directional room strictly beyond the preview entry band (`obs_price > entry_high`
+      for LONG; `obs_price < entry_low` for SHORT) and beyond `confirmation_line` (and trigger
+      hurdle `confirmation_line +/- confirmation_buffer` when present).
+    """
+    if card.get("market_status") != "WATCH":
+        return False
+    if card.get("trigger") is not None:
+        return False
+    episode_state = card.get("episode_state")
+    if episode_state is not None and episode_state not in ("CANDIDATE", "WATCH"):
+        return False
+    episode = card.get("episode")
+    if not isinstance(episode, Mapping):
+        return False
+    if episode.get("state") is not None and episode.get("state") not in ("CANDIDATE", "WATCH"):
+        return False
+    if episode.get("schema") is not None and episode.get("schema") != "B2_SIGNAL_EPISODE_V1":
+        return False
+
+    plan = card.get("plan")
+    if not isinstance(plan, Mapping):
+        return False
+    if plan.get("schema") not in _PRE_TRIGGER_PREVIEW_PLAN_SCHEMAS:
+        return False
+    if plan.get("reference_depth_sufficient") is False:
+        return False
+    if _has_established_tp1(card):
+        return False
+
+    raw_reasons = card.get("reasons")
+    if raw_reasons is None:
+        card_reasons: tuple[str, ...] = ()
+    elif isinstance(raw_reasons, (list, tuple)) and all(type(item) is str for item in raw_reasons):
+        card_reasons = tuple(raw_reasons)
+    else:
+        return False
+    if any(reason not in _PRE_TRIGGER_CARD_REASONS for reason in card_reasons):
+        return False
+
+    raw_targets = plan.get("targets")
+    if not isinstance(raw_targets, (list, tuple)) or not raw_targets:
+        return False
+    tp1_count = 0
+    for row in raw_targets:
+        if not isinstance(row, Mapping):
+            return False
+        reason = row.get("reason")
+        if reason in _ECONOMIC_OR_OBSTACLE_TARGET_VETOES:
+            return False
+        price = row.get("price")
+        if price is None:
+            if row.get("status") != "UNESTABLISHED" or reason not in _PRE_TRIGGER_TARGET_REASONS:
+                return False
+        if row.get("label") == "TP1":
+            tp1_count += 1
+            if price is not None or row.get("status") != "UNESTABLISHED" or reason not in _PRE_TRIGGER_TARGET_REASONS:
+                return False
+    if tp1_count != 1:
+        return False
+
+    plan_dir = plan.get("direction")
+    ep_dir = episode.get("direction")
+    if plan_dir is not None and ep_dir is not None and plan_dir != ep_dir:
+        return False
+    direction = plan_dir or ep_dir
+    if direction not in ("LONG", "SHORT"):
+        return False
+    ep_sign = episode.get("sign")
+    if ep_sign is not None:
+        expected_sign = 1 if direction == "LONG" else -1
+        if type(ep_sign) is not int or ep_sign != expected_sign:
+            return False
+
+    entry_low = _dec_or_none(plan.get("entry_low"))
+    entry_high = _dec_or_none(plan.get("entry_high"))
+    if entry_low is None or entry_low <= 0 or entry_high is None or entry_high <= 0:
+        return False
+    if entry_low > entry_high:
+        return False
+    entry_fill = _dec_or_none(plan.get("entry_fill")) if plan.get("entry_fill") is not None else None
+    if plan.get("entry_fill") is not None:
+        if entry_fill is None or entry_fill <= 0 or not entry_low <= entry_fill <= entry_high:
+            return False
+    entry_ref = entry_fill if entry_fill is not None else (entry_low + entry_high) / Decimal(2)
+
+    hard_stop = _dec_or_none(plan.get("hard_stop"))
+    if hard_stop is None or hard_stop <= 0:
+        return False
+    if direction == "LONG":
+        if not hard_stop < entry_low:
+            return False
+    else:
+        if not hard_stop > entry_high:
+            return False
+
+    if plan.get("invalidation_price") is not None:
+        inv_price = _dec_or_none(plan.get("invalidation_price"))
+        if inv_price is None or inv_price <= 0:
+            return False
+        if direction == "LONG" and not inv_price < entry_ref:
+            return False
+        if direction == "SHORT" and not inv_price > entry_ref:
+            return False
+    if episode.get("structural_invalidation") is not None:
+        struct_inv = _dec_or_none(episode.get("structural_invalidation"))
+        if struct_inv is None or struct_inv <= 0:
+            return False
+        if direction == "LONG" and not struct_inv < entry_ref:
+            return False
+        if direction == "SHORT" and not struct_inv > entry_ref:
+            return False
+
+    if plan.get("unit_stop_loss_usdt") is not None:
+        unit_stop = _dec_or_none(plan.get("unit_stop_loss_usdt"))
+        if unit_stop is None or unit_stop <= 0:
+            return False
+
+    if plan.get("first_obstacle_after_cost_r") is not None:
+        obs_r = _dec_or_none(plan.get("first_obstacle_after_cost_r"))
+        if obs_r is None or obs_r <= 0:
+            return False
+    if plan.get("remaining_to_first_obstacle_usdt_per_base") is not None:
+        rem_obs = _dec_or_none(plan.get("remaining_to_first_obstacle_usdt_per_base"))
+        if rem_obs is None or rem_obs <= 0:
+            return False
+
+    plan_obstacles = plan.get("obstacles")
+    ep_obstacles = episode.get("obstacles")
+    if not isinstance(plan_obstacles, Mapping) or not isinstance(ep_obstacles, Mapping):
+        return False
+    try:
+        if encode(plan_obstacles) != encode(ep_obstacles):
+            return False
+    except (TypeError, ValueError):
+        return False
+
+    first_obs = plan_obstacles.get("first")
+    if not isinstance(first_obs, Mapping):
+        return False
+    obs_price = _dec_or_none(first_obs.get("price"))
+    if obs_price is None or obs_price <= 0:
+        return False
+    obs_frame = first_obs.get("frame")
+    if obs_frame is not None:
+        if obs_frame not in _OBSTACLE_FRAMES:
+            return False
+        if obs_frame in plan_obstacles:
+            frame_obs = plan_obstacles.get(obs_frame)
+            if not isinstance(frame_obs, Mapping) or _dec_or_none(frame_obs.get("price")) != obs_price:
+                return False
+    for frame_key in _OBSTACLE_FRAMES:
+        frame_row = plan_obstacles.get(frame_key)
+        if frame_row is None:
+            continue
+        if not isinstance(frame_row, Mapping):
+            return False
+        frame_price = _dec_or_none(frame_row.get("price"))
+        if frame_price is None or frame_price <= 0:
+            return False
+        if direction == "LONG" and frame_price < obs_price:
+            return False
+        if direction == "SHORT" and frame_price > obs_price:
+            return False
+
+    if direction == "LONG":
+        if not obs_price > entry_high:
+            return False
+    else:
+        if not obs_price < entry_low:
+            return False
+
+    if episode.get("confirmation_line") is not None:
+        conf_line = _dec_or_none(episode.get("confirmation_line"))
+        if conf_line is None or conf_line <= 0:
+            return False
+        if direction == "LONG" and not (hard_stop < conf_line < obs_price):
+            return False
+        if direction == "SHORT" and not (obs_price < conf_line < hard_stop):
+            return False
+        if episode.get("confirmation_buffer") is not None:
+            conf_buf = _dec_or_none(episode.get("confirmation_buffer"))
+            if conf_buf is None or conf_buf <= 0:
+                return False
+            if direction == "LONG" and not obs_price > conf_line + conf_buf:
+                return False
+            if direction == "SHORT" and not obs_price < conf_line - conf_buf:
+                return False
+    return True
+
+
+def is_watch_advisory_eligible_assessment(
+    assessment: OpportunityAssessmentV1,
+    *,
+    event: CandidateEventV1 | None = None,
+    card: Mapping | None = None,
+) -> bool:
+    """Allow PRE_TRIGGER_FAST_ELIGIBLE advisory ONLY for structurally valid pre-trigger WATCH cards.
+
+    Admits WATCH cards solely when target absence is attributable to PENDING_CONFIRMED_FEASIBILITY
+    (or an equivalent pending-trigger condition) with zero independent economic, obstacle, risk,
+    liquidity, or data-quality vetoes. Economically broken WATCH cards (including
+    TARGET_BEYOND_FIRST_OBSTACLE, FIRST_OBSTACLE_ROOM_INSUFFICIENT, and
+    TP1_AFTER_COST_R_INSUFFICIENT) and contradictory structural geometry fail closed as
+    POLICY_INELIGIBLE. Never mutates OpportunityAssessmentV1.admitted (which stays False for
+    sizing/execution) and never admits EXECUTABLE/NO_SETUP/INVALID cards.
+    """
+    if type(assessment) is not OpportunityAssessmentV1 or assessment.admitted:
+        return False
+    if assessment.market_status != "WATCH":
+        return False
+    if assessment.rank is not None or assessment.rr_net_of_cost is not None:
+        return False
+    if event is not None and event.market_status != "WATCH":
+        return False
+    if assessment.admission_reasons != ("MISSING_DEFENSIBLE_TARGET",):
+        return False
+    if not isinstance(card, Mapping):
+        return False
+    return _valid_pre_trigger_watch_geometry(card)
+
+
 def route_advisory_tier(
     event: CandidateEventV1,
     *,
@@ -592,6 +874,10 @@ def route_advisory_tier(
     if event.market_status == "NO_SETUP" and event.event_type not in ("REGIME_SHIFT", "LIQUIDITY_SHIFT"):
         return "ZERO", ("ROUTINE_NO_SETUP",)
     if assessment is not None and not assessment.admitted:
+        if is_watch_advisory_eligible_assessment(assessment, event=event, card=card):
+            return "FAST", (WATCH_ADVISORY_PRE_TRIGGER_ELIGIBLE,)
+        if assessment.market_status == "WATCH":
+            return "ZERO", (WATCH_ADVISORY_POLICY_INELIGIBLE,)
         return "ZERO", ("TRIAGE_NOT_ADMITTED",)
 
     strong_reasons: list[str] = []
@@ -1114,8 +1400,12 @@ class NativeHermesAdvisoryBackend:
 
     def generate(self, prompt: bytes, *, model_requested: str, max_input_tokens: int,
                  max_output_tokens: int, timeout_ms: int) -> BackendReply:
+        if (type(prompt) is not bytes or type(max_input_tokens) is not int or max_input_tokens <= 0
+                or estimate_tokens(prompt) > max_input_tokens):
+            raise ValueError("ADVISORY_NATIVE_INPUT_BUDGET")
+        wire_byte_cap = max(max_input_tokens, min(32_768, max_input_tokens * 3))
         return self._invoke(
-            prompt, model_requested=model_requested, max_input_tokens=max_input_tokens,
+            prompt, model_requested=model_requested, max_input_tokens=wire_byte_cap,
             max_output_tokens=max_output_tokens, timeout_ms=timeout_ms,
         )
 
@@ -1272,7 +1562,7 @@ def verify_advisory_v2(
     )
     if (type(reply) is not BackendReply or type(reply.output) is not bytes
             or not 0 < len(reply.output) <= 16_384
-            or (reply.output_tokens is None and len(reply.output) > max_output_tokens)
+            or (reply.output_tokens is None and estimate_tokens(reply.output) > max_output_tokens)
             or (reply.output_tokens is not None and (
                 type(reply.output_tokens) is not int or not 1 <= reply.output_tokens <= max_output_tokens))
             or reply.model_executed not in (None, model_requested, UNKNOWN_MODEL)):

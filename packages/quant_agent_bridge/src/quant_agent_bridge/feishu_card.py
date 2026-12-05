@@ -33,6 +33,7 @@ from .unified_opportunity_view import (
     DEFAULT_CANDIDATE_RENDER_MODE,
     DEFAULT_MAX_ADVISORY_AGE_MS,
     DELIVERY_LABEL_AI_DISABLED,
+    DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY,
     HORIZON_LABELS,
     RENDER_MODE_DUAL_CARD,
     RENDER_MODE_UNIFIED_PREMIUM_V4,
@@ -1243,6 +1244,8 @@ def _v5_ai_line(view: UnifiedOpportunityViewV1) -> str:
         return f"AI · {_escape_v4_text(advisory.summary_line, max_len=24)}"
     if advisory.delivery_label == DELIVERY_LABEL_AI_DISABLED:
         return "AI 研判未启用"
+    if advisory.delivery_label == DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY:
+        return "AI · 确定性核心模式"
     return "AI 研判暂不可用"
 
 

@@ -18,8 +18,10 @@ from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GuardianAlertV1
 from .advisory_policy import AdvisoryMetadataV1, require_advisory_metadata_binding
 from .candidate_events import require_event_card_binding
 from .event_advisory import (
-    DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, FIXTURE_MODEL, AdvisoryBackend, BackendReply, advisory_prompt,
-    advisory_prompt_v2, build_authoritative_numbers, fallback_advisory_v2, rejected_advisory, route_advisory_tier,
+    DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, FIXTURE_MODEL, WATCH_ADVISORY_POLICY_INELIGIBLE,
+    AdvisoryBackend, BackendReply, advisory_prompt,
+    advisory_prompt_v2, build_authoritative_numbers, estimate_tokens, fallback_advisory_v2,
+    is_watch_advisory_eligible_assessment, rejected_advisory, route_advisory_tier,
     NativeHermesAdvisoryBackend, valid_model, verify_advisory, verify_advisory_v2,
 )
 from .feishu_card import (
@@ -28,6 +30,7 @@ from .feishu_card import (
 )
 from .opportunity_watchlist import WATCHLIST_DB, OpportunityWatchlist
 from .unified_opportunity_view import (
+    DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY,
     RENDER_MODE_DUAL_CARD,
     RENDER_MODE_UNIFIED_PREMIUM_V4,
     RENDER_MODES,
@@ -43,17 +46,26 @@ def _authorized(check):
         return False
 
 
-def _bound_assessment(assessment, event):
+def _assessment_identity_bound(assessment, event):
     if type(assessment) is not OpportunityAssessmentV1:
-        return False
+        return None
     try:
         verified = validate_opportunity_assessment_v1(assessment.to_json_object())
     except (TypeError, ValueError):
+        return None
+    if (event.episode_id is None
+            or (verified.symbol, verified.source_card_id, verified.tick_utc, verified.market_status)
+            != (event.symbol, event.source_card_id, event.tick_utc, event.market_status)
+            or f"episode:{event.episode_id}" not in verified.evidence_refs):
+        return None
+    return verified
+
+
+def _bound_assessment(assessment, event, *, card=None):
+    verified = _assessment_identity_bound(assessment, event)
+    if verified is None:
         return False
-    return (verified.admitted and event.episode_id is not None
-            and (verified.symbol, verified.source_card_id, verified.tick_utc, verified.market_status)
-            == (event.symbol, event.source_card_id, event.tick_utc, event.market_status)
-            and f"episode:{event.episode_id}" in verified.evidence_refs)
+    return verified.admitted or is_watch_advisory_eligible_assessment(verified, event=event, card=card)
 
 
 def _typed_rows(value, row_type):
@@ -71,7 +83,7 @@ class EventAdvisoryPolicy:
     max_input_tokens: int = 4096
     max_output_tokens: int = 512
     timeout_ms: int = 5000
-    max_events_per_cycle: int = 3
+    max_events_per_cycle: int = 5
     model_requested: str = FIXTURE_MODEL
     advisory_version: Literal["v1", "v2"] = "v1"
     fast_model_requested: str | None = None
@@ -225,7 +237,7 @@ class EventAdvisoryGate:
             return finish("REJECTED", "ACCOUNT_CONTEXT_INVALID", cards=cards)
 
         prompt = advisory_prompt(event, account)
-        if len(prompt) > policy.max_input_tokens:
+        if estimate_tokens(prompt) > policy.max_input_tokens:
             return finish("REJECTED", "INPUT_BUDGET", cards=cards)
 
         def fallback(reason, now_ms):
@@ -506,7 +518,16 @@ class EventAdvisoryGate:
 
         is_proactive_opportunity = event.market_status in ("WATCH", "EXECUTABLE")
         assessment = extra.get("assessment")
-        if is_proactive_opportunity and not _bound_assessment(assessment, event):
+        if is_proactive_opportunity and not _bound_assessment(assessment, event, card=card):
+            verified = _assessment_identity_bound(assessment, event)
+            if verified is not None and not verified.admitted and verified.market_status == "WATCH":
+                return finish(
+                    "REJECTED",
+                    "ASSESSMENT_UNVERIFIED",
+                    tier="ZERO",
+                    tier_reasons=(WATCH_ADVISORY_POLICY_INELIGIBLE,),
+                    delivery_label=DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY,
+                )
             return finish("REJECTED", "ASSESSMENT_UNVERIFIED")
         if is_proactive_opportunity:
             episode = card.get("episode") or {}
@@ -638,7 +659,7 @@ class EventAdvisoryGate:
             )
         except (TypeError, ValueError):
             return fallback_v2("ADVISORY_CONTEXT_INVALID", now)
-        if len(prompt) > policy.max_input_tokens:
+        if estimate_tokens(prompt) > policy.max_input_tokens:
             return fallback_v2("INPUT_BUDGET", now)
 
         if not _authorized(authorized):

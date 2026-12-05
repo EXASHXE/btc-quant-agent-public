@@ -19,6 +19,8 @@ if sys.flags.isolated:
 
 import cadence_policy
 import run_radar
+from quant_agent_bridge.event_advisory import FIXTURE_MODEL
+from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
 from quant_agent_bridge.feishu_sender import FeishuConfig
 from quant_agent_bridge.hermes_adapter import OPEN_ID
 from quant_agent_bridge.hermes_runs_client import CREDENTIAL_NAME
@@ -32,6 +34,8 @@ from quant_transport.transport_v3 import MAX_CA_BYTES, pinned_context
 
 CONFIG_DIR = Path("/etc/quant-s6-radar")
 STATE_DIR = radar_state_path(Path(run_radar.STATE))
+DEFAULT_HERMES_NATIVE_PROVIDER = "gemini"
+DEFAULT_HERMES_MODEL_REQUESTED = "gemini-4-hydrogen"
 CERTIFICATE = re.compile(
     rb"^-----BEGIN CERTIFICATE-----\r?\n([A-Za-z0-9+/=\r\n]+)^-----END CERTIFICATE-----\r?$",
     re.MULTILINE,
@@ -213,8 +217,11 @@ def bootstrap(args, *, now):
         if getattr(args, "advisory_render_mode", None) is not None:
             require(args.advisory_render_mode in RENDER_MODES, "BOOTSTRAP_ADVISORY_RENDER_MODE_INVALID")
             market["event_advisory"]["render_mode"] = args.advisory_render_mode
-        if getattr(args, "hermes_credentials_dir", None) is not None:
-            cred_dir = absolute_path(args.hermes_credentials_dir)
+        requested_provider = getattr(args, "advisory_native_provider", None)
+        requested_model = getattr(args, "advisory_model_requested", None)
+        hermes_creds = getattr(args, "hermes_credentials_dir", None)
+        if hermes_creds is not None:
+            cred_dir = absolute_path(hermes_creds)
             with open_directory(cred_dir, outside_git=True) as cred_fd:
                 dir_info = os.fstat(cred_fd)
                 require(
@@ -230,6 +237,37 @@ def bootstrap(args, *, now):
                     and 16 <= cred_info.st_size <= 513,
                     "BOOTSTRAP_HERMES_CREDENTIAL_PERMISSIONS",
                 )
+        if hermes_creds is not None or requested_provider is not None:
+            existing_adv = market["event_advisory"]
+            native_provider = (
+                requested_provider
+                if requested_provider is not None
+                else (existing_adv.get("native_provider") or DEFAULT_HERMES_NATIVE_PROVIDER)
+            )
+            existing_model = existing_adv.get("model_requested")
+            if requested_model is not None:
+                model_requested = requested_model
+            elif isinstance(existing_model, str) and not existing_model.startswith("fixture"):
+                model_requested = existing_model
+            else:
+                model_requested = DEFAULT_HERMES_MODEL_REQUESTED
+            market["event_advisory"]["native_provider"] = native_provider
+            market["event_advisory"]["model_requested"] = model_requested
+        elif requested_model is not None:
+            market["event_advisory"]["model_requested"] = requested_model
+        try:
+            parsed_advisory = EventAdvisoryPolicy.parse(market["event_advisory"])
+        except ValueError:
+            require(False, "BOOTSTRAP_EVENT_ADVISORY_INVALID")
+        if parsed_advisory.native_provider is None and any(
+            model not in (None, FIXTURE_MODEL)
+            for model in (
+                parsed_advisory.model_requested,
+                parsed_advisory.fast_model_requested,
+                parsed_advisory.strong_model_requested,
+            )
+        ):
+            require(False, "BOOTSTRAP_EVENT_ADVISORY_INVALID")
 
         if args.owner_advisory_policy is not None:
             raw = run_radar._read_regular_file_bytes(
@@ -372,6 +410,16 @@ def main(argv=None):
     parser.add_argument(
         "--hermes-credentials-dir",
         help="validate root-only permissions of local Hermes Runs credential directory without reading secrets",
+    )
+    parser.add_argument(
+        "--advisory-native-provider",
+        default=None,
+        help="native Hermes provider for event_advisory (defaults to gemini when --hermes-credentials-dir is set)",
+    )
+    parser.add_argument(
+        "--advisory-model-requested",
+        default=None,
+        help="model_requested for native event_advisory (defaults to gemini-4-hydrogen when native Hermes is configured)",
     )
     parser.add_argument("--approve-layer2", action="store_true", help="grant read-only capture with a local credential")
     parser.add_argument("--approve-recurrence", action="store_true", help="approve the configured Feishu destination")
