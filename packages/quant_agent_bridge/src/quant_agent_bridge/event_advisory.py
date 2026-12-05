@@ -63,6 +63,17 @@ def valid_model(value: object) -> bool:
             and _SECRET_MARKER.search(value) is None)
 
 
+def estimate_tokens(payload: bytes | str) -> int:
+    """Conservative upper-bound token estimate from UTF-8 byte length (ceil(bytes / 3))."""
+    if type(payload) is bytes:
+        byte_len = len(payload)
+    elif type(payload) is str:
+        byte_len = len(payload.encode("utf-8"))
+    else:
+        raise TypeError("ESTIMATE_TOKENS_PAYLOAD_INVALID")
+    return (byte_len + 2) // 3
+
+
 @dataclass(frozen=True, slots=True)
 class EventAdvisoryV1:
     schema: Literal["QUANT_EVENT_ADVISORY_V1"]
@@ -561,6 +572,47 @@ EVENT_ADVISORY_V2_JSON_SCHEMA = {
 }
 
 
+def _has_established_tp1(card: Mapping | None) -> bool:
+    if not isinstance(card, Mapping):
+        return False
+    plan = card.get("plan")
+    if not isinstance(plan, Mapping):
+        return False
+    for row in plan.get("targets") or ():
+        if isinstance(row, Mapping) and row.get("label") == "TP1" and row.get("price") is not None:
+            price = _dec_or_none(row.get("price"))
+            if price is not None and price > 0:
+                return True
+    return False
+
+
+def is_watch_advisory_eligible_assessment(
+    assessment: OpportunityAssessmentV1,
+    *,
+    event: CandidateEventV1 | None = None,
+    card: Mapping | None = None,
+) -> bool:
+    """Allow explanatory AI advisory for legitimate WATCH cards whose sole triage blocker is unestablished TP1.
+
+    Never mutates OpportunityAssessmentV1.admitted (which stays False for sizing/execution)
+    and never admits EXECUTABLE/NO_SETUP/INVALID cards or cards with any other triage blocker.
+    """
+    if type(assessment) is not OpportunityAssessmentV1 or assessment.admitted:
+        return False
+    if assessment.market_status != "WATCH":
+        return False
+    if event is not None and event.market_status != "WATCH":
+        return False
+    if assessment.admission_reasons != ("MISSING_DEFENSIBLE_TARGET",):
+        return False
+    if card is not None:
+        if card.get("market_status") != "WATCH":
+            return False
+        if _has_established_tp1(card):
+            return False
+    return True
+
+
 def route_advisory_tier(
     event: CandidateEventV1,
     *,
@@ -592,7 +644,8 @@ def route_advisory_tier(
     if event.market_status == "NO_SETUP" and event.event_type not in ("REGIME_SHIFT", "LIQUIDITY_SHIFT"):
         return "ZERO", ("ROUTINE_NO_SETUP",)
     if assessment is not None and not assessment.admitted:
-        return "ZERO", ("TRIAGE_NOT_ADMITTED",)
+        if not is_watch_advisory_eligible_assessment(assessment, event=event, card=card):
+            return "ZERO", ("TRIAGE_NOT_ADMITTED",)
 
     strong_reasons: list[str] = []
     if advisory_metadata is not None and OPPOSING_HORIZON_CONFLICT in advisory_metadata.conflict_tags:
@@ -633,6 +686,8 @@ def route_advisory_tier(
 
     if strong_reasons:
         return "STRONG", tuple(strong_reasons)
+    if assessment is not None and not assessment.admitted:
+        return "FAST", ("WATCH_EXPLANATORY_ADVISORY",)
     return "FAST", ("STANDARD_ADMITTED_OPPORTUNITY",)
 
 
@@ -1114,8 +1169,12 @@ class NativeHermesAdvisoryBackend:
 
     def generate(self, prompt: bytes, *, model_requested: str, max_input_tokens: int,
                  max_output_tokens: int, timeout_ms: int) -> BackendReply:
+        if (type(prompt) is not bytes or type(max_input_tokens) is not int or max_input_tokens <= 0
+                or estimate_tokens(prompt) > max_input_tokens):
+            raise ValueError("ADVISORY_NATIVE_INPUT_BUDGET")
+        wire_byte_cap = max(max_input_tokens, min(32_768, max_input_tokens * 3))
         return self._invoke(
-            prompt, model_requested=model_requested, max_input_tokens=max_input_tokens,
+            prompt, model_requested=model_requested, max_input_tokens=wire_byte_cap,
             max_output_tokens=max_output_tokens, timeout_ms=timeout_ms,
         )
 
@@ -1272,7 +1331,7 @@ def verify_advisory_v2(
     )
     if (type(reply) is not BackendReply or type(reply.output) is not bytes
             or not 0 < len(reply.output) <= 16_384
-            or (reply.output_tokens is None and len(reply.output) > max_output_tokens)
+            or (reply.output_tokens is None and estimate_tokens(reply.output) > max_output_tokens)
             or (reply.output_tokens is not None and (
                 type(reply.output_tokens) is not int or not 1 <= reply.output_tokens <= max_output_tokens))
             or reply.model_executed not in (None, model_requested, UNKNOWN_MODEL)):

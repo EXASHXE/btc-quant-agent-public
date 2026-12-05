@@ -1393,6 +1393,82 @@ def _run_event_advisory(bus, policy, root, reader, allowed_cards, universe, *,
     return results
 
 
+_V4_POLICY_SKIP_FALLBACK_REASONS = frozenset({
+    "SYMBOL_COOLDOWN",
+    "DAILY_CAP",
+})
+_V4_POLICY_SKIP_RECEIPT_REASONS = frozenset({
+    "ASSESSMENT_UNVERIFIED",
+    "ROUTED_ZERO_NO_LLM",
+    "ADVISORY_ELIGIBILITY_VETOED",
+    "ADVISORY_METADATA_REQUIRED_FOR_NEW_STRATEGY",
+    "EVENT_SEVERITY_OR_CLOCK",
+    "SYMBOL_COOLDOWN",
+    "DAILY_CAP",
+})
+_V4_POLICY_SKIP_BUS_STATUSES = frozenset({
+    "COOLDOWN",
+    "DUPLICATE",
+})
+
+
+def _resolve_v4_advisory_state(
+    *,
+    card,
+    ctx,
+    receipt,
+    raw_event,
+    by_event_id,
+    advisory_policy,
+    event_policy_enabled,
+    candidate_events,
+    advisory_error,
+    candidate_events_error,
+):
+    from quant_agent_bridge.event_advisory import validate_event_advisory_v2
+
+    if (isinstance(receipt, dict) and receipt.get("card_a_delivery_ready")
+            and isinstance(receipt.get("advisory"), dict)):
+        raw_adv = receipt["advisory"]
+        reason = receipt.get("reason")
+        matched_event = by_event_id.get(raw_adv.get("event_id"))
+        if (raw_adv.get("verification_status") != "VERIFIED"
+                and reason in _V4_POLICY_SKIP_FALLBACK_REASONS):
+            if matched_event is not None and isinstance(ctx, dict) and ctx.get("context") is None:
+                matched_event = None
+            return None, matched_event, "DETERMINISTIC_CORE_ONLY", reason
+        advisory_obj = validate_event_advisory_v2(raw_adv)
+        delivery_label = receipt.get("delivery_label")
+        advisory_note = reason if raw_adv.get("verification_status") != "VERIFIED" else None
+        return advisory_obj, matched_event, delivery_label, advisory_note
+
+    matched_event = raw_event
+    if matched_event is not None and isinstance(ctx, dict) and ctx.get("context") is None:
+        matched_event = None
+    if not advisory_policy.enabled:
+        return None, matched_event, "AI_DISABLED", None
+    if advisory_policy.native_provider is None or advisory_error or candidate_events_error:
+        note = receipt.get("reason") if isinstance(receipt, dict) else (advisory_error or candidate_events_error)
+        return None, matched_event, "AI_UNAVAILABLE", note
+    if isinstance(receipt, dict):
+        reason = receipt.get("reason")
+        if reason in _V4_POLICY_SKIP_RECEIPT_REASONS:
+            return None, matched_event, "DETERMINISTIC_CORE_ONLY", reason
+        return None, matched_event, "AI_UNAVAILABLE", reason
+    bus_status = (
+        candidate_events.get(raw_event.event_id)
+        if raw_event is not None and isinstance(candidate_events, dict)
+        else None
+    )
+    if bus_status in _V4_POLICY_SKIP_BUS_STATUSES:
+        return None, matched_event, "DETERMINISTIC_CORE_ONLY", bus_status
+    if bus_status is not None:
+        return None, matched_event, "AI_UNAVAILABLE", bus_status
+    if event_policy_enabled and card.get("market_status") not in ("WATCH", "EXECUTABLE"):
+        return None, matched_event, "DETERMINISTIC_CORE_ONLY", "POLICY_SKIPPED"
+    return None, matched_event, "AI_UNAVAILABLE", None
+
+
 def _deliver_native_advisories(advisories, events, state, initial, approve, card_a_delivery, *, max_age_seconds, clock_ms):
     from quant_agent_bridge.event_advisory import validate_event_advisory_v2
     from quant_agent_bridge.facade import AgentFacade
@@ -2048,31 +2124,18 @@ def _run_v2(
                     reserved_state = {"attempt": None, "card_digest": None}
                     try:
                         ctx = read_card_context(root, card, card_lane="GENUINE", symbols=universe)
-                        advisory_obj = None
-                        matched_event = None
-                        delivery_label = None
-                        advisory_note = None
-                        if (isinstance(receipt, dict) and receipt.get("card_a_delivery_ready")
-                                and isinstance(receipt.get("advisory"), dict)):
-                            raw_adv = receipt["advisory"]
-                            matched_event = by_event_id.get(raw_adv.get("event_id"))
-                            advisory_obj = validate_event_advisory_v2(raw_adv)
-                            delivery_label = receipt.get("delivery_label")
-                            if raw_adv.get("verification_status") != "VERIFIED":
-                                advisory_note = receipt.get("reason")
-                        else:
-                            matched_event = by_card_id_events.get(cid)
-                            if matched_event is not None and ctx.get("context") is None:
-                                matched_event = None
-                            if not advisory_policy.enabled:
-                                delivery_label = "AI_DISABLED"
-                            else:
-                                delivery_label = "AI_UNAVAILABLE"
-                                advisory_note = (
-                                    receipt.get("reason")
-                                    if isinstance(receipt, dict)
-                                    else result.get("event_advisory_error")
-                                )
+                        advisory_obj, matched_event, delivery_label, advisory_note = _resolve_v4_advisory_state(
+                            card=card,
+                            ctx=ctx,
+                            receipt=receipt,
+                            raw_event=by_card_id_events.get(cid),
+                            by_event_id=by_event_id,
+                            advisory_policy=advisory_policy,
+                            event_policy_enabled=event_policy.enabled,
+                            candidate_events=result.get("candidate_events"),
+                            advisory_error=result.get("event_advisory_error"),
+                            candidate_events_error=result.get("candidate_events_error"),
+                        )
                         if matched_event is not None:
                             deadline_ms = utc_milliseconds(matched_event.tick_utc) + advisory_policy.max_event_age_seconds * 1000
                         else:
@@ -2223,26 +2286,18 @@ def _run_v2(
                             and receipt.get("reason") in hz_suppressed_reasons):
                         continue
                     card, context = horizon_cards[cid]
-                    advisory_obj = None
-                    delivery_label = None
-                    advisory_note = None
-                    if (isinstance(receipt, dict) and receipt.get("card_a_delivery_ready")
-                            and isinstance(receipt.get("advisory"), dict)):
-                        raw_adv = receipt["advisory"]
-                        advisory_obj = validate_event_advisory_v2(raw_adv)
-                        delivery_label = receipt.get("delivery_label")
-                        if raw_adv.get("verification_status") != "VERIFIED":
-                            advisory_note = receipt.get("reason")
-                    else:
-                        if not advisory_policy.enabled:
-                            delivery_label = "AI_DISABLED"
-                        else:
-                            delivery_label = "AI_UNAVAILABLE"
-                            advisory_note = (
-                                receipt.get("reason")
-                                if isinstance(receipt, dict)
-                                else result.get("event_advisory_error")
-                            )
+                    advisory_obj, _, delivery_label, advisory_note = _resolve_v4_advisory_state(
+                        card=card,
+                        ctx=context,
+                        receipt=receipt,
+                        raw_event=event,
+                        by_event_id=by_event_id,
+                        advisory_policy=advisory_policy,
+                        event_policy_enabled=event_policy.enabled,
+                        candidate_events=result.get("candidate_events"),
+                        advisory_error=result.get("event_advisory_error"),
+                        candidate_events_error=result.get("candidate_events_error"),
+                    )
                     try:
                         sent = sender.send_horizon_advisory(
                             event, card, context, advisory_obj,
