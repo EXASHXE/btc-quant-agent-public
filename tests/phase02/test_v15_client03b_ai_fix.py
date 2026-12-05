@@ -89,6 +89,9 @@ from test_w2_g25_daily_use_ux import host as bootstrap_host, pki  # noqa: F401 (
 RUN_ID = "run_" + "c" * 32
 
 
+_UNSET = object()
+
+
 def _watch_card_unestablished_tp1(
     symbol: str = "SOLUSDT",
     *,
@@ -107,31 +110,52 @@ def _watch_card_unestablished_tp1(
     first_obstacle_after_cost_r: str | None = None,
     remaining_to_first_obstacle: str | None = None,
     episode_direction: str | None = None,
+    plan_obstacles: object = _UNSET,
+    episode_obstacles: object = _UNSET,
+    include_plan_obstacles: bool = True,
+    include_episode_obstacles: bool = True,
+    confirmation_line: str | None = None,
 ) -> tuple[dict, dict]:
     """Build a realistic B2_TREND_SETUP_V1 card; defaults to a structurally valid pre-trigger WATCH preview."""
     card, context = _candidate(symbol=symbol, scan=scan)
     entry_fill = "61.7800" if direction == "SHORT" else "64.2800"
     entry_low = "61.7800" if direction == "SHORT" else "64.0000"
     entry_high = "62.1000" if direction == "SHORT" else "64.2800"
+    conf_line = confirmation_line or ("62.0000" if direction == "SHORT" else "64.0800")
     stop_val = hard_stop
     if direction == "LONG" and hard_stop == "65.2800":
         stop_val = "61.2800"
     obs_price = first_obstacle_price
     if obs_price is None:
         obs_price = "56.5000" if direction == "SHORT" else "70.5000"
+    pivot_row = {
+        "price": obs_price,
+        "candle_end_ms": tick_ms - 14_400_000,
+        "confirmed_ms": tick_ms,
+        "receipt_id": 1,
+        "confirmation_receipt_id": 2,
+    }
+    default_obstacles = {
+        "4h": dict(pivot_row),
+        "1d": None,
+        "first": {"frame": "4h", **pivot_row},
+    }
+    resolved_plan_obs = default_obstacles if plan_obstacles is _UNSET else plan_obstacles
+    resolved_ep_obs = default_obstacles if episode_obstacles is _UNSET else episode_obstacles
     plan = {
         "direction": direction,
         "entry_low": entry_low,
         "entry_high": entry_high,
         "hard_stop": stop_val,
         "invalidation_price": stop_val,
-        "obstacles": {"first": {"price": obs_price, "frame": "4h"}},
         "targets": [
             {"label": "TP1", "price": None, "status": "UNESTABLISHED", "reason": tp_reason},
             {"label": "TP2", "price": None, "status": "UNESTABLISHED", "reason": tp2_reason or tp_reason},
             {"label": "TP3", "price": None, "status": "UNESTABLISHED", "reason": tp_reason},
         ],
     }
+    if include_plan_obstacles:
+        plan["obstacles"] = resolved_plan_obs
     if plan_schema is not None:
         plan["schema"] = plan_schema
     if first_obstacle_after_cost_r is not None:
@@ -147,16 +171,24 @@ def _watch_card_unestablished_tp1(
             else ["INDEPENDENT_15M_PENDING"]
         )
     )
+    ep_dir = episode_direction or direction
+    episode = card["episode"] | {
+        "schema": "B2_SIGNAL_EPISODE_V1",
+        "direction": ep_dir,
+        "sign": -1 if ep_dir == "SHORT" else 1,
+        "state": episode_state,
+        "confirmation_line": conf_line,
+        "confirmation_buffer": "0.0200",
+    }
+    if include_episode_obstacles:
+        episode["obstacles"] = resolved_ep_obs
     updated_card = card | {
         "market_status": market_status,
         "episode_state": episode_state,
         "trigger": trigger,
         "reasons": reasons,
         "plan": plan,
-        "episode": card["episode"] | {
-            "direction": episode_direction or direction,
-            "state": episode_state,
-        },
+        "episode": episode,
         "card_context": {
             "quote": {"values": {"bidPrice": entry_fill, "askPrice": entry_fill}, "age_ms": 120},
             "mark": {"values": {"markPrice": entry_fill, "lastFundingRate": "0.000100"}, "age_ms": 150},
@@ -420,6 +452,91 @@ def test_g2_excludes_0400_solusdt_broken_target_counterexample_as_policy_ineligi
             WATCH_ADVISORY_POLICY_INELIGIBLE,
         ),
         (
+            "unknown_preview_schema",
+            {"plan_schema": "B2_CUSTOM_PREVIEW_V99"},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "missing_plan_schema",
+            {"plan_schema": None},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "missing_plan_obstacles_container",
+            {"include_plan_obstacles": False},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "missing_episode_obstacles_container",
+            {"include_episode_obstacles": False},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "missing_both_obstacles_containers",
+            {"include_plan_obstacles": False, "include_episode_obstacles": False},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "missing_first_obstacle_price_key",
+            {
+                "plan_obstacles": {"4h": {"frame": "4h"}, "1d": None, "first": {"frame": "4h"}},
+                "episode_obstacles": {"4h": {"frame": "4h"}, "1d": None, "first": {"frame": "4h"}},
+            },
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "null_first_obstacle_price",
+            {
+                "plan_obstacles": {"4h": {"price": None}, "1d": None, "first": {"frame": "4h", "price": None}},
+                "episode_obstacles": {"4h": {"price": None}, "1d": None, "first": {"frame": "4h", "price": None}},
+            },
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "non_positive_first_obstacle_price",
+            {
+                "plan_obstacles": {"4h": {"price": "0"}, "1d": None, "first": {"frame": "4h", "price": "0"}},
+                "episode_obstacles": {"4h": {"price": "0"}, "1d": None, "first": {"frame": "4h", "price": "0"}},
+            },
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "conflicting_plan_vs_episode_obstacles",
+            {
+                "plan_obstacles": {"4h": {"price": "56.5000"}, "1d": None, "first": {"frame": "4h", "price": "56.5000"}},
+                "episode_obstacles": {"4h": {"price": "55.0000"}, "1d": None, "first": {"frame": "4h", "price": "55.0000"}},
+            },
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "conflicting_plan_vs_episode_first_none",
+            {
+                "plan_obstacles": {"4h": {"price": "56.5000"}, "1d": None, "first": {"frame": "4h", "price": "56.5000"}},
+                "episode_obstacles": {"4h": None, "1d": None, "first": None},
+            },
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "short_obstacle_inside_entry_band",
+            {"direction": "SHORT", "first_obstacle_price": "61.9000"},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "short_obstacle_on_entry_low_boundary",
+            {"direction": "SHORT", "first_obstacle_price": "61.7800"},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "long_obstacle_inside_entry_band",
+            {"direction": "LONG", "first_obstacle_price": "64.1500"},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "long_obstacle_on_entry_high_boundary",
+            {"direction": "LONG", "first_obstacle_price": "64.2800"},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
             "liquidity_depth_blocked",
             {"card_reasons": ["REFERENCE_DEPTH_INSUFFICIENT"]},
             WATCH_ADVISORY_POLICY_INELIGIBLE,
@@ -477,6 +594,152 @@ def test_g2_rejects_broken_targets_vetoes_contradictory_geometry_and_executable_
     watch_no_tp_card, _ = _watch_card_unestablished_tp1("BTCUSDT", scan=2)
     fake_unadmitted = triage_opportunities((TriageCandidate(watch_no_tp_card, valid_ctx),), tick_ms=TICK, now_ms=NOW)[0]
     assert is_watch_advisory_eligible_assessment(fake_unadmitted, card=valid_card) is False
+
+
+def test_g2_optionb_f01_first_obstacle_none_in_both_plan_and_episode_blocks_full_gate_zero_backend_calls(
+    private_state,
+):
+    """OPTIONB-F01: genuine strategy_v1 obstacles.first=None in BOTH plan and episode MUST fail closed with 0 backend calls."""
+    unestablished_obstacles = {"4h": None, "1d": None, "first": None}
+    card, context = _watch_card_unestablished_tp1(
+        "SOLUSDT",
+        scan=51,
+        direction="SHORT",
+        plan_obstacles=unestablished_obstacles,
+        episode_obstacles=unestablished_obstacles,
+    )
+    assert card["plan"]["obstacles"]["first"] is None
+    assert card["episode"]["obstacles"]["first"] is None
+
+    assessment = triage_opportunities((TriageCandidate(card, context),), tick_ms=TICK, now_ms=NOW)[0]
+    assert assessment.admitted is False
+    assert assessment.admission_reasons == ("MISSING_DEFENSIBLE_TARGET",)
+
+    bus, event = _publish(private_state, "g2-optionb-f01-first-none", card, context)
+    assert is_watch_advisory_eligible_assessment(assessment, event=event, card=card) is False
+    assert _bound_assessment(assessment, event, card=card) is False
+    assert route_advisory_tier(event, card=card, assessment=assessment) == (
+        "ZERO",
+        (WATCH_ADVISORY_POLICY_INELIGIBLE,),
+    )
+
+    backend_calls = 0
+
+    class CountingBackend:
+        def generate(self, *_args, **_kwargs):
+            nonlocal backend_calls
+            backend_calls += 1
+            raise AssertionError("Backend MUST NOT be invoked when obstacles.first is None")
+
+    policy = EventAdvisoryPolicy(
+        enabled=True,
+        advisory_version="v2",
+        render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4,
+    )
+    outcome = EventAdvisoryGate(bus, policy, CountingBackend()).run_one_v2(
+        clock_ms=lambda: NOW,
+        load_card=lambda _: (card, context),
+        load_context=lambda *_: {"assessment": assessment},
+    )
+    assert outcome is not None
+    assert backend_calls == 0
+    assert outcome["status"] == "REJECTED"
+    assert outcome["reason"] == "ASSESSMENT_UNVERIFIED"
+    assert outcome["routing_tier"] == "ZERO"
+    assert outcome["routing_reasons"] == [WATCH_ADVISORY_POLICY_INELIGIBLE]
+    assert outcome["delivery_label"] == DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY
+    assert outcome["card_a_delivery_ready"] is False
+    assert outcome["provider_usage"]["calls"] == 0
+    assert assessment.admitted is False
+
+
+@pytest.mark.parametrize(
+    ("direction", "entry_low", "entry_high", "hard_stop", "conf_line", "struct_inv", "obs_price", "mark_price"),
+    [
+        ("LONG", "63.8000", "64.7000", "62.5000", "64.0000", "62.6200", "68.5000", "63.9500"),
+        ("SHORT", "61.3000", "62.2000", "63.5000", "62.0000", "63.3800", "57.5000", "62.0500"),
+    ],
+)
+def test_g2_optionb_f01_genuine_b2_preview_shape_routes_fast_with_admitted_false(
+    private_state, direction, entry_low, entry_high, hard_stop, conf_line, struct_inv, obs_price, mark_price,
+):
+    """Exact frozen engine_v1.preview() shape (no plan.direction / no plan.entry_fill) routes FAST with admitted=False."""
+    base_card, base_ctx = _candidate(symbol="SOLUSDT", scan=61 if direction == "LONG" else 62)
+    pivot_row = {
+        "price": obs_price,
+        "candle_end_ms": TICK - 14_400_000,
+        "confirmed_ms": TICK,
+        "receipt_id": 11,
+        "confirmation_receipt_id": 12,
+    }
+    obstacles = {"4h": dict(pivot_row), "1d": None, "first": {"frame": "4h", **pivot_row}}
+    genuine_episode = {
+        "schema": "B2_SIGNAL_EPISODE_V1",
+        "episode_id": base_card["episode_id"],
+        "direction": direction,
+        "sign": 1 if direction == "LONG" else -1,
+        "confirmation_line": conf_line,
+        "confirmation_buffer": "0.0800",
+        "structural_invalidation": struct_inv,
+        "hard_stop_unrounded": hard_stop,
+        "entry_band_unrounded": [entry_low, entry_high],
+        "expires_at_ms": TICK + 3_600_000,
+        "obstacles": obstacles,
+    }
+    # Exact key set produced by frozen engine_v1.preview() — notably NO plan.direction and NO plan.entry_fill
+    genuine_preview_plan = {
+        "schema": "B2_MARKET_PLAN_PREVIEW_V1",
+        "entry_low": entry_low,
+        "entry_high": entry_high,
+        "hard_stop": hard_stop,
+        "obstacles": obstacles,
+        "targets": [
+            {"label": f"TP{i}", "status": "UNESTABLISHED", "price": None, "reason": "PENDING_CONFIRMED_FEASIBILITY"}
+            for i in range(1, 4)
+        ],
+    }
+    card = base_card | {
+        "market_status": "WATCH",
+        "episode_state": "CANDIDATE",
+        "trigger": None,
+        "reasons": ["INDEPENDENT_15M_PENDING"],
+        "episode": genuine_episode,
+        "plan": genuine_preview_plan,
+        "card_context": {
+            "quote": {"values": {"bidPrice": mark_price, "askPrice": mark_price}, "age_ms": 120},
+            "mark": {"values": {"markPrice": mark_price, "lastFundingRate": "0.000100"}, "age_ms": 150},
+        },
+    }
+    context = base_ctx | {"market_status": "WATCH"}
+
+    assessment = triage_opportunities((TriageCandidate(card, context),), tick_ms=TICK, now_ms=NOW)[0]
+    assert assessment.admitted is False
+    assert assessment.admission_reasons == ("MISSING_DEFENSIBLE_TARGET",)
+    assert assessment.rank is None
+    assert assessment.rr_net_of_cost is None
+
+    bus, event = _publish(private_state, f"g2-genuine-preview-{direction}", card, context)
+    assert is_watch_advisory_eligible_assessment(assessment, event=event, card=card) is True
+    assert _bound_assessment(assessment, event, card=card) is True
+    assert route_advisory_tier(event, card=card, assessment=assessment) == (
+        "FAST",
+        (WATCH_ADVISORY_PRE_TRIGGER_ELIGIBLE,),
+    )
+
+    policy = EventAdvisoryPolicy(enabled=True, advisory_version="v2", render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4)
+    outcome = EventAdvisoryGate(bus, policy, FixtureAdvisoryV2Backend()).run_one_v2(
+        clock_ms=lambda: NOW,
+        load_card=lambda _: (card, context),
+        load_context=lambda *_: {"assessment": assessment},
+    )
+    assert outcome is not None
+    assert outcome["status"] == "READY_FOR_DELIVERY"
+    assert outcome["reason"] == "DRY_RUN_VERIFIED"
+    assert outcome["routing_tier"] == "FAST"
+    assert outcome["routing_reasons"] == [WATCH_ADVISORY_PRE_TRIGGER_ELIGIBLE]
+    assert outcome["delivery_label"] == DELIVERY_LABEL_VERIFIED
+    assert outcome["card_a_delivery_ready"] is True
+    assert assessment.admitted is False
 
 
 # ---------------------------------------------------------------------------

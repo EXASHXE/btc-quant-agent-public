@@ -574,6 +574,9 @@ EVENT_ADVISORY_V2_JSON_SCHEMA = {
 
 WATCH_ADVISORY_PRE_TRIGGER_ELIGIBLE = "PRE_TRIGGER_FAST_ELIGIBLE"
 WATCH_ADVISORY_POLICY_INELIGIBLE = "POLICY_INELIGIBLE"
+PRE_TRIGGER_PREVIEW_PLAN_SCHEMA = "B2_MARKET_PLAN_PREVIEW_V1"
+_PRE_TRIGGER_PREVIEW_PLAN_SCHEMAS = frozenset({PRE_TRIGGER_PREVIEW_PLAN_SCHEMA})
+_OBSTACLE_FRAMES = frozenset({"4h", "1d"})
 _PRE_TRIGGER_TARGET_REASONS = frozenset({
     "PENDING_CONFIRMED_FEASIBILITY",
     "PENDING_TRIGGER_CONFIRMATION",
@@ -612,7 +615,17 @@ def _has_established_tp1(card: Mapping | None) -> bool:
 
 
 def _valid_pre_trigger_watch_geometry(card: Mapping) -> bool:
-    """Return True iff `card` is a structurally valid pre-trigger WATCH card with zero vetoes."""
+    """Return True iff `card` is a structurally valid pre-trigger WATCH preview with zero vetoes.
+
+    Aligned with frozen B2 `engine_v1.preview()` / `strategy_v1.setup_candidates()` semantics:
+    - Requires explicit preview schema (`B2_MARKET_PLAN_PREVIEW_V1`); rejects `B2_MARKET_PLAN_V1`
+      and any missing or unknown `plan.schema`.
+    - Fails closed on obstacle provenance: requires non-missing, canonically identical
+      `plan.obstacles` and `episode.obstacles` with a known, positive `obstacles.first.price`.
+    - Validates directional room strictly beyond the preview entry band (`obs_price > entry_high`
+      for LONG; `obs_price < entry_low` for SHORT) and beyond `confirmation_line` (and trigger
+      hurdle `confirmation_line +/- confirmation_buffer` when present).
+    """
     if card.get("market_status") != "WATCH":
         return False
     if card.get("trigger") is not None:
@@ -621,16 +634,17 @@ def _valid_pre_trigger_watch_geometry(card: Mapping) -> bool:
     if episode_state is not None and episode_state not in ("CANDIDATE", "WATCH"):
         return False
     episode = card.get("episode")
-    if episode is not None and not isinstance(episode, Mapping):
+    if not isinstance(episode, Mapping):
         return False
-    if isinstance(episode, Mapping) and episode.get("state") is not None:
-        if episode.get("state") not in ("CANDIDATE", "WATCH"):
-            return False
+    if episode.get("state") is not None and episode.get("state") not in ("CANDIDATE", "WATCH"):
+        return False
+    if episode.get("schema") is not None and episode.get("schema") != "B2_SIGNAL_EPISODE_V1":
+        return False
 
     plan = card.get("plan")
     if not isinstance(plan, Mapping):
         return False
-    if plan.get("schema") == "B2_MARKET_PLAN_V1":
+    if plan.get("schema") not in _PRE_TRIGGER_PREVIEW_PLAN_SCHEMAS:
         return False
     if plan.get("reference_depth_sufficient") is False:
         return False
@@ -669,42 +683,38 @@ def _valid_pre_trigger_watch_geometry(card: Mapping) -> bool:
         return False
 
     plan_dir = plan.get("direction")
-    ep_dir = episode.get("direction") if isinstance(episode, Mapping) else None
+    ep_dir = episode.get("direction")
     if plan_dir is not None and ep_dir is not None and plan_dir != ep_dir:
         return False
     direction = plan_dir or ep_dir
     if direction not in ("LONG", "SHORT"):
         return False
-
-    entry_low = _dec_or_none(plan.get("entry_low")) if plan.get("entry_low") is not None else None
-    entry_high = _dec_or_none(plan.get("entry_high")) if plan.get("entry_high") is not None else None
-    entry_fill = _dec_or_none(plan.get("entry_fill")) if plan.get("entry_fill") is not None else None
-    if ((plan.get("entry_low") is not None and (entry_low is None or entry_low <= 0))
-            or (plan.get("entry_high") is not None and (entry_high is None or entry_high <= 0))
-            or (plan.get("entry_fill") is not None and (entry_fill is None or entry_fill <= 0))):
-        return False
-    if (entry_low is None) != (entry_high is None):
-        return False
-    if entry_low is not None and entry_high is not None and entry_low > entry_high:
-        return False
-    if entry_fill is not None and entry_low is not None and entry_high is not None:
-        if not entry_low <= entry_fill <= entry_high:
+    ep_sign = episode.get("sign")
+    if ep_sign is not None:
+        expected_sign = 1 if direction == "LONG" else -1
+        if type(ep_sign) is not int or ep_sign != expected_sign:
             return False
-    if entry_fill is not None:
-        entry_ref = entry_fill
-    elif entry_low is not None and entry_high is not None:
-        entry_ref = (entry_low + entry_high) / Decimal(2)
-    else:
+
+    entry_low = _dec_or_none(plan.get("entry_low"))
+    entry_high = _dec_or_none(plan.get("entry_high"))
+    if entry_low is None or entry_low <= 0 or entry_high is None or entry_high <= 0:
         return False
+    if entry_low > entry_high:
+        return False
+    entry_fill = _dec_or_none(plan.get("entry_fill")) if plan.get("entry_fill") is not None else None
+    if plan.get("entry_fill") is not None:
+        if entry_fill is None or entry_fill <= 0 or not entry_low <= entry_fill <= entry_high:
+            return False
+    entry_ref = entry_fill if entry_fill is not None else (entry_low + entry_high) / Decimal(2)
 
     hard_stop = _dec_or_none(plan.get("hard_stop"))
     if hard_stop is None or hard_stop <= 0:
         return False
     if direction == "LONG":
-        if not hard_stop < entry_ref or (entry_low is not None and not hard_stop < entry_low):
+        if not hard_stop < entry_low:
             return False
     else:
-        if not hard_stop > entry_ref or (entry_high is not None and not hard_stop > entry_high):
+        if not hard_stop > entry_high:
             return False
 
     if plan.get("invalidation_price") is not None:
@@ -714,6 +724,14 @@ def _valid_pre_trigger_watch_geometry(card: Mapping) -> bool:
         if direction == "LONG" and not inv_price < entry_ref:
             return False
         if direction == "SHORT" and not inv_price > entry_ref:
+            return False
+    if episode.get("structural_invalidation") is not None:
+        struct_inv = _dec_or_none(episode.get("structural_invalidation"))
+        if struct_inv is None or struct_inv <= 0:
+            return False
+        if direction == "LONG" and not struct_inv < entry_ref:
+            return False
+        if direction == "SHORT" and not struct_inv > entry_ref:
             return False
 
     if plan.get("unit_stop_loss_usdt") is not None:
@@ -730,34 +748,67 @@ def _valid_pre_trigger_watch_geometry(card: Mapping) -> bool:
         if rem_obs is None or rem_obs <= 0:
             return False
 
-    obstacles_raw = plan.get("obstacles")
-    if obstacles_raw is not None:
-        if not isinstance(obstacles_raw, Mapping):
+    plan_obstacles = plan.get("obstacles")
+    ep_obstacles = episode.get("obstacles")
+    if not isinstance(plan_obstacles, Mapping) or not isinstance(ep_obstacles, Mapping):
+        return False
+    try:
+        if encode(plan_obstacles) != encode(ep_obstacles):
             return False
-        first_obs = obstacles_raw.get("first")
-        if first_obs is not None:
-            if not isinstance(first_obs, Mapping):
+    except (TypeError, ValueError):
+        return False
+
+    first_obs = plan_obstacles.get("first")
+    if not isinstance(first_obs, Mapping):
+        return False
+    obs_price = _dec_or_none(first_obs.get("price"))
+    if obs_price is None or obs_price <= 0:
+        return False
+    obs_frame = first_obs.get("frame")
+    if obs_frame is not None:
+        if obs_frame not in _OBSTACLE_FRAMES:
+            return False
+        if obs_frame in plan_obstacles:
+            frame_obs = plan_obstacles.get(obs_frame)
+            if not isinstance(frame_obs, Mapping) or _dec_or_none(frame_obs.get("price")) != obs_price:
                 return False
-            if first_obs.get("price") is not None:
-                obs_price = _dec_or_none(first_obs.get("price"))
-                if obs_price is None or obs_price <= 0:
-                    return False
-                if direction == "LONG":
-                    if ((entry_fill is not None and not obs_price > entry_fill)
-                            or (entry_low is not None and not obs_price > entry_low)):
-                        return False
-                else:
-                    if ((entry_fill is not None and not obs_price < entry_fill)
-                            or (entry_high is not None and not obs_price < entry_high)):
-                        return False
-                if isinstance(episode, Mapping) and episode.get("confirmation_line") is not None:
-                    conf_line = _dec_or_none(episode.get("confirmation_line"))
-                    if conf_line is None or conf_line <= 0:
-                        return False
-                    if direction == "LONG" and not obs_price > conf_line:
-                        return False
-                    if direction == "SHORT" and not obs_price < conf_line:
-                        return False
+    for frame_key in _OBSTACLE_FRAMES:
+        frame_row = plan_obstacles.get(frame_key)
+        if frame_row is None:
+            continue
+        if not isinstance(frame_row, Mapping):
+            return False
+        frame_price = _dec_or_none(frame_row.get("price"))
+        if frame_price is None or frame_price <= 0:
+            return False
+        if direction == "LONG" and frame_price < obs_price:
+            return False
+        if direction == "SHORT" and frame_price > obs_price:
+            return False
+
+    if direction == "LONG":
+        if not obs_price > entry_high:
+            return False
+    else:
+        if not obs_price < entry_low:
+            return False
+
+    if episode.get("confirmation_line") is not None:
+        conf_line = _dec_or_none(episode.get("confirmation_line"))
+        if conf_line is None or conf_line <= 0:
+            return False
+        if direction == "LONG" and not (hard_stop < conf_line < obs_price):
+            return False
+        if direction == "SHORT" and not (obs_price < conf_line < hard_stop):
+            return False
+        if episode.get("confirmation_buffer") is not None:
+            conf_buf = _dec_or_none(episode.get("confirmation_buffer"))
+            if conf_buf is None or conf_buf <= 0:
+                return False
+            if direction == "LONG" and not obs_price > conf_line + conf_buf:
+                return False
+            if direction == "SHORT" and not obs_price < conf_line - conf_buf:
+                return False
     return True
 
 
