@@ -177,3 +177,44 @@ The six private SQLite stores remain separate: account_context, exchange_history
 | SCI-01 | Authorized read-only reports | Delivery and independent review pending |
 
 The historical maturity baseline remains unchanged until operational evidence supports re-rating. No runtime import from Core into Research; four packages and native Hermes retained.
+
+## Integrated v1.3 and early runtime overlay
+
+e447fa74 is the installed v1.3.0 release candidate with integrated Router V2, horizon discovery, risk reservation, authoritative advisory metadata and BAR_MODELED_REPLAY research. Radar/Guardian timers observed active. Scientific and runtime status are distinct. The ARCH-01 Worker reports 138 tracked package Python files matched installed bytes and three reversible optimization proposals; in-process Hermes bytes, live horizon firing, model reply, Feishu delivery and G3 qualification remain unverified. EXP-0 report supplies proposed funnel/admission contracts, not an implemented module.
+
+## Overnight isolated module overlay (not installed)
+
+ARCH-SIMPLIFY d0d8110 and SCI-EXP0-IMPL 7c0496f add verified publication reuse, nominal-plan unification, no-work telemetry, signed admission, exit contract and funnel; imported into afbf62d9, qualification HOLD. CLIENT-01 606621d5 adds unified_opportunity_view.py, premium V4 rendering and bounded update/callback/native Runs seams; QA pending. Guardian P0 changes five paths for capture/error/retention semantics but has unresolved tests and temporary commit custody. EXP0A afb55ac1 adds exp0_causal_adapter.py; v1.4 cb47a0e4 adds strategy_onboarding.py, static prep only. Current installed inventory remains e447fa74 v1.3.0; no maturity re-rating without operational evidence.
+
+## SCI-02 and runtime C inventory overlay
+
+A afbf62d9 now has final full WSL gate PASS, not installed. B 2dc7373 durable branch but regression gate red. C a59cf916 adds causal ATR sidecar extension, market_summary_view.py, summary delivery outbox, revision-bound callbacks and opt-in V4 native Runs wiring; not independently accepted or installed. SCI-02A base 016582e includes accepted-by-reference EXP0A; task extends existing causal adapter/funnel. SCI-02C uses existing exit_contract, simple_baseline, multi_horizon_replay and attribution_diagnostics; no parallel simulator or portfolio engine. SCI-02B reports only. No new implementation delivery observed for SCI-02. Preserve Research leaf, frozen paths and current installed inventory.
+
+## W1.5 candidate inventory (2026-12-03)
+
+Research isolated 2772cbe contains W1-A/B merged bridge, ledger V2 storage revision 3, DEV SQLite projector and bounded funding jitter admission (Neon QA `ACCEPTED_OFFLINE_SYNTHETIC`, 261/261 reproduced; pinned baseline for running Wave 2 R2 blind audit). Guardian isolated 6a0259c reconciles TLS tests and source pins (Neon QA `ACCEPTED_OFFLINE_SCOPED`, 130/130 reproduced, 139/139 Worker; `G-F03` rollback note retained). CLIENT-01 runtime a59cf916 passed Sol static/contract QA (lock-free targeted regression pending; `C-INT-01/02/03` tracked). Installed four packages remain 1.3.0.
+
+## Planned `TRADE-01` module additions (proposed, not yet implemented)
+
+Retains the four existing Python packages and native Hermes (no fifth core package):
+- `quant_transport`: `trade_routes.py`, `trade_transport.py`, `trade_fixture.py` (independent Layer 3 USD-M normal & Algo order transport and `FixtureExchange`; Layer 2 GET-only contract untouched).
+- `quant_core`: `trade_planner.py` (deterministic order leg planning, filter/risk/position-mode validation, reduce-only & TP/SL quantity checks; frozen B2 untouched).
+- `quant_agent_bridge`: `trade_contracts.py`, `trade_store.py` (`bridge_trade_execution.sqlite`), `trade_coordinator.py`, `trade_cards.py`, plus V4 Feishu card/callback/Hermes NL drafting wiring (reusing `CLIENT-01` and opt-in `quant-s5-daily-use` companion).
+- `quant_research`: zero new trade-execution dependencies; realized exchange results and hypothetical research outcomes remain strictly separate.
+
+## v1.4 deployed and v1.5 isolated inventory (2026-12-05)
+
+Installed manifest e0ed3b05, 167/167 Python payloads match; all four packages version 1.3.0 retained. TRADE-01 transport/FixtureExchange, Core trade planner, Bridge coordinator/store/cards/draft/status are implemented and offline-qualified, trade disabled; no live activation. Prior section's proposed inventory is historical.
+
+| Isolated candidate | Modules / role | Maturity |
+|---|---|---|
+| d7c84dc Track A | Research multi_horizon_replay, metrics, exp0_causal_adapter, funnel_auditor, exit_attribution | Worker delivered, Neon QA pending; synthetic only, one historical pin deselected |
+| 26ad71b Track B | Core regime_router_v3, immutable RegimeSnapshotV3, compare_v2_v3 | Worker delivered, Sol QA pending; 64 warmup guard, no cache change |
+| cb5da34 CLIENT-02 polish | Radar, unified_opportunity_view, feishu_card/sender, market_summary_view | Worker delivered, Sol QA pending; no install |
+| Track C | OpportunityScoreV2 / candidate specs | Planned, no delivery observed |
+
+SCI-EXIT-01/03 foundation belongs to Track A; SCI-EXIT-02 not implemented as a qualified exit policy. Existing native Hermes asset files present; tool registration and end-to-end behavior not inferred.
+
+## Current v1.5 inventory correction (2026-12-05)
+
+Production source and installed manifest head 787e07e (version 1.3.0). Accepted isolated components: Research Foundation d7c84dc, regime_router_v3.py 8cc3ffa, ScoreV2/strategy candidates fb46771, exit_study_v2 and causal H1 prep 081d92d, rolling cache/RegimeV3ShadowTelemetryRecord 204e7ac, mobile V5 54452d7, event advisory G1-G6 and strict Option B 13f67338. Stage 2 d054f95 delivered, independent integrated QA pending; no new runtime maturity or inventory totals inferred. See PROJECT_STATE section 26. No strategy promotion after S01 L2 failure.

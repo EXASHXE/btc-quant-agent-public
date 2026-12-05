@@ -90,11 +90,145 @@ Joint review CONCUR_WITH_AMENDMENTS under QA-RECEIPT-NEON-PROPOSAL-G4R-V2-202612
 
 | Package / milestone | Scope | Gate |
 |---|---|---|
-| W1 Engine Core | 64/96/168/64/64 finalized bars (1D/4H/1H/15m/5m), 39 GET/57 weight or 63 GET/93 weight; B2 exact 32-bar slice; four-dimensional sparse Router V2; 4-12h / 24-48h / 72-120h lanes | dc19a9f3 ACCEPTED_OFFLINE; full integration tests pending |
-| W1 Risk and Card R2 | STANDARD 2%/6% and proposed CONSERVATIVE_PILOT 0.25%-0.5%/1%-2%; hard ceilings 4%/10%; cross-horizon conflict and sequential reservation, pending exposure, lifecycle, qualification badges and trusted local policy | a3c5362 Worker delivered; Sol QA pending |
-| W1 Research Replay R2 | Donchian+ATR baseline, common-horizon attribution, causal partition binding, modeled fees/funding and bar replay | f0561a5 Worker delivered; Sol QA pending; not observed-cost evidence |
-| W2 Unified Takeover and Release | Reconcile branches/pins, full dual-mode tests including Radar, native Hermes/Feishu integration, exact release/rollback identity, default-off advisory policy | planned, exact Owner grant required after R2 QA |
-| SCI-01 | Mechanism failure diagnosis and prioritized experiments | report-only authorized, no empirical outcomes |
-| Stage 2/3 and G3 | Chosen release, protected static CA/config, separate scoped preflight, actual human round trip and 7-day operational evidence | pending applicable grants; absent natural scenarios NOT_OBSERVED |
+| W1 Engine Core | 64/96/168/64/64 finalized bars; 39 GET/57 weight or 63 GET/93 weight; exact B2 32-bar slice; four-dimensional Router V2 and three horizons | dc19a9f3 accepted offline and integrated |
+| W1 Risk and Card R2 | STANDARD 2%/6%, CONSERVATIVE_PILOT support 0.25%-0.5%/1%-2%, hard ceilings 4%/10%; sequential reservation and authoritative metadata | integrated at e447fa74, offline accepted; active policy not re-read |
+| W1 Research Replay R2 | Donchian+ATR baseline, partition and common-horizon attribution, modeled costs | f0561a5 integrated; BAR_MODELED_REPLAY only |
+| W2 Unified Takeover and Release | Unified default-off horizon advisory, native Hermes/Feishu, release and rollback | e447fa74 ACCEPTED_OFFLINE, 1215/1215 per mode; installed |
+| SCI-01 | Mechanism failure diagnosis and prioritized experiments | ACCEPTED_DESIGN_ONLY; no empirical outcomes |
+| Stage 2/3 and G3 | Live five-symbol recurrence and independent Guardian; actual delivery, human interaction and 7-day evidence | timers active; early observations only, G3 NOT_QUALIFIED |
 
-L1 engineering qualification is not L2 personal advisory authority; L2 explicit opt-in and economic-status disclosure are not L3 economic qualification. No new strategy becomes EXECUTABLE or orders enabled by a badge. Retain Frozen B2 as reference and rollback. Keep Study 1 unchanged and separate multi-horizon Study 2 (at least 120h purge/embargo, execution delay accounted for). ARCH-01 and G5 remain deferred.
+L1 engineering qualification is not L2 personal advisory authority; L2 explicit opt-in and economic-status disclosure are not L3 economic qualification. No badge grants trade execution. Retain Frozen B2 as control and rollback. Keep Study 1 unchanged and Study 2 separate (at least 120h purge/embargo and applicable execution delay). G5 deferred; ARCH-01 report-only has now been delivered.
+
+## 5. Prior post-release priorities (2026-12-02 snapshot)
+
+1. Operational reliability: review Guardian failed starts, actual candidate-to-Card A delivery receipts, human-origin Feishu ingress and authority binding. Do not confuse a successful service exit or NO_SETUP with end-to-end proof.
+2. EXP-0: independent design QA, then separately authorize synthetic admission/funnel implementation and outcome-free coverage if approved. No early empirical search.
+3. ARCH-01: independently review three minimal reversible optimization proposals. Only implement separately approved packages preserving byte replay, four-package boundaries and native Hermes.
+4. G3 qualification: record cadence, data quality, cache/weight, Guardian, provider cost and delivery; absent natural cases remain NOT_OBSERVED. G5 deferred.
+
+## 6. Earlier three-lane continuation (2026-12-03 morning snapshot)
+
+| Priority | Lane | Next defensible gate |
+|---|---|---|
+| P0 | Operational reliability | Guardian diagnostic and P0 correction review, sanitized classification, fail-closed snapshot retention, v2 cache rollback, durable candidate custody and exact regression reconciliation; separate release/live proof |
+| P0 | ARCH+EXP-0 qualification | Preserve afbf62d9 and main e447fa74; clarify T1 preflight contract; same-SHA native WSL full 1,289-node editable and wheel gates plus manifest; no claim of v1.3.1 release before success |
+| P1 | CLIENT-01 | Sol cross-family QA of unified premium V4 card, deterministic geometry and risk, native Runs and update/callback boundaries; then authorized pin/runtime integration; keep current dual-card compatibility and default-off live update |
+| P1 | EXP0A science | Neon QA of synthetic causal adapter; independent real-data admission design, authoritative source/runner identities, full outcome-free denominator, no fabricated B2/Sweep/liquidity/OI inputs; Part B and empirical trials separately gated |
+| P1 | v1.4 onboarding | Neon QA static two-file preflight; no auto-registration, runtime evaluator or dispatch change; no new eligible strategy |
+| P1 | G3 personal pilot | Actual current authorization and recurrence, Guardian reliability, real candidate delivery/human interaction and natural protection evidence; no fabricated trade |
+| P2 | G5 | Deferred |
+
+Do not require successful empirical Alpha for offline engineering QA, and do not infer economic eligibility from engineering tests or live timers. All candidate merges, fixes, full gate reruns, operational changes and empirical runs require applicable task authority.
+
+## 7. Science-first v1.4 continuation (current contract-supported overlay)
+
+CONVERGENCE-SOL-NEON-V14-SCIENCE-FIRST-20261203 is the authorization reference in all three sealed SCI-02 task prompts. Full standalone joint review is not locally verified; the current overlay records the actual task contracts rather than reconstructing unseen amendments.
+
+| Lane | Current stage | Next gate |
+|---|---|---|
+| A | afbf62d9 final WSL 1289/1289 each mode, release manifest verified; supplied acceptance | Retain immutable candidate, no main FF until authorized integration |
+| B | 2dc7373 durable, 136 pass/3 fail | Neon review, bounded regression/pin correction, migration rollback and live protection proof |
+| C | a59cf916 runtime offline delivered, 373 pass/2 fail/12 deselected | Sol QA; semantic A/C delivery reconciliation and release pins later |
+| SCI-02A | Round 1 synthetic, base 016582e | VerifiedTape causal publication, exact attrition/ER diagnostics, disposition contract for Core/Radar |
+| SCI-02B | Round 1 report-only, base afbf62d9 | Lock proposal for Study 2, feasibility vs power, falsifiable mechanism hypotheses and finite decision matrix |
+| SCI-02C | Round 1 synthetic, base afbf62d9 | Common-entry/exit conformance, cost and portfolio attribution using existing replay |
+| Final integration | FINAL-INTEGRATION-ABC-SCI proposed | Review outputs and scientific gate decisions, minimal approved implementation only, complete regression/manifest and separate Owner release authorization |
+
+SCI-02B must align a seven-calendar-day one-wave time box and Guardian P0 emergency A+B escalation (>10% verified failure rate or live protection blind spot). Treat escalation as a decision trigger, not an automatic deploy; absence of new failure-rate evidence is not recovery. Preserve Study 1, Stage 2A versus 2B separation, prospective power and trial ledger. Any later Gate R3 original EXP-1 enrollment requires explicit authority and reconciled +3 accounting; current M_global remains 19. No research thresholds or exits silently transferred to production. G3 remains open; G5 deferred.
+
+## 8. v1.4 three-wave strategy-line closeout (2026-12-03 planning overlay)
+
+The Owner-supplied Neon/GPT plan targets one seven-day closeout window ending `2026-12-10 UTC`. The detailed canonical package plan is [V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203](V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203.md). This overlay changes sequencing, not Owner Roadmap V2.1 product decisions or execution authority.
+
+| Wave | Packages | Objective | Exit gate |
+|---|---|---|---|
+| Wave 1 — parallel engineering and safety clearance | W1-A SCI-02 DEV bridge; W1-B trial ledger V2 + protocol addendum; W1-C Guardian + CLIENT-01 QA | Close A1/A2/A3/A5 research bridge, atomic trial accounting and operations blockers on mutually exclusive write sets | W1-A and W1-B opposite-family QA accepted; W1-C Guardian/CLIENT-01 reviews closed; one consolidated cross-contract closeout |
+| Wave 2 — blinded feasibility and operations pre-integration | W2-A Gate R1/R2; W2-B ABC operations pre-integration | Measure outcome-blind funnel/sample feasibility without consuming a trial; prepare offline A+B+C candidate | W2-A feasible or explicitly INCONCLUSIVE; W2-B clean candidate with pins, dual-mode regression and rollback |
+| Wave 3 — separately authorized EXP-1 and final integration | W3-A Gate R3 EXP-1 Stage 2A; W3-B FINAL-INTEGRATION-ABC-SCI | Run only the separately authorized +3 EXP-1 Stage 2A enrollment and close the operations release | Gate R3 decision or Day-7 `NO_STRATEGY_CHANGE`; full WSL dual-mode suite and release manifest; final Owner release authorization |
+
+### Sequencing and design constraints
+
+- W1-A requested route: T3 Codex Sol High/Max, Neon independent QA. W1-B requested route: T3 AGY-B Neon High/XHigh, Sol independent QA. W1-C uses Neon for Guardian audit and Sol for CLIENT-01 QA. Actual provider model/effort must be reported separately from the request.
+- W1-A and W1-B are mutually exclusive by exact file path; W1-C is outside `quant_research`. Reconcile the observed W1-A `simple_baseline.py` extra path and missing `test_v14_sci02_dev_bridge.py` before treating its current merge base as a compliant package candidate.
+- W1-A A3 `PURE_RANGE` / `DRIFTING_RANGE` and W1-B preregistered A3 must be one identical definition. Preserve the original `567aa5d1` addendum and append R2 only.
+- W2-A is outcome-blind and does not change `M_global=19`; W3-A may reserve `S2-EXP1-S01..S03` (+3 to 22) only after a separate Owner Gate R3 authorization and successful atomic reservation.
+- The supplied W3-A plan calls for a four-branch decision matrix but names only three dispositions. Define the fourth branch in the sealed task contract before Gate R3.
+- The Day-7 timeout default is `NO_STRATEGY_CHANGE`. Unfinished research continues offline; it does not block an otherwise independently qualified operations release. It does not waive Guardian, CLIENT-01, regression, manifest, rollback or final Owner authorization.
+- Frozen B2 remains the control/rollback reference; Study 1 remains unchanged; `HOLDOUT=LOCKED`, `F2-B=CLOSED`, `DSR increment=0`, `TRADE=DISABLED`, `S9=DEFAULT_OFF`. No automatic promotion or runtime strategy activation.
+
+The currently observed v1.4 source state is a W1-A base merge at `a46c82cc`, W1-B worktree at `afbf62d9`, Guardian candidate `2dc7373`, and CLIENT-01 candidate `a59cf916`. See [PROJECT_STATE](PROJECT_STATE.md) and [ACTIVE_QUEUE](ACTIVE_QUEUE.md) for evidence-backed statuses. This roadmap overlay does not dispatch tasks.
+
+## 9. Current recovery and closeout sequence (2026-12-03 12:14 UTC)
+
+W1-A/B merged, W1.5 projector accepted by supplied reference. W2-A first blind run failed Stage 0 on +1..16 ms archived funding jitter; W1.5B 2772cbe synthetic correction 261 PASS, Neon QA pending. Recover with fresh Owner W2 grant after QA, then R1/R2 feasibility. Guardian 6a0259c 139 PASS pending QA/rollback, CLIENT-01 a59cf916 Sol QA not reverified; W2-B blocked. W3-A separate R3 admission and W3-B release remain gated; Day-7 NO_STRATEGY_CHANGE remains default if research incomplete. R4.3 balances substantive work across Codex/AGY-A/AGY-B. No change to installed v1.3.0 or scientific eligibility.
+
+## 10. Pragmatic quality governance & Owner-confirmed trading extension (`TRADE-01`, 2026-12-03 12:56 UTC)
+
+Adopted per Owner direction and `PLAN-QA-SOL-NEON-V14-TRADE01-20261203` (superseding the read-only-only product restriction for future offline implementation while keeping live trading disabled by default):
+
+- **Product Scope Expansion (`TRADE-01`):** Add complete human-in-the-loop trading execution before the final general release — Opportunity-card position opening, Market/Limit entries with Owner-editable price/quantity, add/reduce/close position, amend/cancel pending orders, multi-target TP/SL creation/replacement, Position & Order Feishu cards, natural-language `TradeIntentV1` drafting via native Hermes, exchange reconciliation, and actual fill-to-journal linkage. See [TRADE_EXECUTION_CONTRACT](../architecture/TRADE_EXECUTION_CONTRACT.md) for the frozen shared interface, 10-property SQLite state machine, and `TRADE-01A/B/C/INT` write sets.
+- **Release Target for `TRADE-01`:** `TRADE_IMPLEMENTED=TRUE`, `TRADE_OFFLINE_QUALIFIED=TRUE`, `TRADE_MODE=DISABLED`, `TRADE_API_KEY=NOT_CONFIGURED`, `LIVE_TRADING=FALSE`, `AUTONOMOUS_TRADING=FALSE`. Real trading activation and credential setup remain a separate post-release Owner decision. Autonomous AI trading, automatic strategy execution, automatic leverage/margin changes, autonomous trailing-stop edits, transfers/withdrawals, and non-Binance venues remain deferred.
+- **Operational Priority (`P0-A`):** Observed Guardian live exit failure rate (`31/120 = 25.83% > 10%`) elevates bounded `A+B` emergency release evaluation (`afbf62d9` + `6a0259c1`) ahead of `EXP-1` and `TRADE-01` completion; do not delay urgent operational stability fixes for incomplete product/science lanes.
+- **Pragmatic Governance:** Use package-level Owner authorization, incremental diff review, accepted-commit reuse, and bounded within-package retry for offline engineering; never block releases on cosmetic lint/format or unrelated host wall-clock jitter. Retain hard boundaries on real-order submission, trial enrollment, Holdout access, deployment, and live trading activation.
+
+## 11. Current four-lane delivery path (2026-12-03 21:25 UTC+08:00 supplied plan)
+
+P0-A emergency A+B release qualification and deployment decision proceeds independently of P0-B research and P1-A product extension. P0-B R2 reported 5/7 admitted; complete Neon/Sol QA and choose R3, at most one permitted pre-outcome RH-1 rerun, or NO_STRATEGY_CHANGE at insufficient feasibility/Day-7 cutoff. P1-A closes the unchanged CLIENT-01 regression, then uses one Owner package-level grant for offline TRADE-01A/B/C on Codex/AGY-A/AGY-B respectively. P1-B performs TRADE-01-INT and FINAL-INTEGRATION-ABC-SCI-TRADE with one pin reconciliation and full WSL dual-mode/manifest release gate. Release keeps trading disabled and keys unconfigured; separate post-release activation decision. See PROJECT_STATE section 22 and the three-wave plan section 10. No execution authorization from this overlay.
+
+## 12. Final master plan and SCI-03 research workshop
+
+The [Final Master Blueprint](V14_MASTER_FINAL_PLAN_20261203.md) adds P0-C SCI-03 before final general-release integration. Read-only scientific workshop (strategy mechanisms, factors, regime learning, ML/DL and execution/portfolio) is required to produce an independently accepted research decision, not a profitable new strategy. See [SCI-03 execution contract](../architecture/SCI03_SWARM_EXECUTION_CONTRACT.md). Phase B optional, separately authorized; no Holdout or live trading. P0-A emergency release remains independent. P1-A TRADE-01 remains offline only with live mode disabled and no key; reuse CLIENT-01 and four packages. At Day-7 science cutoff, retain frozen B2 and carry unqualified candidates to v1.5. This planning overlay supersedes section 11 sequencing; it grants no execution authority.
+
+## 13. v1.5 Science-First Roadmap & Opportunity Attribution / Adaptive Exit Research (2026-12-04)
+
+Following host deployment of v1.4 (`e0ed3b05`), development shifts from infrastructure build-out to a science-first v1.4.x / v1.5 program (`PLAN-SOL-NEON-V15-SCIENCE-FIRST-ROADMAP-20261204`, Neon cross-audit `RECEIPT-NEON-SOL-V15-SCIENCE-FIRST-ROADMAP-20261204 = CONCUR_WITH_AMENDMENTS`):
+
+- **v1.4.x Offline Engineering Tracks (0 trials, common base `e0ed3b05`):**
+  - **Track A (`PKG-V15-RESEARCH-FOUNDATION`, Codex High / Neon QA):** `A1` (adverse funding stress scaling, Tier 3 all-taker, MTM daily returns, effective-day DSR — directly unblocking `H1`) + `A2` (causal funding & OI unit repairs for dependent strategies).
+  - **Track B (`PKG-V15-ADAPTIVE-ROUTER-CORE`, AGY-A High / Sol QA):** Pure-stdlib `regime_router_v3` (`V3-Core` passive shadow; resolves `rolling_cache.py` `1d=45` vs `WARMUP_V3=64` live cache boundary explicitly).
+  - **Track C (`PKG-V15-STRATEGY-SCORING-CORE`, AGY-B High / Sol QA):** `OpportunityScoreV2` and versioned candidate specs against a frozen `RegimeSnapshotV3` protocol (zero overlap with Track B).
+- **v1.5 Scientific Hypotheses (`SCI-03 H1–H4`, proportional `L1–L4` validation applied uniformly to B2 and new candidates):** `H1` (new reduced two-arm family: Donchian 96h + RH1 Swing Short 48h), `H2` (`PURE_RANGE` Sweep 12h/24h + Price-only Squeeze 48h), `H3` (Router V3 & ScoreV2 incremental telemetry/ablation), and `H4` (conditional lightweight Rung 1 L2 logistic continuous ranker).
+
+### Opportunity Attribution & Adaptive Exit Research (`REPORT-V15-SCI-EXIT-ATTRIBUTION-20261204`)
+
+**Status:** `PROPOSED_FOR_V15_RESEARCH` (Priority P1; zero production change, zero empirical trial burn).
+
+- **Observed Production Funnel Bottleneck (`EXPLORATORY_EVIDENCE`):** Across 59 ACKed production Feishu cards (`36` `NO_SETUP`, `21` `WATCH`, `6` structurally triggered `WATCH`, `2` `INVALID`, `0` `EXECUTABLE`), all `6/6` structurally triggered opportunities failed final qualification. Dominant rejection reasons: TP1 after-cost R:R insufficient (`6/6`), first-obstacle room insufficient (`5/6`), outside entry zone (`2/6`), adverse 5m momentum (`1/6`), reference liquidity insufficient (`1/6`).
+- **Exploratory Bar-Modeled Counterfactuals (not alpha evidence):** Using causal confirmed support as target, original structural invalidation as stop, next 5m open entry, 6h cap, and 5 bps taker + 1.5 bps slip/side + conservative funding, 5 modeled runs (with 1 SOL excluded for wrong-side target; overlapping BTC runs share the same market move) yielded `+0.12R` to `+1.17R` (`+0.432%` to `+3.102%`). This identifies fixed-R target vs first-obstacle rigidity in Frozen B2 (`1.25R / 1.85R / 2.60R` fixed targets, `50%/30%/20%` partials, 6h cap) as a high-leverage research target before expanding strategy count.
+- **Three Prioritized v1.5 Workstreams:**
+  1. **`SCI-EXIT-01` (Opportunity Funnel Attribution):** Quantify attrition across confirmation latency/entry timing, entry-zone rejection, structural stop width, fixed-R target geometry, support/resistance obstacles, and friction/funding; separate directional accuracy from economic viability.
+  2. **`SCI-EXIT-02` (Structure-Adaptive Exit):** Matched-entry, equal-initial-risk 4-arm comparison: Arm A (Frozen B2 fixed-R staged exits), Arm B (causal support/resistance targets), Arm C (staged exits + breakeven + ATR trailing), Arm D (structure-based targets + regime-adaptive ATR trailing). Evaluate structure-plus-ATR stops separately from target changes; never relax R:R gates merely to boost trade frequency.
+  3. **`SCI-EXIT-03` (Standardized Holding Horizon & Prospective Scorecard):** Replace unequal 5m/15m/55m historical scorecard windows with standardized forward horizons — Intraday (`1h / 4h / 6h / 12h`), Short swing (`24h / 48h`), Medium swing (`72h / 96h / 120h`) — separating MFE/MAE, modeled exit return, hold duration, expiry, and censoring, with episode deduplication and overlapping/correlated-move accounting.
+- **Core Research Question & Stopping Discipline:** Evaluate whether improved entry timing, risk geometry, and structure-adaptive exits convert correctly identified market moves into economically viable opportunities without sacrificing after-cost expectancy, drawdown, tail risk, or OOS robustness. Retain Frozen B2 as operational control; require separate Owner authorization and trial-ledger reconciliation before any outcome-bearing run (`M_global=19`, `DSR_INCREMENT=0`, `HOLDOUT=LOCKED`, `TRADE_MODE=DISABLED`).
+
+## 14. Delivery refinement: v1.5 foundation, adaptive exits and v1.4.x client polish
+
+The preceding science-first roadmap remains the design baseline. Track A d7c84dc and Track B 26ad71b are delivered pending independent QA. AGY-B delivered CLIENT-02 polish cb5da34 instead of the proposed Track C scoring package in this observed batch. Preserve Track C as planned; check existing authority before any launch. H1 critical path is accepted A1 + preregistration + empirical grant; B/C and UI are independent lanes. No new scientific gate is introduced here.
+
+REPORT-V15-SCI-EXIT-ATTRIBUTION-20261204 evidence detail (historical 2026-12-04, UTC+08:00): 59 provider-ACKed unique cards, 36 NO_SETUP, 21 WATCH (6 TRIGGERED subset), 2 INVALID, zero EXECUTABLE. Five completed historical MFE/MAE observations, sixth expired. Original B2 scorecard starts at the next complete 5m bar and ends at common expiry: 55m for 14:00, 15m for 14:40, 5m for 14:50, zero for 14:55. These are not comparable holding horizons or realized return; all six original TP sets UNESTABLISHED. B2 six-hour horizon is a plan/cost horizon, not proof of a live timed exit.
+
+Exploratory counterfactual: next complete 5m open with modeled adverse entry slippage, original structural invalidation stop, original causally confirmed first support target, 6h maximum, 5 bps taker and 1.5 bps slip each side, adverse funding on crossing, conservative stop-first if simultaneous. Results computed in prior read-only inspection, not rerun in this sync:
+
+| Signal | Entry | Target | Stop | Hold to 5m close | Net return | Net / geometric risk |
+|---|---:|---:|---:|---:|---:|---:|
+| BTC 14:00 SHORT | 51744.20 | 50818.90 | 53900.40 | 110m | +1.6744% | +0.4018R |
+| SOL 14:00 SHORT | 67.05 | 67.35 | 70.20 | no entry | n/a | n/a |
+| BTC 14:40 SHORT | 52507.10 | 50818.90 | 53900.40 | 70m | +3.1023% | +1.1691R |
+| SOL 14:40 SHORT | 68.21 | 67.35 | 70.20 | 10m | +1.1466% | +0.3930R |
+| BTC 14:50 SHORT | 51417.20 | 50818.90 | 53900.40 | 60m | +1.0494% | +0.2173R |
+| SOL 14:55 SHORT | 67.72 | 67.35 | 70.20 | 5m | +0.4317% | +0.1179R |
+
+These five modeled exits deliberately bypass original entry eligibility for diagnostic purposes; overlapping BTC signals reuse the same move. No realized trades, independence, expectancy or alpha claim. Fixed 1.25 geometric R comparison: BTC/SOL 14:00 time exits +1.1712%/+0.6510%, BTC 14:40 TP +3.2041% at 70m, other three censored by local data cutoff 20:30. No extrapolation of missing outcomes. The diagnostic is exploratory and informs new preregistration, not an untouched test set. No changes to the previously recorded trial count.
+
+Research sequencing: SCI-EXIT-01/03 A1 helpers now support first-rejection attribution and 1/4/6/12/24/48/72/96/120h forward observations, earliest episode entry, separate excursions/forward returns/exits/holding/censoring. Review first-rejection versus overlapping blockers and actual comparable coverage before empirical use. SCI-EXIT-02 retain the four arms from section 13, isolate target vs stop vs trail effects with matched initial risk and common entry, distinguish a faithful B2 eligibility comparison from a forced-entry exit-only baseline. Define causal support/resistance buffers, wrong-side/no-target handling, partial fills and gap/same-bar policy before outcomes. No automatic lowering of qualification thresholds or promotion from selected examples. Compare after-cost expectancy, capital efficiency, tail risk and regime/OOS robustness. Use existing exit contracts instead of redundant infrastructure.
+
+Operational lane: CLIENT-02 polish is an isolated 290-PASS delivery (not yet installed); verify deterministic V4 rendering without AI, meaningful summary, price formatting, 4H return causal source and actual native advisory delivery. Retain separate Hermes session/memory vs QUANT fact-store design. Product and research may progress independently within current authority.
+
+## 15. v1.5 convergence after H1 S01 and CLIENT-03B (2026-12-05)
+
+Read [PROJECT_STATE](PROJECT_STATE.md) section 26 and [ACTIVE_QUEUE](ACTIVE_QUEUE.md) section 12 for current status. The earlier v1.4 and Wave 1 execution plans are historical. Owner selected bounded Option B; Neon cross-audit RECEIPT-NEON-SOL-V15-CLIENT03C-NATIVE-AI-ADVISORY-20261205 concurs with amendments: one coherent AI-fix package rather than three overlapping lanes; minimal sealed evidence; one consolidated Stage 2 offline integration, then one separately authorized bounded release/canary/plugin switch.
+
+- Stage 2 delivered at d054f95; five exact accepted tips verified. Worker reports 1227 full phase02 editable and 281 targeted wheel PASS. Sol integrated QA pending; verify semantic G6/V5 merge and six test-file reconciliations, strict Option B, source/cache/UI pins. No new package abstraction.
+- Release after QA: immutable artifact identity, rollback, native backend and verified latency/token/accounting, plugin switch quant-s5 -> quant-s5-daily-use (never co-enable), genuine model-to-card receipt and Owner mobile screenshot. Preserve deterministic fallback and trade disabled. Exact live configuration and release authorization not established by planning.
+- Science: H1 S01 96h Stage 2A L2 FAIL (-0.065854R WF expectancy, 313 fills); do not promote. S02 exact-cut comparison L1 INCONCLUSIVE (1 pair vs 60). Do not spend another trial to tune exposed results; any revised pairing requires a new preregistered identity and explicit scope. H2 and SCI-EXIT-02 remain useful next research paths. H3 passive V3/ScoreV2 observation is independent of new outcome research. H4 original Donchian-dependent condition failed; defer training.
+- Maintain proportional L1-L4 validation, no L4 sample threshold forced onto exploratory L2, no retroactive weakening. The counted trial baseline is now 20, cumulative DSR increment +1 since 19. No new trial in engineering integration. Separate production coverage (five symbols) from research qualification (BTC/ETH/SOL). Frozen B2 remains engineering control, not proven alpha.

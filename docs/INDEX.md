@@ -1,6 +1,6 @@
 # QUANT v1.0 — Canonical Documentation Index
 
-**Active canonical surface:** 18 files, plus one validator script and a historical archive.
+**Active canonical surface:** 22 files, plus one validator script and a historical archive.
 
 ## Authority map
 
@@ -9,14 +9,18 @@
 | Current milestone truth | [PROJECT_STATE](project/PROJECT_STATE.md) | Accepted state, evidence-backed limits, product baseline |
 | Live work | [ACTIVE_QUEUE](project/ACTIVE_QUEUE.md) | Next tasks, owners, blockers, authorization gates |
 | Product design baseline | [PRODUCT_ROADMAP](project/PRODUCT_ROADMAP.md) | Owner Roadmap V2.1 decisions, package dependencies and acceptance scope |
+| v1.4 strategy-line execution plan | [V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN](project/V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203.md) | Three-wave task scope, write sets, model routes, dependencies, scientific and release gates |
+| Final master sequencing | [V14_MASTER_FINAL_PLAN](project/V14_MASTER_FINAL_PLAN_20261203.md) | Five-lane sequencing and inactive authorization proposal |
+| Scientific workshop | [SCI03_SWARM_EXECUTION_CONTRACT](architecture/SCI03_SWARM_EXECUTION_CONTRACT.md) | Phase A role briefs, research boundaries, report and QA; optional Phase B |
 | Implementation inventory | [MODULE_CATALOG](project/MODULE_CATALOG.md) | Package/module responsibilities and goal coverage |
 | Historical decisions | [DECISION_LOG](project/DECISION_LOG.md) | Append-only Owner decisions, receipts, closeouts, seals |
 | Research eligibility | [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) | Machine-readable research qualification policy |
 | Permissions and safety | [AUTHORITY_AND_BOUNDARIES](governance/AUTHORITY_AND_BOUNDARIES.md) | Owner authority, API layers, research and runtime limits |
 | Roles and outputs | [ROLE_AND_DELIVERABLE_CONTRACT](governance/ROLE_AND_DELIVERABLE_CONTRACT.md) | Coequal Controllers, Worker separation, complete receipts, mandatory compact-default / on-demand full-body UI-01–UI-06 |
-| Model/resource selection | [MODEL_AND_RESOURCE_ROUTING](governance/MODEL_AND_RESOURCE_ROUTING.md) | R4.1/R4.2 routing and R5 resource admission |
+| Model/resource selection | [MODEL_AND_RESOURCE_ROUTING](governance/MODEL_AND_RESOURCE_ROUTING.md) | R4.3 balanced routing, R4.2 WEB Worker and R5 resource admission |
 | Package architecture | [SYSTEM_OVERVIEW](architecture/SYSTEM_OVERVIEW.md) | Four-package system, data flow and API layers |
 | Hermes runtime | [HERMES_INTEGRATION](architecture/HERMES_INTEGRATION.md) | Native Agent Loop, plugin tools/hooks, Feishu boundary |
+| Trade execution contract | [TRADE_EXECUTION_CONTRACT](architecture/TRADE_EXECUTION_CONTRACT.md) | Frozen shared interfaces, state machine, modes and write sets for Owner-confirmed TRADE-01 (disabled by default) |
 | Strategy/research runtime | [STRATEGY_RUNTIME_AND_RESEARCH](architecture/STRATEGY_RUNTIME_AND_RESEARCH.md) | Frozen B2, configuration selection, S9 and research gates |
 
 ## Role bootstraps
@@ -48,6 +52,6 @@
 
 ## Current date
 
-The canonical status snapshot is dated 2026-12-02 10:46 UTC / 2026-12-02 18:46 UTC+08:00. Update the state and queue only when new evidence or an Owner decision changes them.
+Latest direct runtime/source/evidence snapshot: 2026-12-05 14:58 UTC. Production 787e07e; v1.5 Stage 2 d054f95 delivered, Sol QA pending. PROJECT_STATE section 26 / ACTIVE_QUEUE section 12 / PRODUCT_ROADMAP section 15 are current; earlier dated master plans are historical. M_global=20 (S01 counted once).
 
-For the latest continuation, start with PROJECT_STATE section 15, ACTIVE_QUEUE and PRODUCT_ROADMAP v1.3 overlay. Distinguish offline engineering, personal advisory permission, empirical qualification and actual recurring runtime.
+For continuation use PROJECT_STATE section 25, ACTIVE_QUEUE section 11, PRODUCT_ROADMAP sections 13-14. Read relevant architecture and governance; historical v1.4 plans are closed. R4.3 and proportional governance remain controlling. No execution grant.

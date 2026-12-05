@@ -1,6 +1,8 @@
-# QUANT v1.0 — Engineering Documentation
+# QUANT v1.4 / v1.5 — Engineering Documentation
 
-Personal, local, noncommercial quantitative decision support. This repository documents the frozen RC3 rollback reference, consolidated v1.2 release candidate, v1.3 development architecture, project state, governance, research qualification and role handoffs. It is not an execution grant or profitability claim.
+Personal, local, noncommercial quantitative decision support. This repository documents the frozen RC3 rollback reference, deployed v1.4 CLIENT-02 R2 baseline, v1.5 science-first roadmap, project state, governance, research qualification and role handoffs. It is not an execution grant or profitability claim.
+
+**Current checkpoint (2026-12-05):** Production 787e07e; v1.5 Stage 2 d054f95 delivered; independent Sol QA pending. H1 S01 L2 FAIL / NO_STRATEGY_CHANGE; M_global=20. See current state and queue, not historical plans.
 
 ## Start here
 
@@ -8,6 +10,9 @@ Personal, local, noncommercial quantitative decision support. This repository do
 - [Current project state](docs/project/PROJECT_STATE.md)
 - [Active task queue](docs/project/ACTIVE_QUEUE.md)
 - [Owner product roadmap V2.1](docs/project/PRODUCT_ROADMAP.md)
+- [v1.4 final master plan](docs/project/V14_MASTER_FINAL_PLAN_20261203.md)
+- [SCI-03 Swarm contract](docs/architecture/SCI03_SWARM_EXECUTION_CONTRACT.md)
+- [v1.4 three-wave strategy-line plan](docs/project/V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203.md)
 - [Module catalog and goal audit](docs/project/MODULE_CATALOG.md)
 - [Decision and evidence ledger](docs/project/DECISION_LOG.md)
 
@@ -28,4 +33,4 @@ Personal, local, noncommercial quantitative decision support. This repository do
 
 Current state is owned by PROJECT_STATE.md; the task queue is owned by ACTIVE_QUEUE.md. Historical documents are in [the archive](docs/archive/README.md). Full QA receipts and host evidence remain private and are referenced by ID and digest only.
 
-**Current checkpoint (2026-12-02 18:46 UTC+08:00).** v1.2 consolidated a26b1b71 and installed-stopped for daily-use services; four packages 1.1.0.dev0, Hermes gateway running. v1.3 Track 1 Router V2 accepted offline, Track 2/3 R2 awaiting Sol QA. SCI-01 report-only authorized; Wave 2 and live preflight/G3 gated. TRADE=DISABLED, HOLDOUT=LOCKED, S9=DEFAULT_OFF. See [Project State](docs/project/PROJECT_STATE.md) and [Active Queue](docs/project/ACTIVE_QUEUE.md).
+**Current checkpoint (2026-12-05 UTC+08:00).** v1.4 e0ed3b05 installed (167/167 payloads match); latest Radar/Guardian exits successful. R2 closed INCONCLUSIVE / NO_STRATEGY_CHANGE. v1.5 A/B and CLIENT-02 polish delivered, QA pending; SCI-EXIT-01/03 foundation in A1, SCI-EXIT-02 proposed. See [Project State](docs/project/PROJECT_STATE.md), [Active Queue](docs/project/ACTIVE_QUEUE.md) and [Product Roadmap](docs/project/PRODUCT_ROADMAP.md).

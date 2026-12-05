@@ -117,3 +117,36 @@ G1 bounded probes establish route-level observations; the aggregate history verd
 One shared causal market publication feeds the frozen 32-bar B2 view and extended multi-horizon discovery view. Four-dimensional sparse Router V2 evaluates direction, structure, volatility and liquidity proxies; each horizon emits typed candidates with independent engineering and economic status. Unified triage and Fixed-R reservations coordinate horizons and account-wide exposure. Native Hermes/Feishu explain or deliver qualified advisory cards without changing deterministic facts; Guardian is independent of model latency. Research remains an offline consumer, not a Core dependency.
 
 Track 1 is accepted offline; Track 2/3 R2 are delivered but not accepted. Wave 2 must wire and test this composition, with legacy B2 replay, rollback and default-off behavior. The current installed v1.2 runtime is not the v1.3 design. See PROJECT_STATE section 15.
+
+## Integrated v1.3 operational boundary
+
+Wave 2 e447fa74 integrates shared publication, V2 router, three horizon lanes, cross-horizon risk/metadata and native advisory delivery; offline accepted. Radar/Guardian timers active as of section 16, not proof of individual delivery. ARCH-01 proposes acquisition-local verification reuse, one nominal plan and distinct no-work telemetry; no change accepted or implemented. Preserve source/evidence custody, four packages, separate state stores and native Hermes.
+
+## Isolated simplification and reliability changes
+
+ARCH-SIMPLIFY imports acquisition-local verified-publication reuse, nominal-plan unification and no-work telemetry into afbf62d9; full integration qualification HOLD. Main e447fa74 unchanged. Guardian P0 proposes connection reuse, sanitized failure classification and fail-closed v2 account cache retention; no deployment and rollback compatibility requires review. CLIENT-01 remains Bridge-local with runtime and Core export interfaces deferred. Preserve four distributions and native Hermes sole harness; no new general-purpose framework.
+
+## Science-first integration boundary
+
+A same-SHA WSL full offline gate passed; B durable isolated fix still has failed regressions; C runtime candidate remains under review. C adds typed causal ATR extension while preserving the legacy context hash and separate summary/episode storage. A/C shared Radar behavior needs semantic delivery/error reconciliation, not merely a conflict-free Git merge. SCI-02A supplies normative disposition/conservation contract for later Core/Radar implementation without reverse Research imports. SCI-02C reuses existing replay and attribution, not a second engine. No new installed candidate.
+
+## Current isolated candidates
+
+Research W1-A/B merge c147e39 plus projector 0afbf60 and W1.5B 2772cbe remain isolated from e447fa74 (2772cbe accepted offline by Neon WEB; Wave 2 R2 blind audit RUNNING). Guardian 6a0259c (accepted offline by Neon WEB) and CLIENT-01 a59cf916 (source/contract accepted by Sol WEB, lock-free regression pending) remain separate operations candidates. Preserve native Hermes, four-package boundaries and Research leaf.
+
+## Layer 3 `TRADE-01` planned extension (`TRADE_MODE=DISABLED` default)
+
+`TRADE-01` extends the existing four packages without adding a fifth core package or a custom Agent Harness (full frozen contract in [TRADE_EXECUTION_CONTRACT](TRADE_EXECUTION_CONTRACT.md)):
+- `quant_transport`: independent Layer 3 Binance USD-M normal (`POST/GET/PUT/DELETE /fapi/v1/order`) and Algo (`POST/GET/DELETE /fapi/v1/algoOrder`) transport plus deterministic `FixtureExchange`; Layer 2 GET-only transport and credentials remain strictly separate.
+- `quant_core`: deterministic `trade_planner.py` handling tick/lot filters, position mode, risk direction, partial fills, and TP/SL protection sizing without mutating frozen B2.
+- `quant_agent_bridge`: `TradeIntentV1`/`OrderPlanV1`/`TradeConfirmationV1`/`ExecutionResultV1`, SQLite durable coordinator (`bridge_trade_execution.sqlite`), V4 Feishu Opportunity/Position/Order cards, and native Hermes natural-language drafting.
+- `quant_research`: zero dependency on live trading credentials or exchange mutation adapters.
+- Offline qualification target: `TRADE_IMPLEMENTED=TRUE`, `TRADE_OFFLINE_QUALIFIED=TRUE`, `TRADE_MODE=DISABLED`, `TRADE_API_KEY=NOT_CONFIGURED`, `LIVE_TRADING=FALSE`, `AUTONOMOUS_TRADING=FALSE`.
+
+## v1.4 deployed baseline and v1.5 lanes
+
+The installed manifest binds e0ed3b05 (distribution version 1.3.0) and 167 matching Python payloads. Latest Radar/Guardian exit success and Hermes listener are metadata, not full live qualification. Four packages and native Hermes remain unchanged. TRADE-01 implemented/offline-qualified, disabled. v1.5 A Research foundation, B Core V3 passive router, C ScoreV2 planning and independent CLIENT-02 Bridge/Radar polish follow separate worktrees and QA; no extra package or harness. See PROJECT_STATE section 25.
+
+## Current integration architecture (2026-12-05)
+
+Production 787e07e retains four packages and native Hermes. Accepted v1.5 components remain isolated until Stage 2 integration and release: Transport market/account/execution boundaries; Core V3 (64-bar causal warmup), ScoreV2 rank-only, passive telemetry and frozen B2; Bridge V5 plus G1-G6/Option B, typed advisory and authenticated delivery; Research cost/MTM, exit harness and signed causal projection. Separate advisory eligibility from strategy admission and trade authorization. H1 S01 L2 FAIL; no new economic qualification. No extra harness or production strategy route. See PROJECT_STATE section 26 and ACTIVE_QUEUE section 12.

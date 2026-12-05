@@ -63,10 +63,50 @@ H33 and H34 were falsified. Historical synthetic results, test counts, and sourc
 
 ## Wave II shadow design boundary (2026-12-02)
 
-The three G0 shadow strategies are engineering SHADOW_ONLY observations, not additions to this registry's qualified Direction count or LIVE_ELIGIBLE identities. B2 remains the sole eligible deterministic baseline in the Wave II runtime. G4 design PKG-G4-CERTIFIED-OI-PREREG-DESIGN-20261202 is WORKER_DELIVERED / independent QA pending; its proposed 104-week, six-test protocol and OI provenance spec create zero trials. Before any future empirical enrollment, require an approved immutable protocol, causal tape, exact strategy identities and ledger reservation; account for actual cumulative trials. No current registry version change, no new result, M_global=19, DSR increment=0, F2-B closed, HOLDOUT=LOCKED. See [PROJECT_STATE](project/PROJECT_STATE.md).
+The three G0 shadow strategies remain engineering SHADOW_ONLY observations, not registry-qualified Direction engines. G4 design ACCEPTED_DESIGN_ONLY; 104-week six-test Study 1 remains unchanged and unenrolled. Require approved immutable protocol, causal tape, exact strategy identities and ledger reservation before any empirical run. No registry change, M_global=19, DSR increment=0, F2-B closed, HOLDOUT=LOCKED. See [PROJECT_STATE](project/PROJECT_STATE.md).
 
 ## v1.3 research planning overlay (no registry mutation)
 
 Joint architecture review QA-RECEIPT-NEON-PROPOSAL-G4R-V2-20261202 preserves existing G4 Study 1 (three intraday shadow arms vs Frozen B2) as design-only until approved enrollment. Separate Study 2 for multi-horizon discovery requires a distinct immutable manifest, independent partitions, at least 120h purge/embargo and execution delay, compatible risk/cost and horizon comparisons, and explicit trial accounting. No outcome-selected expansion of the existing cohort.
 
 Track 1 ENGINEERING_QUALIFIED / UNVALIDATED is not a research promotion. Track 3 R2 f0561a5 delivers a BAR_MODELED_REPLAY research tool (Worker-reported 123 tests; independent QA pending), not observed-cost qualification. SCI-01 is authorized for mechanism audit and experiment proposals only, without accessing real research data or running backtests. Keep F2-B closed, M_global=19, DSR increment=0, HOLDOUT=LOCKED. No machine-readable registry change or new empirical trial is authorized.
+
+## SCI-01 and EXP-0 checkpoint
+
+SCI-01 ACCEPTED_DESIGN_ONLY per recorded Sol acceptance reference; EXP-0 design and live public funnel report delivered, independent Neon review pending. Proposed Study 2 eight slots/15 Holm tests and separate fixed calendar are not finalized or enrolled. Require source/runner trust, precise partitions, common geometry/cost equivalence, outcome-free coverage separate from blinded fills, predeclared power and ledger accounting. No outcome access or trial is authorized by this checkpoint. Track 3 bar replay integrated offline, not observed-cost evidence. Preserve Study 1, F2-B closure, M_global=19, DSR increment=0, HOLDOUT=LOCKED.
+
+## EXP-0 and EXP0A engineering checkpoint
+
+Signed admission, VerifiedTape, exit-contract and causal/blinded funnel implementation 7c0496f is isolated, then imported into afbf62d9 (full qualification HOLD). EXP0A afb55ac1 is synthetic-only adapter prep, final 15 passing targeted cases, independent Neon QA pending. No authoritative DEV projection, trusted production keys, real source receipt certification, actual Study 2 enrollment or Part B execution is established. Keep unsupported inputs explicitly unavailable; never treat them as zero returns or no signal. Study 1 unchanged; new trial reservations and actual outcomes require separate Owner approval. M_global=19, DSR increment=0, HOLDOUT=LOCKED, F2-B=CLOSED; no machine registry mutation.
+
+## SCI-02 Round 1 authorization boundary
+
+Three sealed tasks cite science-first convergence: A/C synthetic-only, B report-only. Study 2 proposal must reconcile fixed eight slots/15 Holm tests, +0.05R/+0.02R margins versus +0.20R/+0.17R alternatives, variance-scaled n_eff=562 at SD=1R, exact native 96h vs 48h/120h controlled horizon, complete-fill/valid-pair floors and fold activity. These are design inputs, not a final locked protocol or empirical findings. Preserve Study 1 and Sweep EXP-3 identity unless pre-outcome approved amendment. Gate R3 +3 original EXP-1 arms is conditional on separately authorized enrollment and actual ledger reconciliation; M_global=19, DSR increment=0 unchanged. No real DEV/holdout access, outcome tuning or registry mutation authorized by Round 1.
+
+## v1.4 three-wave trial-accounting and qualification boundary (2026-12-03)
+
+The three-wave plan is recorded in [V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203](project/V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203.md). This section is a policy synchronization only; it does not mutate the machine-readable registry, create a trial, or change Runtime eligibility.
+
+- W1-B proposes `QUANT_RESEARCH_GLOBAL_TRIAL_LEDGER_V2` with duplicate prevention, atomic reservation and `M_global=19` as the starting baseline. Preserve original addendum `567aa5d1` as immutable; `SCI02B_CONVERGENCE_ADDENDUM_R2.md` is append-only and must bind A3/A4/A6/A7 plus the two EXP-1 envelopes.
+- The global trial ledger V2 is distinct from `configs/research_registry.json`, which remains the sole machine-readable research qualification authority for normal Runtime. Do not conflate trial accounting with candidate eligibility or silently mutate the Runtime registry.
+- W1-A A3 `PURE_RANGE` / `DRIFTING_RANGE` must match the exact A3 definition preregistered in W1-B R2. Implementation and protocol must share one versioned definition.
+- W2-A Gate R1/R2 is an outcome-blind public-DEV feasibility audit: zero return/outcome price reads, zero trial consumption, `M_global=19` unchanged, and no Holdout access. A single pre-outcome RH-1 structural switch rerun is permitted only if swing starvation is demonstrated and the sealed contract allows it; otherwise stop `INCONCLUSIVE`.
+- W3-A Gate R3 is a distinct EXP-1 Stage 2A enrollment, not an F2-B rerun. It requires W2-A feasibility and separate Owner authorization. Only after successful atomic reservation of `S2-EXP1-S01..S03` may `M_global` move from 19 to 22.
+- W3-A must bind `EXP1_NATIVE_96H` and `EXP1_CONTROLLED_120H` to the accepted R2 protocol and `SignedExp1Replay` independent signature domain. Report `BAR_MODELED_REPLAY` as modeled replay, not observed execution-cost proof.
+- The W3-A plan describes a four-branch decision matrix but currently names only `NO_STRATEGY_CHANGE`, `SHADOW_ONLY_RETENTION_ONLY`, and `SHADOW_ONLY` (maximum positive disposition). The fourth branch is unresolved and must be defined before Gate R3; do not infer it.
+
+Current state remains `M_global=19`, DSR increment `0`, F2-B closed, and `HOLDOUT=LOCKED`. No new candidate is qualified, no trial is enrolled, and no strategy is Runtime-eligible by this planning update. Synthetic tests, feasibility counts, modeled replay, and protocol completion do not authorize promotion.
+
+## W1.5 / W2 Stage 0 registry checkpoint
+
+Verified original SCI-02B seal 567aa5d1 (5/5) and R2 addendum 17640268. Exact four decision branches: EMERGENCY_AB_PREEMPTION, NO_STRATEGY_CHANGE, SHADOW_ONLY_RETENTION_ONLY, MINIMAL_SHADOW_IMPLEMENTATION_STAGE2B_PREP. W1-B 0dfd693 ledger V2 storage revision 3 rejects duplicate/replacement and forged slot/horizon/envelope bindings. RESERVED raises reserved_upper_bound only; global_trial_count increments on counted ACCESS_GRANTED/COMPLETED states. An authorized three-slot reservation raises the upper bound to 22; the actual count reaches 22 only after all three access transitions. No new trial in the initial W2-A Stage 0 HOLD; report records both counts 19, outcome_prices_read=0, DSR increment=0. No R1/R2 outcome or feasibility conclusion. Fresh grant after W1.5B QA; no Holdout or registry promotion.
+
+## v1.5 research eligibility checkpoint
+
+R2 independent decision INCONCLUSIVE / NO_STRATEGY_CHANGE closes v1.4 science; no original R3 access. SCI-03 Phase A accepted with amendments, H1-H4 remain hypotheses, no release-ready candidate. Track A d7c84dc synthetic foundation delivered: A1 adverse funding stress scaling, Tier 3 all-taker, marked daily equity and dependence-aware DSR; SCI-EXIT-01/03 helpers; A2 causal funding and OI unit fixes. One historical replay pin was deselected after recorded failure; independent Neon review pending. Track B 26ad71b V3-Core passive candidate, no economic qualification. SCI-EXIT-02 adaptive exits remains proposal; historical selected diagnostic is exploratory, not independent alpha or validation data. H1 reduced two-arm family requires accepted A1 and versioned preregistration plus Owner grant; H2/H3/H4 and exit comparisons require appropriate scope/ledger before outcomes. Preserve reservation vs counted access distinction, M_global=19 and DSR_INCREMENT=0 as last accepted/reported, Holdout locked, F2-B closed. No registry mutation or empirical trial by this update.
+
+## Current v1.5 H1 accounting and qualification (2026-12-05; supersedes earlier snapshots)
+
+The sealed Neon receipt QA-RECEIPT-NEON-PKG-V15-H1-S01-GATE-R3-STAGE2A-20261205 records the separately authorized single S01 trial at source 081d92d6. S01 L1 PASS (313 complete fills); S02 L1 INCONCLUSIVE (102 fills, 1 exact-cut pair vs 60). S02/S03 zero enrollment. S01 Stage 2A ACCEPTED_EMPIRICAL_STAGE2A / L2_FAIL / BRANCH_1_NO_STRATEGY_CHANGE: WF mean -0.065854R, n=313, n_eff=203, marked drawdown 41.561R; no new eligible strategy. Distinct from closed v1.4 R2 and F2-B.
+
+Counted trials M_global=20; cumulative DSR_INCREMENT=+1 relative to M=19. The increment occurred at ACCESS_GRANTED, not RESERVED; S01 subsequently COMPLETED. New engineering/documentation trial increment=0. HOLDOUT=LOCKED, B2=FROZEN, S9=DEFAULT_OFF, F2-B=CLOSED, economic_status=UNVALIDATED. Do not reset accounting to 19 or infer eligibility from software acceptance. No registry mutation in this sync; machine-readable registry remains the qualification authority. H4 original L2 prerequisite not met. Any new outcome-bearing comparator or exit variant requires fresh preregistration and applicable authorization.
