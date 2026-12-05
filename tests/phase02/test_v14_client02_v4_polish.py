@@ -681,16 +681,13 @@ def test_f03_f04_mobile_first_summary_layout_priority_watch_and_collapsed_audit(
     main_elements = [el for el in elements if el.get("tag") != "collapsible_panel"]
     assert len(panels) == 2 and all(p["expanded"] is False for p in panels)
 
-    # 3-column KPI strip; abnormal banner omitted when abnormal == 0
-    kpi_strip = main_elements[1]
-    assert kpi_strip["tag"] == "column_set" and len(kpi_strip["columns"]) == 3
+    # The V5 status strip and three-column radar precede the single WATCH spotlight.
+    status_strip, radar, spotlight = main_elements
+    assert "可执行 0 · 观察 1 · 无形态 4 · 失效 0" in status_strip["content"]
+    assert radar["tag"] == "column_set" and len(radar["columns"]) == 3
+    assert "重点观察 BTC" in spotlight["content"]
     main_blob = json.dumps(main_elements, ensure_ascii=False)
     panels_blob = json.dumps(panels, ensure_ascii=False)
-
-    # Priority Watch section appears BEFORE the full symbol table
-    priority_idx = next(i for i, el in enumerate(main_elements) if "重点关注" in json.dumps(el, ensure_ascii=False))
-    table_hdr_idx = next(i for i, el in enumerate(main_elements) if "价格(USDT)" in json.dumps(el, ensure_ascii=False))
-    assert priority_idx < table_hdr_idx
 
     # Display-only prices formatted cleanly in main view
     for formatted in ("51,155.00", "1,556.99", "64.28", "62.298", "8.3121"):
@@ -704,7 +701,8 @@ def test_f03_f04_mobile_first_summary_layout_priority_watch_and_collapsed_audit(
     assert "NO_FAMILY_MATCH" in panels_blob
     assert "TRADE=DISABLED" in panels_blob
     # Shared unavailable 4H change note appears exactly once when some symbols lack 4H change
-    assert main_blob.count("暂无可验证的已收盘4H涨跌幅") == 1
+    assert panels_blob.count("暂无可验证的已收盘4H涨跌幅") == 1
+    assert "暂无可验证的已收盘4H涨跌幅" not in main_blob
     assert "+2.31%" in main_blob
     assert "异常/缺失" not in main_blob  # Hidden when abnormal == 0
 
