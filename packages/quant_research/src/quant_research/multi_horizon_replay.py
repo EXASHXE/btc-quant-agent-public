@@ -1288,6 +1288,8 @@ class Exp0ReplayRunner:
         self, trust: AdmissionTrust, runner_private_key: bytes, arms: Mapping[str, Exp0Arm],
         *, clock_ms: Callable[[], int] = lambda: time_ns() // 1_000_000,
     ):
+        if trust.scope != SYNTHETIC_SCOPE:
+            raise ResearchError("EXP-0 replay requires synthetic admission trust")
         if public_key_bytes(runner_private_key) != trust.runner_key:
             raise ResearchError("Runner signing key differs from the pinned verification key")
         self._trust = trust
@@ -1518,6 +1520,8 @@ class Exp0ReplayRunner:
 
 def verify_exp0_replay(item: SignedExp0Replay, trust: AdmissionTrust) -> dict:
     """Check runner authority and the complete in-memory replay before reading outcome values."""
+    if trust.scope != SYNTHETIC_SCOPE:
+        raise ResearchError("EXP-0 replay requires synthetic admission trust")
     if type(item) is not SignedExp0Replay or type(item.result) is not SimulationResult:
         raise ResearchError("Unsigned EXP-0 replay result")
     body = verify_envelope(RESULT_DOMAIN, item.provenance, trust.runner_key)

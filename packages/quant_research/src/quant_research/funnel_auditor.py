@@ -732,6 +732,21 @@ class BlindedCounts:
 
 def tally_blinded_execution(schedule, observations, *, planned_boundary_exclusions=(), pairs=()):
     """Reduce independent execution classifications to predefined counts and coverage numerators."""
+    return _tally_blinded_execution(
+        schedule, observations, planned_boundary_exclusions, pairs, require_complete_legs=False
+    )
+
+
+def tally_h1_blinded_execution(schedule, observations, *, planned_boundary_exclusions=(), pairs=()):
+    """Count H1 matched pairs only when both arms have independently completed a fill."""
+    return _tally_blinded_execution(
+        schedule, observations, planned_boundary_exclusions, pairs, require_complete_legs=True
+    )
+
+
+def _tally_blinded_execution(
+    schedule, observations, planned_boundary_exclusions, pairs, *, require_complete_legs
+):
     opportunities = tuple(schedule)
     if any(type(item) is not BlindedOpportunity for item in opportunities):
         raise ResearchError("Invalid blinded schedule")
@@ -781,9 +796,14 @@ def tally_blinded_execution(schedule, observations, *, planned_boundary_exclusio
             result = "invalid_pairs"
         elif not any(leg.has_intent for leg in legs):
             continue
-        elif pair.require_frozen_entry and (
-            legs[0].entry_receipt_digest is None
-            or legs[0].entry_receipt_digest != legs[1].entry_receipt_digest
+        elif (
+            require_complete_legs and any(leg.state != ExecutionState.COMPLETE_FILL for leg in legs)
+        ) or (
+            pair.require_frozen_entry
+            and (
+                legs[0].entry_receipt_digest is None
+                or legs[0].entry_receipt_digest != legs[1].entry_receipt_digest
+            )
         ):
             result = "invalid_pairs"
         else:

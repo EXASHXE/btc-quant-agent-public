@@ -1,4 +1,4 @@
-"""Offline EXP-0 trust boundary for synthetic, canonical research projections."""
+"""Offline admission for scope-pinned, canonical research projections."""
 
 import json
 import os
@@ -13,13 +13,22 @@ from importlib import import_module
 from pathlib import Path
 from types import MappingProxyType
 
-from ._common import FRAMES, SYMBOLS, ResearchError, decimal, digest_text
+from ._common import FRAMES, FUNDING_GRACE, SYMBOLS, ResearchError, decimal, digest_text
 from .data_store import MarketTape
 from .records import Funding, Kline, OpenInterest
 
 ADMISSION_DOMAIN = "QUANT/EXP0/ADMISSION/V1"
 RESULT_DOMAIN = "QUANT/EXP0/RESULT/V1"
 SYNTHETIC_SCOPE = "EXP0_SYNTHETIC_ONLY"
+DEV_STAGE2A_SCOPE = "EXP0_DEV_STAGE2A_V1"
+DEV_STAGE2A_VENUE = "BINANCE_USDM"
+DEV_ARCHIVE_SOURCE = "BINANCE_USDM_ARCHIVE"
+DEV_FILTER_SOURCE = "BINANCE_USDM_INSTRUMENT_REFERENCE"
+DEV_FILTER_FIDELITY = "EFFECTIVE_REFERENCE"
+SCOPE_VENUES = MappingProxyType(
+    {SYNTHETIC_SCOPE: "SYNTHETIC", DEV_STAGE2A_SCOPE: DEV_STAGE2A_VENUE}
+)
+MIN_DEV_PURGE_EMBARGO_MS = 120 * FRAMES["1h"]
 FIDELITY = "BAR_MODELED_REPLAY"
 ENTRY_AXIS = "ENTRY"
 EXIT_AXIS = "EXIT"
@@ -219,6 +228,7 @@ class AdmissionTrust:
     holdout_seal: str
     holdout_start_ms: int
     revoked_admissions: frozenset[str] = frozenset()
+    scope: str = SYNTHETIC_SCOPE
 
     def __post_init__(self):
         for value in (self.controller_id, self.runner_id, self.owner_ref):
@@ -231,6 +241,8 @@ class AdmissionTrust:
             or self.controller_key == self.runner_key
             or self.controller_id == self.runner_id
             or not re.fullmatch("[0-9a-f]{40}", self.source_commit)
+            or type(self.scope) is not str
+            or self.scope not in SCOPE_VENUES
         ):
             raise ResearchError("Invalid or non-independent EXP-0 trust pins")
         digest_text(self.build_digest)
@@ -258,7 +270,7 @@ class VerifiedTape:
     filters: Mapping
 
 
-def _validate_plan(plan, trust):
+def _validate_plan_bounds(plan, scope):
     _object(
         plan,
         (
@@ -280,13 +292,15 @@ def _validate_plan(plan, trust):
             "previous_partition_end_ms",
         ),
     )
-    if plan["schema"] != "EXP0_PARTITION_PLAN_V1" or plan["venue"] != "SYNTHETIC":
+    if plan["schema"] != "EXP0_PARTITION_PLAN_V1" or plan["venue"] != SCOPE_VENUES[scope]:
         raise ResearchError("Unsupported EXP-0 plan or venue")
     for key in ("cohort", "fold", "partition"):
         _token(plan[key])
     if plan["partition"] != "DEV" and not re.fullmatch(r"WF[1-9][0-9]*", plan["partition"]):
         raise ResearchError("Unknown or protected EXP-0 partition")
-    if not _list(plan["symbols"]) or any(symbol not in SYMBOLS for symbol in plan["symbols"]):
+    if not _list(plan["symbols"]) or any(
+        type(symbol) is not str or symbol not in SYMBOLS for symbol in plan["symbols"]
+    ):
         raise ResearchError("Unsupported EXP-0 symbol")
     _unique_sorted(plan["symbols"])
     for key in (
@@ -303,27 +317,53 @@ def _validate_plan(plan, trust):
     previous_end = plan["previous_partition_end_ms"]
     if plan["partition"] == "DEV":
         if previous_end is not None:
-            raise ResearchError("DEV is the first synthetic partition")
+            raise ResearchError("DEV must be the first partition")
     elif _integer(previous_end) + plan["purge_ms"] + plan["embargo_ms"] > start:
         raise ResearchError("WF partition violates signed purge and embargo")
     width = FRAMES["5m"]
     guard = plan["guard_ms"]
+    if (
+        scope == DEV_STAGE2A_SCOPE
+        and min(plan["purge_ms"], plan["embargo_ms"]) < MIN_DEV_PURGE_EMBARGO_MS
+    ):
+        raise ResearchError("Stage 2A DEV purge and embargo must each cover at least 120h")
     if (
         not plan["warmup_start_ms"] < start < end
         or start % width
         or end % width
         or end - start <= width
         or not 0 < guard <= min(plan["purge_ms"], plan["embargo_ms"])
-        or end + plan["purge_ms"] > trust.holdout_start_ms
-        or (plan["holdout_seal"], plan["holdout_start_ms"])
-        != (trust.holdout_seal, trust.holdout_start_ms)
+        or end + plan["purge_ms"] > plan["holdout_start_ms"]
+    ):
+        raise ResearchError("Invalid EXP-0 boundaries, guards, or Holdout seal")
+    digest_text(plan["holdout_seal"])
+
+
+def _excluded_decisions(plan):
+    width = FRAMES["5m"]
+    end = plan["end_ms"]
+    first = (end - plan["guard_ms"] + width - 1) // width * width
+    return range(max(plan["start_ms"], first), end, width)
+
+
+def _validate_plan(plan, trust):
+    _validate_plan_bounds(plan, trust.scope)
+    if (plan["holdout_seal"], plan["holdout_start_ms"]) != (
+        trust.holdout_seal,
+        trust.holdout_start_ms,
     ):
         raise ResearchError("Invalid EXP-0 boundaries, guards, or Holdout seal")
     excluded = [_integer(cut) for cut in _list(plan["excluded_decision_ms"])]
     _unique_sorted(excluded)
-    expected = range(max(start, (end - guard + width - 1) // width * width), end, width)
+    expected = _excluded_decisions(plan)
     if len(excluded) != len(expected) or any(a != b for a, b in zip(excluded, expected)):
         raise ResearchError("Incorrect predeclared right-boundary exclusion mask")
+
+
+def _validate_receipt_grace(policy):
+    _object(policy, ("grace_ms", "max_freshness_ms"))
+    if not _integer(policy["grace_ms"]) < _integer(policy["max_freshness_ms"]) <= FRAMES["15m"]:
+        raise ResearchError("DEV receipt grace must be below its freshness limit of at most 15m")
 
 
 def verify_admission(
@@ -331,6 +371,7 @@ def verify_admission(
 ) -> _Admission:
     """Authenticate policy and control metadata before inspecting the projection root."""
     body = verify_envelope(ADMISSION_DOMAIN, envelope, trust.controller_key)
+    dev_scope = type(body) is dict and body.get("scope") == DEV_STAGE2A_SCOPE
     _object(
         body,
         (
@@ -352,6 +393,7 @@ def verify_admission(
             "arms",
             "comparisons",
             "scenario_sha256",
+            *(("receipt_grace",) if dev_scope else ()),
         ),
     )
     if (
@@ -368,7 +410,7 @@ def verify_admission(
         )
         != (
             "EXP0_ADMISSION_V1",
-            SYNTHETIC_SCOPE,
+            trust.scope,
             trust.controller_id,
             trust.owner_ref,
             trust.runner_id,
@@ -383,6 +425,8 @@ def verify_admission(
         < _integer(body["valid_until_ms"])
     ):
         raise ResearchError("EXP-0 authorization is out of scope, expired or revoked")
+    if trust.scope == DEV_STAGE2A_SCOPE:
+        _validate_receipt_grace(body["receipt_grace"])
     if (
         type(manifest_bytes) is not bytes
         or type(plan_bytes) is not bytes
@@ -420,7 +464,7 @@ def verify_admission(
             raise ResearchError("Invalid predeclared EXP-0 comparison")
         pairs.add(pair)
     manifest = parse_canonical(manifest_bytes)
-    _validate_manifest(manifest, plan, allowed_classes)
+    _validate_manifest(manifest, plan, allowed_classes, trust.scope)
     return _Admission(_freeze(body), _freeze(plan), _freeze(manifest), sha256(envelope).hexdigest())
 
 
@@ -435,12 +479,12 @@ def _chunk_id(name):
     return name
 
 
-def _validate_manifest(manifest, plan, allowed):
+def _validate_manifest(manifest, plan, allowed, scope):
     _object(manifest, ("schema", "series", "tape_sha256", "absent_classes"))
     if manifest["schema"] != "EXP0_DATASET_MANIFEST_V1" or manifest["absent_classes"] != list(
         ABSENT_CLASSES
     ):
-        raise ResearchError("Unsupported synthetic projection manifest")
+        raise ResearchError("Unsupported projection manifest")
     digest_text(manifest["tape_sha256"])
     keys, chunks = [], set()
     for series in _list(manifest["series"]):
@@ -468,19 +512,24 @@ def _validate_manifest(manifest, plan, allowed):
         venue, symbol, kind, frame = key
         if venue != plan["venue"] or symbol not in plan["symbols"] or kind not in allowed:
             raise ResearchError("Series is outside approved venue, symbols or input classes")
+        source = "SYNTHETIC_FIXTURE"
+        filter_fidelity = "SYNTHETIC_REFERENCE"
+        if scope == DEV_STAGE2A_SCOPE:
+            source = DEV_FILTER_SOURCE if kind == "FILTERS" else DEV_ARCHIVE_SOURCE
+            filter_fidelity = DEV_FILTER_FIDELITY
         if (series["source"], series["parser"], series["normalization"]) != (
-            "SYNTHETIC_FIXTURE",
+            source,
             "JCS_JSON_V1",
             "EXP0_NATIVE_ROWS_V1",
         ):
-            raise ResearchError("Unsupported projection source or parser")
+            raise ResearchError("Unsupported projection source, parser, or normalization for scope")
         if (
             series["fidelity"]
             not in {
                 "BAR": ("FINAL_BAR",),
                 "FUNDING": ("ARCHIVED_MARK", "LAST_CLOSED_5M_PROXY"),
                 "OI": ("UNCERTIFIED",),
-                "FILTERS": ("SYNTHETIC_REFERENCE",),
+                "FILTERS": (filter_fidelity,),
             }[kind]
         ):
             raise ResearchError("Unsupported series fidelity or proxy")
@@ -533,7 +582,7 @@ def _validate_manifest(manifest, plan, allowed):
 
 
 @contextmanager
-def _open_root(path):
+def _open_root(path, *, parent=False):
     if (
         not path.is_absolute()
         or path.anchor != "/"
@@ -545,7 +594,7 @@ def _open_root(path):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
     fd = os.open("/", flags)
     try:
-        for part in path.parts[1:]:
+        for part in path.parts[1:-1] if parent else path.parts[1:]:
             next_fd = os.open(part, flags, dir_fd=fd)
             os.close(fd)
             fd = next_fd
@@ -598,7 +647,20 @@ def tape_digest(series):
     )
 
 
-def _decode_series(series, rows):
+def _series_event_grid(kind, start, end, cadence):
+    first = (start + cadence - 1) // cadence * cadence
+    if kind == "BAR":
+        first += cadence  # Only complete bars beginning at or after warmup.
+    return range(first, end, cadence)
+
+
+def _dev_funding_slot_ms(event_ms, cadence):
+    """Return the nominal UTC slot for bounded positive jitter, or None."""
+    offset = event_ms % cadence
+    return event_ms - offset if offset <= FUNDING_GRACE else None
+
+
+def _decode_series(series, rows, *, scope=SYNTHETIC_SCOPE):
     kind, symbol = series["class"], series["symbol"]
     start, end = series["warmup_start_ms"], series["label_end_ms"]
     if kind == "FILTERS":
@@ -639,35 +701,32 @@ def _decode_series(series, rows):
     if [row.available_ms for row in decoded] != sorted({row.available_ms for row in decoded}):
         raise ResearchError("Series availability is out of order")
     cadence = series["cadence_ms"]
-    # Funding uses the signed actual settlement cadence, OI uses its observation cadence.
+    if kind == "FUNDING" and any(
+        row.interval_hours is None or row.interval_hours * FRAMES["1h"] != cadence
+        for row in decoded
+    ):
+        raise ResearchError("Event series cadence or gap mask mismatch")
+    # The projection schema declares a constant UTC-anchored cadence.
+    observed_slots = set(events)
+    if kind == "FUNDING" and scope == DEV_STAGE2A_SCOPE:
+        observed_slots = {_dev_funding_slot_ms(event, cadence) for event in events}
+        if None in observed_slots:
+            raise ResearchError("DEV funding settlement jitter exceeds the grace bound")
+        if len(observed_slots) != len(decoded):
+            raise ResearchError("Duplicate nominal DEV funding settlement slot")
     gaps = set(series["gaps_ms"])
-    if kind == "BAR":
-        first_complete_close = ((start + cadence - 1) // cadence + 1) * cadence
-        expected = range(first_complete_close, end, cadence)
-        reported = set(events) | gaps
-        if (
-            len(reported) != len(expected)
-            or any(cut not in expected for cut in reported)
-            or set(events) & gaps
-        ):
-            raise ResearchError("Declared bar gap mask does not match normalized coverage")
-    else:
-        # The synthetic event schema declares a constant UTC-anchored cadence.
-        expected = range((start + cadence - 1) // cadence * cadence, end, cadence)
-        reported = set(events) | gaps
-        if (
-            len(reported) != len(expected)
-            or any(cut not in expected for cut in reported)
-            or set(events) & gaps
-            or (
-                kind == "FUNDING"
-                and any(
-                    row.interval_hours is None or row.interval_hours * FRAMES["1h"] != cadence
-                    for row in decoded
-                )
-            )
-        ):
-            raise ResearchError("Event series cadence or gap mask mismatch")
+    expected = _series_event_grid(kind, start, end, cadence)
+    reported = observed_slots | gaps
+    if (
+        len(reported) != len(expected)
+        or any(cut not in expected for cut in reported)
+        or observed_slots & gaps
+    ):
+        raise ResearchError(
+            "Declared bar gap mask does not match normalized coverage"
+            if kind == "BAR"
+            else "Event series cadence or gap mask mismatch"
+        )
     return tuple(decoded)
 
 
@@ -686,7 +745,7 @@ def _load_tape(trust, admission):
                 rows = [row for chunk in series["chunks"] for row in _read_chunk(root_fd, chunk)]
                 if series_digest(series, rows) != series["series_sha256"]:
                     raise ResearchError("Normalized series digest mismatch")
-                decoded = _decode_series(series, rows)
+                decoded = _decode_series(series, rows, scope=admission.body["scope"])
                 symbol, kind = series["symbol"], series["class"]
                 if instruments.setdefault(symbol, series["instrument"]) != series["instrument"]:
                     raise ResearchError("Inconsistent instrument version across series")
@@ -714,6 +773,13 @@ def _load_tape(trust, admission):
     )
 
 
-def admit_tape(trust, envelope, manifest_bytes, plan_bytes, *, now_ms) -> VerifiedTape:
+def admit_tape(
+    trust, envelope, manifest_bytes, plan_bytes, *, now_ms, expected_scenario_sha256=None
+) -> VerifiedTape:
     admission = verify_admission(trust, envelope, manifest_bytes, plan_bytes, now_ms=now_ms)
+    if (
+        expected_scenario_sha256 is not None
+        and admission.body["scenario_sha256"] != expected_scenario_sha256
+    ):
+        raise ResearchError("Execution scenario differs from signed admission")
     return _load_tape(trust, admission)
