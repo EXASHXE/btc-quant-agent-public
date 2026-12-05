@@ -343,13 +343,18 @@ def test_frozen_regime_snapshot_v3_contract_and_immutability():
 
 
 def test_m02_fail_closed_live_cache_warmup_guard():
-    """rolling_cache.py retains 1d=45 (<64); V3-Core fails closed cleanly without extrapolation."""
-    assert RETENTION_OPENS["1d"] == 45 < WARMUP_V3
+    """rolling_cache.py retains 1d=64 (==WARMUP_V3); sub-64 1D caches still fail closed cleanly."""
+    assert RETENTION_OPENS["1d"] == 64 == WARMUP_V3
     assert RETENTION_OPENS["4h"] == 90 >= WARMUP_V3
 
     bars_1d_live_cache = _series_trend("1d", count=RETENTION_OPENS["1d"], direction=1)
     bars_4h_live_cache = _series_trend("4h", count=RETENTION_OPENS["4h"], direction=1)
-    snap = RegimeRouterV3().route(_eval_input(bars_1d_live_cache, bars_4h_live_cache))
+    snap_live = RegimeRouterV3().route(_eval_input(bars_1d_live_cache, bars_4h_live_cache))
+    assert snap_live.warmup_ok is True
+    assert snap_live.state != RegimeStateV3.INSUFFICIENT_WARMUP
+
+    bars_1d_legacy_short = _series_trend("1d", count=45, direction=1)
+    snap = RegimeRouterV3().route(_eval_input(bars_1d_legacy_short, bars_4h_live_cache))
 
     assert snap.warmup_ok is False
     assert snap.state == RegimeStateV3.INSUFFICIENT_WARMUP

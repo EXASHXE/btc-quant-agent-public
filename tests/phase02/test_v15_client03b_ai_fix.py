@@ -1195,9 +1195,12 @@ def test_g6_v4_distinguishes_policy_cooldown_skip_from_ai_unavailable(
         assert DELIVERY_LABEL_AI_UNAVAILABLE not in blob
         assert DELIVERY_LABEL_FALLBACK not in blob
         assert "AI 暂不可用" not in blob
-        assert "确定性核心模式" in blob
+        assert "AI 研判暂不可用" not in blob
+        if skip_mode != "terminal_invalid_card":
+            assert "确定性核心模式" in blob
     elif expected_label == DELIVERY_LABEL_AI_UNAVAILABLE:
-        assert "AI 暂不可用 AI_UNAVAILABLE" in blob
+        assert "AI 研判暂不可用" in blob
+        assert "AI AI_UNAVAILABLE" in blob
 
 
 def test_g6_preserves_787e07e_delivery_key_before_send_reconciliation_and_dedup(private_state, tmp_path, monkeypatch):

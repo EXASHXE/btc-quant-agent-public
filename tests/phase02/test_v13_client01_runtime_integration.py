@@ -498,9 +498,9 @@ def test_c2_run_radar_selects_hermes_loopback_client_for_both_render_modes(priva
     assert out["card_unified"] is not None and out["card_a"] is None and out["card_b"] is None
     text = json.dumps(out["card_unified"], ensure_ascii=False)
     assert "10x" in text
-    assert "分批减仓比例：未提供（UNAVAILABLE）" in text
-    assert "移动止损规则：未提供（UNAVAILABLE）" in text
-    assert "硬止损 / 失效同位" in text
+    assert "计划止损价" in text
+    assert "尾仓规则" not in text
+    assert "减仓 " not in text
     assert "50/30/20" not in text and "TP1 50%" not in text and "减仓50%" not in text  # Never fabricated demo 50/30/20
 
 

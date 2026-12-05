@@ -402,16 +402,17 @@ def test_unified_v4_long_and_short_semantic_style_and_collapsed_defaults(
     v4 = result["card_unified"]
     assert v4["schema"] == "2.0"
     assert v4["config"]["update_multi"] is True
-    assert set(v4["config"]["style"]["color"]) == {f"cus-{i}" for i in range(7)}
+    assert "style" not in v4["config"]
     assert v4["header"]["template"] == expected_header
-    assert f"BTCUSDT  ·  {direction}" == v4["header"]["title"]["content"]
+    expected_dir = "多" if direction == "LONG" else "空"
+    assert f"BTCUSDT · {expected_dir} · 观察中" == v4["header"]["title"]["content"]
 
     # Every collapsible panel MUST default to collapsed (expanded == False)
     panels = _collect_collapsibles(v4)
-    assert len(panels) == 3
+    assert len(panels) == 2
     assert all(panel["expanded"] is False for panel in panels)
     titles = [panel["header"]["title"]["content"] for panel in panels]
-    assert titles == ["完整 AI 复核（展开）", "行情与风控详情", "策略与审计记录"]
+    assert titles == ["L1 · 分析详情", "L2 · 工程与审计"]
 
     blob = json.dumps(v4, ensure_ascii=False)
     assert "UNVALIDATED" in blob
@@ -464,19 +465,21 @@ def test_varying_tp_fractions_tick_precision_entry_band_and_unavailable_fields()
     # Entry band vs reference distinguished
     assert view.is_entry_band is True
     assert "入场区间" in blob
-    # Hard stop vs invalidation distinguished
-    assert "硬止损（与失效位区分）" in blob
+    # Hard stop vs invalidation distinguished (V5 separates 计划止损价 in L0 and 结构失效位 in L1)
+    assert view.stop_semantics == "DISTINCT_HARD_STOP_AND_INVALIDATION"
+    assert "计划止损价" in blob
+    assert "结构失效位 0.004050" in blob
     # Net R vs Gross R distinguished
-    assert "+1.92R（净R）" in blob
-    assert "（毛）" in blob
+    assert "净 1.92R / 毛 2.00R" in blob
+    assert "净 未提供R / 毛 4.00R" in blob
     # Varying exit fractions 40%/40%/20% -> exact integer weights (2, 2, 1)
     assert [(lbl, w) for lbl, _, w in view.exit_allocation.segments] == [("TP1", 2), ("TP2", 2), ("尾仓", 1)]
-    assert "TP1 40%" in blob and "TP2 40%" in blob and "**20%**" in blob
+    assert "减仓 40%" in blob
     # Unavailable fields stay unavailable (ATR, leverage cap, sizing quantity/risk)
     assert view.market_state.atr_4h is None
     assert view.risk.quantity is None
     assert view.risk.leverage_cap == "未提供"
-    assert "未计算" in blob and "未提供" in blob
+    assert "仓位暂不可用" in blob and "未提供" in blob
 
     # When NO exit fractions are supplied, NEVER hardcode 50%/30%/20%
     card_no_frac, ctx_no_frac = _horizon_card_and_context(
@@ -495,7 +498,7 @@ def test_varying_tp_fractions_tick_precision_entry_band_and_unavailable_fields()
     )
     assert res_nf["view"].exit_allocation.available is False
     nf_blob = json.dumps(res_nf["card_unified"], ensure_ascii=False)
-    assert "分批减仓比例：未提供（UNAVAILABLE）" in nf_blob
+    assert "减仓" not in nf_blob
     assert "减仓50%" not in nf_blob and "TP1 50%" not in nf_blob and "119,038.30" not in nf_blob
 
 

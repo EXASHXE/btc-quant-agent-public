@@ -79,9 +79,9 @@ V13_W1_CORE_SHA256 = {
 }
 
 V12_P0_BRIDGE_SHA256 = {
-    "event_advisory.py": "6ff9f1c444d41910e1cc96984165da8b1067b570cc5c6817d41d5739255d75c3",
-    "event_llm_gate.py": "023bda21de2b4cc9aadf1e1987d28801a622ab1bdffde8ee75f5fee32b92a123",
-    "feishu_card.py": "f9a16acfadf532448ab48a6b7b65f1ea0d4ff73a8ac4458fbe2bf790aa6e3cb1",
+    "event_advisory.py": "2d0826bdeee5ecab08355cd3c9126a40c813f2ebd4f1e17424cff94ef1dd35b8",
+    "event_llm_gate.py": "a5cc71146efeaa02e4a119ad63435924f7e6f9e4f82b6d5f19cf1e713b2351c9",
+    "feishu_card.py": "c8cc4b96435f9a12e3af8c2576a3324bb1d90fec9f4cbad7232cac66a122d855",
     "feishu_interaction.py": "a14f77da6e684889e2efb1b178c8580f2a173a9b2bfdb767d4416a3e3f71cd5d",
     "feishu_sender.py": "a83b2e582413dfd8abc9dce6adf204eba3747332c18f82c6e575e252416c6ef4",
     "manual_journal.py": "c262ab4790667de1afad3b8b5c15e7b90472684e98d0898129fc564823c7c2d5",
@@ -96,11 +96,11 @@ V13_W2_SOURCE_SHA256 = {
     "packages/quant_core/src/quant_core/radar_snapshot.py": "f0c5529279fee56e8ee8b3af572a779baf14e734cbaacf0727f25c49e3d5384a",
     "packages/quant_agent_bridge/src/quant_agent_bridge/advisory_policy.py": "8b9b38ff3fb15a2f16ed7a56e531f8c4298c20fae1466d1d646ff164f6ebd881",
     "packages/quant_research/src/quant_research/attribution_diagnostics.py": "0c3617e2ed574fe97365e58fafa54f6b458c4dba40fe10ad138919e10defa1d1",
-    "packages/quant_research/src/quant_research/multi_horizon_replay.py": "dc8fd0d280c9e4df6a9e8765a3403f2ba9f707256ddf4977403dfcae2c5cde9b",
+    "packages/quant_research/src/quant_research/multi_horizon_replay.py": "5ab61731fc29f097e7d5c8ba5e102877fe155de18551905e7bbe256aca8d690f",
     "packages/quant_research/src/quant_research/simple_baseline.py": "5d6ba314de2e607eb1bd0e995c3c85cf5041cff844a3ef9ac977ba7eeb44d948",
-    "infrastructure/s6-radar/run_radar.py": "b37a9cc781fc6cb0413623a25434c7dd0d4293296c0e2232163c82063f34a173",
+    "infrastructure/s6-radar/run_radar.py": "870fa73452e542951452f74c9702af0362ff03eef5931d73ec4cad01b15be249",
     "infrastructure/s6-radar/horizon_advisory.py": "da083e7ecf77e407efbc1524307f070b829dfe73643fd524705ef9d3eb538c09",
-    "infrastructure/s6-radar/bootstrap_daily_use.py": "e4b50d3f97317992aca89c7b13cb206bbd8c90930eb43b291e63adbb1626ec9d",
+    "infrastructure/s6-radar/bootstrap_daily_use.py": "77774789d6863348c12a8f9a83a25394830eefc038b353871ff076c69e97d894",
 }
 
 FROZEN_S6_DESIGN_SHA256 = {

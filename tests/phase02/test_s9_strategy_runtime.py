@@ -1102,7 +1102,7 @@ def test_s9_a07_shared_input_single_acquisition_clocks_weekly_oi_funding_gaps_an
             )
     cache.ingest(tuple(write_bars))
     cache_db_before = hashlib.sha256(cache.path.read_bytes()).hexdigest()
-    assert dict(RETENTION_OPENS) == {"5m": 4032, "15m": 96, "1h": 168, "4h": 90, "1d": 45}
+    assert dict(RETENTION_OPENS) == {"5m": 4032, "15m": 96, "1h": 168, "4h": 90, "1d": 64}
 
     rc_provider = RollingCacheInputProvider(
         cache_root=cache_root,
