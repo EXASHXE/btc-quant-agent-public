@@ -566,7 +566,7 @@ def test_fixed_episode_friction_stress_1x_1_5x_2x_exact_parity():
         allow_synthetic_unpartitioned=True,
     )
     stress = replay.friction_stress
-    assert tuple(stress.keys()) == ("1x", "1.5x", "2x")
+    assert tuple(stress.keys()) == ("1x", "1.5x", "2x", "tier_3_all_taker_18bps")
 
     s1, s15, s2 = stress["1x"], stress["1.5x"], stress["2x"]
     assert s1.fixed_episode_parity and s15.fixed_episode_parity and s2.fixed_episode_parity

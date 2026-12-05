@@ -6,7 +6,10 @@ from zipfile import ZipFile
 
 import pytest
 from fixtures.generate import END_MS, START_MS
-from quant_research import _database
+from test_simulator import SYMBOL, WIDTH, Scripted, bar, run
+from test_validation_registry_report import command
+
+from quant_research import _database, partitions
 from quant_research._common import DAY, FRAMES, HOUR, ResearchError
 from quant_research.costs import CostModel
 from quant_research.data_store import DEV_ONLY, SEALED_FINAL_HOLDOUT, MarketTape, ResearchStore
@@ -23,7 +26,6 @@ from quant_research.interfaces import Target
 from quant_research.metrics import calculate_metrics
 from quant_research.partitions import (
     DEV_NAME,
-    HOLDOUT_NAME,
     MANIFEST_NAME,
     build_partitioned_stores,
 )
@@ -38,8 +40,6 @@ from quant_research.simulator import (
     Simulator,
 )
 from quant_research.validation import PACKAGE2_PARTITIONS, package2_plan, utc_ms
-from test_simulator import SYMBOL, WIDTH, Scripted, bar, run
-from test_validation_registry_report import command
 
 
 def test_execution_modes_share_signals_but_immediate_open_stop_differs():
@@ -211,6 +211,8 @@ def test_profile_reports_duplicate_timestamps_missing_bars_and_schema_changes(tm
 
 
 def test_calendar_and_physical_holdout_are_guarded_by_header_and_window(tmp_path, monkeypatch):
+    synthetic_sealed_name = "synthetic_sealed_partition.sqlite"
+    monkeypatch.setattr(partitions, "HOLDOUT_NAME", synthetic_sealed_name)
     plan = package2_plan()
     assert len(plan.walk_forward) == 6
     for partition, nominal in zip(
@@ -228,7 +230,7 @@ def test_calendar_and_physical_holdout_are_guarded_by_header_and_window(tmp_path
         save_archive(tmp_path, item, f"{time},100,101,99,100,10,{time + WIDTH - 1}\n")
     profile = profile_download(tmp_path, schedule=(before, after))
     manifest = build_partitioned_stores(tmp_path, profile, schedule=(before, after))
-    dev, sealed = (tmp_path / filename for filename in (DEV_NAME, HOLDOUT_NAME))
+    dev, sealed = (tmp_path / filename for filename in (DEV_NAME, synthetic_sealed_name))
     assert manifest["split_id"] == plan.split_id
     assert (tmp_path / MANIFEST_NAME).stat().st_mode & 0o222 == 0
     assert sealed.stat().st_mode & 0o222 == 0
