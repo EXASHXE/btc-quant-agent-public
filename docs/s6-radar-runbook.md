@@ -15,7 +15,7 @@ Required fields (all validated fail-closed by `run_radar.py` before scanning AND
 | Field | Requirement |
 | --- | --- |
 | `cadence` | `"4h"` or `"1h"`; must match `--expected-cadence`, the historical timer `OnCalendar`, and (for installed systemd timers) the live loaded `systemctl show` schedule |
-| `approved_destination` | Non-secret Feishu channel/chat identifier (for example `oc_76abb4b61114d408b94248bd4d9e646a`; never `app_secret`, tokens, or credentials); passed via `--expected-receive-id` on every `quant-bridge send --live-feishu` call |
+| `approved_destination` | Non-secret Feishu channel/chat identifier (for example `oc_placeholder_chat_id`; never `app_secret`, tokens, or credentials); passed via `--expected-receive-id` on every `quant-bridge send --live-feishu` call |
 | `config_sha256` | Lowercase 64-hex SHA-256 matching `/root/.quant-v080/config.json` |
 | `valid_from_utc` | UTC ISO-8601 timestamp (`Z` or `+00:00`), strictly earlier than `valid_until_utc` |
 | `valid_until_utc` | UTC ISO-8601 expiry timestamp (`Z` or `+00:00`); bounded activation window |

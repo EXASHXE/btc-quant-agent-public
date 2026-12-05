@@ -143,10 +143,7 @@ from quant_core.strategy_contracts import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 QUANT_CORE_DIR = REPO_ROOT / "packages/quant_core/src/quant_core"
-TRACK_B_R3_ROUTER_PATH = Path(
-    "/root/workspace/worktrees/v15-adaptive-router-core-20261205"
-    "/packages/quant_core/src/quant_core/regime_router_v3.py"
-)
+TRACK_B_R3_ROUTER_PATH = QUANT_CORE_DIR / "regime_router_v3.py"
 STDLIB_TOP_LEVEL = frozenset(sys.stdlib_module_names) | frozenset({"__future__"})
 FORBIDDEN_IO_CLOCK_STDLIB = frozenset(
     {
