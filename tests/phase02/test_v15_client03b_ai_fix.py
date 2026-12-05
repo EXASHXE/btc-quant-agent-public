@@ -2,8 +2,12 @@
 
 Covers:
 - G1: bootstrap_daily_use.py native Hermes event_advisory.native_provider & model_requested wiring
-- G2: WATCH cards with TP1.price=None (TARGET_BEYOND_FIRST_OBSTACLE / PENDING_CONFIRMED_FEASIBILITY)
-      pass advisory eligibility without altering OpportunityAssessmentV1.admitted or promoting WATCH
+- G2: Option B strict WATCH policy: structurally valid pre-trigger WATCH cards with TP1.price=None
+      attributable solely to PENDING_CONFIRMED_FEASIBILITY (zero economic/obstacle/risk/liquidity/data-quality
+      vetoes) route to PRE_TRIGGER_FAST_ELIGIBLE (FAST commentary) without mutating OpportunityAssessmentV1.admitted;
+      economically broken WATCH cards (TARGET_BEYOND_FIRST_OBSTACLE, FIRST_OBSTACLE_ROOM_INSUFFICIENT,
+      TP1_AFTER_COST_R_INSUFFICIENT, including the 04:00 UTC+8 SOLUSDT counterexample) and contradictory
+      geometry fail closed as POLICY_INELIGIBLE / DETERMINISTIC_CORE_ONLY with 0 LLM calls
 - G3: Conservative token estimator (ceil(utf8_bytes / 3)) fixes INPUT_BUDGET false rejections on
       post-v1.4 ~4,300-5,200 B prompts (including Hermes loopback backend)
 - G4: Conservative token estimator fixes VERIFIER_REJECTED on ~770 B JSON replies when output_tokens is None
@@ -33,6 +37,8 @@ from quant_agent_bridge.context_reader import read_card_context
 from quant_agent_bridge.event_advisory import (
     DELIVERY_LABEL_FALLBACK,
     DELIVERY_LABEL_VERIFIED,
+    WATCH_ADVISORY_POLICY_INELIGIBLE,
+    WATCH_ADVISORY_PRE_TRIGGER_ELIGIBLE,
     BackendReply,
     FixtureAdvisoryV2Backend,
     NativeHermesAdvisoryBackend,
@@ -45,7 +51,7 @@ from quant_agent_bridge.event_advisory import (
     validate_event_advisory_v2,
     verify_advisory_v2,
 )
-from quant_agent_bridge.event_llm_gate import EventAdvisoryGate, EventAdvisoryPolicy
+from quant_agent_bridge.event_llm_gate import EventAdvisoryGate, EventAdvisoryPolicy, _bound_assessment
 from quant_agent_bridge.hermes_adapter import HOME_CHAT
 from quant_agent_bridge.hermes_runs_client import (
     ADVISORY_SESSION,
@@ -89,33 +95,49 @@ def _watch_card_unestablished_tp1(
     tick_ms: int = TICK,
     scan: int = 1,
     direction: str = "SHORT",
-    tp_reason: str = "TARGET_BEYOND_FIRST_OBSTACLE",
+    tp_reason: str = "PENDING_CONFIRMED_FEASIBILITY",
+    tp2_reason: str | None = None,
     card_reasons: list[str] | None = None,
     market_status: str = "WATCH",
+    episode_state: str = "CANDIDATE",
     hard_stop: str | None = "65.2800",
+    trigger: dict | None = None,
+    plan_schema: str | None = "B2_MARKET_PLAN_PREVIEW_V1",
+    first_obstacle_price: str | None = None,
+    first_obstacle_after_cost_r: str | None = None,
+    remaining_to_first_obstacle: str | None = None,
+    episode_direction: str | None = None,
 ) -> tuple[dict, dict]:
-    """Build a realistic B2_TREND_SETUP_V1 card matching live WATCH geometry with TP1.price=None."""
+    """Build a realistic B2_TREND_SETUP_V1 card; defaults to a structurally valid pre-trigger WATCH preview."""
     card, context = _candidate(symbol=symbol, scan=scan)
     entry_fill = "61.7800" if direction == "SHORT" else "64.2800"
+    entry_low = "61.7800" if direction == "SHORT" else "64.0000"
+    entry_high = "62.1000" if direction == "SHORT" else "64.2800"
     stop_val = hard_stop
     if direction == "LONG" and hard_stop == "65.2800":
         stop_val = "61.2800"
+    obs_price = first_obstacle_price
+    if obs_price is None:
+        obs_price = "56.5000" if direction == "SHORT" else "70.5000"
     plan = {
         "direction": direction,
-        "entry_fill": entry_fill,
-        "entry_low": entry_fill,
-        "entry_high": entry_fill,
+        "entry_low": entry_low,
+        "entry_high": entry_high,
         "hard_stop": stop_val,
         "invalidation_price": stop_val,
-        "unit_stop_loss_usdt": "3.5000",
-        "first_obstacle_after_cost_r": "-0.1601",
-        "obstacles": {"first": {"price": "62.2900", "frame": "4h"}},
+        "obstacles": {"first": {"price": obs_price, "frame": "4h"}},
         "targets": [
             {"label": "TP1", "price": None, "status": "UNESTABLISHED", "reason": tp_reason},
-            {"label": "TP2", "price": None, "status": "UNESTABLISHED", "reason": tp_reason},
+            {"label": "TP2", "price": None, "status": "UNESTABLISHED", "reason": tp2_reason or tp_reason},
             {"label": "TP3", "price": None, "status": "UNESTABLISHED", "reason": tp_reason},
         ],
     }
+    if plan_schema is not None:
+        plan["schema"] = plan_schema
+    if first_obstacle_after_cost_r is not None:
+        plan["first_obstacle_after_cost_r"] = first_obstacle_after_cost_r
+    if remaining_to_first_obstacle is not None:
+        plan["remaining_to_first_obstacle_usdt_per_base"] = remaining_to_first_obstacle
     reasons = (
         list(card_reasons)
         if card_reasons is not None
@@ -127,10 +149,14 @@ def _watch_card_unestablished_tp1(
     )
     updated_card = card | {
         "market_status": market_status,
-        "episode_state": market_status,
+        "episode_state": episode_state,
+        "trigger": trigger,
         "reasons": reasons,
         "plan": plan,
-        "episode": card["episode"] | {"direction": direction, "state": market_status},
+        "episode": card["episode"] | {
+            "direction": episode_direction or direction,
+            "state": episode_state,
+        },
         "card_context": {
             "quote": {"values": {"bidPrice": entry_fill, "askPrice": entry_fill}, "age_ms": 120},
             "mark": {"values": {"markPrice": entry_fill, "lastFundingRate": "0.000100"}, "age_ms": 150},
@@ -140,15 +166,57 @@ def _watch_card_unestablished_tp1(
     return updated_card, updated_context
 
 
+def _solusdt_0400_broken_target_watch_card(*, scan: int = 40) -> tuple[dict, dict]:
+    """Reproduce the exact 2026-12-05 04:00 UTC+8 (20:00Z) SOLUSDT broken-target WATCH counterexample."""
+    card, context = _watch_card_unestablished_tp1(
+        "SOLUSDT",
+        scan=scan,
+        direction="SHORT",
+        tp_reason="TARGET_BEYOND_FIRST_OBSTACLE",
+        card_reasons=["FIRST_OBSTACLE_ROOM_INSUFFICIENT", "TP1_AFTER_COST_R_INSUFFICIENT"],
+        market_status="WATCH",
+        episode_state="TRIGGERED",
+        hard_stop="65.2800",
+        trigger={"end_ms": TICK},
+        plan_schema="B2_MARKET_PLAN_V1",
+        first_obstacle_price="62.2900",
+        first_obstacle_after_cost_r="-0.1601",
+        remaining_to_first_obstacle="-0.5100",
+    )
+    card = card | {
+        "plan": card["plan"] | {
+            "entry_fill": "61.7800",
+            "entry_low": "61.7800",
+            "entry_high": "61.7800",
+            "unit_stop_loss_usdt": "3.5000",
+        },
+    }
+    return card, context
+
+
 # ---------------------------------------------------------------------------
-# G2: WATCH Cards with TP1.price = None Eligible for Explanatory AI Advisory
+# G2: Option B Strict Pre-Trigger WATCH Eligibility vs Broken-Target Exclusion
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("tp_reason", ["TARGET_BEYOND_FIRST_OBSTACLE", "PENDING_CONFIRMED_FEASIBILITY"])
-def test_g2_watch_unestablished_tp1_allows_advisory_without_mutating_triage_admission(private_state, tp_reason):
-    """Legitimate WATCH cards with TP1.price=None get VERIFIED AI advisory while assessment.admitted stays False."""
-    card, context = _watch_card_unestablished_tp1("SOLUSDT", tp_reason=tp_reason)
+@pytest.mark.parametrize(
+    ("direction", "card_reason"),
+    [
+        ("SHORT", "INDEPENDENT_15M_PENDING"),
+        ("SHORT", "WICK_ONLY_BREAKOUT"),
+        ("LONG", "TRIGGER_BODY_NOT_CONFIRMED"),
+    ],
+)
+def test_g2_watch_pre_trigger_pending_feasibility_admits_fast_commentary_without_mutating_triage(
+    private_state, direction, card_reason,
+):
+    """Structurally valid pre-trigger WATCH (PENDING_CONFIRMED_FEASIBILITY, zero vetoes) -> PRE_TRIGGER_FAST_ELIGIBLE."""
+    card, context = _watch_card_unestablished_tp1(
+        "SOLUSDT",
+        direction=direction,
+        tp_reason="PENDING_CONFIRMED_FEASIBILITY",
+        card_reasons=[card_reason],
+    )
     assessments = triage_opportunities((TriageCandidate(card, context),), tick_ms=TICK, now_ms=NOW)
     assessment = assessments[0]
 
@@ -159,14 +227,20 @@ def test_g2_watch_unestablished_tp1_allows_advisory_without_mutating_triage_admi
     assert assessment.soft_score is None
     assert assessment.rr_net_of_cost is None
 
-    bus, event = _publish(private_state, f"g2-{tp_reason}", card, context)
+    bus, event = _publish(private_state, f"g2-pre-{direction}-{card_reason}", card, context)
     assert is_watch_advisory_eligible_assessment(assessment, event=event, card=card) is True
+    assert _bound_assessment(assessment, event, card=card) is True
 
-    tier, tier_reasons = route_advisory_tier(event, card=card, assessment=assessment)
-    assert tier in ("FAST", "STRONG")
-    assert "TRIAGE_NOT_ADMITTED" not in tier_reasons
+    # Must fail closed when card context is omitted (cannot verify pre-trigger pending condition)
+    assert is_watch_advisory_eligible_assessment(assessment, event=event, card=None) is False
+    assert _bound_assessment(assessment, event) is False
 
-    # Default policy (max_input_tokens=4096, max_output_tokens=512, max_events_per_cycle=5)
+    # Always routes to FAST with PRE_TRIGGER_FAST_ELIGIBLE (never escalates unconfirmed WATCH to STRONG)
+    assert route_advisory_tier(event, card=card, assessment=assessment, positions=(POSITION,)) == (
+        "FAST",
+        (WATCH_ADVISORY_PRE_TRIGGER_ELIGIBLE,),
+    )
+
     policy = EventAdvisoryPolicy(enabled=True, advisory_version="v2", render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4)
     gate = EventAdvisoryGate(bus, policy, FixtureAdvisoryV2Backend())
     outcome = gate.run_one_v2(
@@ -178,10 +252,13 @@ def test_g2_watch_unestablished_tp1_allows_advisory_without_mutating_triage_admi
     assert outcome is not None
     assert outcome["status"] == "READY_FOR_DELIVERY"
     assert outcome["reason"] == "DRY_RUN_VERIFIED"
+    assert outcome["routing_tier"] == "FAST"
+    assert outcome["routing_reasons"] == [WATCH_ADVISORY_PRE_TRIGGER_ELIGIBLE]
     assert outcome["delivery_label"] == DELIVERY_LABEL_VERIFIED
     assert outcome["card_a_delivery_ready"] is True
     advisory = validate_event_advisory_v2(outcome["advisory"])
     assert advisory.verification_status == "VERIFIED"
+    assert advisory.routing_tier == "FAST"
     assert advisory.core_market_status == "WATCH"  # Never promoted to EXECUTABLE
     assert assessment.admitted is False  # Still unadmitted for execution/sizing
     blob = json.dumps(outcome["card_unified"], ensure_ascii=False)
@@ -190,23 +267,187 @@ def test_g2_watch_unestablished_tp1_allows_advisory_without_mutating_triage_admi
     assert "EXECUTABLE" not in blob
 
 
+def test_g2_excludes_0400_solusdt_broken_target_counterexample_as_policy_ineligible_deterministic_core_only(
+    private_state, monkeypatch,
+):
+    """04:00 UTC+8 SOLUSDT broken-target WATCH counterexample MUST be excluded as POLICY_INELIGIBLE / DETERMINISTIC_CORE_ONLY with 0 LLM calls."""
+    run_radar = load_infra(monkeypatch, "run_radar")
+    card, context = _solusdt_0400_broken_target_watch_card(scan=41)
+    assessment = triage_opportunities((TriageCandidate(card, context),), tick_ms=TICK, now_ms=NOW)[0]
+
+    assert assessment.admitted is False
+    assert assessment.admission_reasons == ("MISSING_DEFENSIBLE_TARGET",)
+
+    bus, event = _publish(private_state, "g2-solusdt-0400", card, context)
+    assert is_watch_advisory_eligible_assessment(assessment, event=event, card=card) is False
+    assert _bound_assessment(assessment, event, card=card) is False
+    assert route_advisory_tier(event, card=card, assessment=assessment) == (
+        "ZERO",
+        (WATCH_ADVISORY_POLICY_INELIGIBLE,),
+    )
+
+    called = []
+
+    class ForbiddenBackend:
+        def generate(self, *_args, **_kwargs):
+            called.append(True)
+            raise AssertionError("LLM backend must NEVER run on economically broken WATCH cards")
+
+    policy = EventAdvisoryPolicy(
+        enabled=True,
+        advisory_version="v2",
+        render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4,
+        native_provider="gemini",
+        model_requested="gemini-4-hydrogen",
+    )
+    outcome = EventAdvisoryGate(bus, policy, ForbiddenBackend()).run_one_v2(
+        clock_ms=lambda: NOW,
+        load_card=lambda _: (card, context),
+        load_context=lambda *_: {"assessment": assessment},
+    )
+
+    assert outcome is not None
+    assert outcome["status"] == "REJECTED"
+    assert outcome["reason"] == "ASSESSMENT_UNVERIFIED"
+    assert outcome["routing_tier"] == "ZERO"
+    assert outcome["routing_reasons"] == [WATCH_ADVISORY_POLICY_INELIGIBLE]
+    assert outcome["delivery_label"] == DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY
+    assert outcome["card_a_delivery_ready"] is False
+    assert outcome["provider_usage"]["calls"] == 0
+    assert called == []
+
+    # Verify V4 advisory state resolver maps this gate receipt to DETERMINISTIC_CORE_ONLY (never AI_UNAVAILABLE)
+    advisory_obj, matched_event, resolved_label, resolved_note = run_radar._resolve_v4_advisory_state(
+        card=card,
+        ctx=context,
+        receipt=outcome,
+        raw_event=event,
+        by_event_id={event.event_id: event},
+        advisory_policy=policy,
+        event_policy_enabled=True,
+        candidate_events={event.event_id: "ENQUEUED"},
+        advisory_error=None,
+        candidate_events_error=None,
+    )
+    assert advisory_obj is None
+    assert matched_event == event
+    assert resolved_label == DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY
+    assert resolved_note == "ASSESSMENT_UNVERIFIED"
+
+    view = build_unified_opportunity_view(
+        card,
+        market_context=context,
+        event=matched_event,
+        advisory=advisory_obj,
+        delivery_label=resolved_label,
+        advisory_note=resolved_note,
+    )
+    assert view.advisory.delivery_label == DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY
+    assert view.advisory.state == "ABSENT"
+
+
 @pytest.mark.parametrize(
-    ("case", "kwargs"),
+    ("case", "kwargs", "expected_tier_reason"),
     [
-        ("liquidity_depth_blocked", {"card_reasons": ["REFERENCE_DEPTH_INSUFFICIENT"]}),
-        ("missing_hard_stop", {"hard_stop": None}),
-        ("executable_missing_tp1", {"market_status": "EXECUTABLE"}),
+        (
+            "target_beyond_first_obstacle_alone",
+            {"tp_reason": "TARGET_BEYOND_FIRST_OBSTACLE", "card_reasons": ["INDEPENDENT_15M_PENDING"]},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "tp2_target_beyond_first_obstacle",
+            {"tp_reason": "PENDING_CONFIRMED_FEASIBILITY", "tp2_reason": "TARGET_BEYOND_FIRST_OBSTACLE"},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "first_obstacle_room_insufficient_reason",
+            {"card_reasons": ["FIRST_OBSTACLE_ROOM_INSUFFICIENT"]},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "tp1_after_cost_r_insufficient_reason",
+            {"card_reasons": ["TP1_AFTER_COST_R_INSUFFICIENT"]},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "first_obstacle_unestablished_target",
+            {"tp_reason": "FIRST_OBSTACLE_UNESTABLISHED", "card_reasons": ["INDEPENDENT_15M_PENDING"]},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "target_geometry_unestablished",
+            {"tp_reason": "TARGET_GEOMETRY_UNESTABLISHED", "card_reasons": ["INDEPENDENT_15M_PENDING"]},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "revised_trigger_data_quality_veto",
+            {"card_reasons": ["REVISED_TRIGGER_WITHHELD"]},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "regime_paused_veto",
+            {"card_reasons": ["4H_REGIME_PAUSED"]},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "obstacle_behind_entry_contradictory_geometry",
+            {"first_obstacle_price": "62.2900"},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "negative_first_obstacle_after_cost_r",
+            {"first_obstacle_after_cost_r": "-0.1601"},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "negative_remaining_to_first_obstacle",
+            {"remaining_to_first_obstacle": "-0.5100"},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "contradictory_plan_vs_episode_direction",
+            {"direction": "SHORT", "episode_direction": "LONG"},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "post_trigger_confirmed_watch",
+            {"trigger": {"end_ms": TICK}, "episode_state": "TRIGGERED"},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "post_trigger_market_plan_schema",
+            {"plan_schema": "B2_MARKET_PLAN_V1"},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "liquidity_depth_blocked",
+            {"card_reasons": ["REFERENCE_DEPTH_INSUFFICIENT"]},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "missing_hard_stop",
+            {"hard_stop": None},
+            WATCH_ADVISORY_POLICY_INELIGIBLE,
+        ),
+        (
+            "executable_missing_tp1",
+            {"market_status": "EXECUTABLE"},
+            "TRIAGE_NOT_ADMITTED",
+        ),
     ],
 )
-def test_g2_rejects_non_target_blockers_and_executable_missing_tp1(private_state, case, kwargs):
-    """Any non-target blocker or EXECUTABLE card with TP1=None MUST remain rejected with ASSESSMENT_UNVERIFIED."""
+def test_g2_rejects_broken_targets_vetoes_contradictory_geometry_and_executable_missing_tp1(
+    private_state, case, kwargs, expected_tier_reason,
+):
+    """Any economic/obstacle/risk/liquidity/data-quality veto, contradictory geometry, or EXECUTABLE missing TP1 MUST fail closed with 0 LLM calls."""
     card, context = _watch_card_unestablished_tp1("SOLUSDT", **kwargs)
     assessment = triage_opportunities((TriageCandidate(card, context),), tick_ms=TICK, now_ms=NOW)[0]
     assert assessment.admitted is False
 
     bus, event = _publish(private_state, f"g2-neg-{case}", card, context)
     assert is_watch_advisory_eligible_assessment(assessment, event=event, card=card) is False
-    assert route_advisory_tier(event, card=card, assessment=assessment) == ("ZERO", ("TRIAGE_NOT_ADMITTED",))
+    assert _bound_assessment(assessment, event, card=card) is False
+    assert route_advisory_tier(event, card=card, assessment=assessment) == ("ZERO", (expected_tier_reason,))
 
     called = []
 
@@ -224,6 +465,11 @@ def test_g2_rejects_non_target_blockers_and_executable_missing_tp1(private_state
     assert outcome["status"] == "REJECTED"
     assert outcome["reason"] == "ASSESSMENT_UNVERIFIED"
     assert outcome["card_a_delivery_ready"] is False
+    assert outcome["provider_usage"]["calls"] == 0
+    if kwargs.get("market_status", "WATCH") == "WATCH":
+        assert outcome["routing_tier"] == "ZERO"
+        assert outcome["routing_reasons"] == [WATCH_ADVISORY_POLICY_INELIGIBLE]
+        assert outcome["delivery_label"] == DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY
     assert called == []
 
     # Also verify a card WITH established TP1 cannot use a stale MISSING_DEFENSIBLE_TARGET assessment
