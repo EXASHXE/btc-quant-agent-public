@@ -42,6 +42,7 @@ from quant_core.regime_router_v3 import (
     LiquidityModeV3,
     RegimeRouterV3,
     RegimeStateV3,
+    compare_v2_v3,
 )
 from quant_core.regime_v3_shadow_telemetry import (
     B2_EXEMPTION_TAG,
@@ -703,8 +704,112 @@ def test_shadow_telemetry_opt_in_determinism_immutability_and_secret_freedom(tmp
     assert "V3_STAGE2A_L2_BYPASS" in rec_stage2a.divergence_codes
 
 
+def test_l3_f01_external_comparison_counterexamples_and_record_invariants(tmp_path: Path) -> None:
+    """Reproduce and fail-closed reject all three Sol WEB L3-F01 counterexamples plus bypass probes."""
+    w_1d = FRAMES_MS["1d"]
+    end_ms = T0 + 100 * w_1d
+    cache = RollingCache(_private_root(tmp_path, "l3f01"), "RESEARCH_OFFLINE", create=True)
+    cache.ingest(_trend_write_bars(symbol="BTCUSDT", frame="1d", count=64, end_ms=end_ms, direction=1))
+    cache.ingest(_trend_write_bars(symbol="BTCUSDT", frame="4h", count=90, end_ms=end_ms, direction=1))
+    cache.ingest(_trend_write_bars(symbol="ETHUSDT", frame="1d", count=64, end_ms=end_ms, direction=1))
+    cache.ingest(_trend_write_bars(symbol="ETHUSDT", frame="4h", count=90, end_ms=end_ms, direction=1))
+
+    inp_btc = _eval_input_from_cache(cache, symbol="BTCUSDT", end_ms=end_ms, count_1d=64, count_4h=90)
+    inp_eth = _eval_input_from_cache(cache, symbol="ETHUSDT", end_ms=end_ms, count_1d=64, count_4h=90)
+
+    comp_btc = compare_v2_v3(inp_btc)
+    comp_eth = compare_v2_v3(inp_eth)
+
+    # Certified canonical comparison succeeds and matches direct build bit-for-bit.
+    rec_direct = build_v3_shadow_telemetry_record(inp_btc)
+    rec_from_comp = build_v3_shadow_telemetry_record(inp_btc, comparison=comp_btc)
+    assert rec_from_comp == rec_direct
+
+    # Counterexample 1: BTCUSDT outer comparison containing an ETHUSDT nested V3 snapshot.
+    nested_eth_comp = replace(comp_btc, v3_snapshot=comp_eth.v3_snapshot)
+    with pytest.raises(ValueError, match="NESTED_V3_IDENTITY_MISMATCH"):
+        build_v3_shadow_telemetry_record(inp_btc, comparison=nested_eth_comp)
+
+    # Related nested cycle_ms identity mismatches across V3 and V2.
+    nested_v3_bad_cycle = replace(comp_btc, v3_snapshot=replace(comp_btc.v3_snapshot, cycle_ms=end_ms + 1))
+    with pytest.raises(ValueError, match="NESTED_V3_IDENTITY_MISMATCH"):
+        build_v3_shadow_telemetry_record(inp_btc, comparison=nested_v3_bad_cycle)
+
+    nested_v2_bad_cycle = replace(comp_btc, v2_route=replace(comp_btc.v2_route, cycle_ms=end_ms + 1))
+    with pytest.raises(ValueError, match="NESTED_V2_CYCLE_MISMATCH"):
+        build_v3_shadow_telemetry_record(inp_btc, comparison=nested_v2_bad_cycle)
+
+    # Counterexample 2: Replaced V2 route reason containing arbitrary untrusted marker.
+    untrusted_v2_reason = replace(
+        comp_btc,
+        v2_route=replace(comp_btc.v2_route, reason="QA_SYNTHETIC_UNTRUSTED_MARKER"),
+    )
+    with pytest.raises(ValueError, match="UNTRUSTED_V2_REASON_CODE"):
+        build_v3_shadow_telemetry_record(inp_btc, comparison=untrusted_v2_reason)
+
+    # Also reject untrusted V3 reason_codes and untrusted divergence_codes.
+    untrusted_v3_reason = replace(
+        comp_btc,
+        v3_snapshot=replace(comp_btc.v3_snapshot, reason_codes=("QA_SYNTHETIC_UNTRUSTED_MARKER",)),
+    )
+    with pytest.raises(ValueError, match="UNTRUSTED_V3_REASON_CODE"):
+        build_v3_shadow_telemetry_record(inp_btc, comparison=untrusted_v3_reason)
+
+    untrusted_div = replace(comp_btc, divergence_codes=("QA_SYNTHETIC_UNTRUSTED_MARKER",))
+    with pytest.raises(ValueError, match="UNTRUSTED_DIVERGENCE_CODE"):
+        build_v3_shadow_telemetry_record(inp_btc, comparison=untrusted_div)
+
+    # Counterexample 3: Flipped admission_parity flag inconsistent with compared admission sets.
+    flipped_parity = replace(comp_btc, admission_parity=not comp_btc.admission_parity)
+    with pytest.raises(ValueError, match="INCONSISTENT_ADMISSION_PARITY"):
+        build_v3_shadow_telemetry_record(inp_btc, comparison=flipped_parity)
+
+    # Also reject tampered v2_only / v3_only / eligible strategy tuples on comparison.
+    tampered_v2_only = replace(comp_btc, v2_only_strategy_ids=("SWEEP_RECLAIM_SHADOW_V1",))
+    with pytest.raises(ValueError, match="INCONSISTENT_V2_ONLY_STRATEGIES"):
+        build_v3_shadow_telemetry_record(inp_btc, comparison=tampered_v2_only)
+
+    tampered_v3_elig = replace(comp_btc, v3_eligible_strategy_ids=())
+    with pytest.raises(ValueError, match="COMPARISON_V3_ELIGIBLE_MISMATCH"):
+        build_v3_shadow_telemetry_record(inp_btc, comparison=tampered_v3_elig)
+
+    # Canonical router certification: structurally valid comparison from different market data
+    # (or different liquidity_mode) for the same (BTCUSDT, cycle_ms) is rejected fail-closed.
+    down_cache = RollingCache(_private_root(tmp_path, "l3f01_down"), "RESEARCH_OFFLINE", create=True)
+    down_cache.ingest(_trend_write_bars(symbol="BTCUSDT", frame="1d", count=64, end_ms=end_ms, direction=-1))
+    down_cache.ingest(_trend_write_bars(symbol="BTCUSDT", frame="4h", count=90, end_ms=end_ms, direction=-1))
+    inp_btc_down = _eval_input_from_cache(down_cache, symbol="BTCUSDT", end_ms=end_ms, count_1d=64, count_4h=90)
+    comp_btc_down = compare_v2_v3(inp_btc_down)
+    with pytest.raises(ValueError, match="COMPARISON_NOT_CERTIFIED_FOR_INPUTS"):
+        build_v3_shadow_telemetry_record(inp_btc, comparison=comp_btc_down)
+
+    comp_btc_stage2a = compare_v2_v3(inp_btc, liquidity_mode=LiquidityModeV3.STAGE2A_HISTORICAL_NO_L2)
+    with pytest.raises(ValueError, match="COMPARISON_NOT_CERTIFIED_FOR_INPUTS"):
+        build_v3_shadow_telemetry_record(
+            inp_btc,
+            comparison=comp_btc_stage2a,
+            liquidity_mode=LiquidityModeV3.LIVE_L2_STRICT,
+        )
+    rec_stage2a_cert = build_v3_shadow_telemetry_record(
+        inp_btc,
+        comparison=comp_btc_stage2a,
+        liquidity_mode=LiquidityModeV3.STAGE2A_HISTORICAL_NO_L2,
+    )
+    assert rec_stage2a_cert.liquidity_mode == LiquidityModeV3.STAGE2A_HISTORICAL_NO_L2.value
+
+    # Direct V3ShadowTelemetryRecord constructor / replace() cannot bypass allowlists or derived invariants.
+    with pytest.raises(ValueError, match="UNTRUSTED_V2_REASON_CODE"):
+        replace(rec_direct, v2_reason="QA_SYNTHETIC_UNTRUSTED_MARKER", record_sha256="")
+    with pytest.raises(ValueError, match="INCONSISTENT_ADMISSION_PARITY"):
+        replace(rec_direct, admission_parity=not rec_direct.admission_parity, record_sha256="")
+    with pytest.raises(ValueError, match="INCONSISTENT_STATE_DIFF"):
+        replace(rec_direct, state_diff="TAMPERED_STATE_DIFF", record_sha256="")
+    with pytest.raises(ValueError, match="UNTRUSTED_V3_REASON_CODE"):
+        replace(rec_direct, v3_reason_codes=("QA_SYNTHETIC_UNTRUSTED_MARKER",), record_sha256="")
+
+
 def test_shadow_telemetry_module_pure_stdlib_and_zero_io_ast() -> None:
-    """Verify regime_v3_shadow_telemetry.py is pure stdlib + internal quant_core with zero I/O."""
+    """Verify regime_v3_shadow_telemetry.py is pure stdlib + internal quant_core with zero I/O or floats."""
     mod_path = REPO_ROOT / "packages/quant_core/src/quant_core/regime_v3_shadow_telemetry.py"
     tree = ast.parse(mod_path.read_text(encoding="utf-8"), filename=str(mod_path))
     stdlib = frozenset(sys.stdlib_module_names) | {"__future__"}
@@ -743,3 +848,5 @@ def test_shadow_telemetry_module_pure_stdlib_and_zero_io_ast() -> None:
                 assert node.level == 1
                 assert node.module is not None
                 assert node.module not in forbidden_internal
+        elif isinstance(node, ast.Constant) and isinstance(node.value, float):
+            raise AssertionError(f"Binary float literal forbidden in regime_v3_shadow_telemetry.py: {node.value!r}")
