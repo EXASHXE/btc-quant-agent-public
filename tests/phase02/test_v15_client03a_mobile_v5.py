@@ -119,7 +119,7 @@ def test_watch_missing_features_and_thresholds_remain_unavailable():
     assert "周期暂不可用" in rendered["header"]["subtitle"]["content"]
     assert "净 未建立 / 门槛 暂不可用" in l0
     assert "首障碍 " not in l0
-    assert "资金费率 暂不可用" in l1
+    assert "资金费率" in l1 and "数据完整度" in l1
     assert view.risk.quantity is None and view.market_state.atr_4h is None
 
     card["reasons"] = ["INDEPENDENT_15M_PENDING"]
@@ -144,13 +144,14 @@ def test_executable_uses_complete_ladder_and_retains_exact_plan_values():
     )
     view = build_unified_opportunity_view(card, runner_note="尾仓按原止损退出")
     risk = replace(view.risk, sizing_status="OK", quantity="1.000010", actual_risk_usdt="0.005001")
-    l0, l1, _ = _layers(render_unified_opportunity_card(replace(view, risk=risk)))
+    l0, l1, l2 = _layers(render_unified_opportunity_card(replace(view, risk=risk)))
     for text in (
         "计划入场价", "0.004250", "计划止损价", "+2.35%", "TP1", "TP2", "TP3", "净盈亏比",
         "固定R仓位", "预计止损损失 0.005001", "退出分配", "尾仓 25%",
     ):
         assert text in l0
-    assert "结构失效位 0.004360" in l1 and "1.125000000000001R" in l1
+    assert "结构失效位 0.004360" in l1 and "净 1.13R" in l1
+    assert "1.125000000000001" not in l1 and "1.125000000000001" in l2
     assert "尾仓按原止损退出" in l1
     assert view.entry_reference == "0.004250" and view.targets[0].net_r == "1.125000000000001"
     assert view.trade_execution_enabled is False
@@ -186,7 +187,8 @@ def test_non_actionable_states_do_not_expose_stale_plan(status):
     card["plan"] = active["plan"]
     view = build_unified_opportunity_view(card)
     rendered = render_unified_opportunity_card(view)
-    l0, l1, _ = _layers(rendered, line_budget=10)
+    budget = 10 if status == "INVALID" else 14
+    l0, l1, _ = _layers(rendered, line_budget=budget)
     for stale in ("51,100.00", "50,200.00", "TP1", "计划止损价"):
         assert stale not in (l0 + l1)
     if status == "INVALID":

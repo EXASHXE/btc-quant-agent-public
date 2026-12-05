@@ -84,7 +84,7 @@ def _parse_decimal(value: object) -> Decimal | None:
         return value if value.is_finite() else None
     if type(value) is int:
         return Decimal(value)
-    if type(value) is str and _DECIMAL_RE.fullmatch(value) and len(value) <= 64:
+    if type(value) is str and _DECIMAL_RE.fullmatch(value) and len(value) <= 96:
         try:
             dec = Decimal(value)
             return dec if dec.is_finite() else None
@@ -103,7 +103,7 @@ def _exact_decimal_str(value: object) -> str | None:
         return format(value, "f")
     if type(value) is int:
         return str(value)
-    if type(value) is str and _DECIMAL_RE.fullmatch(value) and len(value) <= 64:
+    if type(value) is str and _DECIMAL_RE.fullmatch(value) and len(value) <= 96:
         if _parse_decimal(value) is None:
             return None
         return value
@@ -135,6 +135,68 @@ def format_tick_decimal(raw: str | Decimal | None, *, grouping: bool = True) -> 
     if frac_part is not None:
         return f"{sign}{int_formatted}.{frac_part}"
     return f"{sign}{int_formatted}"
+
+
+def format_analytical_decimal(
+    raw: str | Decimal | int | None,
+    *,
+    signed: bool = False,
+    grouping: bool = True,
+    unavailable: str = "暂不可用",
+) -> str:
+    """Display-only formatter for derived analytical metrics (ATR, OI, spread, R ratios).
+
+    Preserves exact internal Decimal payloads on view models while formatting
+    derived values cleanly for mobile viewports (2-decimal for >=1, up to 4
+    significant decimals for 0.01..1, up to 6 decimals for <0.01). Never emits
+    30+ fractional digits.
+    """
+    dec = _parse_decimal(raw)
+    if dec is None:
+        return unavailable
+    if dec == 0:
+        return "0"
+    abs_val = dec.copy_abs()
+    if abs_val >= Decimal("1"):
+        quant, min_frac = Decimal("0.01"), 2
+    elif abs_val >= Decimal("0.01"):
+        quant, min_frac = Decimal("0.0001"), 2
+    else:
+        quant, min_frac = Decimal("0.000001"), 4
+
+    with localcontext(Context(prec=80, rounding=ROUND_HALF_EVEN)):
+        q = abs_val.quantize(quant, rounding=ROUND_HALF_EVEN)
+    if q == 0:
+        if signed:
+            return "+<0.000001" if dec > 0 else "−<0.000001"
+        return "<0.000001" if dec > 0 else "-<0.000001"
+
+    text = format(q, "f")
+    if "." in text:
+        int_part, frac_part = text.split(".", 1)
+        while len(frac_part) > min_frac and frac_part.endswith("0"):
+            frac_part = frac_part[:-1]
+    else:
+        int_part, frac_part = text, "0" * min_frac
+
+    int_clean = int_part.lstrip("0") or "0"
+    if grouping and len(int_clean) >= 4:
+        chunks = []
+        while len(int_clean) > 3:
+            chunks.append(int_clean[-3:])
+            int_clean = int_clean[:-3]
+        chunks.append(int_clean)
+        int_formatted = ",".join(reversed(chunks))
+    else:
+        int_formatted = int_clean
+
+    if dec < 0:
+        sign = "−" if signed else "-"
+    elif signed and dec > 0:
+        sign = "+"
+    else:
+        sign = ""
+    return f"{sign}{int_formatted}.{frac_part}" if frac_part else f"{sign}{int_formatted}"
 
 
 def _trim_decimal_str(value: Decimal) -> str:
@@ -304,6 +366,10 @@ class MarketStateView:
     oi_base: str | None = None
     oi_delta_base: str | None = None
     spread_usdt: str | None = None
+    mark_price: str | None = None
+    price_source: str = "UNAVAILABLE"
+    context_status: str = "UNAVAILABLE"
+    missing_features: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -563,7 +629,10 @@ def _extract_market_state(
     if first_price is not None:
         frame = str(first_obs.get("frame") or "").strip()
         frame_note = f"({frame})" if frame else ""
-        r_note = f" · 净空间 {first_r}R" if first_r is not None else ""
+        r_note = (
+            f" · 净空间 {format_analytical_decimal(first_r, grouping=False)}R"
+            if first_r is not None else ""
+        )
         key_level_distance = f"{format_tick_decimal(first_price)}{frame_note}{r_note}"
 
     levels = []
@@ -581,7 +650,37 @@ def _extract_market_state(
         if isinstance(lag5, Mapping) and lag5.get("status") == "OK" else None
     )
 
-    # 7. Quote provenance note
+    # 7. Observed market price, context completeness & quote provenance note
+    obs_price = None
+    price_source = "UNAVAILABLE"
+    mark_p = _exact_decimal_str(mark_vals.get("markPrice"))
+    mark_p_dec = _parse_decimal(mark_p)
+    if mark_p is not None and mark_p_dec is not None and mark_p_dec > 0:
+        obs_price, price_source = mark_p, "MARK_PRICE"
+    else:
+        bid_p = _exact_decimal_str(quote_vals.get("bidPrice"))
+        ask_p = _exact_decimal_str(quote_vals.get("askPrice"))
+        bid_d, ask_d = _parse_decimal(bid_p), _parse_decimal(ask_p)
+        if bid_d is not None and ask_d is not None and bid_d > 0 and ask_d > 0:
+            with localcontext(Context(prec=40, rounding=ROUND_HALF_EVEN)):
+                obs_price, price_source = format((bid_d + ask_d) / Decimal(2), "f"), "QUOTE_MID"
+        elif bid_d is not None and bid_d > 0:
+            obs_price, price_source = bid_p, "QUOTE_BID"
+
+    context_status = "CONTEXT_ABSENT"
+    missing_features: tuple[str, ...] = ()
+    if isinstance(ctx, Mapping):
+        context_status = str(ctx.get("context_status") or "UNKNOWN")
+        missing_features = tuple(
+            sorted(
+                k.upper()
+                for k, v in ctx_features.items()
+                if isinstance(v, Mapping) and v.get("status") != "OK"
+            )
+        )
+    elif isinstance(validated_context, Mapping) and validated_context.get("reason"):
+        context_status = str(validated_context["reason"])
+
     receipt = card.get("evaluation_receipt") if isinstance(card.get("evaluation_receipt"), Mapping) else {}
     origin = receipt.get("source_origin") or "UNAVAILABLE"
     q_age = quote_obs.get("age_ms")
@@ -616,6 +715,10 @@ def _extract_market_state(
         oi_base=_exact_decimal_str(plan.get("open_interest_base")),
         oi_delta_base=oi_delta,
         spread_usdt=_exact_decimal_str(plan.get("spread_usdt")),
+        mark_price=obs_price,
+        price_source=price_source,
+        context_status=context_status,
+        missing_features=missing_features,
     )
 
 

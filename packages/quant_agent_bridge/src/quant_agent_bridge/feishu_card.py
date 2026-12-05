@@ -42,6 +42,7 @@ from .unified_opportunity_view import (
     _format_pct_trim,
     _format_r,
     build_unified_opportunity_view,
+    format_analytical_decimal,
     format_tick_decimal,
 )
 
@@ -1073,19 +1074,156 @@ def _v4_kpi_column(
     }
 
 
-def _v4_collapsible(title: str, elements: list[dict]) -> dict:
-    return {
+def _v4_collapsible(title: str, elements: list[dict], *, element_id: str | None = None) -> dict:
+    panel = {
         "tag": "collapsible_panel",
         "expanded": False,
+        "padding": "8px 8px 8px 8px",
+        "vertical_spacing": "6px",
+        "border": {"color": "grey", "corner_radius": "6px"},
         "header": {
             "title": {"tag": "plain_text", "content": title},
             "vertical_align": "center",
-            "icon": {"tag": "standard_icon", "token": "down-small-ccm_outlined"},
+            "padding": "4px 0px 4px 8px",
+            "icon": {
+                "tag": "standard_icon",
+                "token": "down-small-ccm_outlined",
+                "size": "16px 16px",
+            },
             "icon_position": "right",
-            "icon_expanded_angle": 180,
+            "icon_expanded_angle": -180,
         },
         "elements": elements,
     }
+    if element_id is not None:
+        panel["element_id"] = element_id
+    return panel
+
+
+_V51_FEATURE_LABELS = {
+    "REGIME": "周期状态",
+    "POOLS": "流动性位",
+    "VP7": "成交分布",
+    "ACTIVITY": "买卖不平衡",
+    "COMPRESSION": "流方差",
+    "FLOW": "扫荡代理",
+    "OI": "OI",
+    "FUNDING": "资金费率",
+}
+
+
+def _v51_kv_grid(items: list[tuple[str, str]]) -> list[dict]:
+    """Render concise label/value pairs as mobile-safe 2-column JSON 2.0 grids."""
+    rows: list[dict] = []
+    for start in range(0, len(items), 2):
+        chunk = items[start:start + 2]
+        if len(chunk) == 2:
+            cells = tuple(f"<font color='grey-600'>{label}</font>\n{value}" for label, value in chunk)
+            rows.append(_v5_columns(cells, weights=(1, 1)))
+        else:
+            label, value = chunk[0]
+            rows.append(_v4_md(f"<font color='grey-600'>{label}</font> · {value}", text_size="notation"))
+    return rows
+
+
+def _v51_format_oi_delta_text(raw: str | None) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    parts = raw.strip().split(None, 1)
+    formatted = format_analytical_decimal(parts[0], signed=True)
+    if formatted == "暂不可用":
+        return _escape_v4_text(raw, max_len=24)
+    if len(parts) == 2 and parts[1].strip():
+        return f"{formatted} {_safe_text(parts[1].strip())}"
+    return formatted
+
+
+def _v51_missing_inputs(view: UnifiedOpportunityViewV1) -> tuple[str, tuple[str, ...]]:
+    """Group material missing inputs into one truthful, compact data-quality indicator."""
+    ms = view.market_state
+    missing: list[str] = []
+    if ms.atr_4h is None and ms.atr_1h is None:
+        missing.append("ATR")
+    elif ms.atr_4h is None:
+        missing.append("4H ATR")
+    elif ms.atr_1h is None:
+        missing.append("1H ATR")
+    if ms.funding_rate is None:
+        missing.append("资金费率")
+    if ms.oi_base is None and ms.oi_delta_base is None:
+        missing.append("OI")
+    if view.market_status in ("WATCH", "EXECUTABLE") and ms.spread_usdt is None:
+        missing.append("价差")
+    for feat in ms.missing_features:
+        label = _V51_FEATURE_LABELS.get(feat, _safe_text(feat))
+        if label not in missing:
+            missing.append(label)
+
+    if ms.context_status in ("CONTEXT_ABSENT", "UNAVAILABLE", "SOURCE_UNAVAILABLE"):
+        if not missing:
+            return "仅基础行情（缺 Radar 上下文）", ()
+        return f"仅基础行情（未提供：{'、'.join(missing[:3])}{'等' if len(missing) > 3 else ''}）", tuple(missing)
+    if not missing:
+        return "完整", ()
+    if len(missing) <= 3:
+        return f"部分缺口（未提供：{'、'.join(missing)}）", tuple(missing)
+    return f"部分缺口（缺 {len(missing)} 项：{'、'.join(missing[:3])}等）", tuple(missing)
+
+
+def _v51_next_eval_condition(view: UnifiedOpportunityViewV1) -> str:
+    reason = view.reasons[0] if view.reasons else None
+    return {
+        "REGIME_NOT_DIRECTIONAL": "等待 4H 方向确立（下一根4H收盘）",
+        "ONE_HOUR_TREND_NOT_ALIGNED": "等待 1H 与 4H 趋势对齐",
+        "4H_REGIME_PAUSED": "等待 4H 方向恢复",
+        "NO_FAMILY_MATCH": "等待新信号K线收盘",
+        "NO_SETUP_CLEAN": "等待新信号K线收盘",
+    }.get(reason, "等待新信号K线收盘")
+
+
+def _v51_no_setup_overview(view: UnifiedOpportunityViewV1) -> list[dict]:
+    ms = view.market_state
+    price_label = "最新标记价 (USDT)" if ms.price_source == "MARK_PRICE" else "最新参考价 (USDT)"
+    price_val = f"**{format_display_price(ms.mark_price)}**" if ms.mark_price is not None else "暂不可用"
+    if ms.structure_label != "未提供":
+        struct_val = f"<font color='{ms.structure_color}'>**{_escape_v4_text(ms.structure_label)}**</font>"
+    else:
+        struct_val = "暂不可用"
+
+    if ms.atr_4h is not None and ms.atr_1h is not None:
+        vol_val = f"4H **{format_analytical_decimal(ms.atr_4h)}** · 1H **{format_analytical_decimal(ms.atr_1h)}**"
+        vol_label = "ATR 波动参考 (USDT)"
+    elif ms.atr_4h is not None:
+        vol_val = f"4H ATR **{format_analytical_decimal(ms.atr_4h)}**"
+        vol_label = "ATR 波动参考 (USDT)"
+    elif ms.atr_1h is not None:
+        vol_val = f"1H ATR **{format_analytical_decimal(ms.atr_1h)}**"
+        vol_label = "ATR 波动参考 (USDT)"
+    elif ms.volatility_label != "未提供":
+        vol_val = _escape_v4_text(ms.volatility_label)
+        vol_label = "波动状态"
+    else:
+        vol_val = "波动数据暂缺"
+        vol_label = "波动状态"
+
+    quality, _ = _v51_missing_inputs(view)
+    if quality == "完整" and ms.funding_rate is not None:
+        cov_val = f"完整 · 费率 {ms.funding_rate}"
+    elif ms.funding_rate is not None and quality.startswith("部分缺口"):
+        cov_val = f"{quality} · 费率 {ms.funding_rate}"
+    else:
+        cov_val = quality
+
+    return [
+        _v5_columns((f"{price_label}\n{price_val}", f"趋势结构\n{struct_val}"), weights=(5, 6)),
+        _v5_columns((f"{vol_label}\n{vol_val}", f"数据完整度\n{cov_val}"), weights=(5, 6)),
+    ]
+
+
+def _v51_blocked_overview(view: UnifiedOpportunityViewV1) -> dict:
+    conclusion = "**未完成策略评估**" if view.market_status == "SOURCE_BLOCKED" else "**尚未执行策略评估**"
+    quality, _ = _v51_missing_inputs(view)
+    return _v5_columns((f"评估结论\n{conclusion}", f"数据完整度\n{quality}"), weights=(5, 6))
 
 
 def _v5_columns(cells: tuple[str, ...], *, weights: tuple[int, ...]) -> dict:
@@ -1135,15 +1273,30 @@ def _v5_opportunity_header(view: UnifiedOpportunityViewV1) -> dict:
         state = "历史已过期"
     elif view.is_expired and status != "INVALID":
         template, state = "red", "已到期"
-    side = DIRECTION.get(view.direction)
+    side = DIRECTION.get(view.direction) if status in ("WATCH", "EXECUTABLE", "INVALID") else None
     prefix = "演练 · " if view.evidence_lane == "SYNTHETIC" else ""
     title = " · ".join(part for part in (_safe_text(view.symbol), side, state) if part)
     strategy = "策略暂不可用" if view.strategy_id == UNAVAILABLE else _safe_text(view.strategy_id)
-    horizon = HORIZON_LABELS.get(view.horizon_lane, "周期暂不可用")
+    if view.horizon_lane in HORIZON_LABELS:
+        subtitle_tail = HORIZON_LABELS[view.horizon_lane]
+    elif status == "NO_SETUP":
+        stamp = utc8_short(view.evaluated_ms) if view.evaluated_ms else None
+        subtitle_tail = f"常规巡检 · {stamp}" if stamp and stamp != UNAVAILABLE else "常规巡检"
+    elif status == "SOURCE_BLOCKED":
+        stamp = utc8_short(view.evaluated_ms) if view.evaluated_ms else None
+        subtitle_tail = f"数据受阻 · {stamp}" if stamp and stamp != UNAVAILABLE else "数据受阻"
+    elif status == "NOT_EVALUATED":
+        stamp = utc8_short(view.evaluated_ms) if view.evaluated_ms else None
+        subtitle_tail = f"待策略评估 · {stamp}" if stamp and stamp != UNAVAILABLE else "待策略评估"
+    elif status == "INVALID" or view.is_expired:
+        stamp = utc8_short(view.evaluated_ms) if view.evaluated_ms else None
+        subtitle_tail = f"终态复核 · {stamp}" if stamp and stamp != UNAVAILABLE else "终态复核"
+    else:
+        subtitle_tail = "周期暂不可用"
     return {
         "template": template,
         "title": {"tag": "plain_text", "content": prefix + title},
-        "subtitle": {"tag": "plain_text", "content": f"{strategy} · {horizon}"},
+        "subtitle": {"tag": "plain_text", "content": f"{strategy} · {subtitle_tail}"},
     }
 
 
@@ -1245,6 +1398,10 @@ def _v5_ai_line(view: UnifiedOpportunityViewV1) -> str:
     if advisory.delivery_label == DELIVERY_LABEL_AI_DISABLED:
         return "AI 研判未启用"
     if advisory.delivery_label == DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY:
+        if advisory.rejection_note:
+            return "AI · 按策略跳过（确定性核心模式）"
+        if view.market_status in ("NO_SETUP", "NOT_EVALUATED", "SOURCE_BLOCKED") or view.is_terminal:
+            return "AI · 无触发事件（确定性核心模式）"
         return "AI · 确定性核心模式"
     return "AI 研判暂不可用"
 
@@ -1268,53 +1425,106 @@ def _v5_authority_line(view: UnifiedOpportunityViewV1) -> str:
 def _v5_opportunity_details(view: UnifiedOpportunityViewV1) -> dict:
     ms = view.market_state
     risk = view.risk
-    lines = [
-        f"结构 {_escape_v4_text(ms.structure_label)} · {_escape_v4_text(ms.volatility_label)} · {_escape_v4_text(ms.orderbook_label)}",
-        f"4H ATR {format_tick_decimal(ms.atr_4h)} · 1H ATR {format_tick_decimal(ms.atr_1h)}",
-        f"资金费率 {ms.funding_rate or '暂不可用'} · OI {format_tick_decimal(ms.oi_base)} · OI变化 {format_tick_decimal(ms.oi_delta_base)}",
-        f"价差 {format_tick_decimal(ms.spread_usdt)} USDT",
-    ]
-    if ms.key_level_distance and not view.is_terminal:
-        lines.append(f"首道结构障碍 {_escape_v4_text(ms.key_level_distance)}")
-    if ms.obstacle_levels and not view.is_terminal:
+    elements: list[dict] = [_v4_md("**市场与波动**", text_size="notation")]
+
+    market_pairs: list[tuple[str, str]] = []
+    if ms.structure_label != "未提供":
+        market_pairs.append(("趋势结构", _escape_v4_text(ms.structure_label)))
+    if ms.volatility_label != "未提供":
+        market_pairs.append(("波动状态", _escape_v4_text(ms.volatility_label)))
+    if ms.orderbook_label != "未复核":
+        market_pairs.append(("盘口状态", _escape_v4_text(ms.orderbook_label)))
+    if ms.atr_4h is not None:
+        market_pairs.append(("4H ATR", f"{format_analytical_decimal(ms.atr_4h)} USDT"))
+    if ms.atr_1h is not None:
+        market_pairs.append(("1H ATR", f"{format_analytical_decimal(ms.atr_1h)} USDT"))
+    if ms.funding_rate is not None:
+        market_pairs.append(("资金费率", ms.funding_rate))
+    if ms.oi_base is not None:
+        market_pairs.append(("持仓量 OI", f"OI {format_analytical_decimal(ms.oi_base)} {view.base_asset}"))
+    if ms.oi_delta_base is not None:
+        market_pairs.append(("OI 变化 (5m)", f"{format_analytical_decimal(ms.oi_delta_base, signed=True)} {view.base_asset}"))
+    if ms.spread_usdt is not None:
+        market_pairs.append(("盘口价差", f"价差 {format_analytical_decimal(ms.spread_usdt)} USDT"))
+    if view.evaluated_ms is not None:
+        market_pairs.append(("评估时间", utc8_compact(view.evaluated_ms)))
+    if market_pairs:
+        elements.extend(_v51_kv_grid(market_pairs))
+
+    quality_label, _ = _v51_missing_inputs(view)
+    elements.append(_v4_md(f"数据完整度 · {quality_label}", text_size="notation"))
+
+    note_lines: list[str] = []
+    if ms.key_level_distance and not view.is_terminal and view.market_status in ("WATCH", "EXECUTABLE"):
+        note_lines.append(f"首道结构障碍 · {_escape_v4_text(ms.key_level_distance)}")
+    if ms.obstacle_levels and not view.is_terminal and view.market_status in ("WATCH", "EXECUTABLE"):
         levels = " / ".join(f"{frame} {format_tick_decimal(price)}" for frame, price in ms.obstacle_levels)
-        lines.append(f"支撑/阻力 · {levels}")
+        note_lines.append(f"支撑/阻力 · {levels}")
     if view.reasons:
-        lines.append("策略依据 · " + " / ".join(translate_summary_reason(reason) for reason in view.reasons))
+        note_lines.append("策略依据 · " + " / ".join(translate_summary_reason(reason) for reason in view.reasons))
+    if note_lines:
+        elements.append(_v4_md("\n".join(note_lines), text_size="notation"))
+
     if not view.is_terminal and view.market_status in ("WATCH", "EXECUTABLE"):
-        lines.extend([
-            f"入场参考值 {format_tick_decimal(view.entry_reference)} · 结构失效位 {format_tick_decimal(view.invalidation_price)}",
-            f"止损距离 / ATR {ms.stop_to_atr_ratio or '暂不可用'} · 净计划 {format_tick_decimal(view.net_planned_r, grouping=False)}R",
-            f"固定R配置 {risk.configured_risk_range} · 组合风险 {risk.configured_portfolio_range} · 杠杆上限 {risk.leverage_cap}",
-            f"风险预算 {format_tick_decimal(risk.effective_risk_budget_usdt)} USDT · 名义金额 {format_tick_decimal(risk.notional_usdt)} USDT",
-            f"单边费率 {format_tick_decimal(risk.fee_bps)}bps · 滑点 {format_tick_decimal(risk.slippage_bps)}bps",
-        ])
+        elements.append(_v4_md("**交易几何与风控**", text_size="notation"))
+        geom_pairs: list[tuple[str, str]] = []
+        if view.entry_reference is not None:
+            geom_pairs.append(("入场参考价", f"{format_tick_decimal(view.entry_reference)} {view.quote_asset}"))
+        if view.invalidation_price is not None:
+            geom_pairs.append(("失效位", f"结构失效位 {format_tick_decimal(view.invalidation_price)}"))
+        if ms.stop_to_atr_ratio is not None:
+            geom_pairs.append(("止损距离 / ATR", ms.stop_to_atr_ratio))
+        if view.net_planned_r is not None:
+            geom_pairs.append(("净计划盈亏比", f"{format_analytical_decimal(view.net_planned_r, grouping=False)}R"))
+        if risk.configured_risk_range != "未提供":
+            geom_pairs.append(("单笔风险配置", risk.configured_risk_range))
+        if risk.configured_portfolio_range != "未提供":
+            geom_pairs.append(("组合风险上限", risk.configured_portfolio_range))
+        geom_pairs.append(("杠杆上限", risk.leverage_cap))
+        if risk.effective_risk_budget_usdt is not None:
+            geom_pairs.append(("风险预算", f"{format_analytical_decimal(risk.effective_risk_budget_usdt)} USDT"))
+        if risk.notional_usdt is not None:
+            geom_pairs.append(("名义金额", f"{format_analytical_decimal(risk.notional_usdt)} USDT"))
+        if risk.fee_bps is not None or risk.slippage_bps is not None:
+            fee_txt = f"{format_analytical_decimal(risk.fee_bps, grouping=False)}bps" if risk.fee_bps is not None else "未提供"
+            slip_txt = f"{format_analytical_decimal(risk.slippage_bps, grouping=False)}bps" if risk.slippage_bps is not None else "未提供"
+            geom_pairs.append(("费率 / 滑点", f"单边 {fee_txt} · 滑点 {slip_txt}"))
+        if geom_pairs:
+            elements.extend(_v51_kv_grid(geom_pairs))
+
         for target in view.targets:
-            price = format_tick_decimal(target.price, grouping=False)
-            net = format_tick_decimal(target.net_r, grouping=False)
-            gross = format_tick_decimal(target.gross_r, grouping=False)
+            price = format_tick_decimal(target.price, grouping=False) if target.price is not None else "未建立"
+            net = format_analytical_decimal(target.net_r, grouping=False, unavailable="未提供")
+            gross = format_analytical_decimal(target.gross_r, grouping=False, unavailable="未提供")
             fraction = f" · 减仓 {_format_pct_trim(target.exit_fraction)}" if target.exit_fraction is not None else ""
             reason = translate_summary_reason(target.reason)
             suffix = f" · {reason}" if reason else ""
-            lines.append(f"{_escape_v4_text(target.label)} · {price} · 净 {net}R / 毛 {gross}R{fraction}{suffix}")
+            elements.append(_v5_columns(
+                (f"**{_escape_v4_text(target.label)}** · {price}{fraction}", f"净 {net}R / 毛 {gross}R{suffix}"),
+                weights=(5, 6),
+            ))
         if view.exit_allocation.runner_note:
-            lines.append(f"尾仓规则 · {_escape_v4_text(view.exit_allocation.runner_note)}")
-        for scenario in view.exit_allocation.scenarios:
-            lines.append(f"退出情景 · {scenario.label} {_format_r(scenario.gross_r)}（毛R）")
+            elements.append(_v4_md(f"尾仓规则 · {_escape_v4_text(view.exit_allocation.runner_note)}", text_size="notation"))
+        if view.exit_allocation.scenarios:
+            scen_lines = [f"退出情景 · {scenario.label} {_format_r(scenario.gross_r)}（毛R）" for scenario in view.exit_allocation.scenarios]
+            elements.append(_v4_md("\n".join(scen_lines), text_size="notation"))
 
     advisory = view.advisory
     if advisory.state == "VERIFIED" and not view.is_terminal:
-        lines.append(f"AI 依据 · {_escape_v4_text(advisory.summary_line)}")
+        ai_lines = [f"**AI 研判详情**", f"AI 依据 · {_escape_v4_text(advisory.summary_line)}"]
         for label, items in (
             ("矛盾证据", advisory.contradictory_evidence),
             ("不确定性", advisory.uncertainty_notes),
             ("失效情景", advisory.failure_scenarios),
         ):
-            lines.extend(f"{label} · {_escape_v4_text(item, max_len=300)}" for item in items)
+            ai_lines.extend(f"{label} · {_escape_v4_text(item, max_len=300)}" for item in items)
         if advisory.conditional_playbook:
-            lines.append(f"条件核实 · {_escape_v4_text(advisory.conditional_playbook)}")
-        lines.extend(f"{_escape_v4_text(field)} · {_escape_v4_text(value)}" for field, value in advisory.referenced_numbers)
-    return _v4_collapsible("L1 · 分析详情", [_v4_md("\n".join(lines), text_size="notation")])
+            ai_lines.append(f"条件核实 · {_escape_v4_text(advisory.conditional_playbook)}")
+        elements.append(_v4_md("\n".join(ai_lines), text_size="notation"))
+        if advisory.referenced_numbers:
+            ref_pairs = [(_escape_v4_text(field), _escape_v4_text(value)) for field, value in advisory.referenced_numbers]
+            elements.extend(_v51_kv_grid(ref_pairs))
+    return _v4_collapsible("L1 · 分析详情", elements, element_id="l1_details")
 
 
 def _v5_audit_reason(code: str) -> str:
@@ -1324,25 +1534,104 @@ def _v5_audit_reason(code: str) -> str:
 
 def _v5_opportunity_audit(view: UnifiedOpportunityViewV1) -> dict:
     advisory, ms, risk = view.advisory, view.market_state, view.risk
+    is_candidate = view.market_status in ("WATCH", "EXECUTABLE")
     lines = [
         f"评估 {utc8_compact(view.evaluated_ms)} · 行情截至 {utc8_compact(view.source_as_of_ms)}",
-        f"候选到期 {utc8_compact(view.expires_at_ms)} · {_escape_v4_text(ms.quote_provenance)}",
-        f"Schema {_safe_text(view.source_schema)} / {view.schema} · 策略 {_safe_text(view.strategy_id)}@{_safe_text(view.strategy_version)}",
-        f"策略配置 {_safe_text(view.policy_version)} · 周期 {_safe_text(view.horizon_lane)} · 修订 {_safe_text(view.revision)}",
-        f"止损语义 {_safe_text(view.stop_semantics)} · 入场类型 {_safe_text(view.entry_kind)}",
-        f"市场状态 {view.market_status} · 方向 {_safe_text(view.direction)} · {_safe_text(view.evidence_lane)} / {_safe_text(view.raw_evidence)}",
-        f"资格 {_safe_text(view.advisory_eligibility)} / {_safe_text(view.economic_status)} · 风险档位 {_safe_text(risk.risk_profile)}",
-        f"仓位 {risk.sizing_status} / {_safe_text(risk.sizing_reason_code)} · 约束 {_safe_text(risk.binding_constraint)} · 账户 {_safe_text(risk.account_context_status)}",
-        f"Card ID {_safe_text(view.card_id, bound_id=True)} · Episode ID {_safe_text(view.episode_id, bound_id=True)}",
-        f"Candidate ID {_safe_text(view.candidate_id, bound_id=True)}",
-        f"Publication SHA-256 {_safe_text(view.source_publication_sha256, bound_id=True)}",
-        f"ATR {_safe_text(ms.atr_source)} · {_safe_text(ms.atr_source_sha, bound_id=True)} · 可用 {utc8_compact(ms.atr_available_ms)}",
-        f"AI {advisory.delivery_label} · {_safe_text(advisory.routing_tier)} · {_safe_text(advisory.generated_utc)}",
-        f"请求模型 {_safe_text(advisory.model_requested)} · 执行模型 {_safe_text(advisory.model_executed)}",
-        f"Advisory ID {_safe_text(advisory.advisory_id, bound_id=True)} · 复核 {_safe_text(advisory.rejection_note)}",
-        "原始原因 · " + (" / ".join(_v5_audit_reason(reason) for reason in view.reasons) or "NONE"),
-        "TRADE=DISABLED",
     ]
+    if view.expires_at_ms is not None:
+        lines.append(f"候选到期 {utc8_compact(view.expires_at_ms)} · {_escape_v4_text(ms.quote_provenance)}")
+    else:
+        lines.append(f"行情来源 · {_escape_v4_text(ms.quote_provenance)}")
+
+    strat_ver = f"@{_safe_text(view.strategy_version)}" if view.strategy_version is not None else ""
+    lines.append(f"Schema {_safe_text(view.source_schema)} / {view.schema} · 策略 {_safe_text(view.strategy_id)}{strat_ver}")
+
+    meta_parts = []
+    if view.policy_version is not None:
+        meta_parts.append(f"策略配置 {_safe_text(view.policy_version)}")
+    if view.horizon_lane is not None:
+        meta_parts.append(f"周期 {_safe_text(view.horizon_lane)}")
+    if view.revision is not None:
+        meta_parts.append(f"修订 {_safe_text(view.revision)}")
+    if meta_parts:
+        lines.append(" · ".join(meta_parts))
+
+    if is_candidate or view.stop_semantics != UNAVAILABLE or view.entry_kind != UNAVAILABLE:
+        lines.append(f"止损语义 {_safe_text(view.stop_semantics)} · 入场类型 {_safe_text(view.entry_kind)}")
+
+    status_parts = [f"市场状态 {view.market_status}"]
+    if view.direction is not None:
+        status_parts.append(f"方向 {_safe_text(view.direction)}")
+    status_parts.append(f"{_safe_text(view.evidence_lane)} / {_safe_text(view.raw_evidence)}")
+    lines.append(" · ".join(status_parts))
+
+    if view.advisory_eligibility is not None or view.economic_status is not None or risk.risk_profile is not None:
+        lines.append(
+            f"资格 {_safe_text(view.advisory_eligibility)} / {_safe_text(view.economic_status)} · "
+            f"风险档位 {_safe_text(risk.risk_profile)}"
+        )
+    if is_candidate or risk.sizing_status != UNAVAILABLE or risk.account_context_status != UNAVAILABLE:
+        sizing_frag = f"仓位 {risk.sizing_status}"
+        if risk.sizing_reason_code is not None:
+            sizing_frag += f" / {_safe_text(risk.sizing_reason_code)}"
+        constraint_frag = f" · 约束 {_safe_text(risk.binding_constraint)}" if risk.binding_constraint is not None else ""
+        lines.append(f"{sizing_frag}{constraint_frag} · 账户 {_safe_text(risk.account_context_status)}")
+
+    id_parts = [f"Card ID {_safe_text(view.card_id, bound_id=True)}"]
+    if view.episode_id is not None:
+        id_parts.append(f"Episode ID {_safe_text(view.episode_id, bound_id=True)}")
+    lines.append(" · ".join(id_parts))
+    if view.candidate_id is not None and view.candidate_id != view.card_id:
+        lines.append(f"Candidate ID {_safe_text(view.candidate_id, bound_id=True)}")
+    if view.source_publication_sha256 is not None:
+        lines.append(f"Publication SHA-256 {_safe_text(view.source_publication_sha256, bound_id=True)}")
+
+    if ms.atr_source != UNAVAILABLE or ms.atr_4h is not None or ms.atr_1h is not None:
+        atr_parts = [f"ATR来源 {_safe_text(ms.atr_source)}"]
+        if ms.atr_4h is not None:
+            atr_parts.append(f"4H原值 {ms.atr_4h}")
+        if ms.atr_1h is not None:
+            atr_parts.append(f"1H原值 {ms.atr_1h}")
+        if ms.atr_source_sha is not None:
+            atr_parts.append(_safe_text(ms.atr_source_sha, bound_id=True))
+        if ms.atr_available_ms is not None:
+            atr_parts.append(f"可用 {utc8_compact(ms.atr_available_ms)}")
+        lines.append(" · ".join(atr_parts))
+
+    exact_target_rs = (
+        [
+            f"{_safe_text(target.label)} 净R原值 {target.net_r}"
+            for target in view.targets
+            if target.net_r is not None and "." in target.net_r and len(target.net_r.split(".", 1)[1]) > 2
+        ]
+        if is_candidate and not view.is_terminal
+        else []
+    )
+    if exact_target_rs:
+        lines.append("目标原值 · " + " / ".join(exact_target_rs))
+
+    ai_parts = [f"AI {advisory.delivery_label}"]
+    if advisory.routing_tier is not None:
+        ai_parts.append(_safe_text(advisory.routing_tier))
+    if advisory.generated_utc is not None:
+        ai_parts.append(_safe_text(advisory.generated_utc))
+    lines.append(" · ".join(ai_parts))
+    if advisory.state == "VERIFIED" or advisory.model_requested is not None or advisory.model_executed is not None:
+        lines.append(
+            f"请求模型 {_safe_text(advisory.model_requested)} · 执行模型 {_safe_text(advisory.model_executed)}"
+        )
+    if advisory.advisory_id is not None or advisory.rejection_note is not None:
+        adv_parts = []
+        if advisory.advisory_id is not None:
+            adv_parts.append(f"Advisory ID {_safe_text(advisory.advisory_id, bound_id=True)}")
+        if advisory.rejection_note is not None:
+            adv_parts.append(f"复核 {_safe_text(advisory.rejection_note)}")
+        lines.append(" · ".join(adv_parts))
+
+    _, missing_items = _v51_missing_inputs(view)
+    if missing_items:
+        lines.append("数据缺口 · " + " / ".join(missing_items))
+    lines.append("原始原因 · " + (" / ".join(_v5_audit_reason(reason) for reason in view.reasons) or "NONE"))
     if view.conflict_tags:
         lines.append("冲突 · " + " / ".join(_safe_text(tag) for tag in view.conflict_tags))
     target_reasons = [f"{_safe_text(target.label)} {_v5_audit_reason(target.reason)}" for target in view.targets if target.reason]
@@ -1350,11 +1639,12 @@ def _v5_opportunity_audit(view: UnifiedOpportunityViewV1) -> dict:
         lines.append("目标原因 · " + " / ".join(target_reasons))
     if view.is_historical_demo:
         lines.append("历史演示 · 非实时信号 · 禁止状态写入")
-    return _v4_collapsible("L2 · 工程与审计", [_v4_md("\n".join(lines), text_size="notation")])
+    lines.append("TRADE=DISABLED")
+    return _v4_collapsible("L2 · 工程与审计", [_v4_md("\n".join(lines), text_size="notation")], element_id="l2_audit")
 
 
 def render_unified_opportunity_card(view: UnifiedOpportunityViewV1) -> dict:
-    """Render the state-adaptive V5 presentation from a verified unified view."""
+    """Render the state-adaptive V5.1 presentation from a verified unified view."""
     if type(view) is not UnifiedOpportunityViewV1:
         raise BridgeError("UNIFIED_VIEW_REQUIRED")
 
@@ -1391,12 +1681,23 @@ def render_unified_opportunity_card(view: UnifiedOpportunityViewV1) -> dict:
         else:
             lines.extend(_v5_blocker_lines(view))
     elif status == "NO_SETUP":
-        lines.append("再评估 · 等待新信号K线收盘")
-    else:
+        elements.extend(_v51_no_setup_overview(view))
         reason = view.reasons[0] if view.reasons else None
-        lines.append(f"评估状态 · {translate_summary_reason(reason) or '暂不可用'}")
+        lines.append(f"无入场原因 · {translate_summary_reason(reason) or '暂无有效形态'}")
+        lines.append(f"下次评估 · {_v51_next_eval_condition(view)}")
+    else:
+        elements.append(_v51_blocked_overview(view))
+        reason = view.reasons[0] if view.reasons else None
+        if status == "SOURCE_BLOCKED":
+            lines.append(f"阻断原因 · {translate_summary_reason(reason) or '数据源阻断'}")
+            lines.append("状态说明 · 不可视为无入场形态")
+            lines.append("恢复条件 · 数据源恢复后等待下一轮扫描")
+        else:
+            lines.append(f"评估状态 · {translate_summary_reason(reason) or '待策略评估'}")
+            lines.append("状态说明 · 不可视为无入场形态")
+            lines.append("下次评估 · 等待策略评估完成")
     lines.append(_v5_authority_line(view))
-    if not view.is_terminal and status in ("WATCH", "EXECUTABLE"):
+    if not view.is_terminal and status in ("WATCH", "EXECUTABLE", "NO_SETUP", "SOURCE_BLOCKED", "NOT_EVALUATED"):
         lines.append(_v5_ai_line(view))
     elements.extend([
         _v4_md("\n".join(lines), text_size="notation"),
@@ -1757,23 +2058,46 @@ def render_market_summary_card(view: MarketSummaryViewV1) -> dict:
     ]
     for row in view.rows:
         symbol = _safe_text(row.symbol)
-        funding = row.funding_rate or "暂不可用"
-        oi = _escape_v4_text(row.oi_delta_base) if row.oi_delta_base is not None else "暂不可用"
-        analytical.append(_v4_md(
-            f"**{symbol}** · {_escape_v4_text(row.dominant_blocker_zh or '主阻塞暂不可用')}\n"
-            f"费率 {funding} · OI变化 {oi} · 价差 {format_tick_decimal(row.spread_usdt)} USDT\n"
-            f"4H ATR {format_tick_decimal(row.atr_4h)} · 1H ATR {format_tick_decimal(row.atr_1h)}",
-            text_size="notation",
+        left_parts = [f"**{symbol}** · {_escape_v4_text(row.dominant_blocker_zh or '暂无额外阻塞')}"]
+        atr_parts = []
+        if row.atr_4h is not None:
+            atr_parts.append(f"4H ATR {format_analytical_decimal(row.atr_4h)}")
+        if row.atr_1h is not None:
+            atr_parts.append(f"1H {format_analytical_decimal(row.atr_1h)}")
+        if atr_parts:
+            left_parts.append(" · ".join(atr_parts) + " USDT")
+
+        right_parts = []
+        if row.funding_rate is not None:
+            right_parts.append(f"费率 {row.funding_rate}")
+        oi_clean = _v51_format_oi_delta_text(row.oi_delta_base)
+        if oi_clean is not None:
+            right_parts.append(f"OI变化 {oi_clean}")
+        if row.spread_usdt is not None:
+            right_parts.append(f"价差 {format_analytical_decimal(row.spread_usdt)} USDT")
+        if not right_parts:
+            missing_lbls = [_V51_FEATURE_LABELS.get(f, _safe_text(f)) for f in row.missing_features if f != "ALL"]
+            if missing_lbls:
+                right_parts.append(f"数据缺口：{'、'.join(missing_lbls[:3])}")
+            else:
+                right_parts.append("附加指标暂缺")
+        analytical.append(_v5_columns(
+            ("\n".join(left_parts), "\n".join(right_parts)),
+            weights=(6, 5),
         ))
+
         exact = format_tick_decimal(row.latest_price, grouping=False)
         raw = " / ".join(_v5_audit_reason(code) for code in row.raw_reasons) or _safe_text(row.dominant_blocker)
         missing = " / ".join(_safe_text(feature) for feature in row.missing_features) or "无"
+        atr_audit = ""
+        if row.atr_4h is not None or row.atr_1h is not None:
+            atr_audit = f" · ATR原值 4H={row.atr_4h or UNAVAILABLE} / 1H={row.atr_1h or UNAVAILABLE}"
         audit_lines.append(
-            f"{symbol} · 原价 {exact} ({_safe_text(row.price_source)}) · 原始原因 {raw}\n"
+            f"{symbol} · 原价 {exact} ({_safe_text(row.price_source)}) · 原始原因 {raw}{atr_audit}\n"
             f"上下文 {_safe_text(row.context_status)} · 费率来源 {_safe_text(row.funding_provenance)} · OI {_safe_text(row.oi_status)} · 缺失 {missing}"
         )
     elements.extend([
-        _v4_collapsible("L1 · 分析详情", analytical),
-        _v4_collapsible("L2 · 工程与审计", [_v4_md("\n".join(audit_lines), text_size="notation")]),
+        _v4_collapsible("L1 · 分析详情", analytical, element_id="l1_details"),
+        _v4_collapsible("L2 · 工程与审计", [_v4_md("\n".join(audit_lines), text_size="notation")], element_id="l2_audit"),
     ])
     return _v5_card(header, elements)

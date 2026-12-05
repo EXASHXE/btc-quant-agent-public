@@ -81,7 +81,7 @@ V13_W1_CORE_SHA256 = {
 V12_P0_BRIDGE_SHA256 = {
     "event_advisory.py": "2d0826bdeee5ecab08355cd3c9126a40c813f2ebd4f1e17424cff94ef1dd35b8",
     "event_llm_gate.py": "a5cc71146efeaa02e4a119ad63435924f7e6f9e4f82b6d5f19cf1e713b2351c9",
-    "feishu_card.py": "c8cc4b96435f9a12e3af8c2576a3324bb1d90fec9f4cbad7232cac66a122d855",
+    "feishu_card.py": "fe2133f6c572079d0d8649760ac539f8146aa72ebb69e96cb12267006ef30939",
     "feishu_interaction.py": "a14f77da6e684889e2efb1b178c8580f2a173a9b2bfdb767d4416a3e3f71cd5d",
     "feishu_sender.py": "a83b2e582413dfd8abc9dce6adf204eba3747332c18f82c6e575e252416c6ef4",
     "manual_journal.py": "c262ab4790667de1afad3b8b5c15e7b90472684e98d0898129fc564823c7c2d5",
