@@ -300,9 +300,8 @@ class EventAdvisoryGate:
             return finish("REJECTED", "AUTHORITY_CHANGED")
         if state != "RETURNED":
             return fallback(state, now)
-        if type(reply) is BackendReply:
-            if reason := policy.reply_budget_reason(reply):
-                return fallback(reason, now)
+        if type(reply) is BackendReply and (reason := policy.reply_budget_reason(reply)):
+            return fallback(reason, now)
         try:
             advisory = verify_advisory(reply, event, account, model_requested=policy.model_requested,
                                        now_ms=now, max_output_tokens=policy.max_output_tokens)

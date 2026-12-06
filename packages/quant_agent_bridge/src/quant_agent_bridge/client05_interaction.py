@@ -318,7 +318,7 @@ class Client05Interaction:
                 or value["action"] not in ACTIONS[value["surface"]]
                 or type(value["revision"]) is not int or value["revision"] < 1):
             raise BridgeError("CLIENT05_ACTION_INVALID")
-        snapshot = stable_id(value["snapshot"], hashed=True)
+        stable_id(value["snapshot"], hashed=True)
         action_id = stable_id(value["action_id"], hashed=True)
         surface, action = value["surface"], value["action"]
         symbol = value.get("symbol")
@@ -503,9 +503,9 @@ class Client05Interaction:
         view, context = self._projection(card, context, now_ms=now, revision=value["revision"])
         action = value["action"]
         buttons = binder("candidate", card["card_id"], selected=symbol, revision=value["revision"])
-        if self.workspace is not None and action in _AI_ACTIONS:
-            if not self._candidate_anchor_current(origin, value, card=card):
-                return render_opportunity(view, card, notice="原消息已更新或未确认 · 请打开最新卡片")
+        if (self.workspace is not None and action in _AI_ACTIONS
+                and not self._candidate_anchor_current(origin, value, card=card)):
+            return render_opportunity(view, card, notice="原消息已更新或未确认 · 请打开最新卡片")
         if not current or view.is_terminal:
             return render_opportunity(view, card, notice="历史快照 · 机会已更新或失效")
         if card_evidence(card) != "GENUINE":

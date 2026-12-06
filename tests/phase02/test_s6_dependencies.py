@@ -99,7 +99,7 @@ CLIENT06C_BRIDGE_SHA256 = {
 }
 # CLIENT07 source hashes for the revised Bridge paths. Historical release hashes stay pinned.
 CLIENT07_BRIDGE_SHA256 = {
-    "event_llm_gate.py": "64caf96fa03ca6664cc75465d719f801f3d51a0098066524610d19fc3e2225fc",
+    "event_llm_gate.py": "05505100191e65ac3bbf3baf0a6586fd5da6fe09ac14eee97d7d1ea9b5716063",
     "feishu_interaction.py": "316c6bca9a3a9829510c9ff4bba7edbde37a0ac01ba8720a1d049a9b86c7bf0d",
     "feishu_sender.py": "a91e9edf1709825beab5e06578188780dd412aa5741a8993e10dfabf47504a4c",
     "outbox.py": "8402ed9668bf27f551d1b73ed996e0257bac13a9e9dbc79fe1887924eaa4b5fa",
