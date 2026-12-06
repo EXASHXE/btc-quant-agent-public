@@ -91,6 +91,7 @@ class EventAdvisoryPolicy:
     strong_model_requested: str | None = None
     native_provider: str | None = None
     render_mode: Literal["DUAL_CARD", "UNIFIED_PREMIUM_V4"] = RENDER_MODE_DUAL_CARD
+    max_hermes_session_tokens: int | None = None
 
     def __post_init__(self):
         bounds = (
@@ -102,6 +103,9 @@ class EventAdvisoryPolicy:
             (self.timeout_ms, 1, 10_000),
             (self.max_events_per_cycle, 1, 5),
         )
+        cap = self.max_hermes_session_tokens
+        if (cap is not None and (type(cap) is not int or not 1 <= cap <= 10_000_000)):
+            raise ValueError("INVALID_EVENT_ADVISORY_POLICY")
         if (type(self.enabled) is not bool or not valid_model(self.model_requested)
                 or self.advisory_version not in ("v1", "v2")
                 or self.render_mode not in RENDER_MODES
@@ -130,6 +134,22 @@ class EventAdvisoryPolicy:
         if tier == "FAST" and self.fast_model_requested is not None:
             return self.fast_model_requested
         return self.model_requested
+
+
+    def reply_budget_reason(self, reply: BackendReply) -> str | None:
+        if not valid_provider_usage(reply):
+            return "INVALID_PROVIDER_USAGE"
+        if ((reply.input_tokens is not None and reply.input_tokens > self.max_input_tokens)
+                or (type(reply.output) is bytes
+                    and not visible_reply_within_budget(reply, self.max_output_tokens))):
+            return "PROVIDER_TOKEN_BUDGET"
+        cap = self.max_hermes_session_tokens
+        if cap is not None:
+            if reply.output_tokens_scope != "HERMES_SESSION" or reply.total_tokens is None:
+                return "HERMES_SESSION_USAGE_UNKNOWN"
+            if reply.total_tokens > cap:
+                return "HERMES_SESSION_TOKEN_BUDGET"
+        return None
 
 
 class EventAdvisoryGate:
@@ -281,12 +301,8 @@ class EventAdvisoryGate:
         if state != "RETURNED":
             return fallback(state, now)
         if type(reply) is BackendReply:
-            if not valid_provider_usage(reply):
-                return fallback("INVALID_PROVIDER_USAGE", now)
-            if ((reply.input_tokens is not None and reply.input_tokens > policy.max_input_tokens)
-                    or (type(reply.output) is bytes
-                        and not visible_reply_within_budget(reply, policy.max_output_tokens))):
-                return fallback("PROVIDER_TOKEN_BUDGET", now)
+            if reason := policy.reply_budget_reason(reply):
+                return fallback(reason, now)
         try:
             advisory = verify_advisory(reply, event, account, model_requested=policy.model_requested,
                                        now_ms=now, max_output_tokens=policy.max_output_tokens)
@@ -723,10 +739,8 @@ class EventAdvisoryGate:
             for field in PROVIDER_USAGE_MINIMUMS:
                 count = getattr(reply, field)
                 usage[field] = "UNKNOWN" if count is None else count
-            if ((reply.input_tokens is not None and reply.input_tokens > policy.max_input_tokens)
-                    or (type(reply.output) is bytes
-                        and not visible_reply_within_budget(reply, policy.max_output_tokens))):
-                return fallback_v2("PROVIDER_TOKEN_BUDGET", now)
+            if reason := policy.reply_budget_reason(reply):
+                return fallback_v2(reason, now)
         try:
             advisory = verify_advisory_v2(
                 reply, event, account, tier=tier, authoritative_numbers=auth_numbers,

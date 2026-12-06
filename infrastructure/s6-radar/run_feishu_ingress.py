@@ -166,10 +166,11 @@ def main(argv=None):
             candidate_backend = market_backend = None
             advisory_policy = EventAdvisoryPolicy(advisory_version="v2")
             if ai is not None:
-                fields(ai, "provider fast_model deep_model", "FEISHU_GATEWAY_CONFIG")
+                session_cap = " max_hermes_session_tokens" if type(ai) is dict and "max_hermes_session_tokens" in ai else ""
+                fields(ai, "provider fast_model deep_model" + session_cap, "FEISHU_GATEWAY_CONFIG")
                 advisory_policy = EventAdvisoryPolicy(
                     enabled=True, advisory_version="v2", native_provider=ai["provider"],
-                    model_requested=ai["fast_model"],
+                    model_requested=ai["fast_model"], max_hermes_session_tokens=ai.get("max_hermes_session_tokens"),
                     fast_model_requested=ai["fast_model"], strong_model_requested=ai["deep_model"],
                 )
                 candidate_backend = hermes_loopback_advisory_backend(credentials, ai["provider"])

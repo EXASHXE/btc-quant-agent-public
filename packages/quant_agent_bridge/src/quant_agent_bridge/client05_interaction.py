@@ -30,7 +30,6 @@ from .event_advisory import (
     estimate_tokens,
     is_watch_advisory_eligible_assessment,
     route_advisory_tier,
-    valid_provider_usage,
     validate_event_advisory_v2,
     verify_advisory_v2,
 )
@@ -446,8 +445,7 @@ class Client05Interaction:
                         max_output_tokens=self.policy.max_output_tokens, timeout_ms=self.policy.timeout_ms,
                     )
                     if (type(reply) is BackendReply and monotonic() < deadline and self.authorized() is True
-                            and valid_provider_usage(reply)
-                            and (reply.input_tokens is None or reply.input_tokens <= self.policy.max_input_tokens)):
+                            and self.policy.reply_budget_reason(reply) is None):
                         result = verify(reply)
                         state = "COMPLETE"
             except Exception:  # noqa: BLE001
