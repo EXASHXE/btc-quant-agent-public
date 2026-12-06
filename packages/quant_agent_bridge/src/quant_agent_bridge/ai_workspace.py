@@ -1,7 +1,7 @@
 """Durable manual review state in the existing private CLIENT05 ledger."""
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from time import monotonic
 
 from quant_core.model import digest
@@ -81,6 +81,38 @@ class ReviewLedger:
         db.execute("DELETE FROM workspace_reviews_v1 WHERE created_ms<?", (now - 2 * DAY_MS,))
         db.execute("DELETE FROM reviews WHERE started_ms<?", (now - 2 * DAY_MS,))
 
+    @staticmethod
+    def _matches_binding(row, binding):
+        if row["binding"] == binding.identity:
+            return True
+        # A provider-acknowledged successor still shows the same verified
+        # receipt. Only that exact original message and next revision may reuse it.
+        message, revision, event = json.loads(row["binding"])
+        if (row["delivery"] != "UPDATED" or not row["update_key"] or message != binding.origin.message_id
+                or event != binding.event_id or binding.action["revision"] != revision + 1):
+            return False
+        update = json.loads(row["update_key"])
+        return (update["original_message_id"], update["receive_id"], update["revision"]) == (
+            binding.origin.message_id, binding.origin.chat_id, binding.action["revision"],
+        )
+
+    def candidate_result(self, binding):
+        if not self.path.exists():
+            return None
+        now = self.clock_ms()
+        with review_db(self.path, APP_ID) as db:
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='workspace_reviews_v1'").fetchone():
+                return None
+            candidates = []
+            for action in ("fast", "deep"):
+                mode = replace(binding, action=binding.action | {"action": action})
+                row = self._read(db, mode.request_id)
+                if (row is not None and row["state"] == "VERIFIED" and row["created_ms"] <= now < row["expires_ms"]
+                        and self._matches_binding(row, mode)):
+                    candidates.append(row)
+        latest = max(candidates, key=lambda row: row["verified_ms"], default=None)
+        return json.loads(latest["result"]) if latest else None
+
     def request(self, binding, legacy_id, *, input_digest, may_enqueue):
         now = self.clock_ms()
         with self._write() as db:
@@ -88,7 +120,7 @@ class ReviewLedger:
             self._maintain(db, now)
             row = self._read(db, binding.request_id)
             if row:
-                if row["binding"] != binding.identity or row["input_digest"] != input_digest:
+                if not self._matches_binding(row, binding) or row["input_digest"] != input_digest:
                     return "STALE", None
                 if now >= row["expires_ms"] or now < row["created_ms"]:
                     return "EXPIRED", None

@@ -529,13 +529,13 @@ class Client05Interaction:
         eligibility = self._candidate_eligibility(event, card, assessment, now)
         if not self.policy.enabled:
             eligibility = "UNAVAILABLE"
+        binding = None
+        if self.workspace is not None and event is not None:
+            binding = ReviewBinding(origin, value, event.event_id, min(
+                view.expires_at_ms,
+                utc_milliseconds(event.tick_utc) + self.policy.max_event_age_seconds * 1000,
+            ))
         if action in ("fast", "deep"):
-            binding = None
-            if self.workspace is not None and event is not None:
-                binding = ReviewBinding(origin, value, event.event_id, min(
-                    view.expires_at_ms,
-                    utc_milliseconds(event.tick_utc) + self.policy.max_event_age_seconds * 1000,
-                ))
             state, result = self._candidate_job(
                 value["action_id"], action, event, card, context, assessment, binding=binding, job=job,
             )
@@ -543,6 +543,12 @@ class Client05Interaction:
                 state = "UNAVAILABLE"
             advisory = validate_event_advisory_v2(result) if state == "COMPLETE" else None
             public = state == "COMPLETE"
+        elif (binding is not None and self.authorized() is True
+              and self._candidate_anchor_current(origin, value, card=card)):
+            result = self.workspace.candidate_result(binding)
+            if result is not None:
+                state, public = "COMPLETE", True
+                advisory = validate_event_advisory_v2(result)
         if public and advisory is not None and event is not None and advisory.verification_status == "VERIFIED":
             view = build_unified_opportunity_view(
                 card, market_context=context, event=event, advisory=advisory, now_ms=now,

@@ -101,6 +101,11 @@ def test_restart_duplicate_click_and_bound_card_ack(workspace):
     assert first.workspace.outcome(workspace.key)["delivery"] == "UPDATED"
     assert first.workspace.outcome(workspace.key)["metrics"]["total_tokens"] == 1923
     assert click(resumed, workspace)["toast"]["type"] == "info"
+    for verb in ("fast", "track"):
+        revised = _buttons(updates[0])[verb]
+        response = resumed.handle(workspace.origin, revised, signing_key=SIGNING_KEY)["card"]["data"]
+        assert "已完成 · 已核验" in _text(response)
+        assert len(workspace.calls) == 1
     _export("client07_workspace_flow.json", {"queued": queued["card"]["data"], "updated": updates[0]})
 
 
