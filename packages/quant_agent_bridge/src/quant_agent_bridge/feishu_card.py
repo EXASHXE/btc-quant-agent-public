@@ -34,7 +34,9 @@ from .unified_opportunity_view import (
     DEFAULT_MAX_ADVISORY_AGE_MS,
     DELIVERY_LABEL_AI_DISABLED,
     DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY,
+    EXCHANGE_OI_PROVENANCE,
     HORIZON_LABELS,
+    OBSERVED_QUOTE_SOURCE,
     RENDER_MODE_DUAL_CARD,
     RENDER_MODE_UNIFIED_PREMIUM_V4,
     RENDER_MODES,
@@ -1441,11 +1443,14 @@ def _v5_opportunity_details(view: UnifiedOpportunityViewV1) -> dict:
     if ms.funding_rate is not None:
         market_pairs.append(("资金费率", ms.funding_rate))
     if ms.oi_base is not None:
-        market_pairs.append(("持仓量 OI", f"OI {format_analytical_decimal(ms.oi_base)} {view.base_asset}"))
+        oi_label = "交易所时点持仓量" if ms.oi_provenance == EXCHANGE_OI_PROVENANCE else "持仓量 OI"
+        market_pairs.append((oi_label, f"OI {format_analytical_decimal(ms.oi_base)} {view.base_asset}"))
     if ms.oi_delta_base is not None:
         market_pairs.append(("OI 变化 (5m)", f"{format_analytical_decimal(ms.oi_delta_base, signed=True)} {view.base_asset}"))
     if ms.spread_usdt is not None:
-        market_pairs.append(("盘口价差", f"价差 {format_analytical_decimal(ms.spread_usdt)} USDT"))
+        observed = view.market_status == "NO_SETUP" and ms.liquidity_source == OBSERVED_QUOTE_SOURCE
+        spread_label = "报价样本价差" if observed else "盘口价差"
+        market_pairs.append((spread_label, f"价差 {format_analytical_decimal(ms.spread_usdt)} USDT"))
     if view.evaluated_ms is not None:
         market_pairs.append(("评估时间", utc8_compact(view.evaluated_ms)))
     if market_pairs:
@@ -2073,8 +2078,11 @@ def render_market_summary_card(view: MarketSummaryViewV1) -> dict:
         oi_clean = _v51_format_oi_delta_text(row.oi_delta_base)
         if oi_clean is not None:
             right_parts.append(f"OI变化 {oi_clean}")
+        if row.oi_base is not None and row.oi_provenance == EXCHANGE_OI_PROVENANCE:
+            right_parts.append(f"交易所时点 OI {format_analytical_decimal(row.oi_base)} {symbol.removesuffix('USDT')}")
         if row.spread_usdt is not None:
-            right_parts.append(f"价差 {format_analytical_decimal(row.spread_usdt)} USDT")
+            spread_label = "报价样本价差" if row.liquidity_source == OBSERVED_QUOTE_SOURCE else "价差"
+            right_parts.append(f"{spread_label} {format_analytical_decimal(row.spread_usdt)} USDT")
         if not right_parts:
             missing_lbls = [_V51_FEATURE_LABELS.get(f, _safe_text(f)) for f in row.missing_features if f != "ALL"]
             if missing_lbls:

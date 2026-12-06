@@ -1036,7 +1036,7 @@ class FeishuSender:
         if not sha256_text(expected_config_sha256):
             raise BridgeError("FEISHU_CONFIG_BINDING_INVALID")
         config = FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
-        if config.receive_id != expected_receive_id or config.receive_id_type != "open_id":
+        if config.receive_id != expected_receive_id or config.receive_id_type not in {"open_id", "chat_id"}:
             raise BridgeError("FEISHU_DESTINATION_MISMATCH")
         generated_ms = utc_milliseconds(alert.generated_utc)
 

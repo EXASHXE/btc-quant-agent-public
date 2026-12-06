@@ -30,7 +30,8 @@ import json
 import os
 from pathlib import Path
 import stat
-from threading import Thread
+from threading import Event, Thread
+from time import monotonic
 
 import pytest
 
@@ -304,6 +305,9 @@ def _mock_hermes_runs_server(*, behavior: str = "completed", model_echo: str | N
             assert self.headers.get("X-Hermes-Session-Key") == ADVISORY_SESSION
             assert self.headers.get("Idempotency-Key", "").startswith("quant-v1-")
             seen_payloads.append(body)
+            if behavior == "admission_ambiguous":
+                self.close_connection = True
+                return
             self._send(
                 202,
                 {"run_id": RUN_ID, "status": "started", "replayed": False},
@@ -316,6 +320,14 @@ def _mock_hermes_runs_server(*, behavior: str = "completed", model_echo: str | N
             calls.append(("GET", self.path))
             if behavior == "waiting_for_approval":
                 self._send(200, {"object": "hermes.run", "run_id": RUN_ID, "status": "waiting_for_approval"})
+                return
+            first_read = calls.count(("GET", self.path)) == 1
+            if behavior == "transient_get_stall" and first_read:
+                Event().wait(4.2)
+                self._send(503, {})
+                return
+            if behavior == "blocked_get" or (behavior == "recover_terminal" and first_read):
+                Event().wait(2)
                 return
             if behavior == "slow":
                 self._send(200, {"object": "hermes.run", "run_id": RUN_ID, "status": "running"})
@@ -819,6 +831,8 @@ def test_hermes_loopback_runs_contract_credentials_causal_context_and_tiers(priv
     ("waiting_for_approval", "fixture-provider", "BACKEND_ERROR"),
     ("completed", "wrong-provider", "BACKEND_ERROR"),
     ("slow", "fixture-provider", "BACKEND_TIMEOUT"),
+    ("blocked_get", "fixture-provider", "BACKEND_TIMEOUT"),
+    ("admission_ambiguous", "fixture-provider", "BACKEND_ERROR"),
 ])
 def test_hermes_loopback_approval_drift_and_timeout_degrade_to_unified_fallback(
     private_state, synth_credentials, behavior, provider_echo, expected_reason,
@@ -837,11 +851,12 @@ def test_hermes_loopback_approval_drift_and_timeout_degrade_to_unified_fallback(
         native_provider="fixture-provider",
         max_input_tokens=16_384,
         max_output_tokens=2048,
-        timeout_ms=150 if behavior == "slow" else 3000,
+        timeout_ms=500 if behavior in ("slow", "blocked_get") else 3000,
     )
     with _mock_hermes_runs_server(behavior=behavior, provider_echo=provider_echo) as (port, calls, _):
         backend = hermes_loopback_advisory_backend(synth_credentials, "fixture-provider", port=port, poll_interval_s=0.01)
         gate = EventAdvisoryGate(bus, gate_policy, backend)
+        started = monotonic()
         outcome = gate.run_one_v2(
             clock_ms=lambda: NOW,
             load_card=lambda _: (card, context),
@@ -850,6 +865,7 @@ def test_hermes_loopback_approval_drift_and_timeout_degrade_to_unified_fallback(
                 "authoritative_policy": policy,
             },
         )
+        elapsed = monotonic() - started
     assert outcome["status"] == "READY_FOR_DELIVERY"
     assert outcome["reason"] == expected_reason
     assert outcome["delivery_label"] == DELIVERY_LABEL_FALLBACK
@@ -858,6 +874,37 @@ def test_hermes_loopback_approval_drift_and_timeout_degrade_to_unified_fallback(
     assert DELIVERY_LABEL_FALLBACK in json.dumps(outcome["card_unified"], ensure_ascii=False)
     if behavior == "waiting_for_approval":
         assert ("POST", f"/v1/runs/{RUN_ID}/stop") in calls
+
+    if behavior == "admission_ambiguous":
+        assert calls == [("POST", "/v1/runs")]
+    if behavior == "blocked_get":
+        assert elapsed < 1.5
+        assert calls == [
+            ("POST", "/v1/runs"), ("GET", f"/v1/runs/{RUN_ID}"),
+            ("GET", f"/v1/runs/{RUN_ID}"), ("POST", f"/v1/runs/{RUN_ID}/stop"),
+        ]
+
+
+@pytest.mark.parametrize("behavior,timeout_ms", [("transient_get_stall", 8000), ("recover_terminal", 1000)])
+def test_hermes_loopback_recovers_terminal_status_without_duplicate_admission_or_stop(
+    synth_credentials, behavior, timeout_ms,
+):
+    prompt = encode({
+        "routing_tier": "FAST",
+        "event": {"event_id": "fixture", "market_status": "WATCH", "symbol": "BTCUSDT"},
+        "account_context": {"status": "UNAVAILABLE"},
+        "evidence_refs": [],
+    }).encode()
+    with _mock_hermes_runs_server(behavior=behavior) as (port, calls, _):
+        backend = hermes_loopback_advisory_backend(synth_credentials, "fixture-provider", port=port)
+        reply = backend.generate(
+            prompt, model_requested="gpt-5-fast",
+            max_input_tokens=4096, max_output_tokens=512, timeout_ms=timeout_ms,
+        )
+    assert reply.model_executed == "gpt-5-fast"
+    assert calls == [
+        ("POST", "/v1/runs"), ("GET", f"/v1/runs/{RUN_ID}"), ("GET", f"/v1/runs/{RUN_ID}"),
+    ]
 
 
 # ---------------------------------------------------------------------------

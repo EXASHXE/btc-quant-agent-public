@@ -171,6 +171,41 @@ def test_v51_format_analytical_decimal_precision(raw, signed, grouping, expected
     assert format_analytical_decimal(raw, signed=signed, grouping=grouping) == expected
 
 
+@pytest.mark.parametrize("raw", ["9" * 79, "9" * 96, "-" + "9" * 95, "9" * 78 + ".995", "9" * 97])
+def test_v51_format_analytical_decimal_rejects_oversized_display_values(raw):
+    assert format_analytical_decimal(raw, unavailable="unavailable") == "unavailable"
+    assert format_analytical_decimal("9" * 78, grouping=False) == "9" * 78 + ".00"
+    assert format_analytical_decimal("1." + "2" * 94) == "1.22"
+
+
+@pytest.mark.parametrize("explicit_spread", [True, False])
+def test_v51_no_setup_projects_quote_spread_and_exchange_oi_without_certifying_them(explicit_spread):
+    card = _summary_card("BTCUSDT", DAY_4H, status="NO_SETUP", price="95420.50")
+    card["plan"] = None
+    quote = {"spread": "0.07"} if explicit_spread else {"bidPrice": "95420.45", "askPrice": "95420.52"}
+    card["card_context"]["quote"]["values"] = quote
+    card["card_context"]["depth"] = {"values": {"bids": [], "asks": []}}
+    card["card_context"]["oi"] = {"values": {"openInterest": "9123.1234", "delta_base": "8.25"}}
+
+    opportunity = build_unified_opportunity_view(card)
+    summary = build_market_summary_view(
+        configured_symbols=DAILY_USE_SYMBOLS, tick_ms=DAY_4H, now_ms=DAY_4H + 20_000, cards=[card],
+    )
+    for projection in (opportunity.market_state, summary.rows[0]):
+        assert projection.spread_usdt == "0.07"
+        assert projection.liquidity_source == "QUOTE_OBSERVED_ONLY"
+        assert projection.oi_base == "9123.1234"
+        assert projection.oi_provenance == "EXCHANGE_REPORTED_POINT_IN_TIME"
+        assert projection.oi_delta_base is None
+
+    assert "流动性未证" in opportunity.market_state.orderbook_label
+    for rendered in (render_unified_opportunity_card(opportunity), render_market_summary_card(summary)):
+        _, l1, _ = _layers(rendered)
+        assert "报价样本价差" in l1 and "0.07 USDT" in l1
+        assert "交易所时点" in l1 and "9,123.12 BTC" in l1
+        assert "8.25" not in l1
+
+
 def test_v51_atr_30_decimal_leak_fixed_while_preserving_exact_internal_decimals():
     card = _card("NO_SETUP", reasons=["NO_FAMILY_MATCH"])
     ctx = _context_with_long_atr(card)

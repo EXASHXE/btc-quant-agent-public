@@ -81,9 +81,9 @@ V13_W1_CORE_SHA256 = {
 V12_P0_BRIDGE_SHA256 = {
     "event_advisory.py": "2d0826bdeee5ecab08355cd3c9126a40c813f2ebd4f1e17424cff94ef1dd35b8",
     "event_llm_gate.py": "a5cc71146efeaa02e4a119ad63435924f7e6f9e4f82b6d5f19cf1e713b2351c9",
-    "feishu_card.py": "fe2133f6c572079d0d8649760ac539f8146aa72ebb69e96cb12267006ef30939",
+    "feishu_card.py": "e0a4193e17cfde8b871efa5fd541912dce813f502da7a01e51d33667d7cafb8a",
     "feishu_interaction.py": "a14f77da6e684889e2efb1b178c8580f2a173a9b2bfdb767d4416a3e3f71cd5d",
-    "feishu_sender.py": "a83b2e582413dfd8abc9dce6adf204eba3747332c18f82c6e575e252416c6ef4",
+    "feishu_sender.py": "5c29e7722ca4d6b421b0db78e25d924da2fe43fb08349d9eb10c17aec5a54ab5",
     "manual_journal.py": "c262ab4790667de1afad3b8b5c15e7b90472684e98d0898129fc564823c7c2d5",
     "outbox.py": "b7ddba772689ffa401fbf192b024a733c87d7fc70b5fb15a30305492e8636612",
     "review_reconciliation.py": "6863b3a83f34b06adffd9677c261a712786681abd2e1b45f1f6e00f18e11d1f2",
@@ -99,7 +99,7 @@ V13_W2_SOURCE_SHA256 = {
     "packages/quant_research/src/quant_research/multi_horizon_replay.py": "5ab61731fc29f097e7d5c8ba5e102877fe155de18551905e7bbe256aca8d690f",
     "packages/quant_research/src/quant_research/simple_baseline.py": "5d6ba314de2e607eb1bd0e995c3c85cf5041cff844a3ef9ac977ba7eeb44d948",
     "infrastructure/s6-radar/run_radar.py": "870fa73452e542951452f74c9702af0362ff03eef5931d73ec4cad01b15be249",
-    "infrastructure/s6-radar/horizon_advisory.py": "da083e7ecf77e407efbc1524307f070b829dfe73643fd524705ef9d3eb538c09",
+    "infrastructure/s6-radar/horizon_advisory.py": "35af7664c4d79c1a6e1b8ae26a987be5d223e762bd4c72c5f55f6725469bdfa1",
     "infrastructure/s6-radar/bootstrap_daily_use.py": "77774789d6863348c12a8f9a83a25394830eefc038b353871ff076c69e97d894",
 }
 

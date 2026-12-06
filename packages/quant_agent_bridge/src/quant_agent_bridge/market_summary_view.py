@@ -23,8 +23,12 @@ from quant_transport.routes import DAILY_USE_SYMBOLS, SYMBOLS
 from .context_reader import ContextValidationError, extract_verified_atr, validate_query_response
 from .facade import BridgeError, card_evidence, positive_timestamp
 from .unified_opportunity_view import (
+    EXCHANGE_OI_PROVENANCE,
+    OBSERVED_QUOTE_SOURCE,
     _exact_decimal_str,
     _format_signed_pct,
+    _observed_open_interest,
+    _observed_quote_spread,
     _parse_decimal,
     format_tick_decimal,
 )
@@ -213,6 +217,9 @@ class SummarySymbolRowV1:
     direction: str | None = None
     watch_proximity_usdt: str | None = None
     spread_usdt: str | None = None
+    liquidity_source: str = "UNAVAILABLE"
+    oi_base: str | None = None
+    oi_provenance: str = "UNAVAILABLE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -812,8 +819,8 @@ def build_market_summary_view(
             if f_dec is not None:
                 funding_rate = _format_signed_pct(f_dec)
                 funding_prov = "RADAR_V2_SETTLED"
+        card_ctx = card.get("card_context") if isinstance(card.get("card_context"), Mapping) else {}
         if funding_rate is None:
-            card_ctx = card.get("card_context") if isinstance(card.get("card_context"), Mapping) else {}
             mark_vals = (card_ctx.get("mark") or {}).get("values") if isinstance(card_ctx.get("mark"), Mapping) else {}
             if isinstance(mark_vals, Mapping) and mark_vals.get("lastFundingRate") is not None:
                 f_dec = _parse_decimal(mark_vals.get("lastFundingRate"))
@@ -842,6 +849,20 @@ def build_market_summary_view(
         if sym_error and str(sym_error) not in raw_reasons:
             raw_reasons = (str(sym_error), *raw_reasons)
         plan_blk = card.get("plan") if isinstance(card.get("plan"), Mapping) else {}
+        spread = _exact_decimal_str(plan_blk.get("spread_usdt"))
+        liquidity_source, oi_provenance = "UNAVAILABLE", "UNAVAILABLE"
+        oi_base = None
+        if disp == "NO_SETUP" and card.get("plan") is None:
+            quote = card_ctx.get("quote")
+            quote_vals = quote.get("values") if isinstance(quote, Mapping) else None
+            if isinstance(quote_vals, Mapping):
+                spread = _observed_quote_spread(quote_vals)
+                if spread is not None:
+                    liquidity_source = OBSERVED_QUOTE_SOURCE
+            oi_base = _observed_open_interest(card_ctx)
+            if oi_base is not None:
+                oi_provenance = EXCHANGE_OI_PROVENANCE
+
         ep_blk = card.get("episode") if isinstance(card.get("episode"), Mapping) else {}
         raw_dir = plan_blk.get("direction") or ep_blk.get("direction")
         direction = raw_dir if raw_dir in ("LONG", "SHORT") else None
@@ -885,7 +906,10 @@ def build_market_summary_view(
                 raw_reasons=raw_reasons,
                 direction=direction,
                 watch_proximity_usdt=watch_prox,
-                spread_usdt=_exact_decimal_str(plan_blk.get("spread_usdt")),
+                spread_usdt=spread,
+                liquidity_source=liquidity_source,
+                oi_base=oi_base,
+                oi_provenance=oi_provenance,
             )
         )
 

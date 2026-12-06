@@ -110,6 +110,34 @@ def _exact_decimal_str(value: object) -> str | None:
     return None
 
 
+OBSERVED_QUOTE_SOURCE = "QUOTE_OBSERVED_ONLY"
+EXCHANGE_OI_PROVENANCE = "EXCHANGE_REPORTED_POINT_IN_TIME"
+
+
+def _observed_quote_spread(quote_values: Mapping) -> str | None:
+    spread = _parse_decimal(quote_values.get("spread"))
+    if spread is not None and spread >= 0:
+        return _exact_decimal_str(quote_values.get("spread"))
+    bid = _parse_decimal(quote_values.get("bidPrice"))
+    ask = _parse_decimal(quote_values.get("askPrice"))
+    if bid is not None and ask is not None and 0 < bid <= ask:
+        # Two bounded decimal strings can span both sides of the decimal point.
+        with localcontext(Context(prec=192)):
+            return format(ask - bid, "f")
+    return None
+
+
+def _observed_open_interest(card_context: Mapping) -> str | None:
+    oi = card_context.get("oi")
+    values = oi.get("values") if isinstance(oi, Mapping) else None
+    if isinstance(values, Mapping):
+        raw = values.get("openInterest")
+        oi_base = _parse_decimal(raw)
+        if oi_base is not None and oi_base >= 0:
+            return _exact_decimal_str(raw)
+    return None
+
+
 def format_tick_decimal(raw: str | Decimal | None, *, grouping: bool = True) -> str:
     """Format a decimal price/number preserving every fractional tick digit verbatim."""
     text = _exact_decimal_str(raw)
@@ -164,8 +192,11 @@ def format_analytical_decimal(
     else:
         quant, min_frac = Decimal("0.000001"), 4
 
-    with localcontext(Context(prec=80, rounding=ROUND_HALF_EVEN)):
-        q = abs_val.quantize(quant, rounding=ROUND_HALF_EVEN)
+    try:
+        with localcontext(Context(prec=80, rounding=ROUND_HALF_EVEN)):
+            q = abs_val.quantize(quant, rounding=ROUND_HALF_EVEN)
+    except InvalidOperation:
+        return unavailable
     if q == 0:
         if signed:
             return "+<0.000001" if dec > 0 else "−<0.000001"
@@ -370,6 +401,7 @@ class MarketStateView:
     price_source: str = "UNAVAILABLE"
     context_status: str = "UNAVAILABLE"
     missing_features: tuple[str, ...] = ()
+    oi_provenance: str = "UNAVAILABLE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -525,6 +557,8 @@ def _extract_market_state(
     mark_obs = card_ctx.get("mark") if isinstance(card_ctx.get("mark"), Mapping) else {}
     quote_vals = quote_obs.get("values") if isinstance(quote_obs.get("values"), Mapping) else {}
     mark_vals = mark_obs.get("values") if isinstance(mark_obs.get("values"), Mapping) else {}
+    no_setup_snapshot = card.get("market_status") == "NO_SETUP" and card.get("plan") is None
+    observed_spread = _observed_quote_spread(quote_vals) if no_setup_snapshot else None
     router_liq = router.get("liquidity")
     liquidity_source = "UNAVAILABLE"
 
@@ -540,9 +574,11 @@ def _extract_market_state(
     elif router_liq in ("NORMAL", "STRESS"):
         orderbook_label = "流动性正常 (Router V2)" if router_liq == "NORMAL" else "流动性承压 (STRESS)"
         liquidity_source = "ROUTER_V2"
-    elif quote_vals.get("bidPrice") is not None and quote_vals.get("askPrice") is not None:
+    elif observed_spread is not None or (
+        quote_vals.get("bidPrice") is not None and quote_vals.get("askPrice") is not None
+    ):
         orderbook_label = "盘口已采(流动性未证)" if depth_obs else "报价已采(流动性未证)"
-        liquidity_source = "QUOTE_OBSERVED_ONLY"
+        liquidity_source = OBSERVED_QUOTE_SOURCE
     else:
         orderbook_label = "未复核"
 
@@ -690,6 +726,12 @@ def _extract_market_state(
     else:
         quote_provenance = f"{origin} · {age_frag}"
 
+    oi_base = (_observed_open_interest(card_ctx) if no_setup_snapshot
+               else _exact_decimal_str(plan.get("open_interest_base")))
+    oi_provenance = "UNAVAILABLE"
+    if oi_base is not None:
+        oi_provenance = EXCHANGE_OI_PROVENANCE if no_setup_snapshot else "PLAN_SNAPSHOT"
+
     return MarketStateView(
         structure_label=structure_label,
         structure_color=structure_color,
@@ -712,13 +754,14 @@ def _extract_market_state(
         atr_lane=atr_lane,
         obstacle_levels=tuple(levels),
         first_obstacle_price=first_price,
-        oi_base=_exact_decimal_str(plan.get("open_interest_base")),
+        oi_base=oi_base,
         oi_delta_base=oi_delta,
-        spread_usdt=_exact_decimal_str(plan.get("spread_usdt")),
+        spread_usdt=observed_spread if no_setup_snapshot else _exact_decimal_str(plan.get("spread_usdt")),
         mark_price=obs_price,
         price_source=price_source,
         context_status=context_status,
         missing_features=missing_features,
+        oi_provenance=oi_provenance,
     )
 
 

@@ -1,3 +1,4 @@
+from hashlib import sha256
 import json
 import os
 import ssl
@@ -13,9 +14,11 @@ from loopback import running
 from quant_agent_bridge import cli as bridge_cli
 from quant_agent_bridge import feishu_sender
 from quant_agent_bridge.facade import AgentFacade, BridgeError
+from quant_agent_bridge.feishu_card import render_guardian_alert_card
 from quant_agent_bridge.feishu_sender import FeishuConfig, FeishuSender
 from quant_agent_bridge.outbox import DeliveryKey, Outbox
 from quant_core.model import digest
+from quant_core.position_guardian import PositionGuardian
 
 APP_SECRET = "fixture-secret-only"
 ACCESS_TOKEN = "t-fixture-token-only"
@@ -147,6 +150,64 @@ def test_delivery_ack_is_idempotent_with_zero_calls_on_resend(private_state, wri
     for secret in (APP_SECRET, ACCESS_TOKEN):
         assert secret not in text.out + text.err
         assert secret.encode() not in outbox.path.read_bytes()
+
+
+@pytest.fixture
+def critical_guardian_alert():
+    now = 1_735_689_720_000
+    alerts = PositionGuardian(universe_symbols=("BTCUSDT",)).evaluate(
+        now_ms=now, account=None, positions=(), open_orders=None,
+    ).alerts
+    alert, = (alert for alert in alerts if alert.severity == "CRITICAL")
+    return alert, now
+
+
+@pytest.mark.parametrize("receive_type,receive_id", [("open_id", "ou_fixture"), ("chat_id", "oc_placeholder_chat_id")])
+def test_guardian_delivery_uses_bound_receiver_and_durable_identity(
+    private_state, feishu_sender_tls, critical_guardian_alert, receive_type, receive_id,
+):
+    alert, now = critical_guardian_alert
+    with mock_feishu(feishu_sender_tls) as (url, calls):
+        path = config_file(private_state, base_url=url, receive_id_type=receive_type, receive_id=receive_id)
+        binding = dict(expected_receive_id=receive_id, expected_config_sha256=sha256(path.read_bytes()).hexdigest(),
+                       authorized=lambda: True, clock_ms=lambda: now)
+        for expected in ("SENT", "ALREADY_SENT"):
+            sender = FeishuSender(AgentFacade(private_state), config_path=path)
+            assert sender.send_guardian_alert(alert, **binding) == {
+                "alert_id": alert.alert_id, "status": expected, "delivery_status": "SENT",
+            }
+    assert len(calls) == 2
+    target, authorization, payload = calls[1]
+    assert target == f"/open-apis/im/v1/messages?receive_id_type={receive_type}"
+    assert authorization == "Bearer " + ACCESS_TOKEN
+    assert payload["receive_id"] == receive_id
+    rendered = render_guardian_alert_card(alert, include_private_levels=False)
+    key = DeliveryKey(alert.alert_id, receive_id, digest(rendered))
+    assert payload["uuid"] == key.provider_uuid()
+    assert Outbox(private_state).delivery_state(key) == "SENT"
+
+
+@pytest.mark.parametrize("receive_type,expected_id,config_pin,error", [
+    ("chat_id", "ou_other_fixture", True, "FEISHU_DESTINATION_MISMATCH"),
+    ("chat_id", "oc_placeholder_chat_id", False, "FEISHU_CONFIG_BINDING_CHANGED"),
+    ("user_id", "oc_placeholder_chat_id", True, "FEISHU_DESTINATION_MISMATCH"),
+])
+def test_guardian_rejects_mismatched_or_unbound_destinations(
+    private_state, critical_guardian_alert, receive_type, expected_id, config_pin, error, monkeypatch,
+):
+    alert, now = critical_guardian_alert
+    path = config_file(private_state, receive_id_type=receive_type, receive_id="oc_placeholder_chat_id")
+    pin = sha256(path.read_bytes()).hexdigest() if config_pin else "0" * 64
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("rejected Guardian destination must not perform a network request")
+
+    monkeypatch.setattr(feishu_sender, "post_json", forbidden)
+    sender = FeishuSender(AgentFacade(private_state), config_path=path)
+    with pytest.raises(BridgeError, match=error):
+        sender.send_guardian_alert(alert, expected_receive_id=expected_id, expected_config_sha256=pin,
+                                   authorized=lambda: True, clock_ms=lambda: now)
+    assert not (private_state / "bridge_outbox.sqlite").exists()
 
 
 @pytest.mark.parametrize("outcome", [

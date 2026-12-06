@@ -1,14 +1,18 @@
 """Plan optional personal advisories from an already published Radar scan."""
 
-import json
+from contextlib import suppress
 from dataclasses import replace
 from decimal import Decimal, DecimalException
+import json
+import os
+import sys
 
 from quant_agent_bridge.advisory_policy import AdvisoryEligibilityPolicyV1, AdvisoryMetadataV1
 from quant_agent_bridge.candidate_events import classify_candidate_events
 from quant_agent_bridge.context_reader import read_card_context
 from quant_core.collector import ORIGIN_GENUINE
-from quant_core.model import CARD, digest
+from quant_core.model import CARD, digest, encode
+from quant_core.opportunity_scoring_v2 import OpportunityCandidateV2, score_opportunities_v2
 from quant_core.opportunity_triage import TriageCandidateV2, select_cross_horizon_opportunities
 from quant_core.portfolio_risk import (
     ActiveAdvisoryReservationV1,
@@ -19,6 +23,8 @@ from quant_core.portfolio_risk import (
     reserve_portfolio_risk_batch,
 )
 from quant_core.regime_router_v2 import RegimeRouterV2
+from quant_core.regime_router_v3 import RegimeRouterV3
+from quant_core.regime_v3_shadow_telemetry import RegimeV3ShadowTelemetryRecorder, ShadowTelemetryConfig
 from quant_core.risk_v1 import filters
 from quant_core.strategy_contracts import StrategyContractError, StrategyEvaluationInput
 from quant_core.strategy_runtime import CausalAdapterInputProvider, discover_multi_horizon
@@ -83,6 +89,53 @@ def _candidate_card(candidate, control):
     }
 
 
+def _log_h3(message):
+    with suppress(OSError, ValueError):
+        print(message, file=sys.stderr, flush=True)
+
+
+def _observe_h3(inputs_by_symbol, candidates, *, cycle_ms):
+    """Log typed shadow results from the existing acquisition after authoritative planning."""
+    router_v3 = RegimeRouterV3()
+    recorder = RegimeV3ShadowTelemetryRecorder(ShadowTelemetryConfig(enabled=True), router_v3=router_v3)
+    snapshots = {}
+    candidate_symbols = {candidate.symbol for candidate, _ in candidates}
+    for symbol, inputs in inputs_by_symbol.items():
+        try:
+            _, record = recorder.observe_with_v2_passthrough(inputs)
+            _log_h3(record.to_canonical_json())
+            if symbol in candidate_symbols:
+                snapshots[symbol] = router_v3.route(inputs)
+        except Exception as exc:
+            _log_h3(encode({"h3_shadow_error": "REGIME_OBSERVATION", "error_type": type(exc).__name__}))
+
+    score_inputs = []
+    for candidate, card_id in candidates:
+        snapshot = snapshots.get(candidate.symbol)
+        if snapshot is None:
+            continue
+        try:
+            score_inputs.append(OpportunityCandidateV2(
+                candidate_id=card_id,
+                symbol=candidate.symbol,
+                strategy_id=candidate.strategy_id,
+                direction=candidate.direction,
+                horizon_lane=candidate.horizon_lane,
+                regime_snapshot=snapshot,
+                source_published_ms=cycle_ms,
+                entry_price=candidate.reference_price,
+                stop_price=candidate.invalidation_price,
+                target_price=candidate.staged_targets[0],
+                planned_hold_ms=candidate.expiry_ms - candidate.trigger_close_ms,
+                expiry_ms=candidate.expiry_ms,
+            ))
+        except StrategyContractError as exc:
+            _log_h3(encode({"h3_shadow_error": "SCORE_INPUT", "error_type": type(exc).__name__}))
+
+    batch = score_opportunities_v2(score_inputs, tick_ms=cycle_ms)
+    _log_h3(encode(batch.to_canonical_dict()))
+
+
 def plan_horizon_advisories(
     state, root, ledger, controls, source, *, policy, terms, account, tick, now_ms, max_events,
 ):
@@ -102,6 +155,8 @@ def plan_horizon_advisories(
     }
     router = RegimeRouterV2()
     router_states = {}
+    shadow_enabled = os.environ.get("QUANT_H3_PASSIVE_SHADOW") == "1"
+    shadow_inputs, shadow_candidates = {}, []
     for symbol, snap in generation.symbols.items():
         try:
             eval_input = StrategyEvaluationInput(
@@ -118,6 +173,8 @@ def plan_horizon_advisories(
                 context=snap.legacy_market.context,
             )
             routed = router.route(eval_input)
+            if shadow_enabled:
+                shadow_inputs[symbol] = eval_input
             router_states[symbol] = {
                 "direction": routed.state.direction.value,
                 "structure": routed.state.structure.value,
@@ -137,6 +194,8 @@ def plan_horizon_advisories(
         card = _candidate_card(candidate, by_symbol[candidate.symbol])
         context = control_context[candidate.symbol] | {"card_id": card["card_id"], "market_status": "WATCH"}
         candidates[card["card_id"]] = (card, context)
+        if shadow_enabled:
+            shadow_candidates.append((candidate, card["card_id"]))
         if candidate.horizon_lane.value in lane_counts:
             lane_counts[candidate.horizon_lane.value] += 1
         if candidate.symbol in symbol_horizon_candidates:
@@ -272,4 +331,9 @@ def plan_horizon_advisories(
         summary["standard_control_sizing_status"] = {
             item.candidate_id: item.sizing.reason_code for item in standard.items
         }
+    if shadow_enabled:
+        try:
+            _observe_h3(shadow_inputs, shadow_candidates, cycle_ms=generation.cycle_ms)
+        except Exception as exc:
+            _log_h3(encode({"h3_shadow_error": "SCORING_BATCH", "error_type": type(exc).__name__}))
     return summary, candidates, contexts, tuple(events)

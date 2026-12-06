@@ -23,7 +23,7 @@ from quant_core.engine_v1 import Engine
 from quant_core.event_bus import EventBus, EventBusPolicy
 from quant_core.fixtures import FixtureClock
 from quant_core.journal import Journal
-from quant_core.model import DEFAULT_POLICY
+from quant_core.model import DEFAULT_POLICY, encode
 from quant_core.monitoring_contracts import AccountContextV1
 from quant_core.opportunity_triage import OPPOSING_HORIZON_CONFLICT
 from quant_core.portfolio_risk import ActiveAdvisoryReservationV1, reconcile_active_advisory_reservations
@@ -151,6 +151,77 @@ def test_v13_publication_to_bound_personal_advisory_and_offline_research(private
              enforce_horizon_bounds=False, allow_synthetic_unpartitioned=True)
     assert modeled.replay_fidelity == "BAR_MODELED_REPLAY"
     assert bound["advisory_metadata"].economic_status == "UNVALIDATED"
+
+
+@pytest.mark.parametrize("shadow_case", ["empty", "nonempty", "scorer_failure"])
+def test_h3_passive_runtime_reuses_one_publication_and_preserves_authority(private_state, monkeypatch, capsys, shadow_case):
+    horizon = load_infra(monkeypatch, "horizon_advisory")
+    cadence = load_infra(monkeypatch, "cadence_policy")
+    clock = FixtureClock(TICK + 20_000)
+    symbols = ("BTCUSDT",)
+    budget = BudgetLedger(private_state / "market_evidence.sqlite", clock=clock, boot="h3-passive")
+    publication = collect(budget, offline_scope("S3_PLAN_A", clock, symbols), _TrendTransport(clock), origin=ORIGIN_FIXTURE)
+    now_ms = publication["as_of_ms"]
+    monkeypatch.setattr("quant_core.engine_v1.time.time_ns", lambda: now_ms * 1_000_000)
+    journal = Journal(private_state / "decision.sqlite", create=True, policy=DEFAULT_POLICY)
+    control = Engine(CausalAdapter(budget.path), journal).evaluate("BTCUSDT", scan=publication["scan"])
+    controls = [control]
+    control_bytes = encode(controls)
+    assemble_contexts(private_state, publication, controls, origin=ORIGIN_FIXTURE)
+    source = publication | {"publication_sha256": control["evaluation_receipt"]["source_publication_sha256"]}
+    root = radar_state_path(private_state)
+
+    acquired = []
+    acquire = CausalAdapterInputProvider.acquire
+
+    def counted(provider, **kwargs):
+        generation = acquire(provider, **kwargs)
+        acquired.append(generation)
+        return generation
+
+    monkeypatch.setattr(CausalAdapterInputProvider, "acquire", counted)
+    if shadow_case == "empty":
+        monkeypatch.setattr(horizon, "discover_multi_horizon", lambda generation: ())
+
+    def plan(name):
+        return horizon.plan_horizon_advisories(
+            private_state, root, cadence.TickLedger(root / f"{name}.sqlite"), controls, source,
+            policy=_owner(), terms={"BTCUSDT": (Decimal(3), Decimal("0.005"))},
+            account=None, tick=TICK, now_ms=now_ms, max_events=5,
+        )
+
+    monkeypatch.delenv("QUANT_H3_PASSIVE_SHADOW", raising=False)
+    with monkeypatch.context() as off:
+        def unexpected_shadow(*args, **kwargs):
+            pytest.fail("default-off runtime performed shadow work")
+        off.setattr(horizon, "_observe_h3", unexpected_shadow)
+        baseline = plan("baseline")
+    assert len(acquired) == 1 and capsys.readouterr().err == ""
+
+    monkeypatch.setenv("QUANT_H3_PASSIVE_SHADOW", "1")
+    if shadow_case == "scorer_failure":
+        def failed_scorer(*args, **kwargs):
+            raise RuntimeError("fixture sensitive detail")
+        monkeypatch.setattr(horizon, "score_opportunities_v2", failed_scorer)
+    observed = plan("observed")
+    assert observed == baseline
+    assert encode(controls) == control_bytes
+    assert len(acquired) == 2 and acquired[0].generation_id == acquired[1].generation_id
+
+    regime, batch = map(json.loads, capsys.readouterr().err.splitlines())
+    assert regime["schema_version"] == "QUANT_REGIME_V3_SHADOW_TELEMETRY_V1"
+    assert regime["symbol"] == "BTCUSDT"
+    v2 = baseline[0]["horizon_assessment"]["by_symbol"]["BTCUSDT"]["router_state"]
+    assert regime["v2"]["eligible_strategy_ids"] == v2["eligible_strategy_ids"]
+    assert regime["v2"]["direction"] == v2["direction"]
+    if shadow_case == "scorer_failure":
+        assert batch == {"h3_shadow_error": "SCORING_BATCH", "error_type": "RuntimeError"}
+    else:
+        assert batch["schema_version"] == "QUANT_OPPORTUNITY_SCORE_BATCH_V2"
+        assert batch["fixed_r_authority_preserved"] is True
+        assert bool(batch["results"]) is (shadow_case == "nonempty")
+        assert {result["candidate_id"] for result in batch["results"]} == set(baseline[1])
+        assert all(result["strategy_id"] != "B2_TREND_SETUP_V1" for result in batch["results"])
 
 
 def test_t2_f01_r2_unrelated_one_usdt_position_cannot_release_50_usdt_risk_and_490_usdt_notional():

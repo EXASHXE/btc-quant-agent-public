@@ -14,7 +14,7 @@ from threading import Thread
 
 import pytest
 
-from quant_agent_bridge import feishu_sender
+from quant_agent_bridge import feishu_sender, hermes_runs_client
 from quant_agent_bridge.analysis_card import (
     VOCABULARY,
     AnalysisCardError,
@@ -134,11 +134,13 @@ def wire(queue, *, fail_admit=False, replayed=False):
             record = {"status": current} if isinstance(current, str) else current
             self.respond(200, {"object": "hermes.run", "run_id": RUN, "session_id": "physical-tip-a"} | record)
 
-    server = Server(("127.0.0.1", 8642), Handler)
+    server = Server(("127.0.0.1", 0), Handler)
     worker = Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
     worker.start()
     try:
-        yield calls, statuses
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(hermes_runs_client, "PORT", server.server_port)
+            yield calls, statuses
     finally:
         server.shutdown()
         server.server_close()
