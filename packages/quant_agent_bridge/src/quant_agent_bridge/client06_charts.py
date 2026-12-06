@@ -21,8 +21,15 @@ def signed_bars(rows, *, symmetric=False):
         lo, hi = -edge, edge
     else:
         lo, hi = min(Decimal(0), *values), max(Decimal(0), *values)
+    # Leave breathing room at both price-axis endpoints, including zero.
+    # Exit scenario charts retain their published symmetric scale.
+    if not symmetric:
+        with localcontext() as ctx:
+            ctx.prec = 240
+            inset = (hi - lo) * Decimal("0.10") or Decimal(1)
+            lo, hi = lo - inset, hi + inset
     return chart({
-        "type": "bar", "direction": "horizontal", "xField": "value", "yField": "level",
+        "type": "bar", "stack": not symmetric, "direction": "horizontal", "xField": "value", "yField": "level",
         "seriesField": "role",
         "data": {"values": [{"level": label, "value": float(value), "role": role}
                             for label, value, role in rows]},

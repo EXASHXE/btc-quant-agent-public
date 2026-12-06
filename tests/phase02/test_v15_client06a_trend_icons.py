@@ -98,14 +98,11 @@ def _custom_icons(payload):
     return [node for node in _payloads(payload) if node.get("tag") == "custom_icon"]
 
 
-def _assert_direction_row(card, label, key):
-    assert "icon" not in card["header"]
-    assert card["header"]["title"]["content"].endswith(f" · {label}")
-    cell = card["body"]["elements"][0]["columns"][0]
-    assert cell["background_style"] == "bg-white"
-    assert cell["elements"][0]["content"] == f"**{label}**"
-    assert _custom_icons(card) == [cell["elements"][0]["icon"]] == [{"tag": "custom_icon", "img_key": key}]
-    assert not any(node.get("token") in ("arrow-up_outlined", "arrow-down_outlined") for node in _payloads(card))
+def _assert_direction_header(card, label, key):
+    assert card["header"]["title"]["content"].endswith(f" {label}")
+    assert _custom_icons(card) == [card["header"]["icon"]] == [{"tag": "custom_icon", "img_key": key}]
+    assert not any(node.get("background_style") == "bg-white" for node in _payloads(card))
+    assert not any(node.get("content") == f"**{label}**" for node in _payloads(card))
     _assert_native(card)
 
 
@@ -116,9 +113,9 @@ def test_actual_renderer_long_short_watch_and_overview(resources):
         original = deepcopy(source)
         composed = render_opportunity_candidate(source, client05=True, now_ms=PLAN)
         view = composed["view"]
-        _assert_direction_row(composed["card_unified"], label, key)
+        _assert_direction_header(composed["card_unified"], label, key)
         case = render_opportunity(view, source, action=_bind("candidate", source["card_id"], source["symbol"]))
-        _assert_direction_row(case, label, key)
+        _assert_direction_header(case, label, key)
         assert source == original and view.direction == direction
         cases[f"{direction.lower()}_qualified_simulation"] = case
 
@@ -130,7 +127,7 @@ def test_actual_renderer_long_short_watch_and_overview(resources):
     cases["pre_trigger_watch"] = render_opportunity(
         view, source, action=_bind("candidate", source["card_id"], source["symbol"]), ai_state="NO_EVENT",
     )
-    _assert_direction_row(cases["pre_trigger_watch"], "做空", SHORT_KEY)
+    _assert_direction_header(cases["pre_trigger_watch"], "做空", SHORT_KEY)
 
     market = _overview_cards(mixed=True)
     directions = {"BTCUSDT": "LONG", "ETHUSDT": "SHORT", "SOLUSDT": "LONG", "LINKUSDT": "SHORT"}
@@ -141,10 +138,13 @@ def test_actual_renderer_long_short_watch_and_overview(resources):
     rows = {row.symbol: row for row in overview.rows}
     assert {symbol: rows[symbol].direction for symbol in directions} == directions
     assert _custom_icons(rendered) == [{"tag": "custom_icon", "img_key": key} for key in (SHORT_KEY, LONG_KEY)]
-    for node in _payloads(rendered):
-        if node.get("background_style") == "bg-white":
-            content = node["elements"][0]["content"]
-            assert "候选观察" in content and "做空" in content or "行情侧达标" in content and "做多" in content
+    for row in rendered["body"]["elements"]:
+        if row["tag"] == "column_set":
+            for index, col in enumerate(row["columns"]):
+                for node in col["elements"]:
+                    if node.get("icon", {}).get("tag") == "custom_icon":
+                        assert index == 0 and node["content"].startswith(("**ETH**", "**SOL**"))
+    assert "bg-white" not in str(rendered)
     _assert_native(rendered)
     cases["overview_directional"] = rendered
     _export("client06a_custom_NON_SENDABLE.json", cases)
@@ -176,7 +176,7 @@ def test_unprovisioned_or_malformed_resource_uses_legacy_opportunity_arrow(monke
     source = _illustration()
     card = render_opportunity(build_unified_opportunity_view(source, now_ms=PLAN), source)
     assert not _custom_icons(card)
-    assert card["header"]["icon"] == {"tag": "standard_icon", "token": "arrow-up_outlined"}
+    assert card["header"]["icon"] == {"tag": "standard_icon", "token": "arrow-up_outlined", "color": "cus-5"}
 
 
 def test_resource_mapping_is_independent_and_rejects_duplicate_keys(monkeypatch, resources):
@@ -185,7 +185,8 @@ def test_resource_mapping_is_independent_and_rejects_duplicate_keys(monkeypatch,
     }
     assert trend_icon("SHORT", "WATCH") == {"tag": "custom_icon", "img_key": SHORT_KEY}
     monkeypatch.delenv(LONG_ENV)
-    assert trend_icon("LONG", "WATCH") is None
+    assert trend_icon("LONG", "WATCH")["token"] == "arrow-up_outlined"
     assert trend_icon("SHORT", "WATCH") == {"tag": "custom_icon", "img_key": SHORT_KEY}
     monkeypatch.setenv(LONG_ENV, SHORT_KEY)
-    assert trend_icon("LONG", "EXECUTABLE") is trend_icon("SHORT", "WATCH") is None
+    assert trend_icon("LONG", "EXECUTABLE")["token"] == "arrow-up_outlined"
+    assert trend_icon("SHORT", "WATCH")["token"] == "arrow-down_outlined"

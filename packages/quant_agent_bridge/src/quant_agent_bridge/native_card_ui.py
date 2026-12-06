@@ -6,7 +6,7 @@ from decimal import Decimal
 from fractions import Fraction
 from itertools import product
 
-from .feishu_card import _v4_collapsible, _v4_md, _v5_card, _v5_columns
+from .feishu_card import _v4_collapsible, _v4_md, _v5_card
 
 # Feishu card color enumeration: custom colors live under config.style.color.
 _PALETTE = {
@@ -25,6 +25,7 @@ _PALETTE = {
     "slice_3": ("cus-12", "rgba(227,243,233,1)", "rgba(106,166,129,1)"),
     "bar_text": ("cus-13", "rgba(23,61,41,1)", "rgba(232,251,237,1)"),
     "bar_text_light_fill": ("cus-14", "rgba(23,61,41,1)", "rgba(16,39,25,1)"),
+    "border": ("cus-15", "rgba(215,224,235,1)", "rgba(68,82,101,1)"),
 }
 _ACCENTS = {"stop": "stop_bg", "gain": "gain_bg", "warn": "warn_bg"}
 _ICONS = {
@@ -38,15 +39,21 @@ _ICONS = {
     "audit": "list-check_outlined",
     "ai": "robot_outlined",
     "inspect": "card-search_outlined",
+    "watch": "preview_outlined",
+    "activity": "signal_outlined",
+    "track": "collection_outlined",
+    "refresh": "refresh_outlined",
 }
-TREND_ICON_SURFACE = "bg-white"
-_TREND_IMAGE_ENV = {
-    "LONG": "QUANT_FEISHU_TREND_LONG_IMAGE_KEY",
-    "SHORT": "QUANT_FEISHU_TREND_SHORT_IMAGE_KEY",
+_IMAGE_ENV = {
+    "long": "QUANT_FEISHU_TREND_LONG_IMAGE_KEY",
+    "short": "QUANT_FEISHU_TREND_SHORT_IMAGE_KEY",
+    "ai": "QUANT_FEISHU_BRAIN_IMAGE_KEY",
+    "market": "QUANT_FEISHU_CHART_CANDLESTICK_IMAGE_KEY",
+    "activity": "QUANT_FEISHU_ACTIVITY_IMAGE_KEY",
 }
-# Check the shape of opaque Feishu image keys locally. Only Feishu can
-# verify that a resource exists and belongs to the sending application.
-_TREND_IMAGE_KEY = re.compile(r"img_(?:v[0-9]+_)?[A-Za-z0-9][A-Za-z0-9_-]{23,127}")
+# Feishu validates image existence and application ownership at delivery.
+_IMAGE_KEY = re.compile(r"img_(?:v[0-9]+_)?[A-Za-z0-9][A-Za-z0-9_-]{23,127}")
+_TAG_COLORS = {"gain": "green", "warn": "orange", "stop": "red", "secondary": "neutral"}
 
 
 def color_token(role):
@@ -57,7 +64,12 @@ def colored(text, role):
     return f"<font color='{color_token(role)}'>{text}</font>"
 
 
-def semantic_icon(name, role=None):
+def semantic_icon(name, role=None, *, custom=True):
+    if custom and name in _IMAGE_ENV:
+        keys = [os.getenv(setting, "") for setting in _IMAGE_ENV.values()]
+        key = os.getenv(_IMAGE_ENV[name], "")
+        if _IMAGE_KEY.fullmatch(key) and keys.count(key) == 1:
+            return {"tag": "custom_icon", "img_key": key}
     icon = {"tag": "standard_icon", "token": _ICONS[name]}
     if role:
         icon["color"] = color_token(role)
@@ -65,21 +77,24 @@ def semantic_icon(name, role=None):
 
 
 def trend_icon(direction, status):
-    if status not in ("EXECUTABLE", "WATCH") or direction not in _TREND_IMAGE_ENV:
+    if status not in ("EXECUTABLE", "WATCH") or direction not in ("LONG", "SHORT"):
         return None
-    keys = {side: os.getenv(setting, "") for side, setting in _TREND_IMAGE_ENV.items()}
-    key = keys[direction]
-    if keys["LONG"] == keys["SHORT"] or not _TREND_IMAGE_KEY.fullmatch(key):
-        return None
-    return {"tag": "custom_icon", "img_key": key}
+    return semantic_icon(direction.lower(), "gain" if direction == "LONG" else "stop")
 
 
-def header(title, subtitle=None, *, template="blue", icon=None):
-    result = {"template": template, "title": {"tag": "plain_text", "content": title}}
+def header(title, subtitle=None, *, template="blue", icon=None, status=None):
+    result = {"template": template, "padding": "8px 12px",
+              "title": {"tag": "plain_text", "content": title}}
     if subtitle:
         result["subtitle"] = {"tag": "plain_text", "content": subtitle}
     if icon:
-        result["icon"] = semantic_icon(icon)
+        result["icon"] = semantic_icon(icon) if isinstance(icon, str) else icon
+    if status:
+        role, label = status
+        result["text_tag_list"] = [
+            {"tag": "text_tag", "text": {"tag": "plain_text", "content": label},
+             "color": _TAG_COLORS[role]},
+        ]
     return result
 
 
@@ -93,7 +108,7 @@ def native_card(title, elements):
 
 
 def caption(text, *, icon=None, role=None):
-    item = _v4_md(text, text_size="notation")
+    item = {"tag": "markdown", "content": text, "text_size": "notation"}
     if icon:
         item["icon"] = semantic_icon(icon, role)
     return item
@@ -106,13 +121,16 @@ def section_header(title, icon, role="primary"):
 
 
 def row(*cells, weights=None, align=()):
-    result = _v5_columns(tuple(cells), weights=weights or (1,) * len(cells))
+    columns = [
+        {"tag": "column", "width": "weighted", "weight": weight, "elements": [caption(text)]}
+        for text, weight in zip(cells, weights or (1,) * len(cells), strict=True)
+    ]
     for index in align:
-        result["columns"][index]["elements"][0]["text_align"] = "right"
-    return result
+        columns[index]["elements"][0]["text_align"] = "right"
+    return {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "6px", "columns": columns}
 
 
-def metric_tile(label, value, role="primary", *, icon=None, value_size="heading-2"):
+def metric_tile(label, value, role="primary", *, icon=None, value_size="heading-2", detail=None):
     column = {
         "tag": "column", "width": "weighted", "weight": 1, "vertical_align": "top",
         "background_style": color_token(_ACCENTS.get(role, "neutral")),
@@ -122,6 +140,8 @@ def metric_tile(label, value, role="primary", *, icon=None, value_size="heading-
             _v4_md(colored(f"**{value}**", role), text_size=value_size),
         ],
     }
+    if detail:
+        column["elements"].append(caption(colored(detail, "secondary")))
     return column
 
 
@@ -157,6 +177,8 @@ def panel(title, key, *elements, icon):
     result = _v4_collapsible(title, content, element_id=key)
     result["padding"] = "4px 6px 4px 6px"
     result["header"]["padding"] = "2px 0px 2px 4px"
+    result["vertical_spacing"] = "4px"
+    result["border"]["color"] = color_token("border")
     return result
 
 

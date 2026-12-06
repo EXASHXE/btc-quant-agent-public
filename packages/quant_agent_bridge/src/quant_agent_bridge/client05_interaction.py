@@ -27,11 +27,12 @@ from .event_advisory import (
     advisory_prompt_v2,
     build_authoritative_numbers,
     estimate_tokens,
+    is_watch_advisory_eligible_assessment,
     route_advisory_tier,
     validate_event_advisory_v2,
     verify_advisory_v2,
 )
-from .event_llm_gate import _bound_assessment
+from .event_llm_gate import _assessment_identity_bound, _bound_assessment
 from .facade import BridgeError, card_evidence, positive_timestamp
 from .feishu_card import review_action_id
 from .market_review import market_review_request, verify_market_review
@@ -208,7 +209,7 @@ class Client05Interaction:
         selected = symbol if symbol in view.configured_symbols else view.configured_symbols[0]
         now = self.clock_ms()
         historical = view.as_of_ms is None or now - view.as_of_ms > SUMMARY_MAX_AGE_MS
-        state = "NO_EVENT"
+        state = "UNAVAILABLE" if self.market_backend is None or not self.policy.enabled else "UNKNOWN"
         notice = "历史快照 · 尚无更新发布" if historical else None
         if surface == "overview" and action != "inspect":
             revision = overview_binding(view)
@@ -304,7 +305,7 @@ class Client05Interaction:
             return render_skip_confirmation(buttons)
         assessment, advisory, public = self.interaction.watchlist.details(card)
         event = self._event(card, context)
-        state = "NO_EVENT" if event is None else "AVAILABLE"
+        state = None
         if action in ("track", "skip"):
             request = {"action": action, "episode_id": episode_id}
             if action == "skip":
@@ -313,23 +314,34 @@ class Client05Interaction:
             notice = "已关注" if action == "track" else "已跳过 · " + request["note"]
         else:
             notice = None
+        eligibility = self._candidate_eligibility(event, card, assessment, now)
+        if not self.policy.enabled:
+            eligibility = "UNAVAILABLE"
         if action in ("fast", "deep"):
             state, result = self._candidate_job(value["action_id"], action, event, card, context, assessment)
+            if state == "POLICY_SKIP" and eligibility == "UNAVAILABLE":
+                state = "UNAVAILABLE"
             advisory = validate_event_advisory_v2(result) if state == "COMPLETE" else None
             public = state == "COMPLETE"
-        elif public and advisory is not None:
-            state = "COMPLETE"
         if public and advisory is not None and event is not None and advisory.verification_status == "VERIFIED":
             view = build_unified_opportunity_view(
                 card, market_context=context, event=event, advisory=advisory, now_ms=now,
                 revision=value["revision"], stale_advisory_policy="FALLBACK",
             )
-            if view.advisory.state != "VERIFIED":
-                state = "POLICY_SKIP"
+            if view.advisory.state != "VERIFIED" and state == "COMPLETE":
+                state = "STALE"
         else:
             state = "FAILED" if state == "COMPLETE" else state
+        watch_eligibility = None
+        if event is not None and event.market_status == "WATCH":
+            bound = _assessment_identity_bound(assessment, event)
+            if bound is not None:
+                watch_eligibility = ("AVAILABLE" if is_watch_advisory_eligible_assessment(
+                    bound, event=event, card=card,
+                ) else "INELIGIBLE")
         return render_opportunity(view, card, action=buttons, ai_state=state, notice=notice,
-                                  pending_action=action if state == "PENDING" else None)
+                                  pending_action=action if state == "PENDING" else None,
+                                  manual_eligibility=eligibility, watch_eligibility=watch_eligibility)
 
     @staticmethod
     def _projection(card, context, **options):
@@ -350,7 +362,7 @@ class Client05Interaction:
 
     def _market_job(self, origin, snapshot, surface, as_of, facts):
         if self.market_backend is None:
-            return "POLICY_SKIP", None
+            return "UNAVAILABLE", None
         request = market_review_request(snapshot, scope=surface, as_of_ms=as_of, facts=facts)
         tier = "FAST" if surface == "overview" else "STRONG"
         model = self.policy.model_for_tier(tier)
@@ -361,16 +373,23 @@ class Client05Interaction:
         )
         return state, (result["thesis"], result["limitation"]) if result else None
 
+    def _candidate_eligibility(self, event, card, assessment, now):
+        if self.candidate_backend is None:
+            return "UNAVAILABLE"
+        if event is None:
+            return "NO_EVENT"
+        if (not _bound_assessment(assessment, event, card=card)
+                or now >= utc_milliseconds(event.tick_utc) + self.policy.max_event_age_seconds * 1000):
+            return "INELIGIBLE"
+        routed_tier, _ = route_advisory_tier(event, card=card, assessment=assessment, now_ms=now)
+        return "INELIGIBLE" if routed_tier == "ZERO" else "AVAILABLE"
+
     def _candidate_job(self, action_id, action, event, card, context, assessment):
         if event is None:
             return "NO_EVENT", None
-        now = self.clock_ms()
-        if (self.candidate_backend is None or not _bound_assessment(assessment, event, card=card)
-                or now >= utc_milliseconds(event.tick_utc) + self.policy.max_event_age_seconds * 1000):
-            return "POLICY_SKIP", None
-        routed_tier, _ = route_advisory_tier(event, card=card, assessment=assessment, now_ms=now)
+        eligibility = self._candidate_eligibility(event, card, assessment, self.clock_ms())
         tier = "FAST" if action == "fast" else "STRONG"
-        if routed_tier == "ZERO" or (event.market_status == "WATCH" and tier != "FAST"):
+        if eligibility != "AVAILABLE" or (event.market_status == "WATCH" and tier != "FAST"):
             return "POLICY_SKIP", None
         model = self.policy.model_for_tier(tier)
         account = LockedAccountContextProvider().read()

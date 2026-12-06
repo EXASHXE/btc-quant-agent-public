@@ -29,6 +29,7 @@ from quant_core.position_guardian import PositionGuardian
 # This is a narrow allowlist for the features we emit. It is not an API emulator.
 COMPONENT_FIELDS = {
     "plain_text": {"content"},
+    "text_tag": {"text", "color"},
     "markdown": {"content", "text_size", "text_align", "icon", "margin"},
     "hr": {"margin"},
     "column_set": {"flex_mode", "horizontal_spacing", "columns"},
@@ -36,7 +37,7 @@ COMPONENT_FIELDS = {
     "collapsible_panel": {"expanded", "padding", "vertical_spacing", "border", "header", "elements", "element_id"},
     "standard_icon": {"token", "color", "size"},
     "custom_icon": {"img_key"},
-    "button": {"text", "type", "width", "behaviors", "disabled"},
+    "button": {"text", "type", "width", "behaviors", "disabled", "size", "icon"},
     "select_static": {"placeholder", "initial_option", "width", "options", "behaviors", "disabled"},
     "chart": {"aspect_ratio", "preview", "chart_spec"},
 }
@@ -48,7 +49,7 @@ def _assert_native(card):
     assert set(card["config"]) == {"update_multi", "style"}
     assert card["config"]["update_multi"] is True
     assert set(card["config"]["style"]) == {"color"}
-    assert set(card["header"]) <= {"title", "subtitle", "icon", "template"}
+    assert set(card["header"]) <= {"title", "subtitle", "icon", "template", "padding", "text_tag_list"}
     assert set(card["body"]) == {"direction", "padding", "vertical_spacing", "elements"}
     colors = card["config"]["style"]["color"]
     for token, themes in colors.items():
@@ -71,6 +72,14 @@ def _assert_native(card):
                                           "icon_position", "icon_expanded_angle"}
             assert set(node["border"]) == {"color", "corner_radius"}
             ids.append(node["element_id"])
+        if tag == "text_tag":
+            assert node["color"] in {"green", "orange", "red", "neutral"}
+            continue
+        if tag in {"button", "select_static"}:
+            if node.get("disabled"):
+                assert "behaviors" not in node
+            else:
+                assert [item["type"] for item in node["behaviors"]] == ["callback"]
         for color in (node.get("color"), node.get("background_style"),
                       *re.findall(r"<font color='(cus-\d+)'>", node.get("content", ""))):
             if color is not None:
@@ -90,15 +99,17 @@ def test_opportunity_native_shapes_and_verified_values():
     for card, token in ((long, "arrow-up_outlined"), (short, "arrow-down_outlined")):
         _assert_native(card)
         assert card["header"]["icon"]["token"] == token
-        assert len(card["header"]["subtitle"]["content"]) <= 12
+        assert card["header"]["subtitle"]["content"] == "趋势回踩 · 日内 / 持仓上限 6h"
+        assert card["header"]["text_tag_list"][0]["text"]["content"] == "行情侧达标"
         compact = _text(card, expanded=False)
-        assert all(item in compact for item in ("模拟行情", "UTC+8", "信号到期", "持仓上限 6h"))
-        assert all(item in compact for item in ("方向冲突", "止损/ATR", "TP1 净 R"))
+        assert all(item in compact for item in ("模拟行情", "UTC+8", "到期", "持仓上限 6h"))
+        assert all(item in compact for item in ("方向冲突", "止损/ATR", "TP1 目标价"))
         assert "演示口径" not in compact and "资金费计压力成本" not in compact
-        assert {"track", "fast", "skip_menu", "deep"} == set(_buttons(card))
-        fast = next(item for item in _payloads(card) if item.get("tag") == "button" and
-                    item["behaviors"][0]["value"]["action"] == "fast")
-        assert fast["type"] == "primary"
+        assert not _buttons(card)
+        controls = [item for item in _payloads(card) if item.get("tag") == "button"]
+        assert [item["text"]["content"] for item in controls] == ["关注", "AI研判", "跳过", "深度研判"]
+        assert all(item["disabled"] for item in controls)
+        assert controls[1]["type"] == "primary_filled"
         tiles = {item["background_style"]: item for item in _payloads(card) if "background_style" in item}
         assert tiles[color_token("stop_bg")]["elements"][0]["icon"]["token"] == "safe-pass_outlined"
         assert tiles[color_token("gain_bg")]["elements"][0]["icon"]["token"] == "okr_outlined"
@@ -165,7 +176,10 @@ def test_dynamic_overview_controls_and_column_alignment(monkeypatch):
         select, = (item for item in _payloads(card) if item.get("tag") == "select_static")
         assert [option["value"] for option in select["options"]] == list(view.configured_symbols)
         assert select["initial_option"] == selected
-        assert set(_buttons(card)) == {"select", "inspect", "market_ai", "refresh"}
+        assert not _buttons(card) and select["disabled"]
+        live = render_overview(replace(view, evidence_lane="GENUINE"), selected=selected,
+                               action=_bind("overview", overview_binding(view), selected))
+        assert set(_buttons(live)) == {"select", "inspect", "market_ai", "refresh"}
         market_header = next(node for node in card["body"]["elements"] if node.get("tag") == "column_set"
                              and "现价 / 费率" in str(node))
         assert market_header["columns"][1]["elements"][0]["text_align"] == "right"

@@ -510,6 +510,7 @@ def test_callback_native_result_routes_repeat_revision_and_notes(private_state, 
         interaction.watchlist.retain_details(candidate, assessment=assessment)
         tracked = click(cand("track"))
         assert "已关注" in _text(tracked)
+        assert "自动前置 · 结构符合 FAST" in _text(tracked) and "已完成" not in _text(tracked)
         assert click(cand("track")) == tracked
         skip = click(cand("skip_menu"))
         skip_buttons = [el["value"] for el in _payloads(skip) if el.get("type") == "callback"]

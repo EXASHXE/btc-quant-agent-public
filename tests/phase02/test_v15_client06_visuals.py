@@ -71,13 +71,13 @@ def test_geometry_outside_mark_close_levels_and_invalid_or_unpublished_plan():
     chart, = _charts(_panel(shown, "strategy_details"))
     rows = chart["chart_spec"]["data"]["values"]
     assert rows[-1] == {"level": "标记价", "value": 2178.0, "role": "mark"}
-    assert chart["chart_spec"]["axes"][0]["max"] == 2178
+    assert chart["chart_spec"]["axes"][0]["max"] > 2178
     assert {"入场下沿", "参考价", "入场上沿"} <= {row["level"] for row in rows}
     assert "43499.9999999" in _text(shown) and "43500.0000001" in _text(shown)
     source["plan"]["hard_stop"] = "43501"
     invalid = _render_scenario(source)
     assert not _charts(invalid)
-    assert "价位缺失、相互冲突或超出绘图精度" in _text(invalid)
+    assert "计划价位图暂不可用" in _text(invalid)
     source["plan"] = None
     source["market_status"] = "WATCH"
     assert not _charts(_render_scenario(source))
@@ -99,7 +99,8 @@ def test_net_scenario_scale_and_zero():
     assert all(value in _text(shown) for value in ("+0.125", "+0.055", "+0.98", "+1.70", "+1.63"))
     assert scenario_chart([("closed", D(0), D(0))])["chart_spec"]["data"]["values"][0]["role"] == "neutral"
     source["plan"]["illustrative_cost_r"] = "0.08"  # contradicts published net target R
-    assert not _charts(_panel(shown, "source_audit"))
+    assert _charts(_panel(shown, "source_audit")) == [chart]
+    assert not any(node.get("element_id") == "exit_scenarios" for node in shown["body"]["elements"])
     assert "exit_scenarios" not in json.dumps(_render_scenario(source))
     source["plan"].pop("illustrative_cost_r")
     assert "exit_scenarios" not in json.dumps(_render_scenario(source))
@@ -151,7 +152,9 @@ def test_inspection_history_causal_cut_and_source_agreement():
     assert [p["time"] for p in points] == ["12:00", "16:00", "20:00", "00:00", "04:00", "08:00"]
     assert "模拟行情" in _text(native, expanded=False) and "4H 收盘价" not in _text(native, expanded=False)
     assert "成交K线" in _panel(native, "market_details")["elements"][0]["content"]
-    assert set(_buttons(native)) == {"refresh", "inspection_ai"}
+    assert not _buttons(native)
+    live = render_inspection(replace(view, evidence_lane="GENUINE"), card, history=series, action=binder)
+    assert set(_buttons(live)) == {"refresh", "inspection_ai"}
     _assert_native(native)
     missing = render_inspection(view, card, action=binder)
     assert not _charts(missing)
