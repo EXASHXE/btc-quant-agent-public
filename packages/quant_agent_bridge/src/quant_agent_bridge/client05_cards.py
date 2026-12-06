@@ -188,6 +188,7 @@ def render_overview(view, *, action=None, selected=None, ai_state="NO_EVENT", re
     body.append(ui.caption(summary))
 
     market_rows = []
+    market_icons = []
     uncovered = {}
     for item in view.rows:
         symbol = item.symbol.removesuffix("USDT")
@@ -213,8 +214,17 @@ def render_overview(view, *, action=None, selected=None, ai_state="NO_EVENT", re
             (f"**{price}**" if price else "—") + f"<br>{fee}",
             status + (f"<br>{ui.colored(status_detail, 'secondary')}" if status_detail else ""),
         ))
-    body.extend(ui.compact_market_table(("币种", "现价 / 费率", "状态"), market_rows,
-                                     weights=(4, 4, 3), align=(1, 2), separators=True))
+        market_icons.append(ui.trend_icon(item.direction, item.disposition))
+    market_table = list(ui.compact_market_table(
+        ("币种", "现价 / 费率", "状态"), market_rows, weights=(4, 4, 3), align=(1, 2), separators=True,
+    ))
+    data_rows = (node for node in market_table[1:] if node["tag"] == "column_set")
+    for row, icon in zip(data_rows, market_icons, strict=True):
+        if icon:
+            cell = row["columns"][2]
+            cell["background_style"] = ui.TREND_ICON_SURFACE
+            cell["elements"][0]["icon"] = icon
+    body.extend(market_table)
     if uncovered:
         body.append(ui.caption("<br>".join(f"{_state(state)} · {_t('、'.join(names))}"
                                            for state, names in uncovered.items())))
@@ -402,10 +412,12 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
     direction = {"LONG": "做多", "SHORT": "做空"}.get(view.direction)
     simulation = view.evidence_lane == "SYNTHETIC"
     strategy = screen or ("趋势策略" if view.strategy_id == B2_STRATEGY else "策略机会")
-    direction_icon = {"LONG": "long", "SHORT": "short"}.get(view.direction)
+    show_direction = direction is not None and status in ("EXECUTABLE", "WATCH") and not view.is_terminal
+    trend = ui.trend_icon(view.direction, status) if show_direction else None
+    fallback = view.direction.lower() if show_direction and trend is None else None
     title = ui.header(f"{view.symbol} · {direction}" if direction else view.symbol, strategy,
                    template={"LONG": "green", "SHORT": "red"}.get(view.direction, "blue"),
-                   icon=direction_icon)
+                   icon=fallback)
     plan = card.get("plan") or {}
     conditions = card.get("policy") or {}
     hold = (plan.get("funding") or {}).get("holding_horizon_hours", conditions.get("holding_hours"))
@@ -414,6 +426,12 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
         status_line += f" · **{SIMULATION}**"
     stamp = f"{_time(view.evaluated_ms)} UTC+8" if view.evaluated_ms else "评估时间缺失"
     body = [ui.caption(f"{status_line} · {stamp}")]
+    if trend:
+        trend_row = ui.row(f"**{direction}**")
+        cell = trend_row["columns"][0]
+        cell["background_style"] = ui.TREND_ICON_SURFACE
+        cell["elements"][0].update(text_size="normal", icon=trend)
+        body.insert(0, trend_row)
     timing = []
     if view.expires_at_ms:
         timing.append(f"信号到期 {_time(view.expires_at_ms)}")

@@ -1,5 +1,7 @@
 """Shared Feishu JSON 2.0 presentation for CLIENT-05 and Guardian."""
 
+import os
+import re
 from decimal import Decimal
 from fractions import Fraction
 from itertools import product
@@ -37,6 +39,14 @@ _ICONS = {
     "ai": "robot_outlined",
     "inspect": "card-search_outlined",
 }
+TREND_ICON_SURFACE = "bg-white"
+_TREND_IMAGE_ENV = {
+    "LONG": "QUANT_FEISHU_TREND_LONG_IMAGE_KEY",
+    "SHORT": "QUANT_FEISHU_TREND_SHORT_IMAGE_KEY",
+}
+# Check the shape of opaque Feishu image keys locally. Only Feishu can
+# verify that a resource exists and belongs to the sending application.
+_TREND_IMAGE_KEY = re.compile(r"img_(?:v[0-9]+_)?[A-Za-z0-9][A-Za-z0-9_-]{23,127}")
 
 
 def color_token(role):
@@ -52,6 +62,16 @@ def semantic_icon(name, role=None):
     if role:
         icon["color"] = color_token(role)
     return icon
+
+
+def trend_icon(direction, status):
+    if status not in ("EXECUTABLE", "WATCH") or direction not in _TREND_IMAGE_ENV:
+        return None
+    keys = {side: os.getenv(setting, "") for side, setting in _TREND_IMAGE_ENV.items()}
+    key = keys[direction]
+    if keys["LONG"] == keys["SHORT"] or not _TREND_IMAGE_KEY.fullmatch(key):
+        return None
+    return {"tag": "custom_icon", "img_key": key}
 
 
 def header(title, subtitle=None, *, template="blue", icon=None):

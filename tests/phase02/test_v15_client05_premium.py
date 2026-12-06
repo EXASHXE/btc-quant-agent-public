@@ -35,6 +35,7 @@ COMPONENT_FIELDS = {
     "column": {"width", "weight", "background_style", "vertical_align", "padding", "vertical_spacing", "elements"},
     "collapsible_panel": {"expanded", "padding", "vertical_spacing", "border", "header", "elements", "element_id"},
     "standard_icon": {"token", "color", "size"},
+    "custom_icon": {"img_key"},
     "button": {"text", "type", "width", "behaviors", "disabled"},
     "select_static": {"placeholder", "initial_option", "width", "options", "behaviors", "disabled"},
     "chart": {"aspect_ratio", "preview", "chart_spec"},
@@ -73,7 +74,7 @@ def _assert_native(card):
         for color in (node.get("color"), node.get("background_style"),
                       *re.findall(r"<font color='(cus-\d+)'>", node.get("content", ""))):
             if color is not None:
-                assert color in colors
+                assert color in colors or color == node.get("background_style") == "bg-white"
     assert len(ids) == len(set(ids)) and all(re.fullmatch(r"[a-zA-Z]\w{0,19}", key) for key in ids)
 
 
