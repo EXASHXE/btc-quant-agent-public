@@ -143,7 +143,7 @@ def _illustration(direction="LONG"):
     return _with_observations(card, "43503.00", "0.00005", "115032.68", "0.10")
 
 
-def _b2_model(direction):
+def _b2_model(direction, policy=DEFAULT_POLICY):
     card = _illustration(direction)
     plan, sign = card["plan"], 1 if direction == "LONG" else -1
     best = D(43498) if sign == 1 else D(43502)
@@ -178,7 +178,7 @@ def _b2_model(direction):
         "hard_stop_unrounded": plan["hard_stop"],
         "obstacles": {"first": {"frame": "4h", "price": "46100" if sign == 1 else "40700"}},
     }
-    model, _ = market_plan(market, episode, DEFAULT_POLICY, frozen_targets=[
+    model, _ = market_plan(market, episode, policy, frozen_targets=[
         {"label": row["label"], "price": row["price"]} for row in plan["targets"]
     ])
     card["plan"] = model | {"direction": direction, "atr_4h": "1087.58"}
@@ -340,7 +340,7 @@ def _gateway_click(ingress, payload, *, index, stamp, option=None, sender=SENDER
     return result["card"]["data"]
 
 
-def _mock_runs(private_state, *, hold=None, failure=False, oversized=False, fail_inspection=False):
+def _mock_runs(private_state, *, hold=None, failure=False, oversized=False, fail_inspection=False, usage=None):
     requests = []
     credentials = private_state / "mock-credentials"
     credentials.mkdir(mode=0o700)
@@ -399,8 +399,10 @@ def _mock_runs(private_state, *, hold=None, failure=False, oversized=False, fail
                     content = content + " " * 1600
             self.respond(200, common | {
                 "status": "completed", "output": content,
-                "usage": {"input_tokens": 500, "output_tokens": 1423, "reasoning_tokens": 1231,
-                          "total_tokens": 1923, "cache_read_tokens": 40, "cache_write_tokens": 3},
+                "usage": usage if usage is not None else {
+                    "input_tokens": 500, "output_tokens": 1423, "reasoning_tokens": 1231,
+                    "total_tokens": 1923, "cache_read_tokens": 40, "cache_write_tokens": 3,
+                },
                 "runtime": {"provider": "fixture-provider", "model": request["model"]},
             })
 
@@ -551,12 +553,15 @@ def test_callback_native_result_routes_repeat_revision_and_notes(private_state, 
     _export("callback_cases.json", flow)
 
 
-@pytest.mark.parametrize("mode", ["compact", "oversize", "failed"])
+@pytest.mark.parametrize("mode", ["compact", "oversize", "failed", "missing-usage", "invalid-usage"])
 def test_native_gate_reasoning_and_visible_limits(private_state, mode):
     card, context = _watch_card_unestablished_tp1("SOLUSDT")
     assessment, = triage_opportunities((TriageCandidate(card, context),), tick_ms=TICK, now_ms=NOW)
     bus, _ = _publish(private_state, "client05-usage", card, context)
-    server, credentials, _ = _mock_runs(private_state, failure=mode == "failed", oversized=mode == "oversize")
+    counters = {"missing-usage": {}, "invalid-usage": {"input_tokens": 10, "cache_read_tokens": True}}
+    server, credentials, _ = _mock_runs(
+        private_state, failure=mode == "failed", oversized=mode == "oversize", usage=counters.get(mode),
+    )
     with server as mock:
         backend = hermes_loopback_advisory_backend(
             credentials, "fixture-provider", port=mock.server_port, poll_interval_s=0.01,
@@ -571,10 +576,18 @@ def test_native_gate_reasoning_and_visible_limits(private_state, mode):
         assert usage["reasoning_tokens"] == 1231 and usage["output_tokens"] == 1423
         assert usage["total_tokens"] == 1923 and usage["cache_read_tokens"] == 40
         assert usage["cache_write_tokens"] == 3 and usage["visible_output_tokens"] == "UNKNOWN"
+    elif mode == "missing-usage":
+        assert result["delivery_label"] == "LLM_VERIFIED"
+        assert result["provider_usage"]["input_tokens"] == result["provider_usage"]["output_tokens"] == "UNKNOWN"
     else:
         assert result["card_a_delivery_ready"]
         assert "DETERMINISTIC_FALLBACK" in result["delivery_label"]
-        assert result["reason"] == {"failed": "BACKEND_ERROR", "oversize": "PROVIDER_TOKEN_BUDGET"}[mode]
+        assert result["reason"] == {
+            "failed": "BACKEND_ERROR", "oversize": "PROVIDER_TOKEN_BUDGET", "invalid-usage": "INVALID_PROVIDER_USAGE",
+        }[mode]
+        if mode == "invalid-usage":
+            assert result["provider_usage"]["input_tokens"] == "UNKNOWN"
+            assert "output_tokens_scope" not in result["provider_usage"]
 
 
 def test_usage_unknown_schema_and_numeric_binding():

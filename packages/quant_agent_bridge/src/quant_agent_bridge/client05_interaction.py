@@ -13,6 +13,7 @@ from quant_core.radar_runtime import radar_state_path
 from quant_core.review_storage import review_db
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
+from . import market_summary_view
 from .candidate_events import classify_candidate_events
 from .client05_cards import (
     SKIP_REASONS,
@@ -29,6 +30,7 @@ from .event_advisory import (
     estimate_tokens,
     is_watch_advisory_eligible_assessment,
     route_advisory_tier,
+    valid_provider_usage,
     validate_event_advisory_v2,
     verify_advisory_v2,
 )
@@ -178,10 +180,11 @@ class Client05Interaction:
         action_id = stable_id(value["action_id"], hashed=True)
         surface, action = value["surface"], value["action"]
         symbol = value.get("symbol")
-        if (symbol is not None and (type(symbol) is not str or symbol not in DAILY_USE_SYMBOLS)
+        supported = DAILY_USE_SYMBOLS if surface == "candidate" else market_summary_view.SUPPORTED_SUMMARY_SYMBOLS
+        if (symbol is not None and (type(symbol) is not str or symbol not in supported)
                 or (action == "skip") != ("reason" in value)
                 or (action == "skip" and (type(value["reason"]) is not str or value["reason"] not in SKIP_REASONS))
-                or (action == "select" and (type(option) is not str or option not in DAILY_USE_SYMBOLS))):
+                or (action == "select" and (type(option) is not str or option not in supported))):
             raise BridgeError("CLIENT05_ACTION_ARGUMENT")
         expected = review_action_id(
             {k: v for k, v in value.items() if k != "action_id"}, chat_id=origin.chat_id,
@@ -443,8 +446,8 @@ class Client05Interaction:
                         max_output_tokens=self.policy.max_output_tokens, timeout_ms=self.policy.timeout_ms,
                     )
                     if (type(reply) is BackendReply and monotonic() < deadline and self.authorized() is True
-                            and (reply.input_tokens is None or (type(reply.input_tokens) is int
-                                 and 0 <= reply.input_tokens <= self.policy.max_input_tokens))):
+                            and valid_provider_usage(reply)
+                            and (reply.input_tokens is None or reply.input_tokens <= self.policy.max_input_tokens)):
                         result = verify(reply)
                         state = "COMPLETE"
             except Exception:  # noqa: BLE001

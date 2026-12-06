@@ -29,6 +29,7 @@ from quant_core.position_guardian import PositionGuardian
 # This is a narrow allowlist for the features we emit. It is not an API emulator.
 COMPONENT_FIELDS = {
     "plain_text": {"content"},
+    "div": {"text", "text_size", "icon"},
     "text_tag": {"text", "color"},
     "markdown": {"content", "text_size", "text_align", "icon", "margin"},
     "hr": {"margin"},
@@ -180,9 +181,11 @@ def test_dynamic_overview_controls_and_column_alignment(monkeypatch):
         live = render_overview(replace(view, evidence_lane="GENUINE"), selected=selected,
                                action=_bind("overview", overview_binding(view), selected))
         assert set(_buttons(live)) == {"select", "inspect", "market_ai", "refresh"}
-        market_header = next(node for node in card["body"]["elements"] if node.get("tag") == "column_set"
-                             and "现价 / 费率" in str(node))
-        assert market_header["columns"][1]["elements"][0]["text_align"] == "right"
+        market_header = next(node for node in card["body"]["elements"] if "现价 / 费率" in str(node))
+        if len(view.configured_symbols) == 5:
+            assert market_header["columns"][1]["elements"][0]["text_align"] == "right"
+        else:
+            assert market_header["tag"] == "markdown" and "币种 / 状态" in market_header["content"]
         assert "现价覆盖 5/" in _text(card, expanded=False)
         assert sum("tag" in node for node in _payloads(card)) <= 200
     assert "ADA、DOGE、XRP" in _text(card, expanded=False)
@@ -217,7 +220,7 @@ def test_guardian_tells_unknown_from_confirmed_critical_and_respects_privacy():
     }
     cases = {}
     for name, (alert, title, shade) in specimens.items():
-        card = render_guardian_alert_card(alert, include_private_levels=False)
+        card = render_guardian_alert_card(alert, include_private_levels=False, native=True)
         _assert_native(card)
         assert card["header"]["template"] == {"红": "red", "橙": "orange", "黄": "yellow"}[shade]
         assert card["header"]["title"]["content"] == f"持仓守卫 · {title}"
@@ -230,5 +233,5 @@ def test_guardian_tells_unknown_from_confirmed_critical_and_respects_privacy():
     assert "紧急" in compact and "无法确认持仓与保护性订单" in compact
     assert "暂停" not in compact and "未观测到" not in compact
     assert "ACCOUNT\\_UNAVAILABLE\\_LOCKED" in _text(cases["guardian_locked_critical"])
-    assert "73241.125" in _text(render_guardian_alert_card(specimens["guardian_true_critical"][0]))
+    assert "73241.125" in _text(render_guardian_alert_card(specimens["guardian_true_critical"][0], native=True))
     _export("premium_guardian.json", cases)

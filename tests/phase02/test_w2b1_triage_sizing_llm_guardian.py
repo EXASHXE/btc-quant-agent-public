@@ -733,9 +733,12 @@ def test_position_guardian_full_portfolio_protection_unknown_and_llm_bypass(priv
     assert emitted["card_b"] is None
     card_json = json.dumps(emitted["card_a"], ensure_ascii=False)
     assert DELIVERY_LABEL_NO_LLM in card_json
-    assert "监控币种外" in card_json
-    assert "规则告警 · 只读 · 无 AI" in card_json
+    assert "OFF_UNIVERSE_POSITION" in card_json
+    assert "TRADE DISABLED" in card_json
     assert emitted["card_a"] == render_guardian_alert_card(pepe_alert)
+    native_json = json.dumps(render_guardian_alert_card(pepe_alert, native=True), ensure_ascii=False)
+    assert "监控币种外" in native_json
+    assert "规则告警 · 只读 · 无 AI" in native_json
 
 
 def test_w2b1_edge_cases_margin_leverage_liq_timeout_budget_and_layer2_guards(private_state, pki):

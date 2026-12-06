@@ -329,7 +329,7 @@ def _poll_advisory_status(client, run_id, *, deadline, poll_interval_s):
 def run_advisory_request(client, request, *, provider, model_requested, timeout_ms,
                          poll_interval_s=POLL_INTERVAL_S):
     """Admit once, then retry only read-only status checks within the caller's budget."""
-    from .event_advisory import BackendReply
+    from .event_advisory import PROVIDER_USAGE_MINIMUMS, BackendReply
 
     if type(timeout_ms) is not int or timeout_ms <= 0:
         raise RunsError("RUNS_WIRE_DEADLINE")
@@ -362,16 +362,11 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
     if (type(output) is not str or telemetry["provider"] not in (None, provider)
             or telemetry["model"] not in (None, model_requested)):
         raise RunsError("ADVISORY_NATIVE_OUTPUT_UNCONFIRMED")
-    # Pinned Runs sends completion/session totals without reasoning split. If a
-    # compatible relay provides a separate counter, retain it without deduction.
+    # Pass recognized counters to the advisory verifier before normalization
+    # can make a malformed counter indistinguishable from an absent one.
     usage = status.get("usage")
-    reasoning = usage.get("reasoning_tokens") if type(usage) is dict else None
-    if type(reasoning) is not int or not 0 <= reasoning < 2**63:
-        reasoning = None
-    return BackendReply(
-        output.encode("utf-8"), telemetry["model"], **telemetry["normalized"],
-        output_tokens_scope="HERMES_SESSION", reasoning_tokens=reasoning,
-    )
+    counters = {field: usage.get(field) for field in PROVIDER_USAGE_MINIMUMS} if type(usage) is dict else {}
+    return BackendReply(output.encode("utf-8"), telemetry["model"], output_tokens_scope="HERMES_SESSION", **counters)
 
 
 def hermes_loopback_advisory_backend(

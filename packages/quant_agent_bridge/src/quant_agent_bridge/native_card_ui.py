@@ -98,17 +98,42 @@ def header(title, subtitle=None, *, template="blue", icon=None, status=None):
     return result
 
 
+def _used_colors(node, used):
+    if isinstance(node, dict):
+        for field in ("color", "background_style"):
+            value = node.get(field)
+            if isinstance(value, str) and value.startswith("cus-"):
+                used.add(value)
+        if isinstance(content := node.get("content"), str):
+            used.update(re.findall(r"<font color='(cus-\d+)'>", content))
+        for key, value in node.items():
+            if key != "behaviors":
+                _used_colors(value, used)
+    elif isinstance(node, list):
+        for value in node:
+            _used_colors(value, used)
+
+
 def native_card(title, elements):
     card = _v5_card(title, elements)
+    used = set()
+    _used_colors(card, used)
     card["config"]["style"] = {"color": {
         token: {"light_mode": light, "dark_mode": dark}
-        for token, light, dark in _PALETTE.values()
+        for token, light, dark in _PALETTE.values() if token in used
     }}
     return card
 
 
 def caption(text, *, icon=None, role=None):
     item = {"tag": "markdown", "content": text, "text_size": "notation"}
+    if icon:
+        item["icon"] = semantic_icon(icon, role)
+    return item
+
+
+def plain_caption(text, *, icon=None, role=None):
+    item = {"tag": "div", "text": {"tag": "plain_text", "content": text}, "text_size": "notation"}
     if icon:
         item["icon"] = semantic_icon(icon, role)
     return item

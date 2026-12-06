@@ -60,8 +60,7 @@ def test_overview_fifteen_covered_rows_preserve_detail_and_budget(monkeypatch):
     card = render_overview(view, action=binder, selected=symbols[-1])
     _budget(card)
     visible = card["body"]["elements"]
-    assert all("<br>" not in node.get("content", "") for node in _payloads(visible)
-               if node.get("tag") == "markdown" and node in visible)
+    assert all("<br>" not in node.get("content", "") for node in _payloads(card))
     assert len([node for node in visible if detail in node.get("content", "")]) == 15
     assert not any(node.get("background_style") == "bg-white" for node in _payloads(card))
     assert "源阻断" in _text(card) and "已失效" in _text(card)
@@ -71,10 +70,11 @@ def test_overview_fifteen_covered_rows_preserve_detail_and_budget(monkeypatch):
     assert _buttons(live) == {name: binder(name) for name in ("select", "inspect", "market_ai", "refresh")}
     monkeypatch.setenv("QUANT_FEISHU_TREND_LONG_IMAGE_KEY", "img_v2_00000000-0000-4000-8000-000000000001")
     all_watch = replace(view, evidence_lane="GENUINE", rows=tuple(
-        replace(row, disposition="WATCH", atr_4h=row.atr_4h if index < 5 else None)
-        for index, row in enumerate(rows)
+        replace(row, disposition="WATCH", observed_oi_base="10330564.07", observed_spread_usdt="0.01")
+        for row in rows
     ))
-    max_icons = render_overview(all_watch, action=binder, selected=symbols[-1])
+    max_icons = render_overview(all_watch, action=binder, selected=symbols[-1], ai_state="COMPLETE",
+                                review=("市场观察" * 40, "反向证据" * 30), notice="已切换至最新发布")
     _budget(max_icons)
     _export("client06b_15_full.json", {"overview_15_full": card, "overview_15_watch": max_icons})
 

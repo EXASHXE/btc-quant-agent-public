@@ -3,10 +3,15 @@
 from dataclasses import dataclass
 
 from quant_core.model import digest, encode
-from quant_transport.routes import DAILY_USE_SYMBOLS
 
+from . import market_summary_view
 from .context_reader import parse_strict_json
-from .event_advisory import UNKNOWN_MODEL, BackendReply, visible_reply_within_budget
+from .event_advisory import (
+    UNKNOWN_MODEL,
+    BackendReply,
+    valid_provider_usage,
+    visible_reply_within_budget,
+)
 from .review_privacy import redact_untrusted_text
 
 MARKET_REVIEW_REQUEST = "QUANT_MARKET_REVIEW_REQUEST_V1"
@@ -25,7 +30,7 @@ class MarketReviewRequest:
 def market_review_request(snapshot_id, *, scope, as_of_ms, facts):
     symbols = tuple(row["symbol"] for row in facts)
     if (scope not in ("overview", "inspection") or not symbols or len(symbols) != len(set(symbols))
-            or any(symbol not in DAILY_USE_SYMBOLS for symbol in symbols)
+            or any(symbol not in market_summary_view.SUPPORTED_SUMMARY_SYMBOLS for symbol in symbols)
             or (scope == "inspection" and len(symbols) != 1)):
         raise ValueError("MARKET_REVIEW_INPUT")
     request_id = digest([MARKET_REVIEW_REQUEST, snapshot_id, scope, as_of_ms, facts])
@@ -43,9 +48,12 @@ def market_review_request(snapshot_id, *, scope, as_of_ms, facts):
 
 
 def verify_market_review(reply, request, *, model, maximum):
+    if type(reply) is BackendReply and not valid_provider_usage(reply):
+        raise ValueError("INVALID_PROVIDER_USAGE")
     if (type(reply) is not BackendReply or type(reply.output) is not bytes
             or reply.model_executed not in (None, model, UNKNOWN_MODEL)
-            or not 0 < len(reply.output) <= 16_384 or not visible_reply_within_budget(reply, maximum)):
+            or not 0 < len(reply.output) <= 16_384
+            or not visible_reply_within_budget(reply, maximum)):
         raise ValueError("MARKET_REVIEW_REPLY")
     body = parse_strict_json(reply.output)
     if (type(body) is not dict or body.keys() != {

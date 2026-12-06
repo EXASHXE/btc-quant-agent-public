@@ -3,7 +3,6 @@
 import hashlib
 import hmac
 import http.client
-import json
 import re
 import ssl
 import time
@@ -25,13 +24,14 @@ from .advisory_policy import require_advisory_metadata_binding
 from .candidate_events import require_event_card_binding
 from .analysis_card import freshness, read_analysis, render_analysis
 from .context_reader import read_card_context
-from .event_advisory import EventAdvisoryV2, validate_event_advisory_v2
+from .event_advisory import DELIVERY_LABEL_FALLBACK, EventAdvisoryV2, validate_event_advisory_v2
 from .facade import BridgeError, card_evidence, positive_timestamp, sha256_text, source_as_of
 from .feishu_card import (
     label_deterministic_fallback, render_card, render_event_advisory_v2, render_event_cards_v2,
     render_guardian_alert_card, render_market_summary_card, render_opportunity_candidate,
     with_review_buttons, with_unified_review_buttons,
 )
+from .feishu_payload import interactive_request, request_bytes
 from .trade_cards import DEFAULT_TRADE_MODE, TRADE_CARD_TYPES, normalize_trade_mode
 from .hermes_runs_client import FEISHU_CREDENTIAL_NAME, scoped_credential
 from .market_summary_view import SUMMARY_CADENCE_MS, MarketSummaryViewV1
@@ -98,6 +98,12 @@ class FeishuConfig:
     receive_id: str
     receive_id_type: str
     base_url: str = DEFAULT_BASE_URL
+    native_radar_cards: bool = False
+    native_guardian_alerts: bool = False
+
+    def __post_init__(self):
+        if type(self.native_radar_cards) is not bool or type(self.native_guardian_alerts) is not bool:
+            raise BridgeError("FEISHU_CONFIG_INVALID")
 
     @classmethod
     def load(cls, path, *, expected_sha256=None):
@@ -119,8 +125,9 @@ class FeishuConfig:
         except SourceBlocked:
             raise BridgeError("FEISHU_CONFIG_INVALID") from None
         required = {"app_id", "app_secret", "receive_id", "receive_id_type"}
-        if (type(data) is not dict or not required <= data.keys() <= required | {"base_url"}
-                or not all(isinstance(value, str) for value in data.values())
+        flags = {"native_radar_cards", "native_guardian_alerts"}
+        if (type(data) is not dict or not required <= data.keys() <= required | {"base_url"} | flags
+                or not all(isinstance(data[key], str) for key in data.keys() - flags)
                 or not IDENTIFIER.fullmatch(data["app_id"]) or not IDENTIFIER.fullmatch(data["receive_id"])
                 or not 1 <= len(data["app_secret"]) <= 4096 or data["app_secret"] != data["app_secret"].strip()
                 or not data["app_secret"].isprintable() or data["app_secret"] in data["receive_id"]
@@ -145,7 +152,7 @@ def post_json(host, port, context, path, body, *, token=None):
         headers["Authorization"] = "Bearer " + token
     connection = http.client.HTTPSConnection(host, port=port, timeout=REQUEST_TIMEOUT, context=context)
     try:
-        connection.request("POST", path, json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode(), headers)
+        connection.request("POST", path, request_bytes(body), headers)
         with connection.getresponse() as response:
             status = response.status
             if status != 200:
@@ -203,6 +210,8 @@ class FeishuSender:
 
         if (client05_audience is None) != (client05_signing_key is None):
             raise BridgeError("REVIEW_CALLBACK_AUDIENCE_INVALID")
+        if type(client05) is not bool:
+            raise BridgeError("FEISHU_CONFIG_INVALID")
         self.client05 = client05
         self.client05_audience = client05_audience
         self.client05_signing_key = client05_signing_key
@@ -339,6 +348,11 @@ class FeishuSender:
             raise BridgeError("FEISHU_DESTINATION_MISMATCH")
         if review_audience is not None and config.receive_id_type != "chat_id":
             raise BridgeError("REVIEW_CALLBACK_DESTINATION_REQUIRED")
+        if radar_v2 and active_gate is None and self._native_radar_enabled(config):
+            rendered = render_opportunity_candidate(
+                card, client05=True, market_context=context_read,
+                delivery_label=DELIVERY_LABEL_FALLBACK if deterministic_fallback else None,
+            )["card_unified"]
         key = DeliveryKey(card_id, config.receive_id, digest(card))
         if active_gate is None:
             return result(self._send_rendered(
@@ -407,6 +421,9 @@ class FeishuSender:
         return {"advisory_id": advisory.advisory_id, "status": result["status"],
                 "delivery_status": outbox.delivery_state(key)}
 
+    def _native_radar_enabled(self, config, *, include_trade_actions=False):
+        return self.client05 or (config.native_radar_cards and not include_trade_actions)
+
     def _attach_unified_buttons(
         self,
         rendered_v4: dict,
@@ -422,7 +439,7 @@ class FeishuSender:
         now_ms: int,
         skip_if_terminal: bool = False,
     ) -> tuple[dict, bool, bool]:
-        if self.client05:
+        if self._native_radar_enabled(config, include_trade_actions=include_trade_actions):
             from .client05_cards import render_opportunity
             from .client05_interaction import bind_actions
 
@@ -430,16 +447,13 @@ class FeishuSender:
                 raise BridgeError("CLIENT05_TRADE_FORBIDDEN")
             if view.is_terminal or not view.allow_state_writing_actions:
                 return rendered_v4, False, False
-            if review_audience is None and review_signing_key is None:
-                review_audience = self.client05_audience
-                review_signing_key = self.client05_signing_key
-            if review_audience is None and review_signing_key is None:
+            if self.client05_audience is None:
                 return rendered_v4, False, False
             if config.receive_id_type != "chat_id":
                 raise BridgeError("REVIEW_CALLBACK_DESTINATION_REQUIRED")
             binder = bind_actions(
-                "candidate", card["card_id"], chat_id=config.receive_id, sender_open_id=review_audience,
-                signing_key=review_signing_key, symbol=card["symbol"], revision=revision,
+                "candidate", card["card_id"], chat_id=config.receive_id, sender_open_id=self.client05_audience,
+                signing_key=self.client05_signing_key, symbol=card["symbol"], revision=revision,
             )
             return render_opportunity(view, card, action=binder), True, False
         if review_audience is None and review_signing_key is None:
@@ -518,7 +532,7 @@ class FeishuSender:
             composed = render_opportunity_candidate(
                 card,
                 render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4,
-                client05=self.client05,
+                client05=self._native_radar_enabled(config, include_trade_actions=include_trade_actions),
                 market_context=context,
                 event=event,
                 advisory=advisory,
@@ -675,7 +689,7 @@ class FeishuSender:
         composed = render_opportunity_candidate(
             card,
             render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4,
-            client05=self.client05,
+            client05=self._native_radar_enabled(config, include_trade_actions=include_trade_actions),
             market_context=market_context,
             event=event,
             advisory=advisory,
@@ -809,7 +823,7 @@ class FeishuSender:
         composed = render_opportunity_candidate(
             card,
             render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4,
-            client05=self.client05,
+            client05=self._native_radar_enabled(config, include_trade_actions=include_trade_actions),
             market_context=market_context,
             event=event,
             advisory=advisory,
@@ -989,7 +1003,7 @@ class FeishuSender:
             return current_config
 
         config = revalidate()
-        if self.client05:
+        if self._native_radar_enabled(config):
             from .client05_cards import render_overview
             from .client05_interaction import bind_actions, overview_binding
 
@@ -1052,12 +1066,7 @@ class FeishuSender:
             port,
             context,
             MESSAGES_PATH + "?" + urlencode({"receive_id_type": config.receive_id_type}),
-            {
-                "receive_id": config.receive_id,
-                "msg_type": "interactive",
-                "uuid": key.provider_uuid(),
-                "content": json.dumps(rendered, ensure_ascii=False, separators=(",", ":")),
-            },
+            interactive_request(rendered, config.receive_id, key.provider_uuid()),
             token=token,
         )
         code, data = outcome.get("code"), outcome.get("data")
@@ -1090,7 +1099,9 @@ class FeishuSender:
                 raise BridgeError("GUARDIAN_DELIVERY_NOT_AUTHORIZED")
             FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
 
-        rendered = render_guardian_alert_card(alert, include_private_levels=False)
+        rendered = render_guardian_alert_card(
+            alert, include_private_levels=False, native=config.native_guardian_alerts,
+        )
         key = DeliveryKey(alert.alert_id, config.receive_id, digest(rendered))
         outbox = Outbox(self.facade.state)
         result = self._send_rendered(outbox, key, config, rendered, revalidate, post_claim_revalidate=revalidate)
@@ -1205,8 +1216,7 @@ class FeishuSender:
                 raise
         status, outcome = post_json(
             host, port, context, MESSAGES_PATH + "?" + urlencode({"receive_id_type": config.receive_id_type}),
-            {"receive_id": config.receive_id, "msg_type": "interactive", "uuid": key.provider_uuid(),
-             "content": json.dumps(rendered, ensure_ascii=False, separators=(",", ":"))}, token=token,
+            interactive_request(rendered, config.receive_id, key.provider_uuid()), token=token,
         )
         code, data = outcome.get("code"), outcome.get("data")
         if status == 200 and type(code) is int and code == 0 and isinstance(data, dict):

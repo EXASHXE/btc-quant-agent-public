@@ -18,11 +18,12 @@ from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GuardianAlertV1
 from .advisory_policy import AdvisoryMetadataV1, require_advisory_metadata_binding
 from .candidate_events import require_event_card_binding
 from .event_advisory import (
-    DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, FIXTURE_MODEL, WATCH_ADVISORY_POLICY_INELIGIBLE,
+    DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, FIXTURE_MODEL, PROVIDER_USAGE_MINIMUMS,
+    WATCH_ADVISORY_POLICY_INELIGIBLE,
     AdvisoryBackend, BackendReply, advisory_prompt,
     advisory_prompt_v2, build_authoritative_numbers, estimate_tokens, fallback_advisory_v2,
     is_watch_advisory_eligible_assessment, rejected_advisory, route_advisory_tier, visible_reply_within_budget,
-    NativeHermesAdvisoryBackend, valid_model, verify_advisory, verify_advisory_v2,
+    NativeHermesAdvisoryBackend, valid_model, valid_provider_usage, verify_advisory, verify_advisory_v2,
 )
 from .feishu_card import (
     render_event_advisory, render_event_advisory_v2, render_event_cards, render_event_cards_v2,
@@ -279,6 +280,13 @@ class EventAdvisoryGate:
             return finish("REJECTED", "AUTHORITY_CHANGED")
         if state != "RETURNED":
             return fallback(state, now)
+        if type(reply) is BackendReply:
+            if not valid_provider_usage(reply):
+                return fallback("INVALID_PROVIDER_USAGE", now)
+            if ((reply.input_tokens is not None and reply.input_tokens > policy.max_input_tokens)
+                    or (type(reply.output) is bytes
+                        and not visible_reply_within_budget(reply, policy.max_output_tokens))):
+                return fallback("PROVIDER_TOKEN_BUDGET", now)
         try:
             advisory = verify_advisory(reply, event, account, model_requested=policy.model_requested,
                                        now_ms=now, max_output_tokens=policy.max_output_tokens)
@@ -707,16 +715,14 @@ class EventAdvisoryGate:
         if state != "RETURNED":
             return fallback_v2(state, now)
         if type(reply) is BackendReply:
+            if not valid_provider_usage(reply):
+                return fallback_v2("INVALID_PROVIDER_USAGE", now)
             if reply.output_tokens_scope == "HERMES_SESSION":
                 usage["usage_provenance"] = "HERMES_NORMALIZED_SESSION_COUNTERS"
             usage["output_tokens_scope"] = reply.output_tokens_scope
-            for field in ("input_tokens", "output_tokens", "visible_output_tokens", "reasoning_tokens",
-                          "total_tokens", "cache_read_tokens", "cache_write_tokens"):
+            for field in PROVIDER_USAGE_MINIMUMS:
                 count = getattr(reply, field)
                 usage[field] = "UNKNOWN" if count is None else count
-                if count is not None and (type(count) is not int or not 0 <= count < 2**63):
-                    usage[field] = "UNKNOWN"
-                    return fallback_v2("INVALID_PROVIDER_USAGE", now)
             if ((reply.input_tokens is not None and reply.input_tokens > policy.max_input_tokens)
                     or (type(reply.output) is bytes
                         and not visible_reply_within_budget(reply, policy.max_output_tokens))):

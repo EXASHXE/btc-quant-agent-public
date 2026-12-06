@@ -90,6 +90,13 @@ V12_P0_BRIDGE_SHA256 = {
 }
 # CLIENT-05 revises the Guardian renderer in this previously pinned Bridge module.
 V152_CLIENT05_FEISHU_CARD_SHA256 = "ef2a94474b238570093a24e37d2efbe3859ee241ec25650e60eb298b31c32a33"
+# CLIENT06C release overrides for the four intentionally revised Bridge files.
+CLIENT06C_BRIDGE_SHA256 = {
+    "event_advisory.py": "b72f86a6f319f8a32cb80ebbd91075d1ccea1c60c22b086c3b4f6cd428fa5214",
+    "event_llm_gate.py": "aeae49a8905ed13d391200877fee828cdc59d08c7ee98c95e0580eac9126ca2b",
+    "feishu_card.py": "f29767c059c987bb664052c85dabaaa4c013ee54ebe06751cb21afc9bd4c1342",
+    "feishu_sender.py": "a635db71de2b1084ae5940b8363d1c3936e0e74cabf04cf1f24e8036dc4dc9ff",
+}
 V12_P0_PREFLIGHT_SHA256 = "40d8a6667397c8547b8dbc256e39285e67306468d71995f979e4a55c9581c110"
 
 V13_W2_SOURCE_SHA256 = {
@@ -260,7 +267,9 @@ def test_reviewed_v12_source_pins():
     for filename, expected_sha in V12_CORE_SHA256.items():
         assert _sha256_file(source / filename) == expected_sha, f"Reviewed v1.2 source drift: {filename}"
     bridge = PACKAGES_DIR / "quant_agent_bridge" / "src" / "quant_agent_bridge"
-    current_bridge_pins = V12_P0_BRIDGE_SHA256 | {"feishu_card.py": V152_CLIENT05_FEISHU_CARD_SHA256}
+    current_bridge_pins = (
+        V12_P0_BRIDGE_SHA256 | {"feishu_card.py": V152_CLIENT05_FEISHU_CARD_SHA256} | CLIENT06C_BRIDGE_SHA256
+    )
     for filename, expected_sha in current_bridge_pins.items():
         assert _sha256_file(bridge / filename) == expected_sha, f"Reviewed Bridge source drift: {filename}"
     preflight = REPO_ROOT / "infrastructure/s6-radar/preflight_radar.py"

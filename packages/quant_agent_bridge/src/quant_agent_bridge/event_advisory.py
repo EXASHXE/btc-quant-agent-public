@@ -196,15 +196,28 @@ class BackendReply:
     cache_write_tokens: int | None = None
 
 
-def visible_reply_within_budget(reply: BackendReply, maximum: int) -> bool:
-    if reply.output_tokens_scope not in ("VISIBLE", "HERMES_SESSION"):
+PROVIDER_USAGE_MINIMUMS = {
+    "input_tokens": 1, "output_tokens": 1, "visible_output_tokens": 1, "total_tokens": 1,
+    "reasoning_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
+}
+
+
+def valid_provider_usage(reply: BackendReply) -> bool:
+    if type(reply.output_tokens_scope) is not str or reply.output_tokens_scope not in ("VISIBLE", "HERMES_SESSION"):
         return False
-    measured = reply.visible_output_tokens
-    if measured is None and reply.output_tokens_scope == "VISIBLE":
-        measured = reply.output_tokens
-    if measured is None:
+    for field, minimum in PROVIDER_USAGE_MINIMUMS.items():
+        count = getattr(reply, field)
+        if count is not None and (type(count) is not int or not minimum <= count < 2**63):
+            return False
+    return True
+
+
+def visible_reply_within_budget(reply: BackendReply, maximum: int) -> bool:
+    visible = reply.visible_output_tokens
+    output = reply.output_tokens if reply.output_tokens_scope == "VISIBLE" else None
+    if visible is None and output is None:
         return estimate_tokens(reply.output) <= maximum
-    return type(measured) is int and 1 <= measured <= maximum
+    return max(visible or 0, output or 0) <= maximum
 
 
 class AdvisoryBackend(Protocol):
@@ -272,6 +285,8 @@ def verify_advisory(reply, event, account, *, model_requested, now_ms, max_outpu
             or not 0 < len(reply.output) <= max_output_tokens
             or reply.model_executed not in (None, model_requested, UNKNOWN_MODEL)):
         raise ValueError("INVALID_ADVISORY_REPLY")
+    if not valid_provider_usage(reply):
+        raise ValueError("INVALID_PROVIDER_USAGE")
     output = parse_strict_json(reply.output)
     if (type(output) is not dict
             or output.keys() != {"event_id", "summary_code", "risk_codes", "invalidation_codes"}
@@ -1577,6 +1592,8 @@ def verify_advisory_v2(
         now_ms=now_ms,
         expected_policy_version=expected_policy_version,
     )
+    if type(reply) is BackendReply and not valid_provider_usage(reply):
+        raise ValueError("INVALID_PROVIDER_USAGE")
     if (type(reply) is not BackendReply or type(reply.output) is not bytes
             or not 0 < len(reply.output) <= 16_384
             or not visible_reply_within_budget(reply, max_output_tokens)

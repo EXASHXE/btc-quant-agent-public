@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 
 from quant_core.model import encode
-from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GuardianAlertV1
+from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GUARDIAN_DISCLAIMER, GuardianAlertV1
 
 from .advisory_policy import (
     ADVISORY_ELIGIBILITY_LABELS,
@@ -917,14 +917,61 @@ _GUARDIAN_PROTECTION = {
 }
 
 
-def render_guardian_alert_card(alert: GuardianAlertV1, *, include_private_levels=True) -> dict:
-    """Render a deterministic read-only Guardian alert with its upstream severity."""
-    from .native_card_ui import callout, caption, colored, header, native_card, panel
-
+def render_guardian_alert_card(alert: GuardianAlertV1, *, include_private_levels=True, native=False) -> dict:
+    """Render a deterministic Position Guardian critical alert directly without LLM."""
     if type(alert) is not GuardianAlertV1:
         raise ValueError("GUARDIAN_ALERT_REQUIRED")
     if alert.delivery_label != DELIVERY_LABEL_NO_LLM or alert.bypass_llm is not True:
         raise ValueError("GUARDIAN_ALERT_MUST_BYPASS_LLM")
+    if type(native) is not bool:
+        raise ValueError("GUARDIAN_RENDERER_FLAG_INVALID")
+    if native:
+        return _render_native_guardian_alert(alert, include_private_levels=include_private_levels)
+    color = {"CRITICAL": "red", "HIGH": "orange", "WARNING": "yellow"}[alert.severity]
+    sym_label = alert.symbol or "PORTFOLIO"
+    scope_tag = "OFF_UNIVERSE_POSITION" if alert.is_off_universe else "PORTFOLIO_SCOPE"
+    exchange_stops = (
+        ", ".join(alert.exchange_observed_stops)
+        + (f" ({'/'.join(alert.exchange_observed_order_categories)})" if alert.exchange_observed_order_categories else "")
+        if alert.exchange_observed_stops else (
+            "VISIBILITY_INCOMPLETE" if alert.protection_status == "PROTECTION_UNKNOWN" else "NONE_OBSERVED"
+        )
+    )
+    levels = (
+        (
+            f"Mark price: {display(alert.mark_price)} · Liquidation price: {display(alert.liquidation_price)}",
+            f"Exchange-observed protective stops (NORMAL/ALGO): {exchange_stops}",
+            f"Manual plan stop (separate from exchange): {alert.manual_plan_stop or 'NONE'}",
+        ) if include_private_levels else ()
+    )
+    elements = [
+        *block(
+            f"Position Guardian · {alert.delivery_label}",
+            f"Alert: {alert.alert_type} · Severity: {alert.severity} · Scope: {scope_tag}",
+            f"Protection status: {alert.protection_status}",
+            *levels,
+            f"Reasons: {', '.join(redact_untrusted_text(code) for code in alert.reason_codes)}",
+        ),
+        {"tag": "note", "elements": [{"tag": "plain_text", "content": (
+            f"{alert.delivery_label} · TRADE DISABLED · {GUARDIAN_DISCLAIMER} · {alert.generated_utc}"
+        )}]},
+    ]
+    return {
+        "header": {
+            "template": color,
+            "title": {
+                "tag": "plain_text",
+                "content": f"{sym_label} · {alert.alert_type} · {alert.delivery_label}",
+            },
+        },
+        "elements": elements,
+    }
+
+
+
+def _render_native_guardian_alert(alert, *, include_private_levels):
+    from .native_card_ui import callout, caption, colored, header, native_card, panel
+
     template, tone, severity = {
         "CRITICAL": ("red", "stop", "紧急"), "HIGH": ("orange", "warn", "高风险"),
         "WARNING": ("yellow", "warn", "预警"),
@@ -981,7 +1028,7 @@ def render_guardian_alert_card(alert: GuardianAlertV1, *, include_private_levels
     safe_reasons = "、".join(_escape_v4_text(code) for code in reasons)
     details.extend((f"原因代码 {safe_reasons or '缺失'}", f"上游告警 `{alert.alert_type}` · `{alert.severity}`",
                     f"保护状态 `{alert.protection_status}` · `{DELIVERY_LABEL_NO_LLM}`"))
-    body.append(panel("告警审计", "guardian_audit", caption("<br>".join(details)), icon="audit"))
+    body.append(panel("告警审计", "guardian_audit", caption("  \n".join(details)), icon="audit"))
     return native_card(header(f"持仓守卫 · {headline}", template=template, icon="guard"), body)
 
 
