@@ -282,7 +282,7 @@ def test_market_lifecycle_uses_canonical_evidence(market, reason, delivery, expe
                       "episode": {"expires_at_ms": NOW + 1}}, NOW, delivered_status=delivery) == expected
 
 
-def test_fifteen_symbol_workspace_and_center_wire_budget():
+def test_fifteen_symbol_workspace_and_center_wire_budget(monkeypatch):
     from test_v15_client05_sol import _overview, _overview_cards
     from test_v15_client06c_release import _assert_budget
 
@@ -290,6 +290,7 @@ def test_fifteen_symbol_workspace_and_center_wire_budget():
     from quant_agent_bridge.client05_interaction import overview_binding
     from quant_agent_bridge.opportunity_center import OpportunityEntry, render_center
 
+    monkeypatch.setenv("QUANT_FEISHU_TREND_LONG_IMAGE_KEY", "img_" + "a" * 128)
     view = _overview(_overview_cards(mixed=True), mixed=True)
     symbols = (*view.configured_symbols, "ADAUSDT", "DOGEUSDT", "XRPUSDT", "LTCUSDT", "TRXUSDT",
                "BNBUSDT", "AVAXUSDT", "ATOMUSDT", "SUIUSDT", "OPUSDT")

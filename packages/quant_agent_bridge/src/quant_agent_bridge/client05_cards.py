@@ -288,7 +288,7 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
             _button("刷新", action("refresh"), compact=True, icon="refresh", disabled=simulation),
         ])
         if center and not simulation:
-            body.append(_button("机会中心", action("center"), compact=True, icon="track"))
+            body.append(_button("机会中心", action("center"), compact=True))
     fields = (
         ("OI（基础币）", lambda item: _compact_oi(
             item.observed_oi_base or (item.oi_base if item.oi_provenance == EXCHANGE_OI_PROVENANCE else None),

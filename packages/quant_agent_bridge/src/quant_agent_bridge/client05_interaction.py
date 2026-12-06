@@ -155,7 +155,7 @@ def bind_actions(surface, snapshot, *, chat_id, sender_open_id, signing_key, sym
     def bind(action, **extra):
         value = {"card_format": CARD_FORMAT, "surface": surface, "snapshot": snapshot,
                  "revision": revision, "action": action, **extra}
-        if symbol is not None:
+        if symbol is not None and action != "center":
             value["symbol"] = symbol
         return value | {"action_id": review_action_id(
             value, chat_id=chat_id, sender_open_id=sender_open_id, signing_key=signing_key,
