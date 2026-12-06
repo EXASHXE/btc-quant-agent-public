@@ -2,7 +2,7 @@
 
 **Last runtime snapshot:** 2026-12-06 10:04-10:07 UTC
 **Planning/source-worktree overlay:** 2026-12-06; current completed deliveries reconciled.
-**Queue status:** Section 13 supersedes older dispositions. Stage 2 closed; v1.5.1 installed with open native/OPS/mobile gates; CLIENT-05 and Wave B review pending.
+**Queue status:** Section 14 controls routing; section 13 retains detailed dependencies. Stage 2 closed; v1.5.1 installed with open native/OPS/mobile gates; CLIENT-05 and Wave B review pending.
 
 This is the only live task queue. Project status remains in [PROJECT_STATE.md](PROJECT_STATE.md).
 
@@ -252,3 +252,16 @@ Supersedes sections 1-12. Completed T3 delivery is not independent acceptance. N
 | Later | Trade activation | NOT_AUTHORIZED | Preserve disabled authority |
 
 Current production fae80a2. Public main at 65f2a80 at inspection, docs sync only. M_global=20; no new trials in engineering or blind feasibility as reported; no automatic outcome grant. Keep R4.3 workload balance and opposite-family QA. Full private evidence by package ID; current source/permission checks required before execution.
+
+## 14. Current four-lane task routing — 2026-12-06 11:30 UTC
+
+Supersedes earlier routing; section 13 retains detailed dependency inventory.
+
+| Lane | Responsibility | State | Next gate |
+|---|---|---|---|
+| Product | Existing Sol / Neon QA | CLIENT-05 premium native UI RUNNING (Codex) | Neon QA, token verifier, one authorized v1.5.2 release, mobile test |
+| OPS-01 | Joint audit | OBSERVATION | After Dec 7 01:32 UTC+8, version-specific failure rate, RSS, genuine AI-to-card |
+| Science | Neon leads / new Sol QA | Wave B 295eb29 delivered | Delta QA B1-F01 and B2-F01..F03, preserve B1-F02 grant contract; then H2-A and SCI-EXIT-02 |
+| Expansion | Owner | DEFERRED / NOT_AUTHORIZED | Stable daily operation and credible net-positive candidate, then separate decision |
+
+New Sol starts Wave B independent QA, not card implementation. Inspect original finding receipt, five-file remediation, ancestry, source and seal; reproduce targeted synthetic counterexamples, check signed B2 verdicts, causal matching, window/risk/PnL rules and blind feasibility accounting. No protected outcome read or new empirical enrollment. After QA jointly plan prospective H2-A empirical protocol and SCI-EXIT-02 causal target improvement with Neon. H2-B and S02-V2 remain separate secondary hypotheses. No duplicate dispatch.

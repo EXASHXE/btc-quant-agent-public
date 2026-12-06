@@ -121,3 +121,7 @@ Full raw QA and execution evidence remains in the Owner-controlled private evide
 | 2026-12-06 | CLIENT-05 Neon design delivery | PKG-V15-CLIENT05-V52-NEON-DESIGN-20261206; 5a28908, offline comparison, Sol QA pending | 69fd9dab6da1014504af5d02e98cbc5c703025daf70179b49e4d0376b80ad4e9 |
 
 Documentation sync: current local source/manifest/config/service metadata directly inspected and twelve Worker seals verified. No new QA acceptance, trial, deployment or source publication. Actual release preceded the previously planned v1.4 soak endpoint; superseding authorization was not verified here; retain actual timestamps and unresolved closeout rather than infer a PASS.
+
+## Owner-directed conversation routing — 2026-12-06 11:30 UTC
+
+Owner-directed routing (2026-12-06 11:30 UTC): existing Sol WEB leads CLIENT-05 product/UI, Neon QA; joint OPS-01 audit; Neon leads science, new Sol WEB performs independent QA; Owner controls deferred H4 and TRADE-01 activation. This is task-level coordination, not permanent hierarchy. Do not duplicate the active UI task. CLIENT-05 Codex RUNNING observed; Wave B candidate and seal rechecked. New Sol starts Wave B delta QA, then joint H2-A and SCI-EXIT-02 planning. No new QA verdict, deployment, outcome access or dispatch.

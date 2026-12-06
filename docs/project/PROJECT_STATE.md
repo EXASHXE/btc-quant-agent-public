@@ -2,7 +2,7 @@
 
 **Last runtime snapshot:** 2026-12-06 10:04-10:07 UTC (direct source, manifest, config, service metadata and journal counts)
 **Planning/source-worktree overlay:** 2026-12-06; latest Worker evidence and T3 status reconciled.
-**Status:** v1.5.1 fae80a2 installed; native completion verified by release evidence but advisory rejected; CLIENT-05 and Wave B pending QA; M_global=20. Section 27 is current; older sections are historical.
+**Status:** v1.5.1 fae80a2 installed; native completion verified by release evidence but advisory rejected; CLIENT-05 and Wave B pending QA; M_global=20. Sections 27-28 are current: measured snapshot and latest Owner routing.
 
 This is the single source of truth for current project status. It is not an execution grant.
 
@@ -502,3 +502,13 @@ H1 S01 closed L2 FAIL / NO_STRATEGY_CHANGE; original S02 exact-cut L1 INCONCLUSI
 
 ### Repository topology and publication
 Local workspace reorganized under a single quant root with repo, docs, worktrees, evidence, data and archive subdirectories. Legacy project/worktree paths are historical; resolve current canonical paths before executing. Public default main was switched during cleanup; at this snapshot remote main=65f2a80 while local/installed main=fae80a2. Do not infer GitHub code parity or push production code from a docs task. Documentation branch base c3051e0. Twelve recent Worker evidence manifests independently hash-checked; private raw evidence, recipient IDs, account/config data and local absolute paths excluded from public docs. T3 latest listed project packages completed, not necessarily independently accepted. No new test run, deployment, source change, research access or dispatch by this sync.
+
+## 28. Owner-directed four-lane continuation — 2026-12-06 11:30 UTC
+
+Supersedes section 27's task routing, not its measured runtime snapshot.
+
+Owner-directed routing (2026-12-06 11:30 UTC): existing Sol WEB leads CLIENT-05 product/UI, Neon QA; joint OPS-01 audit; Neon leads science, new Sol WEB performs independent QA; Owner controls deferred H4 and TRADE-01 activation. This is task-level coordination, not permanent hierarchy. Do not duplicate the active UI task.
+
+T3 directly shows PKG-V15-CLIENT05-V52-PREMIUM-NATIVE-UI-20261206 RUNNING on Codex. Wave B worktree clean at 295eb297981a7755b081c111c724b53f7e4803ac; 3/3 sealed entries verified, SHA256SUMS digest 937a7abf4a229fb0fa71ecc615888d25d0cdef0a9e6c0c5bf7f3cdaeeb81413d. Worker 273 PASS, independent QA pending. No new QA verdict or runtime requalification.
+
+Product: native UI and token verifier, Neon QA, one bounded v1.5.2 release and mobile test under applicable grant. OPS: after Dec 7 01:32 UTC+8, audit version-segmented failures, RSS and genuine verified AI-to-card delivery. Science: Wave B delta QA first, then H2-A empirical research and SCI-EXIT-02 causal target/exit improvement. H4 and trade activation deferred until stable operation and credible net-positive research evidence, then separate Owner decision. Preserve M_global=20, HOLDOUT locked, Frozen B2, S9 off, F2-B closed and trade disabled. No new outcome access or dispatch.

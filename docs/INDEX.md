@@ -54,4 +54,4 @@
 
 Latest direct runtime/source/evidence snapshot: 2026-12-06 10:07 UTC. Production fae80a2 (v1.5.1); Stage 2 d054f95 accepted and superseded. Native advisory verification, OPS observation, CLIENT-05 comparison and Wave B QA remain open. M_global=20.
 
-Read PROJECT_STATE section 27, ACTIVE_QUEUE section 13 and PRODUCT_ROADMAP section 16. R4.3 balances Codex/AGY-A/AGY-B; R5 heavy lock and opposite-family QA apply. Review CLIENT-05 alternatives, Wave B and live release evidence before further authorized work. Do not duplicate Stage 2 or infer economic qualification. No automatic dispatch.
+Owner routing updated 2026-12-06 11:30 UTC. Read PROJECT_STATE sections 27-28, ACTIVE_QUEUE section 14 and PRODUCT_ROADMAP section 17. Existing Sol leads CLIENT-05; new Sol performs Wave B delta QA, then joint Neon-led science planning. R4.3 balances Codex/AGY-A/AGY-B; R5 heavy lock and opposite-family QA apply. Respect separate product, science and OPS assignments; inspect current evidence before further authorized work. Do not duplicate Stage 2 or infer economic qualification. No automatic dispatch.

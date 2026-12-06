@@ -12,9 +12,9 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT opt-in. The
 
 ## 2. Current checkpoint
 
-As of 2026-12-06 10:07 UTC:
+Runtime snapshot 2026-12-06 10:07 UTC; routing updated 11:30 UTC:
 - Production main and manifest fae80a2 (v1.5.1, distributions 1.3.0), Stage 2 d054f95 accepted offline and superseded. Native gemini/gemini-4-hydrogen configured; V5.1 deterministic inspection SENT. Native run completed but reply rejected by token verifier; verified AI-to-card and Owner mobile acceptance open.
-- CLIENT-05 V5.2 Sol bac0a6c and Neon 5a28908 delivered offline, opposite-family QA and Owner selection pending. Wave B 295eb29 delivered, 273 Worker PASS, blind SCI-EXIT-02 common faithful cohort zero; Sol QA pending. H3 installed default-off.
+- CLIENT-05 native UI Codex run active; existing Sol leads. Wave B 295eb29 delivered, 273 Worker PASS, faithful exit common cohort zero; new Sol delta QA pending. H3 default-off.
 - OPS-01 v1.5 nominal endpoint Dec 6 17:32 UTC; version-aware failure/RSS review required. M_global=20, cumulative DSR_INCREMENT=+1 from S01 L2 FAIL; no new trial. TRADE disabled, HOLDOUT locked, B2 frozen, S9 off, F2-B closed. Canonical local quant root has repo/docs/worktrees/evidence/data/archive; resolve actual paths.
 
 ## 3. Your role
@@ -57,4 +57,4 @@ Your next task is determined only by the Owner and ACTIVE_QUEUE. Do not infer au
 
 ## 7. Current plan and R4.3
 
-Read PROJECT_STATE section 27, ACTIVE_QUEUE section 13 and PRODUCT_ROADMAP section 16. R4.3 balances Codex/AGY-A/AGY-B; R5 heavy lock and opposite-family QA apply. Review CLIENT-05 alternatives, Wave B and live release evidence before further authorized work. Do not duplicate Stage 2 or infer economic qualification. No automatic dispatch.
+Read PROJECT_STATE sections 27-28, ACTIVE_QUEUE section 14 and PRODUCT_ROADMAP section 17. New Sol conversation is the independent science QA lane; old Sol owns CLIENT-05 UI. First perform Wave B delta QA at 295eb29 (PKG-V15-WAVEB-FIX-AND-BLIND-FEASIBILITY-20261206), B1-F01 and B2-F01..F03, preserve B1-F02; inspect exact delta, signed verdicts, causal comparator and blind accounting, targeted synthetic tests. Return full English independent receipt. Then work with Neon science lead on H2-A empirical protocol and SCI-EXIT-02 exit optimization. Joint OPS audit after Dec 7 01:32 UTC+8. H4/TRADE deferred. R4.3/R5 apply. No auto-dispatch or outcome access.

@@ -83,3 +83,7 @@ As of 2026-12-06 10:07 UTC:
 - Production main and manifest fae80a2 (v1.5.1, distributions 1.3.0), Stage 2 d054f95 accepted offline and superseded. Native gemini/gemini-4-hydrogen configured; V5.1 deterministic inspection SENT. Native run completed but reply rejected by token verifier; verified AI-to-card and Owner mobile acceptance open.
 - CLIENT-05 V5.2 Sol bac0a6c and Neon 5a28908 delivered offline, opposite-family QA and Owner selection pending. Wave B 295eb29 delivered, 273 Worker PASS, blind SCI-EXIT-02 common faithful cohort zero; Sol QA pending. H3 installed default-off.
 - OPS-01 v1.5 nominal endpoint Dec 6 17:32 UTC; version-aware failure/RSS review required. M_global=20, cumulative DSR_INCREMENT=+1 from S01 L2 FAIL; no new trial. TRADE disabled, HOLDOUT locked, B2 frozen, S9 off, F2-B closed. Canonical local quant root has repo/docs/worktrees/evidence/data/archive; resolve actual paths.
+
+## Current four-lane routing (2026-12-06)
+
+Owner-directed routing (2026-12-06 11:30 UTC): existing Sol WEB leads CLIENT-05 product/UI, Neon QA; joint OPS-01 audit; Neon leads science, new Sol WEB performs independent QA; Owner controls deferred H4 and TRADE-01 activation. This is task-level coordination, not permanent hierarchy. Do not duplicate the active UI task. Read PROJECT_STATE sections 27-28, ACTIVE_QUEUE section 14, PRODUCT_ROADMAP section 17. New Sol starts Wave B delta QA, then H2-A and SCI-EXIT-02.
