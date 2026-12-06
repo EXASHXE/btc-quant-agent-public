@@ -1,13 +1,19 @@
 """Durable manual review state in the existing private CLIENT05 ledger."""
 
-from dataclasses import asdict, dataclass
 import json
+from dataclasses import asdict, dataclass
 from time import monotonic
 
 from quant_core.model import digest
 from quant_core.review_storage import review_db
 
-from .event_advisory import BackendReply, PROVIDER_USAGE_MINIMUMS, valid_model, valid_provider_usage
+from .event_advisory import (
+    PROVIDER_USAGE_MINIMUMS,
+    BackendReply,
+    valid_model,
+    valid_provider_usage,
+    validate_event_advisory_v2,
+)
 from .hermes_adapter import FeishuOrigin
 
 APP_ID = 0x51433541
@@ -22,7 +28,7 @@ WORKSPACE_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS workspace_reviews_v1 (
         request_id TEXT PRIMARY KEY, legacy_id TEXT NOT NULL, created_ms INTEGER NOT NULL,
         expires_ms INTEGER NOT NULL, run_until_ms INTEGER, origin TEXT NOT NULL, action TEXT NOT NULL,
-        binding TEXT NOT NULL, state TEXT NOT NULL, invocation TEXT NOT NULL, reason TEXT,
+        binding TEXT NOT NULL, input_digest TEXT NOT NULL, state TEXT NOT NULL, invocation TEXT NOT NULL, reason TEXT,
         verified_ms INTEGER, result TEXT, metrics TEXT, delivery TEXT NOT NULL, update_key TEXT, delivery_until_ms INTEGER
     ) WITHOUT ROWID""",
     "CREATE INDEX IF NOT EXISTS workspace_reviews_queue ON workspace_reviews_v1(state, created_ms)",
@@ -75,18 +81,21 @@ class ReviewLedger:
         db.execute("DELETE FROM workspace_reviews_v1 WHERE created_ms<?", (now - 2 * DAY_MS,))
         db.execute("DELETE FROM reviews WHERE started_ms<?", (now - 2 * DAY_MS,))
 
-    def request(self, binding, legacy_id, *, may_enqueue):
+    def request(self, binding, legacy_id, *, input_digest, may_enqueue):
         now = self.clock_ms()
         with self._write() as db:
             self._migrate(db)
             self._maintain(db, now)
             row = self._read(db, binding.request_id)
             if row:
-                if row["binding"] != binding.identity:
+                if row["binding"] != binding.identity or row["input_digest"] != input_digest:
                     return "STALE", None
                 if now >= row["expires_ms"] or now < row["created_ms"]:
                     return "EXPIRED", None
-                return row["state"], json.loads(row["result"]) if row["state"] == "VERIFIED" else None
+                result = json.loads(row["result"]) if row["state"] == "VERIFIED" else None
+                if result is not None and binding.action["surface"] != "candidate":
+                    result["verified_ms"] = row["verified_ms"]
+                return row["state"], result
             if db.execute("SELECT 1 FROM reviews WHERE request_id=?", (legacy_id,)).fetchone():
                 # A legacy row proves a prior submission, but lacks original-message identity.
                 return "LEGACY", None
@@ -100,10 +109,10 @@ class ReviewLedger:
             db.execute("INSERT INTO reviews VALUES (?, ?, ?, 'PENDING', NULL)",
                        (legacy_id, now, binding.expires_ms))
             db.execute("""INSERT INTO workspace_reviews_v1
-                       (request_id, legacy_id, created_ms, expires_ms, origin, action, binding, state, invocation, delivery)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, 'QUEUED', 'NOT_STARTED', 'NOT_ATTEMPTED')""",
+                       (request_id, legacy_id, created_ms, expires_ms, origin, action, binding, input_digest, state, invocation, delivery)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', 'NOT_STARTED', 'NOT_ATTEMPTED')""",
                        (binding.request_id, legacy_id, now, binding.expires_ms, json.dumps(asdict(binding.origin)),
-                        json.dumps(binding.action), binding.identity))
+                        json.dumps(binding.action), binding.identity, input_digest))
         return "QUEUED", None
 
     def next_job(self):
@@ -112,6 +121,7 @@ class ReviewLedger:
             self._migrate(db)
             self._maintain(db, now)
             return db.execute("""SELECT * FROM workspace_reviews_v1 WHERE state='QUEUED'
+                                 AND NOT EXISTS (SELECT 1 FROM workspace_reviews_v1 WHERE state='RUNNING')
                                  ORDER BY created_ms, request_id LIMIT 1""").fetchone()
 
     def execute(self, row, *, model, tier, prompt, backend, verify, authorized, current):
@@ -159,8 +169,8 @@ class ReviewLedger:
                     state, reason = "VERIFIED", None
         except TimeoutError:
             reason = "BACKEND_TIMEOUT"
-        except Exception:  # Provider exceptions can contain sensitive contents.
-            pass
+        except Exception:  # noqa: BLE001  Provider exceptions can contain sensitive contents.
+            result = None
         stamp = self.clock_ms()
         if state == "VERIFIED" and not now <= stamp < until_ms:
             state, reason, result = "EXPIRED", "REQUEST_EXPIRED", None
@@ -229,6 +239,30 @@ class ReviewLedger:
                 "invocation": row["invocation"], "reason": row["reason"], "verified_ms": row["verified_ms"],
                 "metrics": json.loads(row["metrics"]) if row["metrics"] else None, "delivery": row["delivery"],
             }
+
+    def verified_candidates(self, card_ids, *, origin):
+        if not self.path.exists():
+            return ()
+        with review_db(self.path, APP_ID) as db:
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='workspace_reviews_v1'").fetchone():
+                return ()
+            rows = db.execute("""SELECT origin, action, result FROM workspace_reviews_v1
+                                 WHERE state='VERIFIED' AND created_ms>=?""", (self.clock_ms() - 2 * DAY_MS,))
+            results = []
+            for row in rows:
+                action = json.loads(row["action"])
+                if action["surface"] != "candidate" or action["snapshot"] not in card_ids:
+                    continue
+                bound = FeishuOrigin(**json.loads(row["origin"]))
+                if (bound.chat_id, bound.sender_open_id) == (origin.chat_id, origin.sender_open_id):
+                    results.append(validate_event_advisory_v2(json.loads(row["result"])))
+            return tuple(results)
+
+    def reconciliation_origin(self, key):
+        with review_db(self.path, APP_ID) as db:
+            row = db.execute("SELECT origin FROM workspace_reviews_v1 WHERE update_key=?",
+                             (json.dumps(asdict(key)),)).fetchone()
+        return FeishuOrigin(**json.loads(row["origin"])) if row else None
 
     def reconcile_delivery(self, key):
         with self._write() as db:

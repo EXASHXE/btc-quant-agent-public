@@ -41,7 +41,7 @@ STATES = {
     "UNSUPPORTED_DATA": ("secondary", "未覆盖"), "EXPIRED": ("warn", "已到期"),
 }
 AI_LABELS = {
-    "NO_EVENT": "无绑定研判事件", "UNKNOWN": "状态待核实", "UNAVAILABLE": "暂不可用",
+    "NO_EVENT": "无绑定研判事件", "UNKNOWN": "状态待核实 · 无已核验回执", "UNAVAILABLE": "暂不可用",
     "DISABLED": "未启用", "AVAILABLE": "通过前置检查", "INELIGIBLE": "当前条件不符",
     "QUEUED": "排队中", "RUNNING": "研判中", "EXPIRED": "请求已到期 · 请刷新",
     "LEGACY": "历史请求缺少消息回执", "PENDING": "研判中", "POLICY_SKIP": "策略跳过", "FAILED": "研判失败 · 可刷新行情",
@@ -175,6 +175,10 @@ def _ai(state, *, thesis=None, contrary=None, title="AI研判", lines=(), plain=
                        f"**反向证据** · {_t(contrary)}" if contrary else None))), icon="ai", role="ai")
 
 
+def _review_stamp(review):
+    return ("更新 " + _time(review[2]),) if review and len(review) > 2 and review[2] is not None else ()
+
+
 def _automatic_state(advisory):
     if advisory.state == "VERIFIED" and advisory.advisory_id:
         return "COMPLETE"
@@ -192,7 +196,7 @@ def _automatic_state(advisory):
     return "UNKNOWN"
 
 
-def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", review=None, notice=None):
+def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", review=None, notice=None, center=False):
     symbols = view.configured_symbols
     selected = selected if selected in symbols else symbols[0]
     stamp = f"{_time(view.as_of_ms or view.tick_ms)} UTC+8"
@@ -270,7 +274,7 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
     if action or review or ai_state != "UNKNOWN":
         ai_state = "UNAVAILABLE" if simulation else ai_state
         body.append(_ai(ai_state, thesis=review[0] if review else None,
-                        contrary=review[1] if review else None, title="手动 AI 速评"))
+                        contrary=review[1] if review else None, title="手动 AI 速评", lines=_review_stamp(review)))
     if action:
         body.extend([
             _actions(
@@ -283,6 +287,8 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
             ),
             _button("刷新", action("refresh"), compact=True, icon="refresh", disabled=simulation),
         ])
+        if center and not simulation:
+            body.append(_button("机会中心", action("center"), compact=True, icon="track"))
     fields = (
         ("OI（基础币）", lambda item: _compact_oi(
             item.observed_oi_base or (item.oi_base if item.oi_provenance == EXCHANGE_OI_PROVENANCE else None),
@@ -461,7 +467,7 @@ def _price_geometry(view):
 
 
 def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, pending_action=None,
-                       manual_eligibility=None, watch_eligibility=None):
+                       manual_eligibility=None, watch_eligibility=None, workspace=False):
     daily, h4, geometry, screen = _structure(card)
     status = "EXPIRED" if view.is_expired and view.market_status != "INVALID" else view.market_status
     direction = {"LONG": "做多", "SHORT": "做空"}.get(view.direction)
@@ -630,7 +636,8 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
                     action(pending_action or "fast"), primary=True, disabled=simulation),
             _button("跳过", action("skip_menu"), disabled=simulation),
         ))
-        if status == "EXECUTABLE" and pending_action is None and eligibility not in ("INELIGIBLE", "NO_EVENT", "UNAVAILABLE"):
+        if (status == "EXECUTABLE" and pending_action is None
+                and (not workspace or eligibility == "AVAILABLE")):
             body.append(_button("深度研判", action("deep"), compact=True, disabled=simulation))
 
     rationale = []
@@ -765,7 +772,7 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
     body.append(ui.caption("**观察条件** · " + (f"{reason}{HARD_BREAK}" if reason else "") + next_condition))
     ai_state = "UNAVAILABLE" if simulation else ai_state
     body.append(_ai(ai_state, thesis=review[0] if review else None, contrary=review[1] if review else None,
-                    title="手动 AI 研判"))
+                    title="手动 AI 研判", lines=_review_stamp(review)))
 
     if action:
         body.append(_actions(_button("刷新行情", action("refresh"), icon="refresh", disabled=simulation),

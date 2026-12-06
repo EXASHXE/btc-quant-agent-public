@@ -113,12 +113,17 @@ class OpportunityWatchlist:
                        (actor_principal, idempotency_key, fingerprint, json.dumps(asdict(entry))))
             return entry
 
-    def history(self, episode_id):
+    def history(self, episode_id, *, limit=None):
+        if limit is not None and (type(limit) is not int or not 1 <= limit <= 50):
+            raise BridgeError("WATCHLIST_QUERY_INVALID")
         if not self._present():
             return ()
         with review_db(self.path, _APP_ID) as db:
-            rows = db.execute("SELECT entry FROM watchlist_history WHERE episode_id=? ORDER BY sequence", (episode_id,))
-            return tuple(WatchlistEntry(**json.loads(row["entry"])) for row in rows)
+            rows = db.execute(
+                "SELECT entry FROM watchlist_history WHERE episode_id=? ORDER BY sequence DESC LIMIT ?",
+                (episode_id, limit if limit is not None else -1),
+            ).fetchall()
+            return tuple(WatchlistEntry(**json.loads(row["entry"])) for row in reversed(rows))
 
     def entries(self, *, symbol=None, limit=10):
         if type(limit) is not int or not 1 <= limit <= 50 or (symbol is not None and not is_symbol(symbol)):

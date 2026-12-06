@@ -4,6 +4,7 @@ import hmac
 import json
 import sqlite3
 from dataclasses import dataclass, field
+from hashlib import sha256
 from threading import BoundedSemaphore, Thread
 from time import monotonic
 
@@ -15,7 +16,9 @@ from quant_core.review_storage import review_db
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
 from . import market_summary_view
-from .ai_workspace import APP_ID as _APP_ID, LEGACY_SCHEMA as _SCHEMA, DAY_MS, ReviewBinding, ReviewLedger
+from .ai_workspace import APP_ID as _APP_ID
+from .ai_workspace import DAY_MS, ReviewBinding, ReviewLedger
+from .ai_workspace import LEGACY_SCHEMA as _SCHEMA
 from .candidate_events import classify_candidate_events
 from .client05_cards import (
     SKIP_REASONS,
@@ -26,8 +29,8 @@ from .client05_cards import (
     render_unavailable_inspection,
 )
 from .event_advisory import (
-    BackendReply,
     DELIVERY_LABEL_VERIFIED,
+    BackendReply,
     advisory_prompt_v2,
     build_authoritative_numbers,
     estimate_tokens,
@@ -49,15 +52,28 @@ from .market_summary_view import (
     extract_causal_4h_change_from_bars,
     project_closed_price_history,
 )
+from .opportunity_center import (
+    HISTORY_LIMIT,
+    PAGE_SIZE,
+    center_binding,
+    opportunity_detail,
+    project_center,
+    render_center,
+)
 from .outbox import (
-    CARD_UPDATES_NAME, SUMMARY_DELIVERY_NAME, CardUpdateKey, CardUpdateOutbox, SummaryDeliveryOutbox,
+    CARD_UPDATES_NAME,
+    SUMMARY_DELIVERY_NAME,
+    CardUpdateKey,
+    CardUpdateOutbox,
+    SummaryDeliveryOutbox,
 )
 from .review_privacy import stable_id
 from .unified_opportunity_view import build_unified_opportunity_view
 
 CARD_FORMAT = "CLIENT05_SOL_V52"
 ACTIONS = {
-    "overview": {"select", "inspect", "refresh", "market_ai"},
+    "overview": {"select", "inspect", "refresh", "market_ai", "center"},
+    "center": {"filter", "page", "detail", "overview"},
     "inspection": {"refresh", "inspection_ai"},
     "candidate": {"track", "skip_menu", "skip", "candidate", "fast", "deep", "refresh"},
 }
@@ -231,9 +247,13 @@ class Client05Interaction:
             context = self.interaction.market_context(card_id=card["card_id"])
             event = self._event(card, context)
             result = validate_event_advisory_v2(json.loads(row["result"]))
+            expected = review_action_id(
+                {name: field for name, field in value.items() if name != "action_id"}, chat_id=origin.chat_id,
+                sender_open_id=origin.sender_open_id, signing_key=signing_key,
+            )
 
             def authorized():
-                if self.authorized() is not True:
+                if self.authorized() is not True or not hmac.compare_digest(expected, value["action_id"]):
                     return False
                 authorize(origin, self.interaction.policy)
                 current = self.interaction.facade.latest_cards(card["symbol"])
@@ -277,6 +297,10 @@ class Client05Interaction:
         """Record an independently verified ACK. Never re-send the patch."""
         if self.workspace is None or independently_confirmed is not True or self.authorized() is not True:
             raise BridgeError("CLIENT07_RECONCILIATION_NOT_AUTHORIZED")
+        origin = self.workspace.reconciliation_origin(key)
+        if origin is None:
+            raise BridgeError("CLIENT07_RECONCILIATION_NOT_AUTHORIZED")
+        authorize(origin, self.interaction.policy)
         outcome = CardUpdateOutbox(self.interaction.facade.state).acknowledge_reconciled(key)
         self.workspace.reconcile_delivery(key)
         return outcome
@@ -288,7 +312,7 @@ class Client05Interaction:
         # GatewayIngress has already authenticated the relay and paired the
         # recipient. The action binds the resource and its revision to that pair.
         fields = {"action_id", "card_format", "surface", "snapshot", "revision", "action"}
-        if (type(value) is not dict or not fields <= value.keys() <= fields | {"symbol", "reason"}
+        if (type(value) is not dict or not fields <= value.keys() <= fields | {"symbol", "reason", "page", "episode"}
                 or value["card_format"] != CARD_FORMAT or type(value["surface"]) is not str
                 or value["surface"] not in ACTIONS or type(value["action"]) is not str
                 or value["action"] not in ACTIONS[value["surface"]]
@@ -298,6 +322,14 @@ class Client05Interaction:
         action_id = stable_id(value["action_id"], hashed=True)
         surface, action = value["surface"], value["action"]
         symbol = value.get("symbol")
+        if surface == "center":
+            if (type(value.get("page")) is not int or not 0 <= value["page"] <= (HISTORY_LIMIT + 15) // PAGE_SIZE
+                    or (action == "detail") != ("episode" in value)):
+                raise BridgeError("CLIENT07_CENTER_ARGUMENT")
+            if action == "detail":
+                stable_id(value["episode"])
+        elif {"page", "episode"} & value.keys():
+            raise BridgeError("CLIENT05_ACTION_ARGUMENT")
         supported = DAILY_USE_SYMBOLS if surface == "candidate" else market_summary_view.SUPPORTED_SUMMARY_SYMBOLS
         if (symbol is not None and (type(symbol) is not str or symbol not in supported)
                 or (action == "skip") != ("reason" in value)
@@ -317,7 +349,11 @@ class Client05Interaction:
 
         if surface != "candidate" and value["revision"] != 1:
             raise BridgeError("CLIENT05_ACTION_ARGUMENT")
-        if surface == "candidate":
+        if surface == "center" or action == "center":
+            if self.workspace is None or not self._summary_anchor(origin):
+                raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
+            rendered = self._center(origin, value, option, binder)
+        elif surface == "candidate":
             if self.workspace is not None and job is None and not self._callback_revision_safe(origin, value):
                 return {"toast": {"type": "info", "content": "原卡片已更新或回执待确认 · 请查看最新消息"}}
             rendered = self._candidate(origin, value, binder, job=job)
@@ -350,12 +386,12 @@ class Client05Interaction:
                     for row in view.rows
                 ]
                 if historical or not any(row.latest_price is not None for row in view.rows):
-                    state = "POLICY_SKIP"
+                    state = "EXPIRED" if historical and self.workspace is not None else "POLICY_SKIP"
                 else:
                     state, review = self._market_job(origin, value, view, facts, job=job)
             return render_overview(
                 view, action=binder("overview", revision, selected=selected), selected=selected, ai_state=state,
-                review=review, notice=notice,
+                review=review, notice=notice, center=self.workspace is not None and self._summary_anchor(origin),
             )
 
         row = next(row for row in view.rows if row.symbol == selected)
@@ -377,7 +413,7 @@ class Client05Interaction:
         review = None
         if action == "inspection_ai":
             if snapshot != revision or historical or not row.valid_fact or projection.market_status == "SOURCE_BLOCKED":
-                state = "POLICY_SKIP"
+                state = "EXPIRED" if historical and self.workspace is not None else "POLICY_SKIP"
             else:
                 m = projection.market_state
                 facts = [{"symbol": selected, "status": projection.market_status, "price": m.mark_price,
@@ -390,6 +426,52 @@ class Client05Interaction:
             summary_row=row, history=captured.history_by_symbol.get(selected) if row.valid_fact else None,
             notice=notice, ai_state=state, review=review,
         )
+
+    def _center(self, origin, value, option, binder):
+        view = self.capture().view
+        symbols = view.configured_symbols
+        if view.evidence_lane == "SYNTHETIC":
+            raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
+        action = value["action"]
+        if action == "overview":
+            return render_overview(view, action=binder("overview", overview_binding(view)), center=True)
+        symbol = value.get("symbol") if value["surface"] == "center" else None
+        if action == "filter":
+            if option not in ("ALL", *symbols):
+                raise BridgeError("CLIENT07_CENTER_ARGUMENT")
+            symbol = None if option == "ALL" else option
+        if symbol is not None and symbol not in symbols:
+            raise BridgeError("CLIENT07_CENTER_ARGUMENT")
+        facade, watchlist = self.interaction.facade, self.interaction.watchlist
+        state = facade.state
+        outbox = CardUpdateOutbox(state) if (state / CARD_UPDATES_NAME).exists() else None
+
+        def delivered_status(episode_id):
+            current = outbox.episode_latest_status(receive_id=origin.chat_id, episode_id=episode_id)
+            return current["lifecycle_status"] if current and current["state"] == "PROVIDER_ACK" and current["is_terminal"] else None
+
+        now = self.clock_ms()
+        entries = project_center(facade, watchlist, symbols, now, symbol=symbol,
+                                 delivered_status=delivered_status if outbox else None)
+        key = center_binding(entries, symbol)
+        same = value["snapshot"] == key
+        page = value["page"] if same else 0
+        notice = None if same or action in ("center", "filter") else "已刷新机会列表 · 请重新选择"
+        detail, timeline, advisory = None, (), None
+        if action == "detail" and same:
+            detail = next((entry for entry in entries if entry.episode_id == value["episode"]), None)
+            if detail is not None:
+                timeline, advisory = opportunity_detail(
+                    facade, watchlist, detail, now,
+                    manual_advisories=lambda card_ids: self.workspace.verified_candidates(card_ids, origin=origin),
+                )
+        bind = binder("center", key, selected=symbol)
+
+        def center_action(name, **extra):
+            return bind(name, **({"page": page} | extra))
+
+        return render_center(entries, symbols=symbols, symbol=symbol, page=page, detail=detail,
+                             timeline=timeline, advisory=advisory, action=center_action, notice=notice)
 
     def _candidate(self, origin, value, binder, *, job=None):
         card = self.interaction.facade.card_detail(value["snapshot"])
@@ -479,7 +561,8 @@ class Client05Interaction:
                 ) else "INELIGIBLE")
         return render_opportunity(view, card, action=buttons, ai_state=state, notice=notice,
                                   pending_action=action if state in ("PENDING", "QUEUED", "RUNNING") else None,
-                                  manual_eligibility=eligibility, watch_eligibility=watch_eligibility)
+                                  manual_eligibility=eligibility, watch_eligibility=watch_eligibility,
+                                  workspace=self.workspace is not None)
 
     @staticmethod
     def _projection(card, context, **options):
@@ -567,7 +650,7 @@ class Client05Interaction:
             lambda reply: verify_market_review(reply, request, model=model, maximum=self.policy.max_output_tokens),
             binding=binding, job=job, tier=tier, current=lambda: self._market_current(origin, value),
         )
-        return state, (result["thesis"], result["limitation"]) if result else None
+        return state, (result["thesis"], result["limitation"], result.get("verified_ms")) if result else None
 
     def _candidate_eligibility(self, event, card, assessment, now):
         if self.candidate_backend is None:
@@ -612,9 +695,11 @@ class Client05Interaction:
         if binding is None:
             return self._job(legacy_id, prompt, model, backend, verify)
         eligible = self.policy.enabled and self.authorized() is True and estimate_tokens(prompt) <= self.policy.max_input_tokens
+        fingerprint = sha256(prompt).hexdigest()
         if job is None:
-            state, result = self.workspace.request(binding, legacy_id, may_enqueue=eligible)
-        elif not eligible or job["request_id"] != binding.request_id or job["binding"] != binding.identity:
+            state, result = self.workspace.request(binding, legacy_id, input_digest=fingerprint, may_enqueue=eligible)
+        elif (not eligible or job["request_id"] != binding.request_id or job["binding"] != binding.identity
+              or job["input_digest"] != fingerprint):
             self.workspace.skip(job, "POLICY_SKIP")
             return "POLICY_SKIP", None
         else:
