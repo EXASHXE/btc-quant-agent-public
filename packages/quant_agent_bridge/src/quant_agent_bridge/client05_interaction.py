@@ -2,7 +2,7 @@
 
 import hmac
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import BoundedSemaphore, Thread
 from time import monotonic
 
@@ -38,8 +38,10 @@ from .market_review import market_review_request, verify_market_review
 from .market_summary_view import (
     SUMMARY_CADENCE_MS,
     SUMMARY_MAX_AGE_MS,
+    ClosedPriceHistory,
     build_market_summary_view,
     extract_causal_4h_change_from_bars,
+    project_closed_price_history,
 )
 from .outbox import CARD_UPDATES_NAME, CardUpdateOutbox
 from .review_privacy import stable_id
@@ -68,6 +70,7 @@ class CapturedMarket:
     view: object
     cards: dict
     contexts: dict
+    history_by_symbol: dict[str, ClosedPriceHistory] = field(default_factory=dict)
 
 
 def capture_latest(interaction):
@@ -88,6 +91,7 @@ def capture_latest(interaction):
     }
     contexts = {}
     changes = {}
+    histories = {}
     for symbol, card in rows.items():
         try:
             contexts[symbol] = interaction.market_context(card_id=card["card_id"])
@@ -104,13 +108,18 @@ def capture_latest(interaction):
                 market = adapter.read(symbol, scan=receipt["source_scan_id"])
                 if (market.source.get("source_publication_sha256") == receipt["source_publication_sha256"]
                         and market.cutoff_ms == cutoff):
+                    bars = market.bars.get("4h", ())
+                    published = card["evaluation_receipt"]["source_published_venue_ms"]
                     change = extract_causal_4h_change_from_bars(
-                        market.bars.get("4h", ()), bar_cutoff_ms=cutoff,
-                        as_of_ms=card["evaluation_receipt"]["source_published_venue_ms"],
+                        bars, bar_cutoff_ms=cutoff, as_of_ms=published,
                         source_publication_sha256=receipt["source_publication_sha256"],
                     )
                     if change is not None:
                         changes[symbol] = change
+                    if market.evaluated_ms == published:
+                        history = project_closed_price_history(bars, cutoff_ms=cutoff, published_ms=published)
+                        if history is not None:
+                            histories[symbol] = history
             except (ValueError, OSError):
                 continue
     tick = cutoff - cutoff % SUMMARY_CADENCE_MS
@@ -119,7 +128,7 @@ def capture_latest(interaction):
         cards=list(rows.values()), contexts_by_symbol=contexts, causal_4h_change_by_symbol=changes,
         latest_in_window=True,
     )
-    return CapturedMarket(view, rows, contexts)
+    return CapturedMarket(view, rows, contexts, histories)
 
 
 def overview_binding(view):
@@ -254,7 +263,8 @@ class Client05Interaction:
                 state, review = self._market_job(origin, revision, surface, view.as_of_ms, facts)
         return render_inspection(
             projection, card, action=binder("inspection", revision, selected=selected),
-            summary_row=row, notice=notice, ai_state=state, review=review,
+            summary_row=row, history=captured.history_by_symbol.get(selected) if row.valid_fact else None,
+            notice=notice, ai_state=state, review=review,
         )
 
     def _candidate(self, origin, value, binder):

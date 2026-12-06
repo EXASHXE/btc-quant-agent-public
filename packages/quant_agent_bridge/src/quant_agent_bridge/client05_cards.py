@@ -1,9 +1,10 @@
-"""Native JSON 2.0 projections for the SOL CLIENT-05 presentation."""
+"""Native JSON 2.0 projections for the daily-use Feishu cards."""
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from . import native_card_ui as ui
+from .client06_charts import chart, price_levels, scenario_chart
 from .exit_math_view import verify_exit_math
 from .feishu_card import (
     DAILY,
@@ -72,8 +73,28 @@ def _id(value):
     return _safe_text(value, bound_id=True) if value else "缺失"
 
 
+def _fingerprint(value):
+    return _id(f"{value[:8]}…{value[-6:]}" if value and len(value) > 18 else value)
+
+
+def _audit_panel(fields, evidence):
+    summary = "<br>".join(f"**{label}**　{value}" for label, value in fields)
+    return ui.panel("数据与审计", "source_audit", ui.caption(summary),
+                    ui.panel("完整证据", "source_evidence",
+                             ui.caption("<br>".join(line for line in evidence if line)), icon="audit"),
+                    icon="audit")
+
+
 def _metric(raw):
     return _t(format_analytical_decimal(raw))
+
+
+def _scenario_r(value):
+    if not value:
+        return "0"
+    if abs(value) < Decimal("0.0005"):
+        return f"{value:+.2E}"
+    return f"{value:+.3f}".removesuffix("0")
 
 
 def _compact_oi(raw, asset):
@@ -160,15 +181,19 @@ def render_overview(view, *, action=None, selected=None, ai_state="NO_EVENT", re
         summary = "采集与发布待恢复"
     elif focus:
         summary = "关注 " + "、".join(focus)
-    elif view.no_setup_count == len(symbols):
-        summary = "全盘暂无入场条件，等待新形态"
     else:
-        summary = "已覆盖标的暂无入场条件"
-    body.append(ui.caption(summary + (f" · {view.structure_distribution.bias_label}" if view.valid_fact_count else "")))
+        summary = _t(view.structure_distribution.bias_label)
+    if focus:
+        summary += f" · {view.structure_distribution.bias_label}"
+    body.append(ui.caption(summary))
 
     market_rows = []
+    uncovered = {}
     for item in view.rows:
         symbol = item.symbol.removesuffix("USDT")
+        if len(symbols) > 5 and not item.card_id and item.latest_price is None and item.funding_rate is None:
+            uncovered.setdefault(item.disposition, []).append(symbol)
+            continue
         structure = item.structure_label if item.structure_bucket != "UNAVAILABLE" else None
         if not structure or "1D" not in structure:
             daily = {"ABOVE_EMA": "1D > EMA", "AT_OR_BELOW_EMA": "1D ≤ EMA"}.get(item.daily_tone)
@@ -176,7 +201,7 @@ def render_overview(view, *, action=None, selected=None, ai_state="NO_EVENT", re
         change = f"4H {item.change_4h_pct}" if item.change_4h_available and item.change_4h_pct is not None else None
         context = "<br>".join(_t(x) for x in (structure, change) if x)
         price = _price(item.latest_price)
-        fee = ui.colored(_t(item.funding_rate) if item.funding_rate else "费率缺失", "secondary")
+        fee = ui.colored(_t(item.funding_rate) if item.funding_rate else "—", "secondary")
         reason = item.dominant_blocker_zh
         if item.disposition == "NO_SETUP" and reason == "暂无有效形态":
             reason = None
@@ -185,11 +210,14 @@ def render_overview(view, *, action=None, selected=None, ai_state="NO_EVENT", re
         status_detail = " · ".join(x for x in (direction, _t(reason) if reason else None) if x)
         market_rows.append((
             f"**{symbol}**" + (f"<br>{ui.colored(context, 'secondary')}" if context else ""),
-            (f"**{price}**" if price else "价格缺失") + f"<br>{fee}",
+            (f"**{price}**" if price else "—") + f"<br>{fee}",
             status + (f"<br>{ui.colored(status_detail, 'secondary')}" if status_detail else ""),
         ))
-    body.extend(ui.compact_market_table(("币种", "现价 / 资金费率", "状态"), market_rows,
+    body.extend(ui.compact_market_table(("币种", "现价 / 费率", "状态"), market_rows,
                                      weights=(4, 4, 3), align=(1, 2), separators=True))
+    if uncovered:
+        body.append(ui.caption("<br>".join(f"{_state(state)} · {_t('、'.join(names))}"
+                                           for state, names in uncovered.items())))
     if review or ai_state != "NO_EVENT":
         body.append(_ai(ai_state, thesis=review[0] if review else None,
                         contrary=review[1] if review else None, title="AI速评"))
@@ -212,25 +240,50 @@ def render_overview(view, *, action=None, selected=None, ai_state="NO_EVENT", re
          if item.observed_spread_usdt is not None else None),
         ("4H ATR", lambda item: _metric(item.atr_4h) if item.atr_4h is not None else None),
     )
-    columns = [tuple(project(item) or "缺失" for item in view.rows) for _, project in fields]
-    metrics = ui.compact_market_table(
-        ("币种", *(name for name, _ in fields)),
-        ((symbol.removesuffix("USDT"), *(values[index] for values in columns))
-         for index, symbol in enumerate(symbols)),
-        weights=(2, 4, 2, 3), align=(1, 2, 3),
-    )
-    body.append(ui.panel("市场指标详情", "market_metrics", ui.caption(OI_SPREAD_NOTE), *metrics, icon="market"))
+    projected = [(name, tuple(project(item) for item in view.rows)) for name, project in fields]
+    covered = [(name, values) for name, values in projected if any(values)]
+    coverage_line = " · ".join(f"{name} {sum(value is not None for value in values)}/{len(symbols)}"
+                               for name, values in projected)
+    metrics = [ui.caption(f"覆盖 {coverage_line} · — 缺测")]
+    if covered:
+        metric_rows = []
+        for index, symbol in enumerate(symbols):
+            values = [column[index] for _, column in covered]
+            if any(values):
+                metric_rows.append((symbol.removesuffix("USDT"), *(value or "—" for value in values)))
+        # Keep large universes within Feishu's whole-card 200-element limit.
+        if len(metric_rows) > 5:
+            metrics.append(ui.caption("<br>".join(
+                f"**{symbol}** · " + " · ".join(f"{name} {value}" for (name, _), value in zip(covered, values, strict=True))
+                for symbol, *values in metric_rows
+            )))
+        else:
+            metrics.extend(ui.compact_market_table(
+                ("币种", *(name for name, _ in covered)), metric_rows,
+                weights=(3, *(4 for _ in covered)), align=range(1, len(covered) + 1),
+            ))
+    body.append(ui.panel("市场指标详情", "market_metrics", *metrics, icon="market"))
     basis = {"B2_ONLY": "仅基础策略覆盖", "MULTI_HORIZON_PARTIAL": "研究观察部分覆盖",
              "MULTI_HORIZON_COMPLETE": "研究观察已覆盖"}[view.horizon_counts.coverage_status]
     audit = [
-        f"快照 {_id(view.summary_id)}",
-        f"来源 {_id(view.source_publication_sha256)}",
-        f"覆盖 {view.coverage_status} · {basis}",
+        f"全景快照 {_id(view.summary_id)}", f"发布 {_id(view.source_publication_sha256)}",
+        f"配置 {_id(view.config_sha256)}", f"币种集合 {_id(view.universe_digest)}",
+        f"扫描 {view.source_scan_id or '缺失'} · UTC 毫秒 快照 {view.as_of_ms or '缺失'} · 截止 {view.tick_ms}",
+        f"覆盖 {view.coverage_status} · {basis} · {view.evidence_lane}", OI_SPREAD_NOTE,
     ]
-    audit.extend(f"{item.symbol} · 价格 {_raw(item.latest_price)} ({_t(item.price_source)}) · "
-                 f"OI {_raw(item.observed_oi_base or item.oi_base)} · 价差 {_raw(item.observed_spread_usdt)} · "
-                 f"费率源 {_t(item.funding_provenance)} · {_t(', '.join(item.raw_reasons))}" for item in view.rows)
-    body.append(ui.panel("数据与审计", "source_audit", ui.caption("<br>".join(audit)), icon="audit"))
+    for item in view.rows:
+        facts = [item.symbol, _id(item.card_id) if item.card_id else "", _t(", ".join(item.raw_reasons))]
+        if item.card_id:
+            facts.extend((f"价格 {_raw(item.latest_price)} ({_t(item.price_source)})",
+                          f"OI {_raw(item.observed_oi_base or item.oi_base)} · 价差 {_raw(item.observed_spread_usdt)}",
+                          f"费率 {_t(item.funding_rate or '缺失')} ({_t(item.funding_provenance)})"))
+        audit.append(" · ".join(filter(None, facts)))
+    body.append(_audit_panel((
+        ("策略", "基础趋势 · " + basis), ("快照", stamp), ("来源", "已绑定行情发布" if view.source_publication_sha256 else "缺失"),
+        ("模式", SIMULATION if view.evidence_lane == "SYNTHETIC" else "行情快照 · 只读"),
+        ("覆盖", f"行情 {quotes}/{len(symbols)} · 有效评估 {view.valid_fact_count}/{len(symbols)}"),
+        ("指纹", _fingerprint(view.source_publication_sha256 or view.summary_id)),
+    ), audit))
     return ui.native_card(title, body)
 
 
@@ -251,7 +304,7 @@ def _reason(view):
     return "、".join(dict.fromkeys(translate_summary_reason(reason) for reason in view.reasons[:3]))
 
 
-def _market_grid(view, *, card, structure, include_structure=True):
+def _market_grid(view, *, card, structure, compact=False):
     market = view.market_state
     obs = card.get("card_context") or {}
     quote = (obs.get("quote") or {}).get("values") or {}
@@ -267,27 +320,80 @@ def _market_grid(view, *, card, structure, include_structure=True):
         ("时点 OI", _compact_oi(oi, view.base_asset)),
         ("报价价差", _metric(spread) if spread is not None else None),
     ]
-    if include_structure:
+    if not compact:
         data.insert(0, ("4H 方向", _regime_label(structure)))
-    return [
+    missing = [name for name, value in data if not value]
+    if compact:
+        data = [(name, value) for name, value in data if value]
+    rows = [
         ui.row(*(_fact(name, value or "缺失") for name, value in data[start:start + 2]))
         for start in range(0, len(data), 2) if any(value for _, value in data[start:start + 2])
     ]
+    if compact and missing:
+        gap = "、".join(missing) if data else "ATR、费率、止损比、OI 与价差"
+        rows.append(ui.caption(ui.colored(f"指标待补 · {gap}", "secondary")))
+    return rows
 
 
 def _audit(view, card, *, additional=()):
     market = view.market_state
+    receipt = card.get("evaluation_receipt") or {}
+    plan = card.get("plan") or {}
     reasons = " / ".join(_v5_audit_reason(code) for code in view.reasons)
-    return ui.panel("数据来源与审计", "source_audit", ui.caption("<br>".join((
+    stamp = view.source_as_of_ms or view.evaluated_ms
+    source = {"MARK_PRICE": "标记价", "QUOTE_MID": "报价中值", "QUOTE_BID": "买一"}.get(market.price_source)
+    present = [label for label, raw in (
+        ("价格", market.mark_price), ("费率", market.funding_rate), ("ATR", market.atr_4h),
+        ("OI", market.oi_base), ("价差", market.spread_usdt),
+    ) if raw is not None]
+    funding = plan.get("funding") or {}
+    costs = [f"{label} {_raw(raw)}" for label, raw in (
+        ("单边费率", plan.get("fee_rate_each_side")), ("单边滑点 bps", plan.get("slippage_bps_each_side")),
+        ("压力止损成交", plan.get("expected_stop_stress_fill")),
+        ("资金费压力成本/基础币", funding.get("stress_cost_usdt_per_base")),
+    ) if raw is not None]
+    fields = (
+        ("策略", ("基础趋势" if view.strategy_id == B2_STRATEGY else _t(view.strategy_id))
+         + (f" · {_t(view.strategy_version)}" if view.strategy_version else "")),
+        ("快照", f"{_time(stamp)} UTC+8" if stamp else "缺失"),
+        ("来源", " · ".join(filter(None, ("行情发布" if view.source_publication_sha256 else None, source))) or "缺失"),
+        ("模式", SIMULATION if view.evidence_lane == "SYNTHETIC" else "行情快照 · 只读"),
+        ("覆盖", " / ".join(present) or "行情指标缺失"),
+        ("指纹", _fingerprint(view.source_publication_sha256 or view.card_id)),
+    )
+    return _audit_panel(fields, (
         f"卡片 {_id(view.card_id)} · 修订 {view.revision or '快照'}",
-        f"发布 {_id(view.source_publication_sha256)} · {_t(view.raw_evidence)}",
+        f"发布 {_id(view.source_publication_sha256)} · {_t(view.raw_evidence)} · {_t(receipt.get('source_origin') or '')}",
+        f"来源谱系 {_id(receipt.get('source_lineage'))}",
+        (f"扫描 {receipt.get('source_scan_id') or '缺失'} · UTC 毫秒 发布 {view.source_as_of_ms or '缺失'} · "
+         f"截止 {receipt.get('bar_cutoff_venue_ms') or '缺失'} · 评估 {view.evaluated_ms or '缺失'}"),
+        f"机会 {_id(view.candidate_id)} · 事件 {_id(view.episode_id)}",
         f"原始原因 {reasons or '无'}",
         f"{_t(market.quote_provenance)} · 价格源 {_t(market.price_source)} · 费率源 {_t(market.funding_provenance)}",
         f"4H ATR {_raw(market.atr_4h)} · 1H ATR {_raw(market.atr_1h)} · ATR 源 {_t(market.atr_source)}",
-        f"标记 {_raw(market.mark_price)} · OI {_raw(market.oi_base)} · 价差 {_raw(market.spread_usdt)}",
-        f"{_t(card.get('strategy', ''))} · 下单关闭",
-        OI_SPREAD_NOTE, *additional,
-    ))), icon="audit")
+        f"ATR 指纹 {_id(market.atr_source_sha)}" if market.atr_source_sha else "",
+        (f"快照价 {_raw(market.mark_price)} · 费率 {_t(market.funding_rate or '缺失')} · "
+         f"OI {_raw(market.oi_base)} · 价差 {_raw(market.spread_usdt)}"),
+        (f"{_t(view.strategy_id)} · 版本 {_t(view.strategy_version or '缺失')} · "
+         f"计划 {_t(plan.get('schema') or '缺失')} · 下单关闭"),
+        " · ".join(costs), OI_SPREAD_NOTE, *additional,
+    ))
+
+
+def _price_geometry(view):
+    levels, visual = price_levels(view)
+    if not levels:
+        return []
+    prices = " · ".join(f"{_t(label)} {_raw(price)}" for label, price, _ in levels)
+    if visual is None:
+        return [ui.caption(f"**计划价位 · USDT**<br>{prices}<br>价位缺失、相互冲突或超出绘图精度")]
+    basis = {"FILL": "模型入场", "BAND": "区间保守侧"}.get(view.entry_kind, "计划参考")
+    return [
+        ui.caption(f"**价位距参考价 · USDT**　参考价为{basis}，0 为基准。<br>"
+                   "红色为止损方向，绿色为目标方向。横轴向右为价格上涨。"),
+        visual,
+        ui.caption(prices),
+    ]
 
 
 def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, pending_action=None):
@@ -445,21 +551,25 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
         rationale.append(f"首道障碍 {_price(view.market_state.first_obstacle_price)}")
     if view.invalidation_price and view.invalidation_price != view.hard_stop:
         rationale.append(f"结构失效位 {_price(view.invalidation_price)} USDT")
-    if rationale:
-        body.append(ui.panel("策略依据与市场结构", "strategy_details", ui.caption(" · ".join(rationale)), icon="structure"))
+    price_geometry = _price_geometry(view)
+    if rationale or price_geometry:
+        strategy_details = [ui.caption(" · ".join(rationale))] if rationale else []
+        body.append(ui.panel("策略依据与市场结构", "strategy_details", *strategy_details, *price_geometry, icon="structure"))
     if math.targets:
         outcome_details = [
             ui.caption(_t(math.basis_note)),
             *ui.compact_market_table(
-                ("单目标", "毛 R", "净 R"),
+                ("目标 R", "毛值", "净值"),
                 ((label, f"{gross:.2f}", f"{net:.2f}") for label, gross, net in math.targets),
                 weights=(5, 2, 2), align=(1, 2),
             ),
         ]
         if math.scenarios:
+            outcome_details.extend((ui.caption("**全仓净 R**　统一零点及刻度 · 序号对应下表"), scenario_chart(math.scenarios)))
             outcome_details.extend(ui.compact_market_table(
                 ("全仓情景", "毛 R", "净 R"),
-                ((label, f"{gross:+.2f}", f"{net:+.2f}") for label, gross, net in math.scenarios),
+                ((f"{index}　{label}", _scenario_r(gross), _scenario_r(net))
+                 for index, (label, gross, net) in enumerate(math.scenarios, 1)),
                 weights=(5, 2, 2), align=(1, 2),
             ))
         body.append(ui.panel("分批退出与收益情景", "exit_scenarios", *outcome_details, icon="allocation"))
@@ -476,16 +586,19 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
     raw_targets = " / ".join(f"{_t(target.label)}: {_raw(target.price)} 净R {_raw(target.net_r)} "
                              f"减仓 {_raw(target.exit_fraction)}" for target in view.targets)
     audit_details = [
-        f"原值入场 {_raw(view.entry_low)}–{_raw(view.entry_high)} · 原值止损 {_raw(view.hard_stop)}",
-        raw_targets, f"AI {_id(advisory.advisory_id)}",
+        (f"原值入场 {_raw(view.entry_low)}–{_raw(view.entry_high)} · "
+         f"参考 {_raw(view.entry_reference)} · 止损 {_raw(view.hard_stop)}"),
+        raw_targets, f"单位风险 {_raw(view.unit_stop_loss_usdt)} USDT · AI {_id(advisory.advisory_id)}",
     ]
     if show_r and not math.targets:
         audit_details.append(_t(math.basis_note))
+    elif plan.get("schema") == "CLIENT05_ILLUSTRATIVE_COST_V1" and simulation:
+        audit_details.append(f"全仓路径假设成本 {_raw(plan.get('illustrative_cost_r'))}R")
     body.append(_audit(view, card, additional=audit_details))
     return ui.native_card(title, body)
 
 
-def render_inspection(view, card, *, action=None, summary_row=None, notice=None,
+def render_inspection(view, card, *, action=None, summary_row=None, history=None, notice=None,
                       ai_state="NO_EVENT", review=None):
     daily, h4, geometry, screen = _structure(card)
     market = view.market_state
@@ -514,12 +627,15 @@ def render_inspection(view, card, *, action=None, summary_row=None, notice=None,
         ("1D", daily), ("4H", " · ".join(x for x in (_regime_label(h4), geometry) if x) or None),
         ("1H", "待 4H 定向后筛形态" if screen == SIGNAL["REGIME_NOT_DIRECTIONAL"] else screen),
     )
-    if any(value for _, value in frames):
+    covered_frames = [(name, value) for name, value in frames if value]
+    if covered_frames:
         body.extend([ui.section_header("周期结构", "structure"), ui.metric_tiles(*(
-            ui.metric_tile(name, _t(value) if value else "缺失", value_size="notation")
-            for name, value in frames
+            ui.metric_tile(name, _t(value), value_size="notation") for name, value in covered_frames
         ))])
-    grid = _market_grid(view, card=card, structure=h4, include_structure=False)
+    missing_frames = " / ".join(name for name, value in frames if not value)
+    if missing_frames:
+        body.append(ui.caption(ui.colored(f"周期结构待补 · {missing_frames}", "secondary")))
+    grid = _market_grid(view, card=card, structure=h4, compact=True)
     if grid:
         body.extend([ui.section_header("行情指标", "market"), *grid])
     if market.volatility_source != "UNAVAILABLE":
@@ -553,6 +669,27 @@ def render_inspection(view, card, *, action=None, summary_row=None, notice=None,
                              _button("查看结果" if ai_state == "PENDING" else "深度分析",
                                      action("inspection_ai"), primary=True)))
     full = []
+    details = []
+    cutoff = (card.get("evaluation_receipt") or {}).get("bar_cutoff_venue_ms")
+    history_evidence = ()
+    if history is not None and history.published_ms == view.source_as_of_ms and history.cutoff_ms == cutoff:
+        first, last = history.points[0][0], history.points[-1][0]
+        lag = (history.published_ms - last) // 1000
+        details.extend((
+            ui.caption(f"**4H 收盘价 · USDT**　6 根 / 24h · UTC+8<br>"
+                       f"收盘 {_time(first)}–{_time(last)} · 数据截点 {_time(cutoff)}<br>"
+                       f"最新收盘至发布 {lag // 60} 分 {lag % 60} 秒 · 成交K线"),
+            chart({
+                "type": "line", "data": {"values": [
+                    {"time": _time(end, date=False), "close": float(close)} for end, close in history.points
+                ]}, "xField": "time", "yField": "close",
+                "axes": [{"orient": "left", "type": "linear", "zero": False}],
+            }),
+        ))
+        history_evidence = ("4H 成交K线收盘（UTC 毫秒 / USDT） "
+                            + " · ".join(f"{end} / {_raw(close)}" for end, close in history.points),)
+    else:
+        details.append(ui.caption("4H 收盘走势待补 · 需同一快照内连续 6 根已收盘K线"))
     age = quote_observation.get("age_ms")
     if type(age) is int and age >= 0 and bid and ask:
         full.append(f"买卖报价在评估时距采集 {age / 1000:g} 秒")
@@ -560,11 +697,10 @@ def render_inspection(view, card, *, action=None, summary_row=None, notice=None,
         full.append(f"1H ATR {_metric(market.atr_1h)} USDT")
     if summary_row and summary_row.change_4h_available and summary_row.change_4h_pct is not None:
         full.append(f"已收盘 4H {_t(summary_row.change_4h_pct)}")
-    body.append(ui.panel("完整行情与指标", "market_details",
-                       ui.caption("<br>".join([*full, OI_SPREAD_NOTE]) if full else "暂无更多行情指标"), icon="market"))
-    audit = _audit(view, card)
-    audit["header"]["title"]["content"] = "数据与审计"
-    body.append(audit)
+    if full:
+        details.append(ui.caption("<br>".join([*full, OI_SPREAD_NOTE])))
+    body.append(ui.panel("完整行情与指标", "market_details", *details, icon="market"))
+    body.append(_audit(view, card, additional=history_evidence))
     return ui.native_card(title, body)
 
 
@@ -586,13 +722,14 @@ def render_unavailable_inspection(summary, row, *, action=None, notice=None):
     if notice:
         body.append(ui.callout(_t(notice), "warn"))
     body.extend([
-        ui.caption("价格与周期结构缺失"),
         ui.caption("**观察条件** · " + _t(row.dominant_blocker_zh or "等待有效行情")
               + "<br>待数据发布恢复并重新评估该币种"),
         ui.caption("**策略覆盖** · 基础趋势与 H3 影子观察暂不可评估"),
     ])
     if action:
         body.append(_button("刷新行情", action("refresh"), primary=True, compact=True))
-    body.append(ui.panel("数据与审计", "source_audit",
-                       ui.caption(f"快照 {_id(summary.summary_id)}<br>原因 {_t(', '.join(row.raw_reasons))}"), icon="audit"))
+    body.append(_audit_panel((
+        ("快照", stamp), ("覆盖", "行情与周期结构待补"), ("指纹", _fingerprint(summary.summary_id)),
+    ), (f"快照 {_id(summary.summary_id)}", f"发布 {_id(summary.source_publication_sha256)}",
+        f"原因 {_t(', '.join(row.raw_reasons))}")))
     return ui.native_card(title, body)

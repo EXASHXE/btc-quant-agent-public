@@ -298,7 +298,8 @@ def test_comparison_native_cases():
         assert payload["schema"] == "2.0"
         assert "模拟行情" in _text(payload, expanded=False)
         assert all(not el["expanded"] for el in _payloads(payload) if el.get("tag") == "collapsible_panel")
-        assert not any(el.get("tag") in ("chart", "img") for el in _payloads(payload))
+        assert not any(el.get("tag") == "img" for el in _payloads(payload))
+        assert not any(el.get("tag") == "chart" for el in payload["body"]["elements"])
     composed = render_opportunity_candidate(long, client05=True)
     assert composed["card_unified"]["header"] == cases["long_qualified_simulation"]["header"]
     _export("comparison_cases.json", cases)
@@ -489,12 +490,15 @@ def test_callback_native_result_routes_repeat_revision_and_notes(private_state, 
         tampered = market_action | {"symbol": "ETHUSDT"}
         with pytest.raises(BridgeError, match="AUDIENCE"):
             click(tampered)
-        next_capture = _overview_cards(synthetic=False, time=clock[0] + 60_000)
+        # The Premium evidence used this publication timestamp. Keep its
+        # revision independent of how many times the async fixture was polled.
+        next_stamp = old["evaluated_ms"] + 62_022
+        next_capture = _overview_cards(synthetic=False, time=next_stamp)
         for row in next_capture.values():
             row["evaluation_receipt"]["source_scan_id"] = 43
             row["evaluation_receipt"]["source_publication_sha256"] = "b" * 64
         lookup.update(next_capture)
-        clock[0] += 61_000
+        clock[0] = next_stamp + 1_000
         stale = click(market_action)
         assert "已切换至最新发布" in _text(stale) and len(requests) == 2
 

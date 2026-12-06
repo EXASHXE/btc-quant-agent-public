@@ -9,15 +9,17 @@ forward as fresh, and represents partial or zero valid facts truthfully.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
-import re
+from itertools import pairwise
 from typing import Literal
 
 from quant_core.collector import GENUINE, ORIGIN_GENUINE
 from quant_core.model import Bar, digest
-from quant_core.rolling_cache import BASES as CACHE_BASES, WriteBar
+from quant_core.rolling_cache import BASES as CACHE_BASES
+from quant_core.rolling_cache import WriteBar
 from quant_transport.routes import DAILY_USE_SYMBOLS, SYMBOLS
 
 from .context_reader import ContextValidationError, extract_verified_atr, validate_query_response
@@ -36,6 +38,7 @@ from .unified_opportunity_view import (
 SUMMARY_VIEW_SCHEMA = "QUANT_MARKET_SUMMARY_VIEW_V1"
 SUMMARY_CADENCE_MS = 14_400_000
 SUMMARY_MAX_AGE_MS = 240_000
+INSPECTION_HISTORY_BARS = 6
 SUPPORTED_SUMMARY_SYMBOLS: tuple[str, ...] = DAILY_USE_SYMBOLS
 
 SummarySymbolDisposition = Literal[
@@ -353,6 +356,44 @@ def _extract_certified_4h_bar_prices(
         return opened, closed
 
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class ClosedPriceHistory:
+    cutoff_ms: int
+    published_ms: int
+    points: tuple[tuple[int, Decimal], ...]
+
+
+def project_closed_price_history(bars, *, cutoff_ms, published_ms):
+    """Take the latest six contiguous trade candles from a verified publication."""
+    if (not positive_timestamp(cutoff_ms) or not positive_timestamp(published_ms)
+            or cutoff_ms > published_ms or not isinstance(bars, (tuple, list))):
+        return None
+    expected_close = cutoff_ms - cutoff_ms % SUMMARY_CADENCE_MS
+    if any(not isinstance(bar, Bar) or type(bar.end_ms) is not int for bar in bars):
+        return None
+    closed = [bar for bar in bars if bar.end_ms <= expected_close]
+    if (len(closed) < INSPECTION_HISTORY_BARS
+            or any(a.end_ms >= b.end_ms for a, b in pairwise(closed))):
+        return None
+    points = []
+    for index, bar in enumerate(closed[-INSPECTION_HISTORY_BARS:]):
+        close_ms = expected_close - (INSPECTION_HISTORY_BARS - 1 - index) * SUMMARY_CADENCE_MS
+        prices = _extract_certified_4h_bar_prices(bar, expected_close_ms=close_ms, as_of_ms=published_ms)
+        if prices is None or close_ms <= 0:
+            return None
+        opened, close = prices
+        low, high = _parse_decimal(bar.low), _parse_decimal(bar.high)
+        volume = _parse_decimal(bar.volume)
+        if (low is None or high is None or volume is None or volume < 0
+                or not 0 < low <= min(opened, close) <= max(opened, close) <= high
+                or not -30 <= close.adjusted() <= 30):
+            return None
+        points.append((close_ms, close))
+    if len({float(close) for _, close in points}) != len({close for _, close in points}):
+        return None
+    return ClosedPriceHistory(cutoff_ms, published_ms, tuple(points))
 
 
 def extract_causal_4h_change_from_bars(

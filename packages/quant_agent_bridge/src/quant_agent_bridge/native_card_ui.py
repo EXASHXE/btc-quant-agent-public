@@ -18,10 +18,11 @@ _PALETTE = {
     "warn": ("cus-7", "rgba(138,91,19,1)", "rgba(234,182,109,1)"),
     "warn_bg": ("cus-8", "rgba(255,247,230,1)", "rgba(59,48,32,1)"),
     "ai": ("cus-9", "rgba(106,83,167,1)", "rgba(181,160,237,1)"),
-    "slice_1": ("cus-10", "rgba(188,229,202,1)", "rgba(37,99,67,1)"),
-    "slice_2": ("cus-11", "rgba(208,237,217,1)", "rgba(33,78,56,1)"),
-    "slice_3": ("cus-12", "rgba(225,244,231,1)", "rgba(29,62,47,1)"),
+    "slice_1": ("cus-10", "rgba(143,198,165,1)", "rgba(37,99,67,1)"),
+    "slice_2": ("cus-11", "rgba(185,223,198,1)", "rgba(50,123,84,1)"),
+    "slice_3": ("cus-12", "rgba(227,243,233,1)", "rgba(106,166,129,1)"),
     "bar_text": ("cus-13", "rgba(23,61,41,1)", "rgba(232,251,237,1)"),
+    "bar_text_light_fill": ("cus-14", "rgba(23,61,41,1)", "rgba(16,39,25,1)"),
 }
 _ACCENTS = {"stop": "stop_bg", "gain": "gain_bg", "warn": "warn_bg"}
 _ICONS = {
@@ -162,7 +163,9 @@ def allocation_bar(fractions):
     weights = min(product(range(1, 6), repeat=len(exact)), key=error)
     approximate = error(weights) != 0
     labels = [fraction_label(value) for value in fractions]
-    bar = row(*(colored("　" if approximate else f"**{label}**", "bar_text") for label in labels), weights=weights)
+    bar = row(*(colored("　" if approximate else f"**{label}**",
+                        "bar_text_light_fill" if index == 3 else "bar_text")
+                for index, label in enumerate(labels, 1)), weights=weights)
     bar["horizontal_spacing"] = "0px"
     for index, column in enumerate(bar["columns"], 1):
         column.update(background_style=color_token(f"slice_{index}"), padding="2px 0px 2px 0px")

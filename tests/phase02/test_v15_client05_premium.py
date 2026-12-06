@@ -37,6 +37,7 @@ COMPONENT_FIELDS = {
     "standard_icon": {"token", "color", "size"},
     "button": {"text", "type", "width", "behaviors", "disabled"},
     "select_static": {"placeholder", "initial_option", "width", "options", "behaviors", "disabled"},
+    "chart": {"aspect_ratio", "preview", "chart_spec"},
 }
 
 
@@ -165,9 +166,11 @@ def test_dynamic_overview_controls_and_column_alignment(monkeypatch):
         assert select["initial_option"] == selected
         assert set(_buttons(card)) == {"select", "inspect", "market_ai", "refresh"}
         market_header = next(node for node in card["body"]["elements"] if node.get("tag") == "column_set"
-                             and "现价 / 资金费率" in str(node))
+                             and "现价 / 费率" in str(node))
         assert market_header["columns"][1]["elements"][0]["text_align"] == "right"
         assert "现价覆盖 5/" in _text(card, expanded=False)
+        assert sum("tag" in node for node in _payloads(card)) <= 200
+    assert "ADA、DOGE、XRP" in _text(card, expanded=False)
     _export("premium_expanded.json", {"overview_15_symbols": card})
 
 
