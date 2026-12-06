@@ -885,6 +885,10 @@ class FeishuGatewayIngress:
         self.allow_trade_callbacks = allow_trade_callbacks
         self.client05 = client05
 
+    def service_workspace(self):
+        if self.client05 is not None:
+            self.client05.service_workspace(signing_key=self._action_key)
+
     def handle(self, body, *, timestamp, nonce, signature):
         now = self.clock_ms()
         if (type(body) is not bytes or not 0 < len(body) <= GATEWAY_BODY_LIMIT

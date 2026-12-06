@@ -43,8 +43,9 @@ STATES = {
 AI_LABELS = {
     "NO_EVENT": "无绑定研判事件", "UNKNOWN": "状态待核实", "UNAVAILABLE": "暂不可用",
     "DISABLED": "未启用", "AVAILABLE": "通过前置检查", "INELIGIBLE": "当前条件不符",
-    "PENDING": "研判中", "POLICY_SKIP": "策略跳过", "FAILED": "研判失败",
-    "COMPLETE": "已完成", "HISTORICAL": "历史研判", "STALE": "结果已过期",
+    "QUEUED": "排队中", "RUNNING": "研判中", "EXPIRED": "请求已到期 · 请刷新",
+    "LEGACY": "历史请求缺少消息回执", "PENDING": "研判中", "POLICY_SKIP": "策略跳过", "FAILED": "研判失败 · 可刷新行情",
+    "COMPLETE": "已完成 · 已核验", "HISTORICAL": "历史研判", "STALE": "结果已过期",
 }
 SKIP_REASONS = {"timing": "时机不合适", "risk": "风险偏高", "other": "暂不跟踪"}
 OI_SPREAD_NOTE = "OI 为交易所时点基础币数量，价差为买一卖一样本。"
@@ -183,7 +184,8 @@ def _automatic_state(advisory):
         return "POLICY_SKIP"
     if advisory.state == "FALLBACK":
         if advisory.rejection_note in {"BACKEND_TIMEOUT", "BACKEND_ERROR", "VERIFIER_REJECTED",
-                                      "INVALID_PROVIDER_USAGE", "PROVIDER_TOKEN_BUDGET"}:
+                                      "INVALID_PROVIDER_USAGE", "PROVIDER_TOKEN_BUDGET",
+                                      "HERMES_SESSION_USAGE_UNKNOWN", "HERMES_SESSION_TOKEN_BUDGET"}:
             return "FAILED"
         # Unqualified fallback covers both post-call failures and pre-call blockers.
         return "UNAVAILABLE"
@@ -275,7 +277,7 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
                 _select([(s, s.removesuffix("USDT")) for s in symbols], selected, action("select"),
                         disabled=simulation),
                 _button("查看", action("inspect"), disabled=simulation),
-                _button("查看结果" if ai_state == "PENDING" else "AI速评", action("market_ai"),
+                _button("查看结果" if ai_state in ("PENDING", "QUEUED", "RUNNING") else "AI速评", action("market_ai"),
                         primary=True, disabled=simulation),
                 weights=(4, 3, 4),
             ),
@@ -596,6 +598,9 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
     eligibility = manual_eligibility or ("UNKNOWN" if action and not simulation else "UNAVAILABLE")
     known_tier = advisory.routing_tier if advisory.routing_tier in ("FAST", "STRONG") else None
     lines = []
+    if complete and advisory.generated_utc:
+        stamp = datetime.fromisoformat(advisory.generated_utc)
+        lines.append("更新 " + stamp.astimezone(UTC8).strftime("%m-%d %H:%M"))
     if ai_state is None and known_tier:
         lines.append(f"自动路径 · {known_tier}")
     elif watch_eligibility == "AVAILABLE":
@@ -625,7 +630,7 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
                     action(pending_action or "fast"), primary=True, disabled=simulation),
             _button("跳过", action("skip_menu"), disabled=simulation),
         ))
-        if status == "EXECUTABLE" and pending_action is None:
+        if status == "EXECUTABLE" and pending_action is None and eligibility not in ("INELIGIBLE", "NO_EVENT", "UNAVAILABLE"):
             body.append(_button("深度研判", action("deep"), compact=True, disabled=simulation))
 
     rationale = []
@@ -764,7 +769,7 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
 
     if action:
         body.append(_actions(_button("刷新行情", action("refresh"), icon="refresh", disabled=simulation),
-                             _button("查看结果" if ai_state == "PENDING" else "深度分析",
+                             _button("查看结果" if ai_state in ("PENDING", "QUEUED", "RUNNING") else "深度分析",
                                      action("inspection_ai"), primary=True, disabled=simulation)))
     full = []
     details = []

@@ -404,7 +404,7 @@ class CardUpdateOutbox:
                 "UNKNOWN_UPDATE": "AMBIGUOUS",
             }[latest["state"]]
 
-    def current_status(self, original_message_id: str) -> dict | None:
+    def current_status(self, original_message_id: str, *, acknowledged_only=False) -> dict | None:
         if type(original_message_id) is not str or MESSAGE_ID.fullmatch(original_message_id) is None:
             raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
         with self._connection() as db:
@@ -415,8 +415,9 @@ class CardUpdateOutbox:
             if anchor is None:
                 return None
             latest = db.execute(
-                "SELECT * FROM card_update_events WHERE original_message_id=? ORDER BY revision DESC, seq DESC LIMIT 1",
-                (original_message_id,),
+                """SELECT * FROM card_update_events WHERE original_message_id=?
+                   AND (?=0 OR state='PROVIDER_ACK') ORDER BY revision DESC, seq DESC LIMIT 1""",
+                (original_message_id, acknowledged_only),
             ).fetchone()
             return {
                 "original_message_id": anchor["original_message_id"],
@@ -506,7 +507,7 @@ class CardUpdateOutbox:
             )
         return self._format_result(key, state, fresh_ack=(state == "PROVIDER_ACK"))
 
-    def claim(self, key: CardUpdateKey) -> dict | None:
+    def claim(self, key: CardUpdateKey, *, expected_previous=None) -> dict | None:
         if type(key) is not CardUpdateKey:
             raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
         now_ms = time.time_ns() // 1_000_000
@@ -525,6 +526,18 @@ class CardUpdateOutbox:
                 if not self._matches_key(latest_same, key):
                     raise BridgeError("CARD_UPDATE_REVISION_CONFLICT")
                 return self._format_result(key, latest_same["state"])
+
+            if expected_previous is not None:
+                prior = db.execute(
+                    """SELECT * FROM card_update_events WHERE receive_id=? AND episode_id=?
+                       ORDER BY revision DESC, seq DESC LIMIT 1""", (key.receive_id, key.episode_id),
+                ).fetchone()
+                if (prior is None or prior["original_message_id"] != key.original_message_id
+                        or prior["candidate_id"] != key.candidate_id or prior["state"] != "PROVIDER_ACK"
+                        or prior["source_publication_sha256"] != key.source_publication_sha256
+                        or prior["is_terminal"] or prior["revision"] != expected_previous
+                        or key.revision != expected_previous + 1):
+                    raise BridgeError("CARD_UPDATE_STALE_REVISION")
 
             # Terminal resurrection & monotonic revision check across prior revisions
             terminal_row = db.execute(
@@ -770,6 +783,14 @@ class SummaryDeliveryOutbox:
                 yield db
         finally:
             db.close()
+
+    def has_acknowledged_message(self, *, receive_id, message_id):
+        with self._connection() as db:
+            return db.execute(
+                """SELECT 1 FROM summary_delivery_events
+                   WHERE receive_id=? AND message_id=? AND state='PROVIDER_ACK' LIMIT 1""",
+                (receive_id, message_id),
+            ).fetchone() is not None
 
     @staticmethod
     def _slot_row(db, key: SummaryDeliveryKey):

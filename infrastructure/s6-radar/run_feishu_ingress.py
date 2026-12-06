@@ -83,9 +83,17 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class IngressServer(HTTPServer):
-    def __init__(self, port, *, ingress, tls, authorized):
+    def __init__(self, port, *, ingress, tls, authorized, workspace_tick=None):
         self.ingress, self.tls, self.authorized = ingress, tls, authorized
+        self.last_workspace_tick = 0.0
+        self.workspace_tick = workspace_tick
         super().__init__(("127.0.0.1", port), _Handler)
+
+    def service_actions(self):
+        now = time.monotonic()
+        if self.workspace_tick is not None and now - self.last_workspace_tick >= 0.5:
+            self.last_workspace_tick = now
+            self.workspace_tick()
 
     def get_request(self):
         stream, peer = super().get_request()
@@ -127,13 +135,16 @@ def main(argv=None):
             print("FEISHU_GATEWAY_DEFAULT_OFF")
             return 0
         required = "enabled port state pairing_policy recipient_open_id tls_certificate layer2"
-        optional_fields = ("radar_state", "enable_unified_callbacks", "enable_client05", "client05_advisory")
+        optional_fields = ("radar_state", "enable_unified_callbacks", "enable_client05", "client05_advisory",
+                           "enable_client07_workspace")
         extras = "".join(f" {name}" for name in optional_fields if name in config)
         fields(config, required + extras, "FEISHU_GATEWAY_CONFIG")
         enable_unified_callbacks = config.get("enable_unified_callbacks", False)
         enable_client05 = config.get("enable_client05", False)
         require(type(enable_unified_callbacks) is bool and type(enable_client05) is bool,
                 "FEISHU_GATEWAY_CONFIG")
+        enable_workspace = config.get("enable_client07_workspace", False)
+        require(type(enable_workspace) is bool and (not enable_workspace or enable_client05), "FEISHU_GATEWAY_CONFIG")
         require("client05_advisory" not in config or enable_client05, "FEISHU_GATEWAY_CONFIG")
         port, recipient = config["port"], config["recipient_open_id"]
         require(type(port) is int and 1024 <= port <= 65535 and type(recipient) is str and OPEN_ID.fullmatch(recipient),
@@ -178,6 +189,7 @@ def main(argv=None):
             client05 = Client05Interaction(
                 interaction, clock_ms=clock_ms, policy=advisory_policy, ledger=radar / "client05_reviews.sqlite",
                 candidate_backend=candidate_backend, market_backend=market_backend, authorized=authorized,
+                enable_workspace=enable_workspace,
             )
         ingress = FeishuGatewayIngress(
             interaction, nonce_store=radar / "feishu_gateway_nonces.sqlite",
@@ -188,7 +200,10 @@ def main(argv=None):
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.minimum_version = ssl.TLSVersion.TLSv1_2
         tls.load_cert_chain(absolute_path(config["tls_certificate"]), credentials / "quant-feishu-ingress-tls-key")
-        with IngressServer(port, ingress=ingress, tls=tls, authorized=authorized) as server:
+        with IngressServer(
+            port, ingress=ingress, tls=tls, authorized=authorized,
+            workspace_tick=ingress.service_workspace if enable_workspace else None,
+        ) as server:
             server.serve_forever()
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(getattr(exc, "code", "FEISHU_GATEWAY_UNAVAILABLE"))

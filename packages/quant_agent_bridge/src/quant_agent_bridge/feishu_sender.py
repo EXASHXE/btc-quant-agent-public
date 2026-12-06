@@ -646,6 +646,8 @@ class FeishuSender:
         include_trade_actions: bool = False,
         trade_mode: str = DEFAULT_TRADE_MODE,
         before_send=None,
+        expected_previous_revision=None,
+        record_update_key=None,
     ) -> dict:
         """Isolated, default-off original-message card update primitive (NOT_VERIFIED live API).
 
@@ -673,6 +675,11 @@ class FeishuSender:
             current_config = FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
             if not hmac.compare_digest(current_config.receive_id, expected_receive_id):
                 raise BridgeError("FEISHU_DESTINATION_MISMATCH")
+            if expected_previous_revision is not None and (
+                current_config.receive_id_type != "chat_id" or self.client05_audience is None
+                or not self._native_radar_enabled(current_config, include_trade_actions=include_trade_actions)
+            ):
+                raise BridgeError("REVIEW_CALLBACK_DESTINATION_REQUIRED")
             if event is not None:
                 require_event_card_binding(event, card, market_context)
             require_advisory_metadata_binding(
@@ -736,12 +743,30 @@ class FeishuSender:
             payload_digest=digest(rendered),
         )
         update_outbox = CardUpdateOutbox(self.facade.state)
+        if expected_previous_revision is not None:
+            from .client05_cards import render_opportunity
+            from .client05_interaction import bind_actions
+
+            if view.advisory.state != "VERIFIED" or view.is_terminal or not view.allow_state_writing_actions:
+                raise BridgeError("CLIENT07_UPDATE_RESULT_NOT_CURRENT")
+            binder = bind_actions(
+                "candidate", card["card_id"], chat_id=config.receive_id, sender_open_id=self.client05_audience,
+                signing_key=self.client05_signing_key, symbol=card["symbol"], revision=revision,
+            )
+            rendered = render_opportunity(view, card, action=binder, ai_state="COMPLETE")
+            update_key = CardUpdateKey(
+                original_message_id, config.receive_id, view.episode_id, view.candidate_id or view.card_id,
+                view.source_publication_sha256, revision, lifecycle, digest(rendered),
+            )
+        if record_update_key is not None:
+            record_update_key(update_key)
         prior = update_outbox.prior_result(update_key)
         if prior is not None:
             return prior | {"native_update_api_status": NATIVE_CARD_UPDATE_VERIFICATION_STATUS}
 
         revalidate()
-        prior = update_outbox.claim(update_key)
+        prior = (update_outbox.claim(update_key) if expected_previous_revision is None
+                 else update_outbox.claim(update_key, expected_previous=expected_previous_revision))
         if prior is not None:
             return prior | {"native_update_api_status": NATIVE_CARD_UPDATE_VERIFICATION_STATUS}
         try:

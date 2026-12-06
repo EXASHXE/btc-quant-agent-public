@@ -1,0 +1,236 @@
+"""Durable manual review state in the existing private CLIENT05 ledger."""
+
+from dataclasses import asdict, dataclass
+import json
+from time import monotonic
+
+from quant_core.model import digest
+from quant_core.review_storage import review_db
+
+from .event_advisory import BackendReply, PROVIDER_USAGE_MINIMUMS, valid_model, valid_provider_usage
+from .hermes_adapter import FeishuOrigin
+
+APP_ID = 0x51433541
+LEGACY_SCHEMA = (
+    """CREATE TABLE reviews (
+        request_id TEXT PRIMARY KEY, started_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL,
+        state TEXT NOT NULL, result TEXT
+    ) WITHOUT ROWID""",
+    "CREATE INDEX reviews_time ON reviews(started_ms)",
+)
+WORKSPACE_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS workspace_reviews_v1 (
+        request_id TEXT PRIMARY KEY, legacy_id TEXT NOT NULL, created_ms INTEGER NOT NULL,
+        expires_ms INTEGER NOT NULL, run_until_ms INTEGER, origin TEXT NOT NULL, action TEXT NOT NULL,
+        binding TEXT NOT NULL, state TEXT NOT NULL, invocation TEXT NOT NULL, reason TEXT,
+        verified_ms INTEGER, result TEXT, metrics TEXT, delivery TEXT NOT NULL, update_key TEXT, delivery_until_ms INTEGER
+    ) WITHOUT ROWID""",
+    "CREATE INDEX IF NOT EXISTS workspace_reviews_queue ON workspace_reviews_v1(state, created_ms)",
+)
+DAY_MS = 86_400_000
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewBinding:
+    origin: FeishuOrigin
+    action: dict
+    event_id: str | None
+    expires_ms: int
+
+    @property
+    def request_id(self):
+        return digest(["CLIENT07_V1", self.action["surface"], self.action["snapshot"], self.action["action"],
+                       self.origin.chat_id, self.origin.sender_open_id])
+
+    @property
+    def identity(self):
+        return json.dumps([self.origin.message_id, self.action["revision"], self.event_id])
+
+
+class ReviewLedger:
+    def __init__(self, path, clock_ms, policy):
+        self.path, self.clock_ms, self.policy = path, clock_ms, policy
+
+    def _write(self):
+        return review_db(self.path, APP_ID, schema=LEGACY_SCHEMA + WORKSPACE_SCHEMA)
+
+    @staticmethod
+    def _read(db, request_id):
+        return db.execute("SELECT * FROM workspace_reviews_v1 WHERE request_id=?", (request_id,)).fetchone()
+
+    @staticmethod
+    def _migrate(db):
+        # review_db applies schema only when creating a store. Keep old tables
+        # intact so an older binary can open the same file during rollback.
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='workspace_reviews_v1'").fetchone():
+            for statement in WORKSPACE_SCHEMA:
+                db.execute(statement)
+
+    @staticmethod
+    def _maintain(db, now):
+        db.execute("""UPDATE workspace_reviews_v1 SET state='EXPIRED', reason='REQUEST_EXPIRED'
+                      WHERE state='QUEUED' AND expires_ms<=?""", (now,))
+        db.execute("""UPDATE workspace_reviews_v1 SET state='FAILED', invocation='UNKNOWN', reason='RESPONSE_LOST'
+                      WHERE state='RUNNING' AND run_until_ms<=?""", (now,))
+        db.execute("DELETE FROM workspace_reviews_v1 WHERE created_ms<?", (now - 2 * DAY_MS,))
+        db.execute("DELETE FROM reviews WHERE started_ms<?", (now - 2 * DAY_MS,))
+
+    def request(self, binding, legacy_id, *, may_enqueue):
+        now = self.clock_ms()
+        with self._write() as db:
+            self._migrate(db)
+            self._maintain(db, now)
+            row = self._read(db, binding.request_id)
+            if row:
+                if row["binding"] != binding.identity:
+                    return "STALE", None
+                if now >= row["expires_ms"] or now < row["created_ms"]:
+                    return "EXPIRED", None
+                return row["state"], json.loads(row["result"]) if row["state"] == "VERIFIED" else None
+            if db.execute("SELECT 1 FROM reviews WHERE request_id=?", (legacy_id,)).fetchone():
+                # A legacy row proves a prior submission, but lacks original-message identity.
+                return "LEGACY", None
+            if not may_enqueue or now >= binding.expires_ms:
+                return ("EXPIRED" if now >= binding.expires_ms else "POLICY_SKIP"), None
+            today = now - now % DAY_MS
+            # The legacy table also carries the reservation for new requests.
+            calls = db.execute("SELECT COUNT(*) FROM reviews WHERE started_ms>=?", (today,)).fetchone()[0]
+            if calls >= self.policy.daily_call_cap:
+                return "POLICY_SKIP", None
+            db.execute("INSERT INTO reviews VALUES (?, ?, ?, 'PENDING', NULL)",
+                       (legacy_id, now, binding.expires_ms))
+            db.execute("""INSERT INTO workspace_reviews_v1
+                       (request_id, legacy_id, created_ms, expires_ms, origin, action, binding, state, invocation, delivery)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'QUEUED', 'NOT_STARTED', 'NOT_ATTEMPTED')""",
+                       (binding.request_id, legacy_id, now, binding.expires_ms, json.dumps(asdict(binding.origin)),
+                        json.dumps(binding.action), binding.identity))
+        return "QUEUED", None
+
+    def next_job(self):
+        now = self.clock_ms()
+        with self._write() as db:
+            self._migrate(db)
+            self._maintain(db, now)
+            return db.execute("""SELECT * FROM workspace_reviews_v1 WHERE state='QUEUED'
+                                 ORDER BY created_ms, request_id LIMIT 1""").fetchone()
+
+    def execute(self, row, *, model, tier, prompt, backend, verify, authorized, current):
+        now = self.clock_ms()
+        if not authorized() or not current():
+            self.skip(row, "STALE")
+            return
+        timeout = min(self.policy.timeout_ms, row["expires_ms"] - now)
+        if timeout <= 0:
+            self.skip(row, "EXPIRED")
+            return
+        until_ms = now + timeout
+        with self._write() as db:
+            # Only one pump can change QUEUED to RUNNING, across processes.
+            if not db.execute("""UPDATE workspace_reviews_v1 SET state='RUNNING', invocation='CLAIMED', run_until_ms=?
+                                 WHERE request_id=? AND state='QUEUED'""",
+                              (until_ms, row["request_id"])).rowcount:
+                return
+        started = monotonic()
+        state, invocation, reason, result, usage = "FAILED", "UNKNOWN", "BACKEND_ERROR", None, {}
+        try:
+            if not authorized() or not current():
+                state, invocation, reason = "STALE", "NOT_STARTED", "BINDING_CHANGED"
+            elif self.clock_ms() >= until_ms:
+                state, invocation, reason = "EXPIRED", "NOT_STARTED", "REQUEST_EXPIRED"
+            else:
+                reply = backend(prompt, model_requested=model, max_input_tokens=self.policy.max_input_tokens,
+                                max_output_tokens=self.policy.max_output_tokens, timeout_ms=timeout)
+                invocation = "RETURNED"
+                if type(reply) is BackendReply and valid_provider_usage(reply):
+                    usage = {name: getattr(reply, name) for name in PROVIDER_USAGE_MINIMUMS}
+                    usage["output_tokens_scope"] = reply.output_tokens_scope
+                    usage["model_executed"] = reply.model_executed if valid_model(reply.model_executed) else None
+                if monotonic() - started >= timeout / 1000 or self.clock_ms() >= until_ms:
+                    state, reason = "EXPIRED", "BACKEND_TIMEOUT"
+                elif not authorized() or not current():
+                    state, reason = "STALE", "BINDING_CHANGED"
+                elif type(reply) is not BackendReply:
+                    reason = "INVALID_BACKEND_REPLY"
+                elif (budget := self.policy.reply_budget_reason(reply)) is not None:
+                    reason = budget
+                else:
+                    reason = "VERIFIER_REJECTED"
+                    result = verify(reply)
+                    state, reason = "VERIFIED", None
+        except TimeoutError:
+            reason = "BACKEND_TIMEOUT"
+        except Exception:  # Provider exceptions can contain sensitive contents.
+            pass
+        stamp = self.clock_ms()
+        if state == "VERIFIED" and not now <= stamp < until_ms:
+            state, reason, result = "EXPIRED", "REQUEST_EXPIRED", None
+        metrics = {"route": tier, "model_requested": model, "latency_ms": round((monotonic() - started) * 1000),
+                   "output_tokens_scope": None, **dict.fromkeys(PROVIDER_USAGE_MINIMUMS), **usage}
+        with self._write() as db:
+            db.execute("""UPDATE workspace_reviews_v1 SET state=?, invocation=?, reason=?, verified_ms=?,
+                          result=?, metrics=?, delivery=? WHERE request_id=? AND state='RUNNING'""",
+                       (state, invocation, reason, stamp if state == "VERIFIED" else None,
+                        json.dumps(result, ensure_ascii=False) if result is not None else None, json.dumps(metrics),
+                        "READY" if state == "VERIFIED" else "NOT_ATTEMPTED", row["request_id"]))
+        return state, result
+
+    def skip(self, row, state):
+        with self._write() as db:
+            db.execute("UPDATE workspace_reviews_v1 SET state=?, reason=? WHERE request_id=? AND state='QUEUED'",
+                       (state, state, row["request_id"]))
+
+    def has_work(self):
+        with review_db(self.path, APP_ID) as db:
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='workspace_reviews_v1'").fetchone():
+                return False
+            now = self.clock_ms()
+            return bool(db.execute(
+                """SELECT 1 FROM workspace_reviews_v1 WHERE state='QUEUED'
+                   OR (state='RUNNING' AND run_until_ms<=?) OR delivery='READY'
+                   OR (delivery='CLAIMED' AND delivery_until_ms<=?)
+                   OR created_ms<? LIMIT 1""", (now, now, now - 2 * DAY_MS),
+            ).fetchone())
+
+    def next_delivery(self):
+        now = self.clock_ms()
+        with self._write() as db:
+            row = db.execute("""SELECT * FROM workspace_reviews_v1
+                                WHERE delivery='READY' OR (delivery='CLAIMED' AND delivery_until_ms<=?)
+                                ORDER BY created_ms, request_id LIMIT 1""", (now,)).fetchone()
+            if row is not None:
+                db.execute("UPDATE workspace_reviews_v1 SET delivery='CLAIMED', delivery_until_ms=? WHERE request_id=?",
+                           (now + 30_000, row["request_id"]))
+            return row
+
+    def delivery_result(self, row, state):
+        with self._write() as db:
+            db.execute("UPDATE workspace_reviews_v1 SET delivery=? WHERE request_id=? AND delivery='CLAIMED'",
+                       (state, row["request_id"]))
+
+    def record_update_key(self, row, key):
+        with self._write() as db:
+            saved = db.execute("""UPDATE workspace_reviews_v1 SET update_key=? WHERE request_id=?
+                                  AND delivery='CLAIMED' AND update_key IS NULL""",
+                               (json.dumps(asdict(key)), row["request_id"])).rowcount
+            if not saved:
+                raise ValueError("CLIENT07_DELIVERY_CLAIM_LOST")
+
+    def outcome(self, request_id):
+        """Local non-sensitive projection of independently recorded phases."""
+        with review_db(self.path, APP_ID) as db:
+            row = self._read(db, request_id)
+            if row is None:
+                return None
+            action = json.loads(row["action"])
+            _, _, event_id = json.loads(row["binding"])
+            return {
+                "request_id": row["request_id"], "event_id": event_id, "snapshot_id": action["snapshot"],
+                "revision": action["revision"], "surface": action["surface"], "state": row["state"],
+                "invocation": row["invocation"], "reason": row["reason"], "verified_ms": row["verified_ms"],
+                "metrics": json.loads(row["metrics"]) if row["metrics"] else None, "delivery": row["delivery"],
+            }
+
+    def reconcile_delivery(self, key):
+        with self._write() as db:
+            db.execute("""UPDATE workspace_reviews_v1 SET delivery='UPDATED' WHERE update_key=?
+                          AND delivery IN ('AMBIGUOUS', 'CLAIMED')""", (json.dumps(asdict(key)),))
