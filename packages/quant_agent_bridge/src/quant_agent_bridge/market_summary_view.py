@@ -220,6 +220,9 @@ class SummarySymbolRowV1:
     liquidity_source: str = "UNAVAILABLE"
     oi_base: str | None = None
     oi_provenance: str = "UNAVAILABLE"
+    daily_tone: str | None = None
+    observed_oi_base: str | None = None
+    observed_spread_usdt: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -553,11 +556,12 @@ def build_market_summary_view(
     config_sha256: str | None = None,
     allow_synthetic: bool = False,
     ai_summary_enabled: bool = False,
+    latest_in_window: bool = False,
 ) -> MarketSummaryViewV1:
     """Aggregate one truthful, same-publication 4H ALL-SYMBOL market summary view."""
     if ai_summary_enabled is not False:
         raise BridgeError("MARKET_SUMMARY_AI_DEFAULT_OFF")
-    if type(allow_synthetic) is not bool:
+    if type(allow_synthetic) is not bool or type(latest_in_window) is not bool:
         raise BridgeError("SUMMARY_INVALID_ARGS")
     if isinstance(configured_symbols, (str, bytes)) or not isinstance(configured_symbols, Sequence):
         raise BridgeError("SUMMARY_UNIVERSE_INVALID")
@@ -570,7 +574,8 @@ def build_market_summary_view(
         raise BridgeError("SUMMARY_UNIVERSE_INVALID")
     if type(tick_ms) is not int or tick_ms <= 0 or tick_ms % SUMMARY_CADENCE_MS != 0:
         raise BridgeError("SUMMARY_TICK_BINDING")
-    if type(now_ms) is not int or not tick_ms <= now_ms <= tick_ms + SUMMARY_MAX_AGE_MS:
+    max_tick_age = SUMMARY_CADENCE_MS + SUMMARY_MAX_AGE_MS if latest_in_window else SUMMARY_MAX_AGE_MS
+    if type(now_ms) is not int or not tick_ms <= now_ms <= tick_ms + max_tick_age:
         raise BridgeError("SUMMARY_SCAN_STALE")
     if expected_publication_sha256 is not None and (
         type(expected_publication_sha256) is not str or _DIGEST_RE.fullmatch(expected_publication_sha256) is None
@@ -910,6 +915,12 @@ def build_market_summary_view(
                 liquidity_source=liquidity_source,
                 oi_base=oi_base,
                 oi_provenance=oi_provenance,
+                daily_tone=(card.get("features_view", {}).get("background_1d") or {}).get("tone")
+                if isinstance(card.get("features_view"), Mapping)
+                and isinstance(card["features_view"].get("background_1d"), Mapping) else None,
+                observed_oi_base=_observed_open_interest(card_ctx),
+                observed_spread_usdt=_observed_quote_spread((card_ctx.get("quote") or {}).get("values") or {})
+                if isinstance(card_ctx.get("quote"), Mapping) else None,
             )
         )
 

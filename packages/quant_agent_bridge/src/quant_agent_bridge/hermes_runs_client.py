@@ -19,6 +19,7 @@ HOST = "127.0.0.1"
 PORT = 8642
 DECLARED_SESSION = "quant:proactive:v1"
 ADVISORY_SESSION = "quant:event-advisory:v2"
+MARKET_REVIEW_SESSION = "quant:market-review:v1"
 SOURCE_REVISION = "8fc0374447313e276f6b9a2764bfc750190c966a"
 HERMES_RUNS_CONTRACT_V1 = {
     "schema": "QUANT_HERMES_RUNS_CLIENT_CONTRACT_V1",
@@ -268,7 +269,7 @@ class HermesRunsClient:
     def start(self, request, *, deadline):
         body = json_body(request.body)
         claimed = sha256(encode({"body": body, "gateway_session_key": request.session_key}).encode()).hexdigest()
-        if (request.session_key not in (DECLARED_SESSION, ADVISORY_SESSION)
+        if (request.session_key not in (DECLARED_SESSION, ADVISORY_SESSION, MARKET_REVIEW_SESSION)
                 or claimed != request.fingerprint or not re.fullmatch(r"quant-v1-[a-f0-9]{64}", request.key)):
             raise RunsError("RUNS_INTENT_MISMATCH")
         record, echoed, replay = self._wire("POST", "/v1/runs", body=request.body, request=request, deadline=deadline)
@@ -361,9 +362,16 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
     if (type(output) is not str or telemetry["provider"] not in (None, provider)
             or telemetry["model"] not in (None, model_requested)):
         raise RunsError("ADVISORY_NATIVE_OUTPUT_UNCONFIRMED")
-    counters = telemetry["normalized"]
-    return BackendReply(output.encode("utf-8"), telemetry["model"],
-                        counters["input_tokens"], counters["output_tokens"])
+    # Pinned Runs sends completion/session totals without reasoning split. If a
+    # compatible relay provides a separate counter, retain it without deduction.
+    usage = status.get("usage")
+    reasoning = usage.get("reasoning_tokens") if type(usage) is dict else None
+    if type(reasoning) is not int or not 0 <= reasoning < 2**63:
+        reasoning = None
+    return BackendReply(
+        output.encode("utf-8"), telemetry["model"], **telemetry["normalized"],
+        output_tokens_scope="HERMES_SESSION", reasoning_tokens=reasoning,
+    )
 
 
 def hermes_loopback_advisory_backend(
@@ -411,3 +419,30 @@ def hermes_loopback_advisory_backend(
         )
 
     return NativeHermesAdvisoryBackend(invoke, public_only=public_only)
+
+
+def hermes_market_review_backend(credentials_directory, provider, *, port=None, poll_interval_s=POLL_INTERVAL_S):
+    """The market-only contract uses its own Runs session and never creates a candidate."""
+    if not isinstance(provider, str) or not IDENTITY.fullmatch(provider):
+        raise RunsError("RUNS_REQUEST_MODEL")
+    client = HermesRunsClient(credentials_directory, port=port)
+
+    def invoke(prompt, *, model_requested, max_input_tokens, max_output_tokens, timeout_ms):
+        from .event_advisory import estimate_tokens
+
+        if not isinstance(model_requested, str) or not IDENTITY.fullmatch(model_requested):
+            raise RunsError("RUNS_REQUEST_MODEL")
+        if type(prompt) is not bytes or estimate_tokens(prompt) > max_input_tokens:
+            raise RunsError("RUNS_REQUEST_INPUT")
+        body = {
+            "provider": provider, "model": model_requested,
+            "instructions": "Return only the QUANT market-review response JSON. Use only supplied market facts.",
+            "input": prompt.decode("utf-8"),
+        }
+        request = _run_request(body, "market-review-v1", MARKET_REVIEW_SESSION)
+        return run_advisory_request(
+            client, request, provider=provider, model_requested=model_requested, timeout_ms=timeout_ms,
+            poll_interval_s=poll_interval_s,
+        )
+
+    return invoke

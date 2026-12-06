@@ -188,6 +188,23 @@ class BackendReply:
     model_executed: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    output_tokens_scope: Literal["VISIBLE", "HERMES_SESSION"] = "VISIBLE"
+    visible_output_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    total_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
+
+
+def visible_reply_within_budget(reply: BackendReply, maximum: int) -> bool:
+    if reply.output_tokens_scope not in ("VISIBLE", "HERMES_SESSION"):
+        return False
+    measured = reply.visible_output_tokens
+    if measured is None and reply.output_tokens_scope == "VISIBLE":
+        measured = reply.output_tokens
+    if measured is None:
+        return estimate_tokens(reply.output) <= maximum
+    return type(measured) is int and 1 <= measured <= maximum
 
 
 class AdvisoryBackend(Protocol):
@@ -1562,9 +1579,7 @@ def verify_advisory_v2(
     )
     if (type(reply) is not BackendReply or type(reply.output) is not bytes
             or not 0 < len(reply.output) <= 16_384
-            or (reply.output_tokens is None and estimate_tokens(reply.output) > max_output_tokens)
-            or (reply.output_tokens is not None and (
-                type(reply.output_tokens) is not int or not 1 <= reply.output_tokens <= max_output_tokens))
+            or not visible_reply_within_budget(reply, max_output_tokens)
             or reply.model_executed not in (None, model_requested, UNKNOWN_MODEL)):
         raise ValueError("INVALID_ADVISORY_V2_REPLY")
     try:

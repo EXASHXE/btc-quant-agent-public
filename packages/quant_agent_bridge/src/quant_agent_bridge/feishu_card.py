@@ -1855,6 +1855,7 @@ def render_opportunity_candidate(
     max_advisory_age_ms: int = DEFAULT_MAX_ADVISORY_AGE_MS,
     stale_advisory_policy: str = "REJECT",
     is_historical_demo: bool = False,
+    client05: bool = False,
 ) -> dict:
     """Render an opportunity candidate in UNIFIED_PREMIUM_V4 (default) or DUAL_CARD fallback."""
     if render_mode not in RENDER_MODES:
@@ -1921,9 +1922,15 @@ def render_opportunity_candidate(
         stale_advisory_policy=stale_advisory_policy,
         is_historical_demo=is_historical_demo,
     )
+    if client05:
+        from .client05_cards import render_opportunity
+
+        rendered = render_opportunity(view, card)
+    else:
+        rendered = render_unified_opportunity_card(view)
     return {
         "render_mode": RENDER_MODE_UNIFIED_PREMIUM_V4,
-        "card_unified": render_unified_opportunity_card(view),
+        "card_unified": rendered,
         "view": view,
         "card_a": None,
         "card_b": None,

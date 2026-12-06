@@ -195,10 +195,17 @@ def radar_card_context(facade, card, *, legacy=False):
 
 
 class FeishuSender:
-    def __init__(self, facade, *, config_path=None, credentials_directory=None):
+    def __init__(self, facade, *, config_path=None, credentials_directory=None,
+                 client05=False, client05_audience=None, client05_signing_key=None):
         self.facade = facade
         self.config_path = config_path if config_path is not None else facade.state / "feishu.json" if facade else None
         self.credentials_directory = credentials_directory
+
+        if (client05_audience is None) != (client05_signing_key is None):
+            raise BridgeError("REVIEW_CALLBACK_AUDIENCE_INVALID")
+        self.client05 = client05
+        self.client05_audience = client05_audience
+        self.client05_signing_key = client05_signing_key
 
     @staticmethod
     def _load_config_with_sha(path, *, expected_sha256=None):
@@ -415,6 +422,26 @@ class FeishuSender:
         now_ms: int,
         skip_if_terminal: bool = False,
     ) -> tuple[dict, bool, bool]:
+        if self.client05:
+            from .client05_cards import render_opportunity
+            from .client05_interaction import bind_actions
+
+            if include_trade_actions:
+                raise BridgeError("CLIENT05_TRADE_FORBIDDEN")
+            if view.is_terminal or not view.allow_state_writing_actions:
+                return rendered_v4, False, False
+            if review_audience is None and review_signing_key is None:
+                review_audience = self.client05_audience
+                review_signing_key = self.client05_signing_key
+            if review_audience is None and review_signing_key is None:
+                return rendered_v4, False, False
+            if config.receive_id_type != "chat_id":
+                raise BridgeError("REVIEW_CALLBACK_DESTINATION_REQUIRED")
+            binder = bind_actions(
+                "candidate", card["card_id"], chat_id=config.receive_id, sender_open_id=review_audience,
+                signing_key=review_signing_key, symbol=card["symbol"], revision=revision,
+            )
+            return render_opportunity(view, card, action=binder), True, False
         if review_audience is None and review_signing_key is None:
             return rendered_v4, False, False
         if config.receive_id_type != "chat_id":
@@ -491,6 +518,7 @@ class FeishuSender:
             composed = render_opportunity_candidate(
                 card,
                 render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4,
+                client05=self.client05,
                 market_context=context,
                 event=event,
                 advisory=advisory,
@@ -647,6 +675,7 @@ class FeishuSender:
         composed = render_opportunity_candidate(
             card,
             render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4,
+            client05=self.client05,
             market_context=market_context,
             event=event,
             advisory=advisory,
@@ -780,6 +809,7 @@ class FeishuSender:
         composed = render_opportunity_candidate(
             card,
             render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4,
+            client05=self.client05,
             market_context=market_context,
             event=event,
             advisory=advisory,
@@ -959,7 +989,22 @@ class FeishuSender:
             return current_config
 
         config = revalidate()
-        rendered = render_market_summary_card(view)
+        if self.client05:
+            from .client05_cards import render_overview
+            from .client05_interaction import bind_actions, overview_binding
+
+            binder = None
+            if self.client05_audience is not None:
+                if config.receive_id_type != "chat_id":
+                    raise BridgeError("REVIEW_CALLBACK_DESTINATION_REQUIRED")
+                binder = bind_actions(
+                    "overview", overview_binding(view), chat_id=config.receive_id,
+                    sender_open_id=self.client05_audience, signing_key=self.client05_signing_key,
+                    symbol=view.configured_symbols[0],
+                )
+            rendered = render_overview(view, action=binder)
+        else:
+            rendered = render_market_summary_card(view)
         payload_digest = digest(rendered)
         key = SummaryDeliveryKey(
             receive_id=config.receive_id,

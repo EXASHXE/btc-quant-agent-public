@@ -869,6 +869,7 @@ class FeishuGatewayIngress:
         clock_ms,
         allow_unified_callbacks: bool = CALLBACK_AUTHORITY_DEFAULT_ENABLED,
         allow_trade_callbacks: bool = False,
+        client05=None,
     ):
         if (any(type(key) is not bytes or len(key) < 32 for key in (gateway_key, action_key))
                 or hmac.compare_digest(gateway_key, action_key)):
@@ -882,6 +883,7 @@ class FeishuGatewayIngress:
         self.clock_ms = clock_ms
         self.allow_unified_callbacks = allow_unified_callbacks
         self.allow_trade_callbacks = allow_trade_callbacks
+        self.client05 = client05
 
     def handle(self, body, *, timestamp, nonce, signature):
         now = self.clock_ms()
@@ -894,7 +896,7 @@ class FeishuGatewayIngress:
         signed = b"QUANT_FEISHU_GATEWAY_V1\n" + timestamp.encode() + b"\n" + nonce.encode() + b"\n" + body
         if not hmac.compare_digest(signature, hmac.digest(self._gateway_key, signed, "sha256").hex()):
             raise BridgeError("FEISHU_GATEWAY_SIGNATURE_INVALID")
-        origin, kind, value = self._event(body, now)
+        origin, kind, value, option = self._event(body, now)
         authorize(origin, self.interaction.policy)
         with review_db(self.nonce_store, _GATEWAY_APP_ID, schema=_GATEWAY_SCHEMA) as db:
             db.execute("DELETE FROM nonces WHERE expires_ms<?", (now,))
@@ -902,6 +904,12 @@ class FeishuGatewayIngress:
                           (nonce, int(timestamp) + GATEWAY_WINDOW_MS)).rowcount != 1:
                 raise BridgeError("FEISHU_GATEWAY_REPLAY")
         if kind == "card.action.trigger":
+            from .client05_interaction import CARD_FORMAT
+
+            if isinstance(value, dict) and value.get("card_format") == CARD_FORMAT:
+                if self.client05 is None:
+                    raise BridgeError("FEISHU_CLIENT05_DEFAULT_OFF")
+                return self.client05.handle(origin, value, signing_key=self._action_key, option=option)
             if isinstance(value, dict) and value.get("card_type") in TRADE_CARD_TYPES:
                 if not self.allow_trade_callbacks:
                     raise BridgeError("FEISHU_TRADE_CALLBACK_DEFAULT_OFF")
@@ -927,12 +935,14 @@ class FeishuGatewayIngress:
                 raise ValueError
             head, event = document["header"], document["event"]
             kind = head["event_type"]
+            option = None
             if kind == "card.action.trigger":
                 stamp = head["create_time"]
                 operator, context = event["operator"], event["context"]
                 open_id = operator["open_id"]
                 chat_id, message_id = context["open_chat_id"], context["open_message_id"]
                 value = event["action"]["value"]
+                option = event["action"].get("option")
             elif kind == "im.message.receive_v1":
                 sender, message = event["sender"], event["message"]
                 if sender["sender_type"] != "user" or message["message_type"] != "text":
@@ -951,4 +961,4 @@ class FeishuGatewayIngress:
                 raise ValueError
         except (AttributeError, KeyError, TypeError, ValueError):
             raise BridgeError("FEISHU_GATEWAY_EVENT_INVALID") from None
-        return FeishuOrigin(open_id, chat_id, message_id, int(stamp)), kind, value
+        return FeishuOrigin(open_id, chat_id, message_id, int(stamp)), kind, value, option
