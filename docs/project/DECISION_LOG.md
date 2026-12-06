@@ -106,3 +106,18 @@ Full raw QA and execution evidence remains in the Owner-controlled private evide
 | 2026-12-05 | CLIENT-03B strict Option B final QA | QA-RECEIPT-SOL-PKG-V15-CLIENT03B-OPTIONB-F01-FIX-20261205 | 13f67338 ACCEPTED_OFFLINE / OPTIONB-F01 CLOSED; 167/167 + 9/9 independent; no native call | bd966ff2ab2ea05ca3f4158097ecbe03f5ff2844db3d83a6ebe994b3ff75d3d4 |
 | 2026-12-05 | Stage 2 consolidated integration | PKG-V15-STAGE2-CONSOLIDATED-INTEGRATION-20261205 | T3 RUNNING on AGY-B; five accepted tips on 787e07e, Sol QA pending delivery; new trial increment zero | No final evidence or candidate yet |
 | 2026-12-05 | Stage 2 consolidated Worker delivery | PKG-V15-STAGE2-CONSOLIDATED-INTEGRATION-20261205 | d054f95b03c60369fdcbb0753c7a7cf57381b327; all five ancestors, 3/3 seal, Worker 1227 editable / 281 targeted wheel PASS; Sol QA pending, not deployed | fe85da42e1f81c20d10e8f47d253ccc375b293e3ba6684d336acf1da745dab78 |
+
+## 2026-12-06 continuation
+
+| Date (UTC) | Decision / event | Evidence / scope | Digest |
+|---|---|---|---|
+| 2026-12-05 | Stage 2 accepted | QA-RECEIPT-SOL-PKG-V15-STAGE2-CONSOLIDATED-INTEGRATION-20261205; d054f95, 122 independent wheel tests, 160 source files match; conversation receipt | Worker seal fe85da42e1f81c20d10e8f47d253ccc375b293e3ba6684d336acf1da745dab78 |
+| 2026-12-05 | v1.5 release Worker delivery | PKG-V15-BOUNDED-RELEASE-AND-CANARY-20261206; d054f95 installed, exclusive native daily-use, deterministic V5 ACK, canary open; new OPS observation 17:32:06 UTC | b7a671cb376134113298834973a51cded7a1dcbec910b6666d81ce8dcaeda3dd |
+| 2026-12-06 | Runtime diagnosis | PKG-V15-RUNTIME-AI-DATA-H3-QUALIFICATION-20261206; polling timeout and projection defect, H3 wiring gap, RSS observation open | 6750ce8bbbdb2ef8dd299bd7699a4c75fd982cf41653f37aab92b054aa3c8c01 |
+| 2026-12-06 | Workspace cleanup and docs sync | PKG-CLEANUP-02-03-REORG-AND-GITHUB-SYNC-20261206; 65f2a80, docs c3051e0, canonical quant root, public main default | f39b44729400806aa408ee4ce6aa55e2c9bda4769af20b4bcffaef113cf641b5 |
+| 2026-12-06 | v1.5.1 installed | PKG-V151-BOUNDED-HOTFIX-RELEASE-AND-LIVE-CANARY-20261206; fae80a2, provider completed, verifier rejected token budget, deterministic V5.1 SENT, final QA pending | 016fb3e9d79adbae09773ab152befd792d2d98795d5d31a5b4bf4d25034e5190 |
+| 2026-12-06 | Wave B blind delivery | PKG-V15-WAVEB-FIX-AND-BLIND-FEASIBILITY-20261206; 295eb29, 273 Worker PASS, common faithful exit cohort zero, zero trial increment; Sol QA pending | 937a7abf4a229fb0fa71ecc615888d25d0cdef0a9e6c0c5bf7f3cdaeeb81413d |
+| 2026-12-06 | CLIENT-05 Sol design delivery | PKG-V15-CLIENT05-V52-SOL-DESIGN-20261206; bac0a6c, offline comparison, Neon QA pending | 5b1269b1720e1f492480515e996aa19a1222d33b29cee70352429a5d12d61eac |
+| 2026-12-06 | CLIENT-05 Neon design delivery | PKG-V15-CLIENT05-V52-NEON-DESIGN-20261206; 5a28908, offline comparison, Sol QA pending | 69fd9dab6da1014504af5d02e98cbc5c703025daf70179b49e4d0376b80ad4e9 |
+
+Documentation sync: current local source/manifest/config/service metadata directly inspected and twelve Worker seals verified. No new QA acceptance, trial, deployment or source publication. Actual release preceded the previously planned v1.4 soak endpoint; superseding authorization was not verified here; retain actual timestamps and unresolved closeout rather than infer a PASS.

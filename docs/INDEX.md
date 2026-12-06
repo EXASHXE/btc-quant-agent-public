@@ -52,6 +52,6 @@
 
 ## Current date
 
-Latest direct runtime/source/evidence snapshot: 2026-12-05 14:58 UTC. Production 787e07e; v1.5 Stage 2 d054f95 delivered, Sol QA pending. PROJECT_STATE section 26 / ACTIVE_QUEUE section 12 / PRODUCT_ROADMAP section 15 are current; earlier dated master plans are historical. M_global=20 (S01 counted once).
+Latest direct runtime/source/evidence snapshot: 2026-12-06 10:07 UTC. Production fae80a2 (v1.5.1); Stage 2 d054f95 accepted and superseded. Native advisory verification, OPS observation, CLIENT-05 comparison and Wave B QA remain open. M_global=20.
 
-For continuation use PROJECT_STATE section 25, ACTIVE_QUEUE section 11, PRODUCT_ROADMAP sections 13-14. Read relevant architecture and governance; historical v1.4 plans are closed. R4.3 and proportional governance remain controlling. No execution grant.
+Read PROJECT_STATE section 27, ACTIVE_QUEUE section 13 and PRODUCT_ROADMAP section 16. R4.3 balances Codex/AGY-A/AGY-B; R5 heavy lock and opposite-family QA apply. Review CLIENT-05 alternatives, Wave B and live release evidence before further authorized work. Do not duplicate Stage 2 or infer economic qualification. No automatic dispatch.

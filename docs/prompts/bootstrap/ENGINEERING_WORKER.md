@@ -12,10 +12,10 @@ Current project state, module coverage, permissions and task queue are maintaine
 
 ## 2. Current checkpoint
 
-As of 2026-12-05 14:58 UTC:
-- Production 787e07e (v1.4 CLIENT-02 R2), manifest version 1.3.0; V4 enabled, native_provider absent. Hermes active; timers active, latest exits successful.
-- Track A/B/C, Lane 2/3 and CLIENT-03A/B accepted offline; OPTIONB-F01 closed at 13f67338 (167/167 + 9/9). Stage 2 d054f95 delivered by AGY-B; Worker 1227 editable / 281 targeted wheel PASS, 3/3 seal, Sol QA pending. No duplicate dispatch.
-- H1 S01 L2 FAIL / NO_STRATEGY_CHANGE; S02 L1 INCONCLUSIVE, not enrolled. M_global=20, cumulative DSR_INCREMENT=+1; engineering increment=0. TRADE disabled, HOLDOUT locked, B2 frozen, S9 off, F2-B closed. Native AI, V5 and V3 runtime activation not established.
+As of 2026-12-06 10:07 UTC:
+- Production main and manifest fae80a2 (v1.5.1, distributions 1.3.0), Stage 2 d054f95 accepted offline and superseded. Native gemini/gemini-4-hydrogen configured; V5.1 deterministic inspection SENT. Native run completed but reply rejected by token verifier; verified AI-to-card and Owner mobile acceptance open.
+- CLIENT-05 V5.2 Sol bac0a6c and Neon 5a28908 delivered offline, opposite-family QA and Owner selection pending. Wave B 295eb29 delivered, 273 Worker PASS, blind SCI-EXIT-02 common faithful cohort zero; Sol QA pending. H3 installed default-off.
+- OPS-01 v1.5 nominal endpoint Dec 6 17:32 UTC; version-aware failure/RSS review required. M_global=20, cumulative DSR_INCREMENT=+1 from S01 L2 FAIL; no new trial. TRADE disabled, HOLDOUT locked, B2 frozen, S9 off, F2-B closed. Canonical local quant root has repo/docs/worktrees/evidence/data/archive; resolve actual paths.
 
 ## 3. Execution admission
 
@@ -61,4 +61,4 @@ Read current roadmap, queue and exact authorized task before admission.
 
 ## 7. Current plan and R4.3
 
-Read PROJECT_STATE section 26, ACTIVE_QUEUE section 12 and PRODUCT_ROADMAP section 15. R4.3 balances Codex/AGY-A/AGY-B; R5 heavy lock and opposite-family QA apply. Stage 2 delivered; Sol independent QA next, then separately authorized release. No duplicate dispatch. Preserve separate release and outcome-access authority; no automatic dispatch.
+Read PROJECT_STATE section 27, ACTIVE_QUEUE section 13 and PRODUCT_ROADMAP section 16. R4.3 balances Codex/AGY-A/AGY-B; R5 heavy lock and opposite-family QA apply. Review CLIENT-05 alternatives, Wave B and live release evidence before further authorized work. Do not duplicate Stage 2 or infer economic qualification. No automatic dispatch.

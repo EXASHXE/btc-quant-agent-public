@@ -1,8 +1,8 @@
 # QUANT v1.0 — Active Queue
 
-**Last runtime snapshot:** 2026-12-05 13:34-13:37 UTC (metadata only)
-**Planning/source-worktree overlay:** 2026-12-05 14:58 UTC; completed Stage 2 delivery verified.
-**Queue status:** Section 12 supersedes older dispositions. Stage 2 d054f95 WORKER_DELIVERED / SOL_QA_PENDING. H1 S01 closed L2 FAIL, S02 not enrolled; no duplicate task or new trial.
+**Last runtime snapshot:** 2026-12-06 10:04-10:07 UTC
+**Planning/source-worktree overlay:** 2026-12-06; current completed deliveries reconciled.
+**Queue status:** Section 13 supersedes older dispositions. Stage 2 closed; v1.5.1 installed with open native/OPS/mobile gates; CLIENT-05 and Wave B review pending.
 
 This is the only live task queue. Project status remains in [PROJECT_STATE.md](PROJECT_STATE.md).
 
@@ -228,3 +228,27 @@ Supersedes all earlier queue sections. Do not re-dispatch historical completed p
 | Later | Trade simulation/live | NOT_AUTHORIZED | Separate Owner decision; keep TRADE disabled |
 
 Current counted M_global=20; cumulative DSR_INCREMENT=+1 from 19, new increment=0 for integration/documentation. Holdout locked; no registry change. Track A/B/C, Lane 2/3, CLIENT-03A/B and OPTIONB-F01 are closed offline. Current integration contract controls exact write set and test scope; do not expand to new feature work or require all research hypotheses to pass before software release.
+
+## 13. Current execution queue — 2026-12-06 10:07 UTC
+
+Supersedes sections 1-12. Completed T3 delivery is not independent acceptance. No duplicate dispatch.
+
+| Priority | Item | State | Next valid action |
+|---|---|---|---|
+| P0 | Stage 2 d054f95 | ACCEPTED_OFFLINE / DEPLOYED then superseded | Closed; reuse Sol receipt, no repeat integration |
+| P0 | v1.5.1 fae80a2 bounded release | INSTALLED / WORKER_CANARY_PARTIAL | Neon independent release/receipt review; reconcile native verification failure and rollout observations |
+| P0 | Native advisory reply token semantics | OPEN | Review both CLIENT-05 designs: separate visible vs reasoning/aggregate counters, retain visible content and total budget, schema and numerical binding; no blind retry |
+| P0 | OPS-01 / REL-OBS-02 | OBSERVATION | Nominal v1.5 24h endpoint Dec 6 17:32:06 UTC; reconcile version segments, Radar/Guardian failures and memory/delivery evidence, not elapsed time alone |
+| P0 | CLIENT-05 Lane A Sol bac0a6c | WORKER_DELIVERED | Neon independent QA; review historical migration fixture exclusion |
+| P0 | CLIENT-05 Lane B Neon 5a28908 | WORKER_DELIVERED | Sol independent QA; review historical fixture failure, skip, token policy and callbacks |
+| P0 | CLIENT-05 comparative selection | OWNER_DECISION_PENDING | Compare accepted candidates and actual mobile evidence; choose or explicitly reconcile disjoint changes, no automatic blend |
+| P1 | Wave B 295eb29 | WORKER_DELIVERED | Sol delta QA of B1-F01 and B2-F01..F03, sealed blind report and no outcome access |
+| P1 | SCI-EXIT-02 | BLIND_FEASIBILITY_DELIVERED / COMMON_COHORT_ZERO | Reassess causal target mechanism before any four-arm outcome trial; do not pool forced-entry diagnostics with faithful B2 |
+| P1 | H2-A / H2-B | BLIND_FEASIBILITY_DELIVERED | Review cluster/fold coverage, frequency-aware admission; separate prospective grants if warranted |
+| P1 | S02-V2 / Protocol V2 | CORRECTION_DELIVERED | Validate new comparator, window and risk rules; original S02 stays not enrolled |
+| P1 | H3 Router/ScoreV2 | INSTALLED_DEFAULT_OFF | Separate bounded passive observation if authorized; no duplicate collection, no authority promotion |
+| P1 | Data depth / certified OI | PARTIAL | Distinguish restored point-in-time projection from certified historical OI and vp7/vp14 warmup |
+| P2 | H4 ranker / other ML | DEFERRED | Original S01 L2 prerequisite failed; new scientific protocol only if justified |
+| Later | Trade activation | NOT_AUTHORIZED | Preserve disabled authority |
+
+Current production fae80a2. Public main at 65f2a80 at inspection, docs sync only. M_global=20; no new trials in engineering or blind feasibility as reported; no automatic outcome grant. Keep R4.3 workload balance and opposite-family QA. Full private evidence by package ID; current source/permission checks required before execution.

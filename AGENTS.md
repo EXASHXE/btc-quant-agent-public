@@ -75,6 +75,11 @@ Use PROJECT_STATE section 23, ACTIVE_QUEUE section 8, PRODUCT_ROADMAP section 12
 
 Read PROJECT_STATE section 25, ACTIVE_QUEUE section 11 and PRODUCT_ROADMAP sections 13-14. v1.4 e0ed3b05 installed, R2 closed; A/B/CLIENT-02 Worker deliveries await QA. SCI-EXIT-01/03 already in A1, SCI-EXIT-02 proposed. Do not duplicate tasks. Preserve R4.3, proportional governance, exact authorized scope and cross-family QA.
 
-## Current v1.5 checkpoint (supersedes earlier progress pointers)
+## Current v1.5.1 checkpoint (supersedes earlier progress pointers)
 
-Read PROJECT_STATE section 26, ACTIVE_QUEUE section 12 and PRODUCT_ROADMAP section 15. Production 787e07e; Stage 2 d054f95 AGY-B completed, Sol integrated QA pending. H1 S01 L2 FAIL; M_global=20, cumulative DSR_INCREMENT=+1; no new trial in integration. Do not re-dispatch accepted components or reopen historical gates.
+Read PROJECT_STATE section 27, ACTIVE_QUEUE section 13 and PRODUCT_ROADMAP section 16. R4.3 balances Codex/AGY-A/AGY-B; R5 heavy lock and opposite-family QA apply. Review CLIENT-05 alternatives, Wave B and live release evidence before further authorized work. Do not duplicate Stage 2 or infer economic qualification. No automatic dispatch.
+
+As of 2026-12-06 10:07 UTC:
+- Production main and manifest fae80a2 (v1.5.1, distributions 1.3.0), Stage 2 d054f95 accepted offline and superseded. Native gemini/gemini-4-hydrogen configured; V5.1 deterministic inspection SENT. Native run completed but reply rejected by token verifier; verified AI-to-card and Owner mobile acceptance open.
+- CLIENT-05 V5.2 Sol bac0a6c and Neon 5a28908 delivered offline, opposite-family QA and Owner selection pending. Wave B 295eb29 delivered, 273 Worker PASS, blind SCI-EXIT-02 common faithful cohort zero; Sol QA pending. H3 installed default-off.
+- OPS-01 v1.5 nominal endpoint Dec 6 17:32 UTC; version-aware failure/RSS review required. M_global=20, cumulative DSR_INCREMENT=+1 from S01 L2 FAIL; no new trial. TRADE disabled, HOLDOUT locked, B2 frozen, S9 off, F2-B closed. Canonical local quant root has repo/docs/worktrees/evidence/data/archive; resolve actual paths.

@@ -2,7 +2,7 @@
 
 Personal, local, noncommercial quantitative decision support. This repository documents the frozen RC3 rollback reference, deployed v1.4 CLIENT-02 R2 baseline, v1.5 science-first roadmap, project state, governance, research qualification and role handoffs. It is not an execution grant or profitability claim.
 
-**Current checkpoint (2026-12-05):** Production 787e07e; v1.5 Stage 2 d054f95 delivered; independent Sol QA pending. H1 S01 L2 FAIL / NO_STRATEGY_CHANGE; M_global=20. See current state and queue, not historical plans.
+**Historical checkpoint (2026-12-05):** Production 787e07e; v1.5 Stage 2 d054f95 delivered; independent Sol QA pending. H1 S01 L2 FAIL / NO_STRATEGY_CHANGE; M_global=20. See current state and queue, not historical plans.
 
 ## Start here
 
@@ -33,4 +33,4 @@ Personal, local, noncommercial quantitative decision support. This repository do
 
 Current state is owned by PROJECT_STATE.md; the task queue is owned by ACTIVE_QUEUE.md. Historical documents are in [the archive](docs/archive/README.md). Full QA receipts and host evidence remain private and are referenced by ID and digest only.
 
-**Current checkpoint (2026-12-05 UTC+08:00).** v1.4 e0ed3b05 installed (167/167 payloads match); latest Radar/Guardian exits successful. R2 closed INCONCLUSIVE / NO_STRATEGY_CHANGE. v1.5 A/B and CLIENT-02 polish delivered, QA pending; SCI-EXIT-01/03 foundation in A1, SCI-EXIT-02 proposed. See [Project State](docs/project/PROJECT_STATE.md), [Active Queue](docs/project/ACTIVE_QUEUE.md) and [Product Roadmap](docs/project/PRODUCT_ROADMAP.md).
+**Current checkpoint (2026-12-06 UTC).** v1.5.1 fae80a2 installed; native run completed but advisory verification remains open. CLIENT-05 V5.2 alternatives and Wave B blind feasibility await independent review. See [Project State](docs/project/PROJECT_STATE.md), [Active Queue](docs/project/ACTIVE_QUEUE.md) and [Product Roadmap](docs/project/PRODUCT_ROADMAP.md).
