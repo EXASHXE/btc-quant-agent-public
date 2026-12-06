@@ -291,12 +291,12 @@ def test_comparison_native_cases():
     exact = cases["long_precision_absent_fields"]
     assert "1087.5800000012345678912345" in _text(exact)
     assert "1087.5800000012345678912345" not in _text(exact, expanded=False)
-    assert "AI研判** · 已完成" in _text(cases["ai_complete_genuine_schema_mock"])
+    assert "已完成" in _text(cases["ai_complete_genuine_schema_mock"], expanded=False)
     assert "待数据源恢复" in _text(cases["inspection_source_blocked"])
     assert not _buttons(cases["expired_opportunity"])
     for payload in cases.values():
         assert payload["schema"] == "2.0"
-        assert "SIMULATION" in payload["header"]["subtitle"]["content"]
+        assert "模拟行情" in _text(payload, expanded=False)
         assert all(not el["expanded"] for el in _payloads(payload) if el.get("tag") == "collapsible_panel")
         assert not any(el.get("tag") in ("chart", "img") for el in _payloads(payload))
     composed = render_opportunity_candidate(long, client05=True)
@@ -469,7 +469,7 @@ def test_callback_native_result_routes_repeat_revision_and_notes(private_state, 
             selected = click(binding("select"), option=symbol)
             assert _buttons(selected)["inspect"]["symbol"] == symbol
             inspection = click(_buttons(selected)["inspect"])
-            assert inspection["header"]["title"]["content"] == f"{symbol} 单币检视"
+            assert inspection["header"]["title"]["content"] == f"{symbol} · 单币检视"
             inspections["inspect_" + symbol] = inspection
         market_action = binding("market_ai")
         pending = click(market_action)
@@ -541,8 +541,8 @@ def test_callback_native_result_routes_repeat_revision_and_notes(private_state, 
             "watch_fast_complete": advice, "candidate_stale": old_candidate,
             "inspection_provider_failure": inspection_failed, "qualified_deep_complete": deep_done, **inspections}
     for card in flow.values():
-        subtitle = card["header"]["subtitle"]
-        subtitle["content"] = "SIMULATION · " + subtitle["content"]
+        if "模拟行情" not in _text(card, expanded=False):
+            card["body"]["elements"].insert(0, {"tag": "markdown", "content": "模拟行情", "text_size": "notation"})
     _export("callback_cases.json", flow)
 
 

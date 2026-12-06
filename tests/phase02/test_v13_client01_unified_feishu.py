@@ -678,7 +678,8 @@ def test_dual_card_fallback_b2_compatibility_and_guardian_bypass():
     )
     g_card = render_guardian_alert_card(alert)
     assert g_card["header"]["template"] == "red"
-    assert DELIVERY_LABEL_NO_LLM in g_card["header"]["title"]["content"]
+    assert "未观测到保护性止损" in g_card["header"]["title"]["content"]
+    assert DELIVERY_LABEL_NO_LLM in json.dumps(g_card["body"])
 
 
 # ---------------------------------------------------------------------------

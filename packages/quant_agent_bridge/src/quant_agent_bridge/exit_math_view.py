@@ -86,7 +86,7 @@ def verify_exit_math(plan, direction, fractions, *, simulation=False):
                     return rejected
                 net_stop = Decimal(-1)
                 gross_stop = sign * (stop - best) / risk
-                note = "同口径 R · 报价侧为共同起点，分母为压力止损净亏损；余仓使用原止损，净值计压力成交。"
+                note = "同口径 R · 报价侧为共同起点，分母为压力止损净亏损；余仓使用原止损，净值计压力成交。资金费计压力成本，未计潜在返还。"
             if min(entry, best, stop, risk) <= 0 or sign * (best - stop) <= 0:
                 return rejected
             targets = []

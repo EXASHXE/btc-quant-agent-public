@@ -46,7 +46,7 @@ from quant_core.portfolio_risk import (
     InstrumentConstraints, OwnerRiskPolicy, size_position_fixed_r,
 )
 from quant_core.position_guardian import (
-    DELIVERY_LABEL_NO_LLM, GUARDIAN_DISCLAIMER, CachedStructuralContext, GuardianQuote,
+    DELIVERY_LABEL_NO_LLM, CachedStructuralContext, GuardianQuote,
     ManualTradePlan, PositionGuardian, PositionGuardianPolicy,
 )
 from quant_core.prospective_scorecard import SIGNALS, TRADES, ProspectiveScorecard
@@ -731,11 +731,10 @@ def test_position_guardian_full_portfolio_protection_unknown_and_llm_bypass(priv
     assert emitted["bypass_llm"] is True
     assert emitted["delivery_label"] == DELIVERY_LABEL_NO_LLM
     assert emitted["card_b"] is None
-    card_json = json.dumps(emitted["card_a"])
+    card_json = json.dumps(emitted["card_a"], ensure_ascii=False)
     assert DELIVERY_LABEL_NO_LLM in card_json
-    assert "OFF_UNIVERSE_POSITION" in card_json
-    assert "ADVISORY_ONLY" in card_json
-    assert GUARDIAN_DISCLAIMER in card_json
+    assert "监控币种外" in card_json
+    assert "规则告警 · 只读 · 无 AI" in card_json
     assert emitted["card_a"] == render_guardian_alert_card(pepe_alert)
 
 

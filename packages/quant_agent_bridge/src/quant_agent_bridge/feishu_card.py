@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 
 from quant_core.model import encode
-from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GUARDIAN_DISCLAIMER, GuardianAlertV1
+from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GuardianAlertV1
 
 from .advisory_policy import (
     ADVISORY_ELIGIBILITY_LABELS,
@@ -898,51 +898,91 @@ def render_event_cards_v2(
     }
 
 
+_GUARDIAN_COPY = {
+    "STOP_LOSS_PROXIMITY": ("接近止损位", "标记价接近守卫跟踪的止损位。", "核对行情与保护单状态。"),
+    "LIQUIDATION_PROXIMITY": ("接近强平价", "标记价已进入强平预警范围。", "立即核对交易所持仓、保证金及保护单。"),
+    "STRUCTURAL_INVALIDATION": ("结构失效", "已触发缓存结构或手动计划的失效条件。", "复核持仓依据和现有保护单。"),
+    "MISSING_PROTECTIVE_STOP": ("未观测到保护性止损", "已查阅常规与条件委托，未观测到覆盖该持仓的保护性止损。",
+                                "立即在交易所核对持仓及保护性订单。"),
+    "PROTECTION_MISMATCH": ("保护单与计划或仓位不符", "保护单价格或数量与计划或仓位存在差异。",
+                            "核对实际委托价格和覆盖数量。"),
+    "PROTECTION_UNKNOWN": ("保护状态待核", "委托数据不完整，无法确认保护性订单。", "直接在交易所核对保护性订单。"),
+}
+_GUARDIAN_PROTECTION = {
+    "EXCHANGE_PROTECTED": "已观测到交易所保护",
+    "PARTIAL_PROTECTION": "仅部分覆盖",
+    "UNPROTECTED": "未观测到有效保护",
+    "PROTECTION_UNKNOWN": "待核实",
+    "UNKNOWN": "无法确认",
+}
+
+
 def render_guardian_alert_card(alert: GuardianAlertV1, *, include_private_levels=True) -> dict:
-    """Render a deterministic Position Guardian critical alert directly without LLM."""
+    """Render a deterministic read-only Guardian alert with its upstream severity."""
+    from .native_card_ui import callout, caption, colored, header, native_card, panel
+
     if type(alert) is not GuardianAlertV1:
         raise ValueError("GUARDIAN_ALERT_REQUIRED")
     if alert.delivery_label != DELIVERY_LABEL_NO_LLM or alert.bypass_llm is not True:
         raise ValueError("GUARDIAN_ALERT_MUST_BYPASS_LLM")
-    color = {"CRITICAL": "red", "HIGH": "orange", "WARNING": "yellow"}[alert.severity]
-    sym_label = alert.symbol or "PORTFOLIO"
-    scope_tag = "OFF_UNIVERSE_POSITION" if alert.is_off_universe else "PORTFOLIO_SCOPE"
-    exchange_stops = (
-        ", ".join(alert.exchange_observed_stops)
-        + (f" ({'/'.join(alert.exchange_observed_order_categories)})" if alert.exchange_observed_order_categories else "")
-        if alert.exchange_observed_stops else (
-            "VISIBILITY_INCOMPLETE" if alert.protection_status == "PROTECTION_UNKNOWN" else "NONE_OBSERVED"
+    template, tone, severity = {
+        "CRITICAL": ("red", "stop", "紧急"), "HIGH": ("orange", "warn", "高风险"),
+        "WARNING": ("yellow", "warn", "预警"),
+    }[alert.severity]
+    account = "快照状态未随本告警提供"
+    reasons = alert.reason_codes
+    if alert.alert_type == "VENUE_HALT_OR_STALE_DATA":
+        if "ACCOUNT_UNAVAILABLE_LOCKED" in reasons:
+            account = "不可用"
+            headline, cause = "账户数据不可用", "无法确认持仓与保护性订单。"
+        elif "ACCOUNT_STALE" in reasons:
+            account = "已过期"
+            headline, cause = "账户快照过期", "当前快照无法确认最新持仓与保护性订单。"
+        elif "QUOTE_STALE" in reasons:
+            headline, cause = "行情报价过期", "实时报价过期，守卫以账户快照标记价评估。"
+        elif "VENUE_HALTED" in reasons:
+            headline, cause = "交易场所暂停", "上游报告交易场所暂停。"
+        else:
+            headline, cause = "守卫数据异常", "当前数据无法确认状态。"
+        if "VENUE_HALTED" in reasons and headline != "交易场所暂停":
+            cause += "上游同时报告交易场所暂停。"
+        next_action = "在交易所核对当前状态，待数据恢复后复查。"
+    else:
+        kind = "MISSING_PROTECTIVE_STOP" if alert.alert_type == "UNPROTECTED_POSITION" else alert.alert_type
+        headline, cause, next_action = _GUARDIAN_COPY.get(
+            kind, ("状态待核", "收到守卫状态更新。", "核对当前持仓与保护性订单。"),
         )
-    )
-    levels = (
-        (
-            f"Mark price: {display(alert.mark_price)} · Liquidation price: {display(alert.liquidation_price)}",
-            f"Exchange-observed protective stops (NORMAL/ALGO): {exchange_stops}",
-            f"Manual plan stop (separate from exchange): {alert.manual_plan_stop or 'NONE'}",
-        ) if include_private_levels else ()
-    )
-    elements = [
-        *block(
-            f"Position Guardian · {alert.delivery_label}",
-            f"Alert: {alert.alert_type} · Severity: {alert.severity} · Scope: {scope_tag}",
-            f"Protection status: {alert.protection_status}",
-            *levels,
-            f"Reasons: {', '.join(redact_untrusted_text(code) for code in alert.reason_codes)}",
-        ),
-        {"tag": "note", "elements": [{"tag": "plain_text", "content": (
-            f"{alert.delivery_label} · TRADE DISABLED · {GUARDIAN_DISCLAIMER} · {alert.generated_utc}"
-        )}]},
+        if alert.alert_type == "STOP_LOSS_PROXIMITY" and "STOP_LEVEL_BREACHED" in reasons:
+            headline, cause = "标记价已触及或越过止损位", "已触及守卫跟踪的止损位或越过该价位。"
+
+    scope = alert.symbol or "账户全局"
+    if alert.is_off_universe:
+        scope += "（监控币种外）"
+    now = datetime.fromisoformat(alert.generated_utc).astimezone(UTC8)
+    body = [
+        caption(f"{_escape_v4_text(scope)} · {now:%m/%d %H:%M} UTC+8"),
+        callout(f"**{severity}** · {cause}", tone, icon="guard"),
+        caption(f"账户快照 {account} · 保护状态 {_GUARDIAN_PROTECTION[alert.protection_status]}"),
+        caption(next_action),
+        caption(colored("规则告警 · 只读 · 无 AI", "secondary")),
     ]
-    return {
-        "header": {
-            "template": color,
-            "title": {
-                "tag": "plain_text",
-                "content": f"{sym_label} · {alert.alert_type} · {alert.delivery_label}",
-            },
-        },
-        "elements": elements,
-    }
+    details = []
+    if include_private_levels:
+        levels = [f"{label} {display(value)}" for label, value in (
+            ("标记价", alert.mark_price), ("强平价", alert.liquidation_price),
+            ("手动计划止损", alert.manual_plan_stop),
+        ) if value is not None]
+        if alert.exchange_observed_stops:
+            stops = " / ".join(display(value) for value in alert.exchange_observed_stops)
+            categories = "/".join(_escape_v4_text(value) for value in alert.exchange_observed_order_categories)
+            levels.append(f"交易所观测止损 {stops}" + (f"（{categories}）" if categories else ""))
+        details.extend(levels)
+
+    safe_reasons = "、".join(_escape_v4_text(code) for code in reasons)
+    details.extend((f"原因代码 {safe_reasons or '缺失'}", f"上游告警 `{alert.alert_type}` · `{alert.severity}`",
+                    f"保护状态 `{alert.protection_status}` · `{DELIVERY_LABEL_NO_LLM}`"))
+    body.append(panel("告警审计", "guardian_audit", caption("<br>".join(details)), icon="audit"))
+    return native_card(header(f"持仓守卫 · {headline}", template=template, icon="guard"), body)
 
 
 # ---------------------------------------------------------------------------

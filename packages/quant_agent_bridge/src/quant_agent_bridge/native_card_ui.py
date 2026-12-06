@@ -1,0 +1,173 @@
+"""Shared Feishu JSON 2.0 presentation for CLIENT-05 and Guardian."""
+
+from decimal import Decimal
+from fractions import Fraction
+from itertools import product
+
+from .feishu_card import _v4_collapsible, _v4_md, _v5_card, _v5_columns
+
+# Feishu card color enumeration: custom colors live under config.style.color.
+_PALETTE = {
+    "primary": ("cus-0", "rgba(52,91,145,1)", "rgba(163,199,248,1)"),
+    "secondary": ("cus-1", "rgba(82,99,122,1)", "rgba(171,185,203,1)"),
+    "neutral": ("cus-2", "rgba(239,244,250,1)", "rgba(39,49,61,1)"),
+    "stop": ("cus-3", "rgba(180,35,56,1)", "rgba(248,113,113,1)"),
+    "stop_bg": ("cus-4", "rgba(252,238,240,1)", "rgba(66,38,43,1)"),
+    "gain": ("cus-5", "rgba(21,110,65,1)", "rgba(134,239,172,1)"),
+    "gain_bg": ("cus-6", "rgba(234,246,237,1)", "rgba(28,56,44,1)"),
+    "warn": ("cus-7", "rgba(138,91,19,1)", "rgba(234,182,109,1)"),
+    "warn_bg": ("cus-8", "rgba(255,247,230,1)", "rgba(59,48,32,1)"),
+    "ai": ("cus-9", "rgba(106,83,167,1)", "rgba(181,160,237,1)"),
+    "slice_1": ("cus-10", "rgba(188,229,202,1)", "rgba(37,99,67,1)"),
+    "slice_2": ("cus-11", "rgba(208,237,217,1)", "rgba(33,78,56,1)"),
+    "slice_3": ("cus-12", "rgba(225,244,231,1)", "rgba(29,62,47,1)"),
+    "bar_text": ("cus-13", "rgba(23,61,41,1)", "rgba(232,251,237,1)"),
+}
+_ACCENTS = {"stop": "stop_bg", "gain": "gain_bg", "warn": "warn_bg"}
+_ICONS = {
+    "long": "arrow-up_outlined",
+    "short": "arrow-down_outlined",
+    "guard": "safe-pass_outlined",
+    "target": "okr_outlined",
+    "allocation": "proportion_outlined",
+    "market": "insert-chart_outlined",
+    "structure": "outline_outlined",
+    "audit": "list-check_outlined",
+    "ai": "robot_outlined",
+    "inspect": "card-search_outlined",
+}
+
+
+def color_token(role):
+    return _PALETTE[role][0]
+
+
+def colored(text, role):
+    return f"<font color='{color_token(role)}'>{text}</font>"
+
+
+def semantic_icon(name, role=None):
+    icon = {"tag": "standard_icon", "token": _ICONS[name]}
+    if role:
+        icon["color"] = color_token(role)
+    return icon
+
+
+def header(title, subtitle=None, *, template="blue", icon=None):
+    result = {"template": template, "title": {"tag": "plain_text", "content": title}}
+    if subtitle:
+        result["subtitle"] = {"tag": "plain_text", "content": subtitle}
+    if icon:
+        result["icon"] = semantic_icon(icon)
+    return result
+
+
+def native_card(title, elements):
+    card = _v5_card(title, elements)
+    card["config"]["style"] = {"color": {
+        token: {"light_mode": light, "dark_mode": dark}
+        for token, light, dark in _PALETTE.values()
+    }}
+    return card
+
+
+def caption(text, *, icon=None, role=None):
+    item = _v4_md(text, text_size="notation")
+    if icon:
+        item["icon"] = semantic_icon(icon, role)
+    return item
+
+
+def section_header(title, icon, role="primary"):
+    item = _v4_md(colored(f"**{title}**", role))
+    item["icon"] = semantic_icon(icon, role)
+    return item
+
+
+def row(*cells, weights=None, align=()):
+    result = _v5_columns(tuple(cells), weights=weights or (1,) * len(cells))
+    for index in align:
+        result["columns"][index]["elements"][0]["text_align"] = "right"
+    return result
+
+
+def metric_tile(label, value, role="primary", *, icon=None, value_size="heading-2"):
+    column = {
+        "tag": "column", "width": "weighted", "weight": 1, "vertical_align": "top",
+        "background_style": color_token(_ACCENTS.get(role, "neutral")),
+        "padding": "5px 7px", "vertical_spacing": "0px",
+        "elements": [
+            caption(colored(label, role), icon=icon, role=role),
+            _v4_md(colored(f"**{value}**", role), text_size=value_size),
+        ],
+    }
+    return column
+
+
+def metric_tiles(*columns):
+    return {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "4px", "columns": list(columns)}
+
+
+def callout(text, role, *, icon=None):
+    return metric_tiles({
+        "tag": "column", "width": "weighted", "weight": 1,
+        "background_style": color_token(_ACCENTS[role]), "padding": "5px 7px",
+        "elements": [caption(colored(text, role), icon=icon, role=role)],
+    })
+
+
+def divider():
+    return {"tag": "hr", "margin": "0px"}
+
+
+def compact_market_table(headings, rows, *, weights, align=(), separators=False):
+    yield row(*(colored(f"**{title}**", "secondary") for title in headings), weights=weights, align=align)
+    for index, cells in enumerate(rows):
+        if separators or index == 0:
+            yield divider()
+        yield row(*cells, weights=weights, align=align)
+
+
+def panel(title, key, *elements, icon):
+    # Feishu's fold header has one icon slot. Keep the disclosure chevron and
+    # give the expanded section a native semantic prefix on its first line.
+    first = dict(elements[0], icon=semantic_icon(icon, "secondary")) if elements[0]["tag"] == "markdown" else None
+    content = [first, *elements[1:]] if first is not None else [*elements]
+    result = _v4_collapsible(title, content, element_id=key)
+    result["padding"] = "4px 6px 4px 6px"
+    result["header"]["padding"] = "2px 0px 2px 4px"
+    return result
+
+
+def fraction_label(value):
+    percent = format(value, "%").removesuffix("%")
+    return (percent.rstrip("0").rstrip(".") if "." in percent else percent) + "%"
+
+
+def allocation_bar(fractions):
+    if not 1 <= len(fractions) <= 3 or any(
+        not isinstance(value, Decimal) or not value.is_finite() or not 0 < value <= 1
+        or value.adjusted() < -70 for value in fractions
+    ):
+        return [caption(colored("减仓分配未核实", "warn"))]
+    exact = tuple(Fraction(value) for value in fractions)
+    if sum(exact) != 1:
+        return [caption(colored("减仓分配未核实", "warn"))]
+
+    def error(weights):
+        return sum((Fraction(weight, sum(weights)) - value) ** 2 for weight, value in zip(weights, exact, strict=True))
+
+    # Only integers 1–5 are supported. Minimize width error without reversing
+    # segment order by size or changing the published fractions.
+    weights = min(product(range(1, 6), repeat=len(exact)), key=error)
+    approximate = error(weights) != 0
+    labels = [fraction_label(value) for value in fractions]
+    bar = row(*(colored("　" if approximate else f"**{label}**", "bar_text") for label in labels), weights=weights)
+    bar["horizontal_spacing"] = "0px"
+    for index, column in enumerate(bar["columns"], 1):
+        column.update(background_style=color_token(f"slice_{index}"), padding="2px 0px 2px 0px")
+        column["elements"][0]["text_align"] = "center"
+    if approximate:
+        legend = " · ".join(f"TP{index} {label}" for index, label in enumerate(labels, 1))
+        return [bar, caption(colored(f"{legend}（条宽近似）", "secondary"))]
+    return [bar]
