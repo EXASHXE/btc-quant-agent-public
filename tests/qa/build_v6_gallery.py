@@ -227,7 +227,8 @@ body { padding:10px 0 24px; }
 .card-header[data-template="carmine"] { background:linear-gradient(120deg,rgba(148,40,94,.16),transparent 72%); }
 .card-header[data-template="orange"] { background:linear-gradient(120deg,rgba(180,110,20,.14),transparent 72%); }
 .card-header[data-template="red"] { background:linear-gradient(120deg,rgba(180,35,56,.16),transparent 72%); }
-.card-header[data-template="blue"] { background:linear-gradient(120deg,rgba(38,70,115,.14),transparent 72%); }
+.card-header[data-template="blue"], .card-header[data-template="wathet"] { background:linear-gradient(120deg,rgba(57,83,116,.10),transparent 72%); }
+:root[data-theme="dark"] .card-header[data-template="wathet"] { background:linear-gradient(120deg,rgba(87,122,160,.14),transparent 72%); }
 :root[data-theme="dark"] .card-header[data-template="grey"] { background:linear-gradient(120deg,rgba(148,163,184,.10),transparent 72%); }
 :root[data-theme="dark"] .card-header[data-template="green"] { background:linear-gradient(120deg,rgba(34,139,84,.22),transparent 72%); }
 :root[data-theme="dark"] .card-header[data-template="carmine"] { background:linear-gradient(120deg,rgba(176,56,112,.24),transparent 72%); }

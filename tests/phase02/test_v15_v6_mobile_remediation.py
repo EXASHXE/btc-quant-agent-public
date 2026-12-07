@@ -179,7 +179,7 @@ def test_opportunity_center_no_duplicate_counts_and_chinese_labels():
     _assert_budget(card)
     assert not list(_plain_text_leaks(card))
     compact = _text(card, expanded=False)
-    assert card["header"]["template"] == "blue"
+    assert card["header"]["template"] == "wathet"
     assert compact.count("观察 1") == 1
     assert "趋势回踩" in compact and "日内" in compact
     assert "TREND_PULLBACK" not in compact and "INTRADAY" not in compact
@@ -229,7 +229,7 @@ def test_mtf_ladder_five_clean_frames_separate_quote_and_conflict_full_states():
     _assert_budget(c_comb)
     assert not list(_plain_text_leaks(c_comb))
     compact = _text(c_comb, expanded=False)
-    assert c_comb["header"]["template"] in ("blue", "orange")
+    assert c_comb["header"]["template"] in ("wathet", "orange")
     assert "`" not in _text(c_comb, expanded=True)
     assert "5m/Quote" not in compact
     assert "盘口" in compact and "时间未知" in compact

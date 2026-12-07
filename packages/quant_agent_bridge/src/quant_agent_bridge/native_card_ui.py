@@ -14,24 +14,24 @@ from .feishu_card import _v4_collapsible, _v4_md, _v5_card
 # Calm, restrained semantic palette with neutral surfaces by default and >=4.5:1
 # WCAG AA contrast verified across both light and dark modes.
 _PALETTE = {
-    "primary": ("cus-0", "rgba(38,70,115,1)", "rgba(166,198,242,1)"),
-    "secondary": ("cus-1", "rgba(82,96,115,1)", "rgba(164,177,194,1)"),
-    "neutral": ("cus-2", "rgba(244,246,249,1)", "rgba(33,39,48,1)"),
-    "stop": ("cus-3", "rgba(180,35,56,1)", "rgba(248,128,136,1)"),
-    "stop_bg": ("cus-4", "rgba(253,242,243,1)", "rgba(54,32,37,1)"),
-    "gain": ("cus-5", "rgba(20,112,67,1)", "rgba(126,226,168,1)"),
-    "gain_bg": ("cus-6", "rgba(240,249,244,1)", "rgba(26,48,39,1)"),
-    "warn": ("cus-7", "rgba(138,88,16,1)", "rgba(235,186,108,1)"),
-    "warn_bg": ("cus-8", "rgba(253,248,238,1)", "rgba(48,41,30,1)"),
-    "ai": ("cus-9", "rgba(98,74,160,1)", "rgba(186,166,242,1)"),
+    "primary": ("cus-0", "rgba(57,83,116,1)", "rgba(177,197,223,1)"),
+    "secondary": ("cus-1", "rgba(90,103,118,1)", "rgba(174,184,198,1)"),
+    "neutral": ("cus-2", "rgba(246,248,250,1)", "rgba(38,43,51,1)"),
+    "stop": ("cus-3", "rgba(164,56,65,1)", "rgba(239,155,160,1)"),
+    "stop_bg": ("cus-4", "rgba(250,241,242,1)", "rgba(53,39,43,1)"),
+    "gain": ("cus-5", "rgba(38,108,76,1)", "rgba(156,216,183,1)"),
+    "gain_bg": ("cus-6", "rgba(240,247,243,1)", "rgba(34,48,42,1)"),
+    "warn": ("cus-7", "rgba(128,90,43,1)", "rgba(222,193,146,1)"),
+    "warn_bg": ("cus-8", "rgba(250,247,239,1)", "rgba(48,43,36,1)"),
+    "ai": ("cus-9", "rgba(104,85,145,1)", "rgba(201,183,232,1)"),
     "slice_1": ("cus-10", "rgba(143,198,165,1)", "rgba(37,99,67,1)"),
     "slice_2": ("cus-11", "rgba(185,223,198,1)", "rgba(50,123,84,1)"),
     "slice_3": ("cus-12", "rgba(227,243,233,1)", "rgba(106,166,129,1)"),
     "bar_text": ("cus-13", "rgba(23,61,41,1)", "rgba(232,251,237,1)"),
     "bar_text_light_fill": ("cus-14", "rgba(23,61,41,1)", "rgba(16,39,25,1)"),
-    "border": ("cus-15", "rgba(220,227,236,1)", "rgba(58,69,84,1)"),
-    "short": ("cus-16", "rgba(166,46,46,1)", "rgba(241,139,133,1)"),
-    "short_bg": ("cus-17", "rgba(252,239,238,1)", "rgba(59,35,38,1)"),
+    "border": ("cus-15", "rgba(230,234,240,1)", "rgba(56,63,73,1)"),
+    "short": ("cus-16", "rgba(163,65,60,1)", "rgba(232,162,155,1)"),
+    "short_bg": ("cus-17", "rgba(250,240,239,1)", "rgba(56,40,41,1)"),
 }
 _ACCENTS = {"stop": "stop_bg", "gain": "gain_bg", "warn": "warn_bg", "short": "short_bg"}
 _ICONS = {
