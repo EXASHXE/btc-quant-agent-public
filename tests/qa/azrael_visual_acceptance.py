@@ -102,6 +102,7 @@ def run(out, *, upload_icons=False):
         return 2
     if upload_icons:
         icons = {}
+        registry = out / "icon_registry.json"
         for role, meta in ui.ICON_ASSET_MANIFEST.items():
             if validate_approval(expected_cadence="15m-5m") != approval:
                 raise ValueError("APPROVAL_CHANGED")
@@ -112,10 +113,14 @@ def run(out, *, upload_icons=False):
             if key in icons.values():
                 raise ValueError("DUPLICATE_IMAGE_KEY")
             icons[role] = key
+            # Persist each returned key before proceeding, even if a later upload fails.
+            pending = out / "icon_registry.next"
+            with open(pending, "x", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+                json.dump({"icons": icons}, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            pending.replace(registry)
             print("ICON_UPLOAD_ACK", role, flush=True)
-        registry = out / "icon_registry.json"
-        with open(registry, "x", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
-            json.dump({"icons": icons}, f, indent=2)
         # Only this visual-only subprocess uses the new registry.
         os.environ[ui.ICON_REGISTRY_ENV] = str(registry)
         for env_name in ui._IMAGE_ENV.values():
@@ -143,7 +148,6 @@ def run(out, *, upload_icons=False):
         with attempt.open("x") as f:
             json.dump({"case": name, "status": "ATTEMPTED", "uuid": delivery_uuid}, f)
             f.flush()
-            import os
             os.fsync(f.fileno())
         status, outcome = post_json(host, port, context, MESSAGES_PATH + "?" + urlencode({"receive_id_type": config.receive_id_type}),
                                     interactive_request(card, config.receive_id, delivery_uuid), token=token)
