@@ -686,6 +686,73 @@ def build_mtf_regime_view(
     )
 
 
+COMPACT_BAR_STATE_LABELS = {
+    "CLOSED_CONFIRMED": ("gain", "已收盘确认"),
+    "CLOSED": ("primary", "已收盘"),
+    "PENDING_CLOSE": ("warn", "待收盘"),
+    "FORMING_UNCONFIRMED": ("warn", "形成中"),
+    "STALE": ("warn", "已过期"),
+    "COMBINED_ONLY": ("secondary", "仅组合"),
+    "UNKNOWN": ("warn", "时效未知"),
+    "UNAVAILABLE": ("secondary", "缺失"),
+}
+COMPACT_ALIGNMENT_TAGS = {
+    "ALIGNED": ("gain", "结构一致"),
+    "CONFLICT": ("warn", "结构冲突"),
+    "PARTIAL": ("warn", "部分对齐"),
+    "UNKNOWN": ("secondary", "结构未知"),
+}
+
+
+def _compact_layer_row(layer: TimeframeLayerState) -> tuple[str, str, str, str | None, str]:
+    """Return (short_frame, headline, compact_detail, role, icon) without narrow-label wraps."""
+    st_role, st_short = COMPACT_BAR_STATE_LABELS[layer.bar_state]
+    role = st_role if st_role in ("gain", "warn", "stop") else "primary"
+    icon = _dir_icon_name(layer.direction) or "structure"
+    if layer.frame == "5m/Quote":
+        frame = "5m"
+        if layer.bar_state == "UNAVAILABLE":
+            return frame, f"{st_short} · 5m 水位缺失", None, role, icon
+        if layer.bar_state == "STALE":
+            return frame, f"{st_short} · 5m/盘口过期或异常", None, "warn", "guard"
+        if layer.bar_state == "UNKNOWN":
+            return frame, f"{st_short} · 5m 水位缺失", None, "warn", "watch"
+        return frame, f"{st_short} · 5m 水位有效", None, role, "activity"
+
+    if layer.bar_state == "COMBINED_ONLY":
+        return layer.frame, f"{st_short} · 独立 {layer.frame} 未拆分", None, "secondary", "structure"
+    if layer.bar_state == "UNAVAILABLE":
+        return layer.frame, f"{st_short} · 未发布", None, "secondary", "structure"
+    if layer.frame == "15m":
+        if layer.bar_state == "CLOSED_CONFIRMED":
+            return layer.frame, f"{st_short} · 独立触发", None, role, icon
+        if layer.bar_state == "PENDING_CLOSE":
+            return layer.frame, f"{st_short} · 待突破确认", None, role, icon
+        return layer.frame, f"{st_short} · {_t(layer.headline).removeprefix('15m ')}", None, role, icon
+    return layer.frame, f"{st_short} · {_t(layer.headline)}", None, role, icon
+
+
+def _quote_summary_line(layer_5m: TimeframeLayerState) -> dict:
+    """Separate full-width quote field so quote details never wrap inside the 5m frame column."""
+    qf = layer_5m.quote_freshness
+    if qf == "FRESH" and layer_5m.quote_ts_ms is not None:
+        q_state = ui.colored(f"实时 ({_time(layer_5m.quote_ts_ms)})", "gain")
+    elif qf == "STALE":
+        q_state = ui.colored("盘口过期", "warn")
+    elif qf == "FUTURE":
+        q_state = ui.colored("时钟异常", "warn")
+    elif qf == "UNKNOWN":
+        q_state = ui.colored("时间未知", "warn")
+    else:
+        q_state = ui.colored("盘口缺失", "secondary")
+
+    # Extract concise bid/ask/spread portion from projected detail without repeating long disclaimers.
+    parts = [seg.strip() for seg in layer_5m.detail.split("·") if seg.strip()]
+    quote_bits = [seg for seg in parts if seg.startswith(("买一", "价差"))]
+    text = f"{ui.colored('**盘口**', 'secondary')} · " + " · ".join((*quote_bits, q_state))
+    return v6.caption(text, icon="market", role="warn" if qf in ("STALE", "FUTURE", "UNKNOWN") else "secondary")
+
+
 def render_mtf_regime_card(
     view: MtfRegimeViewV1,
     *,
@@ -694,7 +761,7 @@ def render_mtf_regime_card(
     simulation: bool = False,
 ) -> dict:
     """Render compact native Feishu Multi-timeframe + Regime Ladder card (Frozen B2 only)."""
-    align_role, align_zh = ALIGNMENT_LABELS[view.alignment_state]
+    align_role, align_tag = COMPACT_ALIGNMENT_TAGS[view.alignment_state]
     is_sim = simulation or view.evidence_lane == "SYNTHETIC"
     cutoff_txt = f"截点 {_time(view.bar_cutoff_ms)}" if view.bar_cutoff_ms else "截点缺失"
     as_of_txt = f"发布 {_time(view.as_of_ms)}" if view.as_of_ms else "发布时间缺失"
@@ -705,10 +772,10 @@ def render_mtf_regime_card(
     )
 
     title = v6.header(
-        f"QUANT · {view.symbol} · 多周期结构梯",
-        subtitle=SIMULATION if is_sim else f"Frozen B2 唯一生产基线 · {cutoff_txt}",
-        template="orange" if view.source_digest_mismatch or view.is_stale or has_layer_freshness_issue else "blue",
-        icon="structure", status=(align_role, align_zh),
+        f"{view.symbol} · 多周期结构梯",
+        subtitle=SIMULATION if is_sim else f"Frozen B2 · {cutoff_txt}",
+        template="orange" if view.source_digest_mismatch or view.is_stale or has_layer_freshness_issue else "grey",
+        icon="structure", status=(align_role, align_tag),
     )
     body: list[dict] = [
         v6.caption(" · ".join(filter(None, (
@@ -720,6 +787,9 @@ def render_mtf_regime_card(
     ]
     if notice:
         body.append(v6.callout(_t(notice), "warn", icon="watch"))
+
+    # Top conclusion strictly projected from published states (deduplicated).
+    combined_layers = [layer for layer in view.layers[:2] if layer.bar_state == "COMBINED_ONLY"]
     if view.source_digest_mismatch:
         body.append(v6.callout(
             f"源摘要冲突（{', '.join(view.mismatch_reasons)}）· 已阻断上下文对齐，请刷新最新快照。",
@@ -727,39 +797,47 @@ def render_mtf_regime_card(
             icon="guard",
         ))
     elif view.is_stale:
-        body.append(v6.callout("当前快照已过期（STALE）· 仅作历史结构参考，不可作实时触发依据。", "warn"))
-    elif has_layer_freshness_issue:
-        body.append(v6.callout("存在单周期 K 线过期或时间戳缺失 · 卡片发布时间不替代各周期收盘新鲜度。", "warn"))
-
-    body.append(v6.callout(_t(view.alignment_note), align_role if align_role in ("gain", "warn", "stop") else "warn", icon="structure"))
-
-    body.append(v6.section("1D → 4H → 1H → 15m → 5m/盘口 因果阶梯", "structure"))
-    for idx, layer in enumerate(view.layers):
-        if idx > 0:
-            body.append(ui.divider())
-        st_role, st_zh = BAR_STATE_LABELS[layer.bar_state]
-        icon_name = _dir_icon_name(layer.direction)
-        end_txt = f"收盘 {_time(layer.closed_bar_end_ms)}" if layer.closed_bar_end_ms else "无收盘时间戳"
-        role = st_role if st_role in ("gain", "warn", "stop") else "primary"
-        body.append(v6.timeframe_step(
-            layer.frame,
-            f"{st_zh} · {_t(layer.headline)}",
-            _t(layer.detail) + " · " + end_txt,
-            role,
-            icon_name or "structure",
+        body.append(v6.callout("当前快照已过期（STALE）· 仅作历史结构参考，不可作实时触发依据。", "warn", icon="guard"))
+    else:
+        summary_bits = [_t(view.alignment_note)]
+        if combined_layers and view.combined_regime_string:
+            summary_bits.append(f"组合口径 {_t(view.combined_regime_string)}（独立 1D/4H 不可用，不拆分推断）")
+        if has_layer_freshness_issue:
+            summary_bits.append("存在单周期过期或时间戳缺失")
+        body.append(v6.callout(
+            " · ".join(summary_bits),
+            "warn" if has_layer_freshness_issue else (align_role if align_role in ("gain", "warn", "stop") else "primary"),
+            icon="structure",
         ))
 
-    # Explicit Frozen B2 & S9=DEFAULT_OFF boundary notice
+    # Compact aligned 5-row ladder: 1D / 4H / 1H / 15m / 5m.
+    for layer in view.layers:
+        frame, headline, detail, role, icon_name = _compact_layer_row(layer)
+        body.append(v6.timeframe_step(frame, headline, detail, role, icon_name))
+
+    # Separate short quote field beneath the 5-row ladder.
+    if len(view.layers) >= 5:
+        body.append(_quote_summary_line(view.layers[4]))
+
+    # Folded per-layer details, exact close timestamps, and quote provenance.
+    layer_detail_lines = []
+    for layer in view.layers:
+        _, st_zh = BAR_STATE_LABELS[layer.bar_state]
+        end_txt = f"收盘 {_time(layer.closed_bar_end_ms)}" if layer.closed_bar_end_ms else "无收盘时间戳"
+        layer_detail_lines.append(
+            f"**{layer.frame}** · {st_zh} · {_t(layer.headline)}{HARD_BREAK}"
+            f"{ui.colored(_t(layer.detail) + ' · ' + end_txt, 'secondary')}"
+        )
+    body.append(v6.panel("各周期明细与收盘时间", "mtf_details",
+                         ui.caption(HARD_BREAK.join(layer_detail_lines)), icon="structure"))
+
+    # Folded provenance & Frozen B2 / S9 boundary.
     shadow_txt = (
         f" · 影子家族（不可执行）：{', '.join(view.shadow_families_observed)}"
         if view.shadow_families_observed else ""
     )
-    body.append(v6.callout(
-        f"策略边界 · 唯一生效策略 `{view.strategy_id}` (Frozen B2) · "
-        f"S9 `{view.s9_status}`{shadow_txt} · 渲染层不做策略资格重判。"
-    ))
-
     prov_lines = [
+        f"策略边界 · 唯一生效策略 `{view.strategy_id}` (Frozen B2) · S9 `{view.s9_status}`{shadow_txt} · 渲染层不做策略资格重判。",
         f"卡片 {_fingerprint(view.card_id)} · 发布摘要 {_fingerprint(view.source_publication_sha256)}",
         f"上下文摘要 {_fingerprint(view.context_source_sha)} · 组合口径 {_t(view.combined_regime_string or '无')}",
         f"截点毫秒 {view.bar_cutoff_ms or '缺失'} · 发布毫秒 {view.as_of_ms or '缺失'} · 车道 {view.evidence_lane}",

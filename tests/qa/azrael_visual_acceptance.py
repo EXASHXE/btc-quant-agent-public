@@ -27,7 +27,7 @@ def cards_for_live_visual():
     for index, name in enumerate(CASES, 1):
         card = source[name]
         title = card["header"]["title"]
-        title["content"] = f"【V6 UI测试 {index}/6】" + title["content"]
+        title["content"] = f"[测{index}/6] " + title["content"]
         validate_preview(card)
         yield name, card
 

@@ -1,33 +1,39 @@
-"""Shared Feishu JSON 2.0 presentation for CLIENT-05 and Guardian."""
+"""Shared Feishu JSON 2.0 presentation for CLIENT-05, V6 cards, and Guardian."""
 
+import json
 import os
 import re
 from decimal import Decimal
 from fractions import Fraction
 from itertools import product
+from pathlib import Path
 
 from .feishu_card import _v4_collapsible, _v4_md, _v5_card
 
 # Feishu card color enumeration: custom colors live under config.style.color.
+# Calm, restrained semantic palette with neutral surfaces by default and >=4.5:1
+# WCAG AA contrast verified across both light and dark modes.
 _PALETTE = {
-    "primary": ("cus-0", "rgba(52,91,145,1)", "rgba(163,199,248,1)"),
-    "secondary": ("cus-1", "rgba(82,99,122,1)", "rgba(171,185,203,1)"),
-    "neutral": ("cus-2", "rgba(239,244,250,1)", "rgba(39,49,61,1)"),
-    "stop": ("cus-3", "rgba(180,35,56,1)", "rgba(248,113,113,1)"),
-    "stop_bg": ("cus-4", "rgba(252,238,240,1)", "rgba(66,38,43,1)"),
-    "gain": ("cus-5", "rgba(21,110,65,1)", "rgba(134,239,172,1)"),
-    "gain_bg": ("cus-6", "rgba(234,246,237,1)", "rgba(28,56,44,1)"),
-    "warn": ("cus-7", "rgba(138,91,19,1)", "rgba(234,182,109,1)"),
-    "warn_bg": ("cus-8", "rgba(255,247,230,1)", "rgba(59,48,32,1)"),
-    "ai": ("cus-9", "rgba(106,83,167,1)", "rgba(181,160,237,1)"),
+    "primary": ("cus-0", "rgba(38,70,115,1)", "rgba(166,198,242,1)"),
+    "secondary": ("cus-1", "rgba(82,96,115,1)", "rgba(164,177,194,1)"),
+    "neutral": ("cus-2", "rgba(244,246,249,1)", "rgba(33,39,48,1)"),
+    "stop": ("cus-3", "rgba(180,35,56,1)", "rgba(248,128,136,1)"),
+    "stop_bg": ("cus-4", "rgba(253,242,243,1)", "rgba(54,32,37,1)"),
+    "gain": ("cus-5", "rgba(20,112,67,1)", "rgba(126,226,168,1)"),
+    "gain_bg": ("cus-6", "rgba(240,249,244,1)", "rgba(26,48,39,1)"),
+    "warn": ("cus-7", "rgba(138,88,16,1)", "rgba(235,186,108,1)"),
+    "warn_bg": ("cus-8", "rgba(253,248,238,1)", "rgba(48,41,30,1)"),
+    "ai": ("cus-9", "rgba(98,74,160,1)", "rgba(186,166,242,1)"),
     "slice_1": ("cus-10", "rgba(143,198,165,1)", "rgba(37,99,67,1)"),
     "slice_2": ("cus-11", "rgba(185,223,198,1)", "rgba(50,123,84,1)"),
     "slice_3": ("cus-12", "rgba(227,243,233,1)", "rgba(106,166,129,1)"),
     "bar_text": ("cus-13", "rgba(23,61,41,1)", "rgba(232,251,237,1)"),
     "bar_text_light_fill": ("cus-14", "rgba(23,61,41,1)", "rgba(16,39,25,1)"),
-    "border": ("cus-15", "rgba(215,224,235,1)", "rgba(68,82,101,1)"),
+    "border": ("cus-15", "rgba(220,227,236,1)", "rgba(58,69,84,1)"),
+    "short": ("cus-16", "rgba(148,40,94,1)", "rgba(242,148,194,1)"),
+    "short_bg": ("cus-17", "rgba(252,242,247,1)", "rgba(51,32,44,1)"),
 }
-_ACCENTS = {"stop": "stop_bg", "gain": "gain_bg", "warn": "warn_bg"}
+_ACCENTS = {"stop": "stop_bg", "gain": "gain_bg", "warn": "warn_bg", "short": "short_bg"}
 _ICONS = {
     "long": "arrow-up_outlined",
     "short": "arrow-down_outlined",
@@ -51,9 +57,102 @@ _IMAGE_ENV = {
     "market": "QUANT_FEISHU_CHART_CANDLESTICK_IMAGE_KEY",
     "activity": "QUANT_FEISHU_ACTIVITY_IMAGE_KEY",
 }
+ICON_REGISTRY_ENV = "QUANT_FEISHU_ICON_REGISTRY_PATH"
+ICON_ASSET_MANIFEST = {
+    "long": {
+        "env": _IMAGE_ENV["long"],
+        "png": "resources/financial_trend/long.png",
+        "svg": "resources/financial_trend/long.svg",
+        "fallback_standard_icon": _ICONS["long"],
+    },
+    "short": {
+        "env": _IMAGE_ENV["short"],
+        "png": "resources/financial_trend/short.png",
+        "svg": "resources/financial_trend/short.svg",
+        "fallback_standard_icon": _ICONS["short"],
+    },
+    "ai": {
+        "env": _IMAGE_ENV["ai"],
+        "png": "resources/financial_trend/brain.png",
+        "svg": "resources/financial_trend/brain.svg",
+        "fallback_standard_icon": _ICONS["ai"],
+    },
+    "market": {
+        "env": _IMAGE_ENV["market"],
+        "png": "resources/financial_trend/chart-candlestick.png",
+        "svg": "resources/financial_trend/chart-candlestick.svg",
+        "fallback_standard_icon": _ICONS["market"],
+    },
+    "activity": {
+        "env": _IMAGE_ENV["activity"],
+        "png": "resources/financial_trend/activity.png",
+        "svg": "resources/financial_trend/activity.svg",
+        "fallback_standard_icon": _ICONS["activity"],
+    },
+}
 # Feishu validates image existence and application ownership at delivery.
 _IMAGE_KEY = re.compile(r"img_(?:v[0-9]+_)?[A-Za-z0-9][A-Za-z0-9_-]{23,127}")
-_TAG_COLORS = {"gain": "green", "warn": "orange", "stop": "red", "secondary": "neutral"}
+_TAG_COLORS = {"gain": "green", "warn": "orange", "stop": "red", "short": "red", "secondary": "neutral"}
+
+
+def _registry_keys() -> dict[str, str]:
+    """Read optional local custom-icon img_key registry file; fail closed to empty."""
+    raw_path = os.getenv(ICON_REGISTRY_ENV, "").strip()
+    if not raw_path:
+        return {}
+    try:
+        data = json.loads(Path(raw_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    entries = data.get("icons") if isinstance(data.get("icons"), dict) else data
+    resolved: dict[str, str] = {}
+    for name in _IMAGE_ENV:
+        value = entries.get(name)
+        if isinstance(value, dict):
+            value = value.get("img_key")
+        if isinstance(value, str):
+            resolved[name] = value
+    return resolved
+
+
+def _resolved_icon_keys() -> tuple[dict[str, str], dict[str, str]]:
+    """Resolve optional per-role custom img_keys (env overrides registry file)."""
+    file_keys = _registry_keys()
+    keys: dict[str, str] = {}
+    sources: dict[str, str] = {}
+    for name, env_name in _IMAGE_ENV.items():
+        env_val = os.getenv(env_name)
+        if env_val is not None:
+            keys[name] = env_val
+            sources[name] = "env" if env_val else "fallback"
+        elif name in file_keys:
+            keys[name] = file_keys[name]
+            sources[name] = "registry"
+        else:
+            keys[name] = ""
+            sources[name] = "fallback"
+    return keys, sources
+
+
+def icon_registry_status() -> dict[str, dict[str, object]]:
+    """Report non-secret binding status for each custom icon role."""
+    keys, sources = _resolved_icon_keys()
+    all_values = list(keys.values())
+    status: dict[str, dict[str, object]] = {}
+    for name, meta in ICON_ASSET_MANIFEST.items():
+        key = keys[name]
+        bound = bool(_IMAGE_KEY.fullmatch(key) and all_values.count(key) == 1)
+        status[name] = {
+            "mode": "CUSTOM_KEY_BOUND" if bound else "NATIVE_STANDARD_FALLBACK",
+            "source": sources[name] if bound else "fallback",
+            "env": meta["env"],
+            "png": meta["png"],
+            "svg": meta["svg"],
+            "fallback_standard_icon": meta["fallback_standard_icon"],
+        }
+    return status
 
 
 def color_token(role):
@@ -66,9 +165,9 @@ def colored(text, role):
 
 def semantic_icon(name, role=None, *, custom=True):
     if custom and name in _IMAGE_ENV:
-        keys = [os.getenv(setting, "") for setting in _IMAGE_ENV.values()]
-        key = os.getenv(_IMAGE_ENV[name], "")
-        if _IMAGE_KEY.fullmatch(key) and keys.count(key) == 1:
+        keys, _ = _resolved_icon_keys()
+        key = keys[name]
+        if _IMAGE_KEY.fullmatch(key) and list(keys.values()).count(key) == 1:
             return {"tag": "custom_icon", "img_key": key}
     icon = {"tag": "standard_icon", "token": _ICONS[name]}
     if role:
@@ -79,7 +178,7 @@ def semantic_icon(name, role=None, *, custom=True):
 def trend_icon(direction, status):
     if status not in ("EXECUTABLE", "WATCH") or direction not in ("LONG", "SHORT"):
         return None
-    return semantic_icon(direction.lower(), "gain" if direction == "LONG" else "stop")
+    return semantic_icon(direction.lower(), "gain" if direction == "LONG" else "short")
 
 
 def header(title, subtitle=None, *, template="blue", icon=None, status=None):

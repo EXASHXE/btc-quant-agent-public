@@ -20,8 +20,29 @@ from .client05_cards import (
     _time,
 )
 from .facade import BridgeError, card_evidence
+from .feishu_card import SIGNAL
 from .market_summary_view import translate_summary_reason
 from .opportunity_watchlist import ATTENTION_STATES, RAW_TO_ATTENTION
+
+HORIZON_LABELS = {
+    "INTRADAY": "日内",
+    "SWING_SHORT": "短波段",
+    "SWING_MEDIUM": "中波段",
+}
+
+
+def _strategy_zh(strategy: str | None) -> str:
+    if not strategy:
+        return "策略未标注"
+    if strategy == "B2_TREND_SETUP_V1":
+        return "基础趋势"
+    return SIGNAL.get(strategy, strategy)
+
+
+def _horizon_zh(horizon: str | None) -> str:
+    if not horizon:
+        return "周期未标注"
+    return HORIZON_LABELS.get(horizon, horizon)
 
 PAGE_SIZE = 5
 JOURNAL_PAGE_SIZE = 6
@@ -276,16 +297,14 @@ def render_center(
     page = min(page, pages - 1)
     show = entries[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
     lifecycle_tiles = [
-        v6.compact_metric(label, count[key], role)
+        v6.inline_chip(label, count[key], role if count[key] else "secondary", tinted=False)
         for key, (role, label) in LABELS.items()
     ]
-    body = [v6.section("机会生命周期", "track"),
-            v6.metrics(*lifecycle_tiles[:3]), v6.metrics(*lifecycle_tiles[3:]),
-            v6.caption(
-                f"已发现 {count['DISCOVERED']} · 观察 {count['OBSERVING']} · "
-                f"行情确认 {count['CONFIRMED']} · 无效 {count['INVALID']} · "
-                f"到期 {count['EXPIRED']} · 关闭 {count['CLOSED']}"
-            )]
+    body = [
+        v6.section("机会生命周期", "track"),
+        v6.metrics(*lifecycle_tiles[:3]),
+        v6.metrics(*lifecycle_tiles[3:]),
+    ]
     if notice:
         body.append(v6.callout(_t(notice), "warn", icon="watch"))
     if action:
@@ -304,8 +323,8 @@ def render_center(
         detail_direction = {"LONG": "做多", "SHORT": "做空"}.get(
             detail_plan.get("direction") or detail_episode.get("direction")
         )
-        detail_strategy = detail_card.get("strategy_id") or detail_episode.get("family") or "策略未标注"
-        detail_horizon = detail_card.get("horizon_lane") or detail_episode.get("horizon_lane") or "周期未标注"
+        detail_strategy = _strategy_zh(detail_card.get("strategy_id") or detail_episode.get("family"))
+        detail_horizon = _horizon_zh(detail_card.get("horizon_lane") or detail_episode.get("horizon_lane"))
         body.append(v6.timeline_item(
             LABELS[detail.lifecycle][1],
             " · ".join(filter(None, (detail_card["symbol"], detail_direction))),
@@ -356,8 +375,8 @@ def render_center(
             card = entry.card
             episode, plan = card.get("episode") or {}, card.get("plan") or {}
             direction = {"LONG": "做多", "SHORT": "做空"}.get(plan.get("direction") or episode.get("direction"))
-            strategy = card.get("strategy_id") or episode.get("family") or "策略未标注"
-            horizon = card.get("horizon_lane") or episode.get("horizon_lane") or "周期未标注"
+            strategy = _strategy_zh(card.get("strategy_id") or episode.get("family"))
+            horizon = _horizon_zh(card.get("horizon_lane") or episode.get("horizon_lane"))
             att = ATTENTION_LABELS.get(entry.attention_state, "未关注") if v6_nav else None
             body.append(v6.timeline_item(
                 LABELS[entry.lifecycle][1],
@@ -393,7 +412,8 @@ def render_center(
             body.append(_actions(*v6_btns))
     title = v6.header("QUANT · 机会中心",
                       SIMULATION if simulation else f"第 {page + 1}/{pages} 页 · 行情与人工关注",
-                      icon="track", status=("warn", "模拟验收") if simulation else None)
+                      icon="track", status=("warn", "模拟验收") if simulation else None,
+                      template="grey")
     return _bounded_card(title, body)
 
 
@@ -542,8 +562,10 @@ def render_decision_journal(
         ("前瞻评分卡", "PROSPECTIVE_SCORECARD", "secondary", "market"),
         ("已核验 AI", "VERIFIED_AI_ADVISORY", "ai", "ai"),
     )
-    source_tiles = [v6.metric(label, counts[key], role, icon=icon, value_size="heading-3")
-                    for label, key, role, icon in sources]
+    source_tiles = [
+        v6.compact_metric(label, counts[key], role if counts[key] else "secondary", tinted=False)
+        for label, key, role, _ in sources
+    ]
     body = [
         v6.section("决策来源", "audit"),
         v6.metrics(*source_tiles[:3]),
@@ -595,5 +617,6 @@ def render_decision_journal(
         "QUANT · 决策日志",
         subtitle=SIMULATION if simulation else f"第 {page + 1}/{pages} 页 · 分源溯源（只读）",
         icon="audit", status=("warn", "模拟验收") if simulation else None,
+        template="grey",
     )
     return _bounded_card(title, body)

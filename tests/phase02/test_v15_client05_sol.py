@@ -241,7 +241,8 @@ def test_comparison_native_cases():
     short = _illustration("SHORT")
     assert _text(_render_scenario(long)).count("持仓上限 6h") == 1
     compact = _text(_render_scenario(long), expanded=False)
-    assert all(token in compact for token in ("43,425.10–43,555.60", "1.18", "4H结构与计划相反", "115.03K BTC"))
+    assert all(token in compact for token in ("43,425.10–43,555.60", "1.18", "4H结构与计划相反"))
+    assert "115.03K BTC" in _text(_render_scenario(long))
     assert all(token in _text(_render_scenario(long)) for token in ("4–12h", "全部止盈", "+1.70", "+1.63"))
     adverse = deepcopy(long)
     adverse["plan"].update(entry_fill="43551", schema="B2_MARKET_PLAN_V1")

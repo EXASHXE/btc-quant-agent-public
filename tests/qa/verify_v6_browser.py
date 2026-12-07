@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
-WIDTHS = (320, 360, 390, 430)
+WIDTHS = (280, 320, 360, 390, 430)
 THEMES = ("light", "dark")
 SHOT_CASES = (
     "market_overview", "long_opportunity", "short_opportunity", "single_coin_inspection",
@@ -335,9 +335,12 @@ def _run_cdp(evidence_dir: Path, chrome: Path, cases: list[str], *, capture_shot
                     )
                     path.write_bytes(base64.b64decode(res["data"]))
 
-                check_script = """(() => {
+                measure_script = """(() => {
                     const card = document.querySelector('.native-card');
                     if (!card) return {ok: false, reason: 'missing .native-card'};
+                    const cardRect = card.getBoundingClientRect();
+                    const bodyEl = card.querySelector('.card-body');
+                    const bodyRect = bodyEl ? bodyEl.getBoundingClientRect() : cardRect;
                     const preWidth = document.documentElement.scrollWidth;
                     const enabledControls = card.querySelectorAll('button:not([disabled]), select:not([disabled])').length;
                     const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
@@ -346,31 +349,81 @@ def _run_cdp(evidence_dir: Path, chrome: Path, cases: list[str], *, capture_shot
                         if (walker.currentNode.textContent.trim() === '模拟行情') simCount++;
                     }
                     if (!simCount && card.textContent.includes('模拟行情')) simCount = 1;
+                    const collapsedCardHeight = Math.round(cardRect.height);
+                    const collapsedBodyHeight = Math.round(bodyRect.height);
+                    const cardContentWidth = Math.round(bodyRect.width);
+                    const firstDetails = card.querySelector('details');
+                    const firstDetailsY = firstDetails ? Math.round(firstDetails.getBoundingClientRect().top - cardRect.top) : null;
+                    const controls = [...card.querySelectorAll('button, select')].filter(el => !el.closest('details') && el.getClientRects().length);
+                    const firstActionY = controls.length ? Math.round(controls[0].getBoundingClientRect().top - cardRect.top) : null;
+                    const lastActionBottomY = controls.length ? Math.round(Math.max(...controls.map(el => el.getBoundingClientRect().bottom)) - cardRect.top) : null;
+                    const aboveFoldKpis = [...card.querySelectorAll('.col')].filter(el => !el.closest('details') && el.getClientRects().length);
+                    const kpisBottomY = aboveFoldKpis.length ? Math.round(Math.max(...aboveFoldKpis.map(el => el.getBoundingClientRect().bottom)) - cardRect.top) : null;
+                    const midNumberWraps = [];
+                    const rangeRe = /\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?[–-]\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?/g;
+                    const textWalker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+                    while (textWalker.nextNode()) {
+                        const node = textWalker.currentNode;
+                        if (node.parentElement && node.parentElement.closest('details:not([open])')) continue;
+                        let m;
+                        while ((m = rangeRe.exec(node.textContent)) !== null) {
+                            const r = document.createRange();
+                            r.setStart(node, m.index);
+                            r.setEnd(node, m.index + m[0].length);
+                            const rects = r.getClientRects();
+                            if (rects.length > 1) {
+                                midNumberWraps.push({text: m[0], lines: rects.length});
+                            }
+                        }
+                    }
+                    return {
+                        ok: true, preWidth, enabledControls, simCount,
+                        collapsedCardHeight, collapsedBodyHeight, cardContentWidth,
+                        firstDetailsY, firstActionY, lastActionBottomY, kpisBottomY, midNumberWraps,
+                    };
+                })()"""
+
+                expand_script = """(() => {
+                    const card = document.querySelector('.native-card');
                     for (const summary of card.querySelectorAll('details > summary')) {
                         const rect = summary.getBoundingClientRect();
                         if (rect.width > 0 && rect.height > 0) summary.click();
                     }
                     const postWidth = document.documentElement.scrollWidth;
+                    const expandedCardHeight = Math.round(card.getBoundingClientRect().height);
                     const overflow = [...document.querySelectorAll('.markdown,.col,.title-label')]
                         .filter(el => el.getClientRects().length && el.scrollWidth > el.clientWidth + 1)
                         .map(el => el.textContent.slice(0, 80));
-                    return {ok: true, preWidth, postWidth, enabledControls, simCount, overflow};
+                    return {postWidth, expandedCardHeight, overflow};
                 })()"""
 
                 for case in cases:
                     for width in WIDTHS:
                         for theme in THEMES:
                             goto_and_wait(f"{gallery_uri}?case={case}&width={width}&theme={theme}", width=width)
-                            chk = eval_js(check_script)
+                            chk = eval_js(measure_script)
                             assert chk["ok"], (case, width, theme, chk)
                             assert chk["preWidth"] == width, (case, width, theme, "preWidth", chk["preWidth"])
                             assert chk["enabledControls"] == 0, (case, width, theme, "enabledControls", chk["enabledControls"])
                             assert chk["simCount"] >= 1, (case, width, theme, "missing 模拟行情")
-                            assert chk["postWidth"] == width, (case, width, theme, "postWidth", chk["postWidth"])
-                            assert not chk["overflow"], (case, width, theme, "overflow", chk["overflow"])
                             if capture_shots and width == 390 and case in SHOT_CASES:
                                 screenshot(evidence_dir / f"{case}-{width}-{theme}.png")
-                            rows.append({"case": case, "width": width, "theme": theme, "expanded_checked": True})
+                            exp = eval_js(expand_script)
+                            assert exp["postWidth"] == width, (case, width, theme, "postWidth", exp["postWidth"])
+                            assert not exp["overflow"], (case, width, theme, "overflow", exp["overflow"])
+                            rows.append({
+                                "case": case, "width": width, "theme": theme,
+                                "card_content_width": chk["cardContentWidth"],
+                                "collapsed_card_height": chk["collapsedCardHeight"],
+                                "collapsed_body_height": chk["collapsedBodyHeight"],
+                                "expanded_card_height": exp["expandedCardHeight"],
+                                "first_details_y": chk["firstDetailsY"],
+                                "first_action_y": chk["firstActionY"],
+                                "last_action_bottom_y": chk["lastActionBottomY"],
+                                "kpis_bottom_y": chk["kpisBottomY"],
+                                "mid_number_wraps": chk["midNumberWraps"],
+                                "expanded_checked": True,
+                            })
 
                 for theme in THEMES:
                     goto_and_wait(f"{gallery_uri}?width=390&theme={theme}", width=875, expected_cards=2)

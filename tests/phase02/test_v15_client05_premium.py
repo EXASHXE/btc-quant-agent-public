@@ -104,7 +104,8 @@ def test_opportunity_native_shapes_and_verified_values():
         assert card["header"]["text_tag_list"][0]["text"]["content"] == "行情侧达标"
         compact = _text(card, expanded=False)
         assert all(item in compact for item in ("模拟行情", "UTC+8", "到期", "持仓上限 6h"))
-        assert all(item in compact for item in ("方向冲突", "止损/ATR", "TP1 目标价"))
+        assert all(item in compact for item in ("方向冲突", "TP1 目标价"))
+        assert "止损/ATR" in _text(card)
         assert "演示口径" not in compact and "资金费计压力成本" not in compact
         assert not _buttons(card)
         controls = [item for item in _payloads(card) if item.get("tag") == "button"]
@@ -181,10 +182,11 @@ def test_dynamic_overview_controls_and_column_alignment(monkeypatch):
         live = render_overview(replace(view, evidence_lane="GENUINE"), selected=selected,
                                action=_bind("overview", overview_binding(view), selected))
         assert set(_buttons(live)) == {"select", "inspect", "market_ai", "refresh"}
-        market_header = next(node for node in card["body"]["elements"] if "现价 / 费率" in str(node))
         if len(view.configured_symbols) == 5:
+            market_header = next(node for node in card["body"]["elements"] if "现价" in str(node) and node.get("tag") == "column_set")
             assert market_header["columns"][1]["elements"][0]["text_align"] == "right"
         else:
+            market_header = next(node for node in card["body"]["elements"] if "现价 / 费率" in str(node))
             assert market_header["tag"] == "markdown" and "币种 / 状态" in market_header["content"]
         assert "现价覆盖 5/" in _text(card, expanded=False)
         assert sum("tag" in node for node in _payloads(card)) <= 200

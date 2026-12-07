@@ -436,6 +436,13 @@ def risk_center_binding(view: RiskCenterViewV1) -> str:
     ])
 
 
+ORDER_STATUS_LABELS = {
+    "OK": "正常",
+    "STALE": "过期",
+    "UNAVAILABLE": "不可用",
+}
+
+
 def render_risk_center(
     view: RiskCenterViewV1,
     *,
@@ -448,8 +455,8 @@ def render_risk_center(
     stamp = f"{_time(view.as_of_ms)} UTC+8 ({_age_label(view.source_age_ms)})" if view.as_of_ms else "无可用快照时间"
     title = v6.header(
         "QUANT · 风控中心",
-        subtitle=SIMULATION if simulation else f"只读账户快照 · TRADE DISABLED · {stamp}",
-        template="red" if role == "stop" else ("orange" if role == "warn" else "blue"),
+        subtitle=SIMULATION if simulation else f"只读快照 · TRADE DISABLED · {stamp}",
+        template="red" if role == "stop" else ("orange" if role == "warn" else "grey"),
         icon="guard", status=(role, status_zh),
     )
 
@@ -457,6 +464,10 @@ def render_risk_center(
     if notice:
         body.append(v6.callout(_t(notice), "warn", icon="watch"))
 
+    normal_zh = ORDER_STATUS_LABELS.get(view.normal_orders_status, view.normal_orders_status)
+    algo_zh = ORDER_STATUS_LABELS.get(view.algo_orders_status, view.algo_orders_status)
+
+    # Highest severity first — single deduplicated status callout.
     if view.account_state in ("UNAVAILABLE_LOCKED", "REVOKED"):
         body.append(v6.callout(
             "账户只读快照不可用或授权已撤销 · 无法确认持仓、敞口或保护性止损（绝不按空仓或正常处理）。",
@@ -475,77 +486,105 @@ def render_risk_center(
         partial_bits = []
         if view.open_position_count is not None and view.open_position_count != len(view.positions):
             partial_bits.append(
-                f"账户持仓数（{view.open_position_count}）与持仓明细行数（{len(view.positions)}）不一致"
+                f"持仓数（{view.open_position_count}）与明细（{len(view.positions)}）不一致"
             )
         if (view.normal_orders_status, view.algo_orders_status) != ("OK", "OK"):
-            partial_bits.append(f"保护性订单可见性不完整 · 普通单 {view.normal_orders_status} / 条件单 {view.algo_orders_status}")
+            partial_bits.append(f"订单可见性不完整（普通单{normal_zh} / 条件单{algo_zh}）")
         if not partial_bits:
             partial_bits.append("部分持仓保护状态未能确认")
         body.append(v6.callout(
-            "；".join(partial_bits) + " · 缺测按 PROTECTION_UNKNOWN 处理。",
+            "；".join(partial_bits) + " · 缺测按「保护未知」处理。",
             "warn",
             icon="guard",
         ))
 
     open_incidents = [inc for inc in view.incidents if inc.state in OPEN_INCIDENT_STATES]
     crit_incidents = [inc for inc in open_incidents if inc.current_severity == "CRITICAL"]
+    pc = view.protection_counts
 
-    pos_count_display = str(view.open_position_count) if view.open_position_count is not None else "未知"
+    # Condensed 4-KPI grid: units in labels prevent number/unit line wrapping.
+    equity_display = _metric(view.total_equity_usdt) if view.total_equity_usdt else "未知"
+    avail_detail = f"可用 {_metric(view.available_margin_usdt)}" if view.available_margin_usdt else "可用保证金未知"
+    pos_count_display = f"{view.open_position_count} 仓" if view.open_position_count is not None else "未知"
     lev_display = f"{_metric(view.effective_leverage)}x" if view.effective_leverage is not None else "未知"
-    inc_role = "stop" if crit_incidents else ("warn" if open_incidents else "gain")
-    body.append(v6.section("账户状态", "guard"))
-    body.append(v6.metrics(
-        v6.metric("持仓数", pos_count_display, "primary", icon="activity",
-                  detail=f"含域外 {view.off_universe_count}" if view.off_universe_count else None),
-        v6.metric("有效杠杆", lev_display, "primary", icon="allocation"),
-        v6.metric("活跃守卫事件", str(len(open_incidents)), inc_role, icon="guard",
-                  detail=f"紧急 {len(crit_incidents)}" if crit_incidents else "无紧急"),
-    ))
-
-    # Exposure & Margin summary (only when source provides values)
-    exposure_rows = [
-        ("总权益", f"{_metric(view.total_equity_usdt)} USDT" if view.total_equity_usdt else "未知"),
-        ("可用保证金", f"{_metric(view.available_margin_usdt)} USDT" if view.available_margin_usdt else "未知"),
-        ("总名义敞口", f"{_metric(view.gross_exposure_usdt)} USDT" if view.gross_exposure_usdt else "未知"),
-        ("净敞口", f"{_metric(view.net_exposure_usdt)} USDT" if view.net_exposure_usdt else "未知"),
-    ]
-    body.append(v6.section("敞口与固定 R 风险预算", "allocation"))
-    body.append(v6.metrics(
-        v6.metric("总权益", exposure_rows[0][1], "primary", icon="market", value_size="heading-3"),
-        v6.metric("可用保证金", exposure_rows[1][1], "primary", icon="guard", value_size="heading-3"),
-    ))
-    body.append(v6.metrics(
-        v6.metric("总名义敞口", exposure_rows[2][1], "primary", icon="allocation", value_size="heading-3"),
-        v6.metric("净敞口", exposure_rows[3][1], "primary", icon="activity", value_size="heading-3"),
-    ))
+    pos_lev_value = f"{pos_count_display} · {lev_display}" if view.open_position_count is not None else "未知"
+    pos_lev_detail = (
+        f"含域外 {view.off_universe_count} · 守卫 {len(open_incidents)}"
+        if view.off_universe_count
+        else (f"守卫 {len(open_incidents)} · 紧急 {len(crit_incidents)}" if crit_incidents else f"活跃守卫 {len(open_incidents)}")
+    )
 
     rb = view.risk_budget
     if rb.status == "OK":
-        budget_line = (
-            f"**单笔风险预算** {rb.per_trade_risk_pct or '未知'}（硬上限 {rb.per_trade_hard_ceiling_pct}）"
-            + (f" ≈ {_metric(rb.per_trade_budget_usdt)} USDT" if rb.per_trade_budget_usdt else "")
-            + HARD_BREAK
-            + f"**组合总风险预算** {rb.max_portfolio_risk_pct or '未知'}（硬上限 {rb.portfolio_hard_ceiling_pct}）"
-            + (f" ≈ {_metric(rb.portfolio_budget_usdt)} USDT" if rb.portfolio_budget_usdt else "")
+        budget_value = f"{rb.per_trade_risk_pct or '未知'} / {rb.max_portfolio_risk_pct or '未知'}"
+        budget_detail = (
+            f"≈ {_metric(rb.per_trade_budget_usdt)} / {_metric(rb.portfolio_budget_usdt)} USDT"
+            if rb.per_trade_budget_usdt and rb.portfolio_budget_usdt
+            else f"硬上限 {rb.per_trade_hard_ceiling_pct} / {rb.portfolio_hard_ceiling_pct}"
         )
+        budget_role = "primary"
     else:
-        budget_line = (
+        budget_value = "暂不可用"
+        budget_detail = f"硬上限 单笔 {rb.per_trade_hard_ceiling_pct} / 组合 {rb.portfolio_hard_ceiling_pct}"
+        budget_role = "warn"
+
+    if pc["UNPROTECTED"] > 0:
+        prot_value, prot_role = f"未设止损 {pc['UNPROTECTED']}", "stop"
+    elif pc["PROTECTION_UNKNOWN"] > 0:
+        prot_value, prot_role = f"保护未知 {pc['PROTECTION_UNKNOWN']}", "warn"
+    elif pc["PARTIAL_PROTECTION"] > 0:
+        prot_value, prot_role = f"部分保护 {pc['PARTIAL_PROTECTION']}", "warn"
+    elif view.account_state in ("UNAVAILABLE_LOCKED", "REVOKED"):
+        prot_value, prot_role = "状态未知", "stop"
+    else:
+        prot_value, prot_role = f"已保护 {pc['EXCHANGE_PROTECTED']}", "gain"
+    prot_detail = (
+        f"紧急 {len(crit_incidents)} · 活跃 {len(open_incidents)}"
+        if open_incidents
+        else f"普通单{normal_zh} / 条件单{algo_zh}"
+    )
+
+    body.append(v6.metrics(
+        v6.metric("总权益 (USDT)", equity_display, "primary", icon="market",
+                  detail=avail_detail, value_size="heading-3"),
+        v6.metric("持仓 / 有效杠杆", pos_lev_value, "primary", icon="activity",
+                  detail=pos_lev_detail, value_size="heading-3"),
+    ))
+    body.append(v6.metrics(
+        v6.metric("单笔 / 组合风险预算", budget_value, budget_role, icon="allocation",
+                  detail=budget_detail, value_size="heading-3"),
+        v6.metric("保护与守卫", prot_value, prot_role, icon="guard",
+                  detail=prot_detail, value_size="heading-3",
+                  tinted=(prot_role == "stop" or bool(crit_incidents))),
+    ))
+
+    # Folded exposure, budget definition, and technical order/protection breakdown.
+    gross_txt = f"{_metric(view.gross_exposure_usdt)} USDT" if view.gross_exposure_usdt else "未知"
+    net_txt = f"{_metric(view.net_exposure_usdt)} USDT" if view.net_exposure_usdt else "未知"
+    if rb.status == "OK":
+        budget_detail_lines = [
+            f"**单笔风险预算** {rb.per_trade_risk_pct or '未知'}（硬上限 {rb.per_trade_hard_ceiling_pct}）"
+            + (f" ≈ {_metric(rb.per_trade_budget_usdt)} USDT" if rb.per_trade_budget_usdt else ""),
+            f"**组合总风险预算** {rb.max_portfolio_risk_pct or '未知'}（硬上限 {rb.portfolio_hard_ceiling_pct}）"
+            + (f" ≈ {_metric(rb.portfolio_budget_usdt)} USDT" if rb.portfolio_budget_usdt else ""),
+        ]
+    else:
+        budget_detail_lines = [
             f"**风险预算状态** {ui.colored(rb.status, 'warn')} · "
             f"硬上限 单笔 {rb.per_trade_hard_ceiling_pct} / 组合 {rb.portfolio_hard_ceiling_pct}"
-            + (f" · 原因 {', '.join(rb.sizing_reasons)}" if rb.sizing_reasons else "")
-        )
-    body.append(v6.callout(budget_line + HARD_BREAK + ui.colored(rb.distinction_note, "secondary"),
-                           "primary" if rb.status == "OK" else "warn", icon="allocation"))
-
-    # Protection coverage summary
-    pc = view.protection_counts
-    body.append(v6.callout(
-        f"保护覆盖 · 普通单 {view.normal_orders_status} / 条件单(Algo) {view.algo_orders_status}{HARD_BREAK}"
-        f"已保护 {pc['EXCHANGE_PROTECTED']} · 部分保护 {pc['PARTIAL_PROTECTION']} · "
-        f"未设止损 {pc['UNPROTECTED']} · 保护未知 {pc['PROTECTION_UNKNOWN']}",
-        "gain" if pc["UNPROTECTED"] == 0 and pc["PROTECTION_UNKNOWN"] == 0 else "warn",
-        icon="guard",
-    ))
+            + (f" · 原因 {', '.join(rb.sizing_reasons)}" if rb.sizing_reasons else ""),
+        ]
+    detail_lines = [
+        f"**总名义敞口** {gross_txt} · **净敞口** {net_txt}",
+        *budget_detail_lines,
+        ui.colored(rb.distinction_note, "secondary"),
+        f"**保护覆盖** · 普通单 {view.normal_orders_status} / 条件单(Algo) {view.algo_orders_status}",
+        (f"已保护 {pc['EXCHANGE_PROTECTED']} · 部分保护 {pc['PARTIAL_PROTECTION']} · "
+         f"未设止损 {pc['UNPROTECTED']} · 保护未知(PROTECTION_UNKNOWN) {pc['PROTECTION_UNKNOWN']}"),
+        f"模式 · 只读快照 · TRADE DISABLED · {stamp}",
+    ]
+    body.append(v6.panel("敞口、预算与保护明细", "risk_details",
+                         ui.caption(HARD_BREAK.join(detail_lines)), icon="allocation"))
 
     # Per-position details (compact, including off-universe badges)
     if view.positions:

@@ -84,12 +84,17 @@ def test_signed_actions_and_financial_evidence_on_normal_opportunity():
     original = deepcopy(source)
     view = build_unified_opportunity_view(source, now_ms=PLAN)
     simulated = _render_scenario(source)
-    tiles = next(item for item in simulated["body"]["elements"] if item.get("tag") == "column_set")
+    tiles = next(
+        item for item in simulated["body"]["elements"]
+        if item.get("tag") == "column_set" and len(item["columns"]) == 2
+        and "硬止损" in str(item)
+    )
     stop, tp1 = (column["elements"] for column in tiles["columns"])
     assert "42,980.00" in stop[1]["content"] and "44,150.00" in tp1[1]["content"]
     assert stop[1]["text_size"] == tp1[1]["text_size"] == "heading-2"
     assert "1.18R · 50%" in tp1[2]["content"]
-    assert all(f"**{price}**" in _text(simulated, expanded=False)
+    assert "**44,150.00**" in _text(simulated, expanded=False)
+    assert all(f"**{price}**" in _text(simulated)
                for price in ("44,150.00", "44,462.00", "44,852.00"))
     assert "exit_scenarios" not in [item.get("element_id") for item in simulated["body"]["elements"]]
     assert "+1.63" in _text(simulated)

@@ -11,8 +11,8 @@ from . import native_card_ui as ui
 from .feishu_card import _v4_md
 
 
-def header(title: str, subtitle: str | None = None, *, icon: str = "market",
-           status: tuple[str, str] | None = None, template: str = "blue") -> dict:
+def header(title: str, subtitle: str | None = None, *, icon: str | None = "market",
+           status: tuple[str, str] | None = None, template: str = "grey") -> dict:
     result = ui.header(title, subtitle, template=template, icon=icon, status=status)
     result.pop("padding", None)
     return result
@@ -21,7 +21,7 @@ def header(title: str, subtitle: str | None = None, *, icon: str = "market",
 def card(title: dict, elements: list[dict]) -> dict:
     """Create the V6 spacing and color shell around native, schema-validated elements."""
     result = ui.native_card(title, elements)
-    result["body"]["vertical_spacing"] = "8px"
+    result["body"]["vertical_spacing"] = "6px"
     return finalize_native_card(result)
 
 
@@ -62,7 +62,7 @@ def section(title: str, icon: str, role: str = "primary") -> dict:
     return {
         "tag": "div",
         "text": {"tag": "plain_text", "content": title},
-        "text_size": "normal",
+        "text_size": "notation",
         "icon": ui.semantic_icon(icon, role),
     }
 
@@ -76,8 +76,8 @@ def caption(text: str, *, icon: str | None = None, role: str | None = None) -> d
 
 def metric(label: str, value: str | int, role: str = "primary", *,
            icon: str | None = None, detail: str | None = None,
-           value_size: str = "heading-2") -> dict:
-    accent = ui._ACCENTS.get(role, "neutral")
+           value_size: str = "heading-2", tinted: bool = False) -> dict:
+    accent = ui._ACCENTS.get(role, "neutral") if tinted else "neutral"
     label_item = {
         "tag": "div",
         "text": {"tag": "plain_text", "content": label},
@@ -91,8 +91,8 @@ def metric(label: str, value: str | int, role: str = "primary", *,
         "weight": 1,
         "vertical_align": "top",
         "background_style": ui.color_token(accent),
-        "padding": "7px 8px",
-        "vertical_spacing": "4px",
+        "padding": "6px 8px",
+        "vertical_spacing": "2px",
         "elements": [
             label_item,
             _v4_md(ui.colored(f"**{value}**", role), text_size=value_size),
@@ -103,24 +103,71 @@ def metric(label: str, value: str | int, role: str = "primary", *,
     return column
 
 
-def compact_metric(label: str, value: str | int, role: str = "primary", *,
-                   detail: str | None = None) -> dict:
-    """Low-payload KPI tile for dense market overview rows."""
-    lines = [label, str(value)]
-    if detail:
-        lines.append(detail)
+def full_width_metric(label: str, value: str | int, role: str = "primary", *,
+                      icon: str | None = None, detail: str | None = None,
+                      value_size: str = "heading-3", tinted: bool = False) -> dict:
+    """Single-column full-width metric strip so long numbers/ranges never split mid-value."""
+    accent = ui._ACCENTS.get(role, "neutral") if tinted else "neutral"
+    head_text = ui.colored(label, "secondary") + (f" · {ui.colored(detail, 'secondary')}" if detail else "")
+    head = ui.caption(head_text)
+    if icon:
+        head["icon"] = ui.semantic_icon(icon, role, custom=False)
+    return {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "4px",
+        "columns": [{
+            "tag": "column",
+            "width": "weighted",
+            "weight": 1,
+            "vertical_align": "top",
+            "background_style": ui.color_token(accent),
+            "padding": "6px 8px",
+            "vertical_spacing": "2px",
+            "elements": [
+                head,
+                _v4_md(ui.colored(f"**{value}**", role), text_size=value_size),
+            ],
+        }],
+    }
+
+
+def inline_chip(label: str, value: str | int, role: str = "secondary", *, tinted: bool = False) -> dict:
+    """Single-line compact count chip (e.g. '观察 1') for dense lifecycle grids."""
+    accent = ui._ACCENTS.get(role, "neutral") if tinted else "neutral"
+    content = ui.colored(f"**{label} {value}**", role) if role != "secondary" else ui.colored(f"{label} {value}", "secondary")
     return {
         "tag": "column",
         "width": "weighted",
         "weight": 1,
         "vertical_align": "center",
-        "background_style": ui.color_token(ui._ACCENTS.get(role, "neutral")),
-        "padding": "6px 6px",
+        "background_style": ui.color_token(accent),
+        "padding": "5px 6px",
         "elements": [{
-            "tag": "div",
-            "text": {"tag": "plain_text", "content": "\n".join(lines)},
-            "text_size": "notation",
+            **_v4_md(content, text_size="notation"),
+            "text_align": "center",
         }],
+    }
+
+
+def compact_metric(label: str, value: str | int, role: str = "primary", *,
+                   detail: str | None = None, tinted: bool = False) -> dict:
+    """Low-payload KPI tile with clear secondary-label / bold-value hierarchy."""
+    accent = ui._ACCENTS.get(role, "neutral") if tinted else "neutral"
+    lines = [
+        ui.colored(label, "secondary"),
+        ui.colored(f"**{value}**", role),
+    ]
+    if detail:
+        lines.append(ui.colored(detail, "secondary"))
+    return {
+        "tag": "column",
+        "width": "weighted",
+        "weight": 1,
+        "vertical_align": "center",
+        "background_style": ui.color_token(accent),
+        "padding": "5px 7px",
+        "elements": [_v4_md("  \n".join(lines), text_size="notation")],
     }
 
 
@@ -130,22 +177,25 @@ def metrics(*tiles: dict) -> dict:
 
 def callout(text: str, role: str = "warn", *, icon: str | None = None) -> dict:
     if role in ui._ACCENTS:
-        return ui.callout(text, role, icon=icon)
-    # Callout content can carry Markdown and semantic font tokens in every role.
-    label = _v4_md(text, text_size="notation")
+        bg = ui.color_token(ui._ACCENTS[role])
+        content = ui.colored(text, role)
+    else:
+        bg = ui.color_token("neutral")
+        content = text
+    label = _v4_md(content, text_size="notation")
     if icon:
-        label["icon"] = ui.semantic_icon(icon, role, custom=False)
+        label["icon"] = ui.semantic_icon(icon, role if role in ui._PALETTE else "secondary", custom=False)
     return {
         "tag": "column_set",
         "flex_mode": "none",
-        "horizontal_spacing": "0px",
+        "horizontal_spacing": "4px",
         "columns": [{
             "tag": "column",
             "width": "weighted",
             "weight": 1,
             "vertical_align": "center",
-            "background_style": ui.color_token("neutral"),
-            "padding": "7px 9px",
+            "background_style": bg,
+            "padding": "5px 8px",
             "elements": [label],
         }],
     }
@@ -161,29 +211,45 @@ def panel(title: str, key: str, *elements: dict, icon: str) -> dict:
     return ui.panel(title, key, *elements, icon=icon)
 
 
+def regime_summary_line(distribution, *, valid_fact_count: int, total_symbols: int) -> dict:
+    """Single-line regime summary distinguishing missing/unassessed regimes from zero counts."""
+    bias = distribution.bias_label if valid_fact_count else "结构暂缺"
+    assessed = total_symbols - distribution.unavailable_symbols
+    if assessed <= 0:
+        text = (
+            f"{ui.colored('体制', 'secondary')} · **{bias}** · "
+            f"{ui.colored(f'体制缺测 {distribution.unavailable_symbols}/{total_symbols}', 'warn')} · "
+            f"{ui.colored(f'有效快照 {valid_fact_count}/{total_symbols}', 'secondary')}"
+        )
+        return caption(text, icon="structure", role="warn")
+    parts = [
+        f"多 {distribution.up_symbols}",
+        f"空 {distribution.down_symbols}",
+        f"震荡 {distribution.range_symbols}",
+        f"转换 {distribution.transition_symbols}",
+    ]
+    if distribution.unavailable_symbols:
+        parts.append(f"缺测 {distribution.unavailable_symbols}")
+    role = "gain" if "偏多" in bias else "short" if "偏空" in bias else "warn" if "震荡" in bias else "primary"
+    text = (
+        f"{ui.colored('体制', 'secondary')} · {ui.colored(f'**{bias}**', role)} · "
+        + ui.colored(" / ".join(parts), "secondary")
+    )
+    return caption(text, icon="structure", role=role)
+
+
 def market_structure_rows(distribution) -> list[dict]:
     """Compact segmented regime distribution using only published counts."""
     rows = (
         ("偏多", distribution.up_symbols, "gain"),
-        ("偏空", distribution.down_symbols, "stop"),
+        ("偏空", distribution.down_symbols, "short"),
         ("震荡", distribution.range_symbols, "warn"),
         ("转换", distribution.transition_symbols, "ai"),
     )
-    segments = []
-    for label, count, role in rows:
-        segments.append({
-            "tag": "column",
-            "width": "weighted",
-            "weight": 1,
-            "vertical_align": "center",
-            "background_style": ui.color_token(ui._ACCENTS.get(role, "neutral")),
-            "padding": "7px 5px",
-            "elements": [{
-                "tag": "div",
-                "text": {"tag": "plain_text", "content": f"{label}\n{count}"},
-                "text_size": "notation",
-            }],
-        })
+    segments = [
+        compact_metric(label, count, role if count else "secondary", tinted=False)
+        for label, count, role in rows
+    ]
     output = [{
         "tag": "column_set",
         "flex_mode": "none",
@@ -216,80 +282,70 @@ def strategy_horizon_matrix(view) -> list[dict]:
         "horizontal_spacing": "4px",
         "columns": [
             compact_metric("日内 · H3", counts.intraday_candidates if counts.intraday_candidates is not None else "—",
-                           "primary", detail="影子研究"),
+                           "secondary", detail="影子研究"),
             compact_metric("短波段 · H3", counts.swing_short_candidates if counts.swing_short_candidates is not None else "—",
-                           "primary", detail="影子研究"),
+                           "secondary", detail="影子研究"),
             compact_metric("中波段 · H3", counts.swing_medium_candidates if counts.swing_medium_candidates is not None else "—",
-                           "primary", detail="影子研究"),
+                           "secondary", detail="影子研究"),
         ],
     }
     return [baseline, horizon_tiles, caption(f"候选观察 · H3 影子研究（不可执行） · {coverage_label} · {counts.coverage_note or '以已发布覆盖状态为准'}")]
 
 
-def timeframe_step(frame: str, headline: str, detail: str, role: str, icon: str | None = None) -> dict:
+def timeframe_step(frame: str, headline: str, detail: str | None, role: str, icon: str | None = None) -> dict:
+    """Compact aligned timeframe row; short frame label avoids narrow-column wrapping."""
+    left_el = _v4_md(ui.colored(f"**{frame}**", role if role in ui._PALETTE else "primary"), text_size="notation")
+    if icon:
+        left_el["icon"] = ui.semantic_icon(icon, role if role in ui._PALETTE else "secondary", custom=False)
     left = {
         "tag": "column",
         "width": "weighted",
         "weight": 1,
         "vertical_align": "center",
-        "background_style": ui.color_token("neutral"),
-        "padding": "6px 5px",
-        "elements": [{
-            "tag": "div",
-            "text": {"tag": "plain_text", "content": frame},
-            "text_size": "normal",
-            **({"icon": ui.semantic_icon(icon, role, custom=False)} if icon else {}),
-        }],
+        "padding": "3px 2px",
+        "elements": [left_el],
     }
+    right_lines = [f"**{headline}**"]
+    if detail:
+        right_lines.append(ui.colored(detail, "secondary"))
     right = {
         "tag": "column",
         "width": "weighted",
         "weight": 4,
         "vertical_align": "center",
-        "padding": "5px 7px",
-        "elements": [
-            _v4_md(f"**{headline}**", text_size="normal"),
-            caption(ui.colored(detail, "secondary")) if detail else caption(""),
-        ],
+        "padding": "3px 4px",
+        "elements": [_v4_md("  \n".join(right_lines), text_size="notation")],
     }
     return {
         "tag": "column_set",
         "flex_mode": "none",
-        "horizontal_spacing": "6px",
+        "horizontal_spacing": "4px",
         "columns": [left, right],
     }
 
 
 def timeline_item(title: str, meta: str, detail: str | None = None, *, role: str = "primary",
                   icon: str | None = None) -> dict:
-    left = {
-        "tag": "column",
-        "width": "weighted",
-        "weight": 1,
-        "vertical_align": "top",
-        "background_style": ui.color_token(ui._ACCENTS.get(role, "neutral")),
-        "padding": "6px 6px",
-        "elements": [{
-            "tag": "div",
-            "text": {"tag": "plain_text", "content": title},
-            "text_size": "notation",
-            **({"icon": ui.semantic_icon(icon, role, custom=False)} if icon else {}),
-        }],
-    }
-    lines = [_v4_md(f"**{meta}**", text_size="normal")]
+    """Full-width structured list row so status badges never wrap vertically on narrow phones."""
+    badge = ui.colored(f"**{title}**", role if role in ui._PALETTE else "primary")
+    head = _v4_md(f"**{meta}** · {badge}", text_size="notation")
+    if icon:
+        head["icon"] = ui.semantic_icon(icon, role if role in ui._PALETTE else "secondary", custom=False)
+    elements = [head]
     if detail:
-        lines.append(caption(ui.colored(detail, "secondary")))
-    right = {
-        "tag": "column",
-        "width": "weighted",
-        "weight": 4,
-        "vertical_align": "top",
-        "padding": "4px 6px",
-        "elements": lines,
-    }
+        elements.append(caption(ui.colored(detail, "secondary")))
     return {
         "tag": "column_set",
         "flex_mode": "none",
-        "horizontal_spacing": "6px",
-        "columns": [left, right],
+        "horizontal_spacing": "4px",
+        "columns": [{
+            "tag": "column",
+            "width": "weighted",
+            "weight": 1,
+            "vertical_align": "top",
+            "background_style": ui.color_token("neutral"),
+            "padding": "6px 8px",
+            "vertical_spacing": "2px",
+            "elements": elements,
+        }],
     }
