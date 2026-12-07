@@ -33,8 +33,25 @@ MTF_VIEW_SCHEMA = "QUANT_MTF_REGIME_VIEW_V1"
 DEFAULT_MAX_SNAPSHOT_AGE_MS = 240_000  # 4 minutes (matches Radar V2 freshness)
 DEFAULT_MAX_QUOTE_AGE_MS = 60_000
 
+# 24/7 continuous crypto market bar widths and publication lag tolerances.
+# A closed bar of width W is fresh iff 0 <= (now_ms - closed_bar_end_ms) <= W + lag_tolerance_ms.
+TIMEFRAME_WIDTH_MS: dict[str, int] = {
+    "1D": 86_400_000,   # 24 hours
+    "4H": 14_400_000,   # 4 hours
+    "1H": 3_600_000,    # 1 hour
+    "15m": 900_000,     # 15 minutes
+    "5m": 300_000,      # 5 minutes
+}
+TIMEFRAME_LAG_TOLERANCE_MS: dict[str, int] = {
+    "1D": 300_000,      # 5 minutes publication grace after UTC 00:00 daily close
+    "4H": 240_000,      # 4 minutes publication grace (matches Radar V2)
+    "1H": 240_000,      # 4 minutes publication grace
+    "15m": 240_000,     # 4 minutes publication grace
+    "5m": 240_000,      # 4 minutes publication grace
+}
+
 ALIGNMENT_LABELS = {
-    "ALIGNED": ("gain", "多周期一致"),
+    "ALIGNED": ("gain", "EMA背景与4H一致"),
     "CONFLICT": ("warn", "结构冲突（仅说明，非新信号）"),
     "PARTIAL": ("warn", "部分对齐 / 待补齐"),
     "UNKNOWN": ("secondary", "结构未知"),
@@ -46,19 +63,90 @@ BAR_STATE_LABELS = {
     "FORMING_UNCONFIRMED": ("warn", "形成中 · 未确认"),
     "STALE": ("warn", "数据过期"),
     "COMBINED_ONLY": ("secondary", "仅组合口径（未拆分）"),
+    "UNKNOWN": ("warn", "时效未知（缺少收盘时间戳）"),
     "UNAVAILABLE": ("secondary", "缺失 / 不可用"),
 }
+
+
+def timeframe_max_age_ms(frame: str, *, lag_tolerance_ms: int | None = None) -> int:
+    """Return maximum allowed age (ms) for a closed bar of the given timeframe."""
+    if frame not in TIMEFRAME_WIDTH_MS:
+        raise BridgeError("MTF_TIMEFRAME_INVALID")
+    tol = TIMEFRAME_LAG_TOLERANCE_MS[frame] if lag_tolerance_ms is None else lag_tolerance_ms
+    return TIMEFRAME_WIDTH_MS[frame] + tol
+
+
+def evaluate_timeframe_freshness(
+    frame: str,
+    closed_bar_end_ms: int | None,
+    *,
+    now_ms: int,
+    lag_tolerance_ms: int | None = None,
+) -> tuple[str, int | None, int]:
+    """Evaluate closed-bar freshness strictly from its own watermark/end timestamp.
+
+    Returns (freshness, age_ms, max_age_ms) where freshness is one of:
+    FRESH | STALE | MISSING | FUTURE.
+    """
+    max_age = timeframe_max_age_ms(frame, lag_tolerance_ms=lag_tolerance_ms)
+    if not positive_timestamp(closed_bar_end_ms):
+        return "MISSING", None, max_age
+    age = now_ms - closed_bar_end_ms
+    if age < 0:
+        return "FUTURE", age, max_age
+    if age > max_age:
+        return "STALE", age, max_age
+    return "FRESH", age, max_age
+
+
+def evaluate_quote_freshness(
+    quote_ts_ms: int | None,
+    *,
+    now_ms: int,
+    max_quote_age_ms: int = DEFAULT_MAX_QUOTE_AGE_MS,
+    has_quote_values: bool = False,
+) -> tuple[str, int | None]:
+    """Evaluate quote freshness strictly from explicit quote timestamps (never card as_of_ms)."""
+    if quote_ts_ms is None:
+        return ("UNKNOWN" if has_quote_values else "UNAVAILABLE"), None
+    if not positive_timestamp(quote_ts_ms):
+        return "UNKNOWN", None
+    age = now_ms - quote_ts_ms
+    if age < 0:
+        return "FUTURE", age
+    if age > max_quote_age_ms:
+        return "STALE", age
+    return "FRESH", age
+
+
+def _resolve_bar_state(nominal: str, *, layer_freshness: str, card_is_stale: bool) -> str:
+    """Map nominal bar state and per-layer freshness without masking stale/missing/future bars."""
+    if layer_freshness == "MISSING":
+        if nominal == "COMBINED_ONLY":
+            return "STALE" if card_is_stale else "COMBINED_ONLY"
+        return "UNKNOWN"
+    if layer_freshness in ("STALE", "FUTURE"):
+        return "STALE"
+    if card_is_stale:
+        return "STALE"
+    return nominal
 
 
 @dataclass(frozen=True, slots=True)
 class TimeframeLayerState:
     frame: str  # "1D", "4H", "1H", "15m", "5m/Quote"
-    bar_state: str  # CLOSED_CONFIRMED | CLOSED | PENDING_CLOSE | FORMING_UNCONFIRMED | STALE | COMBINED_ONLY | UNAVAILABLE
+    bar_state: str  # CLOSED_CONFIRMED | CLOSED | PENDING_CLOSE | FORMING_UNCONFIRMED | STALE | COMBINED_ONLY | UNKNOWN | UNAVAILABLE
     direction: str | None  # UP | DOWN | RANGE | TRANSITION | LONG | SHORT | None
     headline: str
     detail: str
     closed_bar_end_ms: int | None
     source_field: str
+    freshness: str = "UNAVAILABLE"  # FRESH | STALE | MISSING | FUTURE | UNAVAILABLE
+    age_ms: int | None = None
+    max_age_ms: int | None = None
+    background_bias: str | None = None  # ABOVE_EMA | AT_OR_BELOW_EMA | None
+    quote_ts_ms: int | None = None
+    quote_freshness: str | None = None  # FRESH | STALE | UNKNOWN | FUTURE | UNAVAILABLE | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,34 +273,55 @@ def build_mtf_regime_view(
         if reg_blk.get("status") == "OK" and isinstance(reg_blk.get("values"), dict):
             combined_regime = reg_blk["values"].get("regime_1d_4h")
 
-    # --- Layer 1: 1D Structural Context ---
-    d1_dir: str | None = None
+    # --- Layer 1: 1D EMA Background Bias (never overstated as directional regime) ---
+    d1_tone: str | None = None
+    d1_published_regime: str | None = None
     if bg_1d and bg_1d.get("tone") in DAILY:
-        tone = bg_1d["tone"]
-        d1_dir = "UP" if tone == "ABOVE_EMA" else "DOWN"
-        d1_end = bg_1d.get("latest_end_ms") if positive_timestamp(bg_1d.get("latest_end_ms")) else (completeness.get("1d") or {}).get("watermark_ms")
+        d1_tone = bg_1d["tone"]
+        if bg_1d.get("regime_state") in ("UP", "DOWN", "RANGE", "TRANSITION"):
+            d1_published_regime = bg_1d["regime_state"]
+        raw_d1_end = bg_1d["latest_end_ms"] if "latest_end_ms" in bg_1d else (completeness.get("1d") or {}).get("watermark_ms")
+        d1_end = raw_d1_end if positive_timestamp(raw_d1_end) else None
+        d1_fresh, d1_age, d1_max_age = evaluate_timeframe_freshness("1D", d1_end, now_ms=now_ms)
+        d1_bar_state = _resolve_bar_state("CLOSED", layer_freshness=d1_fresh, card_is_stale=is_stale)
         close_txt = _price(bg_1d.get("close"))
         ema_txt = _price(bg_1d.get("ema10"))
-        detail_parts = [f"1D 收盘 {close_txt}" if close_txt else None, f"EMA10 {ema_txt}" if ema_txt else None]
+        detail_parts = [
+            f"1D 收盘 {close_txt}" if close_txt else None,
+            f"EMA10 {ema_txt}" if ema_txt else None,
+            "仅日线 EMA 背景偏向（非独立 1D 趋势体制）" if d1_published_regime is None else None,
+            "1D 收盘时间戳晚于当前时间（时钟异常）" if d1_fresh == "FUTURE" else None,
+            "缺少 1D 收盘时间戳" if d1_fresh == "MISSING" else None,
+        ]
         layer_1d = TimeframeLayerState(
             frame="1D",
-            bar_state="STALE" if is_stale else "CLOSED",
-            direction=d1_dir,
-            headline=DAILY[tone],
-            detail=" · ".join(filter(None, detail_parts)) or "已发布日线背景",
-            closed_bar_end_ms=d1_end if positive_timestamp(d1_end) else None,
+            bar_state=d1_bar_state,
+            direction=d1_published_regime,
+            headline=f"EMA10 背景 · {DAILY[d1_tone]}",
+            detail=" · ".join(filter(None, detail_parts)) or "已发布日线 EMA 背景",
+            closed_bar_end_ms=d1_end,
             source_field="features_view.background_1d",
+            freshness=d1_fresh,
+            age_ms=d1_age,
+            max_age_ms=d1_max_age,
+            background_bias=d1_tone,
         )
     elif combined_regime:
         # Strict contract: NEVER invent separate 1D EMA/components when only a combined string exists!
+        raw_d1_wm = (completeness.get("1d") or {}).get("watermark_ms")
+        d1_wm = raw_d1_wm if positive_timestamp(raw_d1_wm) else None
+        d1_fresh, d1_age, d1_max_age = evaluate_timeframe_freshness("1D", d1_wm, now_ms=now_ms)
         layer_1d = TimeframeLayerState(
             frame="1D",
-            bar_state="STALE" if is_stale else "COMBINED_ONLY",
+            bar_state=_resolve_bar_state("COMBINED_ONLY", layer_freshness=d1_fresh, card_is_stale=is_stale),
             direction=None,
             headline=f"组合口径 {combined_regime}",
             detail="仅存在 1D|4H 组合标签，未推断独立 1D 分项",
-            closed_bar_end_ms=(completeness.get("1d") or {}).get("watermark_ms"),
+            closed_bar_end_ms=d1_wm,
             source_field="market_context.features.regime.regime_1d_4h",
+            freshness=d1_fresh,
+            age_ms=d1_age,
+            max_age_ms=d1_max_age,
         )
     else:
         layer_1d = TimeframeLayerState(
@@ -223,6 +332,8 @@ def build_mtf_regime_view(
             detail="当前快照未包含 1D 背景字段",
             closed_bar_end_ms=None,
             source_field="ABSENT",
+            freshness="UNAVAILABLE",
+            max_age_ms=timeframe_max_age_ms("1D"),
         )
 
     # --- Layer 2: 4H Current Regime & Structure ---
@@ -231,25 +342,41 @@ def build_mtf_regime_view(
         h4_state = reg_4h["state"]
         h4_dir = h4_state
         h4_struct = STRUCTURE.get(reg_4h.get("structure"))
-        h4_end = reg_4h.get("latest_end_ms") if positive_timestamp(reg_4h.get("latest_end_ms")) else (completeness.get("4h") or {}).get("watermark_ms")
+        raw_h4_end = reg_4h["latest_end_ms"] if "latest_end_ms" in reg_4h else (completeness.get("4h") or {}).get("watermark_ms")
+        h4_end = raw_h4_end if positive_timestamp(raw_h4_end) else None
+        h4_fresh, h4_age, h4_max_age = evaluate_timeframe_freshness("4H", h4_end, now_ms=now_ms)
+        h4_detail_parts = [
+            h4_struct or "4H 摆动结构未标注",
+            "4H 收盘时间戳晚于当前时间（时钟异常）" if h4_fresh == "FUTURE" else None,
+            "缺少 4H 收盘时间戳" if h4_fresh == "MISSING" else None,
+        ]
         layer_4h = TimeframeLayerState(
             frame="4H",
-            bar_state="STALE" if is_stale else "CLOSED",
+            bar_state=_resolve_bar_state("CLOSED", layer_freshness=h4_fresh, card_is_stale=is_stale),
             direction=h4_dir,
             headline=REGIME.get(h4_state, h4_state),
-            detail=h4_struct or "4H 摆动结构未标注",
-            closed_bar_end_ms=h4_end if positive_timestamp(h4_end) else None,
+            detail=" · ".join(filter(None, h4_detail_parts)),
+            closed_bar_end_ms=h4_end,
             source_field="current_regime_4h",
+            freshness=h4_fresh,
+            age_ms=h4_age,
+            max_age_ms=h4_max_age,
         )
     elif combined_regime:
+        raw_h4_wm = (completeness.get("4h") or {}).get("watermark_ms")
+        h4_wm = raw_h4_wm if positive_timestamp(raw_h4_wm) else None
+        h4_fresh, h4_age, h4_max_age = evaluate_timeframe_freshness("4H", h4_wm, now_ms=now_ms)
         layer_4h = TimeframeLayerState(
             frame="4H",
-            bar_state="STALE" if is_stale else "COMBINED_ONLY",
+            bar_state=_resolve_bar_state("COMBINED_ONLY", layer_freshness=h4_fresh, card_is_stale=is_stale),
             direction=None,
             headline=f"组合口径 {combined_regime}",
             detail="仅存在 1D|4H 组合标签，未推断独立 4H 分项",
-            closed_bar_end_ms=(completeness.get("4h") or {}).get("watermark_ms"),
+            closed_bar_end_ms=h4_wm,
             source_field="market_context.features.regime.regime_1d_4h",
+            freshness=h4_fresh,
+            age_ms=h4_age,
+            max_age_ms=h4_max_age,
         )
     else:
         layer_4h = TimeframeLayerState(
@@ -260,14 +387,18 @@ def build_mtf_regime_view(
             detail="当前快照未包含 4H 方向或结构字段",
             closed_bar_end_ms=None,
             source_field="ABSENT",
+            freshness="UNAVAILABLE",
+            max_age_ms=timeframe_max_age_ms("4H"),
         )
 
     # --- Layer 3: 1H Setup / Pullback / Early Continuation ---
-    h1_end = (
-        sig_1h.get("bar_end_ms")
-        if sig_1h and positive_timestamp(sig_1h.get("bar_end_ms"))
+    raw_h1_end = (
+        sig_1h["bar_end_ms"]
+        if sig_1h and "bar_end_ms" in sig_1h
         else (completeness.get("1h") or {}).get("watermark_ms")
     )
+    h1_end = raw_h1_end if positive_timestamp(raw_h1_end) else None
+    h1_fresh, h1_age, h1_max_age = evaluate_timeframe_freshness("1H", h1_end, now_ms=now_ms)
     if screen:
         family = episode.get("family")
         headline = SIGNAL.get(family or screen) or SIGNAL.get(screen) or str(screen)
@@ -280,14 +411,21 @@ def build_mtf_regime_view(
             details_1h.append("1H 尚未与 4H 对齐")
         elif "REGIME_NOT_DIRECTIONAL" in reasons:
             details_1h.append("待 4H 确立方向")
+        if h1_fresh == "FUTURE":
+            details_1h.append("1H 收盘时间戳晚于当前时间（时钟异常）")
+        elif h1_fresh == "MISSING":
+            details_1h.append("缺少 1H 收盘时间戳")
         layer_1h = TimeframeLayerState(
             frame="1H",
-            bar_state="STALE" if is_stale else "CLOSED",
+            bar_state=_resolve_bar_state("CLOSED", layer_freshness=h1_fresh, card_is_stale=is_stale),
             direction=plan_direction if family else None,
             headline=headline,
             detail=" · ".join(details_1h) or "基于已收盘 1H K线筛选",
-            closed_bar_end_ms=h1_end if positive_timestamp(h1_end) else None,
+            closed_bar_end_ms=h1_end,
             source_field="features_view.screen",
+            freshness=h1_fresh,
+            age_ms=h1_age,
+            max_age_ms=h1_max_age,
         )
     else:
         layer_1h = TimeframeLayerState(
@@ -296,27 +434,40 @@ def build_mtf_regime_view(
             direction=None,
             headline="1H 筛选状态缺失",
             detail="未发布 1H 形态字段",
-            closed_bar_end_ms=h1_end if positive_timestamp(h1_end) else None,
+            closed_bar_end_ms=h1_end,
             source_field="ABSENT",
+            freshness="UNAVAILABLE",
+            age_ms=h1_age,
+            max_age_ms=h1_max_age,
         )
 
     # --- Layer 4: 15m Confirmed-Close Trigger / Pending Confirmation ---
-    m15_end = (completeness.get("15m") or {}).get("watermark_ms")
+    trigger_bar = episode.get("trigger_bar") or card.get("trigger_bar")
+    if isinstance(trigger_bar, dict) and "end_ms" in trigger_bar:
+        raw_m15_end = trigger_bar["end_ms"]
+    else:
+        raw_m15_end = (completeness.get("15m") or {}).get("watermark_ms")
+    m15_end = raw_m15_end if positive_timestamp(raw_m15_end) else None
+    m15_fresh, m15_age, m15_max_age = evaluate_timeframe_freshness("15m", m15_end, now_ms=now_ms)
     ep_state = card.get("episode_state")
     conf_line = _price(episode.get("confirmation_line"))
-    trigger_bar = episode.get("trigger_bar") or card.get("trigger_bar")
-    if isinstance(trigger_bar, dict) and positive_timestamp(trigger_bar.get("end_ms")):
-        m15_end = trigger_bar["end_ms"]
+    m15_anom = (
+        " · 15m 收盘时间戳晚于当前时间（时钟异常）" if m15_fresh == "FUTURE"
+        else (" · 缺少 15m 收盘时间戳" if m15_fresh == "MISSING" else "")
+    )
 
     if ep_state == "TRIGGERED" or "INDEPENDENT_15M_CONFIRMED" in reasons or market_status == "EXECUTABLE":
         layer_15m = TimeframeLayerState(
             frame="15m",
-            bar_state="STALE" if is_stale else "CLOSED_CONFIRMED",
+            bar_state=_resolve_bar_state("CLOSED_CONFIRMED", layer_freshness=m15_fresh, card_is_stale=is_stale),
             direction=plan_direction,
             headline="15m 已收盘确认触发",
-            detail=(f"确认线 {conf_line} USDT · 独立收盘成立" if conf_line else "独立 15m 已收盘确认"),
-            closed_bar_end_ms=m15_end if positive_timestamp(m15_end) else None,
+            detail=(f"确认线 {conf_line} USDT · 独立收盘成立" if conf_line else "独立 15m 已收盘确认") + m15_anom,
+            closed_bar_end_ms=m15_end,
             source_field="episode_state/reasons",
+            freshness=m15_fresh,
+            age_ms=m15_age,
+            max_age_ms=m15_max_age,
         )
     elif (ep_state == "CANDIDATE" or market_status == "WATCH"
           or "INDEPENDENT_15M_PENDING" in reasons
@@ -327,25 +478,31 @@ def build_mtf_regime_view(
             else ("实体未达标，待下一根 15m 收盘" if "TRIGGER_BODY_NOT_CONFIRMED" in reasons
                   else "等待 15m 已收盘突破确认")
         )
-        detail_15m = f"确认线 {conf_line} USDT · {pending_note}" if conf_line else pending_note
+        detail_15m = (f"确认线 {conf_line} USDT · {pending_note}" if conf_line else pending_note) + m15_anom
         layer_15m = TimeframeLayerState(
             frame="15m",
-            bar_state="STALE" if is_stale else "PENDING_CLOSE",
+            bar_state=_resolve_bar_state("PENDING_CLOSE", layer_freshness=m15_fresh, card_is_stale=is_stale),
             direction=plan_direction,
             headline="15m 待收盘确认",
             detail=detail_15m,
-            closed_bar_end_ms=m15_end if positive_timestamp(m15_end) else None,
+            closed_bar_end_ms=m15_end,
             source_field="episode_state/confirmation_line",
+            freshness=m15_fresh,
+            age_ms=m15_age,
+            max_age_ms=m15_max_age,
         )
     elif ep_state == "INVALID" or market_status == "INVALID":
         layer_15m = TimeframeLayerState(
             frame="15m",
-            bar_state="CLOSED",
+            bar_state=_resolve_bar_state("CLOSED", layer_freshness=m15_fresh, card_is_stale=is_stale),
             direction=None,
             headline="15m 触发已失效",
-            detail="结构或条件失效，不再触发",
-            closed_bar_end_ms=m15_end if positive_timestamp(m15_end) else None,
+            detail="结构或条件失效，不再触发" + m15_anom,
+            closed_bar_end_ms=m15_end,
             source_field="episode_state",
+            freshness=m15_fresh,
+            age_ms=m15_age,
+            max_age_ms=m15_max_age,
         )
     else:
         layer_15m = TimeframeLayerState(
@@ -354,21 +511,35 @@ def build_mtf_regime_view(
             direction=None,
             headline="无 15m 触发计划",
             detail="当前无活跃候选触发线",
-            closed_bar_end_ms=m15_end if positive_timestamp(m15_end) else None,
+            closed_bar_end_ms=m15_end,
             source_field="ABSENT",
+            freshness="UNAVAILABLE",
+            age_ms=m15_age,
+            max_age_ms=m15_max_age,
         )
 
-    # --- Layer 5: 5m & Quote Actionability ---
-    m5_end = (completeness.get("5m") or {}).get("watermark_ms")
+    # --- Layer 5: 5m Candle Watermark & Quote Actionability (strictly separated) ---
+    raw_m5_end = (completeness.get("5m") or {}).get("watermark_ms")
+    m5_end = raw_m5_end if positive_timestamp(raw_m5_end) else None
+    m5_fresh, m5_age, m5_max_age = evaluate_timeframe_freshness("5m", m5_end, now_ms=now_ms)
     card_ctx = card.get("card_context") or {}
     quote_obs = card_ctx.get("quote") or {}
     quote_vals = quote_obs.get("values") if isinstance(quote_obs.get("values"), dict) else {}
-    quote_ts = quote_obs.get("event_ms") or quote_obs.get("available_ms") or as_of_ms
-    quote_age_ms = (now_ms - quote_ts) if positive_timestamp(quote_ts) else None
+    # Strictly derive quote timestamp from quote_obs ONLY — NEVER fall back to card as_of_ms!
+    raw_q_event = quote_obs.get("event_ms")
+    raw_q_avail = quote_obs.get("available_ms")
+    quote_ts = (
+        raw_q_event if positive_timestamp(raw_q_event)
+        else (raw_q_avail if positive_timestamp(raw_q_avail) else None)
+    )
     spread = _observed_quote_spread(quote_vals)
     bid = _price(quote_vals.get("bidPrice"))
     ask = _price(quote_vals.get("askPrice"))
-    has_5m_or_quote = bool(spread is not None or (bid and ask) or positive_timestamp(m5_end))
+    has_quote_vals = bool(spread is not None or (bid and ask))
+    q_fresh, _ = evaluate_quote_freshness(
+        quote_ts, now_ms=now_ms, max_quote_age_ms=max_quote_age_ms, has_quote_values=has_quote_vals,
+    )
+    has_5m_or_quote = bool(has_quote_vals or m5_end is not None or quote_ts is not None)
 
     if not has_5m_or_quote:
         layer_5m = TimeframeLayerState(
@@ -379,51 +550,114 @@ def build_mtf_regime_view(
             detail="当前快照未提供买卖一价差或 5m 水位",
             closed_bar_end_ms=None,
             source_field="ABSENT",
+            freshness="UNAVAILABLE",
+            max_age_ms=m5_max_age,
+            quote_ts_ms=None,
+            quote_freshness="UNAVAILABLE",
         )
     else:
-        q_stale = is_stale or quote_age_ms is None or quote_age_ms < 0 or quote_age_ms > max_quote_age_ms
+        if is_stale or m5_fresh in ("STALE", "FUTURE") or q_fresh in ("STALE", "FUTURE"):
+            state_5m = "STALE"
+        elif m5_fresh == "FRESH":
+            state_5m = "CLOSED"
+        else:
+            # Missing 5m watermark NEVER becomes CLOSED, even if quote values/timestamps exist.
+            state_5m = "UNKNOWN"
+
+        if state_5m == "STALE":
+            if m5_fresh in ("STALE", "FUTURE") and q_fresh in ("STALE", "FUTURE"):
+                headline_5m = "5m 与盘口均已过期/异常"
+            elif m5_fresh in ("STALE", "FUTURE"):
+                headline_5m = "5m 水位已过期/异常"
+            elif q_fresh in ("STALE", "FUTURE"):
+                headline_5m = "5m 有效 · 盘口已过期/异常" if m5_fresh == "FRESH" else "盘口已过期/异常"
+            else:
+                headline_5m = "快照已过期（5m/盘口）"
+        elif state_5m == "UNKNOWN":
+            headline_5m = "5m 水位缺失 · 时效未确认"
+        elif q_fresh == "UNKNOWN":
+            headline_5m = "5m 已收盘 · 盘口时间未知"
+        elif q_fresh == "UNAVAILABLE":
+            headline_5m = "5m 已收盘 · 盘口缺失"
+        else:
+            headline_5m = "5m 与盘口可执行参考"
+
         bits_5m = []
         if bid and ask:
             bits_5m.append(f"买一 {bid} / 卖一 {ask}")
         if spread is not None:
             bits_5m.append(f"价差 {_metric(spread)} USDT")
+        if q_fresh == "FRESH" and quote_ts is not None:
+            bits_5m.append(f"盘口时间 {_time(quote_ts)}")
+        elif q_fresh == "STALE" and quote_ts is not None:
+            bits_5m.append(f"盘口已过期 ({_time(quote_ts)})")
+        elif q_fresh == "FUTURE":
+            bits_5m.append("盘口时间戳晚于当前时间（时钟异常）")
+        elif q_fresh == "UNKNOWN":
+            bits_5m.append("盘口时间 UNKNOWN/UNAVAILABLE（不以卡片发布时间替代）")
+        else:
+            bits_5m.append("盘口 UNAVAILABLE")
+        if m5_fresh == "FUTURE":
+            bits_5m.append("5m 水位晚于当前时间（时钟异常）")
+        elif m5_fresh == "MISSING":
+            bits_5m.append("5m 收盘水位缺失")
         if "ADVERSE_5M_MOMENTUM" in reasons:
             bits_5m.append("5m 动能逆向")
         if "OUTSIDE_ENTRY_ZONE" in reasons:
             bits_5m.append("现价偏离入场区")
         if "REFERENCE_LIQUIDITY_INSUFFICIENT" in reasons:
             bits_5m.append("参考流动性不足")
+
         layer_5m = TimeframeLayerState(
             frame="5m/Quote",
-            bar_state="STALE" if q_stale else "CLOSED",
+            bar_state=state_5m,
             direction=None,
-            headline="盘口/5m 已过期" if q_stale else "5m 与盘口可执行参考",
+            headline=headline_5m,
             detail=" · ".join(bits_5m) or "已收盘 5m 水位有效",
-            closed_bar_end_ms=m5_end if positive_timestamp(m5_end) else (quote_ts if positive_timestamp(quote_ts) else None),
+            closed_bar_end_ms=m5_end,
             source_field="card_context.quote/candle_completeness.5m",
+            freshness=m5_fresh,
+            age_ms=m5_age,
+            max_age_ms=m5_max_age,
+            quote_ts_ms=quote_ts,
+            quote_freshness=q_fresh,
         )
 
     # --- Alignment / Conflict / Unknown strictly from published facts ---
+    # Compares 1D EMA10 background bias with 4H regime without claiming two confirmed trend directions.
     if source_digest_mismatch:
         alignment_state = "UNKNOWN"
         alignment_note = "源摘要不一致（SOURCE_DIGEST_MISMATCH），暂停结构一致性判断。"
-    elif h4_dir in ("UP", "DOWN") and d1_dir in ("UP", "DOWN"):
+    elif (bg_1d is not None and layer_1d.freshness != "FRESH") or (reg_4h is not None and layer_4h.freshness != "FRESH"):
+        alignment_state = "UNKNOWN"
+        alignment_note = "1D 背景或 4H 体制存在数据过期/时间戳缺失，暂停一致性判断。"
+    elif h4_dir in ("UP", "DOWN") and d1_tone in DAILY:
         plan_opposes_4h = (plan_direction, h4_dir) in (("LONG", "DOWN"), ("SHORT", "UP"))
+        bias_matches_4h = (
+            (d1_tone == "ABOVE_EMA" and h4_dir == "UP")
+            or (d1_tone == "AT_OR_BELOW_EMA" and h4_dir == "DOWN")
+        )
         if plan_opposes_4h:
             alignment_state = "CONFLICT"
-            alignment_note = "计划方向与 4H 结构相反 · 冲突仅作风险说明，不构成新信号。"
-        elif d1_dir != h4_dir:
+            alignment_note = "计划方向与 4H 体制相反 · 冲突仅作风险说明，不构成新信号。"
+        elif not bias_matches_4h:
             alignment_state = "CONFLICT"
-            alignment_note = f"1D 背景（{DAILY[bg_1d['tone']]}）与 4H 方向（{REGIME[h4_dir]}）存在周期分歧 · 冲突仅作说明，非新信号。"
+            alignment_note = (
+                f"1D EMA10 背景（{DAILY[d1_tone]}）与 4H 体制（{REGIME[h4_dir]}）存在偏向分歧"
+                "（1D 仅表示 EMA10 背景偏向，非独立 1D 趋势体制）· 冲突仅作说明，非新信号。"
+            )
         else:
             alignment_state = "ALIGNED"
-            alignment_note = f"1D 与 4H 方向一致（{REGIME[h4_dir]}），遵循 Frozen B2 因果管线。"
+            alignment_note = (
+                f"1D EMA10 背景（{DAILY[d1_tone]}）与 4H 体制（{REGIME[h4_dir]}）偏向一致"
+                "（1D 为 EMA10 背景偏向，非独立确认的 1D 趋势体制），遵循 Frozen B2 因果管线。"
+            )
     elif h4_dir in ("RANGE", "TRANSITION"):
         alignment_state = "PARTIAL"
-        alignment_note = f"4H 处于{REGIME[h4_dir]}状态，等待已收盘方向确立。"
+        alignment_note = f"4H 处于{REGIME[h4_dir]}体制，等待已收盘方向确立。"
     else:
         alignment_state = "UNKNOWN"
-        alignment_note = "缺少独立的 1D/4H 已发布分项，保持未知状态（不猜测）。"
+        alignment_note = "缺少独立的 1D EMA 背景与 4H 体制已发布分项，保持未知状态（不猜测）。"
 
     return MtfRegimeViewV1(
         schema=MTF_VIEW_SCHEMA,
@@ -464,11 +698,15 @@ def render_mtf_regime_card(
     cutoff_txt = f"截点 {_time(view.bar_cutoff_ms)}" if view.bar_cutoff_ms else "截点缺失"
     as_of_txt = f"发布 {_time(view.as_of_ms)}" if view.as_of_ms else "发布时间缺失"
     age_txt = f"{view.age_ms // 1000}秒前" if (view.age_ms is not None and view.age_ms >= 0) else "时效未知"
+    has_layer_freshness_issue = any(
+        layer.bar_state in ("STALE", "UNKNOWN") or layer.quote_freshness in ("STALE", "FUTURE")
+        for layer in view.layers
+    )
 
     title = ui.header(
         f"{view.symbol} · 多周期结构梯",
         subtitle=SIMULATION if is_sim else f"Frozen B2 唯一实盘基线 · {cutoff_txt}",
-        template="orange" if view.source_digest_mismatch or view.is_stale else "blue",
+        template="orange" if view.source_digest_mismatch or view.is_stale or has_layer_freshness_issue else "blue",
         icon=ui.semantic_icon("structure"),
         status=(align_role, align_zh),
     )
@@ -493,6 +731,8 @@ def render_mtf_regime_card(
         ))
     elif view.is_stale:
         body.append(ui.callout("当前快照已过期（STALE）· 仅作历史结构参考，不可作实时触发依据。", "warn"))
+    elif has_layer_freshness_issue:
+        body.append(ui.callout("存在单周期 K 线过期或时间戳缺失 · 卡片发布时间不替代各周期收盘新鲜度。", "warn"))
 
     body.append(ui.callout(_t(view.alignment_note), align_role if align_role in ("gain", "warn", "stop") else "warn"))
 
