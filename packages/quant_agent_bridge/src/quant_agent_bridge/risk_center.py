@@ -41,7 +41,6 @@ from .client05_cards import (
     _actions,
     _bounded_card,
     _button,
-    _fact,
     _fingerprint,
     _metric,
     _price,

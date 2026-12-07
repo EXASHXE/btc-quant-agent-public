@@ -17,23 +17,34 @@ for source in sorted((ROOT / "packages").glob("*/src")):
 sys.path.insert(0, str(ROOT / "tests" / "phase02"))
 sys.path.insert(0, str(ROOT / "tests" / "phase01"))
 
-from test_v15_client05_sol import _overview, _overview_cards, _bind, OVERVIEW, _text
 from test_v15_client05_premium import _illustration
-from test_v15_v6_integrated_terminal import _fresh_account, _pos, _qualified_candidate, NOW
-from quant_agent_bridge.client05_cards import render_overview, render_opportunity, render_inspection
+from test_v15_client05_sol import OVERVIEW, _bind, _overview, _overview_cards, _text
+from test_v15_v6_integrated_terminal import NOW, _fresh_account, _pos, _qualified_candidate
+
+from quant_agent_bridge.client05_cards import render_inspection, render_opportunity, render_overview
 from quant_agent_bridge.client05_interaction import overview_binding
-from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
-from quant_agent_bridge.opportunity_center import (
-    DecisionJournalItem, OpportunityEntry, render_center, render_decision_journal,
-)
-from quant_agent_bridge.risk_center import build_risk_center_view, render_risk_center, render_incident_detail
-from quant_agent_bridge.mtf_regime_view import build_mtf_regime_view, render_mtf_regime_card
-from quant_agent_bridge.guardian_incidents import GuardianIncidentLedger, sanitized_account_scope_digest
 from quant_agent_bridge.feishu_payload import native_payload_within_limits, tagged_objects
-from quant_core.position_guardian import PositionGuardian
+from quant_agent_bridge.guardian_incidents import (
+    GuardianIncidentLedger,
+    sanitized_account_scope_digest,
+)
+from quant_agent_bridge.mtf_regime_view import build_mtf_regime_view, render_mtf_regime_card
+from quant_agent_bridge.opportunity_center import (
+    DecisionJournalItem,
+    OpportunityEntry,
+    render_center,
+    render_decision_journal,
+)
+from quant_agent_bridge.risk_center import (
+    build_risk_center_view,
+    render_incident_detail,
+    render_risk_center,
+)
+from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
 from quant_core.account_context import OpenOrdersSnapshotV1
 from quant_core.monitoring_contracts import utc_timestamp
 from quant_core.portfolio_risk import OwnerRiskPolicy
+from quant_core.position_guardian import PositionGuardian
 
 
 def _card_sets() -> dict[str, dict]:

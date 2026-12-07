@@ -1,12 +1,18 @@
 from __future__ import annotations
 
-from test_v15_client05_sol import _overview, _overview_cards, _text
+import json
+import subprocess
+import sys
+from pathlib import Path
+
 from test_v15_client05_premium import _illustration
-from quant_agent_bridge.client05_cards import render_overview, render_opportunity
-from quant_agent_bridge.client05_interaction import overview_binding
-from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
-from quant_agent_bridge.feishu_payload import native_payload_within_limits
+from test_v15_client05_sol import _overview, _overview_cards, _text
+
 from quant_agent_bridge import v6_visual_ui as v6
+from quant_agent_bridge.client05_cards import render_opportunity, render_overview
+from quant_agent_bridge.client05_interaction import overview_binding
+from quant_agent_bridge.feishu_payload import native_payload_within_limits
+from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
 
 
 def _has_tag(node, tag):
@@ -75,3 +81,57 @@ def test_v6_primary_callout_and_compact_regime_segments_are_supported():
     assert len(segments) == 1 and segments[0]["tag"] == "column_set"
     assert len(segments[0]["columns"]) == 4
     assert all(segment["tag"] == "column" for segment in segments[0]["columns"])
+
+
+def _plain_text_leaks(node, path="$"):
+    """Inspect every nested plain_text node, including collapsed content."""
+    if isinstance(node, dict):
+        if node.get("tag") == "plain_text":
+            content = node.get("content")
+            if isinstance(content, str) and any(
+                marker in content.lower() for marker in ("<font", "**", "`")
+            ):
+                yield path, content
+        for key, value in node.items():
+            yield from _plain_text_leaks(value, f"{path}.{key}")
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            yield from _plain_text_leaks(value, f"{path}[{index}]")
+
+
+def test_v6_primary_callout_preserves_markdown_and_icon():
+    text = "**单笔风险预算** 2%  \n<font color='cus-1'>固定 R</font> `R`"
+    callout = v6.callout(text, "primary", icon="allocation")
+    label = callout["columns"][0]["elements"][0]
+    assert label["tag"] == "markdown"
+    assert label["content"] == text
+    assert label["icon"] == v6.ui.semantic_icon("allocation", "primary", custom=False)
+    assert not list(_plain_text_leaks(callout))
+
+
+def test_v6_all_gallery_cards_have_no_plain_text_markup_leaks(tmp_path):
+    # Run the real gallery builder in a separate process, keeping its fixture
+    # imports and temporary state isolated from the rest of the test suite.
+    builder = Path(__file__).resolve().parents[1] / "qa" / "build_v6_gallery.py"
+    subprocess.run([sys.executable, str(builder), "--out-dir", str(tmp_path)], check=True)
+    payload = json.loads((tmp_path / "SIMULATED_NON_SENDABLE.json").read_text())
+    cards = payload["cards"]
+    assert payload["non_sendable"] is True and payload["synthetic_only"] is True
+    assert set(cards) == {
+        "market_overview", "overview_15", "long_opportunity", "short_opportunity",
+        "single_coin_inspection", "v6_center", "decision_journal",
+        "risk_center_unavailable", "risk_center_partial", "guardian_incident_detail",
+        "mtf_regime_full",
+    }
+    # Positive control ensures the recursive guard really detects each marker.
+    for markup in ("<font color='cus-1'>x</font>", "**x**", "`x`"):
+        nested = {"elements": [{"text": {"tag": "plain_text", "content": markup}}]}
+        assert list(_plain_text_leaks(nested))
+    leaks = [
+        (name, path, content)
+        for name, card in cards.items()
+        for path, content in _plain_text_leaks(card)
+    ]
+    assert not leaks, leaks
+    risk = cards["risk_center_partial"]
+    assert "单笔风险预算" in _text(risk) and "组合总风险预算" in _text(risk)

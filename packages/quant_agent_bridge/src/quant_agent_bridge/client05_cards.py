@@ -15,7 +15,6 @@ from .feishu_card import (
     STRUCTURE,
     _escape_v4_text,
     _safe_text,
-    _v4_md,
     _v5_audit_reason,
     _v51_next_eval_condition,
 )

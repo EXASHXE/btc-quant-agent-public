@@ -57,7 +57,6 @@ from .mtf_regime_view import build_mtf_regime_view, render_mtf_regime_card
 from .opportunity_center import (
     HISTORY_LIMIT,
     JOURNAL_SOURCES,
-    LABELS as CENTER_LIFECYCLE_LABELS,
     PAGE_SIZE,
     center_binding,
     opportunity_detail,
@@ -66,6 +65,9 @@ from .opportunity_center import (
     project_decision_journal,
     render_center,
     render_decision_journal,
+)
+from .opportunity_center import (
+    LABELS as CENTER_LIFECYCLE_LABELS,
 )
 from .opportunity_watchlist import ATTENTION_STATES
 from .outbox import (

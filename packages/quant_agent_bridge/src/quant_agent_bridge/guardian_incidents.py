@@ -929,7 +929,7 @@ def render_guardian_incident_card(
 
     if native:
         from . import v6_visual_ui as v6
-        from .native_card_ui import colored, caption
+        from .native_card_ui import caption, colored
 
         scope_zh = f"{sym_label} ({leg_label})" + ("（监控币种外）" if inc.is_off_universe else "")
         when_txt = utc8_short(event_ms)

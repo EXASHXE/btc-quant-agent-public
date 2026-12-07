@@ -97,11 +97,8 @@ def metrics(*tiles: dict) -> dict:
 def callout(text: str, role: str = "warn", *, icon: str | None = None) -> dict:
     if role in ui._ACCENTS:
         return ui.callout(text, role, icon=icon)
-    label = {
-        "tag": "div",
-        "text": {"tag": "plain_text", "content": text},
-        "text_size": "normal",
-    }
+    # Callout content can carry Markdown and semantic font tokens in every role.
+    label = _v4_md(text, text_size="notation")
     if icon:
         label["icon"] = ui.semantic_icon(icon, role, custom=False)
     return {
