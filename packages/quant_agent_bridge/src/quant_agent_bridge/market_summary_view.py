@@ -1018,7 +1018,7 @@ def build_market_summary_view(
             f"本 4H 窗口覆盖 {len(universe)} 个配置标的，但有效事实为 0（已阻止实盘发送），请核查采集与发布状态。"
         )
     elif exec_syms or watch_rows:
-        parts = [f"结构{dist.bias_label}"]
+        parts = [f"市场{dist.bias_label}"]
         if exec_syms:
             parts.append(f"{'、'.join(exec_syms)} 达行情侧可执行条件")
         if watch_rows:
@@ -1034,10 +1034,10 @@ def build_market_summary_view(
         parts.append(scope_tail)
         det_summary = "；".join(parts) + "。"
     elif coverage_status == "COMPLETE" and not abnormal_syms:
-        det_summary = f"结构{dist.bias_label}，全部标的暂无有效 B2 入场形态，保持观望；{scope_tail}。"
+        det_summary = f"市场{dist.bias_label}，全部标的暂无有效 B2 入场形态，保持观望；{scope_tail}。"
     else:
         abn_frag = f"{'、'.join(abnormal_syms)} 数据异常或未评估" if abnormal_syms else "部分标的覆盖不完整"
-        det_summary = f"结构{dist.bias_label}，{abn_frag}，其余有效标的暂无形态；{scope_tail}。"
+        det_summary = f"市场{dist.bias_label}，{abn_frag}，其余有效标的暂无形态；{scope_tail}。"
 
     return MarketSummaryViewV1(
         summary_id=summary_id,
