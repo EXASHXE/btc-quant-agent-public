@@ -16,8 +16,26 @@ from .review_privacy import private_text, stable_id
 
 WATCHLIST_DB = "opportunity_watchlist.sqlite"
 STATES = frozenset({"WATCH", "SKIP", "INTENDED_ACTION"})
+ATTENTION_STATES = frozenset({"UNTRACKED", "FOLLOWED", "SKIPPED", "INTENDED_ACTION"})
+RAW_TO_ATTENTION = {
+    None: "UNTRACKED",
+    "WATCH": "FOLLOWED",
+    "SKIP": "SKIPPED",
+    "INTENDED_ACTION": "INTENDED_ACTION",
+}
 INTENTION_NOTICE = "Human intention recorded. Exchange fill and realized PnL are unverified."
 _APP_ID = 0x51574154
+_UNDO_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS watchlist_attention_undo_v1 (
+        episode_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, prior_state TEXT NOT NULL,
+        actor_principal TEXT NOT NULL, idempotency_key TEXT NOT NULL, note TEXT NOT NULL,
+        cleared_utc TEXT NOT NULL
+    ) WITHOUT ROWID""",
+    """CREATE TABLE IF NOT EXISTS watchlist_undo_history_v1 (
+        sequence INTEGER PRIMARY KEY, episode_id TEXT NOT NULL, entry TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS watchlist_undo_history_episode ON watchlist_undo_history_v1(episode_id, sequence)",
+)
 _SCHEMA = (
     """CREATE TABLE watchlist (
         episode_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, source_card_id TEXT NOT NULL,
@@ -91,10 +109,19 @@ class OpportunityWatchlist:
             prior = db.execute("SELECT * FROM watchlist WHERE episode_id=?", (episode_id,)).fetchone()
             if prior is not None and prior["symbol"] != symbol:
                 raise BridgeError("WATCHLIST_EPISODE_SYMBOL_CONFLICT")
-            if prior is not None and prior["state"] == state:
+            prior_undo = (
+                db.execute("SELECT cleared_utc FROM watchlist_attention_undo_v1 WHERE episode_id=?", (episode_id,)).fetchone()
+                if self._has_undo_tables(db) else None
+            )
+            undone = prior is not None and prior_undo is not None and prior_undo["cleared_utc"] >= prior["updated_utc"]
+            if prior is not None and prior["state"] == state and not undone:
                 entry = WatchlistEntry(**dict(prior))
             else:
-                if prior is not None and stamp < prior["updated_utc"]:
+                latest_ts = max(
+                    prior["updated_utc"] if prior is not None else "",
+                    prior_undo["cleared_utc"] if prior_undo is not None else "",
+                )
+                if latest_ts and stamp < latest_ts:
                     raise BridgeError("WATCHLIST_TRANSITION_STALE")
                 entry = WatchlistEntry(
                     episode_id, symbol, source_card_id, assessment_id, state, actor_principal, idempotency_key,
@@ -175,3 +202,138 @@ class OpportunityWatchlist:
             if artifact is not None and (artifact.source_card_id != card["card_id"] or artifact.symbol != card["symbol"]):
                 raise BridgeError("OPPORTUNITY_DETAILS_BINDING")
         return assessment, advisory, bool(row["advisory_public"])
+
+    @staticmethod
+    def _ensure_undo_tables(db):
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='watchlist_attention_undo_v1'").fetchone():
+            for statement in _UNDO_SCHEMA:
+                db.execute(statement)
+
+    @staticmethod
+    def _has_undo_tables(db) -> bool:
+        return db.execute("SELECT 1 FROM sqlite_schema WHERE name='watchlist_attention_undo_v1'").fetchone() is not None
+
+    def undo_attention(self, *, episode_id, symbol, actor_principal, idempotency_key, note="", now_ms):
+        """Idempotently clear owner attention back to UNTRACKED without deleting audit history."""
+        stable_id(episode_id)
+        stable_id(idempotency_key)
+        if type(actor_principal) is not str or not actor_principal.startswith("human:"):
+            raise BridgeError("REVIEW_HUMAN_PRINCIPAL_REQUIRED")
+        stable_id(actor_principal.removeprefix("human:"), hashed=True)
+        private_text(note)
+        if not is_symbol(symbol):
+            raise BridgeError("WATCHLIST_TRANSITION_INVALID")
+        stamp = utc_timestamp(now_ms)
+        fingerprint = digest(["WATCHLIST_UNDO_V1", episode_id, symbol, note])
+        with review_db(self.path, _APP_ID, schema=_SCHEMA + _UNDO_SCHEMA) as db:
+            self._ensure_undo_tables(db)
+            old_request = db.execute(
+                "SELECT fingerprint, response FROM watchlist_requests WHERE actor_principal=? AND idempotency_key=?",
+                (actor_principal, idempotency_key),
+            ).fetchone()
+            if old_request is not None:
+                if old_request["fingerprint"] != fingerprint:
+                    raise BridgeError("WATCHLIST_IDEMPOTENCY_CONFLICT")
+                return json.loads(old_request["response"])
+            prior = db.execute("SELECT * FROM watchlist WHERE episode_id=?", (episode_id,)).fetchone()
+            if prior is not None and prior["symbol"] != symbol:
+                raise BridgeError("WATCHLIST_EPISODE_SYMBOL_CONFLICT")
+            prior_undo = db.execute(
+                "SELECT * FROM watchlist_attention_undo_v1 WHERE episode_id=?", (episode_id,),
+            ).fetchone()
+            latest_ts = max(
+                prior["updated_utc"] if prior is not None else "",
+                prior_undo["cleared_utc"] if prior_undo is not None else "",
+            )
+            if latest_ts and stamp < latest_ts:
+                raise BridgeError("WATCHLIST_TRANSITION_STALE")
+            if prior is None or (prior_undo is not None and prior_undo["cleared_utc"] >= prior["updated_utc"]):
+                record = {
+                    "episode_id": episode_id, "symbol": symbol, "attention_state": "UNTRACKED",
+                    "prior_state": prior_undo["prior_state"] if prior_undo else "UNTRACKED",
+                    "actor_principal": actor_principal, "idempotency_key": idempotency_key,
+                    "note": note, "cleared_utc": prior_undo["cleared_utc"] if prior_undo else stamp,
+                }
+            else:
+                record = {
+                    "episode_id": episode_id, "symbol": symbol, "attention_state": "UNTRACKED",
+                    "prior_state": prior["state"], "actor_principal": actor_principal,
+                    "idempotency_key": idempotency_key, "note": note, "cleared_utc": stamp,
+                }
+                db.execute(
+                    """INSERT INTO watchlist_attention_undo_v1 VALUES (?,?,?,?,?,?,?)
+                       ON CONFLICT(episode_id) DO UPDATE SET
+                       symbol=excluded.symbol, prior_state=excluded.prior_state,
+                       actor_principal=excluded.actor_principal, idempotency_key=excluded.idempotency_key,
+                       note=excluded.note, cleared_utc=excluded.cleared_utc""",
+                    (episode_id, symbol, prior["state"], actor_principal, idempotency_key, note, stamp),
+                )
+                db.execute(
+                    "INSERT INTO watchlist_undo_history_v1(episode_id, entry) VALUES (?,?)",
+                    (episode_id, json.dumps(record)),
+                )
+            db.execute(
+                "INSERT INTO watchlist_requests VALUES (?,?,?,?)",
+                (actor_principal, idempotency_key, fingerprint, json.dumps(record)),
+            )
+            return record
+
+    def effective_attention(self, episode_id: str) -> tuple[str, str | None]:
+        """Return (canonical_attention_state, updated_utc_or_None) honoring additive undo records."""
+        if not self._present():
+            return "UNTRACKED", None
+        with review_db(self.path, _APP_ID) as db:
+            row = db.execute("SELECT state, updated_utc FROM watchlist WHERE episode_id=?", (episode_id,)).fetchone()
+            undo = (
+                db.execute("SELECT cleared_utc FROM watchlist_attention_undo_v1 WHERE episode_id=?", (episode_id,)).fetchone()
+                if self._has_undo_tables(db) else None
+            )
+        if row is None:
+            return "UNTRACKED", undo["cleared_utc"] if undo is not None else None
+        if undo is not None and undo["cleared_utc"] >= row["updated_utc"]:
+            return "UNTRACKED", undo["cleared_utc"]
+        return RAW_TO_ATTENTION[row["state"]], row["updated_utc"]
+
+    def attention_events(self, episode_id: str, *, limit: int = 10) -> tuple[dict, ...]:
+        """Return chronological owner attention history including Follow/Skip/Intended/Undo."""
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise BridgeError("WATCHLIST_QUERY_INVALID")
+        if not self._present():
+            return ()
+        events = []
+        with review_db(self.path, _APP_ID) as db:
+            for row in db.execute(
+                "SELECT entry FROM watchlist_history WHERE episode_id=? ORDER BY sequence ASC",
+                (episode_id,),
+            ).fetchall():
+                item = json.loads(row["entry"])
+                events.append({
+                    "timestamp_utc": item["updated_utc"],
+                    "episode_id": item["episode_id"],
+                    "symbol": item["symbol"],
+                    "raw_state": item["state"],
+                    "attention_state": RAW_TO_ATTENTION[item["state"]],
+                    "action": item["state"],
+                    "source": "WATCHLIST_ATTENTION",
+                    "note": item.get("note", ""),
+                    "source_card_id": item.get("source_card_id"),
+                })
+            if self._has_undo_tables(db):
+                for row in db.execute(
+                    "SELECT entry FROM watchlist_undo_history_v1 WHERE episode_id=? ORDER BY sequence ASC",
+                    (episode_id,),
+                ).fetchall():
+                    item = json.loads(row["entry"])
+                    events.append({
+                        "timestamp_utc": item["cleared_utc"],
+                        "episode_id": item["episode_id"],
+                        "symbol": item["symbol"],
+                        "raw_state": "UNDO",
+                        "attention_state": "UNTRACKED",
+                        "action": "UNDO",
+                        "source": "WATCHLIST_ATTENTION",
+                        "note": item.get("note", ""),
+                        "source_card_id": None,
+                    })
+        events.sort(key=lambda item: (item["timestamp_utc"], item["action"]))
+        return tuple(events[-limit:])
