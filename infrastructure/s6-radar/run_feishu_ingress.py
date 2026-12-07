@@ -16,6 +16,7 @@ from quant_agent_bridge.client05_interaction import Client05Interaction
 from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
 from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_interaction import GATEWAY_BODY_LIMIT, FeishuGatewayIngress, FeishuInteraction
+from quant_agent_bridge.feishu_sender import build_feishu_patch_transport
 from quant_agent_bridge.hermes_adapter import OPEN_ID
 from quant_agent_bridge.hermes_runs_client import (
     FEISHU_ACTION_KEY, FEISHU_GATEWAY_KEY, hermes_loopback_advisory_backend,
@@ -136,7 +137,7 @@ def main(argv=None):
             return 0
         required = "enabled port state pairing_policy recipient_open_id tls_certificate layer2"
         optional_fields = ("radar_state", "enable_unified_callbacks", "enable_client05", "client05_advisory",
-                           "enable_client07_workspace")
+                           "enable_client07_workspace", "feishu_card_update", "enable_v6_terminal")
         extras = "".join(f" {name}" for name in optional_fields if name in config)
         fields(config, required + extras, "FEISHU_GATEWAY_CONFIG")
         enable_unified_callbacks = config.get("enable_unified_callbacks", False)
@@ -145,7 +146,24 @@ def main(argv=None):
                 "FEISHU_GATEWAY_CONFIG")
         enable_workspace = config.get("enable_client07_workspace", False)
         require(type(enable_workspace) is bool and (not enable_workspace or enable_client05), "FEISHU_GATEWAY_CONFIG")
+        enable_v6_terminal = config.get("enable_v6_terminal", False)
+        require(type(enable_v6_terminal) is bool and (not enable_v6_terminal or enable_workspace),
+                "FEISHU_GATEWAY_CONFIG")
         require("client05_advisory" not in config or enable_client05, "FEISHU_GATEWAY_CONFIG")
+        update_cfg = config.get("feishu_card_update")
+        update_transport = update_config_path = update_config_sha256 = None
+        if update_cfg is not None:
+            require(enable_workspace and type(update_cfg) is dict and type(update_cfg.get("enabled")) is bool,
+                    "FEISHU_GATEWAY_CONFIG")
+            if update_cfg["enabled"]:
+                fields(update_cfg, "enabled feishu_config_path feishu_config_sha256", "FEISHU_GATEWAY_CONFIG")
+                update_config_path = absolute_path(update_cfg["feishu_config_path"])
+                update_config_sha256 = update_cfg["feishu_config_sha256"]
+                require(isinstance(update_config_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", update_config_sha256) is not None,
+                        "FEISHU_GATEWAY_CONFIG")
+                update_transport = build_feishu_patch_transport(clock_ms=lambda: time.time_ns() // 1_000_000)
+            else:
+                fields(update_cfg, "enabled", "FEISHU_GATEWAY_CONFIG")
         port, recipient = config["port"], config["recipient_open_id"]
         require(type(port) is int and 1024 <= port <= 65535 and type(recipient) is str and OPEN_ID.fullmatch(recipient),
                 "FEISHU_GATEWAY_CONFIG")
@@ -189,7 +207,9 @@ def main(argv=None):
             client05 = Client05Interaction(
                 interaction, clock_ms=clock_ms, policy=advisory_policy, ledger=radar / "client05_reviews.sqlite",
                 candidate_backend=candidate_backend, market_backend=market_backend, authorized=authorized,
-                enable_workspace=enable_workspace,
+                enable_workspace=enable_workspace, enable_v6_terminal=enable_v6_terminal,
+                update_transport=update_transport, update_config_path=update_config_path,
+                update_config_sha256=update_config_sha256,
             )
         ingress = FeishuGatewayIngress(
             interaction, nonce_store=radar / "feishu_gateway_nonces.sqlite",

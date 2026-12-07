@@ -92,7 +92,7 @@ REQUIRED_APPROVAL_KEYS = frozenset({
 })
 OPTIONAL_APPROVAL_KEYS = frozenset({"schema", "approved_by", "approved_at_utc", "note"})
 CONFIG_KEYS = frozenset({"transport_profile", "funding_weight_policy", "budget"})
-OPTIONAL_CONFIG_KEYS = frozenset({"symbols", "event_bus", "event_advisory", "layer2", "owner_advisory"})
+OPTIONAL_CONFIG_KEYS = frozenset({"symbols", "event_bus", "event_advisory", "layer2", "owner_advisory", "client05_callback"})
 
 
 CARD_ID = re.compile(r"[0-9a-f]{64}")
@@ -1469,6 +1469,47 @@ def _resolve_v4_advisory_state(
     return None, matched_event, "AI_UNAVAILABLE", None
 
 
+def _radar_feishu_sender(
+    state_dir: Path,
+    *,
+    expected_config_sha256: str,
+    approved_destination: str,
+    expected_uid: int | None = None,
+    credentials_directory: str | Path | None = None,
+):
+    """Build FeishuSender with explicit default-off CLIENT05 callback credentials when pinned in config.json."""
+    from quant_agent_bridge.facade import AgentFacade
+    from quant_agent_bridge.feishu_sender import FeishuSender, resolve_client05_sender_credentials
+
+    uid = os.geteuid() if expected_uid is None else expected_uid
+    audience = signing_key = None
+    config_path = state_dir / "config.json"
+    if config_path.exists():
+        raw = _read_regular_file_bytes(
+            config_path,
+            label="Personal config",
+            check_owner_uid=uid,
+            forbid_group_world_write=True,
+            require_owner_only_mode=True,
+        )
+        if hashlib.sha256(raw).hexdigest() != expected_config_sha256:
+            raise ApprovalError("Personal config digest drift before sender construction")
+        data = _parse_strict_json(raw, "Personal config")
+        callback_cfg = data.get("client05_callback")
+        if callback_cfg is not None:
+            creds_dir = credentials_directory if credentials_directory is not None else os.environ.get("CREDENTIALS_DIRECTORY")
+            audience, signing_key = resolve_client05_sender_credentials(
+                callback_cfg,
+                approved_destination=approved_destination,
+                credentials_directory=creds_dir,
+            )
+    return FeishuSender(
+        AgentFacade(state_dir),
+        client05_audience=audience,
+        client05_signing_key=signing_key,
+    )
+
+
 def _deliver_native_advisories(advisories, events, state, initial, approve, card_a_delivery, *, max_age_seconds, clock_ms):
     from quant_agent_bridge.event_advisory import validate_event_advisory_v2
     from quant_agent_bridge.facade import AgentFacade
@@ -2096,7 +2137,12 @@ def _run_v2(
                         unified_targets.append((by_card_id[cid], receipt_events, row))
 
             if unified_targets:
-                sender = FeishuSender(AgentFacade(state_dir))
+                sender = _radar_feishu_sender(
+                    state_dir,
+                    expected_config_sha256=initial.config_sha256,
+                    approved_destination=initial.approved_destination,
+                    expected_uid=uid,
+                )
                 result["unified_opportunity_delivery"] = []
                 stopped = False
                 for card, sel_events, receipt in unified_targets:
@@ -2222,15 +2268,18 @@ def _run_v2(
                 )
         if horizon_contexts and (native_receipts or unified_mode):
             from quant_agent_bridge.event_advisory import validate_event_advisory_v2
-            from quant_agent_bridge.facade import AgentFacade
-            from quant_agent_bridge.feishu_sender import FeishuSender
             from quant_core.monitoring_contracts import utc_milliseconds
 
             by_event_id = {event.event_id: event for event in events}
             by_horizon_card_event = {
                 event.source_card_id: event for event in events if event.source_card_id in horizon_contexts
             }
-            sender = FeishuSender(AgentFacade(state_dir))
+            sender = _radar_feishu_sender(
+                state_dir,
+                expected_config_sha256=initial.config_sha256,
+                approved_destination=initial.approved_destination,
+                expected_uid=uid,
+            )
             result["multi_horizon_delivery"] = []
             if not unified_mode:
                 for receipt in native_receipts:
@@ -2323,8 +2372,6 @@ def _run_v2(
         if unified_mode and summary and not field:
             # Isolated aggregate 4H ALL-SYMBOL summary: never suppresses independent candidate or critical alerts.
             from quant_agent_bridge.context_reader import read_card_context
-            from quant_agent_bridge.facade import AgentFacade
-            from quant_agent_bridge.feishu_sender import FeishuSender
             from quant_agent_bridge.market_summary_view import (
                 SUMMARY_MAX_AGE_MS,
                 build_market_summary_view,
@@ -2377,7 +2424,12 @@ def _run_v2(
                         "valid_fact_count": summary_view.valid_fact_count,
                     }
                 else:
-                    summary_sender = FeishuSender(AgentFacade(state_dir))
+                    summary_sender = _radar_feishu_sender(
+                        state_dir,
+                        expected_config_sha256=initial.config_sha256,
+                        approved_destination=initial.approved_destination,
+                        expected_uid=uid,
+                    )
                     result["market_summary_delivery"] = summary_sender.send_market_summary(
                         summary_view,
                         config_identity_sha256=initial.config_sha256,

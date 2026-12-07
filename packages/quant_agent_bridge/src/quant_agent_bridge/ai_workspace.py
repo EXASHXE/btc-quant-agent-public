@@ -35,6 +35,85 @@ WORKSPACE_SCHEMA = (
 )
 DAY_MS = 86_400_000
 
+AI_STATE_VOCABULARY = {
+    "INELIGIBLE": "当前条件不符",
+    "QUEUED": "排队中",
+    "RUNNING": "研判中",
+    "VERIFIED": "已完成 · 已核验",
+    "FAILED": "研判失败 · 可刷新行情",
+    "POLICY_SKIP": "策略跳过",
+    "STALE": "结果已过期",
+    "EXPIRED": "请求已到期 · 请刷新",
+    "INVOCATION_UNKNOWN": "调用结果未知",
+    "DELIVERY_PENDING": "回写待发送",
+    "DELIVERED": "原卡已更新",
+    "DELIVERY_UNKNOWN": "回写回执未知",
+    "CLICK_FALLBACK": "点击查看已核验结果",
+}
+
+
+def workspace_ai_state_summary(outcome: dict | None) -> dict:
+    """Map persisted workspace review outcome to the compact user-visible vocabulary.
+
+    Exposes model, tier, usage counters, and latency ONLY from verified receipts.
+    """
+    if outcome is None:
+        return {
+            "code": "INELIGIBLE",
+            "label": AI_STATE_VOCABULARY["INELIGIBLE"],
+            "invocation": "NOT_STARTED",
+            "delivery": "NOT_ATTEMPTED",
+            "verified_receipt": None,
+        }
+    state = outcome.get("state")
+    invocation = outcome.get("invocation") or "NOT_STARTED"
+    delivery = outcome.get("delivery") or "NOT_ATTEMPTED"
+    if state == "VERIFIED":
+        if delivery == "UPDATED":
+            code = "DELIVERED"
+        elif delivery == "AMBIGUOUS":
+            code = "DELIVERY_UNKNOWN"
+        elif delivery == "FALLBACK":
+            code = "CLICK_FALLBACK"
+        elif delivery in ("READY", "CLAIMED"):
+            code = "DELIVERY_PENDING"
+        else:
+            code = "VERIFIED"
+        raw_metrics = outcome.get("metrics") or {}
+        verified_receipt = {
+            "route": raw_metrics.get("route"),
+            "model_requested": raw_metrics.get("model_requested"),
+            "model_executed": raw_metrics.get("model_executed"),
+            "output_tokens_scope": raw_metrics.get("output_tokens_scope"),
+            "input_tokens": raw_metrics.get("input_tokens"),
+            "output_tokens": raw_metrics.get("output_tokens"),
+            "visible_output_tokens": raw_metrics.get("visible_output_tokens"),
+            "reasoning_tokens": raw_metrics.get("reasoning_tokens"),
+            "total_tokens": raw_metrics.get("total_tokens"),
+            "latency_ms": raw_metrics.get("latency_ms"),
+            "verified_ms": outcome.get("verified_ms"),
+        }
+        return {
+            "code": code,
+            "label": AI_STATE_VOCABULARY[code],
+            "invocation": invocation,
+            "delivery": delivery,
+            "verified_receipt": verified_receipt,
+        }
+    if state == "FAILED" and invocation == "UNKNOWN":
+        code = "INVOCATION_UNKNOWN"
+    elif state in AI_STATE_VOCABULARY:
+        code = state
+    else:
+        code = "FAILED"
+    return {
+        "code": code,
+        "label": AI_STATE_VOCABULARY[code],
+        "invocation": invocation,
+        "delivery": delivery,
+        "verified_receipt": None,
+    }
+
 
 @dataclass(frozen=True, slots=True)
 class ReviewBinding:

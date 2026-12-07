@@ -31,9 +31,10 @@ from .feishu_card import (
     render_guardian_alert_card, render_market_summary_card, render_opportunity_candidate,
     with_review_buttons, with_unified_review_buttons,
 )
-from .feishu_payload import interactive_request, request_bytes
+from .feishu_payload import interactive_request, patch_card_request, request_bytes
 from .trade_cards import DEFAULT_TRADE_MODE, TRADE_CARD_TYPES, normalize_trade_mode
-from .hermes_runs_client import FEISHU_CREDENTIAL_NAME, scoped_credential
+from .hermes_adapter import OPEN_ID, FeishuOrigin, authorize
+from .hermes_runs_client import FEISHU_ACTION_KEY, FEISHU_CREDENTIAL_NAME, scoped_credential
 from .market_summary_view import SUMMARY_CADENCE_MS, MarketSummaryViewV1
 from .outbox import (
     CardUpdateKey,
@@ -56,7 +57,34 @@ MESSAGES_PATH = "/open-apis/im/v1/messages"
 NATIVE_CARD_UPDATE_VERIFICATION_STATUS = "NOT_VERIFIED"
 NATIVE_CARD_UPDATE_DEFAULT_ENABLED = False
 PROPOSED_MESSAGE_UPDATE_PATH_TEMPLATE = "/open-apis/im/v1/messages/{message_id}"
+FEISHU_PATCH_MESSAGE_ID = re.compile(r"om_[A-Za-z0-9_.:-]{1,197}")
+FEISHU_PATCH_MAX_AGE_MS = 14 * 86_400_000
 RECEIVER_TYPES = {"open_id", "chat_id", "user_id"}
+
+
+OFFICIAL_FEISHU_PATCH_API_CONTRACT_V1 = {
+    "schema": "QUANT_FEISHU_PATCH_API_CONTRACT_V1",
+    "docs_verification_status": "DOCS_VERIFIED_LIVE_UNVERIFIED",
+    "live_verification_status": NATIVE_CARD_UPDATE_VERIFICATION_STATUS,
+    "default_enabled": NATIVE_CARD_UPDATE_DEFAULT_ENABLED,
+    "method": "PATCH",
+    "path_template": PROPOSED_MESSAGE_UPDATE_PATH_TEMPLATE,
+    "official_docs_urls": (
+        "https://open.feishu.cn/document/server-docs/im-v1/message-card/patch",
+        "https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/patch",
+        "https://open.larksuite.com/document/server-docs/im-v1/message-card/patch",
+    ),
+    "required_headers": ("Authorization", "Content-Type"),
+    "request_body_keys": ("content",),
+    "requires_update_multi": True,
+    "max_body_bytes": 30_000,
+    "max_elements": 200,
+    "max_message_age_days": 14,
+    "single_message_qps_limit": 5,
+    "required_scopes_any_of": ("im:message", "im:message:send_as_bot", "im:message:update"),
+    "supported_message_id_prefix": "om_",
+    "unsupported_message_id_prefixes": ("bm_",),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,9 +128,12 @@ class FeishuConfig:
     base_url: str = DEFAULT_BASE_URL
     native_radar_cards: bool = False
     native_guardian_alerts: bool = False
+    enable_native_card_update: bool = False
 
     def __post_init__(self):
-        if type(self.native_radar_cards) is not bool or type(self.native_guardian_alerts) is not bool:
+        if (type(self.native_radar_cards) is not bool
+                or type(self.native_guardian_alerts) is not bool
+                or type(self.enable_native_card_update) is not bool):
             raise BridgeError("FEISHU_CONFIG_INVALID")
 
     @classmethod
@@ -125,7 +156,7 @@ class FeishuConfig:
         except SourceBlocked:
             raise BridgeError("FEISHU_CONFIG_INVALID") from None
         required = {"app_id", "app_secret", "receive_id", "receive_id_type"}
-        flags = {"native_radar_cards", "native_guardian_alerts"}
+        flags = {"native_radar_cards", "native_guardian_alerts", "enable_native_card_update"}
         if (type(data) is not dict or not required <= data.keys() <= required | {"base_url"} | flags
                 or not all(isinstance(data[key], str) for key in data.keys() - flags)
                 or not IDENTIFIER.fullmatch(data["app_id"]) or not IDENTIFIER.fullmatch(data["receive_id"])
@@ -147,12 +178,20 @@ def tls_context():
 
 
 def post_json(host, port, context, path, body, *, token=None):
+    return _request_json("POST", host, port, context, path, body, token=token)
+
+
+def patch_json(host, port, context, path, body, *, token=None):
+    return _request_json("PATCH", host, port, context, path, body, token=token)
+
+
+def _request_json(method, host, port, context, path, body, *, token=None):
     headers = {"Content-Type": "application/json; charset=utf-8", "Accept": "application/json"}
     if token is not None:
         headers["Authorization"] = "Bearer " + token
     connection = http.client.HTTPSConnection(host, port=port, timeout=REQUEST_TIMEOUT, context=context)
     try:
-        connection.request("POST", path, request_bytes(body), headers)
+        connection.request(method, path, request_bytes(body), headers)
         with connection.getresponse() as response:
             status = response.status
             if status != 200:
@@ -168,6 +207,131 @@ def post_json(host, port, context, path, body, *, token=None):
         with suppress(OSError):
             connection.close()
     return None, {}
+
+
+def build_feishu_patch_transport(
+    *,
+    http_request=None,
+    token_provider=None,
+    clock_ms=None,
+    original_created_ms_lookup=None,
+    require_config_flag: bool = True,
+):
+    """Build a default-off Feishu PATCH /open-apis/im/v1/messages/{message_id} adapter seam.
+
+    Uses injected HTTP, token provider, and clock abstractions so offline tests never
+    issue real network requests or read live tokens.
+    """
+    if clock_ms is not None and not callable(clock_ms):
+        raise BridgeError("CARD_UPDATE_TRANSPORT_INVALID")
+    if token_provider is not None and not callable(token_provider):
+        raise BridgeError("CARD_UPDATE_TRANSPORT_INVALID")
+    if http_request is not None and not callable(http_request):
+        raise BridgeError("CARD_UPDATE_TRANSPORT_INVALID")
+
+    def _default_token(config: FeishuConfig) -> str:
+        host, port = endpoint(config.base_url)
+        context = tls_context()
+        _, credential = post_json(
+            host, port, context, TOKEN_PATH,
+            {"app_id": config.app_id, "app_secret": config.app_secret},
+        )
+        token = credential.get("tenant_access_token")
+        if (type(credential.get("code")) is not int or credential["code"] != 0
+                or not isinstance(token, str) or not TOKEN.fullmatch(token)):
+            raise BridgeError("FEISHU_TOKEN_FAILED")
+        return token
+
+    def _default_http(method, path, headers, body_bytes, timeout_s, config):
+        host, port = endpoint(config.base_url)
+        context = tls_context()
+        token = headers["Authorization"].removeprefix("Bearer ")
+        return patch_json(host, port, context, path, json_body(body_bytes), token=token)
+
+    def transport(original_message_id: str, rendered_card: dict, update_key: CardUpdateKey, config: FeishuConfig):
+        if type(config) is not FeishuConfig:
+            raise BridgeError("FEISHU_CONFIG_INVALID")
+        if require_config_flag and config.enable_native_card_update is not True:
+            raise BridgeError("CARD_UPDATE_DEFAULT_OFF_NOT_VERIFIED")
+        if (type(original_message_id) is not str
+                or FEISHU_PATCH_MESSAGE_ID.fullmatch(original_message_id) is None
+                or update_key.original_message_id != original_message_id
+                or not hmac.compare_digest(update_key.receive_id, config.receive_id)):
+            raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        if original_created_ms_lookup is not None:
+            created_ms = original_created_ms_lookup(original_message_id)
+            if created_ms is not None:
+                now = clock_ms() if clock_ms is not None else time.time_ns() // 1_000_000
+                if not positive_timestamp(created_ms) or not 0 <= now - created_ms <= FEISHU_PATCH_MAX_AGE_MS:
+                    raise BridgeError("CARD_UPDATE_MESSAGE_EXPIRED_14D")
+        try:
+            body = patch_card_request(rendered_card)
+            body_bytes = request_bytes(body)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from None
+        token = (token_provider(config) if token_provider is not None else _default_token(config))
+        if (not isinstance(token, str) or not TOKEN.fullmatch(token)
+                or config.app_secret in token):
+            raise BridgeError("FEISHU_TOKEN_FAILED")
+        path = PROPOSED_MESSAGE_UPDATE_PATH_TEMPLATE.format(message_id=original_message_id)
+        headers = {
+            "Authorization": "Bearer " + token,
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "application/json",
+        }
+        try:
+            if http_request is not None:
+                status, outcome = http_request("PATCH", path, headers, body_bytes, REQUEST_TIMEOUT)
+            else:
+                status, outcome = _default_http("PATCH", path, headers, body_bytes, REQUEST_TIMEOUT, config)
+        except Exception:
+            return None, {}
+        if type(status) is not int or type(outcome) is not dict:
+            return None, {}
+        if status == 200 and type(outcome.get("code")) is int:
+            return 200, outcome
+        if status in {400, 401, 403, 404}:
+            return status, outcome
+        # 429 / 5xx / malformed JSON / unexpected status are ambiguous -> UNKNOWN_UPDATE.
+        return None, {}
+
+    return transport
+
+
+def resolve_client05_sender_credentials(
+    callback_config,
+    *,
+    approved_destination: str,
+    credentials_directory: str | Path | None,
+):
+    """Resolve explicit default-off CLIENT05 callback credentials for Radar senders.
+
+    Renderer opt-in alone never activates interactive controls. Requires:
+    - explicit boolean `enabled: True`
+    - protected `pairing_policy` file authorizing `(audience_open_id, approved_destination)`
+    - existing `FEISHU_ACTION_KEY` read via `scoped_credential` (never printed or generated).
+    """
+    if callback_config is None:
+        return None, None
+    if type(callback_config) is not dict:
+        raise BridgeError("CLIENT05_CALLBACK_CONFIG_INVALID")
+    allowed = {"enabled", "pairing_policy", "audience_open_id"}
+    if "enabled" not in callback_config or not callback_config.keys() <= allowed or type(callback_config["enabled"]) is not bool:
+        raise BridgeError("CLIENT05_CALLBACK_CONFIG_INVALID")
+    if callback_config["enabled"] is False:
+        return None, None
+    if callback_config.keys() != allowed:
+        raise BridgeError("CLIENT05_CALLBACK_CONFIG_INVALID")
+    audience = callback_config["audience_open_id"]
+    policy_path = callback_config["pairing_policy"]
+    if (type(audience) is not str or OPEN_ID.fullmatch(audience) is None
+            or type(policy_path) is not str or not policy_path.startswith("/")
+            or type(approved_destination) is not str or not IDENTIFIER.fullmatch(approved_destination)
+            or not credentials_directory):
+        raise BridgeError("CLIENT05_CALLBACK_CONFIG_INVALID")
+    authorize(FeishuOrigin(audience, approved_destination, "om_sender_pair_check", 1), Path(policy_path))
+    signing_key = scoped_credential(Path(credentials_directory), FEISHU_ACTION_KEY)
+    return audience, signing_key
 
 
 def require_deliverable(facade, card, *, radar_v2=False):
