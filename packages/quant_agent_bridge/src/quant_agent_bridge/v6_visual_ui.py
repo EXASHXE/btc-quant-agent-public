@@ -5,6 +5,8 @@ changes strategy qualification, market evidence, account state, or action policy
 """
 from __future__ import annotations
 
+from copy import deepcopy
+
 from . import native_card_ui as ui
 from .feishu_card import _v4_md
 
@@ -12,15 +14,47 @@ from .feishu_card import _v4_md
 def header(title: str, subtitle: str | None = None, *, icon: str = "market",
            status: tuple[str, str] | None = None, template: str = "blue") -> dict:
     result = ui.header(title, subtitle, template=template, icon=icon, status=status)
-    result["padding"] = "12px 14px"
+    result.pop("padding", None)
     return result
 
 
 def card(title: dict, elements: list[dict]) -> dict:
     """Create the V6 spacing and color shell around native, schema-validated elements."""
     result = ui.native_card(title, elements)
-    result["body"]["padding"] = "10px 14px"
     result["body"]["vertical_spacing"] = "8px"
+    return finalize_native_card(result)
+
+
+def finalize_native_card(card: dict) -> dict:
+    """Finalize V6 payloads using the padding fallback proven in native preflight.
+
+    Keep column spacing and financial content intact. Re-register semantic
+    colors after any decoration so send and callback payloads share one policy.
+    """
+    result = deepcopy(card)
+    result["header"].pop("padding", None)
+    result["body"]["padding"] = "10px 14px 10px 14px"
+
+    def visit(node):
+        if isinstance(node, dict):
+            if node.get("tag") == "collapsible_panel":
+                node.pop("padding", None)
+                if isinstance(node.get("header"), dict):
+                    node["header"].pop("padding", None)
+            for key, value in node.items():
+                if key != "behaviors":
+                    visit(value)
+        elif isinstance(node, list):
+            for value in node:
+                visit(value)
+
+    visit(result)
+    used = set()
+    ui._used_colors(result, used)
+    palette = result.setdefault("config", {}).setdefault("style", {}).setdefault("color", {})
+    for token, light, dark in ui._PALETTE.values():
+        if token in used:
+            palette[token] = {"light_mode": light, "dark_mode": dark}
     return result
 
 

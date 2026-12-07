@@ -37,8 +37,8 @@ def test_v6_overview_uses_adaptive_terminal_hierarchy_and_native_shell():
 
     assert card["schema"] == "2.0"
     assert card["header"]["title"]["content"] == "QUANT · 市场全景"
-    assert card["header"]["padding"] == "12px 14px"
-    assert card["body"]["padding"] == "10px 14px"
+    assert "padding" not in card["header"]
+    assert card["body"]["padding"] == "10px 14px 10px 14px"
     assert "市场体制" in text
     assert "策略机会矩阵" in text
     assert "B2_TREND_SETUP_V1" in text
@@ -57,7 +57,7 @@ def test_v6_opportunity_card_surfaces_plan_risk_and_target_kpis():
     text = _text(card)
 
     assert card["header"]["title"]["content"].endswith("做多")
-    assert card["header"]["padding"] == "12px 14px"
+    assert "padding" not in card["header"]
     assert "计划入场区间" in text
     assert "标记价" in text
     assert "硬止损" in text
@@ -135,3 +135,25 @@ def test_v6_all_gallery_cards_have_no_plain_text_markup_leaks(tmp_path):
     assert not leaks, leaks
     risk = cards["risk_center_partial"]
     assert "单笔风险预算" in _text(risk) and "组合总风险预算" in _text(risk)
+
+def test_v6_native_finalize_preserves_columns_and_repairs_late_palette():
+    from copy import deepcopy
+
+    original = v6.ui.native_card(v6.ui.header("native"), [
+        v6.ui.panel("详情", "detail", v6.caption("detail"), icon="audit"),
+        v6.metrics(v6.metric("KPI", "1")),
+    ])
+    original["body"]["elements"].append(v6.callout("late warning", "warn"))
+    before = deepcopy(original)
+    normalized = v6.finalize_native_card(original)
+    assert original == before
+    assert "padding" not in normalized["header"]
+    assert normalized["body"]["padding"] == "10px 14px 10px 14px"
+    panel = normalized["body"]["elements"][0]
+    assert "padding" not in panel and "padding" not in panel["header"]
+    assert normalized["body"]["elements"][1] == before["body"]["elements"][1]
+    used = set()
+    v6.ui._used_colors(normalized, used)
+    assert used <= set(normalized["config"]["style"]["color"])
+    assert v6.finalize_native_card(normalized) == normalized
+    assert native_payload_within_limits(normalized)
