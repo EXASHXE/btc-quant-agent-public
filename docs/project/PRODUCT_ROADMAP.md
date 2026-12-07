@@ -287,3 +287,9 @@ FLOW_VOL_TREND_V1 is the next candidate because it passed the pre-cut L1 data/ca
 Use [Project state](PROJECT_STATE.md) Section 30 and [Active queue](ACTIVE_QUEUE.md) Section 16 for observed status and evidence. Existing Sol product work should reuse the V6 offline receipt and six reported simulated sends. The next decision is native behavior: verify real interaction, same-card updates, first-viewport decision details and the joined Hermes trace. Keep the Owner release boundary separate from the temporary test. No additional broad redesign is inferred.
 
 Neon leads science and the new Sol reviews it. FLOW is no longer awaiting a first empirical run: the Trial #30 Worker reported L2_FAIL, and the independent disposition is pending. Take the existing Crowding preparation through scoped independent QA, not automatic empirical enrollment. Prior failed variants, Frozen B2, Holdout controls and the no-publication/no-promotion distinction are unchanged. Pursue product, OPS and science in parallel when dependencies permit.
+
+## 20. Evening milestone delta — 2026-12-07
+
+Continue the existing V6 UI lane with secure native acceptance; offline visual remediation does not establish provider compatibility or production readiness. Keep same-card update, human callback, real phone rendering and the OPS verified AI path as distinct checks.
+
+The current FLOW variant is closed. Crowding cleared its preregistered L2 gates against a price-only comparator and is the next proposed prospective shadow candidate, not an approved Router selection or replacement for Frozen B2. Keep the candidate frozen and do not rerun Trial #31 to tune it. Treat any other orthogonal strategy or Router design as planning until separately authorized. [Queue](ACTIVE_QUEUE.md) Section 17 and [State](PROJECT_STATE.md) Section 31 are current.

@@ -12,7 +12,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT opt-in. The
 
 ## 2. Current checkpoint
 
-Documentation checkpoint 2026-12-07 07:49 UTC. Last documented installed baseline fae80a2 v1.5.1; OPS-01 qualification remains open. V6 delta 57ff2ef accepted offline; six simulated sends reported, real callback unverified. FLOW Trial #30 delivered Worker L2_FAIL / NO_STRATEGY_CHANGE, independent review pending, working ledger M=30. Crowding prep is zero-trial and pending review. B2 frozen; Holdout locked; trade disabled.
+Evening checkpoint 2026-12-07. Main fae80a2 unchanged; OPS-01 qualification open. V6 visual 5d9ad7c8 independently accepted offline; dfca8afd author-side partial, live acceptance blocked. FLOW Trial #30 independently closed L2_FAIL; Crowding Trial #31 accepted L2_PASS against price-only control and is a prospective shadow candidate only. M=31, DSR unavailable. B2 frozen; Holdout locked; trading disabled.
 
 ## 3. Your role
 
@@ -54,4 +54,4 @@ Your next task is determined only by the Owner and ACTIVE_QUEUE. Do not infer au
 
 ## 7. Current plan and R4.3
 
-Read PROJECT_STATE Section 30, ACTIVE_QUEUE Section 16 and PRODUCT_ROADMAP Section 19. Existing Sol owns V6 product and native tests; new Sol owns independent science QA. Use the sealed V6 and FLOW receipts; verify the real click, same-card AI update and OPS qualification separately. Review Trial #30 and Crowding prep, and retain the Wave B residual evidence review. No duplicate dispatch, prospective grant, strategy promotion or release inferred.
+Read PROJECT_STATE Section 31, ACTIVE_QUEUE Section 17 and PRODUCT_ROADMAP Section 20. Existing Sol owns product/UI; new Sol owns independent science QA. Reuse the #30, #31 and V6 receipts; reconcile native acceptance and the AI-to-card trace separately. Plan prospective Crowding shadow and preserve Wave B residual evidence review; no duplicate dispatch, promotion, new trial or release inferred.

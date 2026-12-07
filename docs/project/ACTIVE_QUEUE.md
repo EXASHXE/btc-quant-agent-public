@@ -1,8 +1,8 @@
 # QUANT v1.0 — Active Queue
 
 **Last runtime snapshot:** 2026-12-06 10:04-10:07 UTC
-**Planning/source-worktree overlay:** 2026-12-07 07:49 UTC; T3, evidence and controller checkpoints reconciled.
-**Queue status:** Section 16 controls current routing; Section 15 retains the previous snapshot. See PROJECT_STATE Section 30 for the evidence boundary.
+**Planning/source-worktree overlay:** 2026-12-07 evening sync; see Section 17.
+**Queue status:** Section 17 controls current routing. Sections 15-16 retain historical checkpoints. See PROJECT_STATE Section 31.
 
 This is the only live task queue. Project status remains in [PROJECT_STATE.md](PROJECT_STATE.md).
 
@@ -303,3 +303,15 @@ Supersedes Section 15 only for changed rows. [Project state](PROJECT_STATE.md) S
 | P1 | `PKG-V15-CROWDING-EXHAUSTION-PREP-20261207` | AGY-A Neon High / new Sol WEB | `64bfe11` COMPLETED offline preparation; independent QA pending. No outcome grant. |
 
 Existing Sol owns product/UI; Neon leads research and new Sol owns independent science QA. Preserve prior Wave B residual certification and deferred H4/TRADE rows. No duplicate dispatch or new authority.
+
+## 17. Current queue delta — 2026-12-07 evening
+
+| Priority | Lane | Disposition and next valid step |
+|---|---|---|
+| P0 | V6 UI, existing Sol product / Neon independent QA | Visual remediation `5d9ad7c8` ACCEPTED_OFFLINE. Native candidate `dfca8afd` author-side PARTIAL; live acceptance blocked, allowance unused. Review delta and use a supported secure test setup; verify exact-candidate card send, callback, same-card PATCH, and device rendering separately. No production deployment. |
+| P0 | OPS-01, joint | Qualification open. Keep version-aware counts and seek a joined native AI-to-card trace; do not treat deterministic delivery as AI success. |
+| P1 | FLOW Trial #30, Neon science / new Sol QA | Independently ACCEPTED_OFFLINE / L2_FAIL / NO_STRATEGY_CHANGE. Close this tested variant; no repeat or control promotion. |
+| P1 | Crowding Trial #31, Neon science / new Sol QA | Independently ACCEPTED_OFFLINE / L2_PASS. Next science proposal is prospective Stage 2B shadow with the frozen candidate; not production promotion or current execution authority. |
+| P1 | Wave B residual certification | Keep open separately until blind-evidence/counter provenance is independently certified. |
+
+The rank order within science and the product/science role split are preserved. See [Project state](PROJECT_STATE.md) for exact evidence boundaries.

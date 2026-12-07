@@ -145,3 +145,12 @@ Latest sealed N3 handoff reports M_global=29 and DSR_INCREMENT=+10 from 19; ledg
 | FLOW readiness `dd19c1b` | `PKG-V15-FLOW-STAGE2A-READINESS-20261207`; seal `800082aa...` | V2 protocol and reconciled M=29 snapshot; zero new empirical trials in prep. |
 | FLOW Trial #30 `92080ea` | `PKG-V15-FLOW-STAGE2A-TRIAL30-EMPIRICAL-20261207`; seal `641ac249...` | Completed T3 Worker delivery, L2_FAIL / NO_STRATEGY_CHANGE reported; separate working ledger M=30, independent review pending. |
 | Crowding prep `64bfe11` | `PKG-V15-CROWDING-EXHAUSTION-PREP-20261207`; seal `9476a754...` | Offline preparation, zero trials; independent QA pending. |
+
+## 2026-12-07 — Evening receipt index
+
+| Event | Evidence reference | Disposition |
+|---|---|---|
+| FLOW Trial #30 `92080eaf` | `QA-RECEIPT-SOL-WEB-TRIAL30-20261207` | ACCEPTED_OFFLINE; L2_FAIL / NO_STRATEGY_CHANGE; ledger M=30. |
+| Crowding Trial #31 `f758480b` | `QA-RECEIPT-SOL-WEB-TRIAL31`; seal `9a85b05b...` | ACCEPTED_OFFLINE / L2_PASS; ledger M=31, Stage 2B candidate only. |
+| V6 Visual remediation `5d9ad7c8` | `QA-RECEIPT-NEON-WEB-V15-V6-VISUAL-REMEDIATION-20261207`; seal `1e13b90d...` | ACCEPTED_OFFLINE; no native or release acceptance. |
+| V6 Native candidate `dfca8afd` | `QA-RECEIPT-SOL-WEB-V15-V6-NATIVE-ACCEPTANCE-20261207`; seal `58770ca9...` | Author-side PARTIAL; live acceptance blocked; prior temporary setup restored. |

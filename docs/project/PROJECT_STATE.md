@@ -1,8 +1,8 @@
 # QUANT v1.0 — Project State
 
 **Last runtime snapshot:** 2026-12-06 10:04-10:07 UTC (direct source, manifest, config, service metadata and journal counts)
-**Planning/source-worktree overlay:** 2026-12-07 07:49 UTC; local sealed evidence, T3 delivery, and controller UX checkpoint reconciled in Section 30.
-**Status:** Last documented installed baseline v1.5.1 `fae80a2`; V6 delta `57ff2ef` accepted offline and scoped simulated Feishu sends reported, with native interaction and release still open. FLOW Trial #30 delivered with Worker `L2_FAIL / NO_STRATEGY_CHANGE`, pending independent review; sealed working ledger reports M_global=30. See Section 30.
+**Planning/source-worktree overlay:** 2026-12-07 evening sync; see Section 31.
+**Status:** Last documented installed baseline v1.5.1 `fae80a2`; V6 visual remediation independently accepted offline, native acceptance remains blocked. FLOW #30 closed with no strategy change; Crowding #31 accepted at L2, prospective shadow candidate only. Counted ledger M_global=31; DSR unavailable. See Section 31.
 
 This is the single source of truth for current project status. It is not an execution grant.
 
@@ -588,3 +588,14 @@ Section 29 retains the last measured runtime/OPS sample; this checkpoint reconci
 | Science / Crowding | `64bfe11` delivered a preregistration draft, simulator/comparator and cadence audit; 10 focused and 29 cross-module passes reported, zero empirical trials. | Sol independent review; a separate Owner grant is needed for any outcome run. |
 
 Seals: Trial #30 6/6, readiness 6/6, Crowding 4/4 and V6 Sol QA 56/56 matched. T3 completion is delivery evidence, not acceptance. Wave B residual evidence certification is unchanged unless a newer independent receipt is located.
+
+## 31. Evening checkpoint — 2026-12-07
+
+Engineering main directly verified at `fae80a2`; installation and OPS metrics remain as last measured in Section 29. No strategy, production or authorization change is inferred.
+
+- **FLOW #30** (`92080eaf`): independent Sol `QA-RECEIPT-SOL-WEB-TRIAL30-20261207` accepted execution offline (28/28 synthetic tests, six sealed entries). L2_FAIL / NO_STRATEGY_CHANGE; paired MTM increment -0.054110R/day. Close tested TBI filter; do not promote the non-selectable control. Ledger 29 to 30.
+- **Crowding #31** (`f758480b`): independent Sol `QA-RECEIPT-SOL-WEB-TRIAL31` accepted offline and L2_PASS, 9/9 economic gates, 47/47 tests; CROWD-F01..03 closed. Over 546 OOS days: 84 trades, +5.6053R, +0.0667R/trade, 6.5941R marked drawdown; paired increment +0.045033R/day versus price-only control (95% CI [-0.020832, +0.104059]). This does not establish superiority over Frozen B2 or sustained alpha. Ledger 30 to 31, cumulative counted increment +12 from 19; DSR unavailable. Prospective Stage 2B shadow candidate, not started by this update.
+- **V6 UI**: Neon independently accepted visual remediation `5d9ad7c8` offline (254 tests; 40/40 seals). Author-side `dfca8afd` native delta: PARTIAL, 255 targeted tests and 37/37 seals; temporary setup blocked by a security check, no new native sends, callback or PATCH. Prior temporary setup restored per sealed receipt; no production change. Prior six simulated sends remain evidence for their earlier candidate only.
+- **OPS-01**: no new qualifying disposition or joined verifier-to-original-card trace verified. Retain version-split observations and separate Guardian capture / delivery denominators.
+
+This sync inspected sealed manifests directly and read the independent dispositions. It did not rerun QA, change the evidence or grant runtime authority. B2 frozen, Holdout locked, trade disabled.
