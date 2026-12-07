@@ -77,7 +77,7 @@ def test_long_and_short_opportunity_distinct_semantic_headers_and_full_width_ent
     short_card = _render_scenario(_illustration("SHORT"))
 
     assert long_card["header"]["template"] == "green"
-    assert short_card["header"]["template"] == "carmine"
+    assert short_card["header"]["template"] == "red"
     assert short_card["header"]["template"] != "green"
     assert long_card["header"]["icon"]["color"] == ui.color_token("gain")
     assert short_card["header"]["icon"]["color"] == ui.color_token("short")
@@ -102,6 +102,12 @@ def test_long_and_short_opportunity_distinct_semantic_headers_and_full_width_ent
         idx_first_panel = next(i for i, el in enumerate(body) if el.get("tag") == "collapsible_panel")
         idx_actions = next(i for i, el in enumerate(body) if "AI研判" in str(el) and el.get("tag") == "column_set")
         assert idx_conflict < idx_entry < idx_actions < idx_first_panel
+        compact = _text(card, expanded=False)
+        assert all(label in compact for label in ("TP1", "TP2", "TP3", "分批止盈"))
+        assert all(label in compact for label in ("50%", "30%", "20%"))
+        for target in _illustration("LONG" if expected_range.startswith("43,425") else "SHORT")["plan"]["targets"]:
+            from quant_agent_bridge.client05_cards import _price
+            assert _price(target["price"]) in compact
 
 
 @pytest.mark.parametrize(("low", "high", "mark", "stop", "tp1"), [
@@ -126,6 +132,7 @@ def test_opportunity_large_and_low_exact_price_endpoints_intact(low, high, mark,
         for el in card["body"]["elements"]
     )
     assert "计划入场区间" in compact
+    assert "TP2" not in compact and "TP3" not in compact
 
 
 def test_overview_five_symbols_compact_before_fold_and_distinguishes_missing_regime():
@@ -172,6 +179,7 @@ def test_opportunity_center_no_duplicate_counts_and_chinese_labels():
     _assert_budget(card)
     assert not list(_plain_text_leaks(card))
     compact = _text(card, expanded=False)
+    assert card["header"]["template"] == "blue"
     assert compact.count("观察 1") == 1
     assert "趋势回踩" in compact and "日内" in compact
     assert "TREND_PULLBACK" not in compact and "INTRADAY" not in compact
@@ -221,6 +229,8 @@ def test_mtf_ladder_five_clean_frames_separate_quote_and_conflict_full_states():
     _assert_budget(c_comb)
     assert not list(_plain_text_leaks(c_comb))
     compact = _text(c_comb, expanded=False)
+    assert c_comb["header"]["template"] in ("blue", "orange")
+    assert "`" not in _text(c_comb, expanded=True)
     assert "5m/Quote" not in compact
     assert "盘口" in compact and "时间未知" in compact
     # Combined tag shown once in top summary rather than repeated twice in 1D & 4H rows.
@@ -238,6 +248,7 @@ def test_mtf_ladder_five_clean_frames_separate_quote_and_conflict_full_states():
     assert v_conf.alignment_state == "CONFLICT"
     c_conf = render_mtf_regime_card(v_conf, simulation=True)
     _assert_budget(c_conf)
+    assert c_conf["header"]["template"] == "orange"
     assert "结构冲突" in _text(c_conf, expanded=False)
 
     # 3. Full aligned state (1D ABOVE_EMA + 4H UP + 1H screen + 15m confirmed + fresh quote).

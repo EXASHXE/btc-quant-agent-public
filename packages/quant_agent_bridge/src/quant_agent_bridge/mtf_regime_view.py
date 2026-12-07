@@ -774,7 +774,7 @@ def render_mtf_regime_card(
     title = v6.header(
         f"{view.symbol} · 多周期结构梯",
         subtitle=SIMULATION if is_sim else f"Frozen B2 · {cutoff_txt}",
-        template="orange" if view.source_digest_mismatch or view.is_stale or has_layer_freshness_issue else "grey",
+        template="red" if view.source_digest_mismatch else "orange" if (view.is_stale or has_layer_freshness_issue or view.alignment_state in ("CONFLICT", "PARTIAL")) else "blue",
         icon="structure", status=(align_role, align_tag),
     )
     body: list[dict] = [
@@ -837,7 +837,7 @@ def render_mtf_regime_card(
         if view.shadow_families_observed else ""
     )
     prov_lines = [
-        f"策略边界 · 唯一生效策略 `{view.strategy_id}` (Frozen B2) · S9 `{view.s9_status}`{shadow_txt} · 渲染层不做策略资格重判。",
+        f"**策略边界** · 唯一生效策略 {_t(view.strategy_id)} (Frozen B2) · S9 {_t(view.s9_status)}{shadow_txt} · 渲染层不做策略资格重判。",
         f"卡片 {_fingerprint(view.card_id)} · 发布摘要 {_fingerprint(view.source_publication_sha256)}",
         f"上下文摘要 {_fingerprint(view.context_source_sha)} · 组合口径 {_t(view.combined_regime_string or '无')}",
         f"截点毫秒 {view.bar_cutoff_ms or '缺失'} · 发布毫秒 {view.as_of_ms or '缺失'} · 车道 {view.evidence_lane}",

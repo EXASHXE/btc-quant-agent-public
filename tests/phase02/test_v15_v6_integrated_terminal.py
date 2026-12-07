@@ -729,7 +729,9 @@ def test_mtf_regime_visual_causal_facts_combined_only_and_digest_mismatch():
     assert v_full.layers[3].bar_state == "CLOSED_CONFIRMED"
     c_full = render_mtf_regime_card(v_full, action=_bind("mtf", card["card_id"], card["symbol"]))
     _assert_budget(c_full)
-    assert "Frozen B2" in _text(c_full) and "DEFAULT_OFF" in _text(c_full)
+    provenance_text = _text(c_full).replace(r"\_", "_")
+    assert "Frozen B2" in provenance_text and "DEFAULT_OFF" in provenance_text
+    assert "B2_TREND_SETUP_V1" in provenance_text and "`" not in provenance_text
 
     # 2. Combined regime string ONLY -> NEVER infers separate 1D or 4H components!
     stripped = copy.deepcopy(card)

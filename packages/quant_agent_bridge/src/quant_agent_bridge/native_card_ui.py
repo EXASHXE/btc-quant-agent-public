@@ -30,8 +30,8 @@ _PALETTE = {
     "bar_text": ("cus-13", "rgba(23,61,41,1)", "rgba(232,251,237,1)"),
     "bar_text_light_fill": ("cus-14", "rgba(23,61,41,1)", "rgba(16,39,25,1)"),
     "border": ("cus-15", "rgba(220,227,236,1)", "rgba(58,69,84,1)"),
-    "short": ("cus-16", "rgba(148,40,94,1)", "rgba(242,148,194,1)"),
-    "short_bg": ("cus-17", "rgba(252,242,247,1)", "rgba(51,32,44,1)"),
+    "short": ("cus-16", "rgba(166,46,46,1)", "rgba(241,139,133,1)"),
+    "short_bg": ("cus-17", "rgba(252,239,238,1)", "rgba(59,35,38,1)"),
 }
 _ACCENTS = {"stop": "stop_bg", "gain": "gain_bg", "warn": "warn_bg", "short": "short_bg"}
 _ICONS = {

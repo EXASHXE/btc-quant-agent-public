@@ -211,12 +211,21 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
 
     bias = view.structure_distribution.bias_label if view.valid_fact_count else "结构暂缺"
     bias_role = "gain" if "偏多" in bias else "short" if "偏空" in bias else "warn" if "震荡" in bias or "过渡" in bias else "secondary"
+    # Reserve grey for genuinely quiet, fully evaluated no-setup scans.
+    if view.source_blocked_count or view.invalid_count:
+        header_template = "orange"
+    elif view.executable_count or view.watch_count:
+        header_template = {"gain": "green", "short": "red", "warn": "orange"}.get(bias_role, "blue")
+    elif view.no_setup_count == len(symbols):
+        header_template = "grey"
+    else:
+        header_template = "blue"
     title = v6.header(
         "QUANT · 市场全景",
         f"{stamp} · {coverage}",
         icon="market",
         status=(bias_role, bias),
-        template="green" if bias_role == "gain" else "carmine" if bias_role == "short" else "orange" if bias_role == "warn" else "grey",
+        template=header_template,
     )
     body = []
     if simulation:
@@ -555,7 +564,7 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
         horizon = f"{horizon} / 持仓上限 {hold}h"
     show_direction = direction is not None and status in ("EXECUTABLE", "WATCH") and not view.is_terminal
     if status == "EXECUTABLE":
-        header_template = "green" if view.direction == "LONG" else "carmine" if view.direction == "SHORT" else "grey"
+        header_template = "green" if view.direction == "LONG" else "red" if view.direction == "SHORT" else "grey"
     else:
         header_template = {
             "WATCH": "orange", "INVALID": "red", "EXPIRED": "orange",
@@ -662,6 +671,22 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
             )
         ):
             full_fractions = ()
+        # TP1 is already the prominent tile. Show every other published
+        # target in a full-width line so prices are not squeezed into thirds.
+        body.append(v6.section("分批止盈", "allocation"))
+        secondary_lines = []
+        for target in targets:
+            if target.label == "TP1":
+                continue
+            parts = [f"**{_t(target.label)}**　{ui.colored(_price(target.price), 'gain')}"]
+            if math.verified and target.label in pair_by_label:
+                parts.append(f"{pair_by_label[target.label][1]:.2f}R")
+            if target.exit_fraction is not None:
+                parts.append(ui.fraction_label(target.exit_fraction) if full_fractions else
+                             f"来源比例 {ui.fraction_label(target.exit_fraction)}（待核实）")
+            secondary_lines.append(" · ".join(parts))
+        if secondary_lines:
+            body.append(ui.caption(HARD_BREAK.join(secondary_lines)))
         body.extend(ui.allocation_bar(full_fractions))
         rows = (
             (_t(target.label), f"**{_price(target.price)}**",

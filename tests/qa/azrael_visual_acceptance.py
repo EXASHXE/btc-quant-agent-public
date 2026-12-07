@@ -128,8 +128,9 @@ def run(out, *, upload_icons=False):
         if not all(item["mode"] == "CUSTOM_KEY_BOUND" for item in ui.icon_registry_status().values()):
             raise ValueError("ICON_BINDING_FAILED")
     cards = list(cards_for_live_visual())
+    custom_icon_counts = {name: sum(node.get("tag") == "custom_icon" for node in walk(card)) for name, card in cards}
     if upload_icons:
-        counts = {name: sum(node.get("tag") == "custom_icon" for node in walk(card)) for name, card in cards}
+        counts = custom_icon_counts
         used = {node.get("img_key") for _, card in cards for node in walk(card) if node.get("tag") == "custom_icon"}
         if used != set(icons.values()) or not all(counts[name] for name in ("market_overview", "long_opportunity", "short_opportunity", "mtf_regime_full")):
             raise ValueError("ICON_COVERAGE_FAILED")
@@ -157,7 +158,7 @@ def run(out, *, upload_icons=False):
         print(json.dumps(row), flush=True)
         if row["status"] != "PROVIDER_ACK":
             break
-    report = {"candidate": candidate, "round": out.name, "custom_icons": upload_icons, "attempts": len(rows), "provider_acks": sum(r["status"] == "PROVIDER_ACK" for r in rows),
+    report = {"candidate": candidate, "round": out.name, "custom_icons": bool(any(custom_icon_counts.values())), "icon_uploads_this_round": upload_icons, "custom_icon_counts": custom_icon_counts, "attempts": len(rows), "provider_acks": sum(r["status"] == "PROVIDER_ACK" for r in rows),
               "callback": "NOT_RUN", "patch": "NOT_RUN", "mobile_visual": "PENDING", "cases": rows}
     (out / "LIVE_VISUAL_RECEIPT.json").write_text(json.dumps(report, indent=2) + "\n")
     return 0 if report["provider_acks"] == 6 else 2
