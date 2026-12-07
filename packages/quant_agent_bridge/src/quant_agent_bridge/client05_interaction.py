@@ -261,7 +261,7 @@ class Client05Interaction:
         key = CardUpdateKey(**json.loads(row["update_key"])) if row["update_key"] else None
         if row["delivery"] == "CLAIMED":
             state = self._update_state(key) if key else "NOT_UPDATED"
-            self.workspace.delivery_result(row, "FALLBACK" if state == "NOT_UPDATED" else state)
+            self.workspace.delivery_result(row, "FALLBACK" if state in ("NOT_UPDATED", "FAILED") else state)
             return
         value = json.loads(row["action"])
         if value["surface"] != "candidate" or self.update_transport is None:
@@ -317,7 +317,7 @@ class Client05Interaction:
                 state = self._update_state(key)
             elif state == "STALE":
                 state = "FALLBACK"
-        self.workspace.delivery_result(row, "FALLBACK" if state == "NOT_UPDATED" else state)
+        self.workspace.delivery_result(row, "FALLBACK" if state in ("NOT_UPDATED", "FAILED") else state)
 
     def _update_state(self, key):
         return CardUpdateOutbox(self.interaction.facade.state).update_state(key)
@@ -664,8 +664,11 @@ class Client05Interaction:
     def _active_incident_ledger(self):
         if self.incident_ledger is not None:
             return self.incident_ledger
-        path = self.interaction.facade.state / GUARDIAN_INCIDENTS_DB
-        return GuardianIncidentLedger(path) if path.exists() else None
+        for base in (self.interaction.facade.state, self.ledger.parent):
+            path = base / GUARDIAN_INCIDENTS_DB
+            if path.exists():
+                return GuardianIncidentLedger(path)
+        return None
 
     def _risk(self, origin, value, binder):
         view_mkt = self.capture().view

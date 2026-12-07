@@ -228,6 +228,8 @@ def build_feishu_patch_transport(
         raise BridgeError("CARD_UPDATE_TRANSPORT_INVALID")
     if http_request is not None and not callable(http_request):
         raise BridgeError("CARD_UPDATE_TRANSPORT_INVALID")
+    if original_created_ms_lookup is not None and not callable(original_created_ms_lookup):
+        raise BridgeError("CARD_UPDATE_TRANSPORT_INVALID")
 
     def _default_token(config: FeishuConfig) -> str:
         host, port = endpoint(config.base_url)
@@ -260,10 +262,13 @@ def build_feishu_patch_transport(
             raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
         if original_created_ms_lookup is not None:
             created_ms = original_created_ms_lookup(original_message_id)
-            if created_ms is not None:
-                now = clock_ms() if clock_ms is not None else time.time_ns() // 1_000_000
-                if not positive_timestamp(created_ms) or not 0 <= now - created_ms <= FEISHU_PATCH_MAX_AGE_MS:
-                    raise BridgeError("CARD_UPDATE_MESSAGE_EXPIRED_14D")
+            if created_ms is None or not positive_timestamp(created_ms):
+                raise BridgeError("CARD_UPDATE_MESSAGE_AGE_UNKNOWN")
+            now = clock_ms() if clock_ms is not None else time.time_ns() // 1_000_000
+            if not positive_timestamp(now) or now < created_ms:
+                raise BridgeError("CARD_UPDATE_MESSAGE_AGE_UNKNOWN")
+            if now - created_ms > FEISHU_PATCH_MAX_AGE_MS:
+                raise BridgeError("CARD_UPDATE_MESSAGE_EXPIRED_14D")
         try:
             body = patch_card_request(rendered_card)
             body_bytes = request_bytes(body)
@@ -942,6 +947,12 @@ class FeishuSender:
 
         try:
             status, outcome = update_transport(original_message_id, rendered, update_key, config)
+        except BridgeError as exc:
+            result = update_outbox.finish(update_key, "FAILED")
+            return result | {
+                "native_update_api_status": NATIVE_CARD_UPDATE_VERIFICATION_STATUS,
+                "fallback_reason": exc.code,
+            }
         except Exception:
             status, outcome = None, {}
 
@@ -1295,6 +1306,73 @@ class FeishuSender:
         outbox = Outbox(self.facade.state)
         result = self._send_rendered(outbox, key, config, rendered, revalidate, post_claim_revalidate=revalidate)
         return {"alert_id": alert.alert_id, "status": result["status"], "delivery_status": outbox.delivery_state(key)}
+
+    def send_guardian_incident_transition(
+        self,
+        transition,
+        notification_key: str,
+        *,
+        expected_receive_id: str,
+        expected_config_sha256: str,
+        authorized,
+        clock_ms,
+    ) -> dict:
+        """Send a deterministic NO-LLM Guardian incident transition (including RECOVERY) via Outbox."""
+        from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM
+
+        from .guardian_incidents import (
+            INCIDENT_NOTIFY_REASONS,
+            IncidentTransition,
+            render_guardian_incident_card,
+        )
+
+        if (type(transition) is not IncidentTransition
+                or transition.should_notify is not True
+                or transition.notify_reason not in INCIDENT_NOTIFY_REASONS):
+            raise BridgeError("GUARDIAN_INCIDENT_TRANSITION_REQUIRED")
+        if not sha256_text(notification_key) or not sha256_text(expected_config_sha256):
+            raise BridgeError("FEISHU_CONFIG_BINDING_INVALID")
+        reason = transition.notify_reason
+        if reason == "RECOVERY":
+            if (transition.incident.state != "RECOVERED"
+                    or transition.incident.max_severity != "CRITICAL"
+                    or not positive_timestamp(transition.incident.recovered_ms)):
+                raise BridgeError("GUARDIAN_INCIDENT_TRANSITION_REQUIRED")
+            event_ms = transition.incident.recovered_ms
+        else:
+            alert = transition.alert
+            if (type(alert) is not GuardianAlertV1 or alert.severity != "CRITICAL"
+                    or alert.bypass_llm is not True or alert.delivery_label != DELIVERY_LABEL_NO_LLM):
+                raise BridgeError("CRITICAL_GUARDIAN_ALERT_REQUIRED")
+            event_ms = utc_milliseconds(alert.generated_utc)
+
+        config = FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
+        if config.receive_id != expected_receive_id or config.receive_id_type not in {"open_id", "chat_id"}:
+            raise BridgeError("FEISHU_DESTINATION_MISMATCH")
+
+        def revalidate():
+            if authorized() is not True or not 0 <= clock_ms() - event_ms < 60_000:
+                raise BridgeError("GUARDIAN_DELIVERY_NOT_AUTHORIZED")
+            FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
+
+        rendered = render_guardian_incident_card(
+            transition, include_private_levels=False, native=config.native_guardian_alerts,
+        )
+        key = DeliveryKey(f"guardian-incident:{notification_key}", config.receive_id, digest(rendered))
+        outbox = Outbox(self.facade.state)
+        result = self._send_rendered(outbox, key, config, rendered, revalidate, post_claim_revalidate=revalidate)
+        outcome = {
+            "incident_id": transition.incident.incident_id,
+            "notification_key": notification_key,
+            "trigger_reason": reason,
+            "status": result["status"],
+            "delivery_status": outbox.delivery_state(key),
+            "delivery_label": DELIVERY_LABEL_NO_LLM,
+            "bypass_llm": True,
+        }
+        if "message_id" in result:
+            outcome["message_id"] = result["message_id"]
+        return outcome
 
     def send_analysis(self, analysis_id, *, analysis_root, approve, s9_gate=None, s9_cycle_id=None):
         """Send only a persisted, still-authorized advisory with its own outbox."""

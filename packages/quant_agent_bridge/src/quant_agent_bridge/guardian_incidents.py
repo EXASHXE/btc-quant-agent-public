@@ -34,6 +34,14 @@ GUARDIAN_INCIDENTS_USER_VERSION = 1
 
 INCIDENT_STATES = frozenset({"ACTIVE", "OBSERVATION_GAP", "RECOVERED", "REOPENED"})
 OPEN_INCIDENT_STATES = frozenset({"ACTIVE", "OBSERVATION_GAP", "REOPENED"})
+INCIDENT_NOTIFY_REASONS = frozenset({
+    "INITIAL_CRITICAL",
+    "ESCALATION",
+    "MATERIAL_WORSENING",
+    "REMINDER",
+    "RECOVERY",
+    "REOPENED",
+})
 SEVERITY_RANK = {"WARNING": 1, "HIGH": 2, "CRITICAL": 3}
 PROTECTION_RISK_RANK = {
     "EXCHANGE_PROTECTED": 0,
@@ -854,3 +862,153 @@ class GuardianIncidentLedger:
             ),
             "incidents": [asdict(row) for row in incidents],
         }
+
+
+_INCIDENT_REASON_COPY = {
+    "INITIAL_CRITICAL": ("red", "stop", "首次紧急触发", "守卫首次检测到紧急风险条件。"),
+    "ESCALATION": ("red", "stop", "升级为紧急", "既有守卫事件已升级至 CRITICAL 级别。"),
+    "MATERIAL_WORSENING": ("red", "stop", "风险实质恶化", "保护状态恶化或距止损/强平距离显著收窄。"),
+    "REMINDER": ("red", "stop", "持续未恢复提醒", "紧急守卫事件仍未恢复，按有限周期提醒。"),
+    "RECOVERY": ("green", "gain", "已确认恢复", "经实时权威账户与订单快照确认，原紧急风险条件已解除。"),
+    "REOPENED": ("red", "stop", "恢复后重开", "此前已恢复的守卫条件再次出现，已建立关联新轮次事件。"),
+}
+
+
+def render_guardian_incident_card(
+    transition: IncidentTransition,
+    *,
+    include_private_levels: bool = False,
+    native: bool = False,
+) -> dict:
+    """Render a deterministic NO-LLM Guardian incident transition card (including RECOVERY).
+
+    Supports OPENED/INITIAL_CRITICAL, ESCALATED, MATERIAL_WORSENING, REMINDER,
+    RECOVERED (without requiring GuardianAlertV1), and REOPENED transitions.
+    """
+    from quant_core.position_guardian import GUARDIAN_DISCLAIMER
+
+    from .feishu_card import (
+        _GUARDIAN_COPY,
+        _GUARDIAN_PROTECTION,
+        _escape_v4_text,
+        block,
+        display,
+        utc8,
+        utc8_short,
+    )
+    from .review_privacy import redact_untrusted_text
+
+    if type(transition) is not IncidentTransition:
+        raise ValueError("GUARDIAN_INCIDENT_TRANSITION_REQUIRED")
+    if transition.should_notify is not True or transition.notify_reason not in INCIDENT_NOTIFY_REASONS:
+        raise ValueError("GUARDIAN_INCIDENT_TRANSITION_NOT_NOTIFIABLE")
+    if type(native) is not bool or type(include_private_levels) is not bool:
+        raise ValueError("GUARDIAN_RENDERER_FLAG_INVALID")
+
+    inc = transition.incident
+    reason = transition.notify_reason
+    alert = transition.alert
+    if reason == "RECOVERY":
+        if inc.state != "RECOVERED" or inc.max_severity != "CRITICAL" or not positive_timestamp(inc.recovered_ms):
+            raise ValueError("GUARDIAN_RECOVERY_TRANSITION_INVALID")
+        event_ms = inc.recovered_ms
+        event_utc = utc8(event_ms)
+    else:
+        if type(alert) is not GuardianAlertV1 or alert.severity != "CRITICAL":
+            raise ValueError("CRITICAL_GUARDIAN_ALERT_REQUIRED")
+        if alert.delivery_label != DELIVERY_LABEL_NO_LLM or alert.bypass_llm is not True:
+            raise ValueError("GUARDIAN_ALERT_MUST_BYPASS_LLM")
+        event_ms = inc.last_seen_ms
+        event_utc = alert.generated_utc
+
+    template, tone, reason_zh, summary_zh = _INCIDENT_REASON_COPY[reason]
+    sym_label = inc.symbol or "PORTFOLIO"
+    leg_label = f"{inc.position_side}/{inc.direction}"
+    scope_tag = "OFF_UNIVERSE_POSITION" if inc.is_off_universe else "PORTFOLIO_SCOPE"
+    inc_fp = inc.incident_id[:12]
+
+    if native:
+        from .native_card_ui import callout, caption, colored, header, native_card, panel
+
+        scope_zh = f"{sym_label} ({leg_label})" + ("（监控币种外）" if inc.is_off_universe else "")
+        when_txt = utc8_short(event_ms)
+        if reason == "RECOVERY":
+            next_action = "当前紧急告警已解除；如需核验可打开只读风控中心查看完整快照。"
+            status_line = (
+                f"事件轮次 #{inc.episode_seq} · 累计确认 {inc.occurrence_count} 次 · "
+                f"恢复依据 {_escape_v4_text(inc.evidence_freshness)}"
+            )
+        else:
+            kind = "MISSING_PROTECTIVE_STOP" if inc.alert_type == "UNPROTECTED_POSITION" else inc.alert_type
+            _, cause_zh, next_action = _GUARDIAN_COPY.get(
+                kind, ("状态待核", summary_zh, "请在交易所核对当前持仓与保护性订单。"),
+            )
+            summary_zh = f"{summary_zh} {cause_zh}"
+            prot_zh = _GUARDIAN_PROTECTION.get(inc.last_protection_status, inc.last_protection_status)
+            status_line = (
+                f"事件轮次 #{inc.episode_seq} · 累计确认 {inc.occurrence_count} 次 · "
+                f"提醒 {inc.reminder_count} 次 · 保护状态 {prot_zh}"
+            )
+
+        body = [
+            caption(f"{_escape_v4_text(scope_zh)} · {when_txt}"),
+            callout(f"**{reason_zh}** · {summary_zh}", tone, icon="guard"),
+            caption(status_line),
+            caption(next_action),
+            caption(colored("规则告警 · 只读 · 下单关闭 (TRADE DISABLED) · 无 AI", "secondary")),
+        ]
+        audit_rows = [
+            f"事件 ID `{inc_fp}` · 动作 `{transition.action}` · 触发 `{reason}`",
+            f"告警类型 `{inc.alert_type}` · 最高级别 `{inc.max_severity}` · 状态 `{inc.state}`",
+            f"保护状态 `{inc.last_protection_status}` · 证据 `{_escape_v4_text(inc.evidence_freshness)}`",
+            f"投递标识 `{DELIVERY_LABEL_NO_LLM}` · `{GUARDIAN_DISCLAIMER}`",
+        ]
+        if inc.reopened_from_incident_id:
+            audit_rows.append(f"关联前序事件 `{inc.reopened_from_incident_id[:12]}`")
+        if alert is not None:
+            safe_codes = "、".join(_escape_v4_text(code) for code in alert.reason_codes)
+            audit_rows.append(f"原因代码 {safe_codes or '缺失'}")
+            if include_private_levels:
+                for label, value in (
+                    ("标记价", alert.mark_price),
+                    ("强平价", alert.liquidation_price),
+                    ("手动计划止损", alert.manual_plan_stop),
+                ):
+                    if value is not None:
+                        audit_rows.append(f"{label} {display(value)}")
+        body.append(panel("事件审计（无 LLM 旁路）", "incident_audit",
+                          caption("  \n".join(audit_rows)), icon="audit"))
+        return native_card(header(f"持仓守卫 · {reason_zh}", template=template, icon="guard"), body)
+
+    lines = [
+        f"Position Guardian Incident · {DELIVERY_LABEL_NO_LLM}",
+        f"Transition: {transition.action} ({reason}) · Incident: {inc_fp} · Episode: #{inc.episode_seq}",
+        f"Alert: {inc.alert_type} · Leg: {leg_label} · Severity: {inc.current_severity}/{inc.max_severity} · Scope: {scope_tag}",
+        f"State: {inc.state} · Occurrences: {inc.occurrence_count} · Reminders: {inc.reminder_count}",
+        f"Protection status: {inc.last_protection_status} · Freshness: {redact_untrusted_text(inc.evidence_freshness)}",
+    ]
+    if reason == "RECOVERY":
+        lines.append(f"Recovered at: {event_utc} (authoritative fresh snapshot verified)")
+    else:
+        assert alert is not None
+        if include_private_levels:
+            lines.append(f"Mark price: {display(alert.mark_price)} · Liquidation price: {display(alert.liquidation_price)}")
+        lines.append(f"Reasons: {', '.join(redact_untrusted_text(code) for code in alert.reason_codes)}")
+    if inc.reopened_from_incident_id:
+        lines.append(f"Reopened from incident: {inc.reopened_from_incident_id[:12]}")
+    elements = [
+        *block(*lines),
+        {"tag": "note", "elements": [{"tag": "plain_text", "content": (
+            f"{DELIVERY_LABEL_NO_LLM} · TRADE DISABLED · {GUARDIAN_DISCLAIMER} · {event_utc}"
+        )}]},
+    ]
+    return {
+        "header": {
+            "template": template,
+            "title": {
+                "tag": "plain_text",
+                "content": f"{sym_label} · {reason} · {inc.alert_type} · {DELIVERY_LABEL_NO_LLM}",
+            },
+        },
+        "elements": elements,
+    }

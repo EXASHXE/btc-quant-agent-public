@@ -342,7 +342,7 @@ def build_risk_center_view(
                 distance_to_liquidation_pct=pstatus.distance_to_liquidation_pct,
                 source_age_ms=source_age_ms,
             ))
-    elif account_state in ("FRESH_ACTIVE", "PARTIAL", "STALE"):
+    elif account_state in ("FRESH_ACTIVE", "FRESH_FLAT", "PARTIAL", "STALE"):
         for pos in positions:
             qty = Decimal(pos.position_qty)
             if qty == 0:
@@ -369,11 +369,25 @@ def build_risk_center_view(
     if any(item.protection_status == "PROTECTION_UNKNOWN" for item in pos_items) and account_state == "FRESH_ACTIVE":
         account_state = "PARTIAL"
 
+    # Consistency guard: active account count with missing/inconsistent detailed
+    # positions must be PARTIAL/UNKNOWN, never complete FRESH_ACTIVE/FRESH_FLAT.
+    missing_position_details = 0
+    if (account is not None
+            and account.open_position_count is not None
+            and account_state not in ("UNAVAILABLE_LOCKED", "REVOKED")
+            and account.open_position_count != len(pos_items)):
+        if account_state in ("FRESH_ACTIVE", "FRESH_FLAT"):
+            account_state = "PARTIAL"
+        if account.open_position_count > len(pos_items):
+            missing_position_details = account.open_position_count - len(pos_items)
+
     prot_counter = Counter(item.protection_status for item in pos_items)
     protection_counts = {
         key: prot_counter[key]
         for key in ("EXCHANGE_PROTECTED", "PARTIAL_PROTECTION", "UNPROTECTED", "PROTECTION_UNKNOWN")
     }
+    if missing_position_details > 0:
+        protection_counts["PROTECTION_UNKNOWN"] += missing_position_details
     off_universe_count = sum(1 for item in pos_items if item.is_off_universe)
 
     # Expose portfolio metrics ONLY when validated snapshot provides them (not unavailable/revoked).
@@ -459,8 +473,17 @@ def render_risk_center(
     elif view.account_state == "FRESH_FLAT":
         body.append(ui.callout("账户快照实时有效 · 当前明确空仓（0 持仓）。", "gain", icon="guard"))
     elif view.account_state == "PARTIAL":
+        partial_bits = []
+        if view.open_position_count is not None and view.open_position_count != len(view.positions):
+            partial_bits.append(
+                f"账户持仓数（{view.open_position_count}）与持仓明细行数（{len(view.positions)}）不一致"
+            )
+        if (view.normal_orders_status, view.algo_orders_status) != ("OK", "OK"):
+            partial_bits.append(f"保护性订单可见性不完整 · 普通单 {view.normal_orders_status} / 条件单 {view.algo_orders_status}")
+        if not partial_bits:
+            partial_bits.append("部分持仓保护状态未能确认")
         body.append(ui.callout(
-            f"保护性订单可见性不完整 · 普通单 {view.normal_orders_status} / 条件单 {view.algo_orders_status} · 缺测按 PROTECTION_UNKNOWN 处理。",
+            "；".join(partial_bits) + " · 缺测按 PROTECTION_UNKNOWN 处理。",
             "warn",
             icon="guard",
         ))

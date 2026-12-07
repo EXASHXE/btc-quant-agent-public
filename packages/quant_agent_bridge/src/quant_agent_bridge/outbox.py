@@ -423,6 +423,7 @@ class CardUpdateOutbox:
                 "original_message_id": anchor["original_message_id"],
                 "receive_id": anchor["receive_id"],
                 "episode_id": anchor["episode_id"],
+                "created_ms": anchor["created_ms"],
                 "current_revision": latest["revision"] if latest else 0,
                 "candidate_id": latest["candidate_id"] if latest else None,
                 "source_publication_sha256": latest["source_publication_sha256"] if latest else None,
@@ -430,6 +431,49 @@ class CardUpdateOutbox:
                 "is_terminal": bool(latest["is_terminal"]) if latest else False,
                 "state": latest["state"] if latest else None,
             }
+
+    def anchor_created_ms(self, original_message_id: str) -> int | None:
+        """Read-only accessor for an anchored Feishu message's creation timestamp (ms)."""
+        if type(original_message_id) is not str or MESSAGE_ID.fullmatch(original_message_id) is None:
+            raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        with self._connection() as db:
+            row = db.execute(
+                "SELECT created_ms FROM card_message_anchors WHERE original_message_id=?",
+                (original_message_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            val = row["created_ms"]
+            return val if type(val) is int and val > 0 else None
+
+    @staticmethod
+    def read_anchor_created_ms(state, original_message_id: str) -> int | None:
+        """Strictly read-only lookup of anchor creation timestamp without creating or modifying DBs."""
+        if type(original_message_id) is not str or MESSAGE_ID.fullmatch(original_message_id) is None:
+            return None
+        db_path = Path(state).absolute() / CARD_UPDATES_NAME
+        if not db_path.is_file():
+            return None
+        try:
+            db = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=3)
+            try:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA trusted_schema=OFF")
+                if (db.execute("PRAGMA application_id").fetchone()[0] != CARD_UPDATES_APP_ID
+                        or db.execute("PRAGMA user_version").fetchone()[0] != 1):
+                    return None
+                row = db.execute(
+                    "SELECT created_ms FROM card_message_anchors WHERE original_message_id=?",
+                    (original_message_id,),
+                ).fetchone()
+                if row is None:
+                    return None
+                val = row["created_ms"]
+                return val if type(val) is int and val > 0 else None
+            finally:
+                db.close()
+        except (OSError, ValueError, sqlite3.Error):
+            return None
 
     def episode_latest_status(self, *, receive_id: str, episode_id: str) -> dict | None:
         """Return latest anchored message status for (receive_id, episode_id), or None."""
@@ -663,6 +707,16 @@ class CardUpdateOutbox:
                 ),
             )
         return self._format_result(key, "PROVIDER_ACK", fresh_ack=True)
+
+
+def card_update_anchor_created_ms_lookup(state):
+    """Build a strictly read-only lookup for Feishu message anchor creation timestamps (ms)."""
+    state_dir = Path(state).absolute()
+
+    def lookup(original_message_id: str) -> int | None:
+        return CardUpdateOutbox.read_anchor_created_ms(state_dir, original_message_id)
+
+    return lookup
 
 
 SUMMARY_DELIVERY_SCHEMA = (

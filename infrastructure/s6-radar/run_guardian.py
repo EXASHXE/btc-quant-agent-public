@@ -30,6 +30,7 @@ _DELIVERY_BRIDGE_CODES = (
     "CRITICAL_GUARDIAN_ALERT_REQUIRED", "FEISHU_CONFIG_BINDING_CHANGED", "FEISHU_CONFIG_BINDING_INVALID",
     "FEISHU_CONFIG_INVALID", "FEISHU_CONFIG_PERMISSIONS", "FEISHU_CONFIG_UNAVAILABLE",
     "FEISHU_DESTINATION_MISMATCH", "FEISHU_TOKEN_FAILED", "GUARDIAN_DELIVERY_NOT_AUTHORIZED",
+    "GUARDIAN_INCIDENT_TRANSITION_REQUIRED",
     "OUTBOX_WRONG_SCHEMA", "OUTBOX_ATTEMPT_NOT_OPEN", "OUTBOX_ACK_INVALID",
 )
 
@@ -98,13 +99,14 @@ def run_guardian(*, enabled=False, state=None, policy=None, clock=None, authoriz
             if account_scope_digest is not None
             else sanitized_account_scope_digest(f"layer2:{getattr(approval, 'approval_id', 'default')}")
         )
-        ledger = GuardianIncidentLedger(state)
-        transitions = ledger.ingest_report(findings, account_scope_digest=scope, now_ms=now_ms)
+        incident_ledger = GuardianIncidentLedger(state)
+        transitions = incident_ledger.ingest_report(findings, account_scope_digest=scope, now_ms=now_ms)
         for tr in transitions:
             if not tr.should_notify:
                 deliveries.append({
                     "incident_id": tr.incident.incident_id,
                     "alert_id": tr.alert.alert_id if tr.alert else tr.incident.last_alert_id,
+                    "action": tr.action,
                     "status": "SUPPRESSED_ACTIVE_DEDUP",
                     "delivery_status": "NOT_NEEDED",
                 })
@@ -112,6 +114,8 @@ def run_guardian(*, enabled=False, state=None, policy=None, clock=None, authoriz
             outcome = {
                 "incident_id": tr.incident.incident_id,
                 "alert_id": tr.alert.alert_id if tr.alert else tr.incident.last_alert_id,
+                "action": tr.action,
+                "trigger_reason": tr.notify_reason,
                 "status": "NOT_SENT",
                 "delivery_status": "NOT_SENT",
             }
@@ -121,7 +125,12 @@ def run_guardian(*, enabled=False, state=None, policy=None, clock=None, authoriz
                         if incident_sink is not None:
                             return incident_sink(transition, nkey, authorized=current_authority)
                         return sink(transition.alert, authorized=current_authority)
-                    outcome = ledger.dispatch_notification(tr, sender=_dispatch, now_ms=now_ms)
+                    dispatched = incident_ledger.dispatch_notification(tr, sender=_dispatch, now_ms=now_ms)
+                    outcome = {
+                        "alert_id": tr.alert.alert_id if tr.alert else tr.incident.last_alert_id,
+                        "action": tr.action,
+                        **dispatched,
+                    }
             except (OSError, ValueError, sqlite3.Error) as exc:
                 error_code, error_class = _delivery_error(exc)
                 outcome.update(delivery_error_code=error_code, delivery_error_class=error_class)
@@ -177,8 +186,19 @@ def main(argv=None):
                 authorized=authorized, clock_ms=lambda: clock.sample().wall_ms,
             )
 
+        def incident_sink(transition, notification_key, *, authorized):
+            return sender.send_guardian_incident_transition(
+                transition,
+                notification_key,
+                expected_receive_id=config["receive_id"],
+                expected_config_sha256=config["feishu_config_sha256"],
+                authorized=authorized,
+                clock_ms=lambda: clock.sample().wall_ms,
+            )
+
         result = run_guardian(enabled=True, state=state, policy=policy, clock=clock,
-                              authorize=authorized, sink=sink, enable_incident_lifecycle=enable_lifecycle)
+                              authorize=authorized, sink=sink, enable_incident_lifecycle=enable_lifecycle,
+                              incident_sink=incident_sink)
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(json.dumps({"status": "GUARDIAN_BLOCKED", "reason": getattr(exc, "code", type(exc).__name__)}))
         return 1

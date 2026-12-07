@@ -11,6 +11,7 @@ import sqlite3
 import ssl
 import time
 
+from quant_agent_bridge.account_context_provider import readonly_risk_center_provider
 from quant_agent_bridge.cli import product_facade
 from quant_agent_bridge.client05_interaction import Client05Interaction
 from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
@@ -24,10 +25,12 @@ from quant_agent_bridge.hermes_runs_client import (
 )
 from quant_agent_bridge.manual_journal import JOURNAL_DB_NAME
 from quant_agent_bridge.opportunity_watchlist import WATCHLIST_DB
+from quant_agent_bridge.outbox import card_update_anchor_created_ms_lookup
 from quant_agent_bridge.read_projection import PrivateReadProjectionV1
 from quant_agent_bridge.trade_memory import TRADE_MEMORY_DB
 from quant_core.exchange_history import EXCHANGE_HISTORY_DB
 from quant_core.radar_runtime import radar_state_path
+from quant_transport.clock import SystemClock
 from quant_transport.http_entity import json_body
 from quant_transport.layer2 import Layer2Policy
 from quant_transport.routes import require
@@ -150,6 +153,16 @@ def main(argv=None):
         require(type(enable_v6_terminal) is bool and (not enable_v6_terminal or enable_workspace),
                 "FEISHU_GATEWAY_CONFIG")
         require("client05_advisory" not in config or enable_client05, "FEISHU_GATEWAY_CONFIG")
+        port, recipient = config["port"], config["recipient_open_id"]
+        require(type(port) is int and 1024 <= port <= 65535 and type(recipient) is str and OPEN_ID.fullmatch(recipient),
+                "FEISHU_GATEWAY_CONFIG")
+        state = absolute_path(config["state"])
+        radar = absolute_path(config["radar_state"]) if "radar_state" in config else radar_state_path(state)
+        policy = Layer2Policy.parse(config["layer2"])
+        clock = SystemClock()
+        def clock_ms():
+            return clock.sample().wall_ms
+
         update_cfg = config.get("feishu_card_update")
         update_transport = update_config_path = update_config_sha256 = None
         if update_cfg is not None:
@@ -161,22 +174,19 @@ def main(argv=None):
                 update_config_sha256 = update_cfg["feishu_config_sha256"]
                 require(isinstance(update_config_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", update_config_sha256) is not None,
                         "FEISHU_GATEWAY_CONFIG")
-                update_transport = build_feishu_patch_transport(clock_ms=lambda: time.time_ns() // 1_000_000)
+                update_transport = build_feishu_patch_transport(
+                    clock_ms=clock_ms,
+                    original_created_ms_lookup=card_update_anchor_created_ms_lookup(state),
+                )
             else:
                 fields(update_cfg, "enabled", "FEISHU_GATEWAY_CONFIG")
-        port, recipient = config["port"], config["recipient_open_id"]
-        require(type(port) is int and 1024 <= port <= 65535 and type(recipient) is str and OPEN_ID.fullmatch(recipient),
-                "FEISHU_GATEWAY_CONFIG")
-        state = absolute_path(config["state"])
-        radar = absolute_path(config["radar_state"]) if "radar_state" in config else radar_state_path(state)
-        policy = Layer2Policy.parse(config["layer2"])
         credentials = absolute_path(os.environ.get("CREDENTIALS_DIRECTORY", ""))
         facade = product_facade(state)
         projection = PrivateReadProjectionV1(
             authorized_recipient=recipient, account_cache_path=radar / "account_context.sqlite",
             exchange_history_path=radar / EXCHANGE_HISTORY_DB, manual_journal_path=radar / JOURNAL_DB_NAME,
             watchlist_path=radar / WATCHLIST_DB, scorecard_path=radar / "prospective_scorecard.sqlite",
-            trade_memory_path=radar / TRADE_MEMORY_DB, layer2_policy=policy,
+            trade_memory_path=radar / TRADE_MEMORY_DB, layer2_policy=policy, clock=clock,
         )
         interaction = FeishuInteraction(
             policy=absolute_path(config["pairing_policy"]), facade=facade, watchlist=projection.watchlist,
@@ -185,9 +195,6 @@ def main(argv=None):
         )
         def authorized():
             return protected_config_current(config_path, raw, policy)
-
-        def clock_ms():
-            return time.time_ns() // 1_000_000
 
         client05 = None
         if enable_client05:
@@ -204,10 +211,17 @@ def main(argv=None):
                 )
                 candidate_backend = hermes_loopback_advisory_backend(credentials, ai["provider"])
                 market_backend = hermes_market_review_backend(credentials, ai["provider"])
+            risk_provider = readonly_risk_center_provider(
+                radar / "account_context.sqlite",
+                policy,
+                clock=clock,
+                authorized=authorized,
+            )
             client05 = Client05Interaction(
                 interaction, clock_ms=clock_ms, policy=advisory_policy, ledger=radar / "client05_reviews.sqlite",
                 candidate_backend=candidate_backend, market_backend=market_backend, authorized=authorized,
                 enable_workspace=enable_workspace, enable_v6_terminal=enable_v6_terminal,
+                risk_provider=risk_provider,
                 update_transport=update_transport, update_config_path=update_config_path,
                 update_config_sha256=update_config_sha256,
             )
