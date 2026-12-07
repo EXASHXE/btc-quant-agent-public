@@ -1,8 +1,8 @@
 # QUANT v1.0 — Project State
 
 **Last runtime snapshot:** 2026-12-06 10:04-10:07 UTC (direct source, manifest, config, service metadata and journal counts)
-**Planning/source-worktree overlay:** 2026-12-06; latest Worker evidence and T3 status reconciled.
-**Status:** v1.5.1 fae80a2 installed; native completion verified by release evidence but advisory rejected; CLIENT-05 and Wave B pending QA; M_global=20. Sections 27-28 are current: measured snapshot and latest Owner routing.
+**Planning/source-worktree overlay:** 2026-12-07; latest Worker evidence, Sol double-delivery QA findings, and Section 29 status reconciled.
+**Status:** v1.5.1 fae80a2 installed; native completion verified by release evidence but advisory rejected; OPS-01 observation elapsed (open qualification), V6 Decision Terminal pending QA, and scientific mainline at M_global=29 (cumulative DSR_INCREMENT=+10 from M=19; sealed SQLite snapshot at M=20 pending Trial Ledger V2 catch-up before Trial #30). Section 29 is current.
 
 This is the single source of truth for current project status. It is not an execution grant.
 
