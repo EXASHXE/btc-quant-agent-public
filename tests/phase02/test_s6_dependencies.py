@@ -105,6 +105,14 @@ CLIENT07_BRIDGE_SHA256 = {
     "outbox.py": "8402ed9668bf27f551d1b73ed996e0257bac13a9e9dbc79fe1887924eaa4b5fa",
     "opportunity_watchlist.py": "eb7563c80195e935ace186da6959c994385b2e0a799c0326c4548a1c3b9c57a3",
 }
+# V6 integrated terminal (CLIENT-07B..10) additive overrides. Historical release hashes stay pinned.
+V15_V6_CLIENT07B_10_BRIDGE_SHA256 = {
+    "feishu_sender.py": "25015772f25fdb41362ec355c9d207743a641d994d09072d03ab728a4109c512",
+    "opportunity_watchlist.py": "7ef2439695317056dbe45d26e746f2d5bc938e19fd5a71ff4cd64f7d81de0e18",
+}
+V15_V6_CLIENT07B_10_SOURCE_SHA256 = {
+    "infrastructure/s6-radar/run_radar.py": "11f7451de2ba5c91844301b98b4f6dedb0d49142c54262cdb44113bdc5567a7c",
+}
 V12_P0_PREFLIGHT_SHA256 = "40d8a6667397c8547b8dbc256e39285e67306468d71995f979e4a55c9581c110"
 
 V13_W2_SOURCE_SHA256 = {
@@ -277,7 +285,7 @@ def test_reviewed_v12_source_pins():
     bridge = PACKAGES_DIR / "quant_agent_bridge" / "src" / "quant_agent_bridge"
     current_bridge_pins = (
         V12_P0_BRIDGE_SHA256 | {"feishu_card.py": V152_CLIENT05_FEISHU_CARD_SHA256} | CLIENT06C_BRIDGE_SHA256
-        | CLIENT07_BRIDGE_SHA256
+        | CLIENT07_BRIDGE_SHA256 | V15_V6_CLIENT07B_10_BRIDGE_SHA256
     )
     for filename, expected_sha in current_bridge_pins.items():
         assert _sha256_file(bridge / filename) == expected_sha, f"Reviewed Bridge source drift: {filename}"
@@ -292,7 +300,8 @@ def test_v13_w1_core_source_pins():
 
 
 def test_v13_w2_source_pins():
-    for path, expected_sha in V13_W2_SOURCE_SHA256.items():
+    current_w2_pins = V13_W2_SOURCE_SHA256 | V15_V6_CLIENT07B_10_SOURCE_SHA256
+    for path, expected_sha in current_w2_pins.items():
         assert _sha256_file(REPO_ROOT / path) == expected_sha, f"Wave 2 source drift: {path}"
 
 

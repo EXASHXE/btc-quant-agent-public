@@ -42,6 +42,7 @@ from .event_advisory import (
 from .event_llm_gate import _assessment_identity_bound, _bound_assessment
 from .facade import BridgeError, card_evidence, positive_timestamp
 from .feishu_card import review_action_id
+from .guardian_incidents import GUARDIAN_INCIDENTS_DB, GuardianIncidentLedger
 from .hermes_adapter import FeishuOrigin, authorize
 from .market_review import market_review_request, verify_market_review
 from .market_summary_view import (
@@ -52,14 +53,21 @@ from .market_summary_view import (
     extract_causal_4h_change_from_bars,
     project_closed_price_history,
 )
+from .mtf_regime_view import build_mtf_regime_view, render_mtf_regime_card
 from .opportunity_center import (
     HISTORY_LIMIT,
+    JOURNAL_SOURCES,
+    LABELS as CENTER_LIFECYCLE_LABELS,
     PAGE_SIZE,
     center_binding,
     opportunity_detail,
+    opportunity_detail_v2,
     project_center,
+    project_decision_journal,
     render_center,
+    render_decision_journal,
 )
+from .opportunity_watchlist import ATTENTION_STATES
 from .outbox import (
     CARD_UPDATES_NAME,
     SUMMARY_DELIVERY_NAME,
@@ -68,15 +76,30 @@ from .outbox import (
     SummaryDeliveryOutbox,
 )
 from .review_privacy import stable_id
+from .risk_center import (
+    build_risk_center_view,
+    render_incident_detail,
+    render_risk_center,
+    risk_center_binding,
+)
 from .unified_opportunity_view import build_unified_opportunity_view
 
 CARD_FORMAT = "CLIENT05_SOL_V52"
 ACTIONS = {
     "overview": {"select", "inspect", "refresh", "market_ai", "center"},
-    "center": {"filter", "page", "detail", "overview"},
-    "inspection": {"refresh", "inspection_ai"},
-    "candidate": {"track", "skip_menu", "skip", "candidate", "fast", "deep", "refresh"},
+    "center": {
+        "filter", "filter_lifecycle", "filter_attention", "page", "detail",
+        "track", "skip", "undo", "journal", "risk", "mtf", "overview",
+    },
+    "journal": {"filter", "filter_source", "page", "center", "overview"},
+    "risk": {"refresh", "incident_detail", "center", "overview"},
+    "incident": {"risk", "overview"},
+    "mtf": {"refresh", "center", "overview"},
+    "inspection": {"refresh", "inspection_ai", "mtf"},
+    "candidate": {"track", "skip_menu", "skip", "undo", "candidate", "fast", "deep", "refresh"},
 }
+_V6_SURFACES = {"journal", "risk", "incident", "mtf"}
+_V6_CENTER_ACTIONS = {"filter_lifecycle", "filter_attention", "track", "skip", "undo", "journal", "risk", "mtf"}
 _AI_ACTIONS = {"market_ai", "inspection_ai", "fast", "deep"}
 @dataclass(frozen=True, slots=True)
 class CapturedMarket:
@@ -166,6 +189,7 @@ def bind_actions(surface, snapshot, *, chat_id, sender_open_id, signing_key, sym
 class Client05Interaction:
     def __init__(self, interaction, *, clock_ms, policy, ledger, candidate_backend=None, market_backend=None,
                  authorized=lambda: False, capture=None, enable_workspace=False,
+                 enable_v6_terminal=False, risk_provider=None, incident_ledger=None,
                  update_transport=None, update_config_path=None, update_config_sha256=None):
         self.interaction = interaction
         self.clock_ms = clock_ms
@@ -176,13 +200,18 @@ class Client05Interaction:
         self.authorized = authorized
         self.capture = capture or (lambda: capture_latest(interaction))
         self.slot = BoundedSemaphore()
-        if type(enable_workspace) is not bool:
+        if type(enable_workspace) is not bool or type(enable_v6_terminal) is not bool:
+            raise BridgeError("CLIENT07_CONFIG")
+        if enable_v6_terminal and not enable_workspace:
             raise BridgeError("CLIENT07_CONFIG")
         if update_transport is not None and (
             not enable_workspace or not callable(update_transport)
             or update_config_path is None or update_config_sha256 is None
         ):
             raise BridgeError("CLIENT07_UPDATE_CONFIG")
+        self.enable_v6_terminal = enable_v6_terminal
+        self.risk_provider = risk_provider
+        self.incident_ledger = incident_ledger
         self.update_transport = update_transport
         self.update_config_path = update_config_path
         self.update_config_sha256 = update_config_sha256
@@ -312,7 +341,8 @@ class Client05Interaction:
         # GatewayIngress has already authenticated the relay and paired the
         # recipient. The action binds the resource and its revision to that pair.
         fields = {"action_id", "card_format", "surface", "snapshot", "revision", "action"}
-        if (type(value) is not dict or not fields <= value.keys() <= fields | {"symbol", "reason", "page", "episode"}
+        extra_allowed = {"symbol", "reason", "page", "episode", "lifecycle", "attention", "source", "incident"}
+        if (type(value) is not dict or not fields <= value.keys() <= fields | extra_allowed
                 or value["card_format"] != CARD_FORMAT or type(value["surface"]) is not str
                 or value["surface"] not in ACTIONS or type(value["action"]) is not str
                 or value["action"] not in ACTIONS[value["surface"]]
@@ -321,14 +351,34 @@ class Client05Interaction:
         stable_id(value["snapshot"], hashed=True)
         action_id = stable_id(value["action_id"], hashed=True)
         surface, action = value["surface"], value["action"]
+        if (surface in _V6_SURFACES
+                or (surface == "center" and action in _V6_CENTER_ACTIONS)
+                or (surface == "inspection" and action == "mtf")
+                or (surface == "candidate" and action == "undo")):
+            if not self.enable_v6_terminal:
+                raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
         symbol = value.get("symbol")
         if surface == "center":
             if (type(value.get("page")) is not int or not 0 <= value["page"] <= (HISTORY_LIMIT + 15) // PAGE_SIZE
-                    or (action == "detail") != ("episode" in value)):
+                    or (action in ("detail", "track", "skip", "undo", "mtf")) != ("episode" in value)):
                 raise BridgeError("CLIENT07_CENTER_ARGUMENT")
-            if action == "detail":
+            if "episode" in value:
                 stable_id(value["episode"])
-        elif {"page", "episode"} & value.keys():
+            if "lifecycle" in value and value["lifecycle"] not in CENTER_LIFECYCLE_LABELS:
+                raise BridgeError("CLIENT07_CENTER_ARGUMENT")
+            if "attention" in value and value["attention"] not in ATTENTION_STATES:
+                raise BridgeError("CLIENT07_CENTER_ARGUMENT")
+        elif surface == "journal":
+            if type(value.get("page")) is not int or not 0 <= value["page"] <= 20:
+                raise BridgeError("CLIENT07_CENTER_ARGUMENT")
+            if "source" in value and value["source"] not in JOURNAL_SOURCES:
+                raise BridgeError("CLIENT07_CENTER_ARGUMENT")
+        elif surface == "risk":
+            if (action == "incident_detail") != ("incident" in value):
+                raise BridgeError("CLIENT07_CENTER_ARGUMENT")
+            if "incident" in value:
+                stable_id(value["incident"], hashed=True)
+        elif {"page", "episode", "lifecycle", "attention", "source", "incident"} & value.keys():
             raise BridgeError("CLIENT05_ACTION_ARGUMENT")
         supported = DAILY_USE_SYMBOLS if surface == "candidate" else market_summary_view.SUPPORTED_SUMMARY_SYMBOLS
         if (symbol is not None and (type(symbol) is not str or symbol not in supported)
@@ -353,6 +403,18 @@ class Client05Interaction:
             if self.workspace is None or not self._summary_anchor(origin):
                 raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
             rendered = self._center(origin, value, option, binder)
+        elif surface == "journal":
+            if not self.enable_v6_terminal or not self._summary_anchor(origin):
+                raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
+            rendered = self._journal(origin, value, option, binder)
+        elif surface in ("risk", "incident"):
+            if not self.enable_v6_terminal or not self._summary_anchor(origin):
+                raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
+            rendered = self._risk(origin, value, binder)
+        elif surface == "mtf" or (surface == "inspection" and action == "mtf"):
+            if not self.enable_v6_terminal or not self._summary_anchor(origin):
+                raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
+            rendered = self._mtf(origin, value, binder)
         elif surface == "candidate":
             if self.workspace is not None and job is None and not self._callback_revision_safe(origin, value):
                 return {"toast": {"type": "info", "content": "原卡片已更新或回执待确认 · 请查看最新消息"}}
@@ -435,11 +497,25 @@ class Client05Interaction:
         action = value["action"]
         if action == "overview":
             return render_overview(view, action=binder("overview", overview_binding(view)), center=True)
+        if action == "journal":
+            return self._journal(origin, {"surface": "journal", "action": "page", "page": 0, "snapshot": value["snapshot"]}, None, binder)
+        if action == "risk":
+            return self._risk(origin, {"surface": "risk", "action": "refresh", "snapshot": value["snapshot"]}, binder)
         symbol = value.get("symbol") if value["surface"] == "center" else None
+        lc_filter = value.get("lifecycle") if value["surface"] == "center" else None
+        att_filter = value.get("attention") if value["surface"] == "center" else None
         if action == "filter":
             if option not in ("ALL", *symbols):
                 raise BridgeError("CLIENT07_CENTER_ARGUMENT")
             symbol = None if option == "ALL" else option
+        elif action == "filter_lifecycle":
+            if option not in ("ALL", *CENTER_LIFECYCLE_LABELS):
+                raise BridgeError("CLIENT07_CENTER_ARGUMENT")
+            lc_filter = None if option == "ALL" else option
+        elif action == "filter_attention":
+            if option not in ("ALL", *ATTENTION_STATES):
+                raise BridgeError("CLIENT07_CENTER_ARGUMENT")
+            att_filter = None if option == "ALL" else option
         if symbol is not None and symbol not in symbols:
             raise BridgeError("CLIENT07_CENTER_ARGUMENT")
         facade, watchlist = self.interaction.facade, self.interaction.watchlist
@@ -451,27 +527,211 @@ class Client05Interaction:
             return current["lifecycle_status"] if current and current["state"] == "PROVIDER_ACK" and current["is_terminal"] else None
 
         now = self.clock_ms()
-        entries = project_center(facade, watchlist, symbols, now, symbol=symbol,
-                                 delivered_status=delivered_status if outbox else None)
-        key = center_binding(entries, symbol)
+        all_entries = project_center(
+            facade, watchlist, symbols, now, symbol=symbol,
+            delivered_status=delivered_status if outbox else None,
+        )
+        entries = project_center(
+            facade, watchlist, symbols, now, symbol=symbol,
+            delivered_status=delivered_status if outbox else None,
+            lifecycle_filter=lc_filter,
+            attention_filter=att_filter,
+        )
+        key = center_binding(entries, symbol, lifecycle_filter=lc_filter, attention_filter=att_filter)
         same = value["snapshot"] == key
-        page = value["page"] if same else 0
-        notice = None if same or action in ("center", "filter") else "已刷新机会列表 · 请重新选择"
-        detail, timeline, advisory = None, (), None
-        if action == "detail" and same:
+        page = value.get("page", 0) if same else 0
+        notice = None if same or action in ("center", "filter", "filter_lifecycle", "filter_attention") else "已刷新机会列表 · 请重新选择"
+        detail, timeline, advisory, historical_advisory = None, (), None, None
+
+        if action == "mtf" and same:
+            target = next((entry for entry in entries if entry.episode_id == value["episode"]), None)
+            if target is not None:
+                return self._mtf_for_card(target.card, binder)
+
+        if action in ("track", "skip", "undo") and same:
+            target = next((entry for entry in entries if entry.episode_id == value["episode"]), None)
+            if target is not None:
+                if card_evidence(target.card) != "GENUINE":
+                    raise BridgeError("CLIENT05_SYNTHETIC_WRITE_FORBIDDEN")
+                actor = "human:" + digest(["feishu-human", origin.sender_open_id])
+                if action == "undo":
+                    watchlist.undo_attention(
+                        episode_id=target.episode_id,
+                        symbol=target.card["symbol"],
+                        actor_principal=actor,
+                        idempotency_key=value["action_id"],
+                        now_ms=now,
+                    )
+                    notice = "已撤销关注状态（未关注）"
+                else:
+                    req = {"action": action, "episode_id": target.episode_id}
+                    if action == "skip":
+                        req["note"] = SKIP_REASONS[value["reason"]]
+                    self.interaction._handle(origin, req, request_id=value["action_id"], bound_card=target.card)
+                    notice = "已关注" if action == "track" else "已跳过 · " + req["note"]
+                # Re-project after idempotent transition
+                all_entries = project_center(
+                    facade, watchlist, symbols, now, symbol=symbol,
+                    delivered_status=delivered_status if outbox else None,
+                )
+                entries = project_center(
+                    facade, watchlist, symbols, now, symbol=symbol,
+                    delivered_status=delivered_status if outbox else None,
+                    lifecycle_filter=lc_filter,
+                    attention_filter=att_filter,
+                )
+                key = center_binding(entries, symbol, lifecycle_filter=lc_filter, attention_filter=att_filter)
+                detail = next((entry for entry in entries if entry.episode_id == value["episode"]), None) or next(
+                    (entry for entry in all_entries if entry.episode_id == value["episode"]), None
+                )
+                if detail is not None:
+                    timeline, advisory, historical_advisory = opportunity_detail_v2(
+                        facade, watchlist, detail, now,
+                        manual_advisories=lambda card_ids: self.workspace.verified_candidates(card_ids, origin=origin),
+                    )
+        elif action == "detail" and same:
             detail = next((entry for entry in entries if entry.episode_id == value["episode"]), None)
             if detail is not None:
-                timeline, advisory = opportunity_detail(
-                    facade, watchlist, detail, now,
-                    manual_advisories=lambda card_ids: self.workspace.verified_candidates(card_ids, origin=origin),
-                )
+                if self.enable_v6_terminal:
+                    timeline, advisory, historical_advisory = opportunity_detail_v2(
+                        facade, watchlist, detail, now,
+                        manual_advisories=lambda card_ids: self.workspace.verified_candidates(card_ids, origin=origin),
+                    )
+                else:
+                    timeline, advisory = opportunity_detail(
+                        facade, watchlist, detail, now,
+                        manual_advisories=lambda card_ids: self.workspace.verified_candidates(card_ids, origin=origin),
+                    )
         bind = binder("center", key, selected=symbol)
+        base_extra = {"page": page}
+        if lc_filter is not None:
+            base_extra["lifecycle"] = lc_filter
+        if att_filter is not None:
+            base_extra["attention"] = att_filter
 
         def center_action(name, **extra):
-            return bind(name, **({"page": page} | extra))
+            return bind(name, **(base_extra | extra))
 
-        return render_center(entries, symbols=symbols, symbol=symbol, page=page, detail=detail,
-                             timeline=timeline, advisory=advisory, action=center_action, notice=notice)
+        return render_center(
+            entries, symbols=symbols, symbol=symbol, page=page, detail=detail,
+            timeline=timeline, advisory=advisory, historical_advisory=historical_advisory,
+            action=center_action, notice=notice,
+            lifecycle_filter=lc_filter, attention_filter=att_filter,
+            all_entries_for_counts=all_entries if self.enable_v6_terminal else None,
+            allow_attention_actions=self.enable_v6_terminal,
+            v6_nav=self.enable_v6_terminal,
+        )
+
+    def _journal(self, origin, value, option, binder):
+        view = self.capture().view
+        symbols = view.configured_symbols
+        action = value["action"]
+        if action == "overview":
+            return render_overview(view, action=binder("overview", overview_binding(view)), center=True)
+        if action == "center":
+            return self._center(origin, {"surface": "overview", "action": "center", "snapshot": value["snapshot"]}, None, binder)
+        symbol = value.get("symbol")
+        source_filter = value.get("source")
+        if action == "filter":
+            if option not in ("ALL", *symbols):
+                raise BridgeError("CLIENT07_CENTER_ARGUMENT")
+            symbol = None if option == "ALL" else option
+        elif action == "filter_source":
+            if option not in ("ALL", *JOURNAL_SOURCES):
+                raise BridgeError("CLIENT07_CENTER_ARGUMENT")
+            source_filter = None if option == "ALL" else option
+        verified_advs = ()
+        if self.workspace is not None:
+            card_ids = {card["card_id"] for card in self.interaction.facade.latest_cards(symbol)}
+            verified_advs = self.workspace.verified_candidates(card_ids, origin=origin)
+        items = project_decision_journal(
+            watchlist=self.interaction.watchlist,
+            manual_journal=self.interaction.journal,
+            verified_advisories=verified_advs,
+            symbol=symbol,
+            source_filter=source_filter,
+        )
+        key = digest(["CLIENT08_JOURNAL", symbol, source_filter, len(items),
+                      items[0].timestamp_ms if items else 0])
+        page = value.get("page", 0) if value.get("snapshot") == key else 0
+        bind = binder("journal", key, selected=symbol)
+        base = {"page": page} | ({"source": source_filter} if source_filter else {})
+        return render_decision_journal(
+            items, symbols=symbols, symbol=symbol, source_filter=source_filter, page=page,
+            action=lambda name, **extra: bind(name, **(base | extra)),
+        )
+
+    def _active_incident_ledger(self):
+        if self.incident_ledger is not None:
+            return self.incident_ledger
+        path = self.interaction.facade.state / GUARDIAN_INCIDENTS_DB
+        return GuardianIncidentLedger(path) if path.exists() else None
+
+    def _risk(self, origin, value, binder):
+        view_mkt = self.capture().view
+        action = value["action"]
+        if action == "overview":
+            return render_overview(view_mkt, action=binder("overview", overview_binding(view_mkt)), center=True)
+        if action == "center":
+            return self._center(origin, {"surface": "overview", "action": "center", "snapshot": value["snapshot"]}, None, binder)
+        ledger = self._active_incident_ledger()
+        if action == "incident_detail" and ledger is not None:
+            inc = ledger.get_incident(value["incident"])
+            if inc is not None:
+                notes = ledger.incident_notifications(inc.incident_id, limit=6)
+                bind_inc = binder("incident", digest(["CLIENT09_INCIDENT", inc.incident_id, inc.occurrence_count]))
+                return render_incident_detail(inc, notifications=notes, action=bind_inc)
+        now = self.clock_ms()
+        account = positions = open_orders = guardian_report = owner_policy = sizing = None
+        revoked = False
+        if callable(self.risk_provider):
+            data = self.risk_provider()
+            account = data.get("account")
+            positions = data.get("positions") or ()
+            open_orders = data.get("open_orders")
+            guardian_report = data.get("guardian_report")
+            owner_policy = data.get("owner_policy")
+            sizing = data.get("sizing")
+            revoked = bool(data.get("revoked", False))
+        incidents = ledger.list_incidents(limit=20) if ledger is not None else ()
+        risk_view = build_risk_center_view(
+            now_ms=now,
+            account=account,
+            positions=positions,
+            open_orders=open_orders,
+            guardian_report=guardian_report,
+            incidents=incidents,
+            owner_policy=owner_policy,
+            sizing=sizing,
+            universe_symbols=view_mkt.configured_symbols,
+            revoked=revoked,
+        )
+        key = risk_center_binding(risk_view)
+        return render_risk_center(risk_view, action=binder("risk", key))
+
+    def _mtf_for_card(self, card, binder):
+        try:
+            context = self.interaction.market_context(card_id=card["card_id"])
+        except (ValueError, OSError):
+            context = None
+        mtf_view = build_mtf_regime_view(card, market_context=context, now_ms=self.clock_ms())
+        return render_mtf_regime_card(mtf_view, action=binder("mtf", card["card_id"], selected=card["symbol"]))
+
+    def _mtf(self, origin, value, binder):
+        captured = self.capture()
+        action = value["action"]
+        if action == "overview":
+            return render_overview(captured.view, action=binder("overview", overview_binding(captured.view)), center=True)
+        if action == "center":
+            return self._center(origin, {"surface": "overview", "action": "center", "snapshot": value["snapshot"]}, None, binder)
+        symbol = value.get("symbol") or captured.view.configured_symbols[0]
+        card = captured.cards.get(symbol)
+        if card is None:
+            cards = self.interaction.facade.latest_cards(symbol)
+            if not cards:
+                raise BridgeError("NOT_FOUND")
+            card = cards[0]
+        return self._mtf_for_card(card, binder)
 
     def _candidate(self, origin, value, binder, *, job=None):
         card = self.interaction.facade.card_detail(value["snapshot"])
@@ -524,6 +784,13 @@ class Client05Interaction:
                 request["note"] = SKIP_REASONS[value["reason"]]
             self.interaction._handle(origin, request, request_id=value["action_id"], bound_card=card)
             notice = "已关注" if action == "track" else "已跳过 · " + request["note"]
+        elif action == "undo":
+            actor = "human:" + digest(["feishu-human", origin.sender_open_id])
+            self.interaction.watchlist.undo_attention(
+                episode_id=episode_id, symbol=symbol, actor_principal=actor,
+                idempotency_key=value["action_id"], now_ms=now,
+            )
+            notice = "已撤销关注状态（未关注）"
         else:
             notice = None
         eligibility = self._candidate_eligibility(event, card, assessment, now)
