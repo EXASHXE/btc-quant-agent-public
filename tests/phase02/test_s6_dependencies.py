@@ -110,6 +110,11 @@ V15_V6_CLIENT07B_10_BRIDGE_SHA256 = {
     "feishu_sender.py": "25015772f25fdb41362ec355c9d207743a641d994d09072d03ab728a4109c512",
     "opportunity_watchlist.py": "7ef2439695317056dbe45d26e746f2d5bc938e19fd5a71ff4cd64f7d81de0e18",
 }
+# V6 runtime-closure (PKG-V15-V6-RUNTIME-CLOSURE-20261207) additive overrides.
+V15_V6_RUNTIME_CLOSURE_BRIDGE_SHA256 = {
+    "feishu_sender.py": "2dc503e327e9de89ad7f9c5bcd21514f78781e6adad83341618ca71c4adc27ff",
+    "outbox.py": "ffffe5264a99f2d5acd66d947475da151000aa48950b4757466fb4da6f8fbd54",
+}
 V15_V6_CLIENT07B_10_SOURCE_SHA256 = {
     "infrastructure/s6-radar/run_radar.py": "11f7451de2ba5c91844301b98b4f6dedb0d49142c54262cdb44113bdc5567a7c",
 }
@@ -285,7 +290,7 @@ def test_reviewed_v12_source_pins():
     bridge = PACKAGES_DIR / "quant_agent_bridge" / "src" / "quant_agent_bridge"
     current_bridge_pins = (
         V12_P0_BRIDGE_SHA256 | {"feishu_card.py": V152_CLIENT05_FEISHU_CARD_SHA256} | CLIENT06C_BRIDGE_SHA256
-        | CLIENT07_BRIDGE_SHA256 | V15_V6_CLIENT07B_10_BRIDGE_SHA256
+        | CLIENT07_BRIDGE_SHA256 | V15_V6_CLIENT07B_10_BRIDGE_SHA256 | V15_V6_RUNTIME_CLOSURE_BRIDGE_SHA256
     )
     for filename, expected_sha in current_bridge_pins.items():
         assert _sha256_file(bridge / filename) == expected_sha, f"Reviewed Bridge source drift: {filename}"

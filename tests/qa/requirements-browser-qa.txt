@@ -1,0 +1,4 @@
+# QA-only browser verification dependencies (NEVER included in runtime wheel).
+# Optional: tests/qa/verify_v6_browser.py runs natively with Python 3 stdlib CDP
+# against an existing local Chromium binary and also supports Playwright when installed.
+playwright==1.52.0

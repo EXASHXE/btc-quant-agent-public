@@ -1147,4 +1147,3 @@ def test_radar_feishu_sender_helper_old_config_and_pinned_callback(private_state
         approved_destination=HOME_CHAT, credentials_directory=creds,
     )
     assert sender_bound.client05_audience == SENDER and sender_bound.client05_signing_key == SIGNING_KEY
-
