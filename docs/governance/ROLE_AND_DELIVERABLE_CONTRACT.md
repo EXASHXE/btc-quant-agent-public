@@ -67,6 +67,19 @@ QUANT is a personal, local, noncommercial project. Optimize for scientific valid
 
 This policy does not weaken existing task authority, protected data/credentials, trial and Holdout controls, real order submission or live trading activation, deployment, evidence integrity, required acceptance checks or R5 resource admission. Follow applicable platform requirements. Simplify process, not scientific or operational correctness. Apply prospectively without rewriting sealed task contracts or historical QA receipts.
 
+## 3.2. Outcome-first priority and scientific decision discipline (mandatory)
+
+Prioritize useful delivery and decision-changing information over procedural completeness. Every current plan should name a small number of P0/P1/P2 outcomes, accountable roles and the next concrete action. Run independent product, operations and research lanes in parallel when their dependencies do not conflict.
+
+- P0 means a real user-facing, release or operational issue that materially affects current use. P1 means the next highest-value product or scientific decision. P2 means a secondary hypothesis or future expansion. Do not label every open item P0.
+- Rank research by expected information value, causal validity, out-of-sample breadth, cost realism, risk and the likelihood that the result changes a decision. Do not rank by raw sample count alone or mechanically pursue every H1-H4 label.
+- L1_PASS establishes feasibility to propose an L2 study; it is not positive expectancy or strategy qualification. L2_PASS applies only to the preregistered scope. L2_FAIL / NO_STRATEGY_CHANGE is a valid result and should close that tested hypothesis. Do not retune, re-window or replay the same outcomes to manufacture a pass. A materially new mechanism requires a distinct rationale and prospective protocol.
+- Preserve negative results and trial accounting. A closed variant should not remain in ACTIVE_QUEUE as an unstarted task. Keep diagnostic, forced-entry, faithful-baseline and production evidence separate.
+- A design, review, audit, scientific challenge or complete task prompt should proceed without invented execution gates. Obtain specific Owner authority only for actions that actually need it, such as new outcome-bearing trials, Holdout access, production release/deployment, live API activation or trading.
+- Make the recommendation explicit: what to do next, why it has the highest decision value, what evidence would change the decision, and what should be closed or deferred. Keep restrictions concise and tied to a real requirement.
+
+This section reinforces Section 3.1. It does not weaken independent QA, pre-registered scientific criteria, evidence integrity, resource admission or actual action-specific authorization.
+
 ## 4. Deliverable contracts
 
 ### Planning / architecture

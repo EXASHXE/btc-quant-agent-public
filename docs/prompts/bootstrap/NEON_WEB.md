@@ -12,10 +12,10 @@ Default symbols: BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT opt-in. Intend
 
 ## 2. Current checkpoint
 
-Runtime snapshot 2026-12-06 10:07 UTC; routing updated 11:30 UTC:
-- Production main and manifest fae80a2 (v1.5.1, distributions 1.3.0), Stage 2 d054f95 accepted offline and superseded. Native gemini/gemini-4-hydrogen configured; V5.1 deterministic inspection SENT. Native run completed but reply rejected by token verifier; verified AI-to-card and Owner mobile acceptance open.
-- CLIENT-05 native UI Codex run active; existing Sol leads. Wave B 295eb29 delivered, 273 Worker PASS, faithful exit common cohort zero; new Sol delta QA pending. H3 default-off.
-- OPS-01 v1.5 nominal endpoint Dec 6 17:32 UTC; version-aware failure/RSS review required. M_global=20, cumulative DSR_INCREMENT=+1 from S01 L2 FAIL; no new trial. TRADE disabled, HOLDOUT locked, B2 frozen, S9 off, F2-B closed. Canonical local quant root has repo/docs/worktrees/evidence/data/archive; resolve actual paths.
+Runtime and task snapshot: 2026-12-07 03:04 UTC (11:04 UTC+08):
+- Production main and installed release fae80a266c15dbded0f439388b8273a397c98755 (v1.5.1). OPS-01 24h window elapsed; version-split service failures, Guardian delivery outcomes, memory and AI-to-Card gaps are recorded in PROJECT_STATE Section 29. Qualification remains open.
+- Product V6 candidate f514f074 delivered by AGY-A, 522 Worker tests and 256 browser layouts; ready for independent Sol/Codex QA. CLIENT-07 parent 85165913 remains unaccepted.
+- Science: H2-A, N2, N3, SCI-EXIT-02 V2.1 and SCI-EXIT-04 all L2_FAIL / NO_STRATEGY_CHANGE; N2-HEDGED hard-killed at zero trials. FLOW_VOL_TREND_V1 passed L1 feasibility with zero trials and is the next candidate for Sol QA and prospective Stage 2A design. Latest sealed N3 handoff reports M_global=29 and DSR_INCREMENT=+10 from 19. HOLDOUT locked, B2 frozen, S9 off, F2-B closed, trade disabled.
 
 ## 3. Your role
 
@@ -57,4 +57,4 @@ The next task and review assignment come from the Owner and ACTIVE_QUEUE. This b
 
 ## 7. Current plan and R4.3
 
-Read PROJECT_STATE sections 27-28, ACTIVE_QUEUE section 14 and PRODUCT_ROADMAP section 17. Owner-directed routing (2026-12-06 11:30 UTC): existing Sol WEB leads CLIENT-05 product/UI, Neon QA; joint OPS-01 audit; Neon leads science, new Sol WEB performs independent QA; Owner controls deferred H4 and TRADE-01 activation. This is task-level coordination, not permanent hierarchy. Do not duplicate the active UI task. Wave B delta QA first, then H2-A and SCI-EXIT-02. R4.3/R5 and independent QA apply. No automatic dispatch.
+Read PROJECT_STATE Section 29, ACTIVE_QUEUE Section 15 and PRODUCT_ROADMAP Section 18. Neon leads science; new Sol provides independent QA. H2-A, N2, N3 and SCI-EXIT-02/04 are closed L2_FAIL; N2-H is hard-killed. FLOW_VOL_TREND_V1 is L1_PASS at zero trials: coordinate Sol's L1 QA, then prepare a prospective Stage 2A protocol covering the 21d cap, 504h purge, no-flow control, costs/funding and fold/symbol/quarter breadth. No trial without Owner grant. Close Wave B blind-evidence certification with Sol; jointly close OPS-01. H2-B/S02-V2 secondary; H4/TRADE deferred. Latest N3 handoff reports M_global=29 and DSR+10; reconcile ledger before reservation. Apply proportional governance, R4.3/R5 and no auto-dispatch.

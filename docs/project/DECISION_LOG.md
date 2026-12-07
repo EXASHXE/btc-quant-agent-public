@@ -125,3 +125,13 @@ Documentation sync: current local source/manifest/config/service metadata direct
 ## Owner-directed conversation routing — 2026-12-06 11:30 UTC
 
 Owner-directed routing (2026-12-06 11:30 UTC): existing Sol WEB leads CLIENT-05 product/UI, Neon QA; joint OPS-01 audit; Neon leads science, new Sol WEB performs independent QA; Owner controls deferred H4 and TRADE-01 activation. This is task-level coordination, not permanent hierarchy. Do not duplicate the active UI task. CLIENT-05 Codex RUNNING observed; Wave B candidate and seal rechecked. New Sol starts Wave B delta QA, then joint H2-A and SCI-EXIT-02 planning. No new QA verdict, deployment, outcome access or dispatch.
+
+## 2026-12-07 — Current progress and priority reset
+
+Documentation reconciliation against T3, local Git, sealed evidence and host runtime. Production main remains fae80a266c15dbded0f439388b8273a397c98755 (v1.5.1). V6 integrated product candidate f514f074 is delivered with Worker-reported 522 tests and 256 browser layouts; 101/101 evidence entries verified, independent Sol/Codex QA pending. CLIENT-07 parent remains an unaccepted dependency.
+
+OPS-01 24h window elapsed. The window crossed the d054f95 -> fae80a2 release at 2026-12-06 09:09:11 UTC+08; version-split Radar/Guardian failures, Guardian SENT/NOT_SENT counts and Hermes memory are recorded in PROJECT_STATE Section 29. Native Gemini call completed but failed advisory token verification; the one deterministic card SENT had zero model calls. OPS qualification remains open.
+
+Scientific closeouts: H2-A, N2, N3, SCI-EXIT-02 V2.1 and SCI-EXIT-04 are L2_FAIL / NO_STRATEGY_CHANGE; N2-HEDGED hard-killed at zero trials. FLOW_VOL_TREND_V1 is L1_PASS at zero trials and becomes the next candidate for Sol independent QA and Neon-led prospective Stage 2A design. Wave B source blockers were later reported fixed, but independent blind-feasibility counter/provenance certification remains open.
+
+Latest sealed N3 handoff reports M_global=29 and DSR_INCREMENT=+10 from 19; ledger reconciliation remains required before another reservation. HOLDOUT locked, B2 frozen, S9 off, F2-B closed and TRADE_MODE disabled. No new trial, release, deployment or registry promotion was authorized by this documentation update.

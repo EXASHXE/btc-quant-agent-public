@@ -114,3 +114,31 @@ Counted trials M_global=20; cumulative DSR_INCREMENT=+1 relative to M=19. The in
 ## Wave B blind feasibility checkpoint (2026-12-06)
 
 Sealed AGY-B Worker handoff PKG-V15-WAVEB-FIX-AND-BLIND-FEASIBILITY-20261206 at 295eb29 reports 273 tests passed and zero outcome prices, Holdout reads or trial increment. Independent delta QA pending in inspected handoff. SCI-EXIT-02 faithful B2 DEV/WF eligible 57/58, common four-arm valid cohort zero; B/D structurally valid zero. Forced-entry diagnostic B/D valid 5/394 and 7/475, not faithful B2 evidence. H2-A 12h DEV/WF 167/186, 24h 166/184; H2-B 11/18, WF6 empty. These are outcome-blind counts, not efficacy, independent sample count or qualification. S02-V2 comparator and Protocol V2 fixes delivered, no new trial. Do not change machine registry or grant runtime eligibility. M_global=20, cumulative DSR_INCREMENT=+1 from prior S01, engineering/blind sync increment zero. Original H1 S01 L2 FAIL and S02 L1 INCONCLUSIVE retained; original H4 conditional training deferred. Holdout locked, B2 frozen, S9 default-off and F2-B closed.
+
+## Current v1.5 research decision snapshot — 2026-12-07
+
+This is a narrative evidence update only; no machine-readable registry or Runtime eligibility was changed. Latest sealed N3 handoff reports M_global=29 and cumulative DSR_INCREMENT=+10 from M=19. Reconcile the global trial ledger before any future reservation. HOLDOUT=LOCKED, B2=FROZEN, S9=DEFAULT_OFF, F2-B=CLOSED and TRADE_MODE=DISABLED.
+
+### Empirical dispositions
+
+| Study | Result | Trial accounting |
+|---|---|---|
+| H1 S01 | L2_FAIL / NO_STRATEGY_CHANGE; WF mean net -0.065854R | M 19 -> 20 |
+| H2-A 12h | L2_FAIL / NO_STRATEGY_CHANGE; WF mean net -0.2148R, marked DD 41.41R; 4/4 L2 criteria failed | M 20 -> 21 |
+| SCI-EXIT-02 V2.1 | L2_FAIL / NO_STRATEGY_CHANGE; 53 common WF fills; arms A/B/C/D net -0.0487/-0.0588/-0.0448/-0.0589R | M 21 -> 24 |
+| N2 funding carry | L2_FAIL / NO_STRATEGY_CHANGE; WF mean net -0.0935R, PF 0.448, 0/3 positive symbols | M 24 -> 25 |
+| SCI-EXIT-04 | L2_FAIL / NO_STRATEGY_CHANGE; E0/E1/E2/E3 WF net -0.0445/-0.3476/-0.3618/-0.1786R | M 25 -> 28 |
+| N3 XS momentum | L2_FAIL / NO_STRATEGY_CHANGE; WF mean net +0.0265R below +0.05R; L1WO -0.0098R | M 28 -> 29 |
+| N2-HEDGED | HARD_KILL_AT_0_TRIALS; 3 WF episodes, all in WF1, versus 12 required | M unchanged |
+
+The tested hypotheses are closed. Do not post-hoc tune or replay the same outcomes. These results do not change Frozen B2.
+
+### Next candidate: FLOW_VOL_TREND_V1
+
+Neon package commit b382d513c36c709ee744931e476de7ee304f5f92 passed a zero-trial L1 feasibility scan: 10 tests passed; taker-buy quote-volume completeness 100% (9,072/9,072); causal invariance 27/27; 39 opportunities under the worst-case 504h/21d lower-bound view; 3/3 symbols and 6/6 quarters. SHA256SUMS digest 57969995de9d400340df351a65501761e3ef370e005494f01d932973ceed7037. Sol independent QA is pending. L1_PASS supports a prospective Stage 2A proposal only; it is not an outcome result, alpha claim or trial grant.
+
+H2-B (11 DEV / 18 WF, WF6 empty), S02-V2 and the SCI-04 exit/sizing blueprint remain secondary/design evidence. SCI-04 used zero trials and no code/data changes; its N3-first ranking is superseded by N3's L2_FAIL. The blueprint does not override Frozen B2.
+
+### Wave B evidence status
+
+Candidate 295eb297981a7755b081c111c724b53f7e4803ac retains the Worker-reported 273 passing tests and original blind-feasibility seal. Initial Sol Delta QA found signature-parameter binding and WF partition whitelist blockers. Neon later reported targeted closure (66/66 tests, 7/7 seal), but no final independent certification of blind runner/counter provenance was found. Keep source-fix closure separate from blind-feasibility certification; no actual leakage or Holdout read has been established.

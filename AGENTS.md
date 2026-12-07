@@ -87,3 +87,7 @@ As of 2026-12-06 10:07 UTC:
 ## Current four-lane routing (2026-12-06)
 
 Owner-directed routing (2026-12-06 11:30 UTC): existing Sol WEB leads CLIENT-05 product/UI, Neon QA; joint OPS-01 audit; Neon leads science, new Sol WEB performs independent QA; Owner controls deferred H4 and TRADE-01 activation. This is task-level coordination, not permanent hierarchy. Do not duplicate the active UI task. Read PROJECT_STATE sections 27-28, ACTIVE_QUEUE section 14, PRODUCT_ROADMAP section 17. New Sol starts Wave B delta QA, then H2-A and SCI-EXIT-02.
+
+## Current project checkpoint — 2026-12-07
+
+Read PROJECT_STATE Section 29, ACTIVE_QUEUE Section 15 and PRODUCT_ROADMAP Section 18. V6 f514f074 awaits independent Sol/Codex QA; OPS-01 qualification remains open after the version-split 24h audit; FLOW_VOL_TREND_V1 is the next L1_PASS research candidate at zero trials. H2-A, N2, N3 and current SCI-EXIT-02/04 variants are closed L2_FAIL / NO_STRATEGY_CHANGE. New Sol handles Wave B residual certification and FLOW L1 QA; Neon leads the next research protocol. Apply ROLE_AND_DELIVERABLE_CONTRACT Sections 3.1–3.2 and UI-01–UI-06. No auto-dispatch or new empirical grant.

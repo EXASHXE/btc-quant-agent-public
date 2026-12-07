@@ -12,10 +12,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT opt-in. The
 
 ## 2. Current checkpoint
 
-Runtime snapshot 2026-12-06 10:07 UTC; routing updated 11:30 UTC:
-- Production main and manifest fae80a2 (v1.5.1, distributions 1.3.0), Stage 2 d054f95 accepted offline and superseded. Native gemini/gemini-4-hydrogen configured; V5.1 deterministic inspection SENT. Native run completed but reply rejected by token verifier; verified AI-to-card and Owner mobile acceptance open.
-- CLIENT-05 native UI Codex run active; existing Sol leads. Wave B 295eb29 delivered, 273 Worker PASS, faithful exit common cohort zero; new Sol delta QA pending. H3 default-off.
-- OPS-01 v1.5 nominal endpoint Dec 6 17:32 UTC; version-aware failure/RSS review required. M_global=20, cumulative DSR_INCREMENT=+1 from S01 L2 FAIL; no new trial. TRADE disabled, HOLDOUT locked, B2 frozen, S9 off, F2-B closed. Canonical local quant root has repo/docs/worktrees/evidence/data/archive; resolve actual paths.
+Snapshot 2026-12-07 03:04 UTC. Production fae80a2 v1.5.1. OPS-01 window elapsed, qualification open (memory peak above 1,000 MiB; verified AI-to-Card absent). V6 f514f074 has 522 Worker tests, 256 browser layouts and 101/101 sealed entries; existing Sol product conversation owns independent QA. H2-A/N2/N3/SCI-EXIT-02/04 are L2_FAIL; FLOW_VOL_TREND_V1 is L1_PASS at zero trials; N2-HEDGED is hard-killed. Latest N3 handoff reports M_global=29 / DSR+10. B2 frozen, Holdout locked, trade disabled.
 
 ## 3. Your role
 
@@ -57,4 +54,4 @@ Your next task is determined only by the Owner and ACTIVE_QUEUE. Do not infer au
 
 ## 7. Current plan and R4.3
 
-Read PROJECT_STATE sections 27-28, ACTIVE_QUEUE section 14 and PRODUCT_ROADMAP section 17. New Sol conversation is the independent science QA lane; old Sol owns CLIENT-05 UI. First perform Wave B delta QA at 295eb29 (PKG-V15-WAVEB-FIX-AND-BLIND-FEASIBILITY-20261206), B1-F01 and B2-F01..F03, preserve B1-F02; inspect exact delta, signed verdicts, causal comparator and blind accounting, targeted synthetic tests. Return full English independent receipt. Then work with Neon science lead on H2-A empirical protocol and SCI-EXIT-02 exit optimization. Joint OPS audit after Dec 7 01:32 UTC+8. H4/TRADE deferred. R4.3/R5 apply. No auto-dispatch or outcome access.
+Read PROJECT_STATE Section 29, ACTIVE_QUEUE Section 15 and PRODUCT_ROADMAP Section 18. This new Sol conversation owns science QA; the existing Sol conversation owns V6 product QA. First close Wave B residual blind-evidence certification at 295eb29 (source fixes reported, counters not yet certified). Then independently QA FLOW_VOL_TREND_V1 L1 at b382d513 (10 tests; seal 57969995) and co-design its prospective Stage 2A protocol with Neon. L1 is feasibility, not alpha; no trial grant exists. Treat H2-A, N2, N3 and SCI-EXIT-02/04 as closed L2_FAIL; N2-H is hard-killed. Joint OPS audit. Apply Section 3.2, R4.3/R5 and independent QA. No auto-dispatch or outcome access.

@@ -512,3 +512,66 @@ Owner-directed routing (2026-12-06 11:30 UTC): existing Sol WEB leads CLIENT-05 
 T3 directly shows PKG-V15-CLIENT05-V52-PREMIUM-NATIVE-UI-20261206 RUNNING on Codex. Wave B worktree clean at 295eb297981a7755b081c111c724b53f7e4803ac; 3/3 sealed entries verified, SHA256SUMS digest 937a7abf4a229fb0fa71ecc615888d25d0cdef0a9e6c0c5bf7f3cdaeeb81413d. Worker 273 PASS, independent QA pending. No new QA verdict or runtime requalification.
 
 Product: native UI and token verifier, Neon QA, one bounded v1.5.2 release and mobile test under applicable grant. OPS: after Dec 7 01:32 UTC+8, audit version-segmented failures, RSS and genuine verified AI-to-card delivery. Science: Wave B delta QA first, then H2-A empirical research and SCI-EXIT-02 causal target/exit improvement. H4 and trade activation deferred until stable operation and credible net-positive research evidence, then separate Owner decision. Preserve M_global=20, HOLDOUT locked, Frozen B2, S9 off, F2-B closed and trade disabled. No new outcome access or dispatch.
+
+## 29. Current state and priority reset — 2026-12-07 03:04 UTC (11:04 UTC+08)
+
+This section supersedes the current status and routing in Sections 27–28; historical receipts remain unchanged. It is a documentation reconciliation, not a new task dispatch, empirical grant, source-code change, deployment, registry mutation, or trading authorization.
+
+### Priority map
+
+| Priority | Lane | Current truth | Next useful action |
+|---|---|---|---|
+| P0 | OPS-01 operational qualification | 24h window elapsed; version-aware failure and memory findings remain; verified AI-to-card not demonstrated | Close the post-window audit with the measured evidence below and address the material reliability gaps |
+| P0 | Product / V6 Decision Terminal | Integrated CLIENT-07B/08/09/10 candidate delivered; 522 tests and 256 browser layouts pass; independent QA pending | Existing Sol product conversation performs Codex QA of V6 and its speculative CLIENT-07 parent, then prepares one bounded release and real mobile/API acceptance |
+| P1 | Scientific mainline | H2-A, N2, N3, SCI-EXIT-02 V2.1 and SCI-EXIT-04 Stage 2A outcomes are L2_FAIL / NO_STRATEGY_CHANGE; FLOW_VOL_TREND_V1 is L1_PASS at zero trials | New Sol closes Wave B evidence-certification work and independently reviews FLOW L1; Neon prepares a prospective FLOW Stage 2A protocol |
+| P2 | Secondary research / future expansion | H2-B and S02-V2 remain separate secondary hypotheses; H4 deferred; TRADE-01 activation not authorized | Revisit only when a distinct mechanism or new evidence gives it higher decision value |
+
+Product, OPS and research lanes proceed in parallel. A negative empirical result is a valid closeout, not an invitation to retune the same outcomes. A feasibility pass is permission to propose the next study, not evidence of alpha.
+
+### Production and product
+
+- DIRECTLY_INSPECTED: production repository main is clean at fae80a266c15dbded0f439388b8273a397c98755; installed release is v1.5.1. Hermes gateway is active/running; Radar and Guardian one-shot services are inactive between runs while both timers remain active/waiting. Frozen B2, S9, Holdout and trade settings remain unchanged.
+- CLIENT-06C candidate ac501e4c0209a259b4e15a91286f7a41cee7eb04 has Neon independent disposition ACCEPTED_OFFLINE. This does not establish live Feishu API, real mobile or production activation.
+- CLIENT-07 parent 85165913e1e0b1fdc24d00e7ff5ab712310d5fe6 has Worker-reported 506 passing tests but remains a speculative dependency without independent acceptance.
+- V6 Integrated Decision Terminal package PKG-V15-V6-CLIENT07B-10-INTEGRATED-DECISION-TERMINAL-20261207 is completed by AGY-A / Gemini 4 Neon High. Candidate f514f074286e4ff2d814c7db39d1b139ee134a64 on feat/v1.5-v6-client07b-10-integrated, based on 85165913. Worker reports 522/522 tests, 256 browser layouts, 106 native cards, 34/34 financial parity cases, 5/5 charts, 15/15 callbacks and a wheel build. Evidence manifest verified directly: 101/101 entries; SHA256SUMS digest 649efc5cb684b0ce947d0d2c4e097ad0d00178dcb750698e0e1ff2568613cea7. Status is READY_FOR_INDEPENDENT_CODEX_QA, not accepted or released.
+- The V6 evidence directory currently has observed mode 0755 and files 0644, rather than the package's requested 0700/0600. Hash integrity passes; reconcile the mode discrepancy during QA. No merge, production deployment, live Feishu PATCH, real Android/iOS rendering, live Hermes invocation or Layer-2 refresh is established for V6.
+
+### OPS-01 — completed observation window, open qualification
+
+The nominal 24h window was 2026-12-06 01:32:06 to 2026-12-07 01:32:06 UTC+08. The v1.5.1 fae80a2 release transaction committed at 2026-12-06 09:09:11 UTC+08, so the window must be split by release:
+
+| Component | Pre-hotfix d054f95 | Post-hotfix fae80a2 | Full 24h |
+|---|---:|---:|---:|
+| Radar service starts / failures | 91 / 3 (3.30%) | 197 / 4 (2.03%) | 288 / 7 (2.43%) |
+| Guardian status records / unavailable | 458 / 15 (3.28%) | 982 / 41 (4.17%) | 1,440 / 56 (3.89%) |
+
+Guardian failure reasons across the window: TLS_ERROR 36, READ_TIMEOUT 10, CONNECT_TIMEOUT 8, CLOCK_UNCERTAIN 2. Guardian delivery records: 24 SENT and 32 NOT_SENT. Radar error records: 5 TLS_OR_WIRE_FAILURE and 2 CLOCK_UNCERTAIN. These are service/status and delivery observations, not a single blended business-success metric.
+
+Post-window observation through 2026-12-07 11:04 UTC+08: Radar 1 failure / 115 starts (0.87%); Guardian 4 unavailable / 578 status records (0.69%), with all four corresponding Guardian notices SENT. Both timers remain active.
+
+Memory snapshot at 11:04 UTC+08: Hermes main-process RSS 710,688 KiB (about 694 MiB); cgroup current 738,992,128 bytes (about 705 MiB); cgroup high-water 1,401,925,632 bytes (about 1,337 MiB). The high-water is since cgroup creation, not a 24h-only peak, and remains above the 1,000 MiB target.
+
+Live canary: one Gemini 4 Hydrogen call completed in 10.937s with 17,382 input and 1,529 output tokens; verify_advisory_v2 rejected the reply against the 512-token output cap. One deterministic V5.1 Feishu card received SENT, with zero native model calls and zero trade buttons. Therefore verified AI-to-Card advisory delivery remains unproven. OPS-01 status: OBSERVATION_WINDOW_ELAPSED / QUALIFICATION_OPEN, not PASS.
+
+### Scientific results and current candidate
+
+Latest sealed N3 handoff reports M_global 28 -> 29 and cumulative DSR_INCREMENT +10 from the M=19 baseline. The machine trial ledger was not independently read during this documentation pass; reconcile it before any future reservation. No trial increment came from the zero-trial feasibility scans. HOLDOUT=LOCKED, B2=FROZEN, S9=DEFAULT_OFF, F2-B=CLOSED and TRADE_MODE=DISABLED.
+
+| Study | Evidence / decision basis | Result |
+|---|---|---|
+| H1 S01 | WF mean net -0.065854R | L2_FAIL / NO_STRATEGY_CHANGE |
+| H2-A 12h | 167 WF fills; mean net -0.2148R; marked DD 41.41R; 4/4 L2 criteria failed | L2_FAIL / NO_STRATEGY_CHANGE; M 20 -> 21 |
+| SCI-EXIT-02 V2.1 | 53 common WF fills; arms A/B/C/D net -0.0487/-0.0588/-0.0448/-0.0589R | L2_FAIL / NO_STRATEGY_CHANGE; M 21 -> 24 |
+| N2 funding carry | WF mean net -0.0935R; PF 0.448; 0/3 positive symbols | L2_FAIL / NO_STRATEGY_CHANGE; M 24 -> 25 |
+| SCI-EXIT-04 horizon ablation | WF E0/E1/E2/E3 net -0.0445/-0.3476/-0.3618/-0.1786R | L2_FAIL / NO_STRATEGY_CHANGE; 6h E0 remains the better tested baseline; M 25 -> 28 |
+| N3 XS momentum | WF mean net +0.0265R below +0.05R floor; L1WO -0.0098R | L2_FAIL / NO_STRATEGY_CHANGE; no tuning; M 28 -> 29 |
+| FLOW_VOL_TREND_V1 | 0-trial pre-cut scan; 10 tests passed; 100% flow completeness, 27/27 causal probes, 39 worst-case 504h lower-bound opportunities across 3 symbols and 6 quarters | L1_PASS; next candidate for independent Sol QA and prospective Stage 2A protocol, not alpha or an enrolled trial |
+| N2-HEDGED | 0-trial funding-only Stage 0 audit; 3 WF episodes versus 12 required, all in WF1 | HARD_KILL_AT_0_TRIALS |
+
+Wave B candidate 295eb297981a7755b081c111c724b53f7e4803ac retains its 273 Worker-pass suite and sealed outcome-blind report. Initial Sol Delta QA returned HOLD_CORRECTIONS_REQUIRED for signature-parameter binding and WF partition whitelist bypass. Neon later reported both source blockers closed with 66/66 targeted regression and a 7/7 evidence seal. However, no final independent rerun certifying the blind-feasibility counters was found in the current evidence directory. The original report's runner preload, read-counter provenance, SQLite-root authority, extra runner/aggregate artifacts outside the seal and temporary signing-key provenance still need a focused evidence review. No actual leakage or Holdout read has been established. Also verify that lot_step is an explicit entry input rather than silently defaulted. Do not repeat the unchanged 273-test suite merely for ceremony.
+
+The five L2_FAIL studies are closed for their tested hypotheses; no post-hoc retuning or repeated run under the same identity. H2-B (11 DEV / 18 WF, WF6 empty), S02-V2 and the SCI-04 design blueprint remain secondary/design evidence. SCI-04 used zero trials and did not change the production baseline. Its recommendations do not override Frozen B2. No candidate is economically qualified and the machine-readable research registry has not been promoted.
+
+### Current operating invariants
+
+M_global=29 and DSR_INCREMENT=+10 are the latest sealed N3 handoff values, pending ledger reconciliation before another reservation. HOLDOUT=LOCKED; B2=FROZEN; S9=DEFAULT_OFF; F2-B=CLOSED; TRADE_MODE=DISABLED; TRADE_API_KEY=NOT_CONFIGURED. No new trial, deployment, live trade or registry promotion is authorized by this documentation update.

@@ -12,10 +12,10 @@ Current project state, module coverage, permissions and task queue are maintaine
 
 ## 2. Current checkpoint
 
-Runtime snapshot 2026-12-06 10:07 UTC; routing updated 11:30 UTC:
-- Production main and manifest fae80a2 (v1.5.1, distributions 1.3.0), Stage 2 d054f95 accepted offline and superseded. Native gemini/gemini-4-hydrogen configured; V5.1 deterministic inspection SENT. Native run completed but reply rejected by token verifier; verified AI-to-card and Owner mobile acceptance open.
-- CLIENT-05 native UI Codex run active; existing Sol leads. Wave B 295eb29 delivered, 273 Worker PASS, faithful exit common cohort zero; new Sol delta QA pending. H3 default-off.
-- OPS-01 v1.5 nominal endpoint Dec 6 17:32 UTC; version-aware failure/RSS review required. M_global=20, cumulative DSR_INCREMENT=+1 from S01 L2 FAIL; no new trial. TRADE disabled, HOLDOUT locked, B2 frozen, S9 off, F2-B closed. Canonical local quant root has repo/docs/worktrees/evidence/data/archive; resolve actual paths.
+Runtime and task snapshot: 2026-12-07 03:04 UTC (11:04 UTC+08):
+- Production main and installed v1.5.1 remain fae80a266c15dbded0f439388b8273a397c98755. OPS-01 24h window elapsed; qualification open.
+- V6 integrated product candidate f514f074 is READY_FOR_INDEPENDENT_CODEX_QA (522 Worker tests, 256 browser layouts, 101/101 evidence entries verified); no merge or deployment. Existing Sol product conversation owns its QA.
+- Research: FLOW_VOL_TREND_V1 L1_PASS, zero trials; H2-A/N2/N3/SCI-EXIT-02/04 L2_FAIL; N2-HEDGED hard-killed at zero trials. Latest sealed N3 report states M_global=29, DSR_INCREMENT=+10. Holdout locked, B2 frozen, S9 off, trade disabled.
 
 ## 3. Execution admission
 
@@ -61,4 +61,4 @@ Read current roadmap, queue and exact authorized task before admission.
 
 ## 7. Current plan and R4.3
 
-Read PROJECT_STATE sections 27-28, ACTIVE_QUEUE section 14 and PRODUCT_ROADMAP section 17. Owner-directed routing (2026-12-06 11:30 UTC): existing Sol WEB leads CLIENT-05 product/UI, Neon QA; joint OPS-01 audit; Neon leads science, new Sol WEB performs independent QA; Owner controls deferred H4 and TRADE-01 activation. Do not duplicate active work. Wave B delta QA first, then H2-A and SCI-EXIT-02. R4.3/R5 and independent QA apply. No automatic dispatch.
+Read PROJECT_STATE Section 29, ACTIVE_QUEUE Section 15 and PRODUCT_ROADMAP Section 18. Do not infer a new task from this bootstrap. V6 integrated candidate f514f074 awaits independent Sol/Codex QA; FLOW_VOL_TREND_V1 is a zero-trial L1_PASS candidate awaiting independent QA and a prospective protocol. Wave B blind-feasibility certification remains open. No active T3 task was present at the 2026-12-07 03:04 UTC snapshot. Apply proportional scope, R4.3 routing and R5 admission. No auto-dispatch, empirical trial or deployment without the corresponding Owner grant.

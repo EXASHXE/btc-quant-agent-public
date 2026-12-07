@@ -33,4 +33,4 @@ Personal, local, noncommercial quantitative decision support. This repository do
 
 Current state is owned by PROJECT_STATE.md; the task queue is owned by ACTIVE_QUEUE.md. Historical documents are in [the archive](docs/archive/README.md). Full QA receipts and host evidence remain private and are referenced by ID and digest only.
 
-**Current checkpoint (2026-12-06 UTC).** v1.5.1 fae80a2 installed; native run completed but advisory verification remains open. CLIENT-05 V5.2 alternatives and Wave B blind feasibility await independent review. See [Project State](docs/project/PROJECT_STATE.md), [Active Queue](docs/project/ACTIVE_QUEUE.md) and [Product Roadmap](docs/project/PRODUCT_ROADMAP.md).
+**Current checkpoint (2026-12-07 UTC).** v1.5.1 fae80a2 remains installed; V6 integrated candidate f514f074 awaits independent QA; OPS-01 24h window has elapsed with qualification open; FLOW_VOL_TREND_V1 is L1_PASS at zero trials. Latest sealed N3 report states M_global=29. See [Project State](docs/project/PROJECT_STATE.md), [Active Queue](docs/project/ACTIVE_QUEUE.md) and [Product Roadmap](docs/project/PRODUCT_ROADMAP.md).

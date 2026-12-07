@@ -252,3 +252,32 @@ Owner-directed routing (2026-12-06 11:30 UTC): existing Sol WEB leads CLIENT-05 
 Product and science advance independently. Complete the active native UI implementation, token verifier and Neon QA before one separately authorized bounded v1.5.2 release and actual phone test. Joint OPS review after Dec 7 01:32 UTC+8; elapsed time alone does not establish operational acceptance.
 
 Neon leads science; new Sol starts Wave B delta QA, then co-develops H2-A empirical protocol and SCI-EXIT-02 exit improvements. For H2-A, prospectively define 12h/24h hypotheses, causal inputs, clustered/fold coverage, matched control, conservative costs, net expectancy and trial accounting. For exits, diagnose zero valid faithful B/D targets, distinguish implementation faults from scarcity, preserve causal target geometry and matched risk, separate faithful and forced-entry cohorts. Do not infer efficacy from blind counts or run noncomparable four-arm studies. H2-B and S02-V2 secondary; H4 and trade activation deferred. Maintain R4.3/R5, independent QA and separate outcome/release authority.
+
+## 18. Current four-lane roadmap and priority order — 2026-12-07
+
+This section supersedes the current sequence in Section 17. Project state and measured results are in PROJECT_STATE Section 29; task ownership is in ACTIVE_QUEUE Section 15.
+
+| Lane | Priority / responsibility | Current phase | Next milestone |
+|---|---|---|---|
+| Product / V6 Decision Terminal | P0 — existing Sol product lead; Neon independent QA for Gemini-authored work | CLIENT-07B/08/09/10 integrated candidate f514f074 delivered; CLIENT-07 parent remains a speculative dependency | Sol independent QA of parent and integrated candidate, then one bounded v1.5.2 release and actual Feishu Android/mobile verification |
+| OPS-01 | P0 — Sol and Neon jointly | 24h window elapsed; version-split service failures, memory peak and AI delivery gaps recorded | Finish root-cause and operational closeout; require verified AI-to-Card evidence rather than deterministic card SENT alone |
+| Scientific mainline | P1 — Neon lead, new Sol WEB independent QA | H2-A/N2/N3/SCI-EXIT-02/04 tested variants closed L2_FAIL; FLOW_VOL_TREND_V1 L1_PASS at zero trials | Wave B evidence certification + Sol FLOW L1 QA; Neon prepares prospective FLOW Stage 2A preregistration for Owner review |
+| Future expansion | P2 / deferred — Owner decision | H4 DEFERRED; TRADE-01 activation NOT_AUTHORIZED | Revisit only after operational stability and a credible after-cost positive-expectancy candidate, with separate Owner decision |
+
+### Product direction
+
+V6 is now the active product integration line, superseding CLIENT-05 as the next major design focus. It brings together AI Workspace runtime closure, Opportunity Center and Decision Journal, Guardian incident lifecycle and read-only Risk Center, and the Frozen B2 multi-timeframe/regime ladder. Keep the mobile-first native Feishu design, compact first screen, useful fold levels and truthful unavailable/stale states. Do not add another broad UI redesign before independent QA and real-device validation. CLIENT-07 remains an unaccepted parent dependency until reviewed. The current V6 package is offline-only; official API documentation and mock transport tests are not live Feishu acceptance.
+
+### Scientific direction
+
+The recent negative Stage 2A results materially change the research order. Do not continue H2-A 12h, N2 carry, N3 momentum, SCI-EXIT-02 V2.1 or SCI-EXIT-04 under the same tested identities. Their L2_FAIL / NO_STRATEGY_CHANGE outcomes are useful closures. The tested 6h exit baseline and Frozen B2 remain unchanged.
+
+FLOW_VOL_TREND_V1 is the next candidate because it passed the pre-cut L1 data/causality/breadth scan, not because it has demonstrated returns. Sol independently reviews the L1 package and the Wave B residual evidence certification. Neon then prepares a prospective Stage 2A protocol with the exact causal definition, 21d holding cap, 504h outer-wall purge, no-flow matched control, conservative cost/funding treatment, fold/symbol/quarter robustness and dependence-aware marked-equity analysis. A protocol is not an empirical grant; any Stage 2A run awaits a separate Owner decision. N2-HEDGED is closed at zero trials; H2-B and S02-V2 are secondary, not parallel automatic enrollments.
+
+### Priority and delivery principles
+
+1. Resolve actual user-facing and operational gaps first; run product, OPS and research lanes in parallel when their dependencies are independent.
+2. Choose research by expected decision value, causal validity, out-of-sample breadth and cost/risk realism—not by the number of named hypotheses or raw sample count alone.
+3. Treat L1_PASS as feasibility, L2_PASS as empirical qualification within its declared scope, and L2_FAIL as a clean closeout. Do not retune against the same outcomes to manufacture a pass.
+4. Keep controls proportional. Do not add approval ceremonies to planning, review or ordinary authorized offline work. Preserve only the actual trial, Holdout, release, live API and trading authority boundaries.
+5. Keep H4 and TRADE-01 deferred. No candidate is economically qualified; no strategy or runtime registry promotion is implied.

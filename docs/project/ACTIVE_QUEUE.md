@@ -265,3 +265,26 @@ Supersedes earlier routing; section 13 retains detailed dependency inventory.
 | Expansion | Owner | DEFERRED / NOT_AUTHORIZED | Stable daily operation and credible net-positive candidate, then separate decision |
 
 New Sol starts Wave B independent QA, not card implementation. Inspect original finding receipt, five-file remediation, ancestry, source and seal; reproduce targeted synthetic counterexamples, check signed B2 verdicts, causal matching, window/risk/PnL rules and blind feasibility accounting. No protected outcome read or new empirical enrollment. After QA jointly plan prospective H2-A empirical protocol and SCI-EXIT-02 causal target improvement with Neon. H2-B and S02-V2 remain separate secondary hypotheses. No duplicate dispatch.
+
+## 15. Current execution queue — 2026-12-07 03:04 UTC
+
+Supersedes current routing in Section 14. Use Section 29 of PROJECT_STATE for measured evidence and exact version windows. At the snapshot, T3 had no running, waiting, queued, starting or preparing top-level tasks.
+
+| Priority | Lane / owner | State | Next action |
+|---|---|---|---|
+| P0 | OPS-01 — Sol + Neon joint audit | 24h window elapsed; partial direct audit recorded; qualification open | Reconcile version-segmented Radar/Guardian failures, Guardian SENT/NOT_SENT, Hermes RSS/cgroup peak and the missing verified AI-to-Card path. Close with a concise operational disposition and concrete fixes, not another generic soak report. |
+| P0 | V6 product — existing Sol product conversation; Neon/AGY-A authorship | f514f074 delivered, READY_FOR_INDEPENDENT_CODEX_QA | Independently QA V6 and its speculative CLIENT-07 parent 85165913; verify exact diff, 522-case report, native wire budgets, callbacks, risk/incident states, mobile layouts and evidence modes. Then prepare one bounded v1.5.2 release and real Feishu/mobile acceptance. No merge or deployment in this queue entry. |
+| P1 | Science QA — new Sol WEB | Wave B source fixes reported complete; blind-feasibility certification unresolved. FLOW_VOL_TREND_V1 L1 package delivered by Neon | First close the Wave B residual evidence/counter-provenance review with targeted checks. Then independently review FLOW commit b382d513, its two-file write set, 10 tests, L1 report and seal 57969995. |
+| P1 | Scientific mainline — Neon lead / Sol QA | FLOW_VOL_TREND_V1 is the current L1_PASS candidate; no Stage 2A trial | Neon prepares a prospective Stage 2A preregistration with fixed entry/exit, 21d cap, 504h purge, no-flow matched control, costs/funding, fold/symbol/quarter coverage and dependence-aware MTM evaluation. Submit the protocol for Owner decision; no trial is currently authorized. |
+| P1 | Research closeout — Neon lead / Sol cross-review | H2-A, N2, N3, SCI-EXIT-02 V2.1 and SCI-EXIT-04 are L2_FAIL; N2-HEDGED is hard-killed at zero trials | Record NO_STRATEGY_CHANGE, retain the negative evidence and stop these tested variants. Do not retune the same outcomes. Keep the 6h exit baseline and Frozen B2 unchanged. |
+| P2 | Secondary / deferred | H2-B and S02-V2 remain separate secondary hypotheses; H4 deferred; TRADE-01 activation not authorized | Revisit only with a distinct mechanism and a decision-changing rationale after current P0/P1 work. |
+
+### Assignment split
+
+- Existing Sol product conversation: V6 integrated terminal QA and bounded release engineering.
+- New Sol WEB conversation: Wave B residual certification, FLOW_VOL_TREND_V1 independent L1 QA, and scientific challenge/review with Neon.
+- Neon WEB: accountable scientific lead; prepare the FLOW Stage 2A protocol and maintain clean closeout of failed candidates.
+- Sol + Neon: OPS-01 version-aware operational audit.
+- Owner: separate decision for any new empirical trial, release/deployment or future H4/TRADE activation.
+
+Apply R4.3 balanced executor routing and R5 where heavy work is justified. Reuse accepted evidence and review the relevant delta. No auto-dispatch, duplicated full-suite runs or additional gates without a concrete reason.

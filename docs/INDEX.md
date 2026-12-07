@@ -52,6 +52,6 @@
 
 ## Current date
 
-Latest direct runtime/source/evidence snapshot: 2026-12-06 10:07 UTC. Production fae80a2 (v1.5.1); Stage 2 d054f95 accepted and superseded. Native advisory verification, OPS observation, CLIENT-05 comparison and Wave B QA remain open. M_global=20.
+Latest direct runtime/source/evidence snapshot: 2026-12-07 03:04 UTC. Production fae80a2 (v1.5.1); V6 integrated candidate f514f074 is ready for independent QA; OPS-01 window elapsed but qualification remains open; FLOW_VOL_TREND_V1 is L1_PASS at zero trials; M_global=29 / DSR_INCREMENT=+10 per latest sealed N3 handoff.
 
-Owner routing updated 2026-12-06 11:30 UTC. Read PROJECT_STATE sections 27-28, ACTIVE_QUEUE section 14 and PRODUCT_ROADMAP section 17. Existing Sol leads CLIENT-05; new Sol performs Wave B delta QA, then joint Neon-led science planning. R4.3 balances Codex/AGY-A/AGY-B; R5 heavy lock and opposite-family QA apply. Respect separate product, science and OPS assignments; inspect current evidence before further authorized work. Do not duplicate Stage 2 or infer economic qualification. No automatic dispatch.
+Owner routing updated 2026-12-07. Read PROJECT_STATE Section 29, ACTIVE_QUEUE Section 15 and PRODUCT_ROADMAP Section 18. Existing Sol product conversation owns V6 QA; new Sol WEB owns Wave B residual certification and FLOW L1 QA; Neon leads FLOW Stage 2A protocol; Sol and Neon jointly close OPS-01. Apply R4.3, R5 and proportional governance. No automatic dispatch.
