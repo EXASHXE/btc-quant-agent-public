@@ -835,10 +835,19 @@ class Client05Interaction:
                 watch_eligibility = ("AVAILABLE" if is_watch_advisory_eligible_assessment(
                     bound, event=event, card=card,
                 ) else "INELIGIBLE")
+        history = None
+        try:
+            captured = self.capture()
+            current_card = captured.cards.get(symbol)
+            if current_card is not None and current_card.get("card_id") == card.get("card_id"):
+                history = captured.history_by_symbol.get(symbol)
+        except (BridgeError, ValueError, OSError):
+            # Historical / non-current candidates must not borrow another snapshot's chart.
+            history = None
         return render_opportunity(view, card, action=buttons, ai_state=state, notice=notice,
                                   pending_action=action if state in ("PENDING", "QUEUED", "RUNNING") else None,
                                   manual_eligibility=eligibility, watch_eligibility=watch_eligibility,
-                                  workspace=self.workspace is not None)
+                                  workspace=self.workspace is not None, history=history)
 
     @staticmethod
     def _projection(card, context, **options):

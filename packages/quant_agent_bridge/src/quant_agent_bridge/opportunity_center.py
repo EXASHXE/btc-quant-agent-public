@@ -7,6 +7,7 @@ from quant_core.model import digest
 from quant_core.monitoring_contracts import utc_milliseconds
 
 from . import native_card_ui as ui
+from . import v6_visual_ui as v6
 from .client05_cards import (
     HARD_BREAK,
     SIMULATION,
@@ -274,9 +275,19 @@ def render_center(
     pages = max(1, (len(entries) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, pages - 1)
     show = entries[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
-    body = [ui.caption(" · ".join(f"{label} {count[key]}" for key, (_, label) in LABELS.items()))]
+    lifecycle_tiles = [
+        v6.compact_metric(label, count[key], role)
+        for key, (role, label) in LABELS.items()
+    ]
+    body = [v6.section("机会生命周期", "track"),
+            v6.metrics(*lifecycle_tiles[:3]), v6.metrics(*lifecycle_tiles[3:]),
+            v6.caption(
+                f"已发现 {count['DISCOVERED']} · 观察 {count['OBSERVING']} · "
+                f"行情确认 {count['CONFIRMED']} · 无效 {count['INVALID']} · "
+                f"到期 {count['EXPIRED']} · 关闭 {count['CLOSED']}"
+            )]
     if notice:
-        body.append(ui.caption(_t(notice)))
+        body.append(v6.callout(_t(notice), "warn", icon="watch"))
     if action:
         body.append(_select([("ALL", "全部"), *((item, item) for item in symbols)], symbol or "ALL",
                             action("filter"), disabled=simulation))
@@ -288,23 +299,39 @@ def render_center(
                         attention_filter or "ALL", action("filter_attention"), disabled=simulation),
             ))
     if detail:
-        body.append(_entry_caption(detail, show_evidence=v6_nav))
+        detail_card = detail.card
+        detail_episode, detail_plan = detail_card.get("episode") or {}, detail_card.get("plan") or {}
+        detail_direction = {"LONG": "做多", "SHORT": "做空"}.get(
+            detail_plan.get("direction") or detail_episode.get("direction")
+        )
+        detail_strategy = detail_card.get("strategy_id") or detail_episode.get("family") or "策略未标注"
+        detail_horizon = detail_card.get("horizon_lane") or detail_episode.get("horizon_lane") or "周期未标注"
+        body.append(v6.timeline_item(
+            LABELS[detail.lifecycle][1],
+            " · ".join(filter(None, (detail_card["symbol"], detail_direction))),
+            " · ".join(filter(None, (_t(detail_strategy), _t(detail_horizon),
+                                     ATTENTION_LABELS.get(detail.attention_state, "未关注"),
+                                     _time(detail.updated_ms),
+                                     f"证据 {_fingerprint(detail_card.get('card_id'))}" if v6_nav else None))),
+            role=LABELS[detail.lifecycle][0],
+            icon="long" if detail_direction == "做多" else "short" if detail_direction == "做空" else "inspect",
+        ))
         if v6_nav:
-            body.append(ui.caption(
-                f"**人工关注** · {ATTENTION_LABELS.get(detail.attention_state, '未关注')}"
-                f" · **证据卡** {_fingerprint(detail.card.get('card_id'))}"
+            body.append(v6.caption(
+                f"人工关注 · {ATTENTION_LABELS.get(detail.attention_state, '未关注')}"
+                f" · 证据卡 {_fingerprint(detail.card.get('card_id'))}", icon="track"
             ))
         reasons = detail.card.get("reasons") or []
         if reasons:
-            body.append(ui.caption("**资格与风险** · " + _t(translate_summary_reason(reasons[0]))))
+            body.append(v6.callout("资格与风险 · " + _t(translate_summary_reason(reasons[0])), "warn", icon="guard"))
         if advisory:
-            body.append(ui.caption("**最近已核验研判** · " + _time(utc_milliseconds(advisory.generated_utc))
-                                   + HARD_BREAK + _t(advisory.grounded_thesis)))
+            body.append(v6.callout("最近已核验研判 · " + _time(utc_milliseconds(advisory.generated_utc))
+                                   + HARD_BREAK + _t(advisory.grounded_thesis), "primary", icon="ai"))
         elif historical_advisory:
-            body.append(ui.caption(
-                "**历史已核验研判（旧快照 · 非当前）** · "
+            body.append(v6.callout(
+                "历史已核验研判（旧快照 · 非当前） · "
                 + _time(utc_milliseconds(historical_advisory.generated_utc))
-                + HARD_BREAK + _t(historical_advisory.grounded_thesis)
+                + HARD_BREAK + _t(historical_advisory.grounded_thesis), "warn", icon="ai"
             ))
         if allow_attention_actions and action:
             att_btns = [
@@ -323,10 +350,23 @@ def render_center(
                 else:
                     stamp, label = row
                     lines.append(f"{_time(stamp)} · {label}")
-            body.append(ui.panel("事件时间线", "episode_timeline", ui.caption(HARD_BREAK.join(lines)), icon="audit"))
+            body.append(v6.panel("事件时间线", "episode_timeline", ui.caption(HARD_BREAK.join(lines)), icon="audit"))
     elif show:
         for entry in show:
-            body.append(_entry_caption(entry, show_evidence=v6_nav))
+            card = entry.card
+            episode, plan = card.get("episode") or {}, card.get("plan") or {}
+            direction = {"LONG": "做多", "SHORT": "做空"}.get(plan.get("direction") or episode.get("direction"))
+            strategy = card.get("strategy_id") or episode.get("family") or "策略未标注"
+            horizon = card.get("horizon_lane") or episode.get("horizon_lane") or "周期未标注"
+            att = ATTENTION_LABELS.get(entry.attention_state, "未关注") if v6_nav else None
+            body.append(v6.timeline_item(
+                LABELS[entry.lifecycle][1],
+                " · ".join(filter(None, (card["symbol"], direction))),
+                " · ".join(filter(None, (_t(strategy), _t(horizon), att, _time(entry.updated_ms),
+                                         f"证据 {_fingerprint(card.get('card_id'))}" if v6_nav else None))),
+                role=LABELS[entry.lifecycle][0],
+                icon="long" if direction == "做多" else "short" if direction == "做空" else "inspect",
+            ))
             if action:
                 body.append(_button("查看详情", action("detail", episode=entry.episode_id),
                                     icon="inspect", compact=True, disabled=simulation))
@@ -351,8 +391,9 @@ def render_center(
                 v6_btns.append(_button("多周期结构", action("mtf", episode=detail.episode_id),
                                        compact=True, icon="structure", disabled=simulation))
             body.append(_actions(*v6_btns))
-    title = ui.header("机会中心", subtitle=SIMULATION if simulation else f"第 {page + 1}/{pages} 页 · 行情与人工关注",
-                      icon=ui.semantic_icon("track"))
+    title = v6.header("QUANT · 机会中心",
+                      SIMULATION if simulation else f"第 {page + 1}/{pages} 页 · 行情与人工关注",
+                      icon="track", status=("warn", "模拟验收") if simulation else None)
     return _bounded_card(title, body)
 
 
@@ -494,13 +535,20 @@ def render_decision_journal(
     pages = max(1, (len(items) + JOURNAL_PAGE_SIZE - 1) // JOURNAL_PAGE_SIZE)
     page = min(page, pages - 1)
     show = items[page * JOURNAL_PAGE_SIZE:(page + 1) * JOURNAL_PAGE_SIZE]
+    sources = (
+        ("人工意向", "WATCHLIST_ATTENTION", "warn", "track"),
+        ("手工日志", "MANUAL_JOURNAL", "primary", "audit"),
+        ("交易所观测", "EXCHANGE_OBSERVATION", "gain", "activity"),
+        ("前瞻评分卡", "PROSPECTIVE_SCORECARD", "secondary", "market"),
+        ("已核验 AI", "VERIFIED_AI_ADVISORY", "ai", "ai"),
+    )
+    source_tiles = [v6.metric(label, counts[key], role, icon=icon, value_size="heading-3")
+                    for label, key, role, icon in sources]
     body = [
-        ui.caption(
-            f"人工意向 {counts['WATCHLIST_ATTENTION']} · 手工日志 {counts['MANUAL_JOURNAL']} · "
-            f"交易所观测 {counts['EXCHANGE_OBSERVATION']} · 前瞻评分卡 {counts['PROSPECTIVE_SCORECARD']} · "
-            f"已核验 AI {counts['VERIFIED_AI_ADVISORY']}"
-        ),
-        ui.caption(ui.colored("口径隔离：人工意向、手工日志、交易所观测、假设评分卡与 AI 研判分源展示，不推断成交或实盘盈亏。", "secondary")),
+        v6.section("决策来源", "audit"),
+        v6.metrics(*source_tiles[:3]),
+        v6.metrics(*source_tiles[3:]),
+        v6.caption("口径隔离：人工意向、手工日志、交易所观测、假设评分卡与 AI 研判分源展示，不推断成交或实盘盈亏。"),
     ]
     if notice:
         body.append(ui.callout(_t(notice), "warn"))
@@ -523,7 +571,15 @@ def render_decision_journal(
             line = f"{head}{HARD_BREAK}{ui.colored(meta, 'secondary')}"
             if item.note:
                 line += f"{HARD_BREAK}{_t(item.note[:120])}"
-            body.append(ui.caption(line))
+            body.append(v6.timeline_item(
+                JOURNAL_SOURCES.get(item.source, item.source),
+                f"{_t(item.symbol)} · {_t(act_zh)} · {_time(item.timestamp_ms)}",
+                " · ".join(filter(None, (meta, _t(item.note[:120]) if item.note else None))),
+                role={"EXCHANGE_OBSERVATION": "gain", "VERIFIED_AI_ADVISORY": "ai",
+                      "WATCHLIST_ATTENTION": "warn", "PROSPECTIVE_SCORECARD": "secondary"}.get(item.source, "primary"),
+                icon={"EXCHANGE_OBSERVATION": "activity", "VERIFIED_AI_ADVISORY": "ai",
+                      "WATCHLIST_ATTENTION": "track", "PROSPECTIVE_SCORECARD": "market"}.get(item.source, "audit"),
+            ))
     else:
         body.append(ui.caption("当前筛选范围无决策日志记录"))
     if action:
@@ -535,9 +591,9 @@ def render_decision_journal(
         nav.append(_button("机会中心", action("center"), disabled=simulation))
         nav.append(_button("市场全景", action("overview"), disabled=simulation))
         body.append(_actions(*nav))
-    title = ui.header(
-        "决策日志",
+    title = v6.header(
+        "QUANT · 决策日志",
         subtitle=SIMULATION if simulation else f"第 {page + 1}/{pages} 页 · 分源溯源（只读）",
-        icon=ui.semantic_icon("audit"),
+        icon="audit", status=("warn", "模拟验收") if simulation else None,
     )
     return _bounded_card(title, body)

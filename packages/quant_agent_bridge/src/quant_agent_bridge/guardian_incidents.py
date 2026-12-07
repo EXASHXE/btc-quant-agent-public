@@ -928,7 +928,8 @@ def render_guardian_incident_card(
     inc_fp = inc.incident_id[:12]
 
     if native:
-        from .native_card_ui import callout, caption, colored, header, native_card, panel
+        from . import v6_visual_ui as v6
+        from .native_card_ui import colored, caption
 
         scope_zh = f"{sym_label} ({leg_label})" + ("（监控币种外）" if inc.is_off_universe else "")
         when_txt = utc8_short(event_ms)
@@ -951,11 +952,16 @@ def render_guardian_incident_card(
             )
 
         body = [
-            caption(f"{_escape_v4_text(scope_zh)} · {when_txt}"),
-            callout(f"**{reason_zh}** · {summary_zh}", tone, icon="guard"),
-            caption(status_line),
-            caption(next_action),
-            caption(colored("规则告警 · 只读 · 下单关闭 (TRADE DISABLED) · 无 AI", "secondary")),
+            v6.caption(f"{_escape_v4_text(scope_zh)} · {when_txt}", icon="guard"),
+            v6.callout(f"{reason_zh} · {summary_zh}", tone, icon="guard"),
+            v6.metrics(
+                v6.metric("事件轮次", f"#{inc.episode_seq}", "primary", icon="audit"),
+                v6.metric("累计确认", str(inc.occurrence_count), "primary", icon="activity"),
+                v6.metric("提醒次数", str(inc.reminder_count), "warn" if inc.reminder_count else "primary", icon="watch"),
+            ),
+            v6.callout(status_line, "primary", icon="activity"),
+            v6.callout(next_action, "primary", icon="inspect"),
+            v6.caption(colored("规则告警 · 只读 · 下单关闭 (TRADE DISABLED) · 无 AI", "secondary")),
         ]
         audit_rows = [
             f"事件 ID `{inc_fp}` · 动作 `{transition.action}` · 触发 `{reason}`",
@@ -976,9 +982,10 @@ def render_guardian_incident_card(
                 ):
                     if value is not None:
                         audit_rows.append(f"{label} {display(value)}")
-        body.append(panel("事件审计（无 LLM 旁路）", "incident_audit",
-                          caption("  \n".join(audit_rows)), icon="audit"))
-        return native_card(header(f"持仓守卫 · {reason_zh}", template=template, icon="guard"), body)
+        body.append(v6.panel("事件审计（无 LLM 旁路）", "incident_audit",
+                             caption("  \n".join(audit_rows)), icon="audit"))
+        return v6.card(v6.header(f"持仓守卫 · {reason_zh}", template=template, icon="guard",
+                                status=(tone, reason_zh)), body)
 
     lines = [
         f"Position Guardian Incident · {DELIVERY_LABEL_NO_LLM}",

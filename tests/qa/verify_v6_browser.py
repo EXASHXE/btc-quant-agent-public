@@ -25,6 +25,7 @@ from urllib.request import urlopen
 WIDTHS = (320, 360, 390, 430)
 THEMES = ("light", "dark")
 SHOT_CASES = (
+    "market_overview", "long_opportunity", "short_opportunity", "single_coin_inspection",
     "queued", "updated", "overview_15", "v6_center", "v6_detail_followed",
     "decision_journal", "risk_center_partial", "risk_center_unavailable",
     "guardian_incident_detail", "mtf_regime_full", "mtf_regime_conflict",

@@ -34,6 +34,7 @@ from quant_core.position_guardian import (
 )
 
 from . import native_card_ui as ui
+from . import v6_visual_ui as v6
 from .client05_cards import (
     HARD_BREAK,
     SIMULATION,
@@ -446,32 +447,31 @@ def render_risk_center(
     """Render compact read-only native Feishu Risk Center card (zero order buttons)."""
     role, status_zh = ACCOUNT_STATE_LABELS[view.account_state]
     stamp = f"{_time(view.as_of_ms)} UTC+8 ({_age_label(view.source_age_ms)})" if view.as_of_ms else "无可用快照时间"
-    title = ui.header(
-        "风控中心 · 只读",
-        subtitle=SIMULATION if simulation else f"下单关闭 (TRADE DISABLED) · {stamp}",
+    title = v6.header(
+        "QUANT · 风控中心",
+        subtitle=SIMULATION if simulation else f"只读账户快照 · TRADE DISABLED · {stamp}",
         template="red" if role == "stop" else ("orange" if role == "warn" else "blue"),
-        icon=ui.semantic_icon("guard"),
-        status=(role, status_zh),
+        icon="guard", status=(role, status_zh),
     )
 
     body: list[dict] = []
     if notice:
-        body.append(ui.callout(_t(notice), "warn"))
+        body.append(v6.callout(_t(notice), "warn", icon="watch"))
 
     if view.account_state in ("UNAVAILABLE_LOCKED", "REVOKED"):
-        body.append(ui.callout(
+        body.append(v6.callout(
             "账户只读快照不可用或授权已撤销 · 无法确认持仓、敞口或保护性止损（绝不按空仓或正常处理）。",
             "stop",
             icon="guard",
         ))
     elif view.account_state == "STALE":
-        body.append(ui.callout(
+        body.append(v6.callout(
             f"账户快照已过期（{stamp}）· 以下历史数值仅供参考，请勿当作实时仓位状态。",
             "warn",
             icon="guard",
         ))
     elif view.account_state == "FRESH_FLAT":
-        body.append(ui.callout("账户快照实时有效 · 当前明确空仓（0 持仓）。", "gain", icon="guard"))
+        body.append(v6.callout("账户快照实时有效 · 当前明确空仓（0 持仓）。", "gain", icon="guard"))
     elif view.account_state == "PARTIAL":
         partial_bits = []
         if view.open_position_count is not None and view.open_position_count != len(view.positions):
@@ -482,7 +482,7 @@ def render_risk_center(
             partial_bits.append(f"保护性订单可见性不完整 · 普通单 {view.normal_orders_status} / 条件单 {view.algo_orders_status}")
         if not partial_bits:
             partial_bits.append("部分持仓保护状态未能确认")
-        body.append(ui.callout(
+        body.append(v6.callout(
             "；".join(partial_bits) + " · 缺测按 PROTECTION_UNKNOWN 处理。",
             "warn",
             icon="guard",
@@ -494,12 +494,13 @@ def render_risk_center(
     pos_count_display = str(view.open_position_count) if view.open_position_count is not None else "未知"
     lev_display = f"{_metric(view.effective_leverage)}x" if view.effective_leverage is not None else "未知"
     inc_role = "stop" if crit_incidents else ("warn" if open_incidents else "gain")
-    body.append(ui.metric_tiles(
-        ui.metric_tile("持仓数", pos_count_display, "primary",
-                       detail=f"含域外 {view.off_universe_count}" if view.off_universe_count else None),
-        ui.metric_tile("有效杠杆", lev_display, "primary"),
-        ui.metric_tile("活跃守卫事件", str(len(open_incidents)), inc_role,
-                       detail=f"紧急 {len(crit_incidents)}" if crit_incidents else "无紧急"),
+    body.append(v6.section("账户状态", "guard"))
+    body.append(v6.metrics(
+        v6.metric("持仓数", pos_count_display, "primary", icon="activity",
+                  detail=f"含域外 {view.off_universe_count}" if view.off_universe_count else None),
+        v6.metric("有效杠杆", lev_display, "primary", icon="allocation"),
+        v6.metric("活跃守卫事件", str(len(open_incidents)), inc_role, icon="guard",
+                  detail=f"紧急 {len(crit_incidents)}" if crit_incidents else "无紧急"),
     ))
 
     # Exposure & Margin summary (only when source provides values)
@@ -509,9 +510,15 @@ def render_risk_center(
         ("总名义敞口", f"{_metric(view.gross_exposure_usdt)} USDT" if view.gross_exposure_usdt else "未知"),
         ("净敞口", f"{_metric(view.net_exposure_usdt)} USDT" if view.net_exposure_usdt else "未知"),
     ]
-    body.append(ui.section_header("敞口与固定 R 风险预算", "guard"))
-    body.append(ui.row(_fact(*exposure_rows[0]), _fact(*exposure_rows[1])))
-    body.append(ui.row(_fact(*exposure_rows[2]), _fact(*exposure_rows[3])))
+    body.append(v6.section("敞口与固定 R 风险预算", "allocation"))
+    body.append(v6.metrics(
+        v6.metric("总权益", exposure_rows[0][1], "primary", icon="market", value_size="heading-3"),
+        v6.metric("可用保证金", exposure_rows[1][1], "primary", icon="guard", value_size="heading-3"),
+    ))
+    body.append(v6.metrics(
+        v6.metric("总名义敞口", exposure_rows[2][1], "primary", icon="allocation", value_size="heading-3"),
+        v6.metric("净敞口", exposure_rows[3][1], "primary", icon="activity", value_size="heading-3"),
+    ))
 
     rb = view.risk_budget
     if rb.status == "OK":
@@ -528,14 +535,17 @@ def render_risk_center(
             f"硬上限 单笔 {rb.per_trade_hard_ceiling_pct} / 组合 {rb.portfolio_hard_ceiling_pct}"
             + (f" · 原因 {', '.join(rb.sizing_reasons)}" if rb.sizing_reasons else "")
         )
-    body.append(ui.caption(budget_line + HARD_BREAK + ui.colored(rb.distinction_note, "secondary")))
+    body.append(v6.callout(budget_line + HARD_BREAK + ui.colored(rb.distinction_note, "secondary"),
+                           "primary" if rb.status == "OK" else "warn", icon="allocation"))
 
     # Protection coverage summary
     pc = view.protection_counts
-    body.append(ui.caption(
-        f"**保护覆盖** · 普通单 {view.normal_orders_status} / 条件单(Algo) {view.algo_orders_status}{HARD_BREAK}"
+    body.append(v6.callout(
+        f"保护覆盖 · 普通单 {view.normal_orders_status} / 条件单(Algo) {view.algo_orders_status}{HARD_BREAK}"
         f"已保护 {pc['EXCHANGE_PROTECTED']} · 部分保护 {pc['PARTIAL_PROTECTION']} · "
-        f"未设止损 {pc['UNPROTECTED']} · 保护未知 {pc['PROTECTION_UNKNOWN']}"
+        f"未设止损 {pc['UNPROTECTED']} · 保护未知 {pc['PROTECTION_UNKNOWN']}",
+        "gain" if pc["UNPROTECTED"] == 0 and pc["PROTECTION_UNKNOWN"] == 0 else "warn",
+        icon="guard",
     ))
 
     # Per-position details (compact, including off-universe badges)
@@ -555,7 +565,7 @@ def render_risk_center(
             )
         if len(view.positions) > 10:
             pos_lines.append(ui.colored(f"其余 {len(view.positions) - 10} 个持仓已折叠", "secondary"))
-        body.append(ui.panel("持仓与保护详情（只读）", "risk_positions",
+        body.append(v6.panel("持仓与保护详情（只读）", "risk_positions",
                              ui.caption(HARD_BREAK.join(pos_lines)), icon="guard"))
 
     # Active Guardian incidents list + drilldown buttons
@@ -570,7 +580,7 @@ def render_risk_center(
                 f"{ui.colored(sev_zh, sev_role)} · {ui.colored(st_zh, st_role)} · 触发 {inc.occurrence_count} 次{HARD_BREAK}"
                 f"{_t(inc.alert_type)} · 最近 {_time(inc.last_seen_ms)}"
             )
-        body.append(ui.panel("守卫事件列表（无 LLM 旁路）", "risk_incidents",
+        body.append(v6.panel("守卫事件列表（无 LLM 旁路）", "risk_incidents",
                              ui.caption(HARD_BREAK.join(inc_lines)), icon="audit"))
         if action and open_incidents:
             top_inc = open_incidents[0]
@@ -602,12 +612,11 @@ def render_incident_detail(
     """Render compact native Feishu Guardian Incident Detail card (read-only, NO-LLM)."""
     st_role, st_zh = INCIDENT_STATE_LABELS.get(incident.state, ("warn", incident.state))
     sev_role, sev_zh = SEVERITY_LABELS.get(incident.current_severity, ("warn", incident.current_severity))
-    title = ui.header(
-        f"守卫事件 · {incident.symbol}",
-        subtitle=SIMULATION if simulation else f"{DELIVERY_LABEL_NO_LLM} · 下单关闭",
+    title = v6.header(
+        f"QUANT · 守卫事件 · {incident.symbol}",
+        subtitle=SIMULATION if simulation else f"{DELIVERY_LABEL_NO_LLM} · 下单关闭 · TRADE DISABLED",
         template="red" if incident.current_severity == "CRITICAL" else "orange",
-        icon=ui.semantic_icon("guard"),
-        status=(st_role, f"{sev_zh} · {st_zh}"),
+        icon="guard", status=(st_role, f"{sev_zh} · {st_zh}"),
     )
     body: list[dict] = [
         ui.caption(
@@ -617,27 +626,27 @@ def render_incident_detail(
             + f"**首次发现** {_time(incident.first_seen_ms)} · **最近观测** {_time(incident.last_seen_ms)} · "
               f"**累计确认** {incident.occurrence_count} 次"
         ),
-        ui.metric_tiles(
-            ui.metric_tile("当前/最高级别", f"{sev_zh}/{SEVERITY_LABELS[incident.max_severity][1]}", sev_role),
-            ui.metric_tile("保护状态", PROTECTION_LABELS.get(incident.last_protection_status, ("warn", incident.last_protection_status))[1],
-                           PROTECTION_LABELS.get(incident.last_protection_status, ("warn", ""))[0]),
-            ui.metric_tile("提醒次数", str(incident.reminder_count), "primary"),
+        v6.metrics(
+            v6.metric("当前/最高级别", f"{sev_zh}/{SEVERITY_LABELS[incident.max_severity][1]}", sev_role, icon="guard"),
+            v6.metric("保护状态", PROTECTION_LABELS.get(incident.last_protection_status, ("warn", incident.last_protection_status))[1],
+                      PROTECTION_LABELS.get(incident.last_protection_status, ("warn", ""))[0], icon="guard"),
+            v6.metric("提醒次数", str(incident.reminder_count), "primary", icon="activity"),
         ),
     ]
     if incident.state == "OBSERVATION_GAP":
-        body.append(ui.callout(
+        body.append(v6.callout(
             f"当前处于观测缺口（{incident.evidence_freshness}）· 快照过期或订单不可见绝不视为已恢复。",
             "warn",
             icon="guard",
         ))
     elif incident.state == "RECOVERED" and incident.recovered_ms is not None:
-        body.append(ui.callout(
+        body.append(v6.callout(
             f"已于 {_time(incident.recovered_ms)} 经实时权威快照确认恢复。",
             "gain",
             icon="guard",
         ))
     elif incident.state == "REOPENED":
-        body.append(ui.callout(
+        body.append(v6.callout(
             f"条件在恢复后重新出现（第 {incident.episode_seq} 轮事件，关联前序 {_fingerprint(incident.reopened_from_incident_id)}）。",
             "stop",
             icon="guard",
@@ -646,10 +655,11 @@ def render_incident_detail(
     stop_dist = _ratio_pct_text(incident.last_distance_to_stop_pct) or "未知"
     liq_dist = _ratio_pct_text(incident.last_distance_to_liquidation_pct) or "未知"
     rem_txt = _time(incident.next_reminder_ms) if incident.next_reminder_ms else "无待发提醒"
-    body.append(ui.caption(
-        f"**距止损 / 距强平** {stop_dist} / {liq_dist}{HARD_BREAK}"
-        f"**下次提醒** {rem_txt} · **证据新鲜度** {_t(incident.evidence_freshness)}"
+    body.append(v6.metrics(
+        v6.metric("距止损", stop_dist, "warn", icon="guard", value_size="heading-3"),
+        v6.metric("距强平", liq_dist, "stop", icon="activity", value_size="heading-3"),
     ))
+    body.append(v6.caption(f"下次提醒 {rem_txt} · 证据新鲜度 {_t(incident.evidence_freshness)}"))
 
     if notifications:
         n_lines = [
@@ -657,7 +667,7 @@ def render_incident_detail(
             + (f" · {_fingerprint(n['message_id'])}" if n.get("message_id") else "")
             for n in notifications[:6]
         ]
-        body.append(ui.panel("通知与回执记录（幂等外发箱）", "incident_notices",
+        body.append(v6.panel("通知与回执记录（幂等外发箱）", "incident_notices",
                              ui.caption(HARD_BREAK.join(n_lines)), icon="audit"))
 
     audit_lines = [
@@ -665,7 +675,7 @@ def render_incident_detail(
         f"账户作用域摘要 {_fingerprint(incident.account_scope_digest)}（无原始 UID/密钥）",
         f"仓位标识 {_t(incident.source_position_key)} · 最近告警 {_fingerprint(incident.last_alert_id)}",
     ]
-    body.append(ui.panel("事件审计（无隐私标识）", "incident_audit",
+    body.append(v6.panel("事件审计（无隐私标识）", "incident_audit",
                          ui.caption(HARD_BREAK.join(audit_lines)), icon="audit"))
 
     if action:

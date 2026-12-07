@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import native_card_ui as ui
+from . import v6_visual_ui as v6
 from .client05_cards import (
     B2_STRATEGY,
     HARD_BREAK,
@@ -703,61 +704,58 @@ def render_mtf_regime_card(
         for layer in view.layers
     )
 
-    title = ui.header(
-        f"{view.symbol} · 多周期结构梯",
-        subtitle=SIMULATION if is_sim else f"Frozen B2 唯一实盘基线 · {cutoff_txt}",
+    title = v6.header(
+        f"QUANT · {view.symbol} · 多周期结构梯",
+        subtitle=SIMULATION if is_sim else f"Frozen B2 唯一生产基线 · {cutoff_txt}",
         template="orange" if view.source_digest_mismatch or view.is_stale or has_layer_freshness_issue else "blue",
-        icon=ui.semantic_icon("structure"),
-        status=(align_role, align_zh),
+        icon="structure", status=(align_role, align_zh),
     )
     body: list[dict] = [
-        ui.caption(ui.colored(
-            " · ".join(filter(None, (
-                SIMULATION if is_sim else None,
-                STATES.get(view.market_status, ("secondary", view.market_status))[1],
-                as_of_txt,
-                age_txt,
-            ))),
-            "secondary",
-        )),
+        v6.caption(" · ".join(filter(None, (
+            SIMULATION if is_sim else None,
+            STATES.get(view.market_status, ("secondary", view.market_status))[1],
+            as_of_txt,
+            age_txt,
+        ))), icon="activity", role="secondary"),
     ]
     if notice:
-        body.append(ui.callout(_t(notice), "warn"))
+        body.append(v6.callout(_t(notice), "warn", icon="watch"))
     if view.source_digest_mismatch:
-        body.append(ui.callout(
+        body.append(v6.callout(
             f"源摘要冲突（{', '.join(view.mismatch_reasons)}）· 已阻断上下文对齐，请刷新最新快照。",
             "stop",
             icon="guard",
         ))
     elif view.is_stale:
-        body.append(ui.callout("当前快照已过期（STALE）· 仅作历史结构参考，不可作实时触发依据。", "warn"))
+        body.append(v6.callout("当前快照已过期（STALE）· 仅作历史结构参考，不可作实时触发依据。", "warn"))
     elif has_layer_freshness_issue:
-        body.append(ui.callout("存在单周期 K 线过期或时间戳缺失 · 卡片发布时间不替代各周期收盘新鲜度。", "warn"))
+        body.append(v6.callout("存在单周期 K 线过期或时间戳缺失 · 卡片发布时间不替代各周期收盘新鲜度。", "warn"))
 
-    body.append(ui.callout(_t(view.alignment_note), align_role if align_role in ("gain", "warn", "stop") else "warn"))
+    body.append(v6.callout(_t(view.alignment_note), align_role if align_role in ("gain", "warn", "stop") else "warn", icon="structure"))
 
-    body.append(ui.section_header("1D → 4H → 1H → 15m → 5m/盘口 因果阶梯", "structure"))
+    body.append(v6.section("1D → 4H → 1H → 15m → 5m/盘口 因果阶梯", "structure"))
     for idx, layer in enumerate(view.layers):
         if idx > 0:
             body.append(ui.divider())
         st_role, st_zh = BAR_STATE_LABELS[layer.bar_state]
         icon_name = _dir_icon_name(layer.direction)
         end_txt = f"收盘 {_time(layer.closed_bar_end_ms)}" if layer.closed_bar_end_ms else "无收盘时间戳"
-        line = ui.caption(
-            f"**{layer.frame}** · {ui.colored(st_zh, st_role)} · **{_t(layer.headline)}**{HARD_BREAK}"
-            f"{ui.colored(_t(layer.detail) + ' · ' + end_txt, 'secondary')}",
-            icon=icon_name,
-            role="gain" if icon_name == "long" else ("stop" if icon_name == "short" else None),
-        )
-        body.append(line)
+        role = st_role if st_role in ("gain", "warn", "stop") else "primary"
+        body.append(v6.timeframe_step(
+            layer.frame,
+            f"{st_zh} · {_t(layer.headline)}",
+            _t(layer.detail) + " · " + end_txt,
+            role,
+            icon_name or "structure",
+        ))
 
     # Explicit Frozen B2 & S9=DEFAULT_OFF boundary notice
     shadow_txt = (
         f" · 影子家族（不可执行）：{', '.join(view.shadow_families_observed)}"
         if view.shadow_families_observed else ""
     )
-    body.append(ui.caption(
-        f"**策略边界** · 唯一生效策略 `{view.strategy_id}` (Frozen B2) · "
+    body.append(v6.callout(
+        f"策略边界 · 唯一生效策略 `{view.strategy_id}` (Frozen B2) · "
         f"S9 `{view.s9_status}`{shadow_txt} · 渲染层不做策略资格重判。"
     ))
 
@@ -767,7 +765,7 @@ def render_mtf_regime_card(
         f"截点毫秒 {view.bar_cutoff_ms or '缺失'} · 发布毫秒 {view.as_of_ms or '缺失'} · 车道 {view.evidence_lane}",
         "仅使用已发布只读快照，零额外行情请求，零未来函数（No Lookahead）。",
     ]
-    body.append(ui.panel("多周期溯源与收盘边界", "mtf_provenance",
+    body.append(v6.panel("多周期溯源与收盘边界", "mtf_provenance",
                          ui.caption(HARD_BREAK.join(prov_lines)), icon="audit"))
 
     if action:
