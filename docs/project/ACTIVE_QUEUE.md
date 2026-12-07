@@ -314,4 +314,19 @@ Existing Sol owns product/UI; Neon leads research and new Sol owns independent s
 | P1 | Crowding Trial #31, Neon science / new Sol QA | Independently ACCEPTED_OFFLINE / L2_PASS. Next science proposal is prospective Stage 2B shadow with the frozen candidate; not production promotion or current execution authority. |
 | P1 | Wave B residual certification | Keep open separately until blind-evidence/counter provenance is independently certified. |
 
+## 18. S1/S2 remediation queue — 2026-12-08 (UTC+08)
+
+Supersedes Section 17's open Wave B row and advances the Crowding/Trial #32 research queue per `PROJECT_STATE` Section 32 and `QA-RECEIPT-SOL-WEB-V15-S1-S2-20261208`.
+
+| Priority | Task / Package | Accountable Controller / QA | Current Disposition | Next Valid Action |
+|---|---|---|---|---|
+| **P0** | **S1-R2** Stage 2B Capture Remediation (`S1-F01..F04` on `f0478e06`) | Neon WEB / Sol WEB (or opposite-family per R4.3) | `HOLD_FOR_REMEDIATION` (contracts + risk engine `ACCEPTED_OFFLINE`; Stage 2B activation `HOLD`) | Consolidate `S1-F01` (foreign SQLite guard), `S1-F02` (causal score vs post-decision telemetry & bid validation), `S1-F03` (full Trial #31 execution lifecycle parity), and `S1-F04` (immutable atomic shadow writes) into one bounded offline delta package, then targeted cross-family QA before any Stage 2B shadow opt-in. |
+| **P1** | **S2-R2** Trial #32 Runner Readiness & S02-ATR-Floor Prep (`S2-F01..F03` on `29dd9bba`) | Neon WEB / Sol WEB (or opposite-family per R4.3) | `HOLD_FOR_REMEDIATION` (`PARTIAL_ACCEPTANCE`; Wave B `CLOSED_WITH_HISTORICAL_LIMITATIONS`) | Consolidate `S2-F01` (align `build_daily_mtm_series` close-phase/time-exit/midnight MTM conservation + exact-midnight regressions), `S2-F02` (SQL query-provenance instrumentation), `S2-F03` (native Sharpe seal/Trial ID/ledger binding), plus outcome-blind `S02-V2-ATR-FLOOR` simulator prep as independent alternative to provisional `VOL_COMP_FLOW_RELEASE_V1` (`0` trials, `M_global=31` unchanged). |
+| **P1** | **Post-QA Integration & Stage 2B Shadow Soak** (`S3-A`) | Neon WEB + Sol WEB | `BLOCKED_ON_S1R2_QA_AND_OWNER_GRANT` | Merge accepted S1/S2 scopes only after targeted delta QA passes; then request separate Owner authorization for 30–60d `SHADOW_ONLY` prospective observation of frozen `CROWDING_EXHAUSTION_SWING_REV_V1` (`f758480b`). |
+| **P1** | **Trial #32 Single-Shot Empirical Stage 2A** (`S3-B`) | Neon WEB / Sol WEB | `NOT_AUTHORIZED / BLOCKED_ON_S2R2` | After S2-R2 QA, select between `VOL_COMP_FLOW_RELEASE_V1` (provisional) and `S02-V2-ATR-FLOOR` (independent alternative; no outcome tuning), then request separate single-use Owner grant (`M_global: 31 -> 32`). |
+| **P0** | Product / V6 & OPS-01 | Existing Sol product lane / Joint OPS | `INDEPENDENT_PRODUCT_LANE` | V6 visual `5d9ad7c8` `ACCEPTED_OFFLINE`; native `dfca8afd` `PARTIAL`. Live Feishu/release and OPS-01 AI-to-Card trace remain tracked in the product lane. |
+| **P2** | Stage 3 Promotion (`HOLDOUT`, `H4`, Registry, `TRADE-01` activation) | Owner decision | `DEFERRED / LOCKED` | Revisit only after Stage 2B observed-execution qualification with separate explicit Owner authorization. |
+
+Closed: Trial #30 (`FLOW_VOL_TREND_V1`, `L2_FAIL / NO_STRATEGY_CHANGE`), Trial #31 (`CROWDING_EXHAUSTION_SWING_REV_V1`, `L2_PASS`), and Wave B residual audit (`CLOSED_WITH_HISTORICAL_LIMITATIONS`). R4.3 note: S1 (`AGY-A`) and S2 (`AGY-B`) used a conversation-local Owner routing override; prioritize `Codex` for upcoming eligible remediation/engineering lanes where suitable. No automatic dispatch or trial enrollment.
+
 The rank order within science and the product/science role split are preserved. See [Project state](PROJECT_STATE.md) for exact evidence boundaries.
