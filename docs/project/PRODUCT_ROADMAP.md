@@ -281,3 +281,9 @@ FLOW_VOL_TREND_V1 is the next candidate because it passed the pre-cut L1 data/ca
 3. Treat L1_PASS as feasibility, L2_PASS as empirical qualification within its declared scope, and L2_FAIL as a clean closeout. Do not retune against the same outcomes to manufacture a pass.
 4. Keep controls proportional. Do not add approval ceremonies to planning, review or ordinary authorized offline work. Preserve only the actual trial, Holdout, release, live API and trading authority boundaries.
 5. Keep H4 and TRADE-01 deferred. No candidate is economically qualified; no strategy or runtime registry promotion is implied.
+
+## 19. V6 and prospective research continuation — 2026-12-07
+
+Use [Project state](PROJECT_STATE.md) Section 30 and [Active queue](ACTIVE_QUEUE.md) Section 16 for observed status and evidence. Existing Sol product work should reuse the V6 offline receipt and six reported simulated sends. The next decision is native behavior: verify real interaction, same-card updates, first-viewport decision details and the joined Hermes trace. Keep the Owner release boundary separate from the temporary test. No additional broad redesign is inferred.
+
+Neon leads science and the new Sol reviews it. FLOW is no longer awaiting a first empirical run: the Trial #30 Worker reported L2_FAIL, and the independent disposition is pending. Take the existing Crowding preparation through scoped independent QA, not automatic empirical enrollment. Prior failed variants, Frozen B2, Holdout controls and the no-publication/no-promotion distinction are unchanged. Pursue product, OPS and science in parallel when dependencies permit.

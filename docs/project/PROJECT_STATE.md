@@ -1,8 +1,8 @@
 # QUANT v1.0 — Project State
 
 **Last runtime snapshot:** 2026-12-06 10:04-10:07 UTC (direct source, manifest, config, service metadata and journal counts)
-**Planning/source-worktree overlay:** 2026-12-07; latest Worker evidence, Sol double-delivery QA findings, and Section 29 status reconciled.
-**Status:** v1.5.1 fae80a2 installed; native completion verified by release evidence but advisory rejected; OPS-01 observation elapsed (open qualification), V6 Decision Terminal pending QA, and scientific mainline at M_global=29 (cumulative DSR_INCREMENT=+10 from M=19; sealed SQLite snapshot at M=20 pending Trial Ledger V2 catch-up before Trial #30). Section 29 is current.
+**Planning/source-worktree overlay:** 2026-12-07 07:49 UTC; local sealed evidence, T3 delivery, and controller UX checkpoint reconciled in Section 30.
+**Status:** Last documented installed baseline v1.5.1 `fae80a2`; V6 delta `57ff2ef` accepted offline and scoped simulated Feishu sends reported, with native interaction and release still open. FLOW Trial #30 delivered with Worker `L2_FAIL / NO_STRATEGY_CHANGE`, pending independent review; sealed working ledger reports M_global=30. See Section 30.
 
 This is the single source of truth for current project status. It is not an execution grant.
 
@@ -575,3 +575,16 @@ The five L2_FAIL studies are closed for their tested hypotheses; no post-hoc ret
 ### Current operating invariants
 
 M_global=29 and DSR_INCREMENT=+10 are the latest sealed N3 handoff values, pending ledger reconciliation before another reservation. HOLDOUT=LOCKED; B2=FROZEN; S9=DEFAULT_OFF; F2-B=CLOSED; TRADE_MODE=DISABLED; TRADE_API_KEY=NOT_CONFIGURED. No new trial, deployment, live trade or registry promotion is authorized by this documentation update.
+
+## 30. Current documentation checkpoint — 2026-12-07 07:49 UTC
+
+Section 29 retains the last measured runtime/OPS sample; this checkpoint reconciles later delivery and QA, not a new production inspection or release grant. Engineering checkout main remained clean at `fae80a2`. The V6 candidate is not established as installed. Frozen B2 remains the engineering baseline, not proof of sustained Alpha. Holdout remains locked and trade disabled.
+
+| Lane | Latest scoped evidence | Outstanding gate |
+|---|---|---|
+| Product / V6 | `57ff2ef` on `f514f074`: `QA-SOL-V6-RUNTIME-CLOSURE-20261207` accepted the offline delta, 540/540 targeted tests and 256/256 browser layouts, with two non-blocking presentation findings (stale alignment and missing incident coverage). Existing Sol product chat reports six authorized simulated Feishu sends after retry. Its last checkpoint did not verify a real callback. | Neon independently reviews the speculative CLIENT-07 parent; product chat verifies real click, original-message update, Android experience and temporary ingress cleanup. Simulated sends do not prove release, native model delivery or trading. |
+| OPS-01 | No new official operational disposition found; retain Section 29 version-split counts and distinct recipient delivery metrics. | Join one authorized native AI request, accepted verifier response, original card ID and provider-acknowledged same-card update. Keep Guardian captures and critical delivery attempts separate. |
+| Science / FLOW | `dd19c1b` delivered V2 preregistration, 29-count canonical ledger and 20 synthetic tests. T3 Trial #30 completed; sealed `92080ea` reports 80 treatment fills, -0.0737R/fill, -0.054110R/day vs matched control, and Worker `L2_FAIL / NO_STRATEGY_CHANGE`. Its separate completed working ledger reports M=30 / cumulative count increment +11 from 19; the readiness snapshot remains M=29. No Holdout reads reported. | New Sol independently reviews the counted trial, evidence and disposition. No promotion, rerun or reinterpretation of the comparator as a qualified strategy. DSR remains unavailable. |
+| Science / Crowding | `64bfe11` delivered a preregistration draft, simulator/comparator and cadence audit; 10 focused and 29 cross-module passes reported, zero empirical trials. | Sol independent review; a separate Owner grant is needed for any outcome run. |
+
+Seals: Trial #30 6/6, readiness 6/6, Crowding 4/4 and V6 Sol QA 56/56 matched. T3 completion is delivery evidence, not acceptance. Wave B residual evidence certification is unchanged unless a newer independent receipt is located.

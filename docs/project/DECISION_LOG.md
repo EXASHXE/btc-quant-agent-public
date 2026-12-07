@@ -135,3 +135,13 @@ OPS-01 24h window elapsed. The window crossed the d054f95 -> fae80a2 release at 
 Scientific closeouts: H2-A, N2, N3, SCI-EXIT-02 V2.1 and SCI-EXIT-04 are L2_FAIL / NO_STRATEGY_CHANGE; N2-HEDGED hard-killed at zero trials. FLOW_VOL_TREND_V1 is L1_PASS at zero trials and becomes the next candidate for Sol independent QA and Neon-led prospective Stage 2A design. Wave B source blockers were later reported fixed, but independent blind-feasibility counter/provenance certification remains open.
 
 Latest sealed N3 handoff reports M_global=29 and DSR_INCREMENT=+10 from 19; ledger reconciliation remains required before another reservation. HOLDOUT locked, B2 frozen, S9 off, F2-B closed and TRADE_MODE disabled. No new trial, release, deployment or registry promotion was authorized by this documentation update.
+
+## 2026-12-07 — Evidence reconciliation after the priority reset
+
+| Event | Authority or evidence | Scope |
+|---|---|---|
+| V6 runtime closure `57ff2ef` | `QA-SOL-V6-RUNTIME-CLOSURE-20261207`; seal `6c68c736...` | ACCEPTED_OFFLINE for delta only; 540/540 independent tests. No runtime or parent acceptance. |
+| Scoped V6 visual/interaction check | Owner authorization and existing Sol product conversation, 2026-12-07 | At most six simulated successful sends under the test grant; controller reported six sends. No final callback or release acceptance found. |
+| FLOW readiness `dd19c1b` | `PKG-V15-FLOW-STAGE2A-READINESS-20261207`; seal `800082aa...` | V2 protocol and reconciled M=29 snapshot; zero new empirical trials in prep. |
+| FLOW Trial #30 `92080ea` | `PKG-V15-FLOW-STAGE2A-TRIAL30-EMPIRICAL-20261207`; seal `641ac249...` | Completed T3 Worker delivery, L2_FAIL / NO_STRATEGY_CHANGE reported; separate working ledger M=30, independent review pending. |
+| Crowding prep `64bfe11` | `PKG-V15-CROWDING-EXHAUSTION-PREP-20261207`; seal `9476a754...` | Offline preparation, zero trials; independent QA pending. |

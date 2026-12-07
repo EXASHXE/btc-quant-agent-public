@@ -12,10 +12,7 @@ Default symbols: BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT opt-in. Intend
 
 ## 2. Current checkpoint
 
-Runtime and task snapshot: 2026-12-07 03:04 UTC (11:04 UTC+08):
-- Production main and installed release fae80a266c15dbded0f439388b8273a397c98755 (v1.5.1). OPS-01 24h window elapsed; version-split service failures, Guardian delivery outcomes, memory and AI-to-Card gaps are recorded in PROJECT_STATE Section 29. Qualification remains open.
-- Product V6 candidate f514f074 delivered by AGY-A, 522 Worker tests and 256 browser layouts; ready for independent Sol/Codex QA. CLIENT-07 parent 85165913 remains unaccepted.
-- Science: H2-A, N2, N3, SCI-EXIT-02 V2.1 and SCI-EXIT-04 all L2_FAIL / NO_STRATEGY_CHANGE; N2-HEDGED hard-killed at zero trials. FLOW_VOL_TREND_V1 passed L1 feasibility with zero trials and is the next candidate for Sol QA and prospective Stage 2A design. Latest sealed N3 handoff reports M_global=29 and DSR_INCREMENT=+10 from 19. HOLDOUT locked, B2 frozen, S9 off, F2-B closed, trade disabled.
+Documentation checkpoint 2026-12-07 07:49 UTC. Last documented installed baseline fae80a2 v1.5.1; OPS-01 qualification remains open. V6 delta 57ff2ef accepted offline; six simulated sends reported, real callback unverified. FLOW Trial #30 delivered Worker L2_FAIL / NO_STRATEGY_CHANGE, independent review pending, working ledger M=30. Crowding prep is zero-trial and pending review. B2 frozen; Holdout locked; trade disabled.
 
 ## 3. Your role
 
@@ -57,4 +54,4 @@ The next task and review assignment come from the Owner and ACTIVE_QUEUE. This b
 
 ## 7. Current plan and R4.3
 
-Read PROJECT_STATE Section 29, ACTIVE_QUEUE Section 15 and PRODUCT_ROADMAP Section 18. Neon leads science; new Sol provides independent QA. H2-A, N2, N3 and SCI-EXIT-02/04 are closed L2_FAIL; N2-H is hard-killed. FLOW_VOL_TREND_V1 is L1_PASS at zero trials: coordinate Sol's L1 QA, then prepare a prospective Stage 2A protocol covering the 21d cap, 504h purge, no-flow control, costs/funding and fold/symbol/quarter breadth. No trial without Owner grant. Close Wave B blind-evidence certification with Sol; jointly close OPS-01. H2-B/S02-V2 secondary; H4/TRADE deferred. Latest N3 handoff reports M_global=29 and DSR+10; reconcile ledger before reservation. Apply proportional governance, R4.3/R5 and no auto-dispatch.
+Read PROJECT_STATE Section 30, ACTIVE_QUEUE Section 16 and PRODUCT_ROADMAP Section 19. Neon leads science and independently reviews the CLIENT-07 parent where eligible; existing Sol owns product and new Sol owns independent science QA. Use the sealed V6 and FLOW receipts; verify the real click, same-card AI update and OPS qualification separately. Review Trial #30 and Crowding prep, and retain the Wave B residual evidence review. No duplicate dispatch, prospective grant, strategy promotion or release inferred.

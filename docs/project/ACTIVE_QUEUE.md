@@ -1,8 +1,8 @@
 # QUANT v1.0 — Active Queue
 
 **Last runtime snapshot:** 2026-12-06 10:04-10:07 UTC
-**Planning/source-worktree overlay:** 2026-12-06; current completed deliveries reconciled.
-**Queue status:** Section 14 controls routing; section 13 retains detailed dependencies. Stage 2 closed; v1.5.1 installed with open native/OPS/mobile gates; CLIENT-05 and Wave B review pending.
+**Planning/source-worktree overlay:** 2026-12-07 07:49 UTC; T3, evidence and controller checkpoints reconciled.
+**Queue status:** Section 16 controls current routing; Section 15 retains the previous snapshot. See PROJECT_STATE Section 30 for the evidence boundary.
 
 This is the only live task queue. Project status remains in [PROJECT_STATE.md](PROJECT_STATE.md).
 
@@ -288,3 +288,18 @@ Supersedes current routing in Section 14. Use Section 29 of PROJECT_STATE for me
 - Owner: separate decision for any new empirical trial, release/deployment or future H4/TRADE activation.
 
 Apply R4.3 balanced executor routing and R5 where heavy work is justified. Reuse accepted evidence and review the relevant delta. No auto-dispatch, duplicated full-suite runs or additional gates without a concrete reason.
+
+## 16. Current incremental queue — 2026-12-07 07:49 UTC
+
+Supersedes Section 15 only for changed rows. [Project state](PROJECT_STATE.md) Section 30 records the evidence.
+
+| Priority | Task | Executor / responsible reviewer | Status and next action |
+|---|---|---|---|
+| P0 | `PKG-V15-V6-RUNTIME-CLOSURE-20261207` | AGY-A Neon High / existing Sol WEB | Delta `57ff2ef` ACCEPTED_OFFLINE; retain two P2 notes. Independent Neon review of CLIENT-07 parent and separate release authority remain necessary. |
+| P0 | V6 scoped Feishu simulation | Existing Sol WEB / Neon product QA | Six simulated sends reported by existing Sol. Real click callback, same-ID PATCH, Android decision screen and temporary-ingress cleanup are not confirmed here. Reuse existing test rather than dispatching another. |
+| P0 | OPS-01 | Sol + Neon | Observation elapsed; qualification open. Separate version windows, memory, Guardian capture and delivery; obtain a joined AI-to-Card trace. |
+| P1 | `PKG-V15-FLOW-STAGE2A-READINESS-20261207` | Codex Sol High / Neon WEB | `dd19c1b` delivered, 20/20 Worker tests, 6/6 seal verified. Separate independent receipt not located in this pass; reconcile with the Trial #30 review. |
+| P1 | `PKG-V15-FLOW-STAGE2A-TRIAL30-EMPIRICAL-20261207` | AGY-B Neon High / new Sol WEB | `92080ea` COMPLETED; Worker L2_FAIL / NO_STRATEGY_CHANGE, 28/28 pre-outcome tests and 6/6 sealed files. Independent disposition and ledger reconciliation pending, no rerun. |
+| P1 | `PKG-V15-CROWDING-EXHAUSTION-PREP-20261207` | AGY-A Neon High / new Sol WEB | `64bfe11` COMPLETED offline preparation; independent QA pending. No outcome grant. |
+
+Existing Sol owns product/UI; Neon leads research and new Sol owns independent science QA. Preserve prior Wave B residual certification and deferred H4/TRADE rows. No duplicate dispatch or new authority.

@@ -12,7 +12,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT opt-in. The
 
 ## 2. Current checkpoint
 
-Snapshot 2026-12-07 03:04 UTC. Production fae80a2 v1.5.1. OPS-01 window elapsed, qualification open (memory peak above 1,000 MiB; verified AI-to-Card absent). V6 f514f074 has 522 Worker tests, 256 browser layouts and 101/101 sealed entries; existing Sol product conversation owns independent QA. H2-A/N2/N3/SCI-EXIT-02/04 are L2_FAIL; FLOW_VOL_TREND_V1 is L1_PASS at zero trials; N2-HEDGED is hard-killed. Latest N3 handoff reports M_global=29 / DSR+10. B2 frozen, Holdout locked, trade disabled.
+Documentation checkpoint 2026-12-07 07:49 UTC. Last documented installed baseline fae80a2 v1.5.1; OPS-01 qualification remains open. V6 delta 57ff2ef accepted offline; six simulated sends reported, real callback unverified. FLOW Trial #30 delivered Worker L2_FAIL / NO_STRATEGY_CHANGE, independent review pending, working ledger M=30. Crowding prep is zero-trial and pending review. B2 frozen; Holdout locked; trade disabled.
 
 ## 3. Your role
 
@@ -54,4 +54,4 @@ Your next task is determined only by the Owner and ACTIVE_QUEUE. Do not infer au
 
 ## 7. Current plan and R4.3
 
-Read PROJECT_STATE Section 29, ACTIVE_QUEUE Section 15 and PRODUCT_ROADMAP Section 18. This new Sol conversation owns science QA; the existing Sol conversation owns V6 product QA. First close Wave B residual blind-evidence certification at 295eb29 (source fixes reported, counters not yet certified). Then independently QA FLOW_VOL_TREND_V1 L1 at b382d513 (10 tests; seal 57969995) and co-design its prospective Stage 2A protocol with Neon. L1 is feasibility, not alpha; no trial grant exists. Treat H2-A, N2, N3 and SCI-EXIT-02/04 as closed L2_FAIL; N2-H is hard-killed. Joint OPS audit. Apply Section 3.2, R4.3/R5 and independent QA. No auto-dispatch or outcome access.
+Read PROJECT_STATE Section 30, ACTIVE_QUEUE Section 16 and PRODUCT_ROADMAP Section 19. Existing Sol owns V6 product and native tests; new Sol owns independent science QA. Use the sealed V6 and FLOW receipts; verify the real click, same-card AI update and OPS qualification separately. Review Trial #30 and Crowding prep, and retain the Wave B residual evidence review. No duplicate dispatch, prospective grant, strategy promotion or release inferred.
