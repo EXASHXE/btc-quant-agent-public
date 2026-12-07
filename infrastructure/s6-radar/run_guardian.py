@@ -11,6 +11,10 @@ from types import SimpleNamespace
 from cadence_policy import TickLedger, guardian_tick
 from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_sender import FeishuSender
+from quant_agent_bridge.guardian_incidents import (
+    GuardianIncidentLedger,
+    sanitized_account_scope_digest,
+)
 from quant_core.account_context import capture_guardian_context
 from quant_core.position_guardian import PositionGuardian
 from quant_transport.clock import SystemClock
@@ -45,9 +49,12 @@ def _delivery_error(exc):
     return "DELIVERY_VALIDATION_ERROR", "ValueError"
 
 
-def run_guardian(*, enabled=False, state=None, policy=None, clock=None, authorize=lambda: False, sink=None):
+def run_guardian(*, enabled=False, state=None, policy=None, clock=None, authorize=lambda: False, sink=None,
+                 enable_incident_lifecycle=False, incident_sink=None, account_scope_digest=None):
     if enabled is not True:
         return {"status": "GUARDIAN_DEFAULT_OFF"}
+    if type(enable_incident_lifecycle) is not bool:
+        return {"status": "GUARDIAN_BLOCKED", "reason": "GUARDIAN_CONFIG"}
     clock = SystemClock() if clock is None else clock
     stamp = clock.sample()
     tick = guardian_tick(stamp.wall_ms)
@@ -79,11 +86,49 @@ def run_guardian(*, enabled=False, state=None, policy=None, clock=None, authoriz
     def current_authority():
         return authorize() is True and policy.require_approval(clock.sample().wall_ms) == approval
 
+    now_ms = clock.sample().wall_ms
     findings = PositionGuardian(universe_symbols=approval.symbols).evaluate(
-        now_ms=clock.sample().wall_ms, account=snapshot.risk if snapshot else None,
+        now_ms=now_ms, account=snapshot.risk if snapshot else None,
         positions=snapshot.position_snapshots if snapshot else (), open_orders=orders,
     )
     deliveries = []
+    if enable_incident_lifecycle:
+        scope = (
+            sanitized_account_scope_digest(account_scope_digest)
+            if account_scope_digest is not None
+            else sanitized_account_scope_digest(f"layer2:{getattr(approval, 'approval_id', 'default')}")
+        )
+        ledger = GuardianIncidentLedger(state)
+        transitions = ledger.ingest_report(findings, account_scope_digest=scope, now_ms=now_ms)
+        for tr in transitions:
+            if not tr.should_notify:
+                deliveries.append({
+                    "incident_id": tr.incident.incident_id,
+                    "alert_id": tr.alert.alert_id if tr.alert else tr.incident.last_alert_id,
+                    "status": "SUPPRESSED_ACTIVE_DEDUP",
+                    "delivery_status": "NOT_NEEDED",
+                })
+                continue
+            outcome = {
+                "incident_id": tr.incident.incident_id,
+                "alert_id": tr.alert.alert_id if tr.alert else tr.incident.last_alert_id,
+                "status": "NOT_SENT",
+                "delivery_status": "NOT_SENT",
+            }
+            try:
+                if current_authority() and (incident_sink is not None or (sink is not None and tr.alert is not None)):
+                    def _dispatch(transition, nkey):
+                        if incident_sink is not None:
+                            return incident_sink(transition, nkey, authorized=current_authority)
+                        return sink(transition.alert, authorized=current_authority)
+                    outcome = ledger.dispatch_notification(tr, sender=_dispatch, now_ms=now_ms)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                error_code, error_class = _delivery_error(exc)
+                outcome.update(delivery_error_code=error_code, delivery_error_class=error_class)
+            deliveries.append(outcome)
+        result = {"status": status, "guardian": findings.to_json_object(), "delivery": deliveries,
+                  "incident_transitions": len(transitions)}
+        return result | {"reason": reason} if reason is not None else result
     for alert in findings.alerts:
         if alert.severity != "CRITICAL":
             continue
@@ -111,7 +156,10 @@ def main(argv=None):
         if not config["enabled"]:
             print(json.dumps(run_guardian()))
             return 0
-        fields(config, "enabled state layer2 feishu_config_path feishu_config_sha256 receive_id", "GUARDIAN_CONFIG")
+        optional = " enable_incident_lifecycle" if "enable_incident_lifecycle" in config else ""
+        fields(config, "enabled state layer2 feishu_config_path feishu_config_sha256 receive_id" + optional, "GUARDIAN_CONFIG")
+        enable_lifecycle = config.get("enable_incident_lifecycle", False)
+        require(type(enable_lifecycle) is bool, "GUARDIAN_CONFIG")
         state = absolute_path(config["state"])
         feishu_config = absolute_path(config["feishu_config_path"])
         policy = Layer2Policy.parse(config["layer2"])
@@ -130,7 +178,7 @@ def main(argv=None):
             )
 
         result = run_guardian(enabled=True, state=state, policy=policy, clock=clock,
-                              authorize=authorized, sink=sink)
+                              authorize=authorized, sink=sink, enable_incident_lifecycle=enable_lifecycle)
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(json.dumps({"status": "GUARDIAN_BLOCKED", "reason": getattr(exc, "code", type(exc).__name__)}))
         return 1
@@ -138,7 +186,7 @@ def main(argv=None):
     result.pop("guardian", None)
     print(json.dumps(result, sort_keys=True))
     return int(result["status"] not in ("GUARDIAN_CHECKED", "ALREADY_PROCESSED", "GUARDIAN_OUTSIDE_TICK")
-               or any(item["delivery_status"] != "SENT" for item in result.get("delivery", ())))
+               or any(item["delivery_status"] not in ("SENT", "NOT_NEEDED") for item in result.get("delivery", ())))
 
 
 if __name__ == "__main__":
