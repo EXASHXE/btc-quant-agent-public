@@ -251,7 +251,7 @@ def test_inspection_simulation_never_claims_live_ai(state, phrase):
     _assert_budget(simulation)
     assert "暂不可用" in _text(simulation) and phrase not in _text(simulation)
     assert "模拟研判样本" not in _text(simulation) and not _buttons(simulation)
-    assert phrase in _text(live) and set(_buttons(live)) == {"refresh", "inspection_ai"}
+    assert phrase in _text(live) and set(_buttons(live)) == {"refresh", "inspection_ai", "overview"}
 
 
 @pytest.mark.parametrize("scope", ["VISIBLE", "HERMES_SESSION"])

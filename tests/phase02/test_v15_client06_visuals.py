@@ -154,7 +154,7 @@ def test_inspection_history_causal_cut_and_source_agreement():
     assert "成交K线" in _panel(native, "market_details")["elements"][0]["content"]
     assert not _buttons(native)
     live = render_inspection(replace(view, evidence_lane="GENUINE"), card, history=series, action=binder)
-    assert set(_buttons(live)) == {"refresh", "inspection_ai"}
+    assert set(_buttons(live)) == {"refresh", "inspection_ai", "overview"}
     _assert_native(native)
     missing = render_inspection(view, card, action=binder)
     assert not _charts(missing)

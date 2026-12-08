@@ -331,3 +331,15 @@ def test_sdk_timestamp_rejects_invalid_or_outside_window(callbacks, stamp, reaso
         router.handle(json_bytes(doc))
     doc["header"]["create_time"] = original
     assert "card" in router.handle(json_bytes(doc))
+
+def test_inspection_returns_to_market_overview(callbacks):
+    router, _, doc, binder = callbacks
+    doc["event"]["action"]["value"] = binder("inspect", symbol="BTCUSDT")
+    inspection = router.handle(json_bytes(doc))["card"]["data"]
+    assert "单币检视" in _text(inspection)
+    assert "返回市场全景" in _text(inspection)
+    doc["header"]["event_id"] += "_return"
+    doc["event"]["action"]["value"] = _buttons(inspection)["overview"]
+    overview = router.handle(json_bytes(doc))["card"]["data"]
+    assert "市场全景" in _text(overview)
+    assert {"select", "inspect", "refresh", "center"} <= set(_buttons(overview))

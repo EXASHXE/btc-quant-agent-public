@@ -97,7 +97,7 @@ ACTIONS = {
     "risk": {"refresh", "incident_detail", "center", "overview"},
     "incident": {"risk", "overview"},
     "mtf": {"refresh", "center", "overview"},
-    "inspection": {"refresh", "inspection_ai", "mtf"},
+    "inspection": {"refresh", "inspection_ai", "mtf", "overview"},
     "candidate": {"track", "skip_menu", "skip", "undo", "candidate", "fast", "deep", "refresh"},
 }
 _V6_SURFACES = {"journal", "risk", "incident", "mtf"}
@@ -452,6 +452,13 @@ class Client05Interaction:
         historical = view.as_of_ms is None or now - view.as_of_ms > SUMMARY_MAX_AGE_MS
         state = "UNAVAILABLE" if self.market_backend is None or not self.policy.enabled else "UNKNOWN"
         notice = "历史快照 · 尚无更新发布" if historical else None
+        if surface == "inspection" and action == "overview":
+            if not self._summary_anchor(origin):
+                raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
+            return render_overview(
+                view, action=binder("overview", overview_binding(view), selected=selected),
+                selected=selected, ai_state=state, notice=notice, center=self.workspace is not None,
+            )
         if surface == "overview" and action != "inspect":
             revision = overview_binding(view)
             if revision != snapshot:

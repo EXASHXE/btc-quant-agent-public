@@ -962,6 +962,7 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
         body.append(_actions(_button("刷新行情", action("refresh"), icon="refresh", disabled=simulation),
                              _button("查看结果" if ai_state in ("PENDING", "QUEUED", "RUNNING") else "深度分析",
                                      action("inspection_ai"), primary=True, disabled=simulation)))
+        body.append(_button("返回市场全景", action("overview"), compact=True, disabled=simulation))
     full = []
     details = []
     cutoff = (card.get("evaluation_receipt") or {}).get("bar_cutoff_venue_ms")
@@ -1023,7 +1024,10 @@ def render_unavailable_inspection(summary, row, *, action=None, notice=None):
         v6.callout("策略覆盖 · 基础趋势与 H3 影子观察暂不可评估", "warn", icon="activity"),
     ])
     if action:
-        body.append(_button("刷新行情", action("refresh"), compact=True, icon="refresh", disabled=simulation))
+        body.append(_actions(
+            _button("刷新行情", action("refresh"), compact=True, icon="refresh", disabled=simulation),
+            _button("返回市场全景", action("overview"), compact=True, disabled=simulation),
+        ))
     body.append(_audit_panel((
         ("快照", stamp), ("覆盖", "行情与周期结构待补"), ("指纹", _fingerprint(summary.summary_id)),
     ), (f"快照 {_id(summary.summary_id)}", f"发布 {_id(summary.source_publication_sha256)}",
