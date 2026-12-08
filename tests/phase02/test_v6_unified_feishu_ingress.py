@@ -88,7 +88,7 @@ def test_real_v6_inline_navigation_and_retry(callbacks):
 
 @pytest.mark.parametrize(("subject", "key", "replacement", "code"), [
     ("header", "app_id", "cli_other", "FEISHU_UNIFIED_AUDIENCE"),
-    ("header", "create_time", "1500000000000", "FEISHU_GATEWAY_EVENT_INVALID"),
+    ("header", "create_time", "1500000000000", "FEISHU_UNIFIED_EVENT_TIME_WINDOW"),
     ("operator", "open_id", OTHER, "FEISHU_UNIFIED_AUDIENCE"),
     ("context", "open_chat_id", "oc_wrong", "HERMES_ORIGIN_UNAUTHORIZED"),
     ("context", "open_message_id", "om_wrong", "FEISHU_UNIFIED_ORIGINAL_CARD"),
@@ -297,3 +297,32 @@ def test_pairing_expired_challenge(monkeypatch):
     with pytest.raises(BridgeError, match="FEISHU_UNIFIED_PAIRING_REJECTED"):
         pairing.consume(app_id=APP, origin=FeishuOrigin(SENDER, HOME_CHAT, MESSAGE, NOW),
                         value=pairing.challenge())
+
+
+@pytest.mark.parametrize("stamp", [
+    str(NOW), NOW, str(NOW // 1000), NOW // 1000,
+    str(NOW + 5000), str(NOW - 300000),
+])
+def test_sdk_timestamp_encodings_and_bounded_clock_skew(callbacks, stamp):
+    router, _, doc, _ = callbacks
+    doc["header"]["create_time"] = stamp
+    raw = json_bytes(doc)
+    validate_callback(raw)
+    assert "card" in router.handle(raw)
+    with pytest.raises(BridgeError, match="FEISHU_GATEWAY_REPLAY"):
+        router.handle(raw)
+
+
+@pytest.mark.parametrize(("stamp", "reason"), [
+    (None, "FORMAT"), (True, "FORMAT"), (1.5, "FORMAT"),
+    ("+1796710000000", "FORMAT"), ("17967100000", "FORMAT"),
+    (str(NOW + 5001), "WINDOW"), (str(NOW - 300001), "WINDOW"),
+])
+def test_sdk_timestamp_rejects_invalid_or_outside_window(callbacks, stamp, reason):
+    router, _, doc, _ = callbacks
+    original = doc["header"]["create_time"]
+    doc["header"]["create_time"] = stamp
+    with pytest.raises(BridgeError, match="FEISHU_UNIFIED_EVENT_TIME_" + reason):
+        router.handle(json_bytes(doc))
+    doc["header"]["create_time"] = original
+    assert "card" in router.handle(json_bytes(doc))

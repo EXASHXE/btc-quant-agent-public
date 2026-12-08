@@ -159,6 +159,26 @@ class EnvironmentFeishuGatewayIngress(FeishuGatewayIngress):
         self.home_chat_id = home_chat_id
         self._unified_audience = unified_audience
 
+    def _unified_event(self, body, now):
+        """Normalize only the SDK-authenticated Sandbox event timestamp.
+
+        Keep the original body for gateway HMAC, audience and replay checks.
+        Accept epoch seconds or milliseconds, including JSON integer encodings.
+        Allow at most five seconds of provider clock lead, never extend old-event TTL.
+        """
+        document = json_body(body)
+        header = document["header"]
+        stamp = header.get("create_time")
+        if type(stamp) is int:
+            stamp = str(stamp)
+        if type(stamp) is not str or re.fullmatch(r"[1-9][0-9]{9}(?:[0-9]{3})?", stamp) is None:
+            raise BridgeError("FEISHU_UNIFIED_EVENT_TIME_FORMAT")
+        stamp_ms = int(stamp) * (1000 if len(stamp) == 10 else 1)
+        if not -5000 <= now - stamp_ms <= GATEWAY_WINDOW_MS:
+            raise BridgeError("FEISHU_UNIFIED_EVENT_TIME_WINDOW")
+        header["create_time"] = str(stamp_ms)
+        return self._event(encode(document).encode(), max(now, stamp_ms))
+
     def handle(self, body, *, timestamp, nonce, signature):
         now = self.clock_ms()
         if (
@@ -176,7 +196,10 @@ class EnvironmentFeishuGatewayIngress(FeishuGatewayIngress):
         signed = b"QUANT_FEISHU_GATEWAY_V1\n" + timestamp.encode() + b"\n" + nonce.encode() + b"\n" + body
         if not hmac.compare_digest(signature, hmac.digest(self._gateway_key, signed, "sha256").hex()):
             raise BridgeError("FEISHU_GATEWAY_SIGNATURE_INVALID")
-        origin, kind, value, option = self._event(body, now)
+        if self._unified_audience is not None and self.client05 is not None and self.client05.environment_id == "sandbox":
+            origin, kind, value, option = self._unified_event(body, now)
+        else:
+            origin, kind, value, option = self._event(body, now)
         if (
             kind != "card.action.trigger"
             or not isinstance(value, dict)
