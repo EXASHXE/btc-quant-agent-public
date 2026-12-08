@@ -200,3 +200,10 @@ Latest sealed N3 handoff reports M_global=29 and DSR_INCREMENT=+10 from 19; ledg
 | T3 Connect recovery | Host logs, status and TCP tests; Owner hotspot/node test; actual MCP calls and dispatch | 7844 connectivity failure, HTTP/2 recovered without TUN. Exact upstream failure locus unverified; no further network intervention needed. |
 
 Documentation sync only; does not grant new tasks, empirical trials, production deployment, or promotion.
+
+## 2026-12-08 — 21:00 (UTC+08) product and data reconciliation
+
+| Event | Evidence reference | Disposition |
+|---|---|---|
+| V6.2 phone feedback and Sandbox 6455e62 | Owner feedback; PKG-V6.1-MOBILE-DECISION-TERMINAL-20261208 addendum, 4/4 seal | 4H/1H/15m requested, first-send icon mismatch reported. Sandbox send acknowledged; matching initial icon verified in preview. Phone and exact-head independent QA pending; no release, native original-card PATCH or AI qualification. |
+| DATA-01 / DATA-02 startup | Earlier T3 run readback; later Owner running report; local branch readback | Original launches failed. Exact identity of subsequently reported running tasks and executed models remain unverified by this check. DATA-02 original base discrepancy remains open. |

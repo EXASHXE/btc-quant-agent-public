@@ -1,6 +1,6 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-08 (UTC+08), 20:34 evidence reconciliation. **Purpose:** compact startup context for new Controller and Worker conversations. For exact evidence, read PROJECT_STATE; for live work, read ACTIVE_QUEUE.
+**Snapshot:** 2026-12-08 (UTC+08), 21:00 evidence reconciliation. **Purpose:** compact startup context for new Controller and Worker conversations. For exact evidence, read PROJECT_STATE; for live work, read ACTIVE_QUEUE.
 
 ## Project identity and baseline
 
@@ -14,9 +14,9 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 
 - Owner direction: close the V6/V6.1 personal-use product release first while data preparation proceeds in parallel, then make Hybrid ML the main research and development program. No new production release is established.
 - V6 R4 1155d667: Owner visual acceptance, 6/6 send ACKs. Offline interaction/release head 84489bdd accepted within its scope. U1 S9 facade correction a6c843a is an ancestor of the current V6.1 candidate 89eef907; revised-head independent QA is not established.
-- U2 sandbox receipt at 44b254aa confirms provider ACK, durable outbox and idempotent resend, Hermes sole WebSocket consumer. V6.1 candidate 89eef907 is installed in Sandbox per sealed delivery report; 280 regressions reported. Later 20:21 receipt confirms 5-card send, ACK/ledger match and 160 history bars. Owner device acceptance and independent QA remain pending; real callback round-trip and application-initiated original-card PATCH are not established here. Production remains disabled for this candidate.
+- V6.2 Sandbox head 6455e62 supersedes the V6.1 chart candidate for current device review. Its sealed send receipt confirms provider ACK and ledger match, 284 regressions reported, and 480 closed bars across five symbols and 4H/1H/15m. The initial-send payload uses the custom AI icon. Owner phone confirmation and exact-head independent QA remain pending; no app-initiated original-card PATCH, live Hermes AI qualification or production release is established.
 - CLIENT06C accepted offline; CLIENT07 separate candidate 85165913 needs exact-scope reconciliation against inherited V6 tests. OPS-01 still lacks a verified joined native Hermes AI-to-original-card ACK trace. Do not mistake delivery or deterministic fallback for AI success.
-- T3 Connect transport outage was recovered after network/node change; HTTP/2 and MCP model/project queries worked. TUN remains off. No need to reopen the network project absent recurrence.
+- T3 Connect transport recovered in earlier testing, but this sync's direct T3 calls errored. The Owner later reported AGY calls and two newly launched tasks running after a routing change; exact runs and executed models still need T3 reconciliation.
 
 ## Current research and engineering
 
@@ -30,7 +30,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 
 ## Hybrid ML transition — active data batch
 
-- Owner-authorized DATA-01 (AGY-B Hydrogen Medium) and DATA-02 (AGY-B Neon High) were successfully dispatched at 20:30, both T3 STARTING with workspace ready; actual model execution not yet verified. Sol WEB independent QA for both. DATA-01 inventories reusable local/official history; DATA-02 builds lightweight shared data/feature contracts. DATA-02 requested base ab0a35e2 but created worktree HEAD fae80a2; reconcile the existing task's base before accepting implementation.
+- Original DATA-01/02 launches failed in the earlier T3 readback. The Owner subsequently reported two newly launched tasks running; their exact identities, execution and delivery are not verified by this sync. DATA-01 inventories reusable history; DATA-02 builds data/feature contracts. DATA-02 requested ab0a35e2 but the original local branch still points to fae80a2; verify the actual replacement base. Sol WEB remains assigned independent QA.
 - [Hybrid ML roadmap](HYBRID_ML_ROADMAP.md) is the current research-development direction: price/volume and derivatives first, regime/asset/entry/exit interactions, mechanism-specific ML; no full L2 or bulk AggTrades prerequisite. Historical dataset expansion and future collection are separate. DATA-03 and later tasks are planned, not dispatched.
 - Owner explicitly prioritizes practical engineering and research over defensive engineering. Retain scientific data correctness, reproducibility and existing production/research boundaries; do not create new security projects, redundant gates or paperwork.
 

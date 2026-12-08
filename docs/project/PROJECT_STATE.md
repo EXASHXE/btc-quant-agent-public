@@ -1,6 +1,6 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-08 (UTC+08), 20:34 evidence reconciliation. **Authority:** detailed evidence-backed project status. The compact startup view is CURRENT_CONTEXT; the live queue is ACTIVE_QUEUE. The complete pre-V2 document is preserved in docs/archive/pre-v2-snapshot-20261208.
+**Status date:** 2026-12-08 (UTC+08), 21:00 evidence reconciliation. **Authority:** detailed evidence-backed project status. The compact startup view is CURRENT_CONTEXT; the live queue is ACTIVE_QUEUE. The complete pre-V2 document is preserved in docs/archive/pre-v2-snapshot-20261208.
 
 ## 1. Product and production baseline
 
@@ -24,7 +24,9 @@ Candidate 1155d667b6f3a519b1b8ae0e34d0f70134581a54 records six real Feishu ackno
 
 - DIRECTLY_INSPECTED: local unified ingress branch head 89eef907b3c7da5e9027c3fb99fbec1391af006e, protected main still fae80a266c15dbded0f439388b8273a397c98755. U1 correction a6c843a is an ancestor of the V6.1 candidate.
 - U2 receipt PKG-V6-U2-DEPLOYMENT-PREP-20261208 at 44b254aa: 138/138 manifest entries verified. Receipt reports Sandbox provider ACK, durable outbox PROVIDER_ACK, idempotent ALREADY_SENT, five-symbol selection, 40 targeted tests, unified ingress active and Hermes sole WebSocket consumer. Does not establish click-through, native PATCH, AI or production.
-- PKG-V6.1-MOBILE-DECISION-TERMINAL-20261208: 25/25 manifest entries and later 3/3 Owner delivery entries verified. Candidate 89eef907; Worker handoff PARTIAL, 280 regressions and eight installed files reported, Sandbox only. Initial send blocked by stale snapshot. Later OWNER_V61_772_DELIVERY_RECEIPT.json at 20:21 UTC+08 records SENT, provider_ack=true, ack_ledger_match=true, five cards and 160 history bars; owner_visual=PENDING, native_card_patch=false, hermes_ai=false, production_enabled=false. Receipt supersedes the initial no-send status only. Independent QA, device interaction and production release remain unverified. Persistent market-workspace page/version lifecycle, native PATCH, EMA/candle rendering are identified unfinished scope; decide release-blocking vs later improvement based on actual Owner requirements.
+- PKG-V6.1-MOBILE-DECISION-TERMINAL-20261208: prior 89eef907 Sandbox delivery reported 280 regressions and five cards with 160 history bars; U1 correction a6c843a is inherited. The earlier 20:21 receipt confirms delivery only.
+- Folded-chart delta f0a374ea: four sealed files verify, with 103 regressions reported and one Sandbox provider ACK; fold and independent readable time anchors addressed Owner feedback.
+- V6.2 exact head 6455e6290f6ad8e4aca6ad9a98c0d1d99dd2c134: local candidate and four-file seal verified. The sealed Sandbox receipt records provider ACK, ACK/ledger match, 480 closed bars (five symbols, three timeframes, 32 bars each), initial preview custom brain icon, and Owner visual PENDING. The worker reports 284 regressions and signed timeframe callback tests. Provider delivery and tests are not Owner phone evidence; the receipt does not establish app-initiated PATCH or Hermes AI. Production is disabled for this candidate.
 
 ### Client and operational qualification
 
@@ -68,8 +70,8 @@ S1-R2 acceptance is offline only. The science conclusion for Trial #32 is closed
 
 Owner directed a phase closeout and V6/V6.1 personal-use release, while preparing data for full Hybrid ML research. No release number is assigned by this document. Product and research-data tasks can proceed independently. See ACTIVE_QUEUE and HYBRID_ML_ROADMAP for current scope and dependencies.
 
-- DATA-01 and DATA-02 authorized by Owner and dispatched at 20:30 UTC+08 after recovering T3 Connect; AGY-B Hydrogen Medium and Neon High, respectively; actual catalog confirmed, auto-accept-edits. Both returned thread/run IDs and workspace-ready events, status STARTING at 20:34. No completed results or actual provider execution yet established. Sol WEB assigned independent QA.
-- DATA-02 T3 worktree creation did not honor requested research base ab0a35e2: observed initial HEAD fae80a2; branch feat/v1.5-ml-data-foundation-20261208. Reconcile in existing task, not by blindly merging old empirical history or creating duplicate work. DATA-01 uses read-only root inventory with separate evidence output.
+- DATA-01 and DATA-02 were Owner-authorized, initially dispatched at 20:30 UTC+08 and STARTING at 20:34. A later background T3 readback showed both original launches FAILED. The Owner later reported AGY calls working and two new launches running; direct T3 list and original-thread lookups in this sync returned errors. Exact replacement runs, actual executed models and final delivery remain unverified. The existing Controller is handling the recovery; do not infer service recovery or dispatch duplicates.
+- DATA-02 requested research base ab0a35e2; the original local branch was checked and still points to fae80a2. Verify the actual base of any replacement run. DATA-01 has a local coverage CSV but no verified final handoff in this sync.
 - Local market-data inventory previously inspected in development store: 1,211,385 Kline rows, 8,757 funding rows, 840,256 OI archive rows, total 2,060,398 data rows; 2023-09-01 to 2026-05-01 (exclusive). OI is modeled-availability, not certified. Treat counts as prior inspected baseline pending DATA-01, not as current expanded dataset.
 - T3 Connect incident: local server answered on 3773 while Cloudflare TCP/QUIC 7844 timed out; hotspot and node changes reported by Owner to restore HTTP/2. MCP model catalog/project queries and both dispatches verified. TUN remains off; no further network changes warranted absent recurrence. Exact upstream failure locus not verified.
 - No broad defensive-engineering work as a separate priority; preserve existing split integrity, PIT semantics, necessary tests and independent QA. Stage 2B, new trials and any eligibility change remain separate decisions.

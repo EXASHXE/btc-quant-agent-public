@@ -1,12 +1,12 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-08 (UTC+08), 20:34 evidence reconciliation. This is the sole live task queue. Closed work is summarized at the end; full evidence is in PROJECT_STATE and DECISION_LOG. A queue entry is not execution authorization.
+**As of:** 2026-12-08 (UTC+08), 21:00 evidence reconciliation. This is the sole live task queue. Closed work is summarized below; full evidence is in PROJECT_STATE and DECISION_LOG. A queue entry is not execution authorization.
 
 ## P0 — Personal-use product closure
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| V6/V6.1 native acceptance | Current local candidate 89eef907; U1 S9 correction a6c843a inherited. U2 provider delivery and idempotency verified by receipt; V6.1 sandbox installed, 280 tests reported, subsequent 20:21 send ACK / ledger match. | Complete Owner real-device acceptance and exact-head independent Neon QA. Verify authenticated callbacks, return navigation, and app-initiated original-card PATCH; distinguish unimplemented workspace lifecycle, chart polish and AI. Reconcile final release scope, production isolation and rollback; no production release inferred. |
+| V6.2 native acceptance | Sandbox 6455e62 received a provider ACK; latest receipt confirms 480 closed price bars, initial-send custom AI icon in preview, and no production activation. Owner device confirmation and exact-head independent QA pending. | On a newly delivered card, verify the AI icon before any click, then switch 4H/1H/15m on the same symbol and confirm readable time anchors and consistent icon after callback. Separately verify native callback and app-initiated original-card PATCH, and keep OPS-01/release separate. |
 | OPS-01 | Observation elapsed; native AI-to-original-card joined trace not verified. | Keep separate from deterministic delivery and V6 acceptance; obtain joined proof for AI qualification. Any release without it requires clear Owner scope decision. |
 | CLIENT07 | 85165913 standalone Worker delivery; inherited V6 test coverage does not establish exact standalone acceptance. | Reconcile evidence within release QA; avoid redundant review of unchanged accepted scope. |
 
@@ -14,8 +14,8 @@
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| DATA-01 / PKG-V15-ML-DATA01-INVENTORY-20261208 | AGY-B Hydrogen Medium; T3 created and STARTING; workspace ready. Sol WEB independent QA. | Inventory current/legacy datasets, actual official availability, coverage/gaps, reuse and backfill budget. Deliver compact coverage table and DATA-03 plan. |
-| DATA-02 / PKG-V15-ML-DATA02-FOUNDATION-20261208 | AGY-B Neon High; T3 created and STARTING; isolated branch feat/v1.5-ml-data-foundation-20261208. Requested ab0a35e2; actual initial HEAD fae80a2. Sol WEB independent QA. | Reconcile base mismatch in existing thread before accepting changes. Build lightweight SQLite/Parquet/DuckDB data contracts, timestamp/funding/OI semantics, causal joins and representative feature functions; reuse prior fixes where relevant. No defensive infrastructure program. |
+| DATA-01 / PKG-V15-ML-DATA01-INVENTORY-20261208 | Original launch FAILED in the earlier T3 readback; Owner reports two new tasks running, not yet mapped or verified. Initial inventory CSV exists, not final delivery. Sol WEB QA. | Match the reported replacement to its actual T3 run and verify execution; continue inventory and compact measured coverage/gap handoff. Do not duplicate dispatch. |
+| DATA-02 / PKG-V15-ML-DATA02-FOUNDATION-20261208 | Original launch FAILED in the earlier T3 readback; reported replacement unverified. Original local branch still fae80a2 versus requested ab0a35e2. Sol WEB QA. | Verify the replacement run and its actual base before accepting work. Retain lightweight data contracts, causal joins and representative feature functions. Do not duplicate dispatch. |
 | DATA-03 / DATA-04 | PLANNED, not dispatched. | After inventory, recover/backfill priority history; normalize to PIT-certified Parquet, then build causal feature store. See HYBRID_ML_ROADMAP. |
 | S2-F02 / orthogonal L1 | ab0a35e2 scoped two bypass fixes accepted by Sol technical review; caller gap open. 549d8353 PARTIAL_ACCEPTANCE/HOLD (separate reader issues, funding continuity and hardcoded completeness); VOL_COMP drop retained. | Address only material shared data-reader and funding quality problems in DATA-02; verify scope/corrected feasibility later. No retry of Trial #32; no Trial #33. |
 | Trial #32 provenance | Negative efficacy independently supported, M_global=32. Original grant/signoff not found on disk; executed family unknown. | Preserve negative result and uncertainty; reconcile existing records when available; no separate defensive microtask. |
