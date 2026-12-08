@@ -4,11 +4,14 @@ This archive contains superseded project documents, role definitions, prompts, r
 
 ## Authority
 
-- Current status: `docs/project/PROJECT_STATE.md`
+- Compact startup status: `docs/project/CURRENT_CONTEXT.md`
+- Detailed current status: `docs/project/PROJECT_STATE.md`
 - Current queue: `docs/project/ACTIVE_QUEUE.md`
 - Authority and safety boundaries: `docs/governance/AUTHORITY_AND_BOUNDARIES.md`
 - Role and output contract: `docs/governance/ROLE_AND_DELIVERABLE_CONTRACT.md`
 - Canonical navigation: `docs/INDEX.md`
+
+The exact pre-V2 active documentation surface, including the two uncommitted 2026-12-08 governance updates, is preserved in `pre-v2-snapshot-20261208/` with a SHA-256 manifest. This snapshot is a rollback/reference copy, not current instructions.
 
 Archived prompts and role files are not current startup instructions. Archived task prompts are not dispatch authority. Historical status, permissions, and model routing are superseded where they conflict with canonical documents.
 
@@ -25,6 +28,7 @@ Archived prompts and role files are not current startup instructions. Archived t
 - `legacy/docs-prompts/`, `legacy/root-prompts/`: historical role bootstraps and task prompts.
 - `legacy/ci/`, `legacy/infrastructure/`, `legacy/repository-maintenance/`, `legacy/historical-engineering/`: historical operational and repository records.
 - `receipts/`: public-safe receipt index and evidence-retention policy; raw evidence is private.
+- `pre-v2-snapshot-20261208/`: exact pre-refactor active documentation and validator snapshot with SHA-256 manifest.
 
 Machine-readable cross-language golden fixtures may retain localized literal payloads as immutable test data. They are not prose documents; do not translate or normalize fixture bytes.
 
@@ -39,4 +43,4 @@ Four historical repository-maintenance JSON files contain host-specific paths. T
 | SUMMARY.json | 802a710eca915db5912347e87efd6e35eb7915b5255b09f0e9042ea688b942d8 |
 | BACKUP_PROOF.json | aaa0887899ead35eebddf984c42738c6bd90044f25a377b75ead74a7fed46067 |
 
-Archive link audit: relative file references are validated across active and archived Markdown. References to the four omitted raw audit copies point to their digest register. Historical external URLs are not live-verified.
+Archive link audit: relative references are validated across canonical active and historical archive Markdown. The exact pre-V2 snapshot retains original relative references and is SHA-256-verified rather than link-rebased. References to the four omitted raw audit copies point to their digest register. Historical external URLs are not live-verified.

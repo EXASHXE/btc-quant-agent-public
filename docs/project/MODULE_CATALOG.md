@@ -2,7 +2,7 @@
 
 **Basis:** RC3 release inventory, installed package metadata, Hermes plugin registration evidence, and the 2026-12-02 consolidated development checkpoint.
 
-**Mode:** Source inventory and requirement coverage; not a permission grant.
+**Mode:** Source inventory and requirement coverage; not a permission grant. This is a dated RC3 inventory, not a live release/runtime status source. Use CURRENT_CONTEXT and PROJECT_STATE for current baseline and qualification.
 
 ## 1. Release identity and package inventory
 

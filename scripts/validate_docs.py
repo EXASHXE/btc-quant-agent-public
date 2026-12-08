@@ -14,7 +14,11 @@ CANONICAL = [
     "AGENTS.md",
     "docs/INDEX.md",
     "docs/RESEARCH_REGISTRY.md",
+    "docs/project/CURRENT_CONTEXT.md",
     "docs/project/PROJECT_STATE.md",
+    "docs/project/DOCS_V2_MIGRATION_MAP.md",
+    "docs/project/DOCS_V2_REFACTOR_QA.md",
+    "docs/project/DOCS_V2_REFACTOR_QA_HANDOFF.md",
     "docs/project/ACTIVE_QUEUE.md",
     "docs/project/PRODUCT_ROADMAP.md",
     "docs/project/V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203.md",
@@ -95,6 +99,10 @@ for path in active_markdown:
 # Archived relative file links are required to resolve as well.
 archive_links = 0
 for path in ARCHIVE.rglob("*.md"):
+    # The pre-V2 snapshot preserves files at their original relative paths;
+    # their links intentionally resolve from the original repository root.
+    if "pre-v2-snapshot-20261208" in path.parts:
+        continue
     for raw in LINK.findall(path.read_text(encoding="utf-8")):
         target = raw.strip().split()[0].strip("<>")
         parsed = urlsplit(target)
@@ -127,10 +135,15 @@ for path in ROOT.rglob("*"):
         continue
     body = path.read_text(encoding="utf-8", errors="replace")
     if ARCHIVE in path.parents:
-        if PRIVATE_PATH.search(body):
-            fail(f"host-specific absolute path in archived payload: {path.relative_to(ROOT)}")
-        if PRIVATE_T3.search(body):
-            fail(f"private T3 thread URL in archived payload: {path.relative_to(ROOT)}")
+        # The exact snapshot includes the original validator source, whose regex
+        # literals intentionally contain host-path patterns; still scan all
+        # snapshot Markdown and other payloads for actual private path values.
+        snapshot_validator = "pre-v2-snapshot-20261208" in path.parts and path.suffix.lower() == ".py"
+        if not snapshot_validator:
+            if PRIVATE_PATH.search(body):
+                fail(f"host-specific absolute path in archived payload: {path.relative_to(ROOT)}")
+            if PRIVATE_T3.search(body):
+                fail(f"private T3 thread URL in archived payload: {path.relative_to(ROOT)}")
     for pattern in SECRET_PATTERNS:
         if pattern.search(body):
             fail(f"possible credential pattern: {path.relative_to(ROOT)} ({pattern.pattern})")

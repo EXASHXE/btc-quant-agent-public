@@ -1,57 +1,51 @@
-# QUANT v1.0 — Canonical Documentation Index
+# QUANT Documentation Index — V2
 
-**Active canonical surface:** 22 files, plus one validator script and a historical archive.
+**Purpose:** One authoritative source per information class; selective reading by task. Latest reconciled checkpoint: 2026-12-08 (UTC+08).
+
+## Startup path
+
+| Order | Document | Read when |
+|---|---|---|
+| 1 | [Agent entry policy](../AGENTS.md) | Every new agent conversation |
+| 2 | [Current context](project/CURRENT_CONTEXT.md) | Every new agent conversation; compact state and invariants |
+| 3 | [Active queue](project/ACTIVE_QUEUE.md) | Every new agent conversation; only live tasks and next actions |
+| 4 | Role bootstrap | Every new role-specific conversation |
+| 5 | [Role and deliverable contract](governance/ROLE_AND_DELIVERABLE_CONTRACT.md) | Planning, task prompts, QA, handoffs, or Owner-facing artifacts |
+| 6 | [Authority and boundaries](governance/AUTHORITY_AND_BOUNDARIES.md) | Permissions, data access, deployment, external effects, or state changes |
+| 7 | [Model and resource routing](governance/MODEL_AND_RESOURCE_ROUTING.md) | T3 routing, parallel dispatch, model/effort, account choice, cache, or R5 |
+| 8 | Domain reference | Only the relevant product, research, module, or architecture task |
 
 ## Authority map
 
-| Domain | Canonical file | Sole responsibility |
+| Information | Canonical source | Rule |
 |---|---|---|
-| Current milestone truth | [PROJECT_STATE](project/PROJECT_STATE.md) | Accepted state, evidence-backed limits, product baseline |
-| Live work | [ACTIVE_QUEUE](project/ACTIVE_QUEUE.md) | Next tasks, owners, blockers, authorization gates |
-| Product design baseline | [PRODUCT_ROADMAP](project/PRODUCT_ROADMAP.md) | Owner Roadmap V2.1 decisions, package dependencies and acceptance scope |
-| v1.4 strategy-line execution plan | [V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN](project/V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203.md) | Three-wave task scope, write sets, model routes, dependencies, scientific and release gates |
-| Final master sequencing | [V14_MASTER_FINAL_PLAN](project/V14_MASTER_FINAL_PLAN_20261203.md) | Five-lane sequencing and inactive authorization proposal |
-| Scientific workshop | [SCI03_SWARM_EXECUTION_CONTRACT](architecture/SCI03_SWARM_EXECUTION_CONTRACT.md) | Phase A role briefs, research boundaries, report and QA; optional Phase B |
-| Implementation inventory | [MODULE_CATALOG](project/MODULE_CATALOG.md) | Package/module responsibilities and goal coverage |
-| Historical decisions | [DECISION_LOG](project/DECISION_LOG.md) | Append-only Owner decisions, receipts, closeouts, seals |
-| Research eligibility | [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) | Machine-readable research qualification policy |
-| Permissions and safety | [AUTHORITY_AND_BOUNDARIES](governance/AUTHORITY_AND_BOUNDARIES.md) | Owner authority, API layers, research and runtime limits |
-| Roles and outputs | [ROLE_AND_DELIVERABLE_CONTRACT](governance/ROLE_AND_DELIVERABLE_CONTRACT.md) | Coequal Controllers, Worker separation, complete receipts, mandatory compact-default / on-demand full-body UI-01–UI-06 |
-| Model/resource selection | [MODEL_AND_RESOURCE_ROUTING](governance/MODEL_AND_RESOURCE_ROUTING.md) | R4.3 balanced routing, R4.2 WEB Worker and R5 resource admission |
-| Package architecture | [SYSTEM_OVERVIEW](architecture/SYSTEM_OVERVIEW.md) | Four-package system, data flow and API layers |
-| Hermes runtime | [HERMES_INTEGRATION](architecture/HERMES_INTEGRATION.md) | Native Agent Loop, plugin tools/hooks, Feishu boundary |
-| Trade execution contract | [TRADE_EXECUTION_CONTRACT](architecture/TRADE_EXECUTION_CONTRACT.md) | Frozen shared interfaces, state machine, modes and write sets for Owner-confirmed TRADE-01 (disabled by default) |
-| Strategy/research runtime | [STRATEGY_RUNTIME_AND_RESEARCH](architecture/STRATEGY_RUNTIME_AND_RESEARCH.md) | Frozen B2, configuration selection, S9 and research gates |
+| Compact new-chat context | [CURRENT_CONTEXT](project/CURRENT_CONTEXT.md) | Derived snapshot; points to detailed evidence |
+| Detailed current status | [PROJECT_STATE](project/PROJECT_STATE.md) | Evidence-backed status, accepted scope, limitations, current invariants |
+| Live tasks | [ACTIVE_QUEUE](project/ACTIVE_QUEUE.md) | Sole active queue and next valid actions |
+| Product decisions | [PRODUCT_ROADMAP](project/PRODUCT_ROADMAP.md) | Owner product baseline; never grants execution |
+| Research qualification | [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) and machine-readable registry | Sole research eligibility authority |
+| Historical decisions | [DECISION_LOG](project/DECISION_LOG.md) | Append-only decisions, receipts, and evidence references |
+| Permissions | [AUTHORITY_AND_BOUNDARIES](governance/AUTHORITY_AND_BOUNDARIES.md) | Owner authority, API layers, hard boundaries |
+| Roles and artifacts | [ROLE_AND_DELIVERABLE_CONTRACT](governance/ROLE_AND_DELIVERABLE_CONTRACT.md) | Controller/Worker/QA, thread lifecycle, delivery and UI rules |
+| Routing and resources | [MODEL_AND_RESOURCE_ROUTING](governance/MODEL_AND_RESOURCE_ROUTING.md) | Codex/AGY routing, staggered dispatch, cache caveats, R5 |
+| Architecture | docs/architecture/ | Design and implementation contracts; not status or permission |
+| Module inventory | [MODULE_CATALOG](project/MODULE_CATALOG.md) | Package responsibilities and coverage |
+| V2 migration and QA | [Migration map](project/DOCS_V2_MIGRATION_MAP.md) / [QA receipt](project/DOCS_V2_REFACTOR_QA.md) / [Independent QA handoff](project/DOCS_V2_REFACTOR_QA_HANDOFF.md) | Old-to-new traceability, preservation, validation, and reviewer scope |
 
-## Role bootstraps
+## Reading and conflict rules
 
-- [Sol WEB](prompts/bootstrap/SOL_WEB.md)
-- [Neon WEB](prompts/bootstrap/NEON_WEB.md)
-- [Engineering Worker](prompts/bootstrap/ENGINEERING_WORKER.md)
-
-## Reading rules
-
-- PROJECT_STATE.md is the only current milestone/status authority.
-- ACTIVE_QUEUE.md is the only current task queue.
-- PRODUCT_ROADMAP.md is the canonical Owner product decision baseline for future packages; it supersedes conflicting peer design recommendations, not execution permissions.
-- Architecture documents explain design and implementation; they do not set operational status or grant permission.
-- DECISION_LOG.md points to immutable private evidence; it does not reproduce raw receipts.
-- docs/archive/ is historical only. Archived prompts, role files, and dated status reports are not current instructions.
-- A document, test pass, code presence, QA receipt, or Controller closeout does not create Owner authorization outside its exact accepted scope.
+- Read only the smallest set required by the assigned task. Do not load all architecture files or historical receipts by default.
+- CURRENT_CONTEXT is a convenience summary; if it conflicts with PROJECT_STATE, ACTIVE_QUEUE, RESEARCH_REGISTRY, or an exact Owner authorization, the relevant canonical source controls.
+- PROJECT_STATE records observed status; ACTIVE_QUEUE records work admission and next actions. Neither creates authorization.
+- PRODUCT_ROADMAP supersedes conflicting peer product recommendations but does not authorize implementation, live operations, trials, or release.
+- RESEARCH_REGISTRY governs eligibility. A narrative report or test pass cannot promote a strategy.
+- DECISION_LOG is append-only. Do not rewrite historical decisions to make them appear current.
+- docs/archive/ and the pre-V2 snapshot are historical/rollback material, never current instructions. Historical section numbers embedded in dated records refer to the pre-V2 snapshot, not the compact V2 section numbering.
 
 ## Status vocabulary
 
-- IMPLEMENTED: code exists for the stated function.
-- OFFLINE_ACCEPTED: accepted only within an offline/synthetic scope.
-- INSTALLED_STOPPED: installed and verified stopped; no runtime claim.
-- STARTUP_ACCEPTED_RUNTIME_UNVERIFIED: bounded startup accepted; in-process behavior not proven.
-- LOCKED / DISABLED / DEFAULT_OFF: capability is intentionally unavailable.
-- PLANNING_ACCEPTED: design/planning accepted; execution not authorized.
-- UNAUTHORIZED / NOT_RUN: no execution grant and no accepted execution evidence.
-- INCONCLUSIVE: evidence does not support a positive or negative efficacy conclusion.
+IMPLEMENTED = code exists; ACCEPTED_OFFLINE = accepted only within offline scope; INSTALLED_STOPPED = installed and verified stopped; RUNTIME_UNVERIFIED = runtime behavior not proven; PLANNING_ACCEPTED = design accepted, execution not authorized; PARTIAL_ACCEPTANCE = only named scope accepted; HOLD = a prerequisite or integrity check failed; INCONCLUSIVE = evidence supports neither positive nor negative efficacy; LOCKED / DISABLED / DEFAULT_OFF = intentionally unavailable.
 
-## Current date
+## Canonical checkpoint
 
-Latest reconciled evidence checkpoint: 2026-12-08 (UTC+08). Production `main` remains untouched at `fae80a2` (`v1.5.1`). Trial #30 (`FLOW_VOL_TREND_V1`, `92080eaf`) is closed `L2_FAIL / NO_STRATEGY_CHANGE` (`QA-RECEIPT-SOL-WEB-TRIAL30-20261207`); Trial #31 (`CROWDING_EXHAUSTION_SWING_REV_V1`, `f758480b`) is the first `ACCEPTED_OFFLINE + L2_PASS` candidate (`QA-RECEIPT-SOL-WEB-TRIAL31-20261207`, eligible to propose Stage 2B `SHADOW_ONLY`, not production-promoted). Canonical trial ledger stands at **`M_global=31` / `DSR_INCREMENT=+12`**. Parallel offline packages S1 (`f0478e06`) and S2 (`29dd9bba`) completed independent cross-family QA (`QA-RECEIPT-SOL-WEB-V15-S1-S2-20261208 = PARTIAL_ACCEPTANCE`; Wave B residual audit `CLOSED_WITH_HISTORICAL_LIMITATIONS`).
-
-Read `PROJECT_STATE` Section 32, `ACTIVE_QUEUE` Section 18, and `PRODUCT_ROADMAP` Section 21. Existing Sol product conversation owns V6 product/release lane; Neon leads scientific research mainline and Sol WEB performs independent cross-family science QA. Apply R4.3, R5, and pragmatic proportional governance. No automatic dispatch.
+See CURRENT_CONTEXT for the concise 2026-12-08 snapshot and PROJECT_STATE for exact evidence and limitations. Do not copy dated state into role bootstraps; keep those files role-focused and stable.

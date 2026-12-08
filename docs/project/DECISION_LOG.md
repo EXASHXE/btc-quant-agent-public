@@ -4,6 +4,8 @@ This is an append-only index of Owner decisions, independent QA receipts, Contro
 
 Full raw QA and execution evidence remains in the Owner-controlled private evidence store. Public records contain identifiers and digests only.
 
+> **V2 navigation note (2026-12-08):** This ledger remains append-only. Historical references to numbered sections in PROJECT_STATE, ACTIVE_QUEUE, or PRODUCT_ROADMAP refer to the pre-V2 documents preserved in docs/archive/pre-v2-snapshot-20261208, not the compact V2 files. Use docs/project/DOCS_V2_MIGRATION_MAP.md for the crosswalk.
+
 | Date (UTC) | Decision / event | Receipt or authority | Accepted scope / result | Evidence digest |
 |---|---|---|---|---|
 | 2026-11-29 | RC3 release candidate frozen | RC3 source commit and release manifest | Offline release identity; not production runtime | Source c6d0ea8b79ba14b13a182a03164a2505e0239e27; manifest 2ea3f781d09448cfa72875ce087fbd569055491ca8ca2aa823d6ce33416db638 |
@@ -165,3 +167,13 @@ Latest sealed N3 handoff reports M_global=29 and DSR_INCREMENT=+10 from 19; ledg
 | CLIENT06C Neon re-QA `ac501e4c` | `PKG-V15-CLIENT06C-NEON-REQA-20261207` | Independent ACCEPTED_OFFLINE; four P1 issues and three local refinements closed. |
 | S1-R2 `01d2cd2b` | `PKG-V15-RESEARCH-SHADOW-PLATFORM-S1-R2-20261208` | Codex Sol Worker reports 71 tests; 4/4 sealed files; independent Neon review pending. |
 | S2-R2 `d4b4dfaf` | `PKG-V15-ALPHA-PIPELINE-WAVE2-S2-R2-20261208` | AGY-B Worker reports 69 tests; 5/5 sealed files; Sol WEB route subject to executed-family verification; no new trial. |
+
+
+## 2026-12-08 — Post-QA research status reconciliation
+
+| Event | Authority / evidence | Disposition |
+|---|---|---|
+| S1-R2 capture remediation 01d2cd2b | Owner-provided independent QA status; task PKG-V15-RESEARCH-SHADOW-PLATFORM-S1-R2-20261208 | ACCEPTED_OFFLINE; two P2 limitations (F02 timestamp provenance and HANDOFF.md absent from SHA256SUMS) deferred to Stage 2B wiring; no standalone microtask. |
+| S2-R2 runner remediation d4b4dfaf | Owner-provided independent QA status; task PKG-V15-ALPHA-PIPELINE-WAVE2-S2-R2-20261208 | PARTIAL_ACCEPTANCE; 69/69 Worker tests and ruff pass; S2-F01 closed; S2-F02/F03 remain P1 at this exact revision. Downstream fixes on 3d7d605d await independent Sol QA. |
+| Trial #32 Option B | OWNER-AUTH-V15-S02-V2-ATR-FLOOR-TRIAL32-20261208; PKG-V15-S02-V2-ATR-FLOOR-TRIAL32-EMPIRICAL-20261208 | Worker COMPLETE; L2_FAIL / NO_STRATEGY_CHANGE; M_global 31 -> 32; DSR_INCREMENT +12 -> +13; primary DSR 0.2081; no retry or strategy change. Independent Sol QA pending. |
+| Documentation V2 | QA-DOCS-V2-NEON-20261208; Owner authorization in current project conversation | ACCEPTED by independent Neon WEB; documentation-only V2 integrated into docs/engineering and pushed to origin under Owner authorization; no runtime or research state change. |

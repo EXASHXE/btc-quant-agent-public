@@ -1,6 +1,6 @@
 # Research Registry Policy (v0.3.12)
 
-> Current project status: [PROJECT_STATE](project/PROJECT_STATE.md). Current research eligibility is governed by this registry policy and the machine-readable registry. Current task ownership is in [ACTIVE_QUEUE](project/ACTIVE_QUEUE.md).
+> Compact startup status: [CURRENT_CONTEXT](project/CURRENT_CONTEXT.md). Detailed project status: [PROJECT_STATE](project/PROJECT_STATE.md). Current research eligibility is governed by this policy and the machine-readable registry. Current task ownership is in [ACTIVE_QUEUE](project/ACTIVE_QUEUE.md).
 
 The registry governs research qualification and Runtime eligibility. It is not a project-status register, operational grant, execution protocol, or permission to access DEV/Holdout or trade.
 
@@ -170,3 +170,16 @@ This is a narrative evidence and accounting update only; `configs/research_regis
 ## 2026-12-08 — R2 readiness deliveries, no registry promotion
 
 The S1-R2 capture delta `01d2cd2b` and the S2-R2 runner delta `d4b4dfaf` are sealed Worker deliveries pending exact-head independent QA. S2-R2 also delivers outcome-blind simulator preparation for `S02-V2-ATR-FLOOR`. Neither it nor `VOL_COMP_FLOW_RELEASE_V1` has run as Trial #32. The canonical count remains `M_global=31` (`DSR_INCREMENT=+12`); compatibility is conditional computability, not a DSR pass. Crowding Stage 2B stays default-off; no eligibility promotion, machine registry change, Holdout access or trade activation.
+
+
+## 2026-12-08 — R2 independent QA and Trial #32 disposition
+
+This later status block supersedes the preceding pre-run readiness snapshot for S1-R2, S2-R2, Trial #32, and trial accounting; the earlier dated record is retained as history.
+
+This is a narrative evidence update only. The machine-readable registry remains v0.3.12, Runtime eligibility remains OPPORTUNITY_ONLY, HOLDOUT remains LOCKED, B2 remains FROZEN, S9 remains DEFAULT_OFF, and TRADE_MODE remains DISABLED. No candidate is promoted by this update.
+
+- **S1-R2 capture remediation (01d2cd2b):** ACCEPTED_OFFLINE after independent cross-family QA. Two P2 limitations remain: capture timestamp provenance for F02 is incomplete, and HANDOFF.md is not listed in SHA256SUMS. Defer both to separately authorized Stage 2B shadow wiring; do not create separate microtasks.
+- **S2-R2 runner remediation (d4b4dfaf):** PARTIAL_ACCEPTANCE. The 69/69 Worker tests and ruff pass; S2-F01 is closed. S2-F02 and S2-F03 remain two P1 findings at this exact revision. The downstream Trial #32 pre-outcome code commit 3d7d605d reports fixes for both and 17/17 tests; independent Sol WEB QA remains pending. The Trial #32 handoff reports provider-executed model/effort UNKNOWN.
+- **Trial #32 Option B (S02-V2-ATR-FLOOR):** Worker handoff COMPLETE under the single-use Owner authority OWNER-AUTH-V15-S02-V2-ATR-FLOOR-TRIAL32-20261208. The sealed report disposition is L2_FAIL / NO_STRATEGY_CHANGE: 5/5 validity checks, 8/9 economic gates, with positive_quarters_ge_4_of_6 failed at 3/6. Primary DSR is 0.2081 at M_global=32; auxiliary sensitivity DSR is 0.2006. No post-hoc tuning or retry. Option A VOL_COMP_FLOW_RELEASE_V1 had zero outcome reads. Independent Sol WEB QA remains pending.
+- **Accounting:** the Trial #32 ledger records M_global=32 and DSR_INCREMENT=+13 relative to M=19. The post-Trial-32 ledger SHA-256 is d8a436077cad4579ab1bd355ea4aef8d17d2b03932365987f680c357be3732d0. The seven-file evidence manifest verifies 7/7; SQLite integrity_check is ok and foreign_key_check returns zero rows.
+- **Interpretation:** Trial #32 is a negative efficacy result and does not qualify S02-V2-ATR-FLOOR, change Frozen B2, promote the machine registry, or authorize a new trial. Stage 2B and any future trial remain separate Owner decisions.
