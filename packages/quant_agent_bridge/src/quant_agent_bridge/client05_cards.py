@@ -198,7 +198,7 @@ def _automatic_state(advisory):
     return "UNKNOWN"
 
 
-def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", review=None, notice=None, center=False):
+def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", review=None, notice=None, center=False, risk=False):
     """V6 Adaptive Decision Terminal market overview (Mobile Compact), built from published facts only."""
     symbols = view.configured_symbols
     selected = selected if selected in symbols else symbols[0]
@@ -334,7 +334,10 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
             _button("AI 速评", action("market_ai"), disabled=simulation),
         ]
         if center and not simulation:
-            secondary_btns.append(_button("机会中心", action("center"), icon="track"))
+            modules = [_button("机会中心", action("center"), icon="track")]
+            if risk:
+                modules.append(_button("风控中心", action("risk"), icon="guard"))
+            body.append(_actions(*modules, weights=tuple(1 for _ in modules)))
         body.append(_actions(*secondary_btns))
 
     if action or review or ai_state != "UNKNOWN":
@@ -814,12 +817,12 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
         receipt = card.get("evaluation_receipt") or {}
         cutoff = receipt.get("bar_cutoff_venue_ms")
         if (history.published_ms == view.source_as_of_ms and history.cutoff_ms == cutoff
-                and len(history.points) == 6):
-            strategy_details.append(v6.caption("4H 已收盘价格 · 六根连续K线 · 同一发布快照"))
+                and 6 <= len(history.points) <= 36):
+            strategy_details.append(v6.caption("4H 收盘价走势 · 连续已收盘K线 · 同一发布快照"))
             strategy_details.append(chart({
                 "type": "line",
                 "data": {"values": [
-                    {"time": _time(end, date=False), "close": float(close)}
+                    {"time": _time(end, date=len(history.points) > 6), "close": float(close)}
                     for end, close in history.points
                 ]},
                 "xField": "time",
@@ -904,32 +907,49 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
     quote_observation = context.get("quote") or {}
     quote = quote_observation.get("values") or {}
     bid, ask = _price(quote.get("bidPrice")), _price(quote.get("askPrice"))
-    if bid and ask:
-        body.append(v6.metrics(
-            v6.metric("买一", bid, "primary", icon="market", value_size="heading-3"),
-            v6.metric("卖一", ask, "primary", icon="market", value_size="heading-3"),
-        ))
+    cutoff = (card.get("evaluation_receipt") or {}).get("bar_cutoff_venue_ms")
+    history_evidence = ()
+    chart_details = []
+    if summary_row and summary_row.change_4h_available and summary_row.change_4h_pct is not None:
+        body.append(v6.caption("4H 已收盘涨跌 · " + _t(summary_row.change_4h_pct), icon="activity"))
+    if history is not None and history.points and history.published_ms == view.source_as_of_ms and history.cutoff_ms == cutoff:
+        chart_details = [
+            v6.caption(f"4H 收盘价走势 · {_time(history.points[0][0])}–{_time(history.points[-1][0])} UTC+8", icon="market"),
+            chart({
+                "type": "line", "data": {"values": [
+                    {"time": _time(end, date=len(history.points) > 6), "close": float(close)} for end, close in history.points
+                ]}, "xField": "time", "yField": "close",
+                "axes": [{"orient": "left", "type": "linear", "zero": False}],
+            }),
+        ]
+        if not simulation:
+            body.extend(chart_details)
+        history_evidence = ("4H 成交K线收盘（UTC 毫秒 / USDT） "
+                            + " · ".join(f"{end} / {_raw(close)}" for end, close in history.points),)
+    else:
+        body.append(v6.caption("4H 收盘走势待补 · 当前发布缺少连续历史行情", icon="market"))
     frames = (
         ("1D", daily), ("4H", " · ".join(x for x in (_regime_label(h4), geometry) if x) or None),
         ("1H", "待 4H 定向后筛形态" if screen == SIGNAL["REGIME_NOT_DIRECTIONAL"] else screen),
     )
     covered_frames = [(name, value) for name, value in frames if value]
+    frame_details = []
     if covered_frames:
-        body.append(v6.section("多周期结构", "structure"))
+        body.append(v6.caption("**多周期结构** · " + " / ".join(
+            f"{name} {_t(value)}" for name, value in covered_frames
+        ), icon="structure"))
         for name, value in covered_frames:
             role = "gain" if ("偏多" in value or "上行" in value or "UP" in value) else (
                 "stop" if ("偏空" in value or "下行" in value or "DOWN" in value) else "primary"
             )
             icon = "long" if role == "gain" else "short" if role == "stop" else "structure"
-            body.append(v6.timeframe_step(name, _t(value), "已发布快照结构", role, icon))
+            frame_details.append(v6.timeframe_step(name, _t(value), "已发布快照结构", role, icon))
     missing_frames = " / ".join(name for name, value in frames if not value)
     if missing_frames:
         body.append(v6.callout(f"周期结构待补 · {missing_frames}", "warn", icon="watch"))
     grid = _market_grid(view, card=card, structure=h4, compact=True)
     if grid:
         body.extend([v6.section("行情指标", "activity"), *grid])
-    if market.volatility_source != "UNAVAILABLE":
-        body.append(ui.caption("**波动** · " + _t(market.volatility_label.split(" (", 1)[0])))
     b2 = "基础趋势评估缺失"
     if view.strategy_id == B2_STRATEGY:
         b2 = "趋势策略 · " + (_t(screen) if screen else STATES[view.market_status][1])
@@ -939,7 +959,7 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
         hz = f"H3 影子观察 · {summary_row.horizon_candidate_count} 项"
         if windows:
             hz += f" · {' / '.join(windows)}"
-    body.append(v6.callout(f"策略覆盖 · {b2}{HARD_BREAK}{hz} · 仅供研究", "primary", icon="activity"))
+    body.append(v6.caption(f"策略覆盖 · {b2}", icon="activity"))
     reason = _reason(view)
     if view.market_status == "SOURCE_BLOCKED":
         next_condition = "待数据源恢复并重新评估该币种"
@@ -954,44 +974,28 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
     body.append(v6.callout("观察条件 · " + (f"{reason} · " if reason else "") + next_condition,
                            "warn" if reason else "primary", icon="watch"))
     ai_state = "UNAVAILABLE" if simulation else ai_state
-    body.append(v6.section("AI 研判", "ai", "ai"))
-    body.append(_ai(ai_state, thesis=review[0] if review else None, contrary=review[1] if review else None,
-                    title="手动 AI 研判", lines=_review_stamp(review)))
+    ai_details = _ai(ai_state, thesis=review[0] if review else None, contrary=review[1] if review else None,
+                     title="手动 AI 研判", lines=_review_stamp(review))
 
     if action:
         body.append(_actions(_button("刷新行情", action("refresh"), icon="refresh", disabled=simulation),
                              _button("查看结果" if ai_state in ("PENDING", "QUEUED", "RUNNING") else "深度分析",
                                      action("inspection_ai"), primary=True, disabled=simulation)))
-        body.append(_button("返回市场全景", action("overview"), compact=True, disabled=simulation))
-    full = []
-    details = []
-    cutoff = (card.get("evaluation_receipt") or {}).get("bar_cutoff_venue_ms")
-    history_evidence = ()
-    if history is not None and history.published_ms == view.source_as_of_ms and history.cutoff_ms == cutoff:
-        first, last = history.points[0][0], history.points[-1][0]
-        lag = (history.published_ms - last) // 1000
-        body.append(v6.section("4H 价格结构", "market"))
-        details.extend((
-            ui.caption(f"成交K线 · 六根连续已收盘K线 · {_time(first)}–{_time(last)} · 截点 {_time(cutoff)} · "
-                       f"最新收盘滞后 {lag // 60}分{lag % 60}秒"),
-            chart({
-                "type": "line", "data": {"values": [
-                    {"time": _time(end, date=False), "close": float(close)} for end, close in history.points
-                ]}, "xField": "time", "yField": "close",
-                "axes": [{"orient": "left", "type": "linear", "zero": False}],
-            }),
-        ))
-        history_evidence = ("4H 成交K线收盘（UTC 毫秒 / USDT） "
-                            + " · ".join(f"{end} / {_raw(close)}" for end, close in history.points),)
-    else:
-        details.append(ui.caption("4H 收盘走势待补 · 需同一快照内连续 6 根已收盘K线"))
+        body.append(_button("返回市场全景", action("overview"), disabled=simulation))
+    full = [hz + " · 仅供研究"]
+    details = list(frame_details)
+    if simulation and chart_details:
+        details = [ui.caption("成交K线 · 模拟验收"), *chart_details, *details]
+    if bid and ask:
+        full.append(f"买一 {bid} · 卖一 {ask}")
+    if market.volatility_source != "UNAVAILABLE":
+        full.append("波动 · " + _t(market.volatility_label.split(" (", 1)[0]))
+    body.append(v6.panel("AI 深度研判", "inspection_ai", ai_details, icon="ai"))
     age = quote_observation.get("age_ms")
     if type(age) is int and age >= 0 and bid and ask:
         full.append(f"买卖报价在评估时距采集 {age / 1000:g} 秒")
     if market.atr_1h:
         full.append(f"1H ATR {_metric(market.atr_1h)} USDT")
-    if summary_row and summary_row.change_4h_available and summary_row.change_4h_pct is not None:
-        full.append(f"已收盘 4H {_t(summary_row.change_4h_pct)}")
     if full:
         details.append(ui.caption(HARD_BREAK.join([*full, OI_SPREAD_NOTE])))
     body.append(v6.panel("完整行情与指标", "market_details", *details, icon="market"))

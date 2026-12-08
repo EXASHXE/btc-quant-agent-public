@@ -343,3 +343,27 @@ def test_inspection_returns_to_market_overview(callbacks):
     overview = router.handle(json_bytes(doc))["card"]["data"]
     assert "市场全景" in _text(overview)
     assert {"select", "inspect", "refresh", "center"} <= set(_buttons(overview))
+
+
+def test_v61_market_module_navigation_and_selection(callbacks):
+    router, gateway, doc, binder = callbacks
+    def click(value, suffix):
+        doc['header']['event_id'] += suffix
+        doc['event']['action']['value'] = value
+        raw = json_bytes(doc)
+        validate_callback(raw)
+        return router.handle(raw)['card']['data']
+    overview = click(binder('refresh', symbol='HYPEUSDT'), '_overview')
+    buttons = _buttons(overview)
+    assert {'risk', 'center', 'inspect', 'refresh', 'market_ai'} <= buttons.keys()
+    risk = click(buttons['risk'], '_risk')
+    assert '风控中心' in _text(risk)
+    assert _buttons(risk)['overview']['market_symbol'] == 'HYPEUSDT'
+    overview = click(_buttons(risk)['overview'], '_risk_back')
+    assert _buttons(overview)['inspect']['symbol'] == 'HYPEUSDT'
+    center = click(_buttons(overview)['center'], '_center')
+    overview = click(_buttons(center)['overview'], '_center_back')
+    assert _buttons(overview)['inspect']['symbol'] == 'HYPEUSDT'
+    gateway.client05.enable_v6_terminal = False
+    with pytest.raises(BridgeError, match='CLIENT07_CENTER_UNAVAILABLE'):
+        click(_buttons(overview)['risk'], '_off')

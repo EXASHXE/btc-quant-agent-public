@@ -77,6 +77,7 @@ from .outbox import (
     CardUpdateOutbox,
     SummaryDeliveryOutbox,
 )
+from .public_history import read_projected_bars
 from .review_privacy import stable_id
 from .risk_center import (
     build_risk_center_view,
@@ -88,7 +89,7 @@ from .unified_opportunity_view import build_unified_opportunity_view
 
 CARD_FORMAT = CLIENT05_CARD_FORMAT
 ACTIONS = {
-    "overview": {"select", "inspect", "refresh", "market_ai", "center"},
+    "overview": {"select", "inspect", "refresh", "market_ai", "center", "risk"},
     "center": {
         "filter", "filter_lifecycle", "filter_attention", "page", "detail",
         "track", "skip", "undo", "journal", "risk", "mtf", "overview",
@@ -160,6 +161,19 @@ def capture_latest(interaction):
                             histories[symbol] = history
             except (ValueError, OSError):
                 continue
+    projection_path = getattr(interaction.facade, "public_history_path", None)
+    if projection_path is not None:
+        for symbol, card in rows.items():
+            bars = read_projected_bars(projection_path, card)
+            if bars:
+                published = card["evaluation_receipt"]["source_published_venue_ms"]
+                histories[symbol] = project_closed_price_history(
+                    bars, cutoff_ms=cutoff, published_ms=published, max_bars=32)
+                change = extract_causal_4h_change_from_bars(
+                    bars, bar_cutoff_ms=cutoff, as_of_ms=published,
+                    source_publication_sha256=receipt["source_publication_sha256"])
+                if change is not None:
+                    changes[symbol] = change
     tick = cutoff - cutoff % SUMMARY_CADENCE_MS
     view = build_market_summary_view(
         configured_symbols=DAILY_USE_SYMBOLS, tick_ms=tick, now_ms=max(c["evaluated_ms"] for c in rows.values()),
@@ -185,6 +199,8 @@ def bind_actions(surface, snapshot, *, chat_id, sender_open_id, signing_key, sym
                  "revision": revision, "action": action, "quant_environment": environment_id, **extra}
         if symbol is not None and action != "center":
             value["symbol"] = symbol
+        if surface == "overview" and symbol is not None and action in ("center", "risk"):
+            value["market_symbol"] = symbol
         return value | {"action_id": review_action_id_for_environment(
             value, chat_id=chat_id, sender_open_id=sender_open_id, signing_key=signing_key,
             expected_chat_id=expected_chat_id,
@@ -356,7 +372,7 @@ class Client05Interaction:
         # recipient. The action binds the resource and its revision to that pair.
         fields = {"action_id", "card_format", "surface", "snapshot", "revision", "action"}
         extra_allowed = {"symbol", "reason", "page", "episode", "lifecycle", "attention", "source", "incident",
-                         "quant_environment"}
+                         "quant_environment", "market_symbol"}
         if (type(value) is not dict or not fields <= value.keys() <= fields | extra_allowed
                 or value["card_format"] != CARD_FORMAT or type(value["surface"]) is not str
                 or value.get("quant_environment", "production") != self.environment_id
@@ -369,12 +385,17 @@ class Client05Interaction:
         surface, action = value["surface"], value["action"]
         if not self.enable_v6_terminal and (
             surface in _V6_SURFACES
+            or (surface == "overview" and action == "risk")
             or (surface == "center" and action in _V6_CENTER_ACTIONS)
             or (surface == "inspection" and action == "mtf")
             or (surface == "candidate" and action == "undo")
         ):
             raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
         symbol = value.get("symbol")
+        market_symbol = value.get("market_symbol")
+        if market_symbol is not None and (type(market_symbol) is not str
+                or market_symbol not in market_summary_view.SUPPORTED_SUMMARY_SYMBOLS):
+            raise BridgeError("CLIENT05_ACTION_ARGUMENT")
         if surface == "center":
             if (type(value.get("page")) is not int or not 0 <= value["page"] <= (HISTORY_LIMIT + 15) // PAGE_SIZE
                     or (action in ("detail", "track", "skip", "undo", "mtf")) != ("episode" in value)):
@@ -412,10 +433,15 @@ class Client05Interaction:
             raise BridgeError("CLIENT05_ACTION_AUDIENCE")
 
         def binder(kind, key, *, selected=None, revision=1):
-            return bind_actions(kind, key, chat_id=origin.chat_id, sender_open_id=origin.sender_open_id,
+            if kind == "overview" and selected is None:
+                selected = market_symbol
+            bind = bind_actions(kind, key, chat_id=origin.chat_id, sender_open_id=origin.sender_open_id,
                                 signing_key=signing_key, symbol=selected, revision=revision,
                                 environment_id=self.environment_id,
                                 expected_chat_id=self.home_chat_id)
+            if market_symbol is not None and kind in {"center", "journal", "risk", "incident", "mtf"}:
+                return lambda name, **extra: bind(name, market_symbol=market_symbol, **extra)
+            return bind
 
         if surface != "candidate" and value["revision"] != 1:
             raise BridgeError("CLIENT05_ACTION_ARGUMENT")
@@ -427,7 +453,7 @@ class Client05Interaction:
             if not self.enable_v6_terminal or not self._summary_anchor(origin):
                 raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
             rendered = self._journal(origin, value, option, binder)
-        elif surface in ("risk", "incident"):
+        elif surface in ("risk", "incident") or (surface == "overview" and action == "risk"):
             if not self.enable_v6_terminal or not self._summary_anchor(origin):
                 raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
             rendered = self._risk(origin, value, binder)
@@ -458,6 +484,7 @@ class Client05Interaction:
             return render_overview(
                 view, action=binder("overview", overview_binding(view), selected=selected),
                 selected=selected, ai_state=state, notice=notice, center=self.workspace is not None,
+                risk=self.enable_v6_terminal,
             )
         if surface == "overview" and action != "inspect":
             revision = overview_binding(view)
@@ -481,6 +508,7 @@ class Client05Interaction:
             return render_overview(
                 view, action=binder("overview", revision, selected=selected), selected=selected, ai_state=state,
                 review=review, notice=notice, center=self.workspace is not None and self._summary_anchor(origin),
+                risk=self.enable_v6_terminal,
             )
 
         row = next(row for row in view.rows if row.symbol == selected)
@@ -523,7 +551,8 @@ class Client05Interaction:
             raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
         action = value["action"]
         if action == "overview":
-            return render_overview(view, action=binder("overview", overview_binding(view)), center=True)
+            return render_overview(view, action=binder("overview", overview_binding(view)),
+                                   selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal)
         if action == "journal":
             return self._journal(origin, {"surface": "journal", "action": "page", "page": 0, "snapshot": value["snapshot"]}, None, binder)
         if action == "risk":
@@ -654,7 +683,8 @@ class Client05Interaction:
         symbols = view.configured_symbols
         action = value["action"]
         if action == "overview":
-            return render_overview(view, action=binder("overview", overview_binding(view)), center=True)
+            return render_overview(view, action=binder("overview", overview_binding(view)),
+                                   selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal)
         if action == "center":
             return self._center(origin, {"surface": "overview", "action": "center", "snapshot": value["snapshot"]}, None, binder)
         symbol = value.get("symbol")
@@ -701,7 +731,8 @@ class Client05Interaction:
         view_mkt = self.capture().view
         action = value["action"]
         if action == "overview":
-            return render_overview(view_mkt, action=binder("overview", overview_binding(view_mkt)), center=True)
+            return render_overview(view_mkt, action=binder("overview", overview_binding(view_mkt)),
+                                   selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal)
         if action == "center":
             return self._center(origin, {"surface": "overview", "action": "center", "snapshot": value["snapshot"]}, None, binder)
         ledger = self._active_incident_ledger()
@@ -751,7 +782,8 @@ class Client05Interaction:
         captured = self.capture()
         action = value["action"]
         if action == "overview":
-            return render_overview(captured.view, action=binder("overview", overview_binding(captured.view)), center=True)
+            return render_overview(captured.view, action=binder("overview", overview_binding(captured.view)),
+                                   selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal)
         if action == "center":
             return self._center(origin, {"surface": "overview", "action": "center", "snapshot": value["snapshot"]}, None, binder)
         symbol = value.get("symbol") or captured.view.configured_symbols[0]

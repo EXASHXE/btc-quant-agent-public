@@ -42,6 +42,7 @@ class SandboxFeishuSender(FeishuSender):
 
         def sandbox_render(*render_args, **render_kwargs):
             render_kwargs["center"] = True
+            render_kwargs["risk"] = True
             render_kwargs["notice"] = "Sandbox · 交互验收 · 独立状态 · 行情快照只读"
             return original_render(*render_args, **render_kwargs)
 
@@ -157,6 +158,7 @@ def main(argv=None):
     source = product_facade(source_state)
     facade = SimpleNamespace(
         state=state,
+        public_history_path=source_state / "public_history_4h.json",
         latest_cards=source.latest_cards,
         card_detail=source.card_detail,
         episode_history=source.episode_history,
@@ -175,7 +177,7 @@ def main(argv=None):
         expected_chat_id=env["home_chat_id"],
     )
     rendered = render_overview(
-        view, action=binder, center=True, notice="Sandbox · 交互验收 · 独立状态 · 行情快照只读"
+        view, action=binder, center=True, risk=True, notice="Sandbox · 交互验收 · 独立状态 · 行情快照只读"
     )
     evidence = state / "outbox" / "sandbox-overview-preview.json"
     evidence.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

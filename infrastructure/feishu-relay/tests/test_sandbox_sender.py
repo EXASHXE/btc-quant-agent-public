@@ -20,8 +20,9 @@ def test_sandbox_sender_binds_sandbox_marker_and_center_button(monkeypatch):
     key = b"s" * 32
     observed = {}
 
-    def fake_render(view, *, action, center=False):
+    def fake_render(view, *, action, center=False, risk=False, notice=None):
         observed["center"] = center
+        observed["risk"] = risk
         observed["value"] = action("center")
         return {"center": center, "action": observed["value"]}
 
@@ -52,4 +53,5 @@ def test_sandbox_sender_binds_sandbox_marker_and_center_button(monkeypatch):
     )
     assert value["action_id"] == expected
     assert observed["center"] is True
+    assert observed["risk"] is True
     assert len(value["action_id"]) == 64

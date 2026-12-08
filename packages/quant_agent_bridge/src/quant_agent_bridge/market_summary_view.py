@@ -365,10 +365,11 @@ class ClosedPriceHistory:
     points: tuple[tuple[int, Decimal], ...]
 
 
-def project_closed_price_history(bars, *, cutoff_ms, published_ms):
-    """Take the latest six contiguous trade candles from a verified publication."""
+def project_closed_price_history(bars, *, cutoff_ms, published_ms, max_bars=INSPECTION_HISTORY_BARS):
+    """Take a bounded contiguous trade-candle window from a verified publication."""
     if (not positive_timestamp(cutoff_ms) or not positive_timestamp(published_ms)
-            or cutoff_ms > published_ms or not isinstance(bars, (tuple, list))):
+            or cutoff_ms > published_ms or not isinstance(bars, (tuple, list))
+            or type(max_bars) is not int or not INSPECTION_HISTORY_BARS <= max_bars <= 36):
         return None
     expected_close = cutoff_ms - cutoff_ms % SUMMARY_CADENCE_MS
     if any(not isinstance(bar, Bar) or type(bar.end_ms) is not int for bar in bars):
@@ -377,9 +378,10 @@ def project_closed_price_history(bars, *, cutoff_ms, published_ms):
     if (len(closed) < INSPECTION_HISTORY_BARS
             or any(a.end_ms >= b.end_ms for a, b in pairwise(closed))):
         return None
+    count = min(max_bars, len(closed))
     points = []
-    for index, bar in enumerate(closed[-INSPECTION_HISTORY_BARS:]):
-        close_ms = expected_close - (INSPECTION_HISTORY_BARS - 1 - index) * SUMMARY_CADENCE_MS
+    for index, bar in enumerate(closed[-count:]):
+        close_ms = expected_close - (count - 1 - index) * SUMMARY_CADENCE_MS
         prices = _extract_certified_4h_bar_prices(bar, expected_close_ms=close_ms, as_of_ms=published_ms)
         if prices is None or close_ms <= 0:
             return None

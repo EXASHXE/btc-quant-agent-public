@@ -49,11 +49,12 @@ LOG = logging.getLogger("quant.feishu.relay")
 class ReadOnlyMarketFacade:
     """Expose only immutable market-card reads while keeping all sandbox writes local."""
 
-    __slots__ = ("_source", "state")
+    __slots__ = ("_source", "public_history_path", "state")
 
     def __init__(self, source, sandbox_state: Path):
         self._source = source
         self.state = sandbox_state
+        self.public_history_path = source.state / "public_history_4h.json"
 
     def latest_cards(self, symbol=None):
         return self._source.latest_cards(symbol)
