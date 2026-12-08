@@ -38,3 +38,6 @@ Quality rubric: factual accuracy 25%, incremental analysis 25%, counterevidence
 20%, strategy fit 15%, concise clarity 10%, calibrated uncertainty 5%.
 Evaluate on held-out product evaluation fixtures and non-holdout public historical
 snapshots; not a trading-strategy performance trial.
+
+V3 claims use {text, refs}; all response binding metadata are echoed exactly.
+Numeric refs are identifiers, never model-supplied values.

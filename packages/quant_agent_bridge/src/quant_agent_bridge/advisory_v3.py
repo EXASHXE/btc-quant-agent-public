@@ -1,0 +1,379 @@
+"""Public-only, publication-bound advisory contract. No decision or transport authority."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from unicodedata import normalize
+
+from quant_core.model import digest, encode
+from .context_reader import parse_strict_json
+from .event_advisory import (
+    BackendReply, UNKNOWN_MODEL, valid_provider_usage, visible_reply_within_budget,
+    build_authoritative_numbers, build_causal_advisory_context,
+    _COMMAND_RE, _PROMOTION_RE, _OVERRIDE_VETO_RE, _FABRICATED_PROB_RE,
+    _QUALIFICATION_PROMOTION_RE, _SECRET_MARKER, _make_advisory_v2,
+    _source_references, NumericReferenceV2, DELIVERY_LABEL_VERIFIED,
+)
+from .facade import card_evidence
+from .mtf_regime_view import build_mtf_regime_view
+from .review_privacy import redact_untrusted_text
+
+REQUEST = "QUANT_AI_ADVISORY_V3_REQUEST"
+RESPONSE = "QUANT_AI_ADVISORY_V3"
+SKILL_VERSION = "3.0.0"
+KNOWLEDGE_VERSION = "2026-12-09.1"
+POLICY_VERSION = "3.0.0"
+STATES = {"NO_SETUP", "WATCH", "EXECUTABLE", "INVALID", "SOURCE_BLOCKED"}
+SCOPES = {"MARKET", "INSPECTION", "CANDIDATE"}
+CLASSES = {"DIRECT", "CERTIFIED_DERIVED", "PROXY", "KNOWLEDGE", "UNAVAILABLE"}
+LIMITS = {"MARKET": (100, 240), "INSPECTION": (90, 240), "NO_SETUP": (60, 120),
+          "WATCH": (80, 180), "EXECUTABLE": (100, 240), "STRONG": (100, 500),
+          "INVALID": (50, 80), "SOURCE_BLOCKED": (40, 60)}
+TIER_LIMITS = {"FAST": (4096, 512, 10000), "STRONG": (8192, 1024, 30000)}
+CLAIMS = ("thesis", "supporting_evidence", "contradictory_evidence",
+          "conditional_scenarios", "watch_conditions", "limitations")
+BINDINGS = ("request_id", "snapshot_id", "scope", "core_status", "tier",
+            "skill_version", "knowledge_version", "policy_version", "evidence_digest")
+KNOWLEDGE = (
+    ("B2", "Frozen B2 trend pullback / early continuation; engineering baseline only. "
+           "Daily background and four-hour regime constrain hourly setup; closed trigger and current quote determine actionability."),
+    ("RISK", "WATCH is pre-execution analysis; no execution without Core confirmation. "
+             "Adverse structure, chasing, costs and stale evidence can invalidate geometry. No shadow strategy promotion."),
+    ("RESEARCH", "CROWDING_EXHAUSTION_SWING_REV_V1 prospective shadow only; "
+                 "L2 comparison was against price-only control, not Frozen B2. FLOW_VOL_TREND_V1 and ATR-floor trial failed; no strategy change."),
+)
+_SHA = re.compile(r"[a-f0-9]{64}")
+_SAFE_CODE = re.compile(r"[A-Za-z0-9_.:/ -]{1,120}")
+
+def _require(condition, code):
+    if not condition:
+        raise ValueError("ADVISORY_V3_" + code)
+
+def _number(raw):
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = Decimal(str(raw))
+        return format(val, "f") if val.is_finite() and abs(val.adjusted()) <= 30 else None
+    except (InvalidOperation, ValueError):
+        return None
+
+def _code(raw):
+    return raw if isinstance(raw, str) and _SAFE_CODE.fullmatch(raw) else None
+
+def route(*, scope, status, explicit=False, deep=False, material=False, periodic=False, conflict=False):
+    """Pure routing; callers must establish freshness, provider configuration and durable budget."""
+    _require(scope in SCOPES and status in STATES, "ROUTE_INPUT")
+    if status in {"INVALID", "SOURCE_BLOCKED"}:
+        return "ZERO"
+    if scope == "MARKET":
+        if not (explicit or periodic or material):
+            return "ZERO"
+    elif not (explicit or material):
+        return "ZERO"
+    if explicit and deep or conflict and (explicit or material):
+        return "STRONG"
+    return "FAST"
+
+def deterministic_reason(status):
+    return {"INVALID": "当前机会已失效，以核心失效条件为准。",
+            "SOURCE_BLOCKED": "数据源不可用，暂无可靠研判依据。",
+            "NO_SETUP": "核心未识别有效设置，等待结构变化。",
+            "WATCH": "观察阶段，尚未满足核心执行条件。",
+            "EXECUTABLE": "核心条件已满足，仍以有效期和风险事实为准。"}[status]
+
+@dataclass(frozen=True)
+class EvidenceBundle:
+    payload: bytes
+
+    @property
+    def body(self):
+        return parse_strict_json(self.payload)
+
+    @property
+    def prompt(self):
+        return self.payload
+
+class _Builder:
+    def __init__(self):
+        self.evidence, self.numbers = {}, {}
+
+    def add(self, ref, kind, value):
+        _require(ref not in self.evidence and kind in CLASSES, "DUPLICATE_EVIDENCE")
+        self.evidence[ref] = [kind if value is not None else "UNAVAILABLE", value]
+
+    def num(self, ref, kind, value):
+        exact = _number(value)
+        self.add(ref, kind, exact)
+        if exact is not None:
+            self.numbers[ref] = exact
+
+def closed_bar_behavior(bars, history):
+    """Classify last finalized 4H volume against prior five contiguous bars; not order flow."""
+    if history is None or len(history.points) < 6:
+        return None
+    try:
+        by_end = {b.end_ms: b for b in bars}
+        points = history.points[-6:]
+        selected = [by_end[t] for t, _ in points]
+        if any(Decimal(str(b.close)) != close for b, (_, close) in zip(selected, points)):
+            return None
+        volumes = [Decimal(str(b.volume)) for b in selected]
+        if any(not v.is_finite() or v < 0 for v in volumes):
+            return None
+        baseline = sum(volumes[:-1]) / 5
+        if baseline <= 0:
+            return None
+        last = selected[-1]
+        price = "UP" if last.close > last.open else "DOWN" if last.close < last.open else "FLAT"
+        activity = "ELEVATED" if volumes[-1] > baseline * Decimal("1.5") else (
+            "LOW" if volumes[-1] < baseline * Decimal("0.67") else "NORMAL")
+        return (history.cutoff_ms, history.published_ms, price + "_" + activity)
+    except (KeyError, ValueError, TypeError, ArithmeticError):
+        return None
+
+
+def _status(row):
+    return row.disposition if row.disposition in STATES else "SOURCE_BLOCKED"
+
+def build_bundle(captured, *, scope, snapshot_id, tier, symbol=None, event=None, card=None, context=None):
+    """Only allowlisted, prevalidated public projections; no account or journal payload."""
+    view = captured.view
+    _require(scope in SCOPES and tier in {"ZERO", *TIER_LIMITS}, "SCOPE")
+    _require(isinstance(snapshot_id, str) and _SHA.fullmatch(snapshot_id), "SNAPSHOT")
+    _require(view.evidence_lane == "GENUINE" and isinstance(view.source_publication_sha256, str)
+             and _SHA.fullmatch(view.source_publication_sha256) and type(view.as_of_ms) is int, "PUBLICATION")
+    rows = list(view.rows) if scope == "MARKET" else [r for r in view.rows if r.symbol == symbol]
+    _require(bool(rows) and (scope == "MARKET" or len(rows) == 1), "SYMBOL")
+    if scope == "MARKET":
+        # Aggregate state is a deterministic summary, not a new Core candidate.
+        states = {_status(r) for r in rows if r.valid_fact}
+        status = next((s for s in ("EXECUTABLE", "WATCH", "NO_SETUP", "INVALID") if s in states), "SOURCE_BLOCKED")
+    else:
+        status = _status(rows[0])
+        _require(snapshot_id == rows[0].card_id, "CARD_BINDING")
+    b = _Builder()
+    for row in rows:
+        p = row.symbol + "."
+        c = captured.cards.get(row.symbol)
+        if row.valid_fact:
+            _require(c is not None and c["card_id"] == row.card_id and card_evidence(c) == "GENUINE", "CARD")
+            receipt = c.get("evaluation_receipt") or {}
+            _require((receipt.get("source_publication_sha256"), receipt.get("source_scan_id"),
+                      receipt.get("source_published_venue_ms")) ==
+                     (view.source_publication_sha256, view.source_scan_id, view.as_of_ms), "MIXED_PUBLICATION")
+        b.add(p+"state", "CERTIFIED_DERIVED", _status(row))
+        if not row.valid_fact:
+            b.add(p+"coverage", "UNAVAILABLE", None)
+            continue
+        b.add(p+"structure", "CERTIFIED_DERIVED", _code(row.structure_bucket))
+        b.add(p+"daily_tone", "CERTIFIED_DERIVED", _code(row.daily_tone))
+        b.add(p+"reason", "CERTIFIED_DERIVED", _code(row.dominant_blocker))
+        b.add(p+"direction", "CERTIFIED_DERIVED", _code(row.direction))
+        for key, kind, raw in (
+            ("price", "DIRECT", row.latest_price),
+            ("change_4h_pct", "CERTIFIED_DERIVED", row.change_4h_pct),
+            ("funding", "DIRECT", row.funding_rate),
+            ("oi", "DIRECT", row.oi_base),
+            ("oi_delta", "CERTIFIED_DERIVED", row.oi_delta_base),
+            ("atr_4h", "CERTIFIED_DERIVED", row.atr_4h),
+            ("atr_1h", "CERTIFIED_DERIVED", row.atr_1h),
+            ("spread", "PROXY", row.spread_usdt),
+        ):
+            b.num(p+key, kind, raw)
+        b.add(p+"funding_source", "DIRECT", _code(row.funding_provenance))
+        b.add(p+"oi_source", "DIRECT", _code(row.oi_provenance))
+        b.add(p+"liquidity_source", "PROXY", _code(row.liquidity_source))
+        if scope != "MARKET":
+            mtf = build_mtf_regime_view(c, market_context=captured.contexts.get(row.symbol), now_ms=view.as_of_ms)
+            b.add(p+"alignment", "CERTIFIED_DERIVED", mtf.alignment_state)
+            for layer in mtf.layers:
+                b.add(p+"mtf."+layer.frame, "CERTIFIED_DERIVED",
+                      [layer.bar_state, layer.direction, layer.freshness, layer.background_bias]
+                      if layer.bar_state not in {"UNAVAILABLE", "UNKNOWN", "STALE"} else None)
+        # Close-only bounded projection: no raw time series or private data.
+        hist = captured.history_by_symbol.get(row.symbol)
+        if hist and hist.published_ms == view.as_of_ms and hist.cutoff_ms == receipt.get("bar_cutoff_venue_ms"):
+            points = hist.points
+            if len(points) >= 3:
+                last = points[-1][1]
+                b.add(p+"recent_close_path", "PROXY",
+                      "UP" if last > points[-2][1] > points[-3][1] else
+                      "DOWN" if last < points[-2][1] < points[-3][1] else "MIXED")
+        if p+"recent_close_path" not in b.evidence:
+            b.add(p+"recent_close_path", "UNAVAILABLE", None)
+        volume = captured.volume_by_symbol.get(row.symbol)
+        b.add(p+"volume_behavior", "PROXY",
+              volume[2] if volume and volume[:2] == (receipt.get("bar_cutoff_venue_ms"), view.as_of_ms) else None)
+        b.add(p+"true_orderflow", "UNAVAILABLE", None)
+    if scope == "MARKET":
+        dist = view.structure_distribution
+        for key in ("up_symbols", "down_symbols", "range_symbols", "transition_symbols", "unavailable_symbols"):
+            b.num("breadth."+key, "CERTIFIED_DERIVED", getattr(dist, key))
+    if scope == "CANDIDATE":
+        _require(event is not None and card is not None and event.source_card_id == snapshot_id
+                 and card["card_id"] == snapshot_id and event.symbol == symbol
+                 and event.source_publication_sha256 == view.source_publication_sha256
+                 and event.market_status == status, "EVENT_BINDING")
+        causal = build_causal_advisory_context(event, card=card, market_context=context)
+        for key, value in build_authoritative_numbers(event, card=card, market_context=context).items():
+            b.num("candidate."+key, "CERTIFIED_DERIVED", value)
+        b.add("candidate.direction", "CERTIFIED_DERIVED", causal["trigger_geometry"]["direction"])
+        b.add("candidate.trigger_confirmed", "CERTIFIED_DERIVED", causal["trigger_geometry"]["trigger_confirmed"])
+        for key in ("fee_bps", "slippage_bps"):
+            b.num("candidate."+key, "CERTIFIED_DERIVED", causal["fees_and_costs"][key])
+    for key, value in KNOWLEDGE:
+        b.add("knowledge."+key, "KNOWLEDGE", value)
+    body = dict(schema=REQUEST, snapshot_id=snapshot_id, scope=scope, core_status=status, tier=tier,
+                as_of_ms=view.as_of_ms, publication=view.source_publication_sha256, scan=view.source_scan_id,
+                symbols=[r.symbol for r in rows], evidence=b.evidence, numeric_dictionary=b.numbers,
+                skill_version=SKILL_VERSION, knowledge_version=KNOWLEDGE_VERSION, policy_version=POLICY_VERSION,
+                analytical_eligible=status not in {"INVALID", "SOURCE_BLOCKED"},
+                market_execution_eligible=scope != "MARKET" and status == "EXECUTABLE",
+                execution_eligible=False,
+                event_id=event.event_id if event else None)
+    body["visible_limits"] = dict(zip(("summary", "total"), limits(body)))
+    body["evidence_digest"] = digest(body)
+    body["request_id"] = digest([REQUEST, body["evidence_digest"]])
+    body["response"] = {"schema": RESPONSE, **{key: body[key] for key in BINDINGS},
+                        **{key: {"text": "中文，不含数值", "refs": ["evidence id"]} if key == "thesis"
+                           else [{"text": "中文，不含数值", "refs": ["evidence id"]}] for key in CLAIMS},
+                        "numeric_refs": ["numeric_dictionary id"]}
+    return EvidenceBundle(encode(body).encode())
+
+def limits(body):
+    key = ("STRONG" if body["tier"] == "STRONG" else "MARKET" if body["scope"] == "MARKET" else
+           "INSPECTION" if body["scope"] == "INSPECTION" and body["core_status"] != "NO_SETUP" else body["core_status"])
+    return LIMITS[key]
+
+def verify(reply, bundle, *, model, maximum, now_ms):
+    body = bundle.body
+    _require(body["tier"] in TIER_LIMITS, "ZERO_CALL")
+    _require(type(reply) is BackendReply and type(reply.output) is bytes and 0 < len(reply.output) <= 16384
+             and reply.model_executed in (None, model, UNKNOWN_MODEL) and valid_provider_usage(reply)
+             and visible_reply_within_budget(reply, maximum), "REPLY")
+    result = parse_strict_json(reply.output)
+    _require(type(result) is dict and set(result) == {"schema", *BINDINGS, *CLAIMS, "numeric_refs"}
+             and result["schema"] == RESPONSE and all(result[k] == body[k] for k in BINDINGS), "BINDING")
+    summary, total = limits(body)
+    texts = []
+    used = set()
+    for field in CLAIMS:
+        claims = [result[field]] if field == "thesis" else result[field]
+        _require(type(claims) is list and len(claims) <= 4, "CLAIMS")
+        if field in {"supporting_evidence", "limitations", "conditional_scenarios"}:
+            _require(bool(claims), "CLAIMS_REQUIRED")
+        for claim in claims:
+            _require(type(claim) is dict and set(claim) == {"text", "refs"}, "CLAIM_SCHEMA")
+            text, refs = claim["text"], claim["refs"]
+            _require(type(text) is str and 0 < len(text) <= (summary if field == "thesis" else total)
+                     and text == text.strip() and redact_untrusted_text(text) == text, "TEXT")
+            norm = normalize("NFKC", text)
+            nonnumeric = re.sub(r"(?i)(?<![A-Za-z0-9])(?:1D|4H|1H|15m|5m)(?![A-Za-z0-9])", "", norm)
+            nonnumeric = re.sub(r"进一步|一致|统一|单一|一旦|一方面|另一方面|一并|一同", "", nonnumeric)
+            _require(not any(ch.isnumeric() for ch in nonnumeric) and "%" not in norm
+                     and not any(regex.search(norm) for regex in (_COMMAND_RE, _OVERRIDE_VETO_RE,
+                         _FABRICATED_PROB_RE, _QUALIFICATION_PROMOTION_RE, _SECRET_MARKER))
+                     and ((body["core_status"] == "EXECUTABLE" and body["scope"] != "MARKET") or not _PROMOTION_RE.search(norm)), "UNSAFE_TEXT")
+            _require(type(refs) is list and 1 <= len(refs) <= 5
+                     and all(type(r) is str and r in body["evidence"] for r in refs)
+                     and len(set(refs)) == len(refs), "EVIDENCE_REF")
+            classes = {body["evidence"][r][0] for r in refs}
+            if field in {"thesis", "supporting_evidence", "contradictory_evidence"}:
+                _require(bool(classes & {"DIRECT", "CERTIFIED_DERIVED", "PROXY"}), "NO_OBSERVATION")
+            used.update(refs)
+            texts.append(text)
+    refs = result["numeric_refs"]
+    _require(type(refs) is list and all(type(r) is str and r in body["numeric_dictionary"] and r in used for r in refs)
+             and len(set(refs)) == len(refs), "NUMERIC_REF")
+    rendered_numbers = [r + "=" + body["numeric_dictionary"][r] for r in refs]
+    _require(sum(map(len, texts)) + sum(map(len, rendered_numbers)) <= total, "VISIBLE_LIMIT")
+    _require(type(now_ms) is int and now_ms >= body["as_of_ms"], "CLOCK")
+    return result | {"verified_ms": now_ms, "model_requested": model,
+                     "model_executed": reply.model_executed or UNKNOWN_MODEL,
+                     "numbers": {r: body["numeric_dictionary"][r] for r in refs}}
+
+def review_lines(result):
+    """Display-only projection; numeric values are inserted by deterministic application."""
+    contrary = "；".join(c["text"] for c in result["contradictory_evidence"])
+    parts = [label + " · " + "；".join(c["text"] for c in result[key])
+             for key, label in (("supporting_evidence", "依据"), ("conditional_scenarios", "情景"),
+                                ("watch_conditions", "观察条件"), ("limitations", "局限"))
+             if result[key]]
+    parts += [r + "=" + v for r, v in result["numbers"].items()]
+    return result["thesis"]["text"], contrary, result["verified_ms"], "；".join(parts)
+
+def candidate_compat(result, event, account):
+    """Existing V2 renderer adapter. Preserve full V3 result separately in the ledger."""
+    contrary = [c["text"] for c in result["contradictory_evidence"]]
+    failure = [c["text"] for c in result["conditional_scenarios"]]
+    if result["tier"] == "STRONG" and not contrary:
+        # Existing V2 renderer requires a critique slot. Label absence, not an invented market contradiction.
+        contrary = ["本次未列出独立反证，仍需复核证据局限。"]
+    return _make_advisory_v2(
+        event, account, tier=result["tier"], delivery_label=DELIVERY_LABEL_VERIFIED,
+        model_requested=result["model_requested"], model_executed=result["model_executed"],
+        now_ms=result["verified_ms"], grounded_thesis=result["thesis"]["text"],
+        contradictory_evidence=contrary, uncertainty_notes=[c["text"] for c in result["limitations"]],
+        failure_scenarios=failure, conditional_playbook="；".join(
+            c["text"] for k in ("supporting_evidence", "watch_conditions") for c in result[k]),
+        referenced_numbers=[NumericReferenceV2(r.removeprefix("candidate."), v)
+                            for r, v in result["numbers"].items() if r.startswith("candidate.") and r not in {"candidate.fee_bps", "candidate.slippage_bps"}],
+        verification_status="VERIFIED", evidence_refs=_source_references(event),
+    ).to_json_object()
+
+def stored_candidate(result):
+    return result["candidate_v2"] if result.get("schema") == RESPONSE else result
+
+def load_skill(directory):
+    """Explicit deployment asset, pinned by content in the Runs request."""
+    path = Path(directory)
+    skill = (path / "SKILL.md").read_text(encoding="utf-8")
+    contract = parse_strict_json((path / "references/contract.json").read_bytes())
+    _require(contract.get("skill_version") == SKILL_VERSION and contract.get("schema") == RESPONSE,
+             "SKILL_VERSION")
+    _require(len(skill.encode()) <= 8192, "SKILL_SIZE")
+    references = [(p.name, p.read_text(encoding="utf-8")) for p in sorted((path / "references").glob("*.md"))]
+    return skill, digest([skill, contract, references])
+
+
+@dataclass(frozen=True)
+class SummaryPatchKey:
+    request_id: str
+    original_message_id: str
+    receive_id: str
+    revision: int
+    snapshot_id: str
+    payload_digest: str
+
+    def __post_init__(self):
+        _require(type(self.revision) is int and self.revision >= 2
+                 and all(isinstance(v, str) and _SHA.fullmatch(v)
+                         for v in (self.request_id, self.snapshot_id, self.payload_digest))
+                 and isinstance(self.original_message_id, str) and self.original_message_id.startswith("om_")
+                 and isinstance(self.receive_id, str) and self.receive_id.startswith("oc_"), "PATCH_KEY")
+
+
+def plan_publication_review(current, previous=None, *, last_market_tick=None):
+    """Pure producer-side adapter: one aggregate periodic/material review, no candle fan-out.
+
+    The caller must persist its watermark and supply an authorized system job anchor.
+    It does not enqueue, invoke providers, or invent human callback identities.
+    """
+    def signature(view):
+        return {r.symbol: (_status(r), r.structure_bucket, r.direction, r.daily_tone)
+                for r in view.rows if r.valid_fact}
+    if previous is not None and current.source_publication_sha256 == previous.source_publication_sha256:
+        return ()
+    now, before = signature(current), signature(previous) if previous is not None else {}
+    changes = tuple(sorted(s for s, facts in now.items() if s in before and before[s] != facts))
+    periodic = last_market_tick is None or current.tick_ms > last_market_tick
+    if not now or not (periodic or changes):
+        return ()
+    status = next((state for state in ("EXECUTABLE", "WATCH", "NO_SETUP", "INVALID")
+                   if any(f[0] == state for f in now.values())), "SOURCE_BLOCKED")
+    tier = route(scope="MARKET", status=status, material=bool(changes), periodic=periodic)
+    return ({"scope": "MARKET", "tier": tier, "changed_symbols": changes,
+             "tick_ms": current.tick_ms, "publication": current.source_publication_sha256},) if tier != "ZERO" else ()

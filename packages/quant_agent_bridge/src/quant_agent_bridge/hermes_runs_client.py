@@ -441,3 +441,39 @@ def hermes_market_review_backend(credentials_directory, provider, *, port=None, 
         )
 
     return invoke
+
+
+def hermes_v3_backend(credentials_directory, provider, *, skill_directory, port=None,
+                      poll_interval_s=POLL_INTERVAL_S):
+    """Shared native Runs backend for the three advisory scopes; no provider probe/spend at build."""
+    from .advisory_v3 import REQUEST, SKILL_VERSION, TIER_LIMITS, load_skill
+    from .event_advisory import estimate_tokens
+
+    if not isinstance(provider, str) or not IDENTITY.fullmatch(provider):
+        raise RunsError("RUNS_REQUEST_MODEL")
+    skill, skill_digest = load_skill(skill_directory)
+    client = HermesRunsClient(credentials_directory, port=port)
+
+    instructions = (
+        "Use only the supplied public-market evidence. No tools, memory, external retrieval or trades. "
+        "Output exactly the requested JSON.\nSkill digest: " + skill_digest + "\n" + skill
+    )
+
+    def invoke(prompt, *, model_requested, max_input_tokens, max_output_tokens, timeout_ms):
+        parsed = json_body(prompt)
+        if (type(parsed) is not dict or parsed.get("schema") != REQUEST
+                or parsed.get("skill_version") != SKILL_VERSION or parsed.get("tier") not in TIER_LIMITS
+                or not isinstance(model_requested, str) or not IDENTITY.fullmatch(model_requested)):
+            raise RunsError("ADVISORY_V3_NATIVE_BINDING")
+        if estimate_tokens(prompt) + estimate_tokens(instructions) > max_input_tokens:
+            raise RunsError("ADVISORY_V3_NATIVE_INPUT_BUDGET")
+        body = {"provider": provider, "model": model_requested, "instructions": instructions,
+                "input": prompt.decode("utf-8")}
+        request = _run_request(body, "advisory-v3", "quant:advisory:v3")
+        return run_advisory_request(client, request, provider=provider, model_requested=model_requested,
+                                    timeout_ms=timeout_ms, poll_interval_s=poll_interval_s)
+
+    invoke.input_overhead = estimate_tokens(instructions)
+    invoke.skill_digest = skill_digest
+    invoke.provider = provider
+    return invoke

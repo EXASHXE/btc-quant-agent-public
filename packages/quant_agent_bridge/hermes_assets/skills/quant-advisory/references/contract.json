@@ -1,4 +1,8 @@
 {
+  "claim_schema": {
+    "refs": "nonempty array of evidence IDs",
+    "text": "concise Chinese without numerical claims"
+  },
   "core_statuses": [
     "NO_SETUP",
     "WATCH",
@@ -14,6 +18,9 @@
     "UNAVAILABLE"
   ],
   "holdout": "LOCKED",
+  "knowledge_version": "2026-12-09.1",
+  "numeric_refs": "array of evidence IDs in numeric_dictionary, each referenced by a claim",
+  "policy_version": "3.0.0",
   "public_only_initial": true,
   "quality_weights": {
     "clarity": 10,
@@ -34,7 +41,13 @@
     "numeric_dictionary",
     "knowledge_version",
     "skill_version",
-    "policy_version"
+    "policy_version",
+    "evidence_digest",
+    "publication",
+    "scan",
+    "symbols",
+    "analytical_eligible",
+    "execution_eligible"
   ],
   "request_schema": "QUANT_AI_ADVISORY_V3_REQUEST",
   "response_required": [
@@ -50,17 +63,22 @@
     "conditional_scenarios",
     "watch_conditions",
     "limitations",
-    "numeric_refs"
+    "numeric_refs",
+    "skill_version",
+    "knowledge_version",
+    "policy_version",
+    "evidence_digest"
   ],
   "response_schema": "QUANT_AI_ADVISORY_V3",
   "s9": "DEFAULT_OFF",
-  "schema": "QUANT_AI_ADVISORY_V3_DESIGN_V1",
+  "schema": "QUANT_AI_ADVISORY_V3",
   "scopes": [
     "MARKET",
     "INSPECTION",
     "CANDIDATE"
   ],
-  "status": "INITIAL_DESIGN",
+  "skill_version": "3.0.0",
+  "status": "IMPLEMENTED_CANDIDATE",
   "tiers": {
     "FAST": {
       "max_input_tokens": 4096,

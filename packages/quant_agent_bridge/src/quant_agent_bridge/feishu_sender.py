@@ -630,7 +630,8 @@ class FeishuSender:
 
             if self.client05_v6_terminal and self.facade is not None:
                 from .production_history import projected_history
-                history = projected_history(self.facade.state / "public_history_4h.json", card, "4h")
+                history_path = getattr(self.facade, "public_history_path", None) or self.facade.state / "public_history_4h.json"
+                history = projected_history(history_path, card, "4h")
             else:
                 history = read_bound_history(self.facade.state, card) if self.facade is not None else None
             if self.client05_audience is None:
@@ -645,7 +646,7 @@ class FeishuSender:
             frames = None
             if self.client05_v6_terminal and self.facade is not None:
                 frames = {frame: projected for frame in ("1h", "15m")
-                          if (projected := projected_history(self.facade.state / "public_history_4h.json", card, frame)) is not None}
+                          if (projected := projected_history(history_path, card, frame)) is not None}
             return render_opportunity(view, card, action=binder, history=history, history_frames=frames), True, False
         if review_audience is None and review_signing_key is None:
             return rendered_v4, False, False
@@ -947,9 +948,10 @@ class FeishuSender:
             )
             if self.client05_v6_terminal:
                 from .production_history import projected_history
-                history = projected_history(self.facade.state / "public_history_4h.json", card, "4h")
+                history_path = getattr(self.facade, "public_history_path", None) or self.facade.state / "public_history_4h.json"
+                history = projected_history(history_path, card, "4h")
                 frames = {frame: projected for frame in ("1h", "15m")
-                          if (projected := projected_history(self.facade.state / "public_history_4h.json", card, frame)) is not None}
+                          if (projected := projected_history(history_path, card, frame)) is not None}
                 rendered = render_opportunity(view, card, action=binder, ai_state="COMPLETE",
                                               history=history, history_frames=frames, workspace=True)
             else:

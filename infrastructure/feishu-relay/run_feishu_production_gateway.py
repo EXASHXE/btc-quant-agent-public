@@ -20,10 +20,11 @@ from quant_agent_bridge.hermes_runs_client import (
     FEISHU_GATEWAY_KEY,
     hermes_loopback_advisory_backend,
     hermes_market_review_backend,
+    hermes_v3_backend,
 )
 from quant_agent_bridge.manual_journal import JOURNAL_DB_NAME
 from quant_agent_bridge.opportunity_watchlist import WATCHLIST_DB
-from quant_agent_bridge.outbox import card_update_anchor_created_ms_lookup
+from quant_agent_bridge.outbox import SummaryDeliveryOutbox, card_update_anchor_created_ms_lookup
 from quant_agent_bridge.production_history import HistoryRefresher
 from quant_agent_bridge.production_public import ProductionPublicFacade
 from quant_agent_bridge.read_projection import PrivateReadProjectionV1
@@ -70,7 +71,10 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
 
     policy = Layer2Policy.parse(env["layer2"])
     clock_ms = lambda: clock.sample().wall_ms
-    facade = ProductionPublicFacade(state, history_path=state / "public_history_4h.json")
+    history_path = (workspace if isinstance(env.get("advisory"), dict)
+                    and env["advisory"].get("enabled") is True and "v3" in env["advisory"]
+                    else state) / "public_history_4h.json"
+    facade = ProductionPublicFacade(state, history_path=history_path)
     projection = PrivateReadProjectionV1(
         authorized_recipient=env["recipient_open_id"],
         account_cache_path=workspace / "account_context.sqlite",
@@ -103,8 +107,10 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
         if (target.app_id != app_id or target.receive_id != env["home_chat_id"]
                 or target.receive_id_type != "chat_id" or not target.enable_native_card_update):
             raise BridgeError("FEISHU_PRODUCTION_UPDATE_DESTINATION")
+        candidate_created = card_update_anchor_created_ms_lookup(state)
         transport = build_feishu_patch_transport(
-            clock_ms=clock_ms, original_created_ms_lookup=card_update_anchor_created_ms_lookup(state),
+            clock_ms=clock_ms, original_created_ms_lookup=lambda message: (
+                candidate_created(message) or SummaryDeliveryOutbox.read_anchor_created_ms(state, message)),
         )
     elif set(update) != {"enabled"}:
         raise BridgeError("FEISHU_PRODUCTION_UPDATE_CONFIG")
@@ -121,25 +127,49 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
     if type(advisory) is not dict or type(advisory.get("enabled")) is not bool:
         raise BridgeError("FEISHU_PRODUCTION_ADVISORY_CONFIG")
     advisory_policy = EventAdvisoryPolicy(advisory_version="v2")
-    candidate_backend = market_backend = None
+    candidate_backend = market_backend = v3_backend = v3_limits = None
     if advisory["enabled"]:
         if not {"enabled", "provider", "fast_model", "deep_model"} <= advisory.keys() or not advisory.keys() <= {
-            "enabled", "provider", "fast_model", "deep_model", "max_hermes_session_tokens"
+            "enabled", "provider", "fast_model", "deep_model", "max_hermes_session_tokens", "v3"
         }:
             raise BridgeError("FEISHU_PRODUCTION_ADVISORY_CONFIG")
+        v3 = advisory.get("v3")
+        options = {}
+        if v3 is not None:
+            from quant_agent_bridge.advisory_v3 import TIER_LIMITS
+            if (type(v3) is not dict or set(v3) != {"skill_directory", "daily_call_cap", "tiers"}
+                    or type(v3["tiers"]) is not dict or set(v3["tiers"]) != set(TIER_LIMITS)):
+                raise BridgeError("ADVISORY_V3_CONFIG")
+            v3_limits = {}
+            for tier, ceilings in TIER_LIMITS.items():
+                values = v3["tiers"][tier]
+                if (type(values) is not dict or set(values) != {"input_tokens", "output_tokens", "timeout_ms"}):
+                    raise BridgeError("ADVISORY_V3_TIER_CONFIG")
+                limits = tuple(values[k] for k in ("input_tokens", "output_tokens", "timeout_ms"))
+                if any(type(v) is not int or not lo <= v <= hi
+                       for v, lo, hi in zip(limits, (128, 128, 1), ceilings)):
+                    raise BridgeError("ADVISORY_V3_TIER_CONFIG")
+                v3_limits[tier] = limits
+            options = dict(daily_call_cap=v3["daily_call_cap"],
+                           max_input_tokens=max(v[0] for v in v3_limits.values()),
+                           max_output_tokens=max(v[1] for v in v3_limits.values()))
         advisory_policy = EventAdvisoryPolicy(
             enabled=True, advisory_version="v2", native_provider=advisory["provider"],
             model_requested=advisory["fast_model"], fast_model_requested=advisory["fast_model"],
             strong_model_requested=advisory["deep_model"],
-            max_hermes_session_tokens=advisory.get("max_hermes_session_tokens"),
+            max_hermes_session_tokens=advisory.get("max_hermes_session_tokens"), **options,
         )
-        candidate_backend = hermes_loopback_advisory_backend(credentials_dir, advisory["provider"], public_only=True)
-        market_backend = hermes_market_review_backend(credentials_dir, advisory["provider"])
+        if v3 is not None:
+            v3_backend = hermes_v3_backend(credentials_dir, advisory["provider"],
+                                           skill_directory=absolute_path(v3["skill_directory"]))
+        else:
+            candidate_backend = hermes_loopback_advisory_backend(credentials_dir, advisory["provider"], public_only=True)
+            market_backend = hermes_market_review_backend(credentials_dir, advisory["provider"])
     elif set(advisory) != {"enabled"}:
         raise BridgeError("FEISHU_PRODUCTION_ADVISORY_CONFIG")
     client = Client05Interaction(
         interaction, clock_ms=clock_ms, policy=advisory_policy,
-        ledger=workspace / "client05_reviews.sqlite", authorized=authorized,
+        ledger=workspace / ("client05_reviews_v3.sqlite" if v3_backend else "client05_reviews.sqlite"), authorized=authorized,
         candidate_backend=candidate_backend, market_backend=market_backend,
         enable_workspace=True, enable_v6_terminal=True,
         risk_provider=readonly_risk_center_provider(
@@ -147,6 +177,7 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
         incident_ledger=GuardianIncidentLedger(workspace),
         update_transport=transport, update_config_path=update_path, update_config_sha256=update_sha,
         environment_id="production", home_chat_id=env["home_chat_id"],
+        v3_backend=v3_backend, v3_limits=v3_limits,
     )
 
     def card_allowed(origin, value):

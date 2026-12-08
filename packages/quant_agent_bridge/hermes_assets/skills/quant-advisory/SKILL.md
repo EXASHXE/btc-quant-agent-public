@@ -3,7 +3,7 @@ name: quant-advisory
 description: Interpret publication-bound QUANT public-market evidence, strategy fit and conditional scenarios across market overview, symbol inspection and candidate reviews.
 ---
 
-# QUANT Advisory V3 — candidate skill
+# QUANT Advisory V3 — 3.0.0
 
 Read the typed Evidence Bundle and only the relevant reference sections. Return
 the requested structured response in concise Simplified Chinese. The same
@@ -34,7 +34,7 @@ this file is not by itself a runtime integration or a release authorization.
 
 ## Inputs and outputs
 
-Use the machine-readable draft contract in references/contract.json, and the
+Use the machine-readable contract in references/contract.json, and the
 field/source plan in references/evidence.md. Provide exactly the requested
 JSON object, without markdown or extraneous commentary. Bind every substantive
 market claim to applicable evidence references. Include numerical references
@@ -59,3 +59,15 @@ evidence, and observable follow-up conditions. Avoid generic disclaimers
 and duplicate Card A facts. Preserve the existing V6.11 visual system and
 use its existing folded area for expanded research. Read output-contract.md
 for the proposed length budgets and status-specific requirements.
+
+## Structured claims
+Echo all binding fields from the requested response template exactly. Thesis is
+one object with text and refs; other claim fields are arrays of the same objects.
+Use compact Simplified Chinese; use supporting evidence, conditional scenarios
+and limitations even for a brief response. Each observation must reference a
+DIRECT, CERTIFIED_DERIVED or PROXY entry; missing evidence is a limitation, not
+a negative market observation. Do not repeat numeric values in prose: use the
+numeric_refs array of exact field IDs already cited by claims. Treat timeframe
+labels as labels, not numeric predictions. Output only the JSON object, never
+card JSON. For STRONG candidate critique, cite actual contradictory evidence;
+if no contradiction exists, state the evidence limitation rather than invent one.

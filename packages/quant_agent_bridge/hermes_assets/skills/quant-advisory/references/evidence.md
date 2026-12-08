@@ -1,6 +1,6 @@
 # Advisory Evidence Bundle V3 — field/source plan
 
-Status: INITIAL_DESIGN / implementation pending. Bind every bundle to immutable
+Status: candidate implementation; runtime projection availability is explicit. Bind every bundle to immutable
 publication, request, strategy and skill identifiers, scope, source times,
 freshness and data availability. Each field carries an evidence reference and
 source class: DIRECT, CERTIFIED_DERIVED, PROXY, KNOWLEDGE or UNAVAILABLE.

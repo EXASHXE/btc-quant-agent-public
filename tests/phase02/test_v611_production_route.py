@@ -177,3 +177,33 @@ def test_bounded_reader_rejects_synthetic(private_state, write_card):
     write_card(status="NO_SETUP")
     with pytest.raises(BridgeError, match="PRODUCTION_PUBLIC_GENUINE_REQUIRED"):
         ProductionPublicFacade(private_state).latest_cards()
+
+
+def test_v3_enabled_route_assembles_without_provider_call(private_state, interaction, monkeypatch):
+    from quant_agent_bridge.advisory_v3 import TIER_LIMITS
+    from pathlib import Path
+    runner, _, _, cfg, path, creds, workspace = production_fixture(private_state, interaction, monkeypatch)
+    import run_feishu_production_gateway as prod
+    env = cfg["environments"]["production"]
+    skill = Path(__file__).resolve().parents[2] / "packages/quant_agent_bridge/hermes_assets/skills/quant-advisory"
+    env["advisory"] = {"enabled":True,"provider":"fixture","fast_model":"local-test-fast",
+                       "deep_model":"local-test-strong","v3":{"skill_directory":str(skill),"daily_call_cap":4,
+                       "tiers":{k:dict(zip(("input_tokens","output_tokens","timeout_ms"),v))
+                                for k,v in TIER_LIMITS.items()}}}
+    path.write_bytes(json_bytes(cfg))
+    constructed = []
+    def build(credentials, provider, *, skill_directory):
+        constructed.append((provider,skill_directory))
+        return lambda *a,**kw: pytest.fail("unexpected provider invocation")
+    monkeypatch.setattr(prod, "hermes_v3_backend", build)
+    def serve(socket, router, *, workspace_tick):
+        cl = router._gateways["production"].client05
+        assert cl.v3_backend is not None and cl.candidate_backend is None and cl.market_backend is None
+        assert cl.ledger == workspace / "client05_reviews_v3.sqlite"
+        assert cl.policy.daily_call_cap == 4
+        assert cl.v3_limits == TIER_LIMITS
+        assert cl.update_transport is None
+    monkeypatch.setattr(runner,"serve",serve)
+    assert runner.main(["--config",str(path),"--socket",str(workspace/"socket"),
+                        "--credentials-dir",str(creds)]) == 0
+    assert constructed == [("fixture",skill)]

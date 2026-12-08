@@ -121,9 +121,13 @@ class ReviewBinding:
     action: dict
     event_id: str | None
     expires_ms: int
+    contract_version: str | None = None
 
     @property
     def request_id(self):
+        if self.contract_version is not None:
+            return digest([self.contract_version, self.action["surface"], self.action["snapshot"],
+                           self.action["action"], self.origin.chat_id, self.origin.sender_open_id, self.origin.message_id])
         return digest(["CLIENT07_V1", self.action["surface"], self.action["snapshot"], self.action["action"],
                        self.origin.chat_id, self.origin.sender_open_id])
 
@@ -235,12 +239,14 @@ class ReviewLedger:
                                  AND NOT EXISTS (SELECT 1 FROM workspace_reviews_v1 WHERE state='RUNNING')
                                  ORDER BY created_ms, request_id LIMIT 1""").fetchone()
 
-    def execute(self, row, *, model, tier, prompt, backend, verify, authorized, current):
+    def execute(self, row, *, model, tier, prompt, backend, verify, authorized, current, tier_limits=None):
         now = self.clock_ms()
         if not authorized() or not current():
             self.skip(row, "STALE")
             return
-        timeout = min(self.policy.timeout_ms, row["expires_ms"] - now)
+        max_input, max_output, deadline = tier_limits or (
+            self.policy.max_input_tokens, self.policy.max_output_tokens, self.policy.timeout_ms)
+        timeout = min(deadline, row["expires_ms"] - now)
         if timeout <= 0:
             self.skip(row, "EXPIRED")
             return
@@ -259,8 +265,8 @@ class ReviewLedger:
             elif self.clock_ms() >= until_ms:
                 state, invocation, reason = "EXPIRED", "NOT_STARTED", "REQUEST_EXPIRED"
             else:
-                reply = backend(prompt, model_requested=model, max_input_tokens=self.policy.max_input_tokens,
-                                max_output_tokens=self.policy.max_output_tokens, timeout_ms=timeout)
+                reply = backend(prompt, model_requested=model, max_input_tokens=max_input,
+                                max_output_tokens=max_output, timeout_ms=timeout)
                 invocation = "RETURNED"
                 if type(reply) is BackendReply and valid_provider_usage(reply):
                     usage = {name: getattr(reply, name) for name in PROVIDER_USAGE_MINIMUMS}
@@ -336,6 +342,112 @@ class ReviewLedger:
             if not saved:
                 raise ValueError("CLIENT07_DELIVERY_CLAIM_LOST")
 
+    @staticmethod
+    def _summary_schema(db):
+        db.execute("""CREATE TABLE IF NOT EXISTS summary_advisory_anchor_v3 (
+            message_id TEXT PRIMARY KEY, receive_id TEXT NOT NULL, actor TEXT NOT NULL,
+            revision INTEGER NOT NULL, state TEXT NOT NULL, patch_request TEXT,
+            changed_ms INTEGER NOT NULL
+        ) WITHOUT ROWID""")
+
+    @staticmethod
+    def _summary_row(db, origin):
+        return db.execute("SELECT * FROM summary_advisory_anchor_v3 WHERE message_id=?",
+                          (origin.message_id,)).fetchone()
+
+    @staticmethod
+    def _summary_matches(row, origin, value):
+        return (row is not None and row["receive_id"] == origin.chat_id
+                and row["actor"] == origin.sender_open_id and row["revision"] == value["revision"])
+
+    def summary_admit(self, origin, value):
+        """A signed click observes a callback-generated revision; not a provider PATCH ACK."""
+        with self._write() as db:
+            self._migrate(db)
+            self._summary_schema(db)
+            row = self._summary_row(db, origin)
+            if row is None and value["revision"] == 1:
+                db.execute("INSERT INTO summary_advisory_anchor_v3 VALUES (?,?,?,1,'CURRENT',NULL,?)",
+                           (origin.message_id, origin.chat_id, origin.sender_open_id, self.clock_ms()))
+                return True
+            if not self._summary_matches(row, origin, value):
+                return False
+            if row["state"] == "CALLBACK_PENDING":
+                db.execute("UPDATE summary_advisory_anchor_v3 SET state='CURRENT',changed_ms=? WHERE message_id=?",
+                           (self.clock_ms(), origin.message_id))
+                return True
+            return row["state"] == "CURRENT"
+
+    def summary_current(self, origin, value):
+        if not self.path.exists():
+            return False
+        with review_db(self.path, APP_ID) as db:
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='summary_advisory_anchor_v3'").fetchone():
+                return False
+            row = self._summary_row(db, origin)
+            return self._summary_matches(row, origin, value) and row["state"] == "CURRENT"
+
+    def summary_advance(self, origin, value):
+        """Reserve a successor before returning a navigation callback card."""
+        with self._write() as db:
+            row = self._summary_row(db, origin)
+            if not self._summary_matches(row, origin, value) or row["state"] != "CURRENT":
+                return False
+            db.execute("""UPDATE summary_advisory_anchor_v3 SET revision=revision+1,
+                       state='CALLBACK_PENDING', changed_ms=? WHERE message_id=?""",
+                       (self.clock_ms(), origin.message_id))
+            return True
+
+    def summary_claim_patch(self, row, origin, value, key):
+        with self._write() as db:
+            anchor = self._summary_row(db, origin)
+            job = self._read(db, row["request_id"])
+            if (not self._summary_matches(anchor, origin, value) or anchor["state"] != "CURRENT"
+                    or job is None or job["delivery"] != "CLAIMED" or job["update_key"] is not None
+                    or self.clock_ms() >= job["expires_ms"]):
+                return False
+            db.execute("UPDATE workspace_reviews_v1 SET update_key=? WHERE request_id=?",
+                       (json.dumps(asdict(key)), row["request_id"]))
+            db.execute("""UPDATE summary_advisory_anchor_v3 SET state='PATCH_CLAIMED',
+                       patch_request=?,changed_ms=? WHERE message_id=?""",
+                       (row["request_id"], self.clock_ms(), origin.message_id))
+            return True
+
+    def summary_finish_patch(self, row, state):
+        """Never retry an ambiguous attempt. Persist anchor and delivery together."""
+        if state not in {"UPDATED", "FALLBACK", "AMBIGUOUS"}:
+            raise ValueError("SUMMARY_PATCH_STATE")
+        with self._write() as db:
+            job = self._read(db, row["request_id"])
+            if job is None or job["delivery"] != "CLAIMED":
+                return
+            if job["update_key"]:
+                key = json.loads(job["update_key"])
+                updated = db.execute("""UPDATE summary_advisory_anchor_v3
+                    SET revision=revision+?,state=?,changed_ms=?
+                    WHERE message_id=? AND patch_request=? AND state='PATCH_CLAIMED'""",
+                    (int(state == "UPDATED"), "PATCH_UNKNOWN" if state == "AMBIGUOUS" else "CURRENT",
+                     self.clock_ms(), key["original_message_id"], row["request_id"])).rowcount
+                if updated != 1:
+                    raise ValueError("SUMMARY_PATCH_CLAIM_LOST")
+            db.execute("UPDATE workspace_reviews_v1 SET delivery=? WHERE request_id=?",
+                       (state, row["request_id"]))
+
+    def summary_reconcile(self, key, *, independently_confirmed):
+        if independently_confirmed is not True:
+            raise ValueError("SUMMARY_PATCH_RECONCILIATION_REQUIRED")
+        with self._write() as db:
+            job = self._read(db, key.request_id)
+            if (job is None or job["delivery"] != "AMBIGUOUS" or not job["update_key"]
+                    or json.loads(job["update_key"]) != asdict(key)):
+                raise ValueError("SUMMARY_PATCH_RECONCILIATION_BINDING")
+            if db.execute("""UPDATE summary_advisory_anchor_v3 SET revision=?,state='CURRENT',changed_ms=?
+                    WHERE message_id=? AND patch_request=? AND state='PATCH_UNKNOWN' AND revision=?""",
+                    (key.revision, self.clock_ms(), key.original_message_id, key.request_id,
+                     key.revision - 1)).rowcount != 1:
+                raise ValueError("SUMMARY_PATCH_RECONCILIATION_BINDING")
+            db.execute("UPDATE workspace_reviews_v1 SET delivery='UPDATED' WHERE request_id=?", (key.request_id,))
+
     def outcome(self, request_id):
         """Local non-sensitive projection of independently recorded phases."""
         with review_db(self.path, APP_ID) as db:
@@ -366,7 +478,8 @@ class ReviewLedger:
                     continue
                 bound = FeishuOrigin(**json.loads(row["origin"]))
                 if (bound.chat_id, bound.sender_open_id) == (origin.chat_id, origin.sender_open_id):
-                    results.append(validate_event_advisory_v2(json.loads(row["result"])))
+                    from .advisory_v3 import stored_candidate
+                    results.append(validate_event_advisory_v2(stored_candidate(json.loads(row["result"]))))
             return tuple(results)
 
     def reconciliation_origin(self, key):
