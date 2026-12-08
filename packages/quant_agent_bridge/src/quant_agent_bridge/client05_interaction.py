@@ -5,7 +5,7 @@ import json
 import sqlite3
 from dataclasses import dataclass, field
 from hashlib import sha256
-from threading import BoundedSemaphore, Thread
+from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic
 
 from quant_core.admission import CausalAdapter
@@ -111,6 +111,31 @@ class CapturedMarket:
     contexts: dict
     history_by_symbol: dict[str, ClosedPriceHistory] = field(default_factory=dict)
     history_frames_by_symbol: dict[str, dict[str, ClosedPriceHistory]] = field(default_factory=dict)
+
+
+class MarketSnapshotCache:
+    """One publication per isolated, read-only Sandbox facade; no private state."""
+    def __init__(self, load, revision, *, clock=monotonic, ttl_seconds=300):
+        self._load = load
+        self._revision = revision
+        self._clock = clock
+        self._ttl = ttl_seconds
+        self._lock = Lock()
+        self._entry = None
+
+    def __call__(self, *, force=False):
+        with self._lock:
+            key = self._revision()
+            now = self._clock()
+            if (not force and key is not None and self._entry is not None
+                    and self._entry[0] == key and now - self._entry[1] < self._ttl):
+                return self._entry[2]
+            # A failed refresh must not fall back to the previous cached view.
+            self._entry = None
+            result = self._load()
+            if key is not None and key == self._revision():
+                self._entry = (key, self._clock(), result)
+            return result
 
 
 def capture_latest(interaction):
@@ -240,6 +265,9 @@ class Client05Interaction:
         self.market_backend = market_backend
         self.authorized = authorized
         self.capture = capture or (lambda: capture_latest(interaction))
+        revision = getattr(getattr(interaction, "facade", None), "public_snapshot_revision", None)
+        if capture is None and environment_id == "sandbox" and callable(revision):
+            self.capture = MarketSnapshotCache(self.capture, revision)
         self.slot = BoundedSemaphore()
         if type(enable_workspace) is not bool or type(enable_v6_terminal) is not bool:
             raise BridgeError("CLIENT07_CONFIG")
@@ -487,7 +515,7 @@ class Client05Interaction:
 
     def _market(self, origin, value, symbol, binder, *, job=None):
         surface, action, snapshot = value["surface"], value["action"], value["snapshot"]
-        captured = self.capture()
+        captured = self._capture_market(force=action == "refresh")
         view = captured.view
         selected = symbol if symbol in view.configured_symbols else view.configured_symbols[0]
         now = self.clock_ms()
@@ -986,8 +1014,13 @@ class Client05Interaction:
                     for item in self.interaction.facade.latest_cards(card["symbol"]))
         )
 
+    def _capture_market(self, *, force=False):
+        if isinstance(self.capture, MarketSnapshotCache):
+            return self.capture(force=force)
+        return self.capture()
+
     def _market_current(self, origin, value):
-        captured = self.capture()
+        captured = self._capture_market(force=True)
         if value["surface"] == "inspection":
             card = captured.cards.get(value.get("symbol"))
             current = card is not None and card["card_id"] == value["snapshot"]

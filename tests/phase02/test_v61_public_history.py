@@ -102,3 +102,49 @@ def test_multiframe_projection_rejects_swapped_frame_and_unclosed_bar(tmp_path):
     market.bars["1h"] = (*all_bars["1h"][:-1], replace(all_bars["1h"][-1],
                           source={"finality": "FORMING", "source_available_venue_ms": CUT}))
     assert make_projection(card, market, frame="1h") is None
+
+
+def test_snapshot_cache_refresh_revision_ttl_and_failed_load():
+    import pytest
+
+    from quant_agent_bridge.client05_interaction import MarketSnapshotCache
+
+    revision = [1]
+    clock = [0]
+    calls = []
+    def load():
+        calls.append(revision[0])
+        if revision[0] == 3:
+            raise ValueError("invalid publication")
+        return object()
+    cache = MarketSnapshotCache(load, lambda: revision[0], clock=lambda: clock[0], ttl_seconds=300)
+    first = cache()
+    assert cache() is first and len(calls) == 1
+    refreshed = cache(force=True)
+    assert refreshed is not first and cache() is refreshed and len(calls) == 2
+    revision[0] = 2
+    second = cache()
+    assert second is not refreshed and len(calls) == 3
+    clock[0] = 301
+    assert cache() is not second and len(calls) == 4
+    revision[0] = 3
+    with pytest.raises(ValueError):
+        cache()
+    with pytest.raises(ValueError):
+        cache()
+    revision[0] = None
+    assert cache() is not cache()
+
+
+def test_snapshot_cache_never_reuses_unstable_revision():
+    from quant_agent_bridge.client05_interaction import MarketSnapshotCache
+
+    rev = [1]
+    calls = []
+    def load():
+        calls.append(rev[0])
+        rev[0] += 1
+        return object()
+    cache = MarketSnapshotCache(load, lambda: rev[0])
+    assert cache() is not cache()
+    assert calls == [1, 2]

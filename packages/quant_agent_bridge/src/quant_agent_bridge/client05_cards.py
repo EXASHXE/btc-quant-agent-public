@@ -379,7 +379,7 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
         body.append(_actions(
             _select([(s, s.removesuffix("USDT")) for s in symbols], selected, action("select"),
                     disabled=simulation),
-            _button("查看单币", action("inspect"), primary=True, size="medium", disabled=simulation),
+            _button("查看单币", action("inspect"), primary=True, disabled=simulation),
             weights=(1, 1),
         ))
         secondary_btns = [
@@ -1019,7 +1019,7 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
     if action:
         body.append(_actions(_button("刷新行情", action("refresh"), icon="refresh", disabled=simulation),
                              _button("查看结果" if ai_state in ("PENDING", "QUEUED", "RUNNING") else "深度分析",
-                                     action("inspection_ai"), primary=True, outline=True, disabled=simulation)))
+                                     action("inspection_ai"), primary=True, disabled=simulation)))
         body.append(_button("返回市场全景", action("overview"), disabled=simulation))
     full = [hz + " · 仅供研究"]
     details = list(frame_details)

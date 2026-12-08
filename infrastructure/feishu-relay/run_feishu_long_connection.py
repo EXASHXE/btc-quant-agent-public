@@ -56,6 +56,40 @@ class ReadOnlyMarketFacade:
         self.state = sandbox_state
         self.public_history_path = source.state / "public_history_4h.json"
 
+    def public_snapshot_revision(self):
+        """Cheap change detector for the staged, immutable public market source."""
+        if getattr(self._source, "s9_gate", None) is not None:
+            return None
+        root = self._source.state
+        context = root / "radar-v2" / "card-context"
+        try:
+            # Writable SQLite journals imply this is not a sealed snapshot.
+            if any((root / ("decision.sqlite" + suffix)).exists()
+                   for suffix in ("-wal", "-journal", "-shm")):
+                return None
+            paths = [root, root / "decision.sqlite", self.public_history_path, root / "radar-v2", context]
+            children = sorted(context.iterdir()) if context.is_dir() else []
+            if len(children) > 32 or any(p.suffix != ".json" for p in children):
+                return None
+            revision = []
+            for path in (*paths, *children):
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    if path in (root, root / "decision.sqlite"):
+                        return None
+                    revision.append((str(path), None))
+                    continue
+                if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+                    return None
+                if stat.S_ISREG(info.st_mode) and info.st_mode & 0o222:
+                    return None
+                revision.append((str(path), info.st_dev, info.st_ino, info.st_size,
+                                 info.st_mtime_ns, info.st_ctime_ns, info.st_mode))
+            return tuple(revision)
+        except OSError:
+            return None
+
     def latest_cards(self, symbol=None):
         return self._source.latest_cards(symbol)
 

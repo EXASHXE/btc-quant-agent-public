@@ -445,7 +445,7 @@ def test_v63_semantic_navigation_brain_and_center_aligned_controls(callbacks, mo
 
     overview = click(binder("refresh", symbol="BTCUSDT"), "_nav")
     btn = controls(overview)
-    assert btn["inspect"]["size"] == "medium"
+    assert btn["inspect"]["size"] == btn["refresh"]["size"] == "small"
     assert btn["inspect"]["icon"]["token"] == ui.semantic_icon("inspect")["token"]
     assert btn["market_ai"]["icon"] == {"tag": "custom_icon", "img_key": brain}
     assert btn["center"]["icon"]["color"] == ui.color_token("primary")
@@ -457,8 +457,40 @@ def test_v63_semantic_navigation_brain_and_center_aligned_controls(callbacks, mo
     inspection = click(_buttons(overview)["inspect"], "_inspection")
     btn = controls(inspection)
     assert btn["inspection_ai"]["icon"] == {"tag": "custom_icon", "img_key": brain}
+    assert btn["inspection_ai"]["type"] == "primary_filled"
     assert btn["overview"]["icon"]["color"] == ui.color_token("secondary")
     overview = click(_buttons(inspection)["overview"], "_return")
     risk = click(_buttons(overview)["risk"], "_risk")
     assert controls(risk)["center"]["icon"]["color"] == ui.color_token("primary")
     assert controls(risk)["overview"]["icon"]["color"] == ui.color_token("secondary")
+
+
+def test_v64_refresh_and_switch_share_public_capture(callbacks):
+    from quant_agent_bridge.client05_interaction import MarketSnapshotCache
+
+    router, gateway, doc, binder = callbacks
+    client = gateway.client05
+    load = client.capture
+    calls = []
+    def counted():
+        calls.append(True)
+        return load()
+    client.capture = MarketSnapshotCache(counted, lambda: "fixture-publication")
+
+    def click(value, suffix, option=None):
+        doc["header"]["event_id"] += suffix
+        doc["event"]["action"] = {"value": value}
+        if option is not None:
+            doc["event"]["action"]["option"] = option
+        return router.handle(json_bytes(doc))["card"]["data"]
+
+    overview = click(binder("refresh", symbol="BTCUSDT"), "_refresh")
+    assert len(calls) == 1
+    overview = click(_buttons(overview)["select"], "_select", option="ETHUSDT")
+    inspection = click(_buttons(overview)["inspect"], "_inspect")
+    assert "ETHUSDT" in inspection["header"]["title"]["content"]
+    assert len(calls) == 1
+    inspection = click(_buttons(inspection)["refresh"], "_refresh_again")
+    assert len(calls) == 2
+    overview = click(_buttons(inspection)["overview"], "_return")
+    assert len(calls) == 2

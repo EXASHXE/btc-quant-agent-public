@@ -49,3 +49,33 @@ def test_snapshot_rejects_synthetic_source(private_state, write_card, tmp_path, 
     with pytest.raises(ValueError, match="SNAPSHOT_CARD_NOT_GENUINE"):
         stage(private_state, target)
     assert not target.exists()
+
+
+def test_sealed_snapshot_revision_tracks_file_changes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(RELAY))
+    from run_feishu_long_connection import ReadOnlyMarketFacade
+
+    root = tmp_path / "market"
+    ctx = root / "radar-v2" / "card-context"
+    ctx.mkdir(parents=True)
+    decision = root / "decision.sqlite"
+    history = root / "public_history_4h.json"
+    card = ctx / "card.json"
+    for p in (decision, history, card):
+        p.write_bytes(b"sealed")
+        p.chmod(0o400)
+    facade = ReadOnlyMarketFacade(SimpleNamespace(state=root, s9_gate=None), tmp_path / "sandbox")
+    key = facade.public_snapshot_revision()
+    assert key is not None and facade.public_snapshot_revision() == key
+    newer = root / "new.json"
+    newer.write_bytes(b"replacement")
+    newer.chmod(0o400)
+    newer.replace(history)
+    assert facade.public_snapshot_revision() not in (key, None)
+    card.chmod(0o600)
+    assert facade.public_snapshot_revision() is None
+    card.chmod(0o400)
+    (root / "decision.sqlite-wal").touch()
+    assert facade.public_snapshot_revision() is None
