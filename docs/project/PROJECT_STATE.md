@@ -1,8 +1,8 @@
 # QUANT v1.0 — Project State
 
 **Last runtime snapshot:** 2026-12-06 10:04-10:07 UTC (direct source, manifest, config, service metadata and journal counts)
-**Planning/source-worktree overlay:** 2026-12-07 evening sync; see Section 31.
-**Status:** Last documented installed baseline v1.5.1 `fae80a2`; V6 visual remediation independently accepted offline, native acceptance remains blocked. FLOW #30 closed with no strategy change; Crowding #31 accepted at L2, prospective shadow candidate only. Counted ledger M_global=31; DSR unavailable. See Section 31.
+**Planning/source-worktree overlay:** 2026-12-08 morning sync; see Section 33.
+**Status:** Last documented installed baseline v1.5.1 `fae80a2`; V6 R4 real send verified (6/6 Feishu ACKs), phone visual review and native interactions pending. S1-R2 and S2-R2 delivered, independent QA pending. FLOW #30 closed with no strategy change; Crowding #31 remains a prospective shadow candidate only. M_global=31; DSR computability is conditional. See Section 33.
 
 This is the single source of truth for current project status. It is not an execution grant.
 
@@ -612,3 +612,10 @@ Both zero-trial packages branched from `f758480b` with disjoint write sets (`6` 
 `VOL_COMP_FLOW_RELEASE_V1` (`67` raw / `63` `48h`-debounced, `59.70%` exact same-direction overlap with closed `FLOW`, `1.49%` `±24h` vs Crowding) and `S02-V2-ATR-FLOOR` (`110/146` corridor pass, `60` debounced, `1.82%` exact `FLOW` overlap, `0.00%` `±24h` Crowding overlap) screening counts remain `WORKER_REPORTED` feasibility/overlap findings, not net-return or diversification proof. Hard invariants unchanged: `HOLDOUT=LOCKED`, `B2=FROZEN`, `S9=DEFAULT_OFF`, `F2-B=CLOSED`, `TRADE_MODE=DISABLED`, `TRADE_API_KEY=NOT_CONFIGURED`.
 
 This sync inspected sealed manifests directly and read the independent dispositions. It did not rerun QA, change the evidence or grant runtime authority. B2 frozen, Holdout locked, trade disabled.
+
+## 33. Morning evidence checkpoint — 2026-12-08 (UTC+08)
+
+- **V6 R4 tone polish:** The Owner found the preceding R3 layout largely satisfactory and requested softer title and text colors. On exact candidate `1155d667b6f3a519b1b8ae0e34d0f70134581a54`, the sealed live-send receipt records **6/6 Feishu provider ACKs** (HTTP 200, code 0, six distinct message ID digests). The same-candidate developer report records 374/374 regression cases and 60/60 browser layouts; the two manifests verify 7/7 and 29/29 files. Owner phone visual review is pending in the checked conversation; authenticated callback and original-card PATCH were not run in this batch. There is no release or production activation evidence here. This supersedes the blocked send finding for the older `dfca8afd` candidate only for R4 send evidence; it does not transfer acceptance across candidates.
+- **CLIENT06C / CLIENT07:** Neon independently accepted `ac501e4c` offline (four prior P1 blockers and three local refinements verified closed; 10/10 files match the seal). The distinct CLIENT07 `85165913` delivery remains Worker-complete pending independent acceptance in the sources checked (506 tests, 144 browser checks, 94/94 files match the seal). Its mock same-card update does not establish a live update.
+- **S1-R2 / S2-R2:** The two remediation packages are now delivered. S1-R2 `01d2cd2b` is a Codex Sol delivery (71 Worker tests; 4/4 sealed files), routed to Neon or another verified opposite-family reviewer. S2-R2 `d4b4dfaf` is an AGY-B handoff (69 Worker tests; 5/5 sealed files), routed to Sol WEB subject to exact-run family verification; requested Gemini Neon is not executed-model telemetry. No exact-head independent disposition surfaced for either repair. These deliveries do not close the earlier partial dispositions or authorize Stage 2B or Trial #32.
+- **OPS-01 and research accounting:** No joined verified Hermes-to-original-card provider ACK was found in the checked evidence. Observation elapsed; qualification remains open. Keep separate Guardian capture and critical delivery denominators. The last documented installed baseline remains v1.5.1; protected main was checked at `fae80a2`. No new counted trial: `M_global=31`; Trial #32 DSR remains conditionally computable, not a pass. Shadow stays default-off; Frozen B2, Holdout and trade settings are unchanged.

@@ -156,3 +156,12 @@ Latest sealed N3 handoff reports M_global=29 and DSR_INCREMENT=+10 from 19; ledg
 | V6 Native candidate `dfca8afd` | `QA-RECEIPT-SOL-WEB-V15-V6-NATIVE-ACCEPTANCE-20261207`; seal `58770ca9...` | Author-side PARTIAL; live acceptance blocked; prior temporary setup restored. |
 | S1 Shadow Platform `f0478e06` | `QA-RECEIPT-SOL-WEB-V15-S1-S2-20261208`; seal `a958ddd4...` (`5/5`, `50/50` PASS) | PARTIAL_ACCEPTANCE: 4 stdlib contracts & `portfolio_risk_engine` ACCEPTED_OFFLINE; Stage 2B activation HOLD pending `S1-F01..F04`. `M_global=31` unchanged. |
 | S2 Alpha Pipeline & Wave B `29dd9bba` | `QA-RECEIPT-SOL-WEB-V15-S1-S2-20261208`; seal `6b18fab2...` (`7/7`, `65/65` PASS) | PARTIAL_ACCEPTANCE: Wave B `CLOSED_WITH_HISTORICAL_LIMITATIONS`; DSR conditional computability verified (`k=2` native / `k=3` sensitivity); Trial #32 runner remediation `S2-F01..F03` + `S02-V2-ATR-FLOOR` prep required. `M_global=31` unchanged. |
+
+## 2026-12-08 (UTC+08) — Morning receipt index
+
+| Event | Evidence reference | Disposition |
+|---|---|---|
+| V6 R4 color polish and live send `1155d667` | `PKG-V15-V6-AZRAEL-LIVE-VISUAL-R4-20261208`, `PKG-V15-V6-FINAL-TONE-POLISH-20261208` | 6/6 Feishu ACKs; 36/36 sealed files; Owner R4 phone visual pending; callback and PATCH not run. |
+| CLIENT06C Neon re-QA `ac501e4c` | `PKG-V15-CLIENT06C-NEON-REQA-20261207` | Independent ACCEPTED_OFFLINE; four P1 issues and three local refinements closed. |
+| S1-R2 `01d2cd2b` | `PKG-V15-RESEARCH-SHADOW-PLATFORM-S1-R2-20261208` | Codex Sol Worker reports 71 tests; 4/4 sealed files; independent Neon review pending. |
+| S2-R2 `d4b4dfaf` | `PKG-V15-ALPHA-PIPELINE-WAVE2-S2-R2-20261208` | AGY-B Worker reports 69 tests; 5/5 sealed files; Sol WEB route subject to executed-family verification; no new trial. |

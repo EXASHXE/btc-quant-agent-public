@@ -54,4 +54,6 @@ Your next task is determined only by the Owner and ACTIVE_QUEUE. Do not infer au
 
 ## 7. Current plan and R4.3
 
-Read PROJECT_STATE Section 31, ACTIVE_QUEUE Section 17 and PRODUCT_ROADMAP Section 20. Existing Sol owns product/UI; new Sol owns independent science QA. Reuse the #30, #31 and V6 receipts; reconcile native acceptance and the AI-to-card trace separately. Plan prospective Crowding shadow and preserve Wave B residual evidence review; no duplicate dispatch, promotion, new trial or release inferred.
+Read PROJECT_STATE Section 33, ACTIVE_QUEUE Section 19 and PRODUCT_ROADMAP Section 22. Existing Sol owns product/UI; new Sol owns independent science QA. Reuse the #30, #31 and V6 receipts; reconcile native acceptance and the AI-to-card trace separately. Plan prospective Crowding shadow and preserve the documented limitations of the closed Wave B residual audit; no duplicate dispatch, promotion, new trial or release inferred.
+
+For the research lane, the S2-R2 `d4b4dfaf` handoff routes to Sol WEB subject to verification of the actual opposite-family execution. Do not review the Codex Sol-authored S1-R2 as independent. For the product lane, retain R4 live-send proof separately from phone visual acceptance, live callback, same-card PATCH and OPS-01 qualification.

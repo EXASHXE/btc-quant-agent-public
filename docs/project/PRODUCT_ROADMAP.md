@@ -304,3 +304,8 @@ Aligned under `PLAN-SOL-NEON-V15-ADAPTIVE-MULTISTRATEGY-CLOSURE-20261207`, `RECE
 4. **Stage 3 Promotion Gate (Deferred / Locked):** `HOLDOUT` single-use verification, `H4` meta-ranker, `configs/research_registry.json` promotion, and `TRADE-01` live activation remain locked until Stage 2B observed-execution qualification succeeds and receives separate explicit Owner authorization.
 
 Hard invariants remain unchanged: `HOLDOUT=LOCKED`, `B2=FROZEN`, `S9=DEFAULT_OFF`, `F2-B=CLOSED`, `TRADE_MODE=DISABLED`, `M_global=31`, `DSR_INCREMENT=+12`.
+
+## 22. Morning milestone delta — 2026-12-08 (UTC+08)
+
+- The Owner's V6 R3 review found the layout largely satisfactory and requested softer title and text colors in both themes where needed. The R4 color candidate `1155d667` now has six real Feishu send acknowledgments. Owner phone visual review, authenticated callback, application-initiated same-card PATCH and any release remain separate gates. CLIENT06C offline engineering closes four prior P1 blockers on `ac501e4c`; CLIENT07 remains a separate review.
+- Both research repair packages moved from planned remediation to Worker delivery on exact heads, not independent acceptance. Reject carry-forward of a reviewer assignment from an earlier author or revision unless the executed family matches the new review route. Keep prospective Stage 2B default-off and Trial #32 unrun pending the existing gates. See [Active Queue](ACTIVE_QUEUE.md) and [Project State](PROJECT_STATE.md).

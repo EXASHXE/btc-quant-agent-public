@@ -54,4 +54,6 @@ The next task and review assignment come from the Owner and ACTIVE_QUEUE. This b
 
 ## 7. Current plan and R4.3
 
-Read PROJECT_STATE Section 31, ACTIVE_QUEUE Section 17 and PRODUCT_ROADMAP Section 20. Neon leads science and reviews Sol-authored product changes independently; existing Sol owns UI and new Sol owns science QA. Reuse the #30, #31 and V6 receipts; reconcile native acceptance and the AI-to-card trace separately. Plan prospective Crowding shadow and preserve Wave B residual evidence review; no duplicate dispatch, promotion, new trial or release inferred.
+Read PROJECT_STATE Section 33, ACTIVE_QUEUE Section 19 and PRODUCT_ROADMAP Section 22. Neon leads science and reviews Sol-authored product changes independently; existing Sol owns UI and new Sol owns science QA. Reuse the #30, #31 and V6 receipts; reconcile native acceptance and the AI-to-card trace separately. Plan prospective Crowding shadow and preserve the documented limitations of the closed Wave B residual audit; no duplicate dispatch, promotion, new trial or release inferred.
+
+For the research lane, S1-R2 `01d2cd2b` is Codex Sol-authored and routes to opposite-family review. S2-R2 `d4b4dfaf` routes to Sol WEB only after executed-family verification. Both R2 packages are Worker deliveries, with Stage 2B and Trial #32 still gated.

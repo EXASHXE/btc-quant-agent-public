@@ -1,8 +1,8 @@
 # QUANT v1.0 — Active Queue
 
 **Last runtime snapshot:** 2026-12-06 10:04-10:07 UTC
-**Planning/source-worktree overlay:** 2026-12-07 evening sync; see Section 17.
-**Queue status:** Section 17 controls current routing. Sections 15-16 retain historical checkpoints. See PROJECT_STATE Section 31.
+**Planning/source-worktree overlay:** 2026-12-08 morning sync; see Section 19.
+**Queue status:** Section 19 supersedes corresponding rows in Section 18. Other routing is unchanged. See PROJECT_STATE Section 33.
 
 This is the only live task queue. Project status remains in [PROJECT_STATE.md](PROJECT_STATE.md).
 
@@ -330,3 +330,15 @@ Supersedes Section 17's open Wave B row and advances the Crowding/Trial #32 rese
 Closed: Trial #30 (`FLOW_VOL_TREND_V1`, `L2_FAIL / NO_STRATEGY_CHANGE`), Trial #31 (`CROWDING_EXHAUSTION_SWING_REV_V1`, `L2_PASS`), and Wave B residual audit (`CLOSED_WITH_HISTORICAL_LIMITATIONS`). R4.3 note: S1 (`AGY-A`) and S2 (`AGY-B`) used a conversation-local Owner routing override; prioritize `Codex` for upcoming eligible remediation/engineering lanes where suitable. No automatic dispatch or trial enrollment.
 
 The rank order within science and the product/science role split are preserved. See [Project state](PROJECT_STATE.md) for exact evidence boundaries.
+
+## 19. Morning gate updates — 2026-12-08 (UTC+08)
+
+These rows supersede the corresponding rows in Section 18. Other priorities and Owner gates are unchanged.
+
+| Lane | Current disposition | Next valid action |
+|---|---|---|
+| P0 V6 R4 / Sol product | `1155d667`: live-send evidence 6/6 ACK; Owner phone visual pending; callback and PATCH not run | Review the current batch on phone; preserve separate evidence for authenticated callback and application-initiated update of the original card before any click. No release inferred. |
+| P0 OPS-01 / joint audit | Observation elapsed; operational qualification open | Obtain a joined authorized Hermes run, accepted verifier result and provider ACK for the original message; keep version and Guardian denominators distinct. |
+| P0 S1-R2 / Stage 2B | `01d2cd2b` Worker delivered; exact-head independent QA pending | Route the Codex Sol delta to verified opposite-family QA (Neon); Stage 2B remains default-off and needs separate Owner authorization. |
+| P1 S2-R2 / Trial #32 readiness | `d4b4dfaf` Worker delivered; exact-head independent QA and executed family unverified | Confirm exact-run provider family, then use a reviewer from the opposite family; handoff names Sol WEB. No empirical Trial #32 without a separate single-use Owner grant. |
+| CLIENT06C / CLIENT07 | `ac501e4c` independently accepted offline; `85165913` Worker delivered | Retain CLIENT06C offline closure and review the separate CLIENT07 head; its mock update does not satisfy the native gate. |
