@@ -413,7 +413,7 @@ def render_center(
     title = v6.header("QUANT · 机会中心",
                       SIMULATION if simulation else f"第 {page + 1}/{pages} 页 · 行情与人工关注",
                       icon="track", status=("warn", "模拟验收") if simulation else None,
-                      template="blue" if any(count[key] for key in ("DISCOVERED", "OBSERVING", "CONFIRMED")) else "grey")
+                      template="blue")
     return _bounded_card(title, body)
 
 

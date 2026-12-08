@@ -99,7 +99,7 @@ ACTIONS = {
     "incident": {"risk", "overview"},
     "mtf": {"refresh", "center", "overview"},
     "inspection": {"refresh", "inspection_ai", "mtf", "overview", "history_tf"},
-    "candidate": {"track", "skip_menu", "skip", "undo", "candidate", "fast", "deep", "refresh"},
+    "candidate": {"track", "skip_menu", "skip", "undo", "candidate", "fast", "deep", "refresh", "history_tf"},
 }
 _V6_SURFACES = {"journal", "risk", "incident", "mtf"}
 _V6_CENTER_ACTIONS = {"filter_lifecycle", "filter_attention", "track", "skip", "undo", "journal", "risk", "mtf"}
@@ -428,10 +428,10 @@ class Client05Interaction:
             or (surface == "overview" and action == "risk")
             or (surface == "center" and action in _V6_CENTER_ACTIONS)
             or (surface == "inspection" and action in {"mtf", "history_tf"})
-            or (surface == "candidate" and action == "undo")
+            or (surface == "candidate" and action in {"undo", "history_tf"})
         ):
             raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
-        if (("history_tf" in value) != (surface == "inspection" and action == "history_tf")
+        if (("history_tf" in value) != (surface in {"inspection", "candidate"} and action == "history_tf")
                 or ("history_tf" in value and value["history_tf"] not in ("4h", "1h", "15m"))
                 or (action == "history_tf" and self.environment_id != "sandbox")):
             raise BridgeError("CLIENT05_ACTION_ARGUMENT")
@@ -942,18 +942,22 @@ class Client05Interaction:
                     bound, event=event, card=card,
                 ) else "INELIGIBLE")
         history = None
+        history_frames = None
         try:
             captured = self.capture()
             current_card = captured.cards.get(symbol)
             if current_card is not None and current_card.get("card_id") == card.get("card_id"):
                 history = captured.history_by_symbol.get(symbol)
+                if self.environment_id == "sandbox" and self.enable_v6_terminal:
+                    history_frames = captured.history_frames_by_symbol.get(symbol, {})
         except (BridgeError, ValueError, OSError):
             # Historical / non-current candidates must not borrow another snapshot's chart.
             history = None
         return render_opportunity(view, card, action=buttons, ai_state=state, notice=notice,
                                   pending_action=action if state in ("PENDING", "QUEUED", "RUNNING") else None,
                                   manual_eligibility=eligibility, watch_eligibility=watch_eligibility,
-                                  workspace=self.workspace is not None, history=history)
+                                  workspace=self.workspace is not None, history=history, history_frames=history_frames,
+                                  history_tf=value.get("history_tf", "4h"), history_expanded=action == "history_tf")
 
     @staticmethod
     def _projection(card, context, **options):

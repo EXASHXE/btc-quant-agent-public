@@ -616,15 +616,18 @@ class FeishuSender:
                 raise BridgeError("CLIENT05_TRADE_FORBIDDEN")
             if view.is_terminal or not view.allow_state_writing_actions:
                 return rendered_v4, False, False
+            from .public_history import read_bound_history
+
+            history = read_bound_history(self.facade.state, card) if self.facade is not None else None
             if self.client05_audience is None:
-                return rendered_v4, False, False
+                return (render_opportunity(view, card, history=history) if history else rendered_v4), False, False
             if config.receive_id_type != "chat_id":
                 raise BridgeError("REVIEW_CALLBACK_DESTINATION_REQUIRED")
             binder = bind_actions(
                 "candidate", card["card_id"], chat_id=config.receive_id, sender_open_id=self.client05_audience,
                 signing_key=self.client05_signing_key, symbol=card["symbol"], revision=revision,
             )
-            return render_opportunity(view, card, action=binder), True, False
+            return render_opportunity(view, card, action=binder, history=history), True, False
         if review_audience is None and review_signing_key is None:
             return rendered_v4, False, False
         if config.receive_id_type != "chat_id":

@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from math import isfinite
 
 from . import native_card_ui as ui
 from . import v6_visual_ui as v6
@@ -97,6 +98,35 @@ def _history_chart_details(history, *, frame="4h"):
     ]
 
 
+def _opportunity_chart_details(view, history, *, frame):
+    details = _history_chart_details(history, frame=frame)
+    spec = details[1]["chart_spec"]
+    levels, valid_geometry = price_levels(view)
+    if valid_geometry is None:
+        return details
+    # Only a coherent verified plan may overlay real or explicitly simulated closes.
+    colors = {"risk": "#CB4B58", "reward": "#258553", "neutral": "#778392", "mark": "#477EC4"}
+    named = [(label, value, role) for label, value, role in levels
+             if label != "参考价" and isfinite(float(value))]
+    axis_values = [float(price) for _, price in history.points] + [float(price) for _, price, _ in named]
+    lo, hi = min(axis_values), max(axis_values)
+    inset = (hi - lo) * .08 or abs(hi) * .001
+    spec["axes"][0].update(min=max(0, lo - inset), max=hi + inset, nice=False)
+    spec["markLine"] = [
+        {"y": float(price), "line": {"style": {"stroke": colors[role], "lineDash": [4, 3]}},
+         "label": {"visible": True, "text": label, "position": "end", "confine": True}}
+        for label, price, role in named
+    ]
+    low, high = _parse_decimal(view.entry_low), _parse_decimal(view.entry_high)
+    if low is not None and high is not None and low < high:
+        spec["markArea"] = {"y": float(low), "y1": float(high),
+                            "area": {"style": {"fill": "#477EC4", "fillOpacity": .10}}}
+    spec["legends"] = {"visible": False}
+    details[1]["aspect_ratio"] = "4:3"
+    details.append(ui.caption(" · ".join(f"{label} {_price(price)}" for label, price, _ in named)))
+    return details
+
+
 def _price(raw):
     value = _parse_decimal(raw)
     if value is None or value <= 0:
@@ -118,14 +148,14 @@ def _fingerprint(value):
     return _id(f"{value[:8]}…{value[-6:]}" if value and len(value) > 18 else value)
 
 
-def _audit_panel(fields, evidence, *, details=(), nested_evidence=True):
+def _audit_panel(fields, evidence, *, details=(), nested_evidence=True, title="数据与审计"):
     summary = "  \n".join(f"**{label}**　{value}" for label, value in fields)
     full = "  \n".join(line for line in evidence if line)
     if nested_evidence:
         details = (ui.panel("完整证据", "source_evidence", ui.caption(full), icon="audit"), *details)
     else:
         summary += f"  \n  \n**完整证据**  \n{full}"
-    return ui.panel("数据与审计", "source_audit", ui.caption(summary), *details, icon="audit")
+    return ui.panel(title, "source_audit", ui.caption(summary), *details, icon="audit")
 
 
 def _metric(raw):
@@ -187,7 +217,7 @@ def _button(label, value, *, primary=False, compact=False, icon=None, disabled=F
         # Native custom assets retain their own colors. Filled and disabled
         # controls keep the standard icon's inherited foreground.
         role = None if disabled or (primary and not outline) else _BUTTON_ROLES.get(icon)
-        button["icon"] = ui.semantic_icon(icon, role, custom=icon in {"ai", "ai_white"} and not disabled)
+        button["icon"] = ui.semantic_icon(icon, role, custom=icon in {"ai", "ai_white"})
     if disabled:
         button["disabled"] = True
     else:
@@ -544,7 +574,7 @@ def _market_grid(view, *, card, structure, compact=False):
     return rows
 
 
-def _audit(view, card, *, additional=(), details=()):
+def _audit(view, card, *, additional=(), details=(), title="数据与审计"):
     market = view.market_state
     receipt = card.get("evaluation_receipt") or {}
     plan = card.get("plan") or {}
@@ -586,7 +616,7 @@ def _audit(view, card, *, additional=(), details=()):
         (f"{_t(view.strategy_id)} · 版本 {_t(view.strategy_version or '缺失')} · "
          f"计划 {_t(plan.get('schema') or '缺失')} · 下单关闭"),
         " · ".join(costs), OI_SPREAD_NOTE, *additional,
-    ), details=details)
+    ), details=details, title=title)
 
 
 def _price_geometry(view):
@@ -604,7 +634,8 @@ def _price_geometry(view):
 
 
 def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, pending_action=None,
-                       manual_eligibility=None, watch_eligibility=None, workspace=False, history=None):
+                       manual_eligibility=None, watch_eligibility=None, workspace=False, history=None,
+                       history_frames=None, history_tf="4h", history_expanded=False):
     daily, h4, geometry, screen = _structure(card)
     status = "EXPIRED" if view.is_expired and view.market_status != "INVALID" else view.market_status
     direction = {"LONG": "做多", "SHORT": "做空"}.get(view.direction)
@@ -822,15 +853,13 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
         body.append(_actions(
             _button("关注", action("track"), icon="track", disabled=simulation),
             _button("查看结果" if pending_action else "AI研判",
-                    action(pending_action or "fast"), primary=True, disabled=simulation),
+                    action(pending_action or "fast"), primary=True, icon="ai_white", disabled=simulation),
             _button("跳过", action("skip_menu"), disabled=simulation),
         ))
         if (status == "EXECUTABLE" and pending_action is None
                 and (not workspace or eligibility == "AVAILABLE")):
             body.append(_button("深度研判", action("deep"), compact=True, disabled=simulation))
 
-    if plan_detail_elements:
-        body.append(v6.panel("止盈与行情明细", "plan_details", *plan_detail_elements, icon="allocation"))
 
     rationale = []
     if daily:
@@ -866,17 +895,29 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
     if timeframe_rows:
         strategy_details.append(v6.section("多周期结构", "structure"))
         strategy_details.extend(timeframe_rows)
-    if history is not None and not simulation:
-        receipt = card.get("evaluation_receipt") or {}
-        cutoff = receipt.get("bar_cutoff_venue_ms")
-        if (history.published_ms == view.source_as_of_ms and history.cutoff_ms == cutoff
-                and 6 <= len(history.points) <= 36):
-            strategy_details.extend(_history_chart_details(history))
     if rationale:
         strategy_details.append(v6.caption(" · ".join(rationale)))
-    strategy_details.extend(price_geometry)
-    if strategy_details:
-        body.append(v6.panel("多周期与价格结构", "strategy_details", *strategy_details, icon="structure"))
+    selected_history = history if history_tf == "4h" else (history_frames or {}).get(history_tf)
+    receipt = card.get("evaluation_receipt") or {}
+    cutoff = receipt.get("bar_cutoff_venue_ms")
+    history_details = []
+    if history_frames is not None and action is not None:
+        history_details.append(_actions(*(_button(
+            _history_frame_label(frame), action("history_tf", history_tf=frame),
+            primary=frame == history_tf, size="tiny", disabled=simulation,
+        ) for frame in ("4h", "1h", "15m"))))
+    if (selected_history is not None and selected_history.published_ms == view.source_as_of_ms
+            and selected_history.cutoff_ms == cutoff and 6 <= len(selected_history.points) <= 36):
+        if simulation:
+            history_details.append(ui.caption("模拟行情 · 走势仅用于样式验收"))
+        history_details.extend(_opportunity_chart_details(view, selected_history, frame=history_tf))
+    else:
+        history_details.append(ui.caption(f"{_history_frame_label(history_tf)} 收盘走势待补 · 缺少同一发布的连续行情"))
+        history_details.extend(price_geometry)
+    panel = v6.panel("结构与走势", "strategy_details", *history_details,
+                     *strategy_details, *plan_detail_elements, icon="structure")
+    panel["expanded"] = bool(history_expanded)
+    body.append(panel)
     audit_panels = []
     if math.targets:
         target_lines = [f"**{label}**　{gross:.2f} / {net:.2f}" for label, gross, net in math.targets]
@@ -895,10 +936,9 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
         ("其他反向证据", advisory.contradictory_evidence[1:]), ("不确定性", advisory.uncertainty_notes),
         ("失效情形", advisory.failure_scenarios), ("应对条件", (advisory.conditional_playbook,)),
     ) if complete and any(values)]
-    ai_details_index = len(body)
     if full_ai:
         detail_lines = [f"**{label}** · " + "；".join(map(_t, values)) for label, values in full_ai]
-        body.append(v6.panel("完整AI研判", "ai_details", ui.caption(HARD_BREAK.join(detail_lines)), icon="ai"))
+        audit_panels.insert(0, v6.panel("完整AI研判", "ai_details", ui.caption(HARD_BREAK.join(detail_lines)), icon="ai"))
 
     def compact_ai():
         # Markdown punctuation can expand severalfold on the wire. The native
@@ -907,7 +947,11 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
         if full_ai:
             detail_lines = [f"{label} · " + "；".join(map(redact_untrusted_text, values)) for label, values in full_ai]
             detail = ui.plain_caption("\n".join(detail_lines), icon="ai", role="secondary")
-            body[ai_details_index] = ui.panel("完整AI研判", "ai_details", detail, icon="ai")
+            deep = body[-1]
+            for index, node in enumerate(deep["elements"]):
+                if node.get("element_id") == "ai_details":
+                    deep["elements"][index] = ui.panel("完整AI研判", "ai_details", detail, icon="ai")
+                    break
 
     raw_targets = " / ".join(f"{_t(target.label)}: {_raw(target.price)} 净R {_raw(target.net_r)} "
                              f"减仓 {_raw(target.exit_fraction)}" for target in view.targets)
@@ -920,7 +964,7 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
         audit_details.append(_t(math.basis_note))
     elif plan.get("schema") == "CLIENT05_ILLUSTRATIVE_COST_V1" and simulation:
         audit_details.append(f"全仓路径假设成本 {_raw(plan.get('illustrative_cost_r'))}R")
-    body.append(_audit(view, card, additional=audit_details, details=audit_panels))
+    body.append(_audit(view, card, additional=audit_details, details=audit_panels, title="深度详情"))
     return _bounded_card(title, body, compact=compact_ai if complete else None)
 
 
@@ -985,10 +1029,10 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
             frame_details.append(v6.timeframe_step(name, _t(value), "已发布快照结构", role, icon))
     missing_frames = " / ".join(name for name, value in frames if not value)
     if missing_frames:
-        body.append(v6.callout(f"周期结构待补 · {missing_frames}", "warn", icon="watch"))
+        frame_details.append(v6.callout(f"周期结构待补 · {missing_frames}", "warn", icon="watch"))
     grid = _market_grid(view, card=card, structure=h4, compact=True)
     if grid:
-        body.extend([v6.section("行情指标", "activity"), *grid])
+        frame_details.extend([v6.section("行情指标", "activity"), *grid])
     b2 = "基础趋势评估缺失"
     if view.strategy_id == B2_STRATEGY:
         b2 = "趋势策略 · " + (_t(screen) if screen else STATES[view.market_status][1])
@@ -998,7 +1042,7 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
         hz = f"H3 影子观察 · {summary_row.horizon_candidate_count} 项"
         if windows:
             hz += f" · {' / '.join(windows)}"
-    body.append(v6.caption(f"策略覆盖 · {b2}", icon="activity"))
+    frame_details.append(v6.caption(f"策略覆盖 · {b2}", icon="activity"))
     reason = _reason(view)
     if view.market_status == "SOURCE_BLOCKED":
         next_condition = "待数据源恢复并重新评估该币种"
@@ -1016,6 +1060,7 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
     ai_details = _ai(ai_state, thesis=review[0] if review else None, contrary=review[1] if review else None,
                      title="手动 AI 研判", lines=_review_stamp(review))
 
+    body.append(_ai(ai_state, title="AI 研判", thesis=review[0] if review else None))
     if action:
         body.append(_actions(_button("刷新行情", action("refresh"), icon="refresh", disabled=simulation),
                              _button("查看结果" if ai_state in ("PENDING", "QUEUED", "RUNNING") else "深度分析",
@@ -1027,19 +1072,13 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
         full.append(f"买一 {bid} · 卖一 {ask}")
     if market.volatility_source != "UNAVAILABLE":
         full.append("波动 · " + _t(market.volatility_label.split(" (", 1)[0]))
-    if chart_details:
-        if simulation:
-            chart_details.insert(0, ui.caption("成交K线 · 模拟验收"))
-        if history_frames is not None and action is not None and not simulation:
-            chart_details.insert(0, _actions(*(_button(
-                _history_frame_label(frame), action("history_tf", history_tf=frame), primary=frame == history_tf,
-                size="tiny",
-            ) for frame in ("4h", "1h", "15m"))))
-        panel = v6.panel("收盘走势" if history_frames is not None else "4H 收盘走势",
-                         "price_history", *chart_details, icon="market")
-        panel["expanded"] = bool(history_expanded)
-        body.append(panel)
-    body.append(v6.panel("AI 深度研判", "inspection_ai", ai_details, icon="ai"))
+    if chart_details and simulation:
+        chart_details.insert(0, ui.caption("成交K线 · 模拟验收"))
+    if history_frames is not None and action is not None and not simulation:
+        chart_details.insert(0, _actions(*(_button(
+            _history_frame_label(frame), action("history_tf", history_tf=frame), primary=frame == history_tf,
+            size="tiny",
+        ) for frame in ("4h", "1h", "15m"))))
     age = quote_observation.get("age_ms")
     if type(age) is int and age >= 0 and bid and ask:
         full.append(f"买卖报价在评估时距采集 {age / 1000:g} 秒")
@@ -1047,8 +1086,13 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
         full.append(f"1H ATR {_metric(market.atr_1h)} USDT")
     if full:
         details.append(ui.caption(HARD_BREAK.join([*full, OI_SPREAD_NOTE])))
-    body.append(v6.panel("完整行情与指标", "market_details", *details, icon="market"))
-    body.append(_audit(view, card, additional=history_evidence))
+    panel = v6.panel("结构与走势", "price_history" if chart_details else "market_details",
+                     *chart_details, *details, icon="market")
+    panel["expanded"] = bool(history_expanded)
+    body.append(panel)
+    body.append(_audit(view, card, additional=history_evidence,
+                       details=(v6.panel("AI 深度研判", "inspection_ai", ai_details, icon="ai"),),
+                       title="深度详情"))
     return _bounded_card(title, body)
 
 

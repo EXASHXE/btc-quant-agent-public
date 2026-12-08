@@ -233,3 +233,52 @@ def test_overview_omits_uncovered_metric_columns_and_marks_partial():
     assert "4H ATR 1/5" in partial["elements"][0]["content"]
     assert "4H ATR" in str(partial["elements"][1])
     assert "—" in str(partial)
+
+
+@pytest.mark.parametrize("direction", ["LONG", "SHORT"])
+def test_v67_opportunity_merged_folds_and_annotated_history(direction, monkeypatch):
+    from quant_agent_bridge.client05_cards import render_opportunity
+    from quant_agent_bridge.market_summary_view import ClosedPriceHistory
+    from quant_agent_bridge.native_card_ui import semantic_icon
+
+    monkeypatch.setenv("QUANT_FEISHU_BRAIN_IMAGE_KEY", "img_v3_00000000000000000000000000000001")
+    monkeypatch.setenv("QUANT_FEISHU_BRAIN_WHITE_IMAGE_KEY", "img_v3_00000000000000000000000000000002")
+    card = _illustration(direction)
+    view = build_unified_opportunity_view(card, now_ms=PLAN)
+    cutoff = card["evaluation_receipt"]["bar_cutoff_venue_ms"]
+    histories = {}
+    for frame, width in (("4h", FRAME), ("1h", 3600000), ("15m", 900000)):
+        end = cutoff - cutoff % width
+        histories[frame] = ClosedPriceHistory(cutoff, view.source_as_of_ms, tuple(
+            (end - width * (31 - i), D(43000 + i * 30)) for i in range(32)))
+    native = render_opportunity(view, card, action=_bind("candidate", card["card_id"], card["symbol"]),
+                                history=histories["4h"], history_frames=histories)
+    _assert_native(native)
+    folds = [n for n in native["body"]["elements"] if n["tag"] == "collapsible_panel"]
+    assert [n["element_id"] for n in folds] == ["strategy_details", "source_audit"]
+    spec, = [c["chart_spec"] for c in _charts(folds[0])]
+    assert spec["type"] == "line" and len(spec["data"]["values"]) == 32
+    by_label = {line["label"]["text"]: line["y"] for line in spec["markLine"]}
+    assert by_label["止损"] == float(view.hard_stop)
+    assert all(by_label[t.label] == float(t.price) for t in view.targets)
+    assert spec["markArea"]["y"] == float(view.entry_low)
+    assert spec["markArea"]["y1"] == float(view.entry_high)
+    controls = {n["text"]["content"]: n for n in _payloads(native) if n.get("tag") == "button"}
+    assert controls["AI研判"]["icon"] == semantic_icon("ai_white")
+    assert controls["深度研判"]["icon"] == semantic_icon("ai")
+    assert all(n["disabled"] for n in controls.values())
+    assert "模拟行情" in _text(native)
+    stale = render_opportunity(view, card, history=replace(histories["4h"], published_ms=view.source_as_of_ms-1))
+    assert not any(c["chart_spec"]["type"] == "line" for c in _charts(stale))
+
+
+def test_v67_inspection_first_screen_and_two_folds():
+    card = _overview_cards()["BTCUSDT"]
+    view = build_unified_opportunity_view(card)
+    native = render_inspection(view, card, action=_bind("inspection", card["card_id"], card["symbol"]))
+    _assert_native(native)
+    folds = [n for n in native["body"]["elements"] if n["tag"] == "collapsible_panel"]
+    assert len(folds) == 2
+    assert "行情指标" not in _text(native, expanded=False)
+    assert "策略覆盖" not in _text(native, expanded=False)
+    assert "当前价格" in _text(native, expanded=False)

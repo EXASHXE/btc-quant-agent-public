@@ -67,3 +67,31 @@ def read_projected_bars(path, card, *, frame="4h"):
             bars, cutoff_ms=data["cutoff"], published_ms=data["published"], max_bars=32, frame=frame) else ()
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
         return ()
+
+
+def read_bound_history(state, card, *, frame="4h"):
+    """Read an already-published causal series for the exact card, never fetch."""
+    import sqlite3
+
+    from quant_core.admission import CausalAdapter
+    from quant_core.radar_runtime import radar_state_path
+
+    if frame not in HISTORY_FRAME_MS:
+        return None
+    try:
+        r = card["evaluation_receipt"]
+        for path in (Path(state) / "market_evidence.sqlite",
+                     radar_state_path(Path(state)) / "market_evidence.sqlite"):
+            if not path.is_file():
+                continue
+            market = CausalAdapter(path).read(card["symbol"], scan=r["source_scan_id"])
+            if (market.source.get("source_publication_sha256") != r["source_publication_sha256"]
+                    or market.cutoff_ms != r["bar_cutoff_venue_ms"]
+                    or market.evaluated_ms != r["source_published_venue_ms"]):
+                continue
+            return project_closed_price_history(
+                market.bars.get(frame, ()), cutoff_ms=market.cutoff_ms,
+                published_ms=market.evaluated_ms, max_bars=32, frame=frame)
+    except (OSError, ValueError, KeyError, TypeError, ArithmeticError, sqlite3.Error):
+        return None
+    return None
