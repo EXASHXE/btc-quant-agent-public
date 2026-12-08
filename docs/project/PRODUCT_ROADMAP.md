@@ -19,10 +19,10 @@
 
 ## 3. Current product priorities
 
-1. **V6 native acceptance:** Owner accepted the R4 visuals. Proceed with the Owner-selected one-to-one acceptance conversation and isolated sandbox/production environments; keep separate test and production credentials and state. The approved U1 direction retains one Hermes ingress for the shared Feishu application. Track authenticated callback, application-initiated update of the original card, OPS qualification and release separately. See ACTIVE_QUEUE for the current candidate and gates.
-2. **OPS-01:** establish a joined native AI-to-card trace, including accepted verifier output and provider acknowledgment for the original card. Deterministic fallback is not AI success.
-3. **CLIENT07:** independently review exact candidate 85165913. A mock same-card update does not prove a live update.
-4. Avoid broad visual redesign without a concrete defect or new Owner requirement. Prefer compact first-viewport KPIs, semantic risk/structure, progressive disclosure, and reliable native rendering over engineering-data dumps.
+1. **Personal-use release first:** close V6/V6.1 current work and integrate accepted scope for personal use; data preparation proceeds in parallel. Owner accepted R4 visuals; the subsequent V6.1 product changes require their own device check. Keep Sandbox and production distinct; Hermes remains the single ingress for the shared Feishu application.
+2. **Mobile decision terminal:** compact market overview, opportunity center and risk center as peer entry points with full Chinese titles; five-symbol dropdown; single-coin inspection prioritizes actionable information and folds secondary detail; real historical price chart with provenance; clear return navigation preserving symbol. Separate recurring genuine market publication from persistent workspace refresh; never invent an active opportunity or stale/current distinction.
+3. **Release proof:** track authenticated callback round-trip, original-card PATCH, native AI-to-card OPS-01 qualification, and production activation separately. Provider ACK proves delivery only. Confirm Owner release scope and rollback; do not assume OPS-01 can be waived or blocked solely by cosmetic enhancements.
+4. Reconcile CLIENT07 exact-scope evidence within release QA. Avoid broad visual redesign without a concrete defect.
 
 ## 4. Research and strategy direction
 
@@ -32,6 +32,7 @@
 - S2-R2 d4b4dfaf remains PARTIAL_ACCEPTANCE at its own revision. See PROJECT_STATE and RESEARCH_REGISTRY for current independent QA on the downstream Trial #32 head.
 - Trial #32 Option B S02-V2-ATR-FLOOR completed with L2_FAIL / NO_STRATEGY_CHANGE (3/6 positive quarters; primary DSR 0.2081). Do not retry or tune the same variant. Option A VOL_COMP_FLOW_RELEASE_V1 had zero outcome reads and remains untested.
 - Any future Stage 2B shadow observation or new empirical trial is a separate decision with its own Owner grant. Preserve preregistration, exact trial accounting, and no post-hoc tuning.
+- After the personal-use release, Hybrid ML becomes the principal research-development program; prepare data now. Follow [Hybrid ML roadmap](HYBRID_ML_ROADMAP.md) for data priorities and mechanism-led research. B2 is a comparator, not the sole candidate pool. Avoid disproportionate defensive-engineering work; retain real data quality and scientific validity.
 - Research eligibility is controlled by RESEARCH_REGISTRY and the machine-readable registry, not by this roadmap or a narrative result.
 
 ## 5. Product and operating boundaries

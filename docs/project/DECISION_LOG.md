@@ -187,3 +187,16 @@ Latest sealed N3 handoff reports M_global=29 and DSR_INCREMENT=+10 from 19; ledg
 | U1 unified ingress 3182577f | PKG-V6-UNIFIED-FEISHU-INGRESS-20261208; 99/99 manifest entries; Sol Controller review | Owner authorized offline U1. Worker delivered; Controller HOLD on one P1, independent Neon QA pending. No U2 or release attested. |
 | Trial #32 scientific and runner QA 3d7d605d | QA-RECEIPT-SOL-V15-TRIAL32-20261208 | Negative result independently supported; full PARTIAL_ACCEPTANCE. F02 still P1; F03 closed within scope. Executed model family and original pre-outcome approval chain unverified. M_global=32. |
 | Orthogonal Alpha L1 | PKG-V15-ORTHOGONAL-ALPHA-L1-SCREENING-20261208 local summary | Two reported L1 passes and zero counted trials; exact-head delivery and independent QA not verified. No eligibility change. |
+
+## 2026-12-08 — 20:34 (UTC+08) product and Hybrid ML transition
+
+| Decision / evidence | Source | Disposition |
+|---|---|---|
+| Personal-use release before full Hybrid ML research | Owner conversation; Neon independent cross-audit supplied by Owner, ACCEPT_WITH_MODIFICATIONS | Product closure and data preparation in parallel. Multi-mechanism research, not trend-only or meta-label-only; B2 compulsory comparator, not exclusive opportunity pool. |
+| U1 and V6.1 | a6c843a ancestor of 89eef907; U2 138/138 seal, V6.1 25/25 + later 3/3 seals | Sandbox delivery confirmed in receipts, latest send 20:21; device and exact-head QA pending; no production release, PATCH or AI acceptance inferred. |
+| Research remediation / L1 | ab0a35e2 4/4; 549d8353 6/6; prior Sol technical reviews | Scoped F02 bypass fix accepted; caller gap; L1 PARTIAL_ACCEPTANCE/HOLD, VOL_COMP drop. No new trial. |
+| DATA-01 / DATA-02 | Owner-authorized parallel dispatch, T3 responses at 20:30 | AGY-B Hydrogen Medium / Neon High; auto-accept-edits; Sol QA; both STARTING and workspace ready; no actual model execution verified. DATA-02 requested ab0a35e2, observed fae80a2 initial worktree; reconcile in existing thread. |
+| Research priorities | Owner explicitly directs no disproportionate defensive engineering | Core market-data inventory, recovery, PIT and feature engineering; practical targeted QA, no new defensive framework. Full L2/bulk AggTrades/paid archives deferred. |
+| T3 Connect recovery | Host logs, status and TCP tests; Owner hotspot/node test; actual MCP calls and dispatch | 7844 connectivity failure, HTTP/2 recovered without TUN. Exact upstream failure locus unverified; no further network intervention needed. |
+
+Documentation sync only; does not grant new tasks, empirical trials, production deployment, or promotion.

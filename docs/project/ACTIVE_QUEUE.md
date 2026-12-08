@@ -1,22 +1,26 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-08 (UTC+08), 15:00 evidence reconciliation. This is the sole live task queue. Closed work is summarized at the end; full evidence is in PROJECT_STATE and DECISION_LOG. A queue entry is not execution authorization.
+**As of:** 2026-12-08 (UTC+08), 20:34 evidence reconciliation. This is the sole live task queue. Closed work is summarized at the end; full evidence is in PROJECT_STATE and DECISION_LOG. A queue entry is not execution authorization.
 
-## P0 — Current product and qualification blockers
-
-| Lane | Current state | Next valid action |
-|---|---|---|
-| V6 native product acceptance / U1 | R4 1155d667 has 6/6 Feishu send ACKs and Owner visual acceptance. U1 3182577f delivered; Controller HOLD on one P1 S9 activation-boundary finding. | Obtain the bounded U1 correction under its task authorization and independent Neon QA on the revised head. U2 real private-chat callback and application-initiated update of the original card remain separate from release and OPS-01. |
-| OPS-01 operational qualification | Observation elapsed; no joined native AI-to-original-card trace verified. | Verify one authorized Hermes AI request, accepted verifier result, original card identity, and provider ACK for its update. Keep Guardian and critical-delivery denominators distinct. |
-
-## P1 — Research runner QA and client review
+## P0 — Personal-use product closure
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| S2-F02 residual hardening | On exact Trial #32 pre-outcome head 3d7d605d, Sol's technical QA closes S2-F03 within scope and retains S2-F02 as P1. Original d4b4dfaf remains PARTIAL_ACCEPTANCE at its own revision. | Track one bounded zero-trial engineering correction; independently verify the fixed head. No repeat of Trial #32. |
-| Trial #32 governance evidence reconciliation | Sol receipt QA-RECEIPT-SOL-V15-TRIAL32-20261208 supports L2_FAIL / NO_STRATEGY_CHANGE; whole package PARTIAL_ACCEPTANCE. | Reconcile the original authorization and any required pre-outcome QA record; verify executed provider family before claiming cross-family qualification. Preserve the counted result and no-retry disposition. |
-| Orthogonal Alpha L1 screening | Local screening summary reports L1_PASS for Funding Regime Flip Momentum and Structural Coil Ticket Breakout, and a zero-trial drop for the tested VOL_COMP_FLOW_RELEASE_V1 candidate. Exact delivery identity and independent QA not verified. | Reconcile exact commit, final handoff and QA before considering any separately authorized preregistration or trial. |
-| CLIENT07 | Candidate 85165913 Worker-delivered; independent acceptance not established. | Review exact candidate and evidence; do not treat mock same-card update as live behavior. |
+| V6/V6.1 native acceptance | Current local candidate 89eef907; U1 S9 correction a6c843a inherited. U2 provider delivery and idempotency verified by receipt; V6.1 sandbox installed, 280 tests reported, subsequent 20:21 send ACK / ledger match. | Complete Owner real-device acceptance and exact-head independent Neon QA. Verify authenticated callbacks, return navigation, and app-initiated original-card PATCH; distinguish unimplemented workspace lifecycle, chart polish and AI. Reconcile final release scope, production isolation and rollback; no production release inferred. |
+| OPS-01 | Observation elapsed; native AI-to-original-card joined trace not verified. | Keep separate from deterministic delivery and V6 acceptance; obtain joined proof for AI qualification. Any release without it requires clear Owner scope decision. |
+| CLIENT07 | 85165913 standalone Worker delivery; inherited V6 test coverage does not establish exact standalone acceptance. | Reconcile evidence within release QA; avoid redundant review of unchanged accepted scope. |
+
+## P1 — Owner-authorized parallel Hybrid ML data preparation
+
+| Lane | Current state | Next valid action |
+|---|---|---|
+| DATA-01 / PKG-V15-ML-DATA01-INVENTORY-20261208 | AGY-B Hydrogen Medium; T3 created and STARTING; workspace ready. Sol WEB independent QA. | Inventory current/legacy datasets, actual official availability, coverage/gaps, reuse and backfill budget. Deliver compact coverage table and DATA-03 plan. |
+| DATA-02 / PKG-V15-ML-DATA02-FOUNDATION-20261208 | AGY-B Neon High; T3 created and STARTING; isolated branch feat/v1.5-ml-data-foundation-20261208. Requested ab0a35e2; actual initial HEAD fae80a2. Sol WEB independent QA. | Reconcile base mismatch in existing thread before accepting changes. Build lightweight SQLite/Parquet/DuckDB data contracts, timestamp/funding/OI semantics, causal joins and representative feature functions; reuse prior fixes where relevant. No defensive infrastructure program. |
+| DATA-03 / DATA-04 | PLANNED, not dispatched. | After inventory, recover/backfill priority history; normalize to PIT-certified Parquet, then build causal feature store. See HYBRID_ML_ROADMAP. |
+| S2-F02 / orthogonal L1 | ab0a35e2 scoped two bypass fixes accepted by Sol technical review; caller gap open. 549d8353 PARTIAL_ACCEPTANCE/HOLD (separate reader issues, funding continuity and hardcoded completeness); VOL_COMP drop retained. | Address only material shared data-reader and funding quality problems in DATA-02; verify scope/corrected feasibility later. No retry of Trial #32; no Trial #33. |
+| Trial #32 provenance | Negative efficacy independently supported, M_global=32. Original grant/signoff not found on disk; executed family unknown. | Preserve negative result and uncertainty; reconcile existing records when available; no separate defensive microtask. |
+
+Both DATA tasks use auto-accept-edits per live provider catalog. Actual executed model identity and first model request are not verified. Check existing threads before any retry; do not create duplicates. T3 connection recovered and dispatch was confirmed; transport recovery is not model execution.
 
 ## P2 — Separately gated research progression
 

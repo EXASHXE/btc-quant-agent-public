@@ -1,6 +1,6 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-08 (UTC+08), 15:00 evidence reconciliation. **Authority:** detailed evidence-backed project status. The compact startup view is CURRENT_CONTEXT; the live queue is ACTIVE_QUEUE. The complete pre-V2 document is preserved in docs/archive/pre-v2-snapshot-20261208.
+**Status date:** 2026-12-08 (UTC+08), 20:34 evidence reconciliation. **Authority:** detailed evidence-backed project status. The compact startup view is CURRENT_CONTEXT; the live queue is ACTIVE_QUEUE. The complete pre-V2 document is preserved in docs/archive/pre-v2-snapshot-20261208.
 
 ## 1. Product and production baseline
 
@@ -18,7 +18,13 @@ Candidate 1155d667b6f3a519b1b8ae0e34d0f70134581a54 records six real Feishu ackno
 
 - Offline interaction/release candidate 84489bdd: source report ACCEPTED_OFFLINE (583 cases; sealed manifest 92/92). Its later live attempt was BLOCKED_PRECONDITIONS (2/2 sealed files). Neither proves live callback, PATCH, or AI delivery.
 - Dual-environment relay 0aa75ae1: source report ACCEPTED_OFFLINE with 597 regressions and 61/61 sealed files; live pairing and acceptance were not established. The Owner chose a one-to-one test conversation and approved dual environments with separate test and production credentials and state.
-- Unified ingress U1 3182577fc6f24ec437687d394a95ad645021a574: separately Owner-authorized offline implementation, 99/99 sealed files, Worker reports 597 inherited cases, 63 new cases and 2 SDK frame tests. The selected design retains Hermes as the sole WebSocket consumer with QUANT as an internal adapter. Sol Controller review is HOLD on one P1 S9 activation-boundary regression; independent Neon QA, live U2 and release have not been established. No production activation was observed on this candidate.
+- Unified ingress U1 3182577fc6f24ec437687d394a95ad645021a574: separately Owner-authorized offline implementation, 99/99 sealed files, Worker reports 597 inherited cases, 63 new cases and 2 SDK frame tests. The selected design retains Hermes as the sole WebSocket consumer with QUANT as an internal adapter. Sol Controller review at 3182577f was HOLD on one P1 S9 activation-boundary regression. Downstream a6c843a implements the product-facade correction and is an ancestor of 89eef907; independent QA of the revised head remains pending. No production activation established.
+
+### U2 and V6.1 — evening checkpoint
+
+- DIRECTLY_INSPECTED: local unified ingress branch head 89eef907b3c7da5e9027c3fb99fbec1391af006e, protected main still fae80a266c15dbded0f439388b8273a397c98755. U1 correction a6c843a is an ancestor of the V6.1 candidate.
+- U2 receipt PKG-V6-U2-DEPLOYMENT-PREP-20261208 at 44b254aa: 138/138 manifest entries verified. Receipt reports Sandbox provider ACK, durable outbox PROVIDER_ACK, idempotent ALREADY_SENT, five-symbol selection, 40 targeted tests, unified ingress active and Hermes sole WebSocket consumer. Does not establish click-through, native PATCH, AI or production.
+- PKG-V6.1-MOBILE-DECISION-TERMINAL-20261208: 25/25 manifest entries and later 3/3 Owner delivery entries verified. Candidate 89eef907; Worker handoff PARTIAL, 280 regressions and eight installed files reported, Sandbox only. Initial send blocked by stale snapshot. Later OWNER_V61_772_DELIVERY_RECEIPT.json at 20:21 UTC+08 records SENT, provider_ack=true, ack_ledger_match=true, five cards and 160 history bars; owner_visual=PENDING, native_card_patch=false, hermes_ai=false, production_enabled=false. Receipt supersedes the initial no-send status only. Independent QA, device interaction and production release remain unverified. Persistent market-workspace page/version lifecycle, native PATCH, EMA/candle rendering are identified unfinished scope; decide release-blocking vs later improvement based on actual Owner requirements.
 
 ### Client and operational qualification
 
@@ -43,7 +49,7 @@ Canonical post-Trial-32 ledger trial_ledger_v2_after_trial32.sqlite, SHA-256 d8a
 - Wave B residual audit is CLOSED_WITH_HISTORICAL_LIMITATIONS. Preserve literal-counter, ephemeral-key, and cross-lineage lot_step caveats; these do not block unrelated research.
 - S2-R2 d4b4dfaf remains PARTIAL_ACCEPTANCE at that head: S2-F01 closed, S2-F02 and S2-F03 remained P1. On downstream head 3d7d605d9426390eed73ea7f3d7f4427101b8aa0, QA-RECEIPT-SOL-V15-TRIAL32-20261208 closes F03 within the reviewed boundary and retains one P1 F02 finding. No actual prohibited data access was established. Actual executed model/effort is UNKNOWN; do not assert cross-family qualification.
 - Trial #32 Option B S02-V2-ATR-FLOOR: Sol WEB independently recalculated the sealed negative efficacy result, L2_FAIL / NO_STRATEGY_CHANGE. Three of six quarters were positive (four required); 8/9 economic gates passed in the sealed report. OOS treatment: 62 trades, +5.5414R net, +0.0894R mean, 8.2905R marked drawdown; paired lift +0.014782R/day; reported primary DSR 0.2081. 7/7 files match the seal; Sol verified the ledger transition 31 to 32. Whole package PARTIAL_ACCEPTANCE on engineering and provenance, not a strategy acceptance. The handoff reports Option A had zero outcome reads. No retry or tuning.
-- Local outcome-blind screening summary for PKG-V15-ORTHOGONAL-ALPHA-L1-SCREENING-20261208 reports two L1 passes and zero counted trials; exact source head, sealed handoff and independent QA are not verified. See RESEARCH_REGISTRY for candidate scope.
+- Orthogonal Alpha L1 exact head 549d8353661622a3c81d7cdcaedcbcbd8b59efc6, six-entry seal verified; Worker reports two L1 passes at zero trials. Sol scoped technical review retains VOL_COMP drop and holds candidate eligibility because of reader and funding/completeness defects; targeted 7/7 tests and seal do not override those defects. See RESEARCH_REGISTRY.
 
 ## 4. Latest remediation deliveries
 
@@ -53,13 +59,20 @@ Canonical post-Trial-32 ledger trial_ledger_v2_after_trial32.sqlite, SHA-256 d8a
 | S2-R2 runner remediation | d4b4dfaf | AGY-B handoff; 69 Worker tests; 5/5 sealed files | PARTIAL_ACCEPTANCE at this head; F01 closed, F02/F03 P1 at this revision |
 | Trial #32 Option B empirical run | 3d7d605d | AGY-B requested; 17 tests; 7/7 sealed files | Sol technical QA PARTIAL_ACCEPTANCE; L2_FAIL independently supported; F03 closed within scope, F02 open P1; executed family and original approval chain unverified |
 
+| F02 targeted remediation | ab0a35e27b89c645e6cdb6f28c38a460f6f9d935 | AGY-A requested; 19 tests, 4/4 seal | Scoped Sol technical acceptance of reproduced bypass fixes; raw-connection simulator caller still incompatible; executed family unknown |
+| Orthogonal L1 screen | 549d8353661622a3c81d7cdcaedcbcbd8b59efc6 | AGY-A requested; 7 tests, 6/6 seal | PARTIAL_ACCEPTANCE/HOLD; two feasibility candidates, zero trials; independent execution-family telemetry unavailable |
+
 S1-R2 acceptance is offline only. The science conclusion for Trial #32 is closed without a strategy change; do not treat partial package acceptance as release, Stage 2B activation, or additional trial authority.
 
 ## 5. Product and research direction
 
-- Product: address the U1 Controller finding and complete independent QA before any separately scoped U2 live proof; close OPS-01 on its own joined trace and review CLIENT07 separately. Do not reopen accepted visual design absent a new issue.
-- Research: retain S1-R2 caveats for any Stage 2B wiring, reconcile Trial #32 provenance and resolve the remaining F02 engineering finding without rerunning the trial. Any Stage 2B shadow run or later trial needs a separate Owner decision.
-- Stage 3 promotion, Holdout, H4 meta-ranker, registry promotion, and TRADE-01 live activation remain deferred and locked.
+Owner directed a phase closeout and V6/V6.1 personal-use release, while preparing data for full Hybrid ML research. No release number is assigned by this document. Product and research-data tasks can proceed independently. See ACTIVE_QUEUE and HYBRID_ML_ROADMAP for current scope and dependencies.
+
+- DATA-01 and DATA-02 authorized by Owner and dispatched at 20:30 UTC+08 after recovering T3 Connect; AGY-B Hydrogen Medium and Neon High, respectively; actual catalog confirmed, auto-accept-edits. Both returned thread/run IDs and workspace-ready events, status STARTING at 20:34. No completed results or actual provider execution yet established. Sol WEB assigned independent QA.
+- DATA-02 T3 worktree creation did not honor requested research base ab0a35e2: observed initial HEAD fae80a2; branch feat/v1.5-ml-data-foundation-20261208. Reconcile in existing task, not by blindly merging old empirical history or creating duplicate work. DATA-01 uses read-only root inventory with separate evidence output.
+- Local market-data inventory previously inspected in development store: 1,211,385 Kline rows, 8,757 funding rows, 840,256 OI archive rows, total 2,060,398 data rows; 2023-09-01 to 2026-05-01 (exclusive). OI is modeled-availability, not certified. Treat counts as prior inspected baseline pending DATA-01, not as current expanded dataset.
+- T3 Connect incident: local server answered on 3773 while Cloudflare TCP/QUIC 7844 timed out; hotspot and node changes reported by Owner to restore HTTP/2. MCP model catalog/project queries and both dispatches verified. TUN remains off; no further network changes warranted absent recurrence. Exact upstream failure locus not verified.
+- No broad defensive-engineering work as a separate priority; preserve existing split integrity, PIT semantics, necessary tests and independent QA. Stage 2B, new trials and any eligibility change remain separate decisions.
 
 ## 6. Hard invariants and permission boundaries
 
