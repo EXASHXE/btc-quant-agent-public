@@ -30,10 +30,23 @@ CHAT_ID = re.compile(r"oc_[A-Za-z0-9_-]{1,100}")
 EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 LOG = logging.getLogger("quant.feishu.unified")
 OPTIONAL_ACTION_FIELDS = {
-    "symbol", "reason", "page", "episode", "lifecycle", "attention", "source", "incident",
+    "symbol",
+    "reason",
+    "page",
+    "episode",
+    "lifecycle",
+    "attention",
+    "source",
+    "incident",
 }
 CORE_ACTION_FIELDS = {
-    "card_format", "surface", "snapshot", "revision", "action", "action_id", "quant_environment",
+    "card_format",
+    "surface",
+    "snapshot",
+    "revision",
+    "action",
+    "action_id",
+    "quant_environment",
 }
 
 
@@ -54,17 +67,25 @@ def validate_callback(body):
     action = event["action"]
     if type(action) is not dict or action.keys() not in ({"value"}, {"value", "option"}):
         raise ValueError("FEISHU_UNIFIED_SCHEMA")
-    if "option" in action and (type(action["option"]) is not str or not 0 < len(action["option"]) <= 128):
+    if "option" in action and (
+        type(action["option"]) is not str or not 0 < len(action["option"]) <= 128
+    ):
         raise ValueError("FEISHU_UNIFIED_SCHEMA")
     value = action["value"]
     if (
-        doc["schema"] != "2.0" or head["event_type"] != "card.action.trigger"
-        or type(head["app_id"]) is not str or APP_ID.fullmatch(head["app_id"]) is None
-        or type(head["event_id"]) is not str or EVENT_ID.fullmatch(head["event_id"]) is None
+        doc["schema"] != "2.0"
+        or head["event_type"] != "card.action.trigger"
+        or type(head["app_id"]) is not str
+        or APP_ID.fullmatch(head["app_id"]) is None
+        or type(head["event_id"]) is not str
+        or EVENT_ID.fullmatch(head["event_id"]) is None
         or type(value) is not dict
         or not CORE_ACTION_FIELDS <= value.keys() <= CORE_ACTION_FIELDS | OPTIONAL_ACTION_FIELDS
-        or any(type(field) is not str or not 0 < len(field) <= 128
-               for key, field in value.items() if key not in {"page", "revision"})
+        or any(
+            type(field) is not str or not 0 < len(field) <= 128
+            for key, field in value.items()
+            if key not in {"page", "revision"}
+        )
         or type(value["revision"]) is not int
         or ("page" in value and type(value["page"]) is not int)
     ):
@@ -91,7 +112,6 @@ def local_listener(path):
                     path.unlink()
 
 
-
 def serve_connection(connection, router):
     server_deadline = time.monotonic_ns() + int(CALLBACK_TIMEOUT * 1_000_000_000)
     deadline = server_deadline
@@ -106,7 +126,7 @@ def serve_connection(connection, router):
         if len(packet) <= EXPIRY.size:
             raise ValueError("FEISHU_UNIFIED_PACKET_INVALID")
         deadline = min(deadline, EXPIRY.unpack_from(packet)[0])
-        body = packet[EXPIRY.size:]
+        body = packet[EXPIRY.size :]
         doc = validate_callback(body)
         set_deadline(connection, deadline)
         result = router.handle(body)
@@ -115,11 +135,19 @@ def serve_connection(connection, router):
         value = doc["event"]["action"]["value"]
         # Only successful application responses; IDs and signed payloads stay out of logs.
         from .client05_interaction import ACTIONS
+
         surface, action = value["surface"], value["action"]
         if surface in ACTIONS and action in ACTIONS[surface]:
-            LOG.info("callback_handled event=%s surface=%s action=%s result=%s", event_hash, surface, action, "card" if "card" in result else "toast")
-    except (BridgeError, ValueError):
-        LOG.warning("callback_rejected")
+            LOG.info(
+                "callback_handled event=%s surface=%s action=%s result=%s",
+                event_hash,
+                surface,
+                action,
+                "card" if "card" in result else "toast",
+            )
+    except (BridgeError, ValueError) as exc:
+        reason = exc.code if isinstance(exc, BridgeError) else type(exc).__name__
+        LOG.warning("callback_rejected reason=%s", reason)
         response = response_bytes(failure_response())
     except Exception:  # noqa: BLE001 - the callback boundary emits a sanitized failure.
         LOG.warning("callback_unavailable")
