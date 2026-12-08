@@ -235,3 +235,28 @@ def test_archiving_preserves_active_request_window(tmp_path, monkeypatch):
     later = Sample(stamp.wall_ms + 61_000, stamp.mono_ms + 61_000)
     monkeypatch.setattr(cli, "SystemClock", lambda: SimpleNamespace(sample=lambda: later))
     cli.require_archived_budget_expired(state)
+
+
+def test_v611_callback_config_is_admitted_without_changing_transport_scope(tmp_path, monkeypatch):
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    state = fresh_dir(tmp_path, "state")
+    path = state / "config.json"
+    data, _ = scope.load_personal_config(path)
+    now = SystemClock().sample().wall_ms
+    before = scope.personal_scope(path, "S3_PLAN_A", now)
+    data["client05_callback"] = {
+        "enabled": True, "enable_v6_terminal": True,
+        "pairing_policy": "/example/paired-owner.json", "audience_open_id": "ou_fixture",
+    }
+    raw = json.dumps(data).encode()
+    path.write_bytes(raw)
+    loaded, actual = scope.load_personal_config(path)
+    assert loaded == data and actual == raw
+    after = scope.personal_scope(path, "S3_PLAN_A", now)
+    assert after.transport_profile == before.transport_profile
+    assert after.symbols == before.symbols and after.budget == before.budget
+    data["trade_enabled"] = True
+    path.write_text(json.dumps(data))
+    with pytest.raises(SourceBlocked, match="INVALID_PERSONAL_CONFIG"):
+        scope.load_personal_config(path)

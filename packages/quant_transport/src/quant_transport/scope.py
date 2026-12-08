@@ -267,7 +267,7 @@ def load_personal_config(path):
         raw = protected_file(path)
     data = json_body(raw)
     required = "transport_profile funding_weight_policy budget"
-    optional = " ".join(key for key in ("symbols", "event_bus", "event_advisory", "layer2", "owner_advisory") if isinstance(data, dict) and key in data)
+    optional = " ".join(key for key in ("symbols", "event_bus", "event_advisory", "layer2", "owner_advisory", "client05_callback") if isinstance(data, dict) and key in data)
     fields(data, f"{required} {optional}".strip(), "INVALID_PERSONAL_CONFIG")
     return data, raw
 
