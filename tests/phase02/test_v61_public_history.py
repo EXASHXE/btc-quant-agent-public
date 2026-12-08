@@ -42,3 +42,41 @@ def test_public_projection_bound_to_card_and_actual_ohlc(tmp_path):
     assert make_projection(card, SimpleNamespace(**{**vars(market), "cutoff_ms":CUT+1})) is None
     assert project_closed_price_history((*bars[:-1], replace(bars[-1], close=Decimal(999))),
                                         cutoff_ms=CUT, published_ms=CUT, max_bars=32) is None
+
+
+def test_mobile_history_fold_preserves_all_prices_and_readable_time_anchors():
+    from test_v15_client05_premium import _assert_native
+    from test_v15_client05_sol import _overview_cards, _payloads
+
+    from quant_agent_bridge.client05_cards import _time, render_inspection
+    from quant_agent_bridge.market_summary_view import ClosedPriceHistory
+    from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
+
+    for synthetic in (False, True):
+        source = _overview_cards(synthetic=synthetic)["BTCUSDT"]
+        view = build_unified_opportunity_view(source)
+        cutoff = source["evaluation_receipt"]["bar_cutoff_venue_ms"]
+        end = cutoff - cutoff % FRAME
+        points = tuple((end - FRAME * (31 - i), Decimal(100 + i)) for i in range(32))
+        history = ClosedPriceHistory(cutoff, view.source_as_of_ms, points)
+        card = render_inspection(view, source, history=history)
+        _assert_native(card)
+        body = card["body"]["elements"]
+        assert not any(el["tag"] == "chart" for el in body)
+        panel = next(el for el in body if el.get("element_id") == "price_history")
+        assert panel["expanded"] is False
+        spec = next(el["chart_spec"] for el in _payloads(panel) if el.get("tag") == "chart")
+        assert spec["data"]["values"] == [
+            {"time": _time(t), "close": float(p)} for t, p in points
+        ]
+        assert spec["axes"][1]["label"]["visible"] is False
+        assert spec["label"]["visible"] is False
+        assert spec["point"]["visible"] is False
+        assert "UTC+8" in str(panel)
+        row = next(el for el in panel["elements"] if el["tag"] == "column_set")
+        for col, (t, _) in zip(row["columns"], (points[0], points[15], points[-1]), strict=True):
+            date, clock = _time(t).split()
+            content = col["elements"][0]["content"]
+            assert date in content and clock in content and "\n" in content
+        stale = render_inspection(view, source, history=replace(history, cutoff_ms=cutoff - FRAME))
+        assert not any(el.get("element_id") == "price_history" for el in stale["body"]["elements"])

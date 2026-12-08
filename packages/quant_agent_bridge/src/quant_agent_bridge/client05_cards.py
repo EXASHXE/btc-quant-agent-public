@@ -65,6 +65,34 @@ def _time(stamp, *, date=True):
     return datetime.fromtimestamp(stamp // 1000, UTC8).strftime("%m/%d %H:%M" if date else "%H:%M")
 
 
+def _history_chart_details(history):
+    """Keep every real close; render readable native time anchors outside the crowded axis."""
+    points = history.points
+    anchors = (points[0], points[(len(points) - 1) // 2], points[-1])
+    timeline = ui.row(*(
+        f"{label} · {_time(end).split()[0]}{HARD_BREAK}{_time(end, date=False)}"
+        for label, (end, _) in zip(("起点", "中段", "终点"), anchors, strict=True)
+    ), align=(2,))
+    timeline["columns"][1]["elements"][0]["text_align"] = "center"
+    return [
+        v6.caption("4H 收盘价走势 · UTC+8", icon="market"),
+        chart({
+            "type": "line",
+            "data": {"values": [
+                {"time": _time(end), "close": float(close)} for end, close in points
+            ]},
+            "xField": "time", "yField": "close",
+            "axes": [
+                {"orient": "left", "type": "linear", "zero": False},
+                {"orient": "bottom", "type": "band", "label": {"visible": False}},
+            ],
+            "label": {"visible": False},
+            "point": {"visible": False},
+        }),
+        timeline,
+    ]
+
+
 def _price(raw):
     value = _parse_decimal(raw)
     if value is None or value <= 0:
@@ -818,17 +846,7 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
         cutoff = receipt.get("bar_cutoff_venue_ms")
         if (history.published_ms == view.source_as_of_ms and history.cutoff_ms == cutoff
                 and 6 <= len(history.points) <= 36):
-            strategy_details.append(v6.caption("4H 收盘价走势 · 连续已收盘K线 · 同一发布快照"))
-            strategy_details.append(chart({
-                "type": "line",
-                "data": {"values": [
-                    {"time": _time(end, date=len(history.points) > 6), "close": float(close)}
-                    for end, close in history.points
-                ]},
-                "xField": "time",
-                "yField": "close",
-                "axes": [{"orient": "left", "type": "linear", "zero": False}],
-            }))
+            strategy_details.extend(_history_chart_details(history))
     if rationale:
         strategy_details.append(v6.caption(" · ".join(rationale)))
     strategy_details.extend(price_geometry)
@@ -913,17 +931,7 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
     if summary_row and summary_row.change_4h_available and summary_row.change_4h_pct is not None:
         body.append(v6.caption("4H 已收盘涨跌 · " + _t(summary_row.change_4h_pct), icon="activity"))
     if history is not None and history.points and history.published_ms == view.source_as_of_ms and history.cutoff_ms == cutoff:
-        chart_details = [
-            v6.caption(f"4H 收盘价走势 · {_time(history.points[0][0])}–{_time(history.points[-1][0])} UTC+8", icon="market"),
-            chart({
-                "type": "line", "data": {"values": [
-                    {"time": _time(end, date=len(history.points) > 6), "close": float(close)} for end, close in history.points
-                ]}, "xField": "time", "yField": "close",
-                "axes": [{"orient": "left", "type": "linear", "zero": False}],
-            }),
-        ]
-        if not simulation:
-            body.extend(chart_details)
+        chart_details = _history_chart_details(history)
         history_evidence = ("4H 成交K线收盘（UTC 毫秒 / USDT） "
                             + " · ".join(f"{end} / {_raw(close)}" for end, close in history.points),)
     else:
@@ -984,12 +992,14 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
         body.append(_button("返回市场全景", action("overview"), disabled=simulation))
     full = [hz + " · 仅供研究"]
     details = list(frame_details)
-    if simulation and chart_details:
-        details = [ui.caption("成交K线 · 模拟验收"), *chart_details, *details]
     if bid and ask:
         full.append(f"买一 {bid} · 卖一 {ask}")
     if market.volatility_source != "UNAVAILABLE":
         full.append("波动 · " + _t(market.volatility_label.split(" (", 1)[0]))
+    if chart_details:
+        if simulation:
+            chart_details.insert(0, ui.caption("成交K线 · 模拟验收"))
+        body.append(v6.panel("4H 收盘走势", "price_history", *chart_details, icon="market"))
     body.append(v6.panel("AI 深度研判", "inspection_ai", ai_details, icon="ai"))
     age = quote_observation.get("age_ms")
     if type(age) is int and age >= 0 and bid and ask:
