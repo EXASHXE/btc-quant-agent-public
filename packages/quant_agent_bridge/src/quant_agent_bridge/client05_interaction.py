@@ -166,8 +166,10 @@ def capture_latest(interaction):
     cutoff = receipt.get("bar_cutoff_venue_ms")
     if not positive_timestamp(cutoff):
         raise BridgeError("CLIENT05_NO_CAPTURE")
-    evidence = radar_state_path(interaction.facade.state) / "market_evidence.sqlite"
-    if evidence.is_file():
+    evidence = interaction.facade.state / "market_evidence.sqlite"
+    if not evidence.is_file():
+        evidence = radar_state_path(interaction.facade.state) / "market_evidence.sqlite"
+    if evidence.is_file() and not getattr(interaction.facade, "projection_only", False):
         adapter = CausalAdapter(evidence)
         for symbol, card in rows.items():
             try:
@@ -186,6 +188,15 @@ def capture_latest(interaction):
                         history = project_closed_price_history(bars, cutoff_ms=cutoff, published_ms=published)
                         if history is not None:
                             histories[symbol] = history
+                        frames = {}
+                        for frame in ("1h", "15m"):
+                            extra = project_closed_price_history(
+                                market.bars.get(frame, ()), cutoff_ms=cutoff,
+                                published_ms=published, max_bars=32, frame=frame)
+                            if extra is not None:
+                                frames[frame] = extra
+                        if frames:
+                            frame_histories[symbol] = frames
             except (ValueError, OSError):
                 continue
     projection_path = getattr(interaction.facade, "public_history_path", None)
@@ -372,6 +383,8 @@ class Client05Interaction:
                 sender = FeishuSender(
                     self.interaction.facade, config_path=self.update_config_path,
                     client05_audience=origin.sender_open_id, client05_signing_key=signing_key,
+                    client05=self.enable_v6_terminal and self.environment_id == "production",
+                    client05_v6_terminal=self.enable_v6_terminal and self.environment_id == "production",
                 )
                 sender.update_unified_card(
                     original_message_id=origin.message_id, revision=value["revision"] + 1, card=card,
@@ -432,8 +445,7 @@ class Client05Interaction:
         ):
             raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
         if (("history_tf" in value) != (surface in {"inspection", "candidate"} and action == "history_tf")
-                or ("history_tf" in value and value["history_tf"] not in ("4h", "1h", "15m"))
-                or (action == "history_tf" and self.environment_id != "sandbox")):
+                or ("history_tf" in value and value["history_tf"] not in ("4h", "1h", "15m"))):
             raise BridgeError("CLIENT05_ACTION_ARGUMENT")
         symbol = value.get("symbol")
         market_symbol = value.get("market_symbol")
@@ -587,7 +599,7 @@ class Client05Interaction:
             summary_row=row, history=captured.history_by_symbol.get(selected) if row.valid_fact else None,
             notice=notice, ai_state=state, review=review,
             history_frames=captured.history_frames_by_symbol.get(selected, {})
-            if row.valid_fact and self.environment_id == "sandbox" and self.enable_v6_terminal else None,
+            if row.valid_fact and self.enable_v6_terminal else None,
             history_tf=value.get("history_tf", "4h"), history_expanded=action == "history_tf",
         )
 
@@ -948,7 +960,7 @@ class Client05Interaction:
             current_card = captured.cards.get(symbol)
             if current_card is not None and current_card.get("card_id") == card.get("card_id"):
                 history = captured.history_by_symbol.get(symbol)
-                if self.environment_id == "sandbox" and self.enable_v6_terminal:
+                if self.enable_v6_terminal:
                     history_frames = captured.history_frames_by_symbol.get(symbol, {})
         except (BridgeError, ValueError, OSError):
             # Historical / non-current candidates must not borrow another snapshot's chart.

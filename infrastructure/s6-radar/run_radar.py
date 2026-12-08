@@ -1483,6 +1483,7 @@ def _radar_feishu_sender(
 
     uid = os.geteuid() if expected_uid is None else expected_uid
     audience = signing_key = None
+    v6_terminal = False
     config_path = state_dir / "config.json"
     if config_path.exists():
         raw = _read_regular_file_bytes(
@@ -1503,8 +1504,10 @@ def _radar_feishu_sender(
                 approved_destination=approved_destination,
                 credentials_directory=creds_dir,
             )
+            v6_terminal = callback_cfg.get("enable_v6_terminal", False)
     return FeishuSender(
         AgentFacade(state_dir),
+        client05=v6_terminal, client05_v6_terminal=v6_terminal,
         client05_audience=audience,
         client05_signing_key=signing_key,
     )

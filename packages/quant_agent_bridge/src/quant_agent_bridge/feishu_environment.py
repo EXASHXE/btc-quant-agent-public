@@ -163,7 +163,7 @@ class EnvironmentFeishuGatewayIngress(FeishuGatewayIngress):
         self._unified_audience = unified_audience
 
     def _unified_event(self, body, now):
-        """Normalize only the SDK-authenticated Sandbox event timestamp.
+        """Normalize the SDK-authenticated unified event timestamp.
 
         Keep the original body for gateway HMAC, audience and replay checks.
         Accept Feishu card callback epoch microseconds and compatible seconds or
@@ -206,7 +206,7 @@ class EnvironmentFeishuGatewayIngress(FeishuGatewayIngress):
         signed = b"QUANT_FEISHU_GATEWAY_V1\n" + timestamp.encode() + b"\n" + nonce.encode() + b"\n" + body
         if not hmac.compare_digest(signature, hmac.digest(self._gateway_key, signed, "sha256").hex()):
             raise BridgeError("FEISHU_GATEWAY_SIGNATURE_INVALID")
-        if self._unified_audience is not None and self.client05 is not None and self.client05.environment_id == "sandbox":
+        if self._unified_audience is not None and self.client05 is not None:
             origin, kind, value, option = self._unified_event(body, now)
         else:
             origin, kind, value, option = self._event(body, now)

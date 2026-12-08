@@ -320,12 +320,16 @@ def resolve_client05_sender_credentials(
         return None, None
     if type(callback_config) is not dict:
         raise BridgeError("CLIENT05_CALLBACK_CONFIG_INVALID")
-    allowed = {"enabled", "pairing_policy", "audience_open_id"}
+    allowed = {"enabled", "pairing_policy", "audience_open_id", "enable_v6_terminal"}
     if "enabled" not in callback_config or not callback_config.keys() <= allowed or type(callback_config["enabled"]) is not bool:
         raise BridgeError("CLIENT05_CALLBACK_CONFIG_INVALID")
+    if type(callback_config.get("enable_v6_terminal", False)) is not bool:
+        raise BridgeError("CLIENT05_CALLBACK_CONFIG_INVALID")
     if callback_config["enabled"] is False:
+        if callback_config.get("enable_v6_terminal", False):
+            raise BridgeError("CLIENT05_CALLBACK_CONFIG_INVALID")
         return None, None
-    if callback_config.keys() != allowed:
+    if not {"enabled", "pairing_policy", "audience_open_id"} <= callback_config.keys():
         raise BridgeError("CLIENT05_CALLBACK_CONFIG_INVALID")
     audience = callback_config["audience_open_id"]
     policy_path = callback_config["pairing_policy"]
@@ -334,7 +338,11 @@ def resolve_client05_sender_credentials(
             or type(approved_destination) is not str or not IDENTIFIER.fullmatch(approved_destination)
             or not credentials_directory):
         raise BridgeError("CLIENT05_CALLBACK_CONFIG_INVALID")
-    authorize(FeishuOrigin(audience, approved_destination, "om_sender_pair_check", 1), Path(policy_path))
+    if callback_config.get("enable_v6_terminal", False):
+        authorize(FeishuOrigin(audience, approved_destination, "om_sender_pair_check", 1),
+                  Path(policy_path), home_chat_id=approved_destination)
+    else:
+        authorize(FeishuOrigin(audience, approved_destination, "om_sender_pair_check", 1), Path(policy_path))
     signing_key = scoped_credential(Path(credentials_directory), FEISHU_ACTION_KEY)
     return audience, signing_key
 
@@ -372,15 +380,17 @@ def radar_card_context(facade, card, *, legacy=False):
 
 class FeishuSender:
     def __init__(self, facade, *, config_path=None, credentials_directory=None,
-                 client05=False, client05_audience=None, client05_signing_key=None):
+                 client05=False, client05_audience=None, client05_signing_key=None, client05_v6_terminal=False):
         self.facade = facade
         self.config_path = config_path if config_path is not None else facade.state / "feishu.json" if facade else None
         self.credentials_directory = credentials_directory
 
         if (client05_audience is None) != (client05_signing_key is None):
             raise BridgeError("REVIEW_CALLBACK_AUDIENCE_INVALID")
-        if type(client05) is not bool:
+        if (type(client05) is not bool or type(client05_v6_terminal) is not bool
+                or (client05_v6_terminal and (not client05 or client05_audience is None))):
             raise BridgeError("FEISHU_CONFIG_INVALID")
+        self.client05_v6_terminal = client05_v6_terminal
         self.client05 = client05
         self.client05_audience = client05_audience
         self.client05_signing_key = client05_signing_key
@@ -618,7 +628,11 @@ class FeishuSender:
                 return rendered_v4, False, False
             from .public_history import read_bound_history
 
-            history = read_bound_history(self.facade.state, card) if self.facade is not None else None
+            if self.client05_v6_terminal and self.facade is not None:
+                from .production_history import projected_history
+                history = projected_history(self.facade.state / "public_history_4h.json", card, "4h")
+            else:
+                history = read_bound_history(self.facade.state, card) if self.facade is not None else None
             if self.client05_audience is None:
                 return (render_opportunity(view, card, history=history) if history else rendered_v4), False, False
             if config.receive_id_type != "chat_id":
@@ -626,8 +640,13 @@ class FeishuSender:
             binder = bind_actions(
                 "candidate", card["card_id"], chat_id=config.receive_id, sender_open_id=self.client05_audience,
                 signing_key=self.client05_signing_key, symbol=card["symbol"], revision=revision,
+                **({"expected_chat_id": config.receive_id} if self.client05_v6_terminal else {}),
             )
-            return render_opportunity(view, card, action=binder, history=history), True, False
+            frames = None
+            if self.client05_v6_terminal and self.facade is not None:
+                frames = {frame: projected for frame in ("1h", "15m")
+                          if (projected := projected_history(self.facade.state / "public_history_4h.json", card, frame)) is not None}
+            return render_opportunity(view, card, action=binder, history=history, history_frames=frames), True, False
         if review_audience is None and review_signing_key is None:
             return rendered_v4, False, False
         if config.receive_id_type != "chat_id":
@@ -924,8 +943,17 @@ class FeishuSender:
             binder = bind_actions(
                 "candidate", card["card_id"], chat_id=config.receive_id, sender_open_id=self.client05_audience,
                 signing_key=self.client05_signing_key, symbol=card["symbol"], revision=revision,
+                **({"expected_chat_id": config.receive_id} if self.client05_v6_terminal else {}),
             )
-            rendered = render_opportunity(view, card, action=binder, ai_state="COMPLETE")
+            if self.client05_v6_terminal:
+                from .production_history import projected_history
+                history = projected_history(self.facade.state / "public_history_4h.json", card, "4h")
+                frames = {frame: projected for frame in ("1h", "15m")
+                          if (projected := projected_history(self.facade.state / "public_history_4h.json", card, frame)) is not None}
+                rendered = render_opportunity(view, card, action=binder, ai_state="COMPLETE",
+                                              history=history, history_frames=frames, workspace=True)
+            else:
+                rendered = render_opportunity(view, card, action=binder, ai_state="COMPLETE")
             update_key = CardUpdateKey(
                 original_message_id, config.receive_id, view.episode_id, view.candidate_id or view.card_id,
                 view.source_publication_sha256, revision, lifecycle, digest(rendered),
@@ -1218,8 +1246,12 @@ class FeishuSender:
                     "overview", overview_binding(view), chat_id=config.receive_id,
                     sender_open_id=self.client05_audience, signing_key=self.client05_signing_key,
                     symbol=view.configured_symbols[0],
+                    **({"expected_chat_id": config.receive_id} if self.client05_v6_terminal else {}),
                 )
-            rendered = render_overview(view, action=binder)
+            if self.client05_v6_terminal:
+                rendered = render_overview(view, action=binder, center=True, risk=True)
+            else:
+                rendered = render_overview(view, action=binder)
         else:
             rendered = render_market_summary_card(view)
         payload_digest = digest(rendered)

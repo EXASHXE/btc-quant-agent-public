@@ -176,9 +176,20 @@ def serve_connection(connection, router):
         LOG.warning("callback_reply_unavailable")
 
 
-def serve(path, router):
+def serve(path, router, *, workspace_tick=None):
     with local_listener(path) as listener:
+        if workspace_tick is not None:
+            listener.settimeout(0.5)
+        last_tick = 0.0
         while True:
-            connection, _ = listener.accept()
-            with connection:
-                serve_connection(connection, router)
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                connection = None
+            if connection is not None:
+                with connection:
+                    serve_connection(connection, router)
+            now = time.monotonic()
+            if workspace_tick is not None and now - last_tick >= 0.5:
+                last_tick = now
+                workspace_tick()
