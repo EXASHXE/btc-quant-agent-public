@@ -3,6 +3,7 @@
 import json
 from dataclasses import replace
 from decimal import Decimal as D
+from itertools import pairwise
 from types import SimpleNamespace
 
 import pytest
@@ -258,13 +259,29 @@ def test_v67_opportunity_merged_folds_and_annotated_history(direction, monkeypat
     assert [n["element_id"] for n in folds] == ["strategy_details", "source_audit"]
     spec, = [c["chart_spec"] for c in _charts(folds[0])]
     assert spec["type"] == "line" and len(spec["data"]["values"]) == 32
-    assert all(line["label"]["visible"] is False for line in spec["markLine"])
+    shown = [line for line in spec["markLine"] if line["label"]["visible"]]
+    assert shown
+    assert len([line for line in shown if line["label"]["text"].startswith("入场")]) <= 1
+    assert all(not line["label"]["visible"] for line in spec["markLine"]
+               if line["label"]["text"].startswith(("入场下沿", "入场上沿")))
+    target_prices = {target.label: float(target.price) for target in view.targets}
+    for line in spec["markLine"]:
+        name = line["label"]["text"].split()[0]
+        if name in target_prices:
+            assert line["y"] == target_prices[name]
+    axis = spec["axes"][0]
+    ordered = sorted(line["y"] for line in shown)
+    assert all(b-a >= (axis["max"]-axis["min"])*.11-1e-9 for a,b in pairwise(ordered))
     values = {line["y"] for line in spec["markLine"]}
     assert float(view.hard_stop) in values
     assert all(float(t.price) in values for t in view.targets)
     assert spec["markArea"]["y"] == float(view.entry_low)
     assert spec["markArea"]["y1"] == float(view.entry_high)
     assert "入场带" in _text(native) and "分批止盈与减仓计划" not in _text(native)
+    assert any(n.get("background_style") and "4H" in str(n)
+               for n in _payloads(folds[0]) if n.get("tag") == "column")
+    assert any(n.get("background_style") and "时点 OI" in str(n)
+               for n in _payloads(folds[0]) if n.get("tag") == "column")
     for frame in ("1h", "15m"):
         plain = render_opportunity(view, card, action=_bind("candidate", card["card_id"], card["symbol"]),
                                   history=histories["4h"], history_frames=histories, history_tf=frame)

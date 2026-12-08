@@ -159,6 +159,31 @@ def inline_chip(label: str, value: str | int, role: str = "secondary", *, tinted
     }
 
 
+def fact_chip(label: str, value: str | int, role: str = "secondary", *, icon: str | None = None) -> dict:
+    """One compact noninteractive semantic block. Neutral surface, colored label."""
+    item = _v4_md(f"{ui.colored(label, role)}　**{value}**", text_size="notation")
+    if icon:
+        item["icon"] = ui.semantic_icon(icon, role, custom=False)
+    return {"tag": "column", "width": "weighted", "weight": 1, "vertical_align": "center",
+            "background_style": ui.color_token("neutral"), "padding": "5px 6px", "elements": [item]}
+
+
+def chip_rows(chips: list[dict]) -> list[dict]:
+    # Max two chips: keep long values readable on mobile.
+    return [metrics(*chips[i:i + 2]) for i in range(0, len(chips), 2)]
+
+
+def highlight_group(*elements: dict) -> dict:
+    return {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "4px",
+            "columns": [{"tag": "column", "width": "weighted", "weight": 1,
+                         "vertical_align": "center", "background_style": ui.color_token("neutral"),
+                         "padding": "5px 7px", "vertical_spacing": "4px", "elements": list(elements)}]}
+
+
+def highlight_strip(text: str, *, role: str = "secondary", icon: str | None = None) -> dict:
+    return highlight_group(caption(text, icon=icon, role=role))
+
+
 def compact_metric(label: str, value: str | int, role: str = "primary", *,
                    detail: str | None = None, tinted: bool = False) -> dict:
     """Low-payload KPI tile with clear secondary-label / bold-value hierarchy."""
@@ -230,7 +255,7 @@ def regime_summary_line(distribution, *, valid_fact_count: int, total_symbols: i
             f"{ui.colored(f'体制缺测 {distribution.unavailable_symbols}/{total_symbols}', 'warn')} · "
             f"{ui.colored(f'有效快照 {valid_fact_count}/{total_symbols}', 'secondary')}"
         )
-        return caption(text, icon="structure", role="warn")
+        return highlight_strip(text, icon="structure", role="warn")
     parts = [
         f"多 {distribution.up_symbols}",
         f"空 {distribution.down_symbols}",
@@ -244,7 +269,7 @@ def regime_summary_line(distribution, *, valid_fact_count: int, total_symbols: i
         f"{ui.colored('体制', 'secondary')} · {ui.colored(f'**{bias}**', role)} · "
         + ui.colored(" / ".join(parts), "secondary")
     )
-    return caption(text, icon="structure", role=role)
+    return highlight_strip(text, icon="structure", role=role)
 
 
 def market_structure_rows(distribution) -> list[dict]:
@@ -311,7 +336,8 @@ def timeframe_step(frame: str, headline: str, detail: str | None, role: str, ico
         "width": "weighted",
         "weight": 1,
         "vertical_align": "center",
-        "padding": "3px 2px",
+        "padding": "4px 4px",
+        "background_style": ui.color_token("neutral"),
         "elements": [left_el],
     }
     right_lines = [f"**{headline}**"]
@@ -322,7 +348,8 @@ def timeframe_step(frame: str, headline: str, detail: str | None, role: str, ico
         "width": "weighted",
         "weight": 4,
         "vertical_align": "center",
-        "padding": "3px 4px",
+        "padding": "4px 6px",
+        "background_style": ui.color_token("neutral"),
         "elements": [_v4_md("  \n".join(right_lines), text_size="notation")],
     }
     return {

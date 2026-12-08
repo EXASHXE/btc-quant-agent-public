@@ -555,7 +555,7 @@ def render_risk_center(
                   detail=budget_detail, value_size="heading-3"),
         v6.metric("保护与守卫", prot_value, prot_role, icon="guard",
                   detail=prot_detail, value_size="heading-3",
-                  tinted=(prot_role == "stop" or bool(crit_incidents))),
+                  tinted=(prot_role in {"stop", "warn", "gain"} or bool(crit_incidents))),
     ))
 
     # Folded exposure, budget definition, and technical order/protection breakdown.

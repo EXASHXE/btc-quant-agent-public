@@ -971,6 +971,7 @@ def render_guardian_alert_card(alert: GuardianAlertV1, *, include_private_levels
 
 def _render_native_guardian_alert(alert, *, include_private_levels):
     from .native_card_ui import callout, caption, colored, header, native_card, panel
+    from .v6_visual_ui import highlight_strip
 
     template, tone, severity = {
         "CRITICAL": ("red", "stop", "紧急"), "HIGH": ("orange", "warn", "高风险"),
@@ -1009,7 +1010,7 @@ def _render_native_guardian_alert(alert, *, include_private_levels):
     body = [
         caption(f"{_escape_v4_text(scope)} · {now:%m/%d %H:%M} UTC+8"),
         callout(f"**{severity}** · {cause}", tone, icon="guard"),
-        caption(f"账户快照 {account} · 保护状态 {_GUARDIAN_PROTECTION[alert.protection_status]}"),
+        highlight_strip(f"账户快照 {account} · 保护状态 {_GUARDIAN_PROTECTION[alert.protection_status]}", role=tone, icon="guard"),
         caption(next_action),
         caption(colored("规则告警 · 只读 · 无 AI", "secondary")),
     ]

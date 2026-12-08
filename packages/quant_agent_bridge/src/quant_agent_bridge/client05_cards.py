@@ -106,43 +106,62 @@ def _opportunity_chart_details(view, history, *, frame):
     levels, valid_geometry = price_levels(view)
     if valid_geometry is None:
         return details
-    # No on-chart text: Feishu mobile marker bubbles overlap even with confine.
-    # Entry boundaries share one style; TP line patterns distinguish the targets.
+    # Direct labels are tied to exact y values. Reserve one shared entry label,
+    # and avoid overlapping labels rather than shifting a financial price line.
     colors = {"risk": "#CB4B58", "reward": "#258553", "neutral": "#477EC4"}
     named = [(label, value, role) for label, value, role in levels
              if label != "参考价" and role in colors and isfinite(float(value))]
     axis_values = [float(price) for _, price in history.points] + [float(price) for _, price, _ in named]
     lo, hi = min(axis_values), max(axis_values)
     inset = (hi - lo) * .08 or abs(hi) * .001
-    spec["axes"][0].update(min=max(0, lo - inset), max=hi + inset, nice=False)
-    patterns = {"TP1": [3, 3], "TP2": [7, 3], "TP3": [9, 3, 2, 3]}
-    spec["markLine"] = [
-        {"y": float(price), "line": {"style": {"stroke": colors[role],
-           "lineDash": patterns.get(label, [4, 3]), "lineWidth": 1.2}},
-         "label": {"visible": False}}
-        for label, price, role in named
-    ]
+    axis_lo, axis_hi = max(0, lo - inset), hi + inset
+    spec["axes"][0].update(min=axis_lo, max=axis_hi, nice=False)
     low, high = _parse_decimal(view.entry_low), _parse_decimal(view.entry_high)
-    if low is not None and high is not None and low < high:
+    entry_band = low is not None and high is not None and low < high
+    # At 4:3, allow conservative vertical spacing even on narrow clients.
+    gap = (axis_hi - axis_lo) * .11
+    used = []
+    markers = []
+    def marker(label, price, role, *, allow_label=True, line=True):
+        value = float(price)
+        visible = allow_label and all(abs(value - previous) >= gap for previous in used)
+        if visible:
+            used.append(value)
+        text = f"{label} {_price(price)}"
+        color = colors[role]
+        return {"y": value, "line": {"style": {"stroke": color, "lineDash": [5, 3],
+                 "lineWidth": 1.2 if line else 0, "visible": line}},
+                "startSymbol": {"visible": False}, "endSymbol": {"visible": False},
+                "label": {"visible": visible, "text": text, "position": "end", "confine": True,
+                          "style": {"fill": "#FFFFFF", "fontSize": 10},
+                          "labelBackground": {"visible": True, "style": {"fill": color, "cornerRadius": 3}}}}
+    # TP labels have priority, then stop; entry has at most one label.
+    for label, price, role in sorted(named, key=lambda row: (0 if row[2] == "reward" else 1 if row[2] == "risk" else 2, row[1])):
+        markers.append(marker(label, price, role, allow_label=role != "neutral" or not entry_band))
+    if entry_band:
         spec["markArea"] = {"y": float(low), "y1": float(high),
                             "area": {"style": {"fill": "#477EC4", "fillOpacity": .16}},
                             "label": {"visible": False}}
+        markers.append(marker("入场带", (low + high) / 2, "neutral", line=False))
+        markers[-1]["label"]["text"] = "入场带"
+    spec["markLine"] = markers
     spec["legends"] = {"visible": False}
     details[1]["aspect_ratio"] = "4:3"
-    # A dedicated compact legend avoids collisions and keeps exact display prices.
-    entry = (f"{_price(low)}–{_price(high)}" if low is not None and high is not None
-             and low < high else _price(low or high or view.entry_reference))
+    entry = (f"{_price(low)}–{_price(high)}" if entry_band else _price(low or high or view.entry_reference))
     mark_label = {"MARK_PRICE": "标记价", "QUOTE_MID": "报价中值", "QUOTE_BID": "买一价"}.get(
         view.market_state.price_source, "快照价")
+    legend_rows = []
     if entry:
-        details.append(ui.caption(f"{ui.colored('■ 入场带', 'primary')}　{entry}"))
-    details.append(ui.row(
-        f"{ui.colored('┄ 止损', 'stop')}　{_price(view.hard_stop)}",
-        _fact(mark_label, _price(view.market_state.mark_price)), weights=(1, 1)))
-    target_lines = [f"{ui.colored('┄ ' + label, 'gain')}　{_price(price)}"
-                    for label, price, role in named if role == "reward"]
-    for index in range(0, len(target_lines), 2):
-        details.append(ui.row(*target_lines[index:index+2]))
+        legend_rows.append(f"{ui.colored('■ 入场带', 'primary')}　{entry}")
+    legend_rows.append(f"{ui.colored('┄ 止损', 'stop')}　{_price(view.hard_stop)}"
+                       + (f" · {mark_label} {_price(view.market_state.mark_price)}"
+                          if _price(view.market_state.mark_price) else ""))
+    targets = [(label, price) for label, price, role in named if role == "reward"]
+    # Ascending actual price order matches chart bottom-to-top, for both directions.
+    if targets:
+        legend_rows.append(ui.colored("┄ " + " · ".join(f"{label} {_price(price)}"
+                                                       for label, price in targets), "gain"))
+    details.append(v6.highlight_strip(HARD_BREAK.join(legend_rows), role="secondary"))
     return details
 
 
@@ -590,7 +609,7 @@ def _market_grid(view, *, card, structure, compact=False):
     if compact and missing:
         gap = "、".join(missing) if data else "ATR、费率、止损比、OI 与价差"
         rows.append(ui.caption(ui.colored(f"指标待补 · {gap}", "secondary")))
-    return rows
+    return [v6.highlight_group(*rows)] if compact and rows else rows
 
 
 def _audit(view, card, *, additional=(), details=(), title="数据与审计"):
@@ -869,25 +888,25 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
             body.append(_button("深度研判", action("deep"), compact=True, disabled=simulation))
 
 
-    # One row per meaningful frame, no repeated prose or placeholder subheadings.
+    # Group short, scan-friendly semantic facts into reusable highlighted blocks.
     price_geometry = _price_geometry(view)
-    structure_rows = []
+    chips = []
     if daily:
-        structure_rows.append(ui.row(ui.colored("1D", "secondary"), _t(daily), weights=(1, 4)))
+        chips.append(v6.fact_chip("1D", _t(daily), "secondary", icon="structure"))
     if h4:
         role = "gain" if h4 == "UP" else "short" if h4 == "DOWN" else "warn"
-        structure_rows.append(ui.row(ui.colored("4H", role),
-            " · ".join(filter(None, (_t(_regime_label(h4) or h4), _t(geometry) if geometry else None))),
-            weights=(1, 4)))
+        chips.append(v6.fact_chip("4H", _t(_regime_label(h4) or h4), role,
+                                  icon="long" if h4 == "UP" else "short" if h4 == "DOWN" else "activity"))
     if screen:
-        structure_rows.append(ui.row(ui.colored("1H", "primary"), _t(screen), weights=(1, 4)))
+        chips.append(v6.fact_chip("1H", _t(screen), "primary", icon="activity"))
     if view.confirmation_line:
-        structure_rows.append(ui.row(ui.colored("15m", "secondary"),
-            f"确认线 {_price(view.confirmation_line)}", weights=(1, 4)))
+        chips.append(v6.fact_chip("15m", f"确认 {_price(view.confirmation_line)}", "secondary", icon="target"))
     horizon_window = HORIZONS.get(view.horizon_lane)
     if horizon_window or view.strategy_id == B2_STRATEGY:
-        structure_rows.append(ui.row(ui.colored("研究窗口", "secondary"),
-            horizon_window or HORIZONS["INTRADAY"], weights=(2, 3)))
+        chips.append(v6.fact_chip("窗口", horizon_window or HORIZONS["INTRADAY"], "secondary", icon="watch"))
+    structure_rows = v6.chip_rows(chips)
+    if geometry:
+        structure_rows.append(v6.caption("4H 结构 · " + _t(geometry)))
     key_levels = []
     if view.market_state.first_obstacle_price:
         key_levels.append(_fact("首道障碍", _price(view.market_state.first_obstacle_price)))
@@ -1026,7 +1045,8 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
                 "stop" if ("偏空" in value or "下行" in value or "DOWN" in value) else "primary"
             )
             icon = "long" if role == "gain" else "short" if role == "stop" else "structure"
-            frame_details.append(v6.timeframe_step(name, _t(value), "已发布快照结构", role, icon))
+            frame_details.append(v6.fact_chip(name, _t(value), role, icon=icon))
+        frame_details = v6.chip_rows(frame_details)
     missing_frames = " / ".join(name for name, value in frames if not value)
     if missing_frames:
         frame_details.append(v6.callout(f"周期结构待补 · {missing_frames}", "warn", icon="watch"))

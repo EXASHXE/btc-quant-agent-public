@@ -297,7 +297,7 @@ def render_center(
     page = min(page, pages - 1)
     show = entries[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
     lifecycle_tiles = [
-        v6.inline_chip(label, count[key], role if count[key] else "secondary", tinted=False)
+        v6.inline_chip(label, count[key], role if count[key] else "secondary", tinted=bool(count[key]))
         for key, (role, label) in LABELS.items()
     ]
     body = [
@@ -563,7 +563,7 @@ def render_decision_journal(
         ("已核验 AI", "VERIFIED_AI_ADVISORY", "ai", "ai"),
     )
     source_tiles = [
-        v6.compact_metric(label, counts[key], role if counts[key] else "secondary", tinted=False)
+        v6.compact_metric(label, counts[key], role if counts[key] else "secondary", tinted=bool(counts[key]))
         for label, key, role, _ in sources
     ]
     body = [
