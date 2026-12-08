@@ -570,11 +570,16 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
             "WATCH": "orange", "INVALID": "red", "EXPIRED": "orange",
             "NO_SETUP": "grey", "SOURCE_BLOCKED": "red", "NOT_EVALUATED": "grey",
         }.get(status, "grey")
+    direction_tags = (
+        (("gain" if view.direction == "LONG" else "short", direction),)
+        if show_direction else ()
+    )
     title = v6.header(
-        f"{view.symbol} {direction}" if show_direction else view.symbol,
+        view.symbol,
         " · ".join(filter(None, (strategy, horizon))),
         icon=ui.trend_icon(view.direction, status) if show_direction else None,
         status=STATES[status],
+        tags=direction_tags,
         template=header_template,
     )
     stamp = f"{_time(view.evaluated_ms)} UTC+8" if view.evaluated_ms else "评估时间缺失"

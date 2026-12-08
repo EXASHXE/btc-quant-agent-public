@@ -12,11 +12,12 @@ from .feishu_card import _v4_md
 
 
 def header(title: str, subtitle: str | None = None, *, icon: str | None = "market",
-           status: tuple[str, str] | None = None, template: str = "grey") -> dict:
+           status: tuple[str, str] | None = None, tags: tuple[tuple[str, str], ...] = (),
+           template: str = "grey") -> dict:
     # Native header presets own title/subtitle colors; use sky blue for
     # routine information while retaining direction and severity presets.
     native_template = "wathet" if template == "blue" else template
-    result = ui.header(title, subtitle, template=native_template, icon=icon, status=status)
+    result = ui.header(title, subtitle, template=native_template, icon=icon, status=status, tags=tags)
     header_icon = result.get("icon")
     if isinstance(header_icon, dict) and header_icon.get("tag") == "standard_icon":
         role = {"wathet": "primary", "green": "gain", "red": "stop",

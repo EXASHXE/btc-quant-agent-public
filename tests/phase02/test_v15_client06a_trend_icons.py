@@ -99,7 +99,9 @@ def _custom_icons(payload):
 
 
 def _assert_direction_header(card, label, key):
-    assert card["header"]["title"]["content"].endswith(f" {label}")
+    assert card["header"]["title"]["content"] and not card["header"]["title"]["content"].endswith(f" {label}")
+    tags = card["header"]["text_tag_list"]
+    assert label in [item["text"]["content"] for item in tags]
     assert _custom_icons(card) == [card["header"]["icon"]] == [{"tag": "custom_icon", "img_key": key}]
     assert not any(node.get("background_style") == "bg-white" for node in _payloads(card))
     assert not any(node.get("content") == f"**{label}**" for node in _payloads(card))
@@ -148,6 +150,18 @@ def test_actual_renderer_long_short_watch_and_overview(resources):
     _assert_native(rendered)
     cases["overview_directional"] = rendered
     _export("client06a_custom_NON_SENDABLE.json", cases)
+
+
+def test_hype_short_header_keeps_direction_in_native_tag(resources):
+    source = _illustration("SHORT")
+    source["symbol"] = "HYPEUSDT"
+    view = build_unified_opportunity_view(source, now_ms=PLAN)
+    card = render_opportunity(view, source)
+
+    assert view.symbol == "HYPEUSDT"
+    assert card["header"]["title"]["content"] == "HYPEUSDT"
+    assert "做空" in [item["text"]["content"] for item in card["header"]["text_tag_list"]]
+    assert card["header"]["icon"] == {"tag": "custom_icon", "img_key": SHORT_KEY}
 
 
 @pytest.mark.parametrize(("status", "direction"), [

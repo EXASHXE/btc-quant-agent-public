@@ -181,19 +181,29 @@ def trend_icon(direction, status):
     return semantic_icon(direction.lower(), "gain" if direction == "LONG" else "short")
 
 
-def header(title, subtitle=None, *, template="blue", icon=None, status=None):
+def header(title, subtitle=None, *, template="blue", icon=None, status=None, tags=()):
     result = {"template": template, "padding": "8px 12px",
               "title": {"tag": "plain_text", "content": title}}
     if subtitle:
         result["subtitle"] = {"tag": "plain_text", "content": subtitle}
     if icon:
         result["icon"] = semantic_icon(icon) if isinstance(icon, str) else icon
+    tag_items = []
+    for role, label in tags:
+        if role not in _TAG_COLORS or not isinstance(label, str) or not label:
+            raise ValueError("invalid native header tag")
+        tag_items.append(
+            {"tag": "text_tag", "text": {"tag": "plain_text", "content": label},
+             "color": _TAG_COLORS[role]}
+        )
     if status:
         role, label = status
-        result["text_tag_list"] = [
+        tag_items.append(
             {"tag": "text_tag", "text": {"tag": "plain_text", "content": label},
-             "color": _TAG_COLORS[role]},
-        ]
+             "color": _TAG_COLORS[role]}
+        )
+    if tag_items:
+        result["text_tag_list"] = tag_items
     return result
 
 
