@@ -177,3 +177,13 @@ Latest sealed N3 handoff reports M_global=29 and DSR_INCREMENT=+10 from 19; ledg
 | S2-R2 runner remediation d4b4dfaf | Owner-provided independent QA status; task PKG-V15-ALPHA-PIPELINE-WAVE2-S2-R2-20261208 | PARTIAL_ACCEPTANCE; 69/69 Worker tests and ruff pass; S2-F01 closed; S2-F02/F03 remain P1 at this exact revision. Downstream fixes on 3d7d605d await independent Sol QA. |
 | Trial #32 Option B | OWNER-AUTH-V15-S02-V2-ATR-FLOOR-TRIAL32-20261208; PKG-V15-S02-V2-ATR-FLOOR-TRIAL32-EMPIRICAL-20261208 | Worker COMPLETE; L2_FAIL / NO_STRATEGY_CHANGE; M_global 31 -> 32; DSR_INCREMENT +12 -> +13; primary DSR 0.2081; no retry or strategy change. Independent Sol QA pending. |
 | Documentation V2 | QA-DOCS-V2-NEON-20261208; Owner authorization in current project conversation | ACCEPTED by independent Neon WEB; documentation-only V2 integrated into docs/engineering and pushed to origin under Owner authorization; no runtime or research state change. |
+
+## 2026-12-08 — 15:00 (UTC+08) incremental receipt reconciliation
+
+| Event | Evidence reference | Disposition |
+|---|---|---|
+| V6 R4 1155d667 visual signoff | Owner R4 feedback; sealed provider receipt | Visuals accepted by Owner; 6/6 send ACKs. No callback, same-card PATCH, or release inferred. |
+| V6 native acceptance path | PKG-V15-V6-INTERACTION-RELEASE-QA-20261208; PKG-V15-V6-LIVE-INTERACTION-ATTEMPT-20261208; PKG-V6-DUAL-ENV-RELAY-20261208 | Offline 84489bdd accepted by source report; live attempt blocked; 0aa75ae1 dual-environment foundation accepted offline by source report. Owner selected one-to-one acceptance and separate test/production environments. |
+| U1 unified ingress 3182577f | PKG-V6-UNIFIED-FEISHU-INGRESS-20261208; 99/99 manifest entries; Sol Controller review | Owner authorized offline U1. Worker delivered; Controller HOLD on one P1, independent Neon QA pending. No U2 or release attested. |
+| Trial #32 scientific and runner QA 3d7d605d | QA-RECEIPT-SOL-V15-TRIAL32-20261208 | Negative result independently supported; full PARTIAL_ACCEPTANCE. F02 still P1; F03 closed within scope. Executed model family and original pre-outcome approval chain unverified. M_global=32. |
+| Orthogonal Alpha L1 | PKG-V15-ORTHOGONAL-ALPHA-L1-SCREENING-20261208 local summary | Two reported L1 passes and zero counted trials; exact-head delivery and independent QA not verified. No eligibility change. |

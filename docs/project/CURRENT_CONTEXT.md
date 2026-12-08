@@ -1,6 +1,6 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-08 (UTC+08), post R2 QA and Trial #32 report. **Purpose:** compact startup context for new Controller and Worker conversations. For exact evidence, read PROJECT_STATE; for live work, read ACTIVE_QUEUE.
+**Snapshot:** 2026-12-08 (UTC+08), 15:00 evidence reconciliation. **Purpose:** compact startup context for new Controller and Worker conversations. For exact evidence, read PROJECT_STATE; for live work, read ACTIVE_QUEUE.
 
 ## Project identity and baseline
 
@@ -12,17 +12,17 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 
 ## Current product and operations
 
-- V6 R4 candidate 1155d667b6f3a519b1b8ae0e34d0f70134581a54 has 6/6 real Feishu provider acknowledgments. Developer evidence reports 374/374 regression cases and 60/60 browser layouts; manifests verify 7/7 and 29/29 files. Owner phone visual review remains pending. Authenticated callback and application-initiated same-card PATCH were not run. No release or production activation is established.
+- V6 R4 1155d667 received 6/6 Feishu send acknowledgments and the Owner confirmed the visuals meet expectations. True interaction remains open. Unified Feishu ingress U1 3182577f was delivered offline but is HOLD at Controller review on one P1 S9 activation-boundary finding; independent Neon QA and live U2 are pending.
 - CLIENT06C ac501e4c is independently accepted offline. Separate CLIENT07 candidate 85165913 remains Worker-delivered pending independent acceptance; a mock same-card update is not live-update evidence.
 - OPS-01 qualification remains open. No joined trace currently proves one authorized native Hermes AI request, accepted verifier response, and provider acknowledgment for the original Feishu card. Keep Guardian capture and critical-delivery denominators separate.
 
 ## Current research and engineering
 
 - Canonical trial accounting is now **M_global=32 / DSR_INCREMENT=+13** relative to M=19. Trial #30 is L2_FAIL / NO_STRATEGY_CHANGE. Trial #31 is L2_PASS only against a price-only comparator and does not establish superiority to Frozen B2.
-- **Trial #32 Option B (S02-V2-ATR-FLOOR) is Worker-reported COMPLETE**, under the single-use Owner authorization OWNER-AUTH-V15-S02-V2-ATR-FLOOR-TRIAL32-20261208. The sealed report concludes **L2_FAIL / NO_STRATEGY_CHANGE**: 5/5 validity checks pass, 8/9 economic gates pass, but only 3/6 quarters are positive (required >=4/6); primary DSR is 0.2081. No strategy change, retry, or post-hoc tuning. Option A VOL_COMP_FLOW_RELEASE_V1 had zero outcome reads. Independent Sol WEB QA remains pending; provider-reported executed model/effort is UNKNOWN.
-- Trial #32 pre-outcome code commit is 3d7d605d9426390eed73ea7f3d7f4427101b8aa0. Its Worker handoff reports the downstream fixes for S2-F02/F03 and 17/17 tests; the trial evidence bundle verifies 7/7 SHA-256 entries, SQLite integrity_check=ok, and zero foreign-key violations. These checks do not replace independent scientific QA.
+- **Trial #32 Option B (S02-V2-ATR-FLOOR): L2_FAIL / NO_STRATEGY_CHANGE.** Sol WEB independently supported the negative result (3/6 positive quarters, below 4/6; reported primary DSR 0.2081) but marked the full package PARTIAL_ACCEPTANCE. Keep M_global=32; no retry or strategy change.
+- On Trial #32 pre-outcome commit 3d7d605d, S2-F03 is closed within the reviewed scope, S2-F02 remains P1, and the original pre-run authorization record and actual executed provider family remain unverified. No actual Holdout or Option A outcome access was established by the audit.
 - S1-R2 01d2cd2b is **ACCEPTED_OFFLINE** after independent cross-family QA. Two P2 limitations remain: F02 capture timestamp provenance is incomplete, and HANDOFF.md is absent from SHA256SUMS. Defer both to Stage 2B shadow wiring; do not create separate microtasks.
-- S2-R2 d4b4dfaf remains **PARTIAL_ACCEPTANCE**: 69/69 Worker tests and ruff pass; S2-F01 is closed; S2-F02 and S2-F03 remain two P1 findings at that exact revision. The later Trial #32 pre-outcome commit 3d7d605d reports fixes for both; independent Sol QA is pending.
+- S2-R2 d4b4dfaf remains PARTIAL_ACCEPTANCE at that exact revision. Separate outcome-blind L1 results report two candidate passes pending QA; this is not efficacy or research eligibility. See RESEARCH_REGISTRY.
 - The machine-readable research registry remains v0.3.12 with Runtime eligibility OPPORTUNITY_ONLY; no registry promotion occurred. Wave B residual audit is CLOSED_WITH_HISTORICAL_LIMITATIONS; retain literal-counter, ephemeral-key, and cross-lineage lot_step caveats.
 - Trial #32 does not qualify a strategy. CROWDING_EXHAUSTION_SWING_REV_V1 remains a prospective Stage 2B shadow candidate only; Stage 2B stays default-off pending its separate Owner authorization.
 

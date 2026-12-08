@@ -19,7 +19,7 @@
 
 ## 3. Current product priorities
 
-1. **V6 native acceptance:** complete Owner phone visual review for R4, then independently verify authenticated callback and application-initiated update of the original Feishu card. Keep send ACK, visual acceptance, callback, same-card PATCH, OPS qualification, and release as separate evidence.
+1. **V6 native acceptance:** Owner accepted the R4 visuals. Proceed with the Owner-selected one-to-one acceptance conversation and isolated sandbox/production environments; keep separate test and production credentials and state. The approved U1 direction retains one Hermes ingress for the shared Feishu application. Track authenticated callback, application-initiated update of the original card, OPS qualification and release separately. See ACTIVE_QUEUE for the current candidate and gates.
 2. **OPS-01:** establish a joined native AI-to-card trace, including accepted verifier output and provider acknowledgment for the original card. Deterministic fallback is not AI success.
 3. **CLIENT07:** independently review exact candidate 85165913. A mock same-card update does not prove a live update.
 4. Avoid broad visual redesign without a concrete defect or new Owner requirement. Prefer compact first-viewport KPIs, semantic risk/structure, progressive disclosure, and reliable native rendering over engineering-data dumps.
@@ -29,7 +29,7 @@
 - Trial #30 FLOW_VOL_TREND_V1 is closed L2_FAIL / NO_STRATEGY_CHANGE; do not retune or rerun the same tested variant.
 - Trial #31 CROWDING_EXHAUSTION_SWING_REV_V1 is an L2_PASS against a price-only comparator, but not proven superior to Frozen B2 or sustainably profitable. It is only a prospective Stage 2B SHADOW_ONLY candidate.
 - S1-R2 01d2cd2b is ACCEPTED_OFFLINE; two P2 provenance/manifest limitations are deferred to any separately authorized Stage 2B wiring. Stage 2B remains default-off.
-- S2-R2 d4b4dfaf remains PARTIAL_ACCEPTANCE: S2-F01 closed, S2-F02/F03 P1 at that exact revision. Downstream fixes in Trial #32 pre-outcome commit 3d7d605d await independent Sol WEB QA.
+- S2-R2 d4b4dfaf remains PARTIAL_ACCEPTANCE at its own revision. See PROJECT_STATE and RESEARCH_REGISTRY for current independent QA on the downstream Trial #32 head.
 - Trial #32 Option B S02-V2-ATR-FLOOR completed with L2_FAIL / NO_STRATEGY_CHANGE (3/6 positive quarters; primary DSR 0.2081). Do not retry or tune the same variant. Option A VOL_COMP_FLOW_RELEASE_V1 had zero outcome reads and remains untested.
 - Any future Stage 2B shadow observation or new empirical trial is a separate decision with its own Owner grant. Preserve preregistration, exact trial accounting, and no post-hoc tuning.
 - Research eligibility is controlled by RESEARCH_REGISTRY and the machine-readable registry, not by this roadmap or a narrative result.

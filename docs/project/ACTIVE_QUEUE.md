@@ -1,20 +1,21 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-08 (UTC+08), post R2 QA and Trial #32 Worker report. This is the sole live task queue. Closed work is summarized at the end; full evidence is in PROJECT_STATE and DECISION_LOG. A queue entry is not execution authorization.
+**As of:** 2026-12-08 (UTC+08), 15:00 evidence reconciliation. This is the sole live task queue. Closed work is summarized at the end; full evidence is in PROJECT_STATE and DECISION_LOG. A queue entry is not execution authorization.
 
 ## P0 — Current product and qualification blockers
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| V6 R4 product acceptance | Candidate 1155d667 has 6/6 Feishu provider ACKs; 374/374 regression and 60/60 browser layouts reported; Owner phone visual review pending. Callback and original-card PATCH not run. | Owner reviews phone rendering. Then separately verify authenticated callback and application-initiated same-card PATCH under the applicable grant. No release inferred. |
+| V6 native product acceptance / U1 | R4 1155d667 has 6/6 Feishu send ACKs and Owner visual acceptance. U1 3182577f delivered; Controller HOLD on one P1 S9 activation-boundary finding. | Obtain the bounded U1 correction under its task authorization and independent Neon QA on the revised head. U2 real private-chat callback and application-initiated update of the original card remain separate from release and OPS-01. |
 | OPS-01 operational qualification | Observation elapsed; no joined native AI-to-original-card trace verified. | Verify one authorized Hermes AI request, accepted verifier result, original card identity, and provider ACK for its update. Keep Guardian and critical-delivery denominators distinct. |
 
 ## P1 — Research runner QA and client review
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| S2-R2 residual hardening | Exact R2 head d4b4dfaf is PARTIAL_ACCEPTANCE: 69/69 Worker tests and ruff pass; S2-F01 closed; S2-F02 and S2-F03 remain P1 at that revision. Downstream Trial #32 pre-outcome commit 3d7d605d reports both fixes and 17/17 tests. | Sol WEB independently reviews exact 3d7d605d code and negative bypass tests. Verify provider-executed family before claiming cross-family QA; Trial #32 handoff reports executed model/effort UNKNOWN. |
-| Trial #32 Option B empirical result | Worker handoff COMPLETE; S02-V2-ATR-FLOOR is L2_FAIL / NO_STRATEGY_CHANGE; M_global=32, DSR_INCREMENT=+13; no retry or strategy change. | Sol WEB independently reviews exact pre-outcome code, authorization, sealed evidence, ledger transition, and L2 disposition. Keep the Worker result unaccepted until that review. |
+| S2-F02 residual hardening | On exact Trial #32 pre-outcome head 3d7d605d, Sol's technical QA closes S2-F03 within scope and retains S2-F02 as P1. Original d4b4dfaf remains PARTIAL_ACCEPTANCE at its own revision. | Track one bounded zero-trial engineering correction; independently verify the fixed head. No repeat of Trial #32. |
+| Trial #32 governance evidence reconciliation | Sol receipt QA-RECEIPT-SOL-V15-TRIAL32-20261208 supports L2_FAIL / NO_STRATEGY_CHANGE; whole package PARTIAL_ACCEPTANCE. | Reconcile the original authorization and any required pre-outcome QA record; verify executed provider family before claiming cross-family qualification. Preserve the counted result and no-retry disposition. |
+| Orthogonal Alpha L1 screening | Local screening summary reports L1_PASS for Funding Regime Flip Momentum and Structural Coil Ticket Breakout, and a zero-trial drop for the tested VOL_COMP_FLOW_RELEASE_V1 candidate. Exact delivery identity and independent QA not verified. | Reconcile exact commit, final handoff and QA before considering any separately authorized preregistration or trial. |
 | CLIENT07 | Candidate 85165913 Worker-delivered; independent acceptance not established. | Review exact candidate and evidence; do not treat mock same-card update as live behavior. |
 
 ## P2 — Separately gated research progression
@@ -32,10 +33,10 @@ Stage 3 promotion, Holdout single-use verification, H4 meta-ranker, machine-read
 
 - Trial #30 FLOW_VOL_TREND_V1: L2_FAIL / NO_STRATEGY_CHANGE; tested variant closed.
 - Trial #31 CROWDING_EXHAUSTION_SWING_REV_V1: L2_PASS against price-only control; prospective shadow candidate only, not production promotion.
-- Trial #32 S02-V2-ATR-FLOOR Option B: Worker-reported COMPLETE; L2_FAIL / NO_STRATEGY_CHANGE; 3/6 positive quarters; primary DSR 0.2081; independent Sol QA pending. Option A received zero outcome reads.
+- Trial #32 S02-V2-ATR-FLOOR Option B: independently supported L2_FAIL / NO_STRATEGY_CHANGE, 3/6 positive quarters; reported primary DSR 0.2081. Retain M_global=32 and do not rerun. Full package acceptance remains partial.
 - S1-R2: ACCEPTED_OFFLINE; two P2 limitations deferred to Stage 2B.
 - Wave B residual audit: CLOSED_WITH_HISTORICAL_LIMITATIONS; preserve documented caveats.
-- S2-R2 exact head d4b4dfaf: PARTIAL_ACCEPTANCE; S2-F01 closed, S2-F02/F03 remain P1 at that revision. Downstream fixes on 3d7d605d await independent QA.
+- S2-R2 exact head d4b4dfaf: PARTIAL_ACCEPTANCE; S2-F01 closed, S2-F02/F03 remain P1 at that historical revision. On 3d7d605d Sol closes downstream F03 only; F02 remains open.
 - CLIENT06C ac501e4c: ACCEPTED_OFFLINE within reviewed scope.
 - Original S1/S2 packages: PARTIAL_ACCEPTANCE only; do not treat as fully closed or infer activation.
 
