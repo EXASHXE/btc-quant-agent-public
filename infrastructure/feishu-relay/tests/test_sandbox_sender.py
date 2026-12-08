@@ -55,3 +55,18 @@ def test_sandbox_sender_binds_sandbox_marker_and_center_button(monkeypatch):
     assert observed["center"] is True
     assert observed["risk"] is True
     assert len(value["action_id"]) == 64
+
+
+def test_initial_sender_loads_same_brain_registry(tmp_path, monkeypatch):
+    import json
+
+    from quant_agent_bridge import native_card_ui as ui
+
+    key = "img_v3_" + "a" * 32
+    config = tmp_path / "ingress.json"
+    (tmp_path / "icons.json").write_text(json.dumps({"icons": {"ai": {"img_key": key}}}))
+    monkeypatch.delenv(ui.ICON_REGISTRY_ENV, raising=False)
+    monkeypatch.delenv("QUANT_FEISHU_BRAIN_IMAGE_KEY", raising=False)
+    assert ui.semantic_icon("ai")["tag"] == "standard_icon"
+    assert MODULE.bind_sender_icon_registry(config) == "CUSTOM_KEY_BOUND"
+    assert ui.semantic_icon("ai") == {"tag": "custom_icon", "img_key": key}

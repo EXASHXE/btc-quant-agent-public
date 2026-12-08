@@ -22,6 +22,9 @@ def stage(snapshot, evidence):
         try:
             market = adapter.read(card["symbol"], scan=card["evaluation_receipt"]["source_scan_id"])
             value = make_projection(card, market)
+            if value is not None:
+                value["frames"] = {frame: entry for frame in ("1h", "15m")
+                                   if (entry := make_projection(card, market, frame=frame)) is not None}
         except (OSError, ValueError, KeyError):
             value = None
         if value is not None:
@@ -36,13 +39,17 @@ def stage(snapshot, evidence):
             f.flush()
             os.fsync(f.fileno())
         for card in cards:
-            if card["symbol"] in projected and not read_projected_bars(temp, card):
-                raise ValueError("projection verification failed")
+            if card["symbol"] in projected:
+                for frame in ("4h", *projected[card["symbol"]]["frames"]):
+                    if not read_projected_bars(temp, card, frame=frame):
+                        raise ValueError("projection verification failed")
         os.replace(temp, target)
     finally:
         if temp.exists():
             temp.unlink()
-    return {symbol: len(entry["data"]["rows"]) for symbol, entry in projected.items()}
+    return {symbol: {"4h": len(entry["data"]["rows"]), **{
+        frame: len(value["data"]["rows"]) for frame, value in entry["frames"].items()
+    }} for symbol, entry in projected.items()}
 
 
 if __name__ == "__main__":

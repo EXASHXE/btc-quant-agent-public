@@ -39,6 +39,7 @@ SUMMARY_VIEW_SCHEMA = "QUANT_MARKET_SUMMARY_VIEW_V1"
 SUMMARY_CADENCE_MS = 14_400_000
 SUMMARY_MAX_AGE_MS = 240_000
 INSPECTION_HISTORY_BARS = 6
+HISTORY_FRAME_MS = {"4h": SUMMARY_CADENCE_MS, "1h": 3_600_000, "15m": 900_000}
 SUPPORTED_SUMMARY_SYMBOLS: tuple[str, ...] = DAILY_USE_SYMBOLS
 
 SummarySymbolDisposition = Literal[
@@ -307,6 +308,7 @@ def _extract_certified_4h_bar_prices(
     *,
     expected_close_ms: int,
     as_of_ms: int,
+    frame_ms: int = SUMMARY_CADENCE_MS,
 ) -> tuple[Decimal, Decimal] | None:
     """Validate one certified Core ``Bar`` or ``WriteBar`` for exact finalized 4H return."""
     if isinstance(bar, Bar):
@@ -315,7 +317,7 @@ def _extract_certified_4h_bar_prices(
             type(open_ms) is not int
             or type(close_ms) is not int
             or close_ms != expected_close_ms
-            or close_ms - open_ms != SUMMARY_CADENCE_MS
+            or close_ms - open_ms != frame_ms
         ):
             return None
         source = bar.source
@@ -335,7 +337,7 @@ def _extract_certified_4h_bar_prices(
     if isinstance(bar, WriteBar):
         open_ms, close_ms, avail_ms = bar.open_ms, bar.close_ms, bar.available_ms
         if (
-            bar.frame != "4h"
+            frame_ms != SUMMARY_CADENCE_MS or bar.frame != "4h"
             or bar.basis not in CACHE_BASES
             or type(bar.source_sha) is not str
             or _DIGEST_RE.fullmatch(bar.source_sha) is None
@@ -365,13 +367,14 @@ class ClosedPriceHistory:
     points: tuple[tuple[int, Decimal], ...]
 
 
-def project_closed_price_history(bars, *, cutoff_ms, published_ms, max_bars=INSPECTION_HISTORY_BARS):
+def project_closed_price_history(bars, *, cutoff_ms, published_ms, max_bars=INSPECTION_HISTORY_BARS, frame="4h"):
     """Take a bounded contiguous trade-candle window from a verified publication."""
-    if (not positive_timestamp(cutoff_ms) or not positive_timestamp(published_ms)
+    if (frame not in HISTORY_FRAME_MS or not positive_timestamp(cutoff_ms) or not positive_timestamp(published_ms)
             or cutoff_ms > published_ms or not isinstance(bars, (tuple, list))
             or type(max_bars) is not int or not INSPECTION_HISTORY_BARS <= max_bars <= 36):
         return None
-    expected_close = cutoff_ms - cutoff_ms % SUMMARY_CADENCE_MS
+    frame_ms = HISTORY_FRAME_MS[frame]
+    expected_close = cutoff_ms - cutoff_ms % frame_ms
     if any(not isinstance(bar, Bar) or type(bar.end_ms) is not int for bar in bars):
         return None
     closed = [bar for bar in bars if bar.end_ms <= expected_close]
@@ -381,8 +384,9 @@ def project_closed_price_history(bars, *, cutoff_ms, published_ms, max_bars=INSP
     count = min(max_bars, len(closed))
     points = []
     for index, bar in enumerate(closed[-count:]):
-        close_ms = expected_close - (count - 1 - index) * SUMMARY_CADENCE_MS
-        prices = _extract_certified_4h_bar_prices(bar, expected_close_ms=close_ms, as_of_ms=published_ms)
+        close_ms = expected_close - (count - 1 - index) * frame_ms
+        prices = _extract_certified_4h_bar_prices(
+            bar, expected_close_ms=close_ms, as_of_ms=published_ms, frame_ms=frame_ms)
         if prices is None or close_ms <= 0:
             return None
         opened, close = prices

@@ -146,12 +146,14 @@ def test_inspection_history_causal_cut_and_source_agreement():
     assert not _charts(render_inspection(view, card, history=series, action=binder))
     series = project_closed_price_history(bars, cutoff_ms=cut, published_ms=stamp)
     native = render_inspection(view, card, history=series, action=binder)
-    visual, = _charts(_panel(native, "market_details"))
+    visual, = _charts(_panel(native, "price_history"))
     points = visual["chart_spec"]["data"]["values"]
     assert [p["close"] for p in points] == [float(bar.close) for bar in bars]
-    assert [p["time"] for p in points] == ["12:00", "16:00", "20:00", "00:00", "04:00", "08:00"]
+    from quant_agent_bridge.client05_cards import _time
+
+    assert [p["time"] for p in points] == [_time(bar.end_ms) for bar in bars]
     assert "模拟行情" in _text(native, expanded=False) and "4H 收盘价" not in _text(native, expanded=False)
-    assert "成交K线" in _panel(native, "market_details")["elements"][0]["content"]
+    assert "成交K线" in _panel(native, "price_history")["elements"][0]["content"]
     assert not _buttons(native)
     live = render_inspection(replace(view, evidence_lane="GENUINE"), card, history=series, action=binder)
     assert set(_buttons(live)) == {"refresh", "inspection_ai", "overview"}

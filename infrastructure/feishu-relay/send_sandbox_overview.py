@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from quant_agent_bridge import native_card_ui
 from quant_agent_bridge.cli import product_facade
 from quant_agent_bridge.client05_cards import render_overview
 from quant_agent_bridge.client05_interaction import bind_actions, capture_latest, overview_binding
@@ -94,6 +95,14 @@ def inspection_delivery_identity(config_sha, inspection_id=None):
     ).hexdigest()
 
 
+def bind_sender_icon_registry(config_path):
+    """Resolve the same sibling registry as unified ingress, for both preview and send."""
+    registry = config_path.parent / "icons.json"
+    if registry.is_file():
+        os.environ[native_card_ui.ICON_REGISTRY_ENV] = str(registry)
+    return native_card_ui.icon_registry_status()["ai"]["mode"]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True)
@@ -115,6 +124,7 @@ def main(argv=None):
     config_path = absolute_path(str(args.config))
     config_raw = protected_file(config_path, root_owned=True)
     config = json_body(config_raw)
+    bind_sender_icon_registry(config_path)
     if (
         config.get("schema")
         not in {"QUANT_FEISHU_DUAL_ENV_RELAY_V1", "QUANT_FEISHU_UNIFIED_INGRESS_V1"}

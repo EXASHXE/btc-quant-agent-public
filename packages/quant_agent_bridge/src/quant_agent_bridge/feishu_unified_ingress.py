@@ -32,6 +32,7 @@ LOG = logging.getLogger("quant.feishu.unified")
 OPTIONAL_ACTION_FIELDS = {
     "symbol",
     "market_symbol",
+    "history_tf",
     "reason",
     "page",
     "episode",

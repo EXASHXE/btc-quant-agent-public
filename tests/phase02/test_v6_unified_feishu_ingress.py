@@ -367,3 +367,56 @@ def test_v61_market_module_navigation_and_selection(callbacks):
     gateway.client05.enable_v6_terminal = False
     with pytest.raises(BridgeError, match='CLIENT07_CENTER_UNAVAILABLE'):
         click(_buttons(overview)['risk'], '_off')
+
+
+def test_v62_signed_history_switch_stays_in_inspection(callbacks):
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from test_v15_client05_sol import _overview, _overview_cards, _payloads
+
+    from quant_agent_bridge.market_summary_view import ClosedPriceHistory
+
+    router, gateway, doc, binder = callbacks
+    client = gateway.client05
+    captured = client.capture()
+    tick = captured.view.tick_ms
+    rows = _overview_cards(synthetic=False, time=tick)
+    captured = replace(captured, view=_overview(rows, time=tick, synthetic=False), cards=rows, contexts={})
+    symbol = "ETHUSDT"
+    assert next(r for r in captured.view.rows if r.symbol == symbol).valid_fact
+    receipt = captured.cards[symbol]["evaluation_receipt"]
+    cut = receipt["bar_cutoff_venue_ms"]
+    pub = receipt["source_published_venue_ms"]
+    histories = {}
+    for frame, width in (("4h", 14400000), ("1h", 3600000), ("15m", 900000)):
+        end = cut - cut % width
+        histories[frame] = ClosedPriceHistory(cut, pub, tuple(
+            (end - width * (31 - i), Decimal(100 + i)) for i in range(32)))
+    client.capture = lambda: replace(captured, history_by_symbol={symbol: histories["4h"]},
+                                     history_frames_by_symbol={symbol: histories})
+    def click(value, suffix):
+        doc["header"]["event_id"] += suffix
+        doc["event"]["action"]["value"] = value
+        raw = json_bytes(doc)
+        validate_callback(raw)
+        return router.handle(raw)["card"]["data"]
+
+    card = click(binder("inspect", symbol=symbol), "_inspect")
+    for frame in ("4h", "1h", "15m", "4h"):
+        panel = next(x for x in card["body"]["elements"] if x.get("element_id") == "price_history")
+        buttons = [x for x in _payloads(panel) if x.get("tag") == "button"]
+        assert len(buttons) == 3
+        value = next(b["behaviors"][0]["value"] for b in buttons
+                     if b["behaviors"][0]["value"]["history_tf"] == frame)
+        assert value["symbol"] == symbol and value["surface"] == "inspection"
+        card = click(value, "_" + frame)
+        assert symbol in card["header"]["title"]["content"]
+        panel = next(x for x in card["body"]["elements"] if x.get("element_id") == "price_history")
+        assert panel["expanded"]
+        assert ("15m" if frame == "15m" else frame.upper()) + " 收盘价走势" in str(panel)
+        assert len(next(x["chart_spec"]["data"]["values"] for x in _payloads(panel)
+                        if x.get("tag") == "chart")) == 32
+    bad = dict(value, history_tf="1d")
+    with pytest.raises(BridgeError):
+        click(bad, "_bad")

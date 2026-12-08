@@ -98,7 +98,7 @@ ACTIONS = {
     "risk": {"refresh", "incident_detail", "center", "overview"},
     "incident": {"risk", "overview"},
     "mtf": {"refresh", "center", "overview"},
-    "inspection": {"refresh", "inspection_ai", "mtf", "overview"},
+    "inspection": {"refresh", "inspection_ai", "mtf", "overview", "history_tf"},
     "candidate": {"track", "skip_menu", "skip", "undo", "candidate", "fast", "deep", "refresh"},
 }
 _V6_SURFACES = {"journal", "risk", "incident", "mtf"}
@@ -110,6 +110,7 @@ class CapturedMarket:
     cards: dict
     contexts: dict
     history_by_symbol: dict[str, ClosedPriceHistory] = field(default_factory=dict)
+    history_frames_by_symbol: dict[str, dict[str, ClosedPriceHistory]] = field(default_factory=dict)
 
 
 def capture_latest(interaction):
@@ -131,6 +132,7 @@ def capture_latest(interaction):
     contexts = {}
     changes = {}
     histories = {}
+    frame_histories = {}
     for symbol, card in rows.items():
         try:
             contexts[symbol] = interaction.market_context(card_id=card["card_id"])
@@ -164,6 +166,16 @@ def capture_latest(interaction):
     projection_path = getattr(interaction.facade, "public_history_path", None)
     if projection_path is not None:
         for symbol, card in rows.items():
+            published = card["evaluation_receipt"]["source_published_venue_ms"]
+            frames = {}
+            for frame in ("1h", "15m"):
+                extra_bars = read_projected_bars(projection_path, card, frame=frame)
+                extra = project_closed_price_history(
+                    extra_bars, cutoff_ms=cutoff, published_ms=published, max_bars=32, frame=frame)
+                if extra is not None:
+                    frames[frame] = extra
+            if frames:
+                frame_histories[symbol] = frames
             bars = read_projected_bars(projection_path, card)
             if bars:
                 published = card["evaluation_receipt"]["source_published_venue_ms"]
@@ -180,7 +192,7 @@ def capture_latest(interaction):
         cards=list(rows.values()), contexts_by_symbol=contexts, causal_4h_change_by_symbol=changes,
         latest_in_window=True,
     )
-    return CapturedMarket(view, rows, contexts, histories)
+    return CapturedMarket(view, rows, contexts, histories, frame_histories)
 
 
 def overview_binding(view):
@@ -372,7 +384,7 @@ class Client05Interaction:
         # recipient. The action binds the resource and its revision to that pair.
         fields = {"action_id", "card_format", "surface", "snapshot", "revision", "action"}
         extra_allowed = {"symbol", "reason", "page", "episode", "lifecycle", "attention", "source", "incident",
-                         "quant_environment", "market_symbol"}
+                         "quant_environment", "market_symbol", "history_tf"}
         if (type(value) is not dict or not fields <= value.keys() <= fields | extra_allowed
                 or value["card_format"] != CARD_FORMAT or type(value["surface"]) is not str
                 or value.get("quant_environment", "production") != self.environment_id
@@ -387,10 +399,14 @@ class Client05Interaction:
             surface in _V6_SURFACES
             or (surface == "overview" and action == "risk")
             or (surface == "center" and action in _V6_CENTER_ACTIONS)
-            or (surface == "inspection" and action == "mtf")
+            or (surface == "inspection" and action in {"mtf", "history_tf"})
             or (surface == "candidate" and action == "undo")
         ):
             raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
+        if (("history_tf" in value) != (surface == "inspection" and action == "history_tf")
+                or ("history_tf" in value and value["history_tf"] not in ("4h", "1h", "15m"))
+                or (action == "history_tf" and self.environment_id != "sandbox")):
+            raise BridgeError("CLIENT05_ACTION_ARGUMENT")
         symbol = value.get("symbol")
         market_symbol = value.get("market_symbol")
         if market_symbol is not None and (type(market_symbol) is not str
@@ -542,6 +558,9 @@ class Client05Interaction:
             projection, card, action=binder("inspection", revision, selected=selected),
             summary_row=row, history=captured.history_by_symbol.get(selected) if row.valid_fact else None,
             notice=notice, ai_state=state, review=review,
+            history_frames=captured.history_frames_by_symbol.get(selected, {})
+            if row.valid_fact and self.environment_id == "sandbox" and self.enable_v6_terminal else None,
+            history_tf=value.get("history_tf", "4h"), history_expanded=action == "history_tf",
         )
 
     def _center(self, origin, value, option, binder):

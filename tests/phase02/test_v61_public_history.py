@@ -80,3 +80,25 @@ def test_mobile_history_fold_preserves_all_prices_and_readable_time_anchors():
             assert date in content and clock in content and "\n" in content
         stale = render_inspection(view, source, history=replace(history, cutoff_ms=cutoff - FRAME))
         assert not any(el.get("element_id") == "price_history" for el in stale["body"]["elements"])
+
+
+def test_multiframe_projection_rejects_swapped_frame_and_unclosed_bar(tmp_path):
+    card, market, bars = fixture()
+    all_bars = {"4h": bars}
+    for frame, width in (("1h", 3600000), ("15m", 900000)):
+        all_bars[frame] = tuple(replace(b, open_ms=CUT - width * (32 - i),
+                                      end_ms=CUT - width * (31 - i)) for i, b in enumerate(bars))
+    market.bars = all_bars
+    value = make_projection(card, market)
+    value["frames"] = {frame: make_projection(card, market, frame=frame) for frame in ("1h", "15m")}
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps({"BTCUSDT": value}))
+    for frame, bs in all_bars.items():
+        assert read_projected_bars(path, card, frame=frame) == bs
+    assert project_closed_price_history(all_bars["1h"], cutoff_ms=CUT, published_ms=CUT, frame="15m") is None
+    value["frames"]["15m"] = value["frames"]["1h"]
+    path.write_text(json.dumps({"BTCUSDT": value}))
+    assert not read_projected_bars(path, card, frame="15m")
+    market.bars["1h"] = (*all_bars["1h"][:-1], replace(all_bars["1h"][-1],
+                          source={"finality": "FORMING", "source_available_venue_ms": CUT}))
+    assert make_projection(card, market, frame="1h") is None

@@ -1,4 +1,4 @@
-"""Minimal, publication-bound public 4H OHLC projection for the Sandbox."""
+"""Minimal, publication-bound public multi-frame OHLC projection for the Sandbox."""
 
 import json
 from decimal import Decimal
@@ -6,19 +6,21 @@ from pathlib import Path
 
 from quant_core.model import Bar, digest
 
-from .market_summary_view import project_closed_price_history
+from .market_summary_view import HISTORY_FRAME_MS, project_closed_price_history
 
 NAME = "public_history_4h.json"
 
 
-def make_projection(card, market):
+def make_projection(card, market, *, frame="4h"):
+    if frame not in HISTORY_FRAME_MS:
+        return None
     receipt = card["evaluation_receipt"]
     cutoff, published = receipt["bar_cutoff_venue_ms"], receipt["source_published_venue_ms"]
     if (market.source.get("source_publication_sha256") != receipt["source_publication_sha256"]
             or market.cutoff_ms != cutoff or market.evaluated_ms != published):
         return None
-    bars = tuple(b for b in market.bars.get("4h", ()) if b.end_ms <= cutoff)[-32:]
-    if project_closed_price_history(bars, cutoff_ms=cutoff, published_ms=published, max_bars=32) is None:
+    bars = tuple(b for b in market.bars.get(frame, ()) if b.end_ms <= cutoff)[-32:]
+    if project_closed_price_history(bars, cutoff_ms=cutoff, published_ms=published, max_bars=32, frame=frame) is None:
         return None
     data = {
         "card_id": card["card_id"], "symbol": card["symbol"],
@@ -31,18 +33,24 @@ def make_projection(card, market):
             "finality": b.source["finality"],
         } for b in bars],
     }
+    if frame != "4h":
+        data["frame"] = frame
     return {"data": data, "sha256": digest(data)}
 
 
-def read_projected_bars(path, card):
+def read_projected_bars(path, card, *, frame="4h"):
+    if frame not in HISTORY_FRAME_MS:
+        return ()
     try:
         path = Path(path)
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 262144:
             return ()
         entry = json.loads(path.read_text())[card["symbol"]]
+        if frame != "4h":
+            entry = entry["frames"][frame]
         data = entry["data"]
         r = card["evaluation_receipt"]
-        if (entry["sha256"] != digest(data)
+        if (data.get("frame", "4h") != frame or entry["sha256"] != digest(data)
                 or (data["card_id"], data["symbol"], data["publication"], data["scan"],
                     data["cutoff"], data["published"]) !=
                 (card["card_id"], card["symbol"], r["source_publication_sha256"],
@@ -56,6 +64,6 @@ def read_projected_bars(path, card):
         if any(b.end_ms > data["cutoff"] for b in bars):
             return ()
         return bars if project_closed_price_history(
-            bars, cutoff_ms=data["cutoff"], published_ms=data["published"], max_bars=32) else ()
+            bars, cutoff_ms=data["cutoff"], published_ms=data["published"], max_bars=32, frame=frame) else ()
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
         return ()

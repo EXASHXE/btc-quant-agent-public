@@ -65,7 +65,11 @@ def _time(stamp, *, date=True):
     return datetime.fromtimestamp(stamp // 1000, UTC8).strftime("%m/%d %H:%M" if date else "%H:%M")
 
 
-def _history_chart_details(history):
+def _history_frame_label(frame):
+    return "15m" if frame == "15m" else frame.upper()
+
+
+def _history_chart_details(history, *, frame="4h"):
     """Keep every real close; render readable native time anchors outside the crowded axis."""
     points = history.points
     anchors = (points[0], points[(len(points) - 1) // 2], points[-1])
@@ -75,7 +79,7 @@ def _history_chart_details(history):
     ), align=(2,))
     timeline["columns"][1]["elements"][0]["text_align"] = "center"
     return [
-        v6.caption("4H 收盘价走势 · UTC+8", icon="market"),
+        v6.caption(f"{_history_frame_label(frame)} 收盘价走势 · UTC+8", icon="market"),
         chart({
             "type": "line",
             "data": {"values": [
@@ -900,7 +904,8 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
 
 
 def render_inspection(view, card, *, action=None, summary_row=None, history=None, notice=None,
-                      ai_state="UNKNOWN", review=None):
+                      ai_state="UNKNOWN", review=None, history_frames=None, history_tf="4h",
+                      history_expanded=False):
     daily, h4, geometry, screen = _structure(card)
     market = view.market_state
     stamp = view.source_as_of_ms or view.evaluated_ms
@@ -930,12 +935,17 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
     chart_details = []
     if summary_row and summary_row.change_4h_available and summary_row.change_4h_pct is not None:
         body.append(v6.caption("4H 已收盘涨跌 · " + _t(summary_row.change_4h_pct), icon="activity"))
-    if history is not None and history.points and history.published_ms == view.source_as_of_ms and history.cutoff_ms == cutoff:
-        chart_details = _history_chart_details(history)
+    selected_history = history if history_tf == "4h" else (history_frames or {}).get(history_tf)
+    if (selected_history is not None and selected_history.points
+            and selected_history.published_ms == view.source_as_of_ms and selected_history.cutoff_ms == cutoff):
+        chart_details = _history_chart_details(selected_history, frame=history_tf)
         history_evidence = ("4H 成交K线收盘（UTC 毫秒 / USDT） "
-                            + " · ".join(f"{end} / {_raw(close)}" for end, close in history.points),)
-    else:
+                            + " · ".join(f"{end} / {_raw(close)}" for end, close in selected_history.points),)
+        history_evidence = tuple(line.replace("4H", _history_frame_label(history_tf), 1) for line in history_evidence)
+    elif history_frames is None:
         body.append(v6.caption("4H 收盘走势待补 · 当前发布缺少连续历史行情", icon="market"))
+    else:
+        chart_details = [v6.caption(f"{_history_frame_label(history_tf)} 暂无同一发布的连续已收盘行情")]
     frames = (
         ("1D", daily), ("4H", " · ".join(x for x in (_regime_label(h4), geometry) if x) or None),
         ("1H", "待 4H 定向后筛形态" if screen == SIGNAL["REGIME_NOT_DIRECTIONAL"] else screen),
@@ -999,7 +1009,14 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
     if chart_details:
         if simulation:
             chart_details.insert(0, ui.caption("成交K线 · 模拟验收"))
-        body.append(v6.panel("4H 收盘走势", "price_history", *chart_details, icon="market"))
+        if history_frames is not None and action is not None and not simulation:
+            chart_details.insert(0, _actions(*(_button(
+                _history_frame_label(frame), action("history_tf", history_tf=frame), primary=frame == history_tf,
+            ) for frame in ("4h", "1h", "15m"))))
+        panel = v6.panel("收盘走势" if history_frames is not None else "4H 收盘走势",
+                         "price_history", *chart_details, icon="market")
+        panel["expanded"] = bool(history_expanded)
+        body.append(panel)
     body.append(v6.panel("AI 深度研判", "inspection_ai", ai_details, icon="ai"))
     age = quote_observation.get("age_ms")
     if type(age) is int and age >= 0 and bid and ask:
