@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import re
 from collections.abc import Callable, Mapping
 
@@ -22,6 +23,8 @@ from .feishu_interaction import (
     FeishuGatewayIngress,
 )
 from .hermes_adapter import OPEN_ID, authorize
+
+LOG = logging.getLogger("quant.feishu.unified")
 
 ENVIRONMENT_IDS = frozenset({"sandbox", "production"})
 CLIENT05_CARD_FORMAT = "CLIENT05_SOL_V52"
@@ -163,7 +166,8 @@ class EnvironmentFeishuGatewayIngress(FeishuGatewayIngress):
         """Normalize only the SDK-authenticated Sandbox event timestamp.
 
         Keep the original body for gateway HMAC, audience and replay checks.
-        Accept epoch seconds or milliseconds, including JSON integer encodings.
+        Accept Feishu card callback epoch microseconds and compatible seconds or
+        milliseconds, including JSON integer encodings.
         Allow at most five seconds of provider clock lead, never extend old-event TTL.
         """
         document = json_body(body)
@@ -171,11 +175,17 @@ class EnvironmentFeishuGatewayIngress(FeishuGatewayIngress):
         stamp = header.get("create_time")
         if type(stamp) is int:
             stamp = str(stamp)
-        if type(stamp) is not str or re.fullmatch(r"[1-9][0-9]{9}(?:[0-9]{3})?", stamp) is None:
+        if type(stamp) is not str or re.fullmatch(r"[1-9][0-9]{9}(?:[0-9]{3}){0,2}", stamp) is None:
+            LOG.warning("callback_timestamp_invalid type=%s length=%s",
+                        type(stamp).__name__, len(stamp) if isinstance(stamp, str) else None)
             raise BridgeError("FEISHU_UNIFIED_EVENT_TIME_FORMAT")
-        stamp_ms = int(stamp) * (1000 if len(stamp) == 10 else 1)
+        digits = len(stamp)
+        # Card callbacks use microseconds; ordinary message events use milliseconds.
+        stamp_ms = int(stamp) // 1000 if digits == 16 else int(stamp) * (1000 if digits == 10 else 1)
         if not -5000 <= now - stamp_ms <= GATEWAY_WINDOW_MS:
+            LOG.warning("callback_timestamp_outside_window digits=%d", digits)
             raise BridgeError("FEISHU_UNIFIED_EVENT_TIME_WINDOW")
+        LOG.info("callback_timestamp_normalized digits=%d", digits)
         header["create_time"] = str(stamp_ms)
         return self._event(encode(document).encode(), max(now, stamp_ms))
 

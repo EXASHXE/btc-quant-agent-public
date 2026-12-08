@@ -301,6 +301,8 @@ def test_pairing_expired_challenge(monkeypatch):
 
 @pytest.mark.parametrize("stamp", [
     str(NOW), NOW, str(NOW // 1000), NOW // 1000,
+    str(NOW * 1000 + 987), NOW * 1000 + 123,
+    str((NOW + 5000) * 1000), str((NOW - 300000) * 1000),
     str(NOW + 5000), str(NOW - 300000),
 ])
 def test_sdk_timestamp_encodings_and_bounded_clock_skew(callbacks, stamp):
@@ -317,6 +319,9 @@ def test_sdk_timestamp_encodings_and_bounded_clock_skew(callbacks, stamp):
     (None, "FORMAT"), (True, "FORMAT"), (1.5, "FORMAT"),
     ("+1796710000000", "FORMAT"), ("17967100000", "FORMAT"),
     (str(NOW + 5001), "WINDOW"), (str(NOW - 300001), "WINDOW"),
+    (str((NOW + 5001) * 1000), "WINDOW"),
+    (str((NOW - 300001) * 1000), "WINDOW"),
+    (str(NOW * 1000000), "FORMAT"),
 ])
 def test_sdk_timestamp_rejects_invalid_or_outside_window(callbacks, stamp, reason):
     router, _, doc, _ = callbacks
