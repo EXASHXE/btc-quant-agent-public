@@ -152,6 +152,24 @@ def test_actual_renderer_long_short_watch_and_overview(resources):
     _export("client06a_custom_NON_SENDABLE.json", cases)
 
 
+def test_overview_hype_direction_has_wider_symbol_column(resources):
+    market = _overview_cards(mixed=True)
+    overview = _overview(market, mixed=True)
+    rows = tuple(replace(row, disposition="WATCH", direction="SHORT") if row.symbol == "HYPEUSDT"
+                 else row for row in overview.rows)
+    rendered = render_overview(replace(overview, rows=rows))
+    for node in rendered["body"]["elements"]:
+        if node.get("tag") != "column_set":
+            continue
+        columns = node["columns"]
+        if len(columns) == 3 and columns[0]["elements"][0].get("content") == "**HYPE** 做空":
+            assert [column["weight"] for column in columns] == [5, 4, 4]
+            assert columns[0]["elements"][0]["icon"] == {"tag": "custom_icon", "img_key": SHORT_KEY}
+            break
+    else:
+        pytest.fail("HYPE directional overview row missing")
+
+
 def test_hype_short_header_keeps_direction_in_native_tag(resources):
     source = _illustration("SHORT")
     source["symbol"] = "HYPEUSDT"

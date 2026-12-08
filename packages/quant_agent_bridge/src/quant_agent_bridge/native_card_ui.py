@@ -189,15 +189,15 @@ def header(title, subtitle=None, *, template="blue", icon=None, status=None, tag
     if icon:
         result["icon"] = semantic_icon(icon) if isinstance(icon, str) else icon
     tag_items = []
-    for role, label in tags:
-        if role not in _TAG_COLORS or not isinstance(label, str) or not label:
-            raise ValueError("invalid native header tag")
+    if status:
+        role, label = status
         tag_items.append(
             {"tag": "text_tag", "text": {"tag": "plain_text", "content": label},
              "color": _TAG_COLORS[role]}
         )
-    if status:
-        role, label = status
+    for role, label in tags:
+        if role not in _TAG_COLORS or not isinstance(label, str) or not label:
+            raise ValueError("invalid native header tag")
         tag_items.append(
             {"tag": "text_tag", "text": {"tag": "plain_text", "content": label},
              "color": _TAG_COLORS[role]}

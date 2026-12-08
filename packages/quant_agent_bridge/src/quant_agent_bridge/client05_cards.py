@@ -270,7 +270,7 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
         body.append(ui.caption(ui.colored("币种 / 状态 · 现价 / 费率", "secondary")))
     else:
         body.append(ui.row(*(ui.colored(label, "secondary") for label in ("币种", "现价", "状态")),
-                           weights=(3, 4, 4), align=(1, 2)))
+                           weights=(5, 4, 4), align=(1, 2)))
 
     uncovered = {}
     symbol_secondary_lines = []
@@ -307,7 +307,7 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
             body.append(ui.caption(label))
         else:
             line = ui.row(symbol_label, f"**{price}**" if price else "—", _state(item.disposition),
-                          weights=(3, 4, 4), align=(1, 2))
+                          weights=(5, 4, 4), align=(1, 2))
             if icon:
                 line["columns"][0]["elements"][0]["icon"] = icon
             body.append(line)
