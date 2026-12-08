@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import socket
 import stat
@@ -16,6 +17,7 @@ CALLBACK_TIMEOUT = 1.5
 SOCKET_VARIABLE = "QUANT_FEISHU_UNIFIED_SOCKET"
 EXPIRY = struct.Struct("!Q")
 PEER = struct.Struct("3i")
+LOG = logging.getLogger("hermes.feishu.quant_callback")
 
 
 def _reserved_name(name):
@@ -151,15 +153,21 @@ def forward_card_action(data, *, app_id, connection_mode, response_type):
     """Called exclusively for reserved actions, including when the local route is off."""
     started = time.monotonic_ns()
     endpoint = os.environ.get(SOCKET_VARIABLE)
-    if endpoint and connection_mode == "websocket":
+    if not endpoint:
+        LOG.warning("callback_forward_unavailable reason=socket_not_configured")
+    elif connection_mode != "websocket":
+        LOG.warning("callback_forward_unavailable reason=connection_mode")
+    else:
         try:
             if not app_id or data.header.app_id != app_id:
+                LOG.warning("callback_forward_unavailable reason=app_identity_mismatch")
                 raise ValueError("FEISHU_UNIFIED_APP")
             result = request(
                 Path(endpoint), callback_body(data),
                 deadline=started + int(CALLBACK_TIMEOUT * 1_000_000_000),
             )
+            LOG.info("callback_forwarded result=provider_response")
             return response_type(result)
-        except (AttributeError, OSError, ValueError, TypeError, RecursionError):
-            pass
+        except (AttributeError, OSError, ValueError, TypeError, RecursionError) as exc:
+            LOG.warning("callback_forward_unavailable reason=%s", type(exc).__name__)
     return response_type(failure_response())

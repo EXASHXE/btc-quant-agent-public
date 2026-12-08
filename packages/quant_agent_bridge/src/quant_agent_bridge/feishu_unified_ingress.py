@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import socket
@@ -106,9 +107,17 @@ def serve_connection(connection, router):
             raise ValueError("FEISHU_UNIFIED_PACKET_INVALID")
         deadline = min(deadline, EXPIRY.unpack_from(packet)[0])
         body = packet[EXPIRY.size:]
-        validate_callback(body)
+        doc = validate_callback(body)
         set_deadline(connection, deadline)
-        response = response_bytes(router.handle(body))
+        result = router.handle(body)
+        response = response_bytes(result)
+        event_hash = hashlib.sha256(doc["header"]["event_id"].encode()).hexdigest()[:16]
+        value = doc["event"]["action"]["value"]
+        # Only successful application responses; IDs and signed payloads stay out of logs.
+        from .client05_interaction import ACTIONS
+        surface, action = value["surface"], value["action"]
+        if surface in ACTIONS and action in ACTIONS[surface]:
+            LOG.info("callback_handled event=%s surface=%s action=%s result=%s", event_hash, surface, action, "card" if "card" in result else "toast")
     except (BridgeError, ValueError):
         LOG.warning("callback_rejected")
         response = response_bytes(failure_response())

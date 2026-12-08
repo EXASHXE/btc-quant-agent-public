@@ -41,6 +41,7 @@ class SandboxFeishuSender(FeishuSender):
 
         def sandbox_render(*render_args, **render_kwargs):
             render_kwargs["center"] = True
+            render_kwargs["notice"] = "Sandbox · 交互验收 · 独立状态 · 行情快照只读"
             return original_render(*render_args, **render_kwargs)
 
         with patch.object(client05_interaction, "bind_actions", sandbox_bind), \
@@ -80,7 +81,7 @@ def main(argv=None):
     config_path = absolute_path(str(args.config))
     config_raw = protected_file(config_path, root_owned=True)
     config = json_body(config_raw)
-    if config.get("schema") != "QUANT_FEISHU_DUAL_ENV_RELAY_V1" or config.get("enabled") is not True:
+    if config.get("schema") not in {"QUANT_FEISHU_DUAL_ENV_RELAY_V1", "QUANT_FEISHU_UNIFIED_INGRESS_V1"} or config.get("enabled") is not True:
         print("SANDBOX_RELAY_DEFAULT_OFF")
         return 2
     env = config["environments"]["sandbox"]
@@ -102,7 +103,8 @@ def main(argv=None):
     feishu_path = absolute_path(str(args.feishu_config))
     feishu_raw = protected_file(feishu_path, root_owned=True)
     feishu = json_body(feishu_raw)
-    if feishu.get("receive_id_type") != "chat_id" or feishu.get("receive_id") != env["home_chat_id"]:
+    if (feishu.get("receive_id_type") != "chat_id" or feishu.get("receive_id") != env["home_chat_id"]
+            or (config.get("schema") == "QUANT_FEISHU_UNIFIED_INGRESS_V1" and feishu.get("app_id") != config.get("app_id"))):
         print("SANDBOX_DESTINATION_MISMATCH")
         return 2
 
@@ -118,7 +120,7 @@ def main(argv=None):
         symbol=view.configured_symbols[0], environment_id="sandbox",
         expected_chat_id=env["home_chat_id"],
     )
-    rendered = render_overview(view, action=binder, center=True)
+    rendered = render_overview(view, action=binder, center=True, notice="Sandbox · 交互验收 · 独立状态 · 行情快照只读")
     evidence = state / "outbox" / "sandbox-overview-preview.json"
     evidence.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     evidence.write_text(json.dumps(rendered, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

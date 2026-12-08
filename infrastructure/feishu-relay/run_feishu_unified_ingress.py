@@ -23,6 +23,7 @@ LOG = logging.getLogger("quant.feishu.unified")
 
 
 def main(argv=None):
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--config", required=True)
     parser.add_argument("--socket", required=True)
@@ -81,8 +82,8 @@ def main(argv=None):
         )
         serve(Path(args.socket), router)
         return 0
-    except (BridgeError, ValueError, OSError, sqlite3.Error):
-        LOG.error("FEISHU_UNIFIED_STARTUP_BLOCKED")
+    except (BridgeError, ValueError, OSError, sqlite3.Error) as exc:
+        LOG.error("FEISHU_UNIFIED_STARTUP_BLOCKED reason=%s", exc.code if isinstance(exc, BridgeError) else type(exc).__name__)
         return 2
 
 
