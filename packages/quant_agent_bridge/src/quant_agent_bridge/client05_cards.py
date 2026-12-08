@@ -1033,6 +1033,7 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
         if history_frames is not None and action is not None and not simulation:
             chart_details.insert(0, _actions(*(_button(
                 _history_frame_label(frame), action("history_tf", history_tf=frame), primary=frame == history_tf,
+                size="tiny",
             ) for frame in ("4h", "1h", "15m"))))
         panel = v6.panel("收盘走势" if history_frames is not None else "4H 收盘走势",
                          "price_history", *chart_details, icon="market")

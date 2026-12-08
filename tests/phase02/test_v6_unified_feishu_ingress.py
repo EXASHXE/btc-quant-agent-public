@@ -407,6 +407,8 @@ def test_v62_signed_history_switch_stays_in_inspection(callbacks):
         panel = next(x for x in card["body"]["elements"] if x.get("element_id") == "price_history")
         buttons = [x for x in _payloads(panel) if x.get("tag") == "button"]
         assert len(buttons) == 3
+        assert all(b["size"] == "tiny" and b["width"] == "fill" for b in buttons)
+        assert sum(b["type"] == "primary_filled" for b in buttons) == 1
         value = next(b["behaviors"][0]["value"] for b in buttons
                      if b["behaviors"][0]["value"]["history_tf"] == frame)
         assert value["symbol"] == symbol and value["surface"] == "inspection"
@@ -496,3 +498,14 @@ def test_v64_refresh_and_switch_share_public_capture(callbacks):
     assert len(calls) == 2
     overview = click(_buttons(inspection)["overview"], "_return")
     assert len(calls) == 2
+
+
+def test_v66_event_age_telemetry_normalizes_units():
+    from quant_agent_bridge.feishu_unified_ingress import _event_age_ms
+
+    for stamp in (str(NOW), NOW, str(NOW * 1000 + 987), NOW * 1000 + 123):
+        assert _event_age_ms(stamp, NOW + 123) == 123
+    for stamp in (str(NOW // 1000), NOW // 1000):
+        assert _event_age_ms(stamp, NOW + 123) == NOW % 1000 + 123
+    assert _event_age_ms("invalid", NOW) is None
+    assert _event_age_ms(True, NOW) is None

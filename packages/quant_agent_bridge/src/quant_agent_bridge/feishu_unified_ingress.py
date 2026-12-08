@@ -114,6 +114,17 @@ def local_listener(path):
                     path.unlink()
 
 
+def _event_age_ms(stamp, received_ms):
+    """Normalize accepted SDK timestamp units for telemetry only."""
+    if type(stamp) is int:
+        stamp = str(stamp)
+    if type(stamp) is not str or re.fullmatch(r"[1-9][0-9]{9}(?:[0-9]{3}){0,2}", stamp) is None:
+        return None
+    digits = len(stamp)
+    stamp_ms = int(stamp) // 1000 if digits == 16 else int(stamp) * (1000 if digits == 10 else 1)
+    return received_ms - stamp_ms
+
+
 def serve_connection(connection, router):
     started_ns = time.monotonic_ns()
     server_deadline = started_ns + int(CALLBACK_TIMEOUT * 1_000_000_000)
@@ -149,7 +160,7 @@ def serve_connection(connection, router):
                 action,
                 "card" if "card" in result else "toast",
                 (time.monotonic_ns() - started_ns) / 1_000_000,
-                received_ms - int(doc["header"]["create_time"]),
+                _event_age_ms(doc["header"]["create_time"], received_ms),
             )
     except (BridgeError, ValueError) as exc:
         reason = exc.code if isinstance(exc, BridgeError) else type(exc).__name__
