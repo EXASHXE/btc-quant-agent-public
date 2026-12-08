@@ -44,8 +44,10 @@ class SandboxFeishuSender(FeishuSender):
             render_kwargs["notice"] = "Sandbox · 交互验收 · 独立状态 · 行情快照只读"
             return original_render(*render_args, **render_kwargs)
 
-        with patch.object(client05_interaction, "bind_actions", sandbox_bind), \
-             patch.object(client05_cards, "render_overview", sandbox_render):
+        with (
+            patch.object(client05_interaction, "bind_actions", sandbox_bind),
+            patch.object(client05_cards, "render_overview", sandbox_render),
+        ):
             return super().send_market_summary(*args, **kwargs)
 
 
@@ -53,7 +55,12 @@ def _read_secret(path: Path) -> bytes:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) not in (0o400, 0o600) or info.st_nlink != 1:
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != 0
+            or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)
+            or info.st_nlink != 1
+        ):
             raise BridgeError("SANDBOX_CREDENTIAL_INVALID")
         data = os.read(fd, 4097)
         if len(data) != info.st_size or len(data) != 32:
@@ -63,11 +70,24 @@ def _read_secret(path: Path) -> bytes:
         os.close(fd)
 
 
+def provider_acknowledged(outcome: dict) -> bool:
+    """Accept only a terminal provider-ACK result with its provider message ID."""
+    return (
+        type(outcome) is dict
+        and outcome.get("status") in {"SENT", "ALREADY_SENT"}
+        and outcome.get("delivery_status") == "SENT"
+        and isinstance(outcome.get("message_id"), str)
+        and bool(outcome["message_id"])
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--feishu-config", type=Path, default=Path("/root/.quant-v080/feishu.json"))
-    parser.add_argument("--credentials-dir", type=Path, default=Path("/root/.quant-v6-sandbox/credentials"))
+    parser.add_argument(
+        "--credentials-dir", type=Path, default=Path("/root/.quant-v6-sandbox/credentials")
+    )
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--send", action="store_true")
     args = parser.parse_args(argv)
@@ -81,11 +101,18 @@ def main(argv=None):
     config_path = absolute_path(str(args.config))
     config_raw = protected_file(config_path, root_owned=True)
     config = json_body(config_raw)
-    if config.get("schema") not in {"QUANT_FEISHU_DUAL_ENV_RELAY_V1", "QUANT_FEISHU_UNIFIED_INGRESS_V1"} or config.get("enabled") is not True:
+    if (
+        config.get("schema")
+        not in {"QUANT_FEISHU_DUAL_ENV_RELAY_V1", "QUANT_FEISHU_UNIFIED_INGRESS_V1"}
+        or config.get("enabled") is not True
+    ):
         print("SANDBOX_RELAY_DEFAULT_OFF")
         return 2
     env = config["environments"]["sandbox"]
-    if env.get("enabled") is not True or config["environments"]["production"].get("enabled") is not False:
+    if (
+        env.get("enabled") is not True
+        or config["environments"]["production"].get("enabled") is not False
+    ):
         print("SANDBOX_ENVIRONMENT_NOT_ISOLATED")
         return 2
 
@@ -103,39 +130,62 @@ def main(argv=None):
     feishu_path = absolute_path(str(args.feishu_config))
     feishu_raw = protected_file(feishu_path, root_owned=True)
     feishu = json_body(feishu_raw)
-    if (feishu.get("receive_id_type") != "chat_id" or feishu.get("receive_id") != env["home_chat_id"]
-            or (config.get("schema") == "QUANT_FEISHU_UNIFIED_INGRESS_V1" and feishu.get("app_id") != config.get("app_id"))):
+    if (
+        feishu.get("receive_id_type") != "chat_id"
+        or feishu.get("receive_id") != env["home_chat_id"]
+        or (
+            config.get("schema") == "QUANT_FEISHU_UNIFIED_INGRESS_V1"
+            and feishu.get("app_id") != config.get("app_id")
+        )
+    ):
         print("SANDBOX_DESTINATION_MISMATCH")
         return 2
 
     source = product_facade(source_state)
-    facade = SimpleNamespace(state=state, latest_cards=source.latest_cards, card_detail=source.card_detail,
-                              episode_history=source.episode_history)
+    facade = SimpleNamespace(
+        state=state,
+        latest_cards=source.latest_cards,
+        card_detail=source.card_detail,
+        episode_history=source.episode_history,
+    )
     capture_context = SimpleNamespace(facade=facade, market_context=source.market_context)
     captured = capture_latest(capture_context)
     view = captured.view
     binder = bind_actions(
-        "overview", overview_binding(view), chat_id=env["home_chat_id"],
-        sender_open_id=env["recipient_open_id"], signing_key=action_key,
-        symbol=view.configured_symbols[0], environment_id="sandbox",
+        "overview",
+        overview_binding(view),
+        chat_id=env["home_chat_id"],
+        sender_open_id=env["recipient_open_id"],
+        signing_key=action_key,
+        symbol=view.configured_symbols[0],
+        environment_id="sandbox",
         expected_chat_id=env["home_chat_id"],
     )
-    rendered = render_overview(view, action=binder, center=True, notice="Sandbox · 交互验收 · 独立状态 · 行情快照只读")
+    rendered = render_overview(
+        view, action=binder, center=True, notice="Sandbox · 交互验收 · 独立状态 · 行情快照只读"
+    )
     evidence = state / "outbox" / "sandbox-overview-preview.json"
     evidence.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    evidence.write_text(json.dumps(rendered, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    evidence.write_text(
+        json.dumps(rendered, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8"
+    )
     os.chmod(evidence, 0o600)
 
     if args.preview:
-        print(json.dumps({
-            "status": "PREVIEW_READY",
-            "environment": "sandbox",
-            "card_sha256": hashlib.sha256(evidence.read_bytes()).hexdigest(),
-            "button_count": sum(1 for _ in _buttons(rendered)),
-            "preview_path": str(evidence),
-            "production_enabled": False,
-            "trade_mode": "DISABLED",
-        }, sort_keys=True))
+        print(
+            json.dumps(
+                {
+                    "status": "PREVIEW_READY",
+                    "environment": "sandbox",
+                    "card_sha256": hashlib.sha256(evidence.read_bytes()).hexdigest(),
+                    "button_count": sum(1 for _ in _buttons(rendered)),
+                    "preview_path": str(evidence),
+                    "production_enabled": False,
+                    "trade_mode": "DISABLED",
+                },
+                sort_keys=True,
+            )
+        )
         return 0
 
     config_sha = hashlib.sha256(config_raw).hexdigest()
@@ -145,9 +195,12 @@ def main(argv=None):
     def authorized():
         try:
             return (
-                hashlib.sha256(protected_file(config_path, root_owned=True)).hexdigest() == config_sha
-                and hashlib.sha256(protected_file(policy_path, root_owned=True)).hexdigest() == policy_sha
-                and hashlib.sha256(protected_file(feishu_path, root_owned=True)).hexdigest() == feishu_sha
+                hashlib.sha256(protected_file(config_path, root_owned=True)).hexdigest()
+                == config_sha
+                and hashlib.sha256(protected_file(policy_path, root_owned=True)).hexdigest()
+                == policy_sha
+                and hashlib.sha256(protected_file(feishu_path, root_owned=True)).hexdigest()
+                == feishu_sha
             )
         except (OSError, ValueError):
             return False
@@ -172,16 +225,27 @@ def main(argv=None):
         deadline_ms=view.tick_ms + 4 * 60 * 60 * 1000,
     )
     message_id = outcome.get("message_id")
-    print(json.dumps({
-        "status": outcome.get("status"),
-        "environment": "sandbox",
-        "message_id_sha256": hashlib.sha256(message_id.encode()).hexdigest() if isinstance(message_id, str) else None,
-        "trade_mode": "DISABLED",
-        "native_card_patch": False,
-        "hermes_ai": False,
-        "production_enabled": False,
-    }, sort_keys=True))
-    return 0 if outcome.get("status") in {"PROVIDER_ACK", "ALREADY_SENT"} else 2
+    delivery_status = outcome.get("delivery_status")
+    provider_ack = provider_acknowledged(outcome)
+    print(
+        json.dumps(
+            {
+                "status": outcome.get("status"),
+                "delivery_status": delivery_status,
+                "provider_ack": provider_ack,
+                "environment": "sandbox",
+                "message_id_sha256": hashlib.sha256(message_id.encode()).hexdigest()
+                if isinstance(message_id, str)
+                else None,
+                "trade_mode": "DISABLED",
+                "native_card_patch": False,
+                "hermes_ai": False,
+                "production_enabled": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0 if provider_ack else 2
 
 
 def _buttons(card):
