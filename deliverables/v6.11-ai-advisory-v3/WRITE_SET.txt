@@ -1,0 +1,16 @@
+A	infrastructure/feishu-relay/AI_ADVISORY_V3_RELEASE.md
+A	infrastructure/feishu-relay/advisory-v3.example.json
+M	infrastructure/feishu-relay/run_feishu_production_gateway.py
+M	packages/quant_agent_bridge/hermes_assets/skills/quant-advisory/SKILL.md
+M	packages/quant_agent_bridge/hermes_assets/skills/quant-advisory/references/contract.json
+M	packages/quant_agent_bridge/hermes_assets/skills/quant-advisory/references/evidence.md
+M	packages/quant_agent_bridge/hermes_assets/skills/quant-advisory/references/output-contract.md
+A	packages/quant_agent_bridge/src/quant_agent_bridge/advisory_v3.py
+M	packages/quant_agent_bridge/src/quant_agent_bridge/ai_workspace.py
+M	packages/quant_agent_bridge/src/quant_agent_bridge/client05_cards.py
+M	packages/quant_agent_bridge/src/quant_agent_bridge/client05_interaction.py
+M	packages/quant_agent_bridge/src/quant_agent_bridge/feishu_sender.py
+M	packages/quant_agent_bridge/src/quant_agent_bridge/hermes_runs_client.py
+M	packages/quant_agent_bridge/src/quant_agent_bridge/outbox.py
+A	tests/phase02/test_v611_advisory_v3.py
+M	tests/phase02/test_v611_production_route.py
