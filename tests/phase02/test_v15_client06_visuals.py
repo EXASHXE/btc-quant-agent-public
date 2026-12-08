@@ -323,6 +323,7 @@ def test_v610_highlights_theme_and_trend_icon_contract(monkeypatch):
         assert chip["elements"][0]["icon"]["tag"] == "custom_icon"
         step = v6.timeframe_step("4H", "结构", None, role, icon)
         assert step["columns"][0]["elements"][0]["icon"]["tag"] == "custom_icon"
+    assert ui._PALETTE["neutral"][1:] == ("rgba(246,248,250,1)", "rgba(45,47,51,1)")
     for role in ("primary", "secondary", "gain", "stop", "short", "warn", "ai"):
         for theme in (1, 2):
             a, b = sorted((_luminance(ui._PALETTE[role][theme]), _luminance(ui._PALETTE["neutral"][theme])))

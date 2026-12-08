@@ -150,26 +150,26 @@ def _opportunity_chart_details(view, history, *, frame):
     entry = (f"{_price(low)}–{_price(high)}" if entry_band else _price(low or high or view.entry_reference))
     mark_label = {"MARK_PRICE": "标记价", "QUOTE_MID": "报价中值", "QUOTE_BID": "买一价"}.get(
         view.market_state.price_source, "快照价")
-    # Plot labels carry identity only; exact prices live in an aligned legend.
-    legend_rows = []
+    # B2: two cohesive neutral surfaces, not separate tiles with nested backgrounds.
+    risk_rows = [v6.section("入场与风险", "guard", role="secondary")]
     if entry:
-        legend_rows.append(ui.row(ui.colored("■ 入场带", "primary"), f"**{entry}**",
-                                  weights=(1, 3), align=(1,)))
-    risk = [v6.fact_chip("止损", _price(view.hard_stop) or "缺失", "stop", stacked=True)]
+        risk_rows.append(ui.row(ui.colored("入场带", "primary"), f"**{entry}**",
+                                weights=(1, 3), align=(1,)))
+    risk_rows.append(v6.divider())
+    risk = [_fact("止损", ui.colored(f"**{_price(view.hard_stop) or '缺失'}**", "stop"))]
     if _price(view.market_state.mark_price):
-        risk.append(v6.fact_chip(mark_label, _price(view.market_state.mark_price), "secondary", stacked=True))
-    legend_rows.extend(v6.chip_rows(risk))
+        risk.append(_fact(mark_label, f"**{_price(view.market_state.mark_price)}**"))
+    risk_rows.append(ui.row(*risk))
+    details.append(v6.highlight_group(*risk_rows))
     targets = [(label, price) for label, price, role in named if role == "reward"]
     targets.sort(key=lambda item: (int(item[0][2:]) if item[0].startswith("TP") and item[0][2:].isdigit() else 999, item[0]))
     if targets:
-        legend_rows.append(v6.section("目标价位", "target", role="gain"))
-        chips = [v6.fact_chip(label, _price(price), "gain", stacked=True) for label, price in targets]
-        # Two-line compact three-column legend for normal prices; long values get two columns.
-        if len(chips) <= 3 and all(len(_price(price)) <= 11 for _, price in targets):
-            legend_rows.append(v6.metrics(*chips))
-        else:
-            legend_rows.extend(v6.chip_rows(chips))
-    details.extend(legend_rows)
+        target_rows = [v6.section("止盈目标", "target", role="gain")]
+        cells = [ui.colored(label, "secondary") + HARD_BREAK + ui.colored(f"**{_price(price)}**", "gain")
+                 for label, price in targets]
+        width = 3 if len(cells) <= 3 and all(len(_price(price)) <= 11 for _, price in targets) else 2
+        target_rows.extend(ui.row(*cells[i:i + width]) for i in range(0, len(cells), width))
+        details.append(v6.highlight_group(*target_rows))
     return details
 
 
