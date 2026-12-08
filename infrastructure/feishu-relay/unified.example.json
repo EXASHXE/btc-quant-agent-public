@@ -1,0 +1,21 @@
+{
+  "schema": "QUANT_FEISHU_UNIFIED_INGRESS_V1",
+  "enabled": false,
+  "app_id": "cli_REPLACE_WITH_APPROVED_APP_ID",
+  "environments": {
+    "sandbox": {
+      "enabled": false,
+      "state": "/var/lib/quant-feishu-unified",
+      "source_market_state": "/var/lib/quant-feishu-unified-market-snapshot",
+      "pairing_policy": "/etc/quant-feishu-unified/paired-owner.json",
+      "home_chat_id": "oc_REPLACE_WITH_VERIFIED_P2P_CHAT",
+      "recipient_open_id": "ou_REPLACE_WITH_VERIFIED_OPERATOR",
+      "enable_client05": true,
+      "enable_client07_workspace": true,
+      "enable_v6_terminal": true,
+      "enable_unified_callbacks": false,
+      "layer2": {"enabled": false}
+    },
+    "production": {"enabled": false}
+  }
+}

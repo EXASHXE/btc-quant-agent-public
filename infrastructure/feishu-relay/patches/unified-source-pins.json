@@ -1,0 +1,31 @@
+{
+  "hermes_commit": "8fc0374447313e276f6b9a2764bfc750190c966a",
+  "lark_oapi_version": "1.7.5",
+  "hermes": {
+    "patch": "hermes-8fc0374447-unified-card-callback.patch",
+    "file": "plugins/platforms/feishu/adapter.py",
+    "patched_sha256": "fbb52630a202d0d68aab808f658f4a88f6e04d46b9afb7aab1e67804b0b4ba94",
+    "source_sha256": {
+      "plugins/platforms/feishu/adapter.py": "4cdc17f0b940d6e3a4d20a451e51b82cbac275b87f8d782f846ad62bafa6388d",
+      "plugins/platforms/feishu/adapter_choice_cards.py": "12ef993d154a91f01383fc05119c9465b15988483bce4bb85c81831ecc11599a",
+      "plugins/platforms/feishu/adapter_synthetic_events.py": "91f1c36c572dea9c60fe96cdfe415277e5555d96d5f10cfddf3165cce4cafb1f",
+      "plugins/platforms/feishu/cards/__init__.py": "4e4ea1f14f27a04d63e678041ed549b1a43ba66c581341bbe8c121d44c5e0fb9",
+      "plugins/platforms/feishu/cards/authz.py": "aaa606ce87743ef3505d09788e0aca0f24c36f5fc5361768e044e95f07c30feb",
+      "gateway/approval_actor.py": "cd38d4e98fb287dffab38f2bca2d41dd4f537816c1842a45b937c38f53d373a6",
+      "hermes_bootstrap.py": "b981efa561fc3bede29dc66b91d302dc6ffafbc2a4b84892712fde9c7a9103cb",
+      "pm/environments.py": "9cbcc0583da807d71e877790fac5d6bd995136a05cd6c6f41d97c1cf4e84c828"
+    }
+  },
+  "sdk": {
+    "patch": "lark-oapi-1.7.5-card-frame.patch",
+    "file": "lark_oapi/ws/client.py",
+    "patched_sha256": "7db10284c201429c778621475859f460670e6d80bb707253518988a56ab35dd4",
+    "source_sha256": {
+      "lark_oapi/ws/client.py": "ce05f37d012929721b6484e419340c2ae9ab707510e2cb414123984816df1614",
+      "lark_oapi/event/dispatcher_handler.py": "98695075d462f9725e80545463503846905792a944494d343c3687ae2e6e0dca",
+      "lark_oapi/event/context.py": "b88cc5c64797f063facd7f4995ed1c4f96536347f084818e2cf2e7fd51330132",
+      "lark_oapi/event/callback/model/p2_card_action_trigger.py": "2f554d601b285d16c7fb2f666c08e040ac2bda6a30a04b0e0e41ac5366730d00",
+      "lark_oapi/core/construct.py": "08ab02fb96f36bb474d4f0c4da959bc938655e2d682c0b63474603dcb7b1fec3"
+    }
+  }
+}

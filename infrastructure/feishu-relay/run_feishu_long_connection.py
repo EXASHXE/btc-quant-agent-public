@@ -20,7 +20,7 @@ from quant_agent_bridge.account_context_provider import readonly_risk_center_pro
 from quant_agent_bridge.cli import product_facade
 from quant_agent_bridge.client05_interaction import Client05Interaction
 from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
-from quant_agent_bridge.facade import BridgeError
+from quant_agent_bridge.facade import AgentFacade, BridgeError
 from quant_agent_bridge.feishu_environment import (
     EnvironmentFeishuGatewayIngress,
     FeishuEnvironmentRouter,
@@ -139,7 +139,7 @@ def _load_config(path: Path) -> tuple[bytes, dict[str, Any]]:
 
 
 def _build_sandbox_gateway(env: dict[str, Any], *, credentials_dir: Path, clock: SystemClock,
-                           config_path: Path, config_raw: bytes):
+                           config_path: Path, config_raw: bytes, unified_app_id: str | None = None):
     required = {
         "enabled", "state", "source_market_state", "pairing_policy", "home_chat_id",
         "recipient_open_id", "enable_client05", "enable_client07_workspace",
@@ -187,7 +187,7 @@ def _build_sandbox_gateway(env: dict[str, Any], *, credentials_dir: Path, clock:
     if layer2_policy.enabled:
         raise BridgeError("FEISHU_RELAY_LAYER2_MUST_REMAIN_OFF")
 
-    source = product_facade(source_state)
+    source = AgentFacade(source_state) if unified_app_id is not None else product_facade(source_state)
     facade = ReadOnlyMarketFacade(source, state)
     clock_ms = lambda: clock.sample().wall_ms
     projection = PrivateReadProjectionV1(
@@ -241,6 +241,17 @@ def _build_sandbox_gateway(env: dict[str, Any], *, credentials_dir: Path, clock:
         environment_id="sandbox",
         home_chat_id=env["home_chat_id"],
     )
+    unified_audience = None
+    if unified_app_id is not None:
+        def card_allowed(origin, value):
+            if not authorized():
+                return False
+            if value["surface"] == "candidate":
+                card = facade.card_detail(value["snapshot"])
+                return client05._candidate_anchor_current(origin, value, card=card)
+            return client05._summary_anchor(origin)
+
+        unified_audience = (unified_app_id, env["recipient_open_id"], card_allowed)
     gateway = EnvironmentFeishuGatewayIngress(
         interaction,
         home_chat_id=env["home_chat_id"],
@@ -251,6 +262,7 @@ def _build_sandbox_gateway(env: dict[str, Any], *, credentials_dir: Path, clock:
         allow_unified_callbacks=False,
         allow_trade_callbacks=False,
         client05=client05,
+        unified_audience=unified_audience,
     )
     return gateway, gateway_key, env["home_chat_id"], env["recipient_open_id"]
 

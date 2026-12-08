@@ -45,6 +45,8 @@ def review_action_id_for_environment(payload, *, chat_id, sender_open_id, signin
         encode(["QUANT_FEISHU_ACTION_V1", chat_id, sender_open_id, payload]).encode(),
         "sha256",
     ).hex()
+
+
 _GATEWAY_TIMESTAMP = re.compile(r"[1-9][0-9]{12}")
 
 
@@ -147,15 +149,15 @@ class FeishuEnvironmentRouter:
         )
 
 
-
 class EnvironmentFeishuGatewayIngress(FeishuGatewayIngress):
     """V6-only gateway that binds authorization to the selected environment chat."""
 
-    def __init__(self, interaction, *, home_chat_id, **kwargs):
+    def __init__(self, interaction, *, home_chat_id, unified_audience=None, **kwargs):
         if type(home_chat_id) is not str or not home_chat_id:
             raise BridgeError("HERMES_HOME_CHAT_INVALID")
         super().__init__(interaction, **kwargs)
         self.home_chat_id = home_chat_id
+        self._unified_audience = unified_audience
 
     def handle(self, body, *, timestamp, nonce, signature):
         now = self.clock_ms()
@@ -182,6 +184,24 @@ class EnvironmentFeishuGatewayIngress(FeishuGatewayIngress):
         ):
             raise BridgeError("FEISHU_CLIENT05_ONLY")
         authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
+        if self._unified_audience is not None:
+            if self.client05 is None:
+                raise BridgeError("FEISHU_CLIENT05_DEFAULT_OFF")
+            app_id, owner, card_allowed = self._unified_audience
+            if json_body(body)["header"]["app_id"] != app_id or origin.sender_open_id != owner:
+                raise BridgeError("FEISHU_UNIFIED_AUDIENCE")
+            expected = review_action_id_for_environment(
+                {name: item for name, item in value.items() if name != "action_id"},
+                chat_id=origin.chat_id, sender_open_id=origin.sender_open_id,
+                signing_key=self._action_key, expected_chat_id=self.home_chat_id,
+            )
+            if (value.get("quant_environment") != self.client05.environment_id
+                    or type(value.get("action_id")) is not str
+                    or re.fullmatch(r"[a-f0-9]{64}", value["action_id"]) is None
+                    or not hmac.compare_digest(value["action_id"], expected)):
+                raise BridgeError("FEISHU_UNIFIED_ACTION")
+            if not card_allowed(origin, value):
+                raise BridgeError("FEISHU_UNIFIED_ORIGINAL_CARD")
         with review_db(self.nonce_store, _GATEWAY_APP_ID, schema=_GATEWAY_SCHEMA) as db:
             db.execute("DELETE FROM nonces WHERE expires_ms<?", (now,))
             if db.execute(

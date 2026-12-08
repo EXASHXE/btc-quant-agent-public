@@ -1,0 +1,30 @@
+--- a/plugins/platforms/feishu/adapter.py
++++ b/plugins/platforms/feishu/adapter.py
+@@ -96,6 +96,7 @@
+ from .cards import map_chat_type, pop_validated_prompt_state, resolve_source_chat_type, validate_card_action
+ from .adapter_choice_cards import FeishuChoiceCardsMixin
+ from .adapter_synthetic_events import FeishuSyntheticEventsMixin
++from .feishu_unified_ipc import forward_card_action, is_quant_action
+ from gateway.status import acquire_scoped_lock
+ from gateway.status_scoped_locks import release_scoped_lock
+ from hermes_constants import get_hermes_home
+@@ -2208,12 +2209,17 @@
+         reliable way to sync all clients) and schedule any async resolution; other clicks are routed
+         as synthetic commands via ``_handle_card_action_event``.
+         """
++        event = getattr(data, "event", None)
++        action = getattr(event, "action", None)
++        if is_quant_action(action):
++            return forward_card_action(
++                data, app_id=self._app_id, connection_mode=self._connection_mode,
++                response_type=P2CardActionTriggerResponse,
++            )
+         loop = self._loop
+         if not self._loop_accepts_callbacks(loop):
+             logger.warning("[Feishu] Dropping card action before adapter loop is ready")
+             return self._card_response()
+-        event = getattr(data, "event", None)
+-        action = getattr(event, "action", None)
+         action_value = getattr(action, "value", {}) or {}
+         for key, handler in self._CARD_ACTION_ROUTES if isinstance(action_value, dict) else ():
+             if action_value.get(key):

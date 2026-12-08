@@ -71,3 +71,9 @@ relay.example.json is a template. The installed sandbox config is kept outside t
 ## Production migration
 
 Do not copy sandbox secrets or state. A later production rollout creates fresh production gateway/action keys, a production pairing policy, production state and a production runtime. It then enables the production route only after separate QA. The same single long-connection process dispatches both environments; never start a second Azrael consumer.
+
+
+## Hermes-owned ingress candidate
+
+For the default-off U1 design, patch staging, and later activation and rollback, see
+[QUANT V6 unified Feishu ingress](UNIFIED_INGRESS.md).

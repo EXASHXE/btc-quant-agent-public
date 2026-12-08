@@ -1,0 +1,23 @@
+[Unit]
+Description=QUANT V6 local Sandbox card callback handler
+ConditionPathExists=/etc/quant-feishu-unified/ingress.json
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+RuntimeDirectory=quant-feishu-unified
+RuntimeDirectoryMode=0700
+StateDirectory=quant-feishu-unified
+StateDirectoryMode=0700
+LoadCredential=quant-feishu-sandbox-gateway-key:/etc/quant-feishu-unified/credentials/gateway
+LoadCredential=quant-feishu-sandbox-action-key:/etc/quant-feishu-unified/credentials/action
+ExecStart=/opt/quant-feishu-unified/venv/bin/python -B /opt/quant-feishu-unified/run_feishu_unified_ingress.py --config /etc/quant-feishu-unified/ingress.json --socket /run/quant-feishu-unified/callback.sock
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any

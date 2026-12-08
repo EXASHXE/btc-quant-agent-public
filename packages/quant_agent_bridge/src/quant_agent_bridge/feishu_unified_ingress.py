@@ -1,0 +1,130 @@
+"""Sandbox-only QUANT endpoint for the authenticated Hermes Unix socket."""
+
+from __future__ import annotations
+
+import logging
+import re
+import socket
+import time
+from contextlib import contextmanager, suppress
+
+from quant_transport.http_entity import json_body
+
+from .facade import BridgeError
+from .feishu_unified_ipc import (
+    CALLBACK_TIMEOUT,
+    EXPIRY,
+    REQUEST_LIMIT,
+    check_peer,
+    failure_response,
+    protected_socket_path,
+    receive_packet,
+    response_bytes,
+    send_packet,
+    set_deadline,
+)
+
+APP_ID = re.compile(r"cli_[A-Za-z0-9_-]{1,64}")
+CHAT_ID = re.compile(r"oc_[A-Za-z0-9_-]{1,100}")
+EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+LOG = logging.getLogger("quant.feishu.unified")
+OPTIONAL_ACTION_FIELDS = {
+    "symbol", "reason", "page", "episode", "lifecycle", "attention", "source", "incident",
+}
+CORE_ACTION_FIELDS = {
+    "card_format", "surface", "snapshot", "revision", "action", "action_id", "quant_environment",
+}
+
+
+def _fields(value, fields):
+    if type(value) is not dict or value.keys() != fields:
+        raise ValueError("FEISHU_UNIFIED_SCHEMA")
+    return value
+
+
+def validate_callback(body):
+    if type(body) is not bytes or not 0 < len(body) <= REQUEST_LIMIT:
+        raise ValueError("FEISHU_UNIFIED_SCHEMA")
+    doc = _fields(json_body(body), {"schema", "header", "event"})
+    head = _fields(doc["header"], {"app_id", "event_id", "event_type", "create_time"})
+    event = _fields(doc["event"], {"operator", "context", "action"})
+    _fields(event["operator"], {"open_id"})
+    _fields(event["context"], {"open_chat_id", "open_message_id"})
+    action = event["action"]
+    if type(action) is not dict or action.keys() not in ({"value"}, {"value", "option"}):
+        raise ValueError("FEISHU_UNIFIED_SCHEMA")
+    if "option" in action and (type(action["option"]) is not str or not 0 < len(action["option"]) <= 128):
+        raise ValueError("FEISHU_UNIFIED_SCHEMA")
+    value = action["value"]
+    if (
+        doc["schema"] != "2.0" or head["event_type"] != "card.action.trigger"
+        or type(head["app_id"]) is not str or APP_ID.fullmatch(head["app_id"]) is None
+        or type(head["event_id"]) is not str or EVENT_ID.fullmatch(head["event_id"]) is None
+        or type(value) is not dict
+        or not CORE_ACTION_FIELDS <= value.keys() <= CORE_ACTION_FIELDS | OPTIONAL_ACTION_FIELDS
+        or any(type(field) is not str or not 0 < len(field) <= 128
+               for key, field in value.items() if key not in {"page", "revision"})
+        or type(value["revision"]) is not int
+        or ("page" in value and type(value["page"]) is not int)
+    ):
+        raise ValueError("FEISHU_UNIFIED_SCHEMA")
+    return doc
+
+
+@contextmanager
+def local_listener(path):
+    protected_socket_path(path, check_socket=False)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+        # bind fails on an existing path. Own and remove only the inode we created.
+        listener.bind(str(path))
+        identity = path.lstat()
+        try:
+            path.chmod(0o600)
+            protected_socket_path(path, check_socket=True)
+            listener.listen(4)
+            yield listener
+        finally:
+            with suppress(FileNotFoundError):
+                current = path.lstat()
+                if (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino):
+                    path.unlink()
+
+
+
+def serve_connection(connection, router):
+    server_deadline = time.monotonic_ns() + int(CALLBACK_TIMEOUT * 1_000_000_000)
+    deadline = server_deadline
+    try:
+        check_peer(connection)
+    except OSError:
+        LOG.warning("callback_peer_rejected")
+        return
+    try:
+        set_deadline(connection, deadline)
+        packet = receive_packet(connection, REQUEST_LIMIT + EXPIRY.size)
+        if len(packet) <= EXPIRY.size:
+            raise ValueError("FEISHU_UNIFIED_PACKET_INVALID")
+        deadline = min(deadline, EXPIRY.unpack_from(packet)[0])
+        body = packet[EXPIRY.size:]
+        validate_callback(body)
+        set_deadline(connection, deadline)
+        response = response_bytes(router.handle(body))
+    except (BridgeError, ValueError):
+        LOG.warning("callback_rejected")
+        response = response_bytes(failure_response())
+    except Exception:  # noqa: BLE001 - the callback boundary emits a sanitized failure.
+        LOG.warning("callback_unavailable")
+        response = response_bytes(failure_response())
+    try:
+        set_deadline(connection, deadline)
+        send_packet(connection, response)
+    except (OSError, ValueError):
+        LOG.warning("callback_reply_unavailable")
+
+
+def serve(path, router):
+    with local_listener(path) as listener:
+        while True:
+            connection, _ = listener.accept()
+            with connection:
+                serve_connection(connection, router)

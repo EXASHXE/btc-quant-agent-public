@@ -1,0 +1,299 @@
+from __future__ import annotations
+
+import copy
+import json
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+from test_v15_client05_sol import GATEWAY_KEY, _buttons, _text
+from test_v15_v6_integrated_terminal import NOW, SENDER, SIGNING_KEY
+from test_v15_v6_signed_gateway_route import _setup
+from test_v15_v6_signed_gateway_route import interaction as signed_route_interaction
+from test_w2_p0_daily_use_hardening import OTHER
+
+from quant_agent_bridge.client05_interaction import bind_actions, overview_binding
+from quant_agent_bridge.facade import BridgeError
+from quant_agent_bridge.feishu_environment import (
+    EnvironmentFeishuGatewayIngress,
+    FeishuEnvironmentRouter,
+)
+from quant_agent_bridge.feishu_unified_ingress import validate_callback
+from quant_agent_bridge.feishu_unified_ipc import json_bytes
+from quant_agent_bridge.feishu_unified_pairing import SandboxPairing
+from quant_agent_bridge.hermes_adapter import HOME_CHAT, FeishuOrigin
+
+APP = "cli_u1_fixture"
+MESSAGE = "om_fixture"
+RELAY = Path(__file__).resolve().parents[2] / "infrastructure/feishu-relay"
+
+
+@pytest.fixture
+def interaction(private_state):
+    return signed_route_interaction.__wrapped__(private_state)
+
+
+@pytest.fixture
+def callbacks(private_state, interaction):
+    view, _, _, client, _, clock = _setup(private_state, interaction)
+    client.environment_id = "sandbox"
+
+    def card_allowed(origin, _value):
+        return client._summary_anchor(origin)
+
+    gateway = EnvironmentFeishuGatewayIngress(
+        interaction, nonce_store=private_state / "unified_nonces.sqlite",
+        gateway_key=GATEWAY_KEY, action_key=SIGNING_KEY, home_chat_id=HOME_CHAT,
+        clock_ms=lambda: clock[0], client05=client,
+        unified_audience=(APP, SENDER, card_allowed),
+    )
+    router = FeishuEnvironmentRouter(
+        gateways={"sandbox": gateway}, gateway_keys={"sandbox": GATEWAY_KEY},
+        enabled={"sandbox": True}, clock_ms=lambda: clock[0],
+    )
+    binder = bind_actions(
+        "overview", overview_binding(view), chat_id=HOME_CHAT, sender_open_id=SENDER,
+        signing_key=SIGNING_KEY, environment_id="sandbox", expected_chat_id=HOME_CHAT,
+    )
+    document = {
+        "schema": "2.0",
+        "header": {
+            "app_id": APP, "event_type": "card.action.trigger", "event_id": "evt_u1_fixture",
+            "create_time": str(NOW),
+        },
+        "event": {
+            "operator": {"open_id": SENDER},
+            "context": {"open_chat_id": HOME_CHAT, "open_message_id": MESSAGE},
+            "action": {"value": binder("center")},
+        },
+    }
+    return router, gateway, document, binder
+
+
+def test_real_v6_inline_navigation_and_retry(callbacks):
+    router, _, doc, _ = callbacks
+    body = json_bytes(doc)
+    assert validate_callback(body) == doc
+    response = router.handle(body)
+    assert set(response) == {"card"} and response["card"]["type"] == "raw"
+    assert "机会中心" in _text(response["card"]["data"])
+    with pytest.raises(BridgeError, match="FEISHU_GATEWAY_REPLAY"):
+        router.handle(body)
+
+    doc["header"]["event_id"] += "_journal"
+    doc["event"]["action"]["value"] = _buttons(response["card"]["data"])["journal"]
+    assert "决策日志" in _text(router.handle(json_bytes(doc))["card"]["data"])
+
+
+@pytest.mark.parametrize(("subject", "key", "replacement", "code"), [
+    ("header", "app_id", "cli_other", "FEISHU_UNIFIED_AUDIENCE"),
+    ("header", "create_time", "1500000000000", "FEISHU_GATEWAY_EVENT_INVALID"),
+    ("operator", "open_id", OTHER, "FEISHU_UNIFIED_AUDIENCE"),
+    ("context", "open_chat_id", "oc_wrong", "HERMES_ORIGIN_UNAUTHORIZED"),
+    ("context", "open_message_id", "om_wrong", "FEISHU_UNIFIED_ORIGINAL_CARD"),
+    ("value", "quant_environment", "production", "FEISHU_ENVIRONMENT_DEFAULT_OFF"),
+    ("value", "quant_environment", "invalid", "FEISHU_ENVIRONMENT_REQUIRED"),
+    ("value", "action_id", "b" * 64, "FEISHU_UNIFIED_ACTION"),
+    ("value", "action", "track", "FEISHU_UNIFIED_ACTION"),
+])
+def test_rejected_audience_or_tamper_does_not_consume_nonce(callbacks, subject, key, replacement, code):
+    router, _, doc, _ = callbacks
+    mutated = copy.deepcopy(doc)
+    fields = {"header": mutated["header"], **mutated["event"],
+              "value": mutated["event"]["action"]["value"]}
+    fields[subject][key] = replacement
+    raw = json_bytes(mutated)
+    validate_callback(raw)
+    with pytest.raises(BridgeError, match=code):
+        router.handle(raw)
+    assert "card" in router.handle(json_bytes(doc))
+
+
+@pytest.mark.parametrize("field", ["quant_environment", "action_id", "card_format"])
+def test_missing_reservation_fields_are_invalid_at_local_endpoint(callbacks, field):
+    _, _, doc, _ = callbacks
+    del doc["event"]["action"]["value"][field]
+    with pytest.raises(ValueError, match="FEISHU_UNIFIED_SCHEMA"):
+        validate_callback(json_bytes(doc))
+
+
+def test_reject_duplicate_fields_and_other_namespace(callbacks):
+    router, _, doc, _ = callbacks
+    raw = json_bytes(doc)
+    with pytest.raises(ValueError, match="DUPLICATE_JSON_KEY"):
+        validate_callback(raw.replace(b'"schema":', b'"schema":"2.0","schema":'))
+    doc["event"]["action"]["value"]["card_format"] = "FOREIGN"
+    with pytest.raises(BridgeError, match="FEISHU_ENVIRONMENT_REQUIRED"):
+        router.handle(json_bytes(doc))
+
+
+def test_gateway_envelope_requires_signature(callbacks):
+    _, gateway, doc, _ = callbacks
+    with pytest.raises(BridgeError, match="FEISHU_GATEWAY_SIGNATURE_INVALID"):
+        gateway.handle(json_bytes(doc), timestamp=str(NOW), nonce="forged_gateway_nonce",
+                       signature="0" * 64)
+
+
+def test_no_executable_trade_route_or_model_backend(callbacks):
+    router, gateway, doc, binder = callbacks
+    client = gateway.client05
+    assert client.candidate_backend is client.market_backend is client.update_transport is None
+    assert gateway.allow_trade_callbacks is False
+    doc["event"]["action"]["value"] = binder("market_ai")
+    assert "card" in router.handle(json_bytes(doc))
+    doc["header"]["event_id"] += "_trade"
+    doc["event"]["action"]["value"] = {"card_type": "TRADE_CONFIRMATION_CARD"}
+    with pytest.raises(ValueError, match="FEISHU_UNIFIED_SCHEMA"):
+        validate_callback(json_bytes(doc))
+
+
+@pytest.mark.parametrize("enabled, sandbox, production, expected", [
+    (False, False, {"enabled": False}, 0),
+    (True, False, None, 0),
+    (True, True, {"enabled": True}, 2),
+    (True, False, {"enabled": False, "credential": "unused"}, 2),
+    (True, True, {"enabled": 0}, 2),
+])
+def test_runtime_default_off_or_no_production_credentials(
+    monkeypatch, tmp_path, enabled, sandbox, production, expected
+):
+    monkeypatch.syspath_prepend(str(RELAY))
+    from run_feishu_unified_ingress import main
+
+    envs = {"sandbox": {"enabled": sandbox}}
+    if production is not None:
+        envs["production"] = production
+    config = tmp_path / "config.json"
+    config.write_bytes(json_bytes({
+        "schema": "QUANT_FEISHU_UNIFIED_INGRESS_V1", "enabled": enabled,
+        "app_id": APP, "environments": envs,
+    }))
+    config.chmod(0o600)
+    sock = tmp_path / "no-socket"
+    assert main(["--config", str(config), "--socket", str(sock)]) == expected
+    assert not sock.exists()
+
+
+def test_sandbox_wiring_signed_keys_state_and_revocation(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(RELAY))
+    import run_feishu_long_connection
+    import run_feishu_unified_ingress
+
+    config = json.loads((RELAY / "unified.example.json").read_bytes())
+    config.update(enabled=True, app_id=APP)
+    state, source = tmp_path / "sandbox", tmp_path / "snapshot"
+    source.mkdir()
+    policy = tmp_path / "policy"
+    policy.write_bytes(json_bytes({SENDER: {"role": "OWNER"}}))
+    policy.chmod(0o600)
+    config["environments"]["sandbox"].update(
+        enabled=True, state=str(state), source_market_state=str(source), pairing_policy=str(policy),
+        recipient_open_id=SENDER, home_chat_id=HOME_CHAT,
+    )
+    config_path = tmp_path / "config.json"
+    config_path.write_bytes(json_bytes(config))
+    config_path.chmod(0o600)
+    key_dir = tmp_path / "credentials"
+    key_dir.mkdir(mode=0o700)
+    calls = []
+    real_read = run_feishu_long_connection._read_credential
+
+    def read_key(directory, name):
+        calls.append(name)
+        return real_read(directory, name)
+
+    monkeypatch.setattr(run_feishu_long_connection, "_read_credential", read_key)
+    monkeypatch.setattr(
+        run_feishu_long_connection, "product_facade",
+        Mock(side_effect=AssertionError("Sandbox ingress must use the deterministic facade")),
+    )
+    for name, key in (("gateway", GATEWAY_KEY), ("action", SIGNING_KEY)):
+        path = key_dir / f"quant-feishu-sandbox-{name}-key"
+        path.write_bytes(key)
+        path.chmod(0o400)
+
+    def serve(path, router):
+        assert path == tmp_path / "sandbox.sock"
+        assert router._enabled == {"sandbox": True}
+        gateway = router._gateways["sandbox"]
+        assert gateway.nonce_store.parent == state
+        assert gateway.interaction.facade.state == state
+        assert gateway._gateway_key != gateway._action_key
+        assert gateway._unified_audience[:2] == (APP, SENDER)
+        assert gateway.client05.authorized()
+        config_path.write_bytes(json_bytes(config | {"enabled": False}))
+        assert not gateway.client05.authorized()
+
+    monkeypatch.setattr(run_feishu_unified_ingress, "serve", serve)
+    assert run_feishu_unified_ingress.main([
+        "--config", str(config_path), "--socket", str(tmp_path / "sandbox.sock"),
+        "--credentials-dir", str(key_dir),
+    ]) == 0
+    assert calls == ["quant-feishu-sandbox-gateway-key", "quant-feishu-sandbox-action-key"]
+    assert list(source.iterdir()) == []
+    alias = tmp_path / "alias"
+    alias.symlink_to(source, target_is_directory=True)
+    config["environments"]["sandbox"]["state"] = str(alias / "nested")
+    config_path.write_bytes(json_bytes(config))
+    assert run_feishu_unified_ingress.main([
+        "--config", str(config_path), "--socket", str(tmp_path / "sandbox.sock"),
+        "--credentials-dir", str(key_dir),
+    ]) == 2
+    assert not (source / "nested").exists()
+    assert len(calls) == 2
+
+
+def _pairing(**changes):
+    return SandboxPairing(**({
+        "app_id": APP, "chat_id": HOME_CHAT, "operator_open_id": SENDER,
+        "verified_chat_type": "p2p",
+    } | changes))
+
+
+def test_pairing_requires_provider_anchor_and_consumes_once():
+    pairing = _pairing()
+    origin = FeishuOrigin(SENDER, HOME_CHAT, MESSAGE, NOW)
+    value = pairing.challenge()
+    with pytest.raises(BridgeError, match="FEISHU_UNIFIED_PAIRING_REJECTED"):
+        pairing.consume(app_id=APP, origin=origin, value=value)
+    pairing.bind_acknowledged_message(MESSAGE)
+    assert pairing.consume(app_id=APP, origin=origin, value=value) == SENDER
+    with pytest.raises(BridgeError, match="FEISHU_UNIFIED_PAIRING_REJECTED"):
+        pairing.consume(app_id=APP, origin=origin, value=value)
+
+
+@pytest.mark.parametrize("kind", ["group", "unknown", None])
+def test_pairing_requires_verified_p2p(kind):
+    with pytest.raises(BridgeError, match="FEISHU_UNIFIED_PAIRING_TARGET"):
+        _pairing(verified_chat_type=kind)
+
+
+@pytest.mark.parametrize(("app", "origin", "updates"), [
+    ("cli_wrong", FeishuOrigin(SENDER, HOME_CHAT, MESSAGE, NOW), {}),
+    (APP, FeishuOrigin(SENDER, "oc_other", MESSAGE, NOW), {}),
+    (APP, FeishuOrigin(OTHER, HOME_CHAT, MESSAGE, NOW), {}),
+    (APP, FeishuOrigin(SENDER, HOME_CHAT, "om_unconfirmed", NOW), {}),
+    (APP, FeishuOrigin(SENDER, HOME_CHAT, MESSAGE, NOW), {"quant_environment": "production"}),
+    (APP, FeishuOrigin(SENDER, HOME_CHAT, MESSAGE, NOW), {"quant_pairing": "wrong"}),
+])
+def test_pairing_negative_does_not_consume_challenge(app, origin, updates):
+    pairing = _pairing()
+    pairing.bind_acknowledged_message(MESSAGE)
+    value = pairing.challenge()
+    with pytest.raises(BridgeError, match="FEISHU_UNIFIED_PAIRING_REJECTED"):
+        pairing.consume(app_id=app, origin=origin, value=value | updates)
+    assert pairing.consume(app_id=APP, origin=FeishuOrigin(SENDER, HOME_CHAT, MESSAGE, NOW),
+                           value=value) == SENDER
+
+
+def test_pairing_expired_challenge(monkeypatch):
+    module = sys.modules[SandboxPairing.__module__]
+    clock = [10]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    pairing = _pairing(ttl_seconds=1)
+    pairing.bind_acknowledged_message(MESSAGE)
+    clock[0] += 1
+    with pytest.raises(BridgeError, match="FEISHU_UNIFIED_PAIRING_REJECTED"):
+        pairing.consume(app_id=APP, origin=FeishuOrigin(SENDER, HOME_CHAT, MESSAGE, NOW),
+                        value=pairing.challenge())
