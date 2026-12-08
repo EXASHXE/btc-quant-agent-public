@@ -1,16 +1,23 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-08 (UTC+08), 21:00 evidence reconciliation. **Authority:** detailed evidence-backed project status. The compact startup view is CURRENT_CONTEXT; the live queue is ACTIVE_QUEUE. The complete pre-V2 document is preserved in docs/archive/pre-v2-snapshot-20261208.
+**Status date:** 2026-12-09 (UTC+08), 01:26 evidence reconciliation. **Authority:** detailed evidence-backed project status. The compact startup view is CURRENT_CONTEXT; the live queue is ACTIVE_QUEUE. The complete pre-V2 document is preserved in docs/archive/pre-v2-snapshot-20261208.
 
 ## 1. Product and production baseline
 
 - Project: personal, local, noncommercial quantitative decision support; not an autonomous trading bot.
 - Architecture: quant_transport, quant_core, quant_agent_bridge, quant_research.
-- Last documented installed and protected production baseline: v1.5.1, main fae80a266c15dbded0f439388b8273a397c98755 (fae80a2). No later production release is established here.
+- Current production route main c84ca117923b08ffbbbd7d4a3254e4206184cc72, frozen V6.11 UI e7df491; local and GitHub main directly match. Release receipt establishes installed manifest head and active production route; no AI/native PATCH enablement.
 - Frozen B2 remains the deterministic baseline. It is not evidence of persistent Alpha. S9 remains default-off.
 - Default symbols BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in. Timeframes: 1D context, 4H regime, 1H setup, 15m trigger, 5m/quote actionability.
 
 ## 2. Product and release evidence
+
+### V6.11 production launch — 2026-12-09
+
+- Owner accepted real V6.11 cards and directed UI freeze/integration and Hermes production routing. UI pin e7df491c10879fece578445d77d85e1cb4e51144; production assembly 6dbb8308f84a87f4798749f6f7f7902a55bbfc57; compatibility hotfix and current main c84ca117923b08ffbbbd7d4a3254e4206184cc72 (local and remote directly verified).
+- Evidence PKG-V611-UI-FREEZE-INTEGRATION-20261208 (3/3 manifest) and PKG-V611-HERMES-UI-LAUNCH-20261209 (4/4 UI_LAUNCH_SHA256SUMS). Launch receipt records Owner-authorized UI-first rollout, installed manifest SHA-256 6f2cae9936cfdcfd603f0831178e42bf9c5a32ca9ace6401c7e64b522bcc3a02, production and sandbox enabled, new-ingress AI/PATCH disabled. Base 6dbb830 ACCEPTED_OFFLINE per supplied receipt cited in launch report; c84ca11 delta not independently reviewed.
+- Earlier launch receipt said LIVE_DELIVERY_NOT_VERIFIED (00:58); later OWNER_UI_CANARY_20261209.json records production SENT/provider_ack=true, 5 valid facts, 61,742 ms source age. Do not infer regular scheduled delivery or AI success from this canary. Current service query: Hermes gateway and unified ingress active/running; Radar timer active/waiting, oneshot inactive/dead with Result=success. Earlier INVALID_PERSONAL_CONFIG and RADAR_TICK_WINDOW_CLOSED findings retained as historical startup observations; no deadline relaxation reported.
+- AI Advisory V3 initial design 8aad90872212425bd65a8cafa174d5ec05d389d3, separate worktree, not installed. OPS-01 native AI/verifier/original-card provider ACK and authenticated production callback/PATCH remain unverified. Historical V6.6/V6.2/V6.1 checkpoints below are superseded for current product status.
 
 ### V6 R4
 
@@ -19,6 +26,12 @@ Candidate 1155d667b6f3a519b1b8ae0e34d0f70134581a54 records six real Feishu ackno
 - Offline interaction/release candidate 84489bdd: source report ACCEPTED_OFFLINE (583 cases; sealed manifest 92/92). Its later live attempt was BLOCKED_PRECONDITIONS (2/2 sealed files). Neither proves live callback, PATCH, or AI delivery.
 - Dual-environment relay 0aa75ae1: source report ACCEPTED_OFFLINE with 597 regressions and 61/61 sealed files; live pairing and acceptance were not established. The Owner chose a one-to-one test conversation and approved dual environments with separate test and production credentials and state.
 - Unified ingress U1 3182577fc6f24ec437687d394a95ad645021a574: separately Owner-authorized offline implementation, 99/99 sealed files, Worker reports 597 inherited cases, 63 new cases and 2 SDK frame tests. The selected design retains Hermes as the sole WebSocket consumer with QUANT as an internal adapter. Sol Controller review at 3182577f was HOLD on one P1 S9 activation-boundary regression. Downstream a6c843a implements the product-facade correction and is an ancestor of 89eef907; independent QA of the revised head remains pending. No production activation established.
+
+### V6.6 — Owner visual checkpoint
+
+- Owner accepted market/inspection UI at 4adef2e; 293 regressions and Sandbox ACK. Opportunity long/short visual review separately pending; two synthetic cards with inactive controls received provider ACK. Evidence: OWNER_V66_DEVICE_ACCEPTANCE.md and owner-v66-opportunity-visual-20261208/RECEIPT.json under the V6.1 evidence package.
+- Production cadence audit: 15m normal / 5m active; 4h aggregate overview. Dec 8 00/04/08/12/16 sent; 20:00 FAILED_RESERVED; four opportunity events sent. Guardian timer disabled/inactive. No production configuration changed.
+- Independent exact-head QA pending; no production release, real AI or original-card PATCH qualification established.
 
 ### U2 and V6.1 — evening checkpoint
 
@@ -68,13 +81,25 @@ S1-R2 acceptance is offline only. The science conclusion for Trial #32 is closed
 
 ## 5. Product and research direction
 
-Owner directed a phase closeout and V6/V6.1 personal-use release, while preparing data for full Hybrid ML research. No release number is assigned by this document. Product and research-data tasks can proceed independently. See ACTIVE_QUEUE and HYBRID_ML_ROADMAP for current scope and dependencies.
+### Data and Hybrid ML delivery — 2026-12-09
 
-- DATA-01 and DATA-02 were Owner-authorized, initially dispatched at 20:30 UTC+08 and STARTING at 20:34. A later background T3 readback showed both original launches FAILED. The Owner later reported AGY calls working and two new launches running; direct T3 list and original-thread lookups in this sync returned errors. Exact replacement runs, actual executed models and final delivery remain unverified. The existing Controller is handling the recovery; do not infer service recovery or dispatch duplicates.
-- DATA-02 requested research base ab0a35e2; the original local branch was checked and still points to fae80a2. Verify the actual base of any replacement run. DATA-01 has a local coverage CSV but no verified final handoff in this sync.
-- Local market-data inventory previously inspected in development store: 1,211,385 Kline rows, 8,757 funding rows, 840,256 OI archive rows, total 2,060,398 data rows; 2023-09-01 to 2026-05-01 (exclusive). OI is modeled-availability, not certified. Treat counts as prior inspected baseline pending DATA-01, not as current expanded dataset.
-- T3 Connect incident: local server answered on 3773 while Cloudflare TCP/QUIC 7844 timed out; hotspot and node changes reported by Owner to restore HTTP/2. MCP model catalog/project queries and both dispatches verified. TUN remains off; no further network changes warranted absent recurrence. Exact upstream failure locus not verified.
-- No broad defensive-engineering work as a separate priority; preserve existing split integrity, PIT semantics, necessary tests and independent QA. Stage 2B, new trials and any eligibility change remain separate decisions.
+T3 thread list directly verifies completed replacement DATA01/02 and DATA03/04 R1/R2 and ML01. Original failed launches remain historical; no duplicate tasks required. Handoff identity is not raw provider attestation.
+
+| Package | Evidence / exact pin | Current disposition |
+|---|---|---|
+| DATA-01 | PKG-V15-ML-DATA01-INVENTORY-20261208; final handoff, CSV/JSON, backfill plan inspected | COMPLETE; legacy BTC/ETH archives recovered; measured data gaps and timestamp semantics reported. DEV SQLite unavailable in Worker sandbox; prior inspected DEV counts inherited. |
+| DATA-02 R2 | 8daa587632fda5f71d133d54fd0fd76346837aa7; 4/4 seals, 49 Worker tests | COMPLETE; adapter, availability, duplicate conflicts and base ancestry corrected per report; reconcile exact independent QA record rather than infer from completion. |
+| DATA-03 R2 | bff3d95a1662989585704373502ce8c77e6045ea; 5/5 seals; active inventory hash 904f968d90e9ab4fa2a836cc2d504c5e55bda5e4c1032d155dd52ffd6afcb4fe | COMPLETE; downstream DATA04 R2 handoff cites independent ACCEPTED_OFFLINE, 27/27 tests. Original receipt not separately retrieved in this sync. |
+| DATA-04 R2 | fc1db6817dbf2c81453041db888d48cd0c66d7aa; 15/15 seals; full v2 manifest hash bc2a3cc48ed30a8350dce35889cf995f87978bc1ad509b5bc3d90577692dad44 | COMPLETE / PENDING independent QA; 64 Worker regression tests, 1,119 files, 2,815,152 rows, 65 registered features, 90 schema columns reported. |
+| ML-01 | PKG-V15-ML01-MECHANISM-DESIGN-20261208; 4/4 seals; pinned engine 258c860d, registry v1.1.0 unchanged in DATA04 R2 | COMPLETE design / PENDING independent QA; proposed ML-PILOT-01, no authorization for feasibility or outcomes. |
+
+Actual active data inventory and v2 feature-store manifest SHA-256 directly matched handoffs. DATA03 R2 reports 50 repaired monthly files, 44 logical entries, repaired SOL perp 1,440 missing 5m slots, BTC index 3,456, ETH index 864; SOL index retains 4 verified upstream missing 5m bars. Spot halt, OI gaps and prelisting periods remain explicitly classified, not fabricated values. DATA04 R2 reports 2,086 source files verified, 795 core partitions and 324 extension partitions, 206 documented skips; 1,426,806,407 bytes; pre-boundary 2021-12 to 2026-05-01 exclusive. 5m/15m/1h/4h/1d, BTC/ETH/SOL plus LINK/HYPE. HYPE has no pre-boundary spot basis, early derivative ratios sparse. Native DuckDB unavailable; PyArrow fallback verified per report. Full-store validation and resource telemetry are Worker-reported, not an independent rerun. No labels, outcomes or model fits reported; M_global=32.
+
+### Operations and next phase
+
+- Product route deployed; continue frozen-UI operational observation and separate AI V3 scope.
+- Research moves to independent DATA04 R2 and ML01 QA, then separately authorized ML-02A outcome-blind feasibility and ML-02B empirical pilot. Avoid excessive defensive engineering and redundant checks; preserve causal semantics, material gaps and prior exposure.
+- Network incident Dec 8: T3 native TCP 7844 intermittent; earlier AGY ACP session startup timeouts and missing proxy variables. Owner reported recovery with Japan/Taiwan node switch. Added exact RDC service/Supabase routes to T3-Control and Linux AGY process-name rules; TUN off, no forced restart. Reload correlated with renewed T3 Connect failures; node cache/definition changes observed; no causal isolation or durable fix established. At this sync T3 MCP thread list works, so no current network intervention. Preserve dedicated routing, avoid broad proxy changes while tasks run.
 
 ## 6. Hard invariants and permission boundaries
 

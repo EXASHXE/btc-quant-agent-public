@@ -1,6 +1,6 @@
 # QUANT Documentation Index — V2
 
-**Purpose:** One authoritative source per information class; selective reading by task. Latest reconciled checkpoint: 2026-12-08 (UTC+08).
+**Purpose:** One authoritative source per information class; selective reading by task. Latest reconciled checkpoint: 2026-12-09 (UTC+08).
 
 ## Startup path
 
@@ -49,4 +49,4 @@ IMPLEMENTED = code exists; ACCEPTED_OFFLINE = accepted only within offline scope
 
 ## Canonical checkpoint
 
-See CURRENT_CONTEXT for the concise 2026-12-08 snapshot and PROJECT_STATE for exact evidence and limitations. Do not copy dated state into role bootstraps; keep those files role-focused and stable.
+See CURRENT_CONTEXT for the concise 2026-12-09 snapshot and PROJECT_STATE for exact evidence and limitations. Do not copy dated state into role bootstraps; keep those files role-focused and stable.

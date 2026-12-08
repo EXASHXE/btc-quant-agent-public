@@ -19,10 +19,10 @@
 
 ## 3. Current product priorities
 
-1. **Personal-use release first:** close V6/V6.1 current work and integrate accepted scope for personal use; data preparation proceeds in parallel. Owner accepted R4 visuals; the subsequent V6.1 product changes require their own device check. Keep Sandbox and production distinct; Hermes remains the single ingress for the shared Feishu application.
-2. **Mobile decision terminal:** compact market overview, opportunity center and risk center as peer entry points with full Chinese titles; five-symbol dropdown; single-coin inspection prioritizes actionable information and folds secondary detail. Owner requested folded 4H/1H/15m closed-price history with readable date/time anchors, plus the intended AI icon consistently on first delivery and after callback. Preserve symbol when navigating, distinguish recurring genuine market publications from workspace refresh, and never invent opportunities or freshness.
-3. **Release proof:** track authenticated callback round-trip, original-card PATCH, native AI-to-card OPS-01 qualification, and production activation separately. Provider ACK proves delivery only. Confirm Owner release scope and rollback; do not assume OPS-01 can be waived or blocked solely by cosmetic enhancements.
-4. Reconcile CLIENT07 exact-scope evidence within release QA. Avoid broad visual redesign without a concrete defect.
+1. **V6.11 personal-use UI frozen and production route active.** Owner accepted real cards; frozen UI e7df491, current main c84ca11. Preserve established A1 surfaces and B2 grouped chart legend (UI option names, not the strategy B2). A production canary has provider ACK; routine delivery and authenticated callbacks still need evidence.
+2. **AI Advisory V3:** separate design and implementation lane, beginning at 8aad908. Native AI and original-card PATCH are disabled in current UI release; validate real verifier/AI-to-original-card path for OPS-01. Keep deterministic fallback and existing risk boundaries.
+3. Mobile terminal: concise KPI-first overview, five-symbol selector, market/inspection/opportunity/risk navigation, real price history and progressive disclosure. Avoid reopening frozen design absent concrete issue or Owner request.
+4. Continue Hybrid ML as principal research-development lane, now that UI is deployed and data foundation delivered. No new production promotion implied.
 
 ## 4. Research and strategy direction
 

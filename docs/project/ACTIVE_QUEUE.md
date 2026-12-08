@@ -1,26 +1,28 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-08 (UTC+08), 21:00 evidence reconciliation. This is the sole live task queue. Closed work is summarized below; full evidence is in PROJECT_STATE and DECISION_LOG. A queue entry is not execution authorization.
+**As of:** 2026-12-09 (UTC+08), 01:26 evidence reconciliation. This is the sole live task queue. Closed work is summarized below; full evidence is in PROJECT_STATE and DECISION_LOG. A queue entry is not execution authorization.
 
-## P0 — Personal-use product closure
-
-| Lane | Current state | Next valid action |
-|---|---|---|
-| V6.2 native acceptance | Sandbox 6455e62 received a provider ACK; latest receipt confirms 480 closed price bars, initial-send custom AI icon in preview, and no production activation. Owner device confirmation and exact-head independent QA pending. | On a newly delivered card, verify the AI icon before any click, then switch 4H/1H/15m on the same symbol and confirm readable time anchors and consistent icon after callback. Separately verify native callback and app-initiated original-card PATCH, and keep OPS-01/release separate. |
-| OPS-01 | Observation elapsed; native AI-to-original-card joined trace not verified. | Keep separate from deterministic delivery and V6 acceptance; obtain joined proof for AI qualification. Any release without it requires clear Owner scope decision. |
-| CLIENT07 | 85165913 standalone Worker delivery; inherited V6 test coverage does not establish exact standalone acceptance. | Reconcile evidence within release QA; avoid redundant review of unchanged accepted scope. |
-
-## P1 — Owner-authorized parallel Hybrid ML data preparation
+## P0 — Production UI follow-through and AI advisory
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| DATA-01 / PKG-V15-ML-DATA01-INVENTORY-20261208 | Original launch FAILED in the earlier T3 readback; Owner reports two new tasks running, not yet mapped or verified. Initial inventory CSV exists, not final delivery. Sol WEB QA. | Match the reported replacement to its actual T3 run and verify execution; continue inventory and compact measured coverage/gap handoff. Do not duplicate dispatch. |
-| DATA-02 / PKG-V15-ML-DATA02-FOUNDATION-20261208 | Original launch FAILED in the earlier T3 readback; reported replacement unverified. Original local branch still fae80a2 versus requested ab0a35e2. Sol WEB QA. | Verify the replacement run and its actual base before accepting work. Retain lightweight data contracts, causal joins and representative feature functions. Do not duplicate dispatch. |
-| DATA-03 / DATA-04 | PLANNED, not dispatched. | After inventory, recover/backfill priority history; normalize to PIT-certified Parquet, then build causal feature store. See HYBRID_ML_ROADMAP. |
-| S2-F02 / orthogonal L1 | ab0a35e2 scoped two bypass fixes accepted by Sol technical review; caller gap open. 549d8353 PARTIAL_ACCEPTANCE/HOLD (separate reader issues, funding continuity and hardcoded completeness); VOL_COMP drop retained. | Address only material shared data-reader and funding quality problems in DATA-02; verify scope/corrected feasibility later. No retry of Trial #32; no Trial #33. |
-| Trial #32 provenance | Negative efficacy independently supported, M_global=32. Original grant/signoff not found on disk; executed family unknown. | Preserve negative result and uncertainty; reconcile existing records when available; no separate defensive microtask. |
+| V6.11 UI release | Owner accepted/froze e7df491; main c84ca11 installed and remote main matches. Production route active, subsequent canary SENT/provider ACK. | Preserve frozen UI; reconcile exact c84ca11 compatibility-delta QA and observe ordinary Radar delivery/authenticated callbacks. No broad redesign. |
+| AI Advisory V3 / OPS-01 | Design kickoff 8aad908 not installed; new-ingress AI and native PATCH disabled. No joined native AI-to-original-card ACK verified. | Continue separately authorized advisory design/implementation and independent QA; validate actual native AI, verifier and original-card update together. Deterministic canary is not AI success. |
 
-Both DATA tasks use auto-accept-edits per live provider catalog. Actual executed model identity and first model request are not verified. Check existing threads before any retry; do not create duplicates. T3 connection recovered and dispatch was confirmed; transport recovery is not model execution.
+## P1 — Hybrid ML data and research
+
+| Lane | Current state | Next valid action |
+|---|---|---|
+| DATA-01 inventory | COMPLETE; final handoff and replacement T3 completion inspected. | Retain inventory and measured reuse constraints; no repeat dispatch. |
+| DATA-02 R2 foundation | 8daa587, COMPLETE; 49 Worker tests, 4/4 sealed files, corrected base per handoff. | Preserve existing exact-head QA if available; F01-F03 corrections and downstream F04/F05 scope documented. No duplicate implementation. |
+| DATA-03 R2 | bff3d95, COMPLETE; downstream handoff cites Sol ACCEPTED_OFFLINE (27/27 tests). Active and sealed inventory match; 44 logical entries. | Preserve repaired dataset and documented upstream gaps. Reconcile original QA receipt if needed; no repeat backfill. |
+| DATA-04 R2 | fc1db68, COMPLETE; full v2 store 1,119 partitions / 2,815,152 rows; 15/15 evidence seals, actual manifest hash matches; Worker 64 tests and full validation. | Independent Sol QA on exact head, source pin, representative causal joins/grid/gap behavior and materialized files; no blanket re-audit of accepted engine. |
+| ML-01 design | COMPLETE; 4/4 seals; proposed ML-PILOT-01 / VOL_COMPRESSION_RELEASE_POOL_V1, not authorized. | Sol independent review of mechanism independence, effective event blocks, cost/label assumptions and preregistration draft; reconcile v2 data coverage with design. |
+| ML-02A / ML-02B | PROPOSED, NOT AUTHORIZED. | After DATA04 and ML01 QA, Owner decides outcome-blind feasibility (ML-02A), then separately decides empirical pilot (ML-02B). No Trial #33 or outcome scan now. |
+| S2-F02 / orthogonal L1 | Prior scoped ab0a35e2 QA; 549d8353 PARTIAL_ACCEPTANCE/HOLD, VOL_COMP drop retained. | Reuse practical shared-reader fixes; any corrected feasibility is not independent fresh OOS. No repeat of Trial #32. |
+| Trial #32 provenance | Negative efficacy independently supported; original grant/signoff not found on disk. | Retain result, evidence caveat and M_global=32; reconcile existing records when available, not a new defensive task. |
+
+T3 list directly confirms original DATA-01/02 launches FAILED and replacement inventory/foundation, DATA03/04 R1, DATA03/04 R2 and ML01 threads COMPLETED. Completion is not QA acceptance. DATA03 R2 + ML01 ran in Wave 1; DATA04 R2 followed in Wave 2 after reported F01/F02 closure. No further dispatch authorized.
 
 ## P2 — Separately gated research progression
 

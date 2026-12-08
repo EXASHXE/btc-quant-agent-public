@@ -1,22 +1,21 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-08 (UTC+08), 21:00 evidence reconciliation. **Purpose:** compact startup context for new Controller and Worker conversations. For exact evidence, read PROJECT_STATE; for live work, read ACTIVE_QUEUE.
+**Snapshot:** 2026-12-09 (UTC+08), 01:26 evidence reconciliation. **Purpose:** compact startup context for new Controller and Worker conversations. For exact evidence, read PROJECT_STATE; for live work, read ACTIVE_QUEUE.
 
 ## Project identity and baseline
 
 QUANT is a personal, local, noncommercial quantitative decision-support system, not an autonomous trading bot. The four-package architecture is quant_transport, quant_core, quant_agent_bridge, and quant_research. Frozen B2 remains the deterministic production decision baseline; this is an engineering baseline, not proof of sustained Alpha.
 
-The last documented installed/production baseline is v1.5.1, protected main fae80a266c15dbded0f439388b8273a397c98755 (short SHA fae80a2). No newer production deployment is established by this snapshot. Product work on V6 is a candidate lane, not a release.
+V6.11 UI is frozen at e7df491. Production route main c84ca117923b08ffbbbd7d4a3254e4206184cc72 is merged, pushed and installed per release receipt; local and remote main match. Hermes ingress and Radar timer active; a subsequent production canary records provider ACK. AI V3 and native original-card PATCH are separate, not enabled by this release.
 
 Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in. Intended timeframe stack: 1D background, 4H regime, 1H setup, 15m trigger, 5m/quote actionability.
 
 ## Current product and operations
 
-- Owner direction: close the V6/V6.1 personal-use product release first while data preparation proceeds in parallel, then make Hybrid ML the main research and development program. No new production release is established.
-- V6 R4 1155d667: Owner visual acceptance, 6/6 send ACKs. Offline interaction/release head 84489bdd accepted within its scope. U1 S9 facade correction a6c843a is an ancestor of the current V6.1 candidate 89eef907; revised-head independent QA is not established.
-- V6.2 Sandbox head 6455e62 supersedes the V6.1 chart candidate for current device review. Its sealed send receipt confirms provider ACK and ledger match, 284 regressions reported, and 480 closed bars across five symbols and 4H/1H/15m. The initial-send payload uses the custom AI icon. Owner phone confirmation and exact-head independent QA remain pending; no app-initiated original-card PATCH, live Hermes AI qualification or production release is established.
-- CLIENT06C accepted offline; CLIENT07 separate candidate 85165913 needs exact-scope reconciliation against inherited V6 tests. OPS-01 still lacks a verified joined native Hermes AI-to-original-card ACK trace. Do not mistake delivery or deterministic fallback for AI success.
-- T3 Connect transport recovered in earlier testing, but this sync's direct T3 calls errored. The Owner later reported AGY calls and two newly launched tasks running after a routing change; exact runs and executed models still need T3 reconciliation.
+- Owner accepted V6.11 real-card UI and directed UI freeze, main integration and formal Hermes route. Frozen UI e7df491; release assembly 6dbb830; scanner compatibility delta c84ca11. Base independent ACCEPTED_OFFLINE is cited by release receipt; exact hotfix QA not established.
+- Production route active (Hermes sole ingress); OWNER_UI_CANARY_20261209.json records SENT/provider_ack=true, five valid facts and source age 61,742 ms. This is a canary, not proof of routine scheduled delivery or authenticated production callback/PATCH/AI. At sync, ingress and gateway active, Radar timer waiting, oneshot inactive with Result=success. OPS-01 remains open for native AI-to-original-card trace.
+- AI Advisory V3 design kickoff 8aad908, isolated worktree, not installed. UI frozen; avoid unrelated redesign. Reconcile CLIENT07 inherited coverage as needed, not a redundant project.
+- Original DATA launches failed during the ACP/T3 transport incident; replacement tasks subsequently completed. T3 MCP thread list works at this checkpoint. Prior network rule reload correlated with intermittent T3 Connect failure; specific causality and durable fix remain unverified. TUN stays off; preserve current working network absent recurrence.
 
 ## Current research and engineering
 
@@ -28,11 +27,13 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - The machine-readable research registry remains v0.3.12 with Runtime eligibility OPPORTUNITY_ONLY; no registry promotion occurred. Wave B residual audit is CLOSED_WITH_HISTORICAL_LIMITATIONS; retain literal-counter, ephemeral-key, and cross-lineage lot_step caveats.
 - Trial #32 does not qualify a strategy. CROWDING_EXHAUSTION_SWING_REV_V1 remains a prospective Stage 2B shadow candidate only; Stage 2B stays default-off pending its separate Owner authorization.
 
-## Hybrid ML transition — active data batch
+## Hybrid ML transition — data foundation delivered
 
-- Original DATA-01/02 launches failed in the earlier T3 readback. The Owner subsequently reported two newly launched tasks running; their exact identities, execution and delivery are not verified by this sync. DATA-01 inventories reusable history; DATA-02 builds data/feature contracts. DATA-02 requested ab0a35e2 but the original local branch still points to fae80a2; verify the actual replacement base. Sol WEB remains assigned independent QA.
-- [Hybrid ML roadmap](HYBRID_ML_ROADMAP.md) is the current research-development direction: price/volume and derivatives first, regime/asset/entry/exit interactions, mechanism-specific ML; no full L2 or bulk AggTrades prerequisite. Historical dataset expansion and future collection are separate. DATA-03 and later tasks are planned, not dispatched.
-- Owner explicitly prioritizes practical engineering and research over defensive engineering. Retain scientific data correctness, reproducibility and existing production/research boundaries; do not create new security projects, redundant gates or paperwork.
+- DATA-01 inventory and DATA-02 R2 foundation delivered; replacement T3 threads completed. DATA-02 R2 8daa587 has correct ab0a35e2 ancestry per handoff, 49 Worker tests, manifest adapter, row-wise availability and duplicate conflict fixes. Do not reuse the failed original worktree.
+- DATA-03 R2 bff3d95 repaired the major timestamp gaps, published 44 logical entries in active inventory; its ACCEPTED_OFFLINE/27 tests are cited by DATA-04 R2 handoff. Exact QA receipt not re-opened here. Four SOL index 5m bars remain genuinely missing per backfill report.
+- DATA-04 R2 fc1db68 COMPLETE, pending independent Sol QA. Full v2 store: 1,119 partitions, 2,815,152 rows, 65 features, five symbols, five frames, 2021-12 through 2026-04 subject to listing dates. Manifest hash independently matched; Worker 64-test suite and full-store validation reported. Native DuckDB unavailable; PyArrow fallback verified in report.
+- ML-01 design COMPLETE, independent QA pending; proposed ML-PILOT-01 VOL_COMPRESSION_RELEASE_POOL_V1, not authorized. No ML-02A feasibility scan, labels, models, new trials or promotion authorized by this sync. Next reconcile exact QA for DATA04 R2 and ML01, then Owner decides a bounded feasibility step. See [Hybrid ML roadmap](HYBRID_ML_ROADMAP.md).
+- Practical data/research first; no indiscriminate bulk AggTrades/full L2, enterprise defensive framework or unnecessary gates. Historical exposed windows remain development evidence.
 
 ## Non-negotiable invariants
 

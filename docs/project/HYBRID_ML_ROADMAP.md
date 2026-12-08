@@ -1,6 +1,6 @@
 # QUANT — Hybrid ML Research and Data Roadmap V1
 
-**Owner direction:** 2026-12-08 (UTC+08). DATA-01/02 authorized and dispatched; later packages planned only. Product V6/V6.1 personal-use closure proceeds independently. This roadmap consolidates Sol planning, the Owner-supplied Neon cross-audit (ACCEPT_WITH_MODIFICATIONS), and Owner decisions; it is not an empirical result or a new trial grant. Current task state lives in ACTIVE_QUEUE; scientific eligibility in RESEARCH_REGISTRY.
+**Owner direction:** 2026-12-08 (UTC+08); refreshed 2026-12-09 01:26. Data foundation and ML-01 design delivered; QA/authorization remain scoped as recorded below. V6.11 UI production route active; AI V3 separate. This roadmap is not an empirical result or a new trial grant.
 
 ## 1. Objective and scientific scope
 
@@ -38,19 +38,22 @@ RAW_IMMUTABLE -> PIT_CERTIFIED -> FEATURE_STORE. Parquet partitions by venue/mar
 
 Use a compact versioned feature registry, causal definitions and fold-local transformations. Do not stack redundant indicators indiscriminately. Core OHLCV features can be researched without waiting for all derivatives fields; P0 priority is not a mandatory feature set. No raw L2 requirement.
 
-## 4. Execution plan
+## 4. Execution plan and current data asset
 
 | Phase / task | Scope | State / dependency |
 |---|---|---|
-| DATA-01 | Inventory current DEV and legacy local assets; exact availability, gaps, reuse and backfill budget; official source samples/metadata | Owner authorized; AGY-B Hydrogen Medium, T3 dispatched |
-| DATA-02 | Shared readers, timestamp/funding/OI contracts, causal joins and representative deterministic factors; fix relevant caller incompatibility and data quality defects | Owner authorized; AGY-B Neon High, T3 dispatched; reconcile worktree base |
-| DATA-03 | Recover/reuse lightweight data, incremental official archive backfill, checksums, dedup, normalize and certify PIT fields | Planned after DATA-01; coordinate DATA-02 for admission; begin bounded engineering before full backfill where appropriate |
-| DATA-04 | Causal feature store, per-field quality/coverage, corrected L1 feasibility without outcomes | Planned after usable data and shared contracts |
-| ML-01 | Mechanism and event feasibility, fixed label/horizon/cost, model choice, baselines, preregistration | Planned; use actual available data, event density and independent blocks |
-| ML-02 | One explicitly authorized bounded hybrid empirical pilot; later exit/asset/regime research and dynamic routing | Not authorized; no new trial until Owner grant |
-| Forward capture | Lightweight public quote/derivatives collection with real receiver timestamps, independent of historical recovery | Optional parallel proposal, not activated by this roadmap |
+| DATA-01 | Inventory legacy/local and official history | COMPLETE; final handoff inspected, replacement T3 thread completed |
+| DATA-02 R2 | Shared readers, row-wise availability, funding/OI semantics, causal joins and duplicate conflicts | COMPLETE 8daa587; reconcile exact QA; 49 Worker tests |
+| DATA-03 R2 | Backfill, independent time-grid audit, repaired gaps and active inventory | COMPLETE bff3d95; downstream cites ACCEPTED_OFFLINE, 27 tests |
+| DATA-04 R2 | Full causal v2 feature store, source integrity and streaming materialization | COMPLETE fc1db68, independent Sol QA pending |
+| ML-01 | Mechanism design and preregistration draft | COMPLETE, independent Sol QA pending |
+| ML-02A | Outcome-blind event pool/effective-block feasibility, using accepted data/feature pins | PROPOSED; requires QA closure and Owner authorization |
+| ML-02B | One bounded empirical pilot, fixed comparators and exit/cost protocol | PROPOSED; separate Owner authorization after feasibility |
+| Forward capture | Lightweight observed public quote/derivatives collection | Optional parallel proposal; no activation implied |
 
-DATA-01/02 use Sol WEB independent QA, current T3 provider-supported auto-accept-edits; actual execution identity unverified at dispatch. Evidence paths by task ID: PKG-V15-ML-DATA01-INVENTORY-20261208 and PKG-V15-ML-DATA02-FOUNDATION-20261208. DATA-02 initial base mismatch is tracked in ACTIVE_QUEUE. Future tasks are not automatically dispatched. Normal inventory, cleaning, descriptive feature statistics and targeted tests should be efficient; no elaborate defensive architecture or repetitive approval for routine steps within authorized task scope. Existing sealed evaluation partition and production remain untouched.
+Actual v2 store: 1,119 monthly partitions, 2,815,152 rows, 65 features (90 columns including metadata), five frames (5m/15m/1h/4h/1d), five symbols, listing-aware 2021-12 through April 2026. Manifest bc2a3cc48ed30a8350dce35889cf995f87978bc1ad509b5bc3d90577692dad44. DATA03 R2 active inventory 904f968d90e9ab4fa2a836cc2d504c5e55bda5e4c1032d155dd52ffd6afcb4fe, 44 logical entries. Both local hashes verified. Preserve genuine missing values, listing restrictions and sparse early ratio fields. Native DuckDB unavailable, streaming PyArrow fallback reported verified. Full materialization completed after DATA03 R2 gap repair (Wave 1 DATA03 R2 + ML01, Wave 2 DATA04 R2); no premature repeat materialization.
+
+ML-01 proposes ML-PILOT-01 / VOL_COMPRESSION_RELEASE_POOL_V1, distinct from the closed VOL_COMP_FLOW_RELEASE_V1 variant only if independent design/feasibility evidence supports the distinction. Draft uses A1-A4 ablation, EXIT_A_FIXED_TB_24H, S1-S7 friction/funding stress, C0-C3 comparators. Review exact mechanism and dependence before adoption, not authorization to relabel an already falsified strategy. No pilot, outcome read, label generation or model fit at this checkpoint. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## 5. Model and evaluation design
 

@@ -207,3 +207,17 @@ Documentation sync only; does not grant new tasks, empirical trials, production 
 |---|---|---|
 | V6.2 phone feedback and Sandbox 6455e62 | Owner feedback; PKG-V6.1-MOBILE-DECISION-TERMINAL-20261208 addendum, 4/4 seal | 4H/1H/15m requested, first-send icon mismatch reported. Sandbox send acknowledged; matching initial icon verified in preview. Phone and exact-head independent QA pending; no release, native original-card PATCH or AI qualification. |
 | DATA-01 / DATA-02 startup | Earlier T3 run readback; later Owner running report; local branch readback | Original launches failed. Exact identity of subsequently reported running tasks and executed models remain unverified by this check. DATA-02 original base discrepancy remains open. |
+
+## 2026-12-09 — 01:26 (UTC+08) V6.11 production and ML foundation reconciliation
+
+| Decision / evidence | Source | Disposition |
+|---|---|---|
+| V6.11 freeze and production route | Owner direction; e7df491 / 6dbb830 / c84ca11; freeze and launch seals | UI frozen, production route installed and GitHub main matches. Base offline QA cited by release receipt; hotfix independent QA pending. |
+| Production canary | OWNER_UI_CANARY_20261209.json | SENT, provider ACK, five valid facts; supersedes initial no-live-delivery observation for canary only. Scheduled delivery, callback, native PATCH and AI qualification remain separate. |
+| AI V3 | 8aad908 | Separate design kickoff, not installed; UI remains frozen. |
+| DATA01 / DATA02 R2 | Completed replacement threads; final inventory and 8daa587, 4/4 seal | Delivered; original failed launches and incorrect original base superseded by actual replacement work. |
+| DATA03 R2 / ML01 / DATA04 R2 | bff3d95, 258c860d design pin, fc1db68; 5/5, 4/4, 15/15 seals | Wave 1 gap repair + design, Wave 2 full feature materialization; reported DATA03 acceptance; DATA04 and ML01 independent QA pending. Source and feature manifests matched directly. |
+| Research next step | ML01 proposed pilot draft | Review data/design; separate Owner decisions for ML02A and ML02B. No Trial #33, no promotion. |
+| Network | Dec 8 transport diagnostics, Owner node/reload observations; current T3 list success | Prior intermittent 7844 and ACP failures; exact routing causality not established. No new network changes in this sync. |
+
+Documentation only; no service, strategy, model or execution mutation.
