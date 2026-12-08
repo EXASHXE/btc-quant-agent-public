@@ -1,13 +1,13 @@
 """Typed, paired-sender boundary for native Hermes tools."""
 
-from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, is_dataclass
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import re
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, is_dataclass
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from hashlib import sha256
+from pathlib import Path
 from stat import S_IMODE, S_ISREG
 from typing import Any
 
@@ -16,8 +16,12 @@ from quant_core.model import digest
 from quant_core.review_storage import review_db
 
 from .facade import AgentFacade, BridgeError, positive_timestamp, sha256_text
-
-from .hermes_runs_client import HermesRunsClient, RunsError, make_advisory_request, run_advisory_request
+from .hermes_runs_client import (
+    HermesRunsClient,
+    RunsError,
+    make_advisory_request,
+    run_advisory_request,
+)
 
 
 def native_advisory_backend(credentials_directory, provider):
@@ -72,8 +76,9 @@ def paired_senders(path: Path) -> set[str]:
     return {sender for sender in records if OPEN_ID.fullmatch(sender)}
 
 
-def authorize(origin: FeishuOrigin, policy: Path) -> None:
-    if (not isinstance(origin, FeishuOrigin) or origin.chat_id != HOME_CHAT
+def authorize(origin: FeishuOrigin, policy: Path, *, home_chat_id=HOME_CHAT) -> None:
+    if (not isinstance(origin, FeishuOrigin) or type(home_chat_id) is not str
+            or not home_chat_id or origin.chat_id != home_chat_id
             or not isinstance(origin.sender_open_id, str) or not OPEN_ID.fullmatch(origin.sender_open_id)
             or not isinstance(origin.message_id, str) or not MESSAGE_ID.fullmatch(origin.message_id)
             or not positive_timestamp(origin.time_ms)):
@@ -399,6 +404,7 @@ def parse_nl_trade_request(
 
 def _build_order_plan_instance(**kwargs: Any) -> Any:
     from dataclasses import fields as dataclass_fields
+
     from .trade_cards import OrderPlanV1
 
     if is_dataclass(OrderPlanV1):

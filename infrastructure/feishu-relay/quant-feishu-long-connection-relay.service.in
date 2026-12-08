@@ -1,0 +1,46 @@
+[Unit]
+Description=QUANT Feishu single-consumer long-connection callback relay (sandbox gated)
+Documentation=file:/opt/quant-feishu-relay/README.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+RuntimeDirectory=quant-feishu-relay
+RuntimeDirectoryMode=0700
+LoadCredential=quant-feishu-app-identity:/root/.quant-v080/feishu.json
+LoadCredential=quant-feishu-sandbox-gateway-key:/root/.quant-v6-sandbox/credentials/feishu-gateway-key
+LoadCredential=quant-feishu-sandbox-action-key:/root/.quant-v6-sandbox/credentials/feishu-action-key
+ExecStart=/root/.quant-v6-sandbox/venv/bin/python -I -B /opt/quant-feishu-relay/run_feishu_long_connection.py --config /root/.quant-v6-sandbox/config/relay.json --lock /run/quant-feishu-relay/azrael.lock
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadOnlyPaths=/root/.quant-v080 /root/.quant-v6-sandbox/config /root/.quant-v6-sandbox/credentials /opt/quant-feishu-relay
+ReadWritePaths=/root/.quant-v6-sandbox/state /run/quant-feishu-relay
+MemoryMax=384M
+TasksMax=64
+LimitNOFILE=4096
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+--- a/lark_oapi/ws/client.py
++++ b/lark_oapi/ws/client.py
+@@
+-            if message_type == MessageType.EVENT:
++            if message_type in (MessageType.EVENT, MessageType.CARD):
+                 result = self._event_handler._do_without_validation(pl)
+-            elif message_type == MessageType.CARD:
+-                return
+             else:
+                 return

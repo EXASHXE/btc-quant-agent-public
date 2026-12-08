@@ -1,0 +1,26 @@
+{
+  "schema": "QUANT_FEISHU_DUAL_ENV_RELAY_V1",
+  "enabled": false,
+  "app_identity_credential": "quant-feishu-app-identity",
+  "environments": {
+    "sandbox": {
+      "enabled": false,
+      "state": "/root/.quant-v6-sandbox/state",
+      "source_market_state": "/root/.quant-v080",
+      "radar_state": "/root/.quant-v6-sandbox/state",
+      "pairing_policy": "/root/.quant-v6-sandbox/config/owner-paired-senders.json",
+      "home_chat_id": "oc_REPLACE_WITH_AZRAEL_CHAT_ID",
+      "recipient_open_id": "ou_REPLACE_WITH_OWNER_OPEN_ID",
+      "enable_client05": true,
+      "enable_client07_workspace": true,
+      "enable_v6_terminal": true,
+      "enable_unified_callbacks": false,
+      "layer2": {
+        "enabled": false
+      }
+    },
+    "production": {
+      "enabled": false
+    }
+  }
+}

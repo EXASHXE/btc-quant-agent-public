@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +28,10 @@ from quant_agent_bridge.client05_interaction import (
 )
 from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
 from quant_agent_bridge.facade import BridgeError
+from quant_agent_bridge.feishu_environment import (
+    EnvironmentFeishuGatewayIngress,
+    FeishuEnvironmentRouter,
+)
 from quant_agent_bridge.feishu_interaction import FeishuGatewayIngress
 from quant_agent_bridge.guardian_incidents import (
     GuardianIncidentLedger,
@@ -250,3 +255,68 @@ def test_v6_gateway_default_off_routes_fail_closed(private_state, interaction):
     raw3, ts3, nonce3, sig3 = _event(v6_risk, stamp=NOW + 1, nonce="v6route_nonce_v6risk001")
     with pytest.raises(BridgeError, match="CLIENT07_CENTER_UNAVAILABLE"):
         gateway_off.handle(raw3, timestamp=ts3, nonce=nonce3, signature=sig3)
+
+
+
+def test_dual_environment_router_uses_real_v6_gateway_and_stable_feishu_event_nonce(private_state, interaction):
+    view, _, _, client, _, clock = _setup(private_state, interaction)
+    sandbox_chat = "oc_sandbox_route_chat"
+    interaction.home_chat_id = sandbox_chat
+    interaction.environment_id = "sandbox"
+    client.home_chat_id = sandbox_chat
+    client.environment_id = "sandbox"
+    action = bind_actions(
+        "overview", overview_binding(view), chat_id=sandbox_chat,
+        sender_open_id=SENDER, signing_key=SIGNING_KEY,
+        environment_id="sandbox", expected_chat_id=sandbox_chat,
+    )("select")
+    gateway = EnvironmentFeishuGatewayIngress(
+        interaction,
+        home_chat_id=sandbox_chat,
+        nonce_store=private_state / "v6_dual_environment_nonces.sqlite",
+        gateway_key=GATEWAY_KEY,
+        action_key=SIGNING_KEY,
+        clock_ms=lambda: clock[0],
+        allow_unified_callbacks=False,
+        allow_trade_callbacks=False,
+        client05=client,
+    )
+    router = FeishuEnvironmentRouter(
+        gateways={"sandbox": gateway},
+        gateway_keys={"sandbox": GATEWAY_KEY},
+        enabled={"sandbox": True},
+        clock_ms=lambda: clock[0],
+    )
+
+    def body(*, event_id, chat_id=sandbox_chat, sender=SENDER, value=action):
+        return json.dumps({
+            "schema": "2.0",
+            "header": {
+                "event_type": "card.action.trigger",
+                "create_time": str(clock[0]),
+                "event_id": event_id,
+            },
+            "event": {
+                "operator": {"open_id": sender},
+                "context": {"open_chat_id": chat_id, "open_message_id": "om_fixture"},
+                "action": {"value": value, "option": "ETHUSDT"},
+            },
+        }, separators=(",", ":")).encode()
+
+    event = body(event_id="evt_dual_env_sandbox_001")
+    started = time.perf_counter()
+    result = router.handle(event)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 2.5, f"callback processing exceeded 2.5s: {elapsed:.3f}s"
+    assert "ETHUSDT" in _text(result["card"]["data"])
+    with pytest.raises(BridgeError, match="FEISHU_GATEWAY_REPLAY"):
+        router.handle(event)
+
+    wrong_chat = body(event_id="evt_dual_env_wrong_chat", chat_id="oc_not_the_owner_chat")
+    with pytest.raises(BridgeError, match="HERMES_ORIGIN_UNAUTHORIZED"):
+        router.handle(wrong_chat)
+
+    production_value = dict(action, quant_environment="production")
+    production_event = body(event_id="evt_dual_env_production_001", value=production_value)
+    with pytest.raises(BridgeError, match="FEISHU_ENVIRONMENT_DEFAULT_OFF"):
+        router.handle(production_event)

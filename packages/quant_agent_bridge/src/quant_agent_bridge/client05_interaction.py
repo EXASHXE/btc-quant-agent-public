@@ -41,9 +41,9 @@ from .event_advisory import (
 )
 from .event_llm_gate import _assessment_identity_bound, _bound_assessment
 from .facade import BridgeError, card_evidence, positive_timestamp
-from .feishu_card import review_action_id
+from .feishu_environment import CLIENT05_CARD_FORMAT, review_action_id_for_environment
 from .guardian_incidents import GUARDIAN_INCIDENTS_DB, GuardianIncidentLedger
-from .hermes_adapter import FeishuOrigin, authorize
+from .hermes_adapter import HOME_CHAT, FeishuOrigin, authorize
 from .market_review import market_review_request, verify_market_review
 from .market_summary_view import (
     SUMMARY_CADENCE_MS,
@@ -86,7 +86,7 @@ from .risk_center import (
 )
 from .unified_opportunity_view import build_unified_opportunity_view
 
-CARD_FORMAT = "CLIENT05_SOL_V52"
+CARD_FORMAT = CLIENT05_CARD_FORMAT
 ACTIONS = {
     "overview": {"select", "inspect", "refresh", "market_ai", "center"},
     "center": {
@@ -176,14 +176,18 @@ def overview_binding(view):
     ])
 
 
-def bind_actions(surface, snapshot, *, chat_id, sender_open_id, signing_key, symbol=None, revision=1):
+def bind_actions(surface, snapshot, *, chat_id, sender_open_id, signing_key, symbol=None, revision=1,
+                 environment_id="production", expected_chat_id=HOME_CHAT):
+    if environment_id not in {"sandbox", "production"} or type(expected_chat_id) is not str or not expected_chat_id:
+        raise BridgeError("FEISHU_ENVIRONMENT_INVALID")
     def bind(action, **extra):
         value = {"card_format": CARD_FORMAT, "surface": surface, "snapshot": snapshot,
-                 "revision": revision, "action": action, **extra}
+                 "revision": revision, "action": action, "quant_environment": environment_id, **extra}
         if symbol is not None and action != "center":
             value["symbol"] = symbol
-        return value | {"action_id": review_action_id(
+        return value | {"action_id": review_action_id_for_environment(
             value, chat_id=chat_id, sender_open_id=sender_open_id, signing_key=signing_key,
+            expected_chat_id=expected_chat_id,
         )}
     return bind
 
@@ -192,7 +196,14 @@ class Client05Interaction:
     def __init__(self, interaction, *, clock_ms, policy, ledger, candidate_backend=None, market_backend=None,
                  authorized=lambda: False, capture=None, enable_workspace=False,
                  enable_v6_terminal=False, risk_provider=None, incident_ledger=None,
-                 update_transport=None, update_config_path=None, update_config_sha256=None):
+                 update_transport=None, update_config_path=None, update_config_sha256=None,
+                 environment_id="production", home_chat_id=None):
+        if environment_id not in {"sandbox", "production"}:
+            raise BridgeError("FEISHU_ENVIRONMENT_INVALID")
+        self.environment_id = environment_id
+        self.home_chat_id = home_chat_id if home_chat_id is not None else getattr(interaction, "home_chat_id", HOME_CHAT)
+        if type(self.home_chat_id) is not str or not self.home_chat_id:
+            raise BridgeError("HERMES_HOME_CHAT_INVALID")
         self.interaction = interaction
         self.clock_ms = clock_ms
         self.policy = policy
@@ -227,7 +238,7 @@ class Client05Interaction:
         if row is not None:
             try:
                 origin = FeishuOrigin(**json.loads(row["origin"]))
-                authorize(origin, self.interaction.policy)
+                authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
                 self._handle(origin, json.loads(row["action"]), signing_key=signing_key, job=row)
             except (ValueError, OSError):
                 self.workspace.skip(row, "STALE")
@@ -278,15 +289,16 @@ class Client05Interaction:
             context = self.interaction.market_context(card_id=card["card_id"])
             event = self._event(card, context)
             result = validate_event_advisory_v2(json.loads(row["result"]))
-            expected = review_action_id(
+            expected = review_action_id_for_environment(
                 {name: field for name, field in value.items() if name != "action_id"}, chat_id=origin.chat_id,
                 sender_open_id=origin.sender_open_id, signing_key=signing_key,
+                expected_chat_id=self.home_chat_id,
             )
 
             def authorized():
                 if self.authorized() is not True or not hmac.compare_digest(expected, value["action_id"]):
                     return False
-                authorize(origin, self.interaction.policy)
+                authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
                 current = self.interaction.facade.latest_cards(card["symbol"])
                 return any(item["card_id"] == card["card_id"] for item in current)
 
@@ -331,7 +343,7 @@ class Client05Interaction:
         origin = self.workspace.reconciliation_origin(key)
         if origin is None:
             raise BridgeError("CLIENT07_RECONCILIATION_NOT_AUTHORIZED")
-        authorize(origin, self.interaction.policy)
+        authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
         outcome = CardUpdateOutbox(self.interaction.facade.state).acknowledge_reconciled(key)
         self.workspace.reconcile_delivery(key)
         return outcome
@@ -343,9 +355,11 @@ class Client05Interaction:
         # GatewayIngress has already authenticated the relay and paired the
         # recipient. The action binds the resource and its revision to that pair.
         fields = {"action_id", "card_format", "surface", "snapshot", "revision", "action"}
-        extra_allowed = {"symbol", "reason", "page", "episode", "lifecycle", "attention", "source", "incident"}
+        extra_allowed = {"symbol", "reason", "page", "episode", "lifecycle", "attention", "source", "incident",
+                         "quant_environment"}
         if (type(value) is not dict or not fields <= value.keys() <= fields | extra_allowed
                 or value["card_format"] != CARD_FORMAT or type(value["surface"]) is not str
+                or value.get("quant_environment", "production") != self.environment_id
                 or value["surface"] not in ACTIONS or type(value["action"]) is not str
                 or value["action"] not in ACTIONS[value["surface"]]
                 or type(value["revision"]) is not int or value["revision"] < 1):
@@ -353,12 +367,13 @@ class Client05Interaction:
         stable_id(value["snapshot"], hashed=True)
         action_id = stable_id(value["action_id"], hashed=True)
         surface, action = value["surface"], value["action"]
-        if (surface in _V6_SURFACES
-                or (surface == "center" and action in _V6_CENTER_ACTIONS)
-                or (surface == "inspection" and action == "mtf")
-                or (surface == "candidate" and action == "undo")):
-            if not self.enable_v6_terminal:
-                raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
+        if not self.enable_v6_terminal and (
+            surface in _V6_SURFACES
+            or (surface == "center" and action in _V6_CENTER_ACTIONS)
+            or (surface == "inspection" and action == "mtf")
+            or (surface == "candidate" and action == "undo")
+        ):
+            raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
         symbol = value.get("symbol")
         if surface == "center":
             if (type(value.get("page")) is not int or not 0 <= value["page"] <= (HISTORY_LIMIT + 15) // PAGE_SIZE
@@ -388,16 +403,19 @@ class Client05Interaction:
                 or (action == "skip" and (type(value["reason"]) is not str or value["reason"] not in SKIP_REASONS))
                 or (action == "select" and (type(option) is not str or option not in supported))):
             raise BridgeError("CLIENT05_ACTION_ARGUMENT")
-        expected = review_action_id(
+        expected = review_action_id_for_environment(
             {k: v for k, v in value.items() if k != "action_id"}, chat_id=origin.chat_id,
             sender_open_id=origin.sender_open_id, signing_key=signing_key,
+            expected_chat_id=self.home_chat_id,
         )
         if not hmac.compare_digest(action_id, expected):
             raise BridgeError("CLIENT05_ACTION_AUDIENCE")
 
         def binder(kind, key, *, selected=None, revision=1):
             return bind_actions(kind, key, chat_id=origin.chat_id, sender_open_id=origin.sender_open_id,
-                                signing_key=signing_key, symbol=selected, revision=revision)
+                                signing_key=signing_key, symbol=selected, revision=revision,
+                                environment_id=self.environment_id,
+                                expected_chat_id=self.home_chat_id)
 
         if surface != "candidate" and value["revision"] != 1:
             raise BridgeError("CLIENT05_ACTION_ARGUMENT")
@@ -993,7 +1011,8 @@ class Client05Interaction:
             def authorized():
                 if self.authorized() is not True:
                     return False
-                authorize(binding.origin, self.interaction.policy)
+                authorize(binding.origin, self.interaction.policy,
+                          home_chat_id=self.home_chat_id)
                 return True
             # The callback response is irrelevant to the pump. A new click reads the durable result.
             self.workspace.execute(job, model=model, tier=tier, prompt=prompt, backend=backend,

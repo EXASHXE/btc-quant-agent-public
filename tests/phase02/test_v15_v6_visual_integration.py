@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -113,7 +114,13 @@ def test_v6_all_gallery_cards_have_no_plain_text_markup_leaks(tmp_path):
     # Run the real gallery builder in a separate process, keeping its fixture
     # imports and temporary state isolated from the rest of the test suite.
     builder = Path(__file__).resolve().parents[1] / "qa" / "build_v6_gallery.py"
-    subprocess.run([sys.executable, str(builder), "--out-dir", str(tmp_path)], check=True)
+    child_env = os.environ.copy()
+    child_paths = [item for item in sys.path if item]
+    inherited = child_env.get("PYTHONPATH", "")
+    if inherited:
+        child_paths.append(inherited)
+    child_env["PYTHONPATH"] = os.pathsep.join(child_paths)
+    subprocess.run([sys.executable, str(builder), "--out-dir", str(tmp_path)], check=True, env=child_env)
     payload = json.loads((tmp_path / "SIMULATED_NON_SENDABLE.json").read_text())
     cards = payload["cards"]
     assert payload["non_sendable"] is True and payload["synthetic_only"] is True
