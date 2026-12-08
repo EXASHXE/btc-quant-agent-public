@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -81,6 +82,17 @@ def provider_acknowledged(outcome: dict) -> bool:
     )
 
 
+def inspection_delivery_identity(config_sha, inspection_id=None):
+    """Explicit Owner-approved resend, in the same Sandbox ACK ledger."""
+    if inspection_id is None:
+        return config_sha
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", inspection_id):
+        raise BridgeError("SANDBOX_INSPECTION_ID_INVALID")
+    return hashlib.sha256(
+        f"QUANT_SANDBOX_OWNER_INSPECTION_V1:{config_sha}:{inspection_id}".encode()
+    ).hexdigest()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True)
@@ -88,6 +100,7 @@ def main(argv=None):
     parser.add_argument(
         "--credentials-dir", type=Path, default=Path("/root/.quant-v6-sandbox/credentials")
     )
+    parser.add_argument("--inspection-id", help="Explicit one-time Owner inspection request")
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--send", action="store_true")
     args = parser.parse_args(argv)
@@ -189,6 +202,7 @@ def main(argv=None):
         return 0
 
     config_sha = hashlib.sha256(config_raw).hexdigest()
+    delivery_identity = inspection_delivery_identity(config_sha, args.inspection_id)
     policy_sha = hashlib.sha256(policy_raw).hexdigest()
     feishu_sha = hashlib.sha256(feishu_raw).hexdigest()
 
@@ -217,7 +231,7 @@ def main(argv=None):
     sender.home_chat_id = env["home_chat_id"]
     outcome = sender.send_market_summary(
         view,
-        config_identity_sha256=config_sha,
+        config_identity_sha256=delivery_identity,
         expected_receive_id=env["home_chat_id"],
         expected_config_sha256=feishu_sha,
         authorized=authorized,
