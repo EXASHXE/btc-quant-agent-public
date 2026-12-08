@@ -108,7 +108,7 @@ def _opportunity_chart_details(view, history, *, frame):
         return details
     # Direct labels are tied to exact y values. Reserve one shared entry label,
     # and avoid overlapping labels rather than shifting a financial price line.
-    colors = {"risk": "#CB4B58", "reward": "#258553", "neutral": "#477EC4"}
+    colors = {"risk": "#B74854", "reward": "#23784F", "neutral": "#3D73B7"}
     named = [(label, value, role) for label, value, role in levels
              if label != "参考价" and role in colors and isfinite(float(value))]
     axis_values = [float(price) for _, price in history.points] + [float(price) for _, price, _ in named]
@@ -127,7 +127,7 @@ def _opportunity_chart_details(view, history, *, frame):
         visible = allow_label and all(abs(value - previous) >= gap for previous in used)
         if visible:
             used.append(value)
-        text = f"{label} {_price(price)}"
+        text = label
         color = colors[role]
         return {"y": value, "line": {"style": {"stroke": color, "lineDash": [5, 3],
                  "lineWidth": 1.2 if line else 0, "visible": line}},
@@ -150,18 +150,26 @@ def _opportunity_chart_details(view, history, *, frame):
     entry = (f"{_price(low)}–{_price(high)}" if entry_band else _price(low or high or view.entry_reference))
     mark_label = {"MARK_PRICE": "标记价", "QUOTE_MID": "报价中值", "QUOTE_BID": "买一价"}.get(
         view.market_state.price_source, "快照价")
+    # Plot labels carry identity only; exact prices live in an aligned legend.
     legend_rows = []
     if entry:
-        legend_rows.append(f"{ui.colored('■ 入场带', 'primary')}　{entry}")
-    legend_rows.append(f"{ui.colored('┄ 止损', 'stop')}　{_price(view.hard_stop)}"
-                       + (f" · {mark_label} {_price(view.market_state.mark_price)}"
-                          if _price(view.market_state.mark_price) else ""))
+        legend_rows.append(ui.row(ui.colored("■ 入场带", "primary"), f"**{entry}**",
+                                  weights=(1, 3), align=(1,)))
+    risk = [v6.fact_chip("止损", _price(view.hard_stop) or "缺失", "stop", stacked=True)]
+    if _price(view.market_state.mark_price):
+        risk.append(v6.fact_chip(mark_label, _price(view.market_state.mark_price), "secondary", stacked=True))
+    legend_rows.extend(v6.chip_rows(risk))
     targets = [(label, price) for label, price, role in named if role == "reward"]
-    # Ascending actual price order matches chart bottom-to-top, for both directions.
+    targets.sort(key=lambda item: (int(item[0][2:]) if item[0].startswith("TP") and item[0][2:].isdigit() else 999, item[0]))
     if targets:
-        legend_rows.append(ui.colored("┄ " + " · ".join(f"{label} {_price(price)}"
-                                                       for label, price in targets), "gain"))
-    details.append(v6.highlight_strip(HARD_BREAK.join(legend_rows), role="secondary"))
+        legend_rows.append(v6.section("目标价位", "target", role="gain"))
+        chips = [v6.fact_chip(label, _price(price), "gain", stacked=True) for label, price in targets]
+        # Two-line compact three-column legend for normal prices; long values get two columns.
+        if len(chips) <= 3 and all(len(_price(price)) <= 11 for _, price in targets):
+            legend_rows.append(v6.metrics(*chips))
+        else:
+            legend_rows.extend(v6.chip_rows(chips))
+    details.extend(legend_rows)
     return details
 
 
@@ -1034,22 +1042,22 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
         ("1D", daily), ("4H", " · ".join(x for x in (_regime_label(h4), geometry) if x) or None),
         ("1H", "待 4H 定向后筛形态" if screen == SIGNAL["REGIME_NOT_DIRECTIONAL"] else screen),
     )
-    covered_frames = [(name, value) for name, value in frames if value]
+    # Keep the full multi-frame summary on the main card, once only.
     frame_details = []
-    if covered_frames:
-        body.append(v6.caption("**多周期结构** · " + " / ".join(
-            f"{name} {_t(value)}" for name, value in covered_frames
-        ), icon="structure"))
-        for name, value in covered_frames:
-            role = "gain" if ("偏多" in value or "上行" in value or "UP" in value) else (
-                "stop" if ("偏空" in value or "下行" in value or "DOWN" in value) else "primary"
-            )
-            icon = "long" if role == "gain" else "short" if role == "stop" else "structure"
-            frame_details.append(v6.fact_chip(name, _t(value), role, icon=icon))
-        frame_details = v6.chip_rows(frame_details)
-    missing_frames = " / ".join(name for name, value in frames if not value)
-    if missing_frames:
-        frame_details.append(v6.callout(f"周期结构待补 · {missing_frames}", "warn", icon="watch"))
+    if any(value for _, value in frames):
+        body.append(v6.section("多周期结构", "structure"))
+        for name, value in frames:
+            if not value:
+                chip = v6.fact_chip(name, "待补", "secondary", icon="structure")
+            else:
+                role = "gain" if ("偏多" in value or "上行" in value or "UP" in value) else (
+                    "stop" if ("偏空" in value or "下行" in value or "DOWN" in value) else "primary")
+                icon = "long" if role == "gain" else "short" if role == "stop" else "structure"
+                chip = v6.fact_chip(name, _t(value), role, icon=icon)
+            # Full width for long Chinese values; no duplicate rows in history panel.
+            body.append(v6.metrics(chip))
+    else:
+        body.append(v6.callout("周期结构待补 · 1D / 4H / 1H", "warn", icon="watch"))
     grid = _market_grid(view, card=card, structure=h4, compact=True)
     if grid:
         frame_details.extend([v6.section("行情指标", "activity"), *grid])

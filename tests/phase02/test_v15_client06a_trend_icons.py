@@ -98,11 +98,27 @@ def _custom_icons(payload):
     return [node for node in _payloads(payload) if node.get("tag") == "custom_icon"]
 
 
+def _assert_published_structure_icons(card):
+    # Market structure and opportunity direction are distinct: a directional
+    # 4H fact may remain visible even without an actionable opportunity.
+    attached = []
+    for node in _payloads(card["body"]):
+        icon = node.get("icon", {})
+        if icon.get("tag") == "custom_icon":
+            content = node.get("content", "")
+            assert "4H" in content
+            expected = SHORT_KEY if "下行" in content else LONG_KEY if "上行" in content else None
+            assert expected is not None and icon["img_key"] == expected
+            attached.append(icon)
+    assert _custom_icons(card["body"]) == attached
+
+
 def _assert_direction_header(card, label, key):
     assert card["header"]["title"]["content"] and not card["header"]["title"]["content"].endswith(f" {label}")
     tags = card["header"]["text_tag_list"]
     assert label in [item["text"]["content"] for item in tags]
-    assert _custom_icons(card) == [card["header"]["icon"]] == [{"tag": "custom_icon", "img_key": key}]
+    assert card["header"]["icon"] == {"tag": "custom_icon", "img_key": key}
+    _assert_published_structure_icons(card)
     assert not any(node.get("background_style") == "bg-white" for node in _payloads(card))
     assert not any(node.get("content") == f"**{label}**" for node in _payloads(card))
     _assert_native(card)
@@ -194,7 +210,8 @@ def test_no_icon_for_neutral_or_inactive_direction(resources, status, direction)
                    direction=direction, is_terminal=terminal, is_expired=status == "EXPIRED")
     card = render_opportunity(view, source)
     assert view.direction == direction
-    assert "icon" not in card["header"] and not _custom_icons(card)
+    assert "icon" not in card["header"]
+    _assert_published_structure_icons(card)
 
 
 @pytest.mark.parametrize("bad_key", ["", "img_v2_xxx", "https://example.test/trend.png", "data:image/png;base64,a",

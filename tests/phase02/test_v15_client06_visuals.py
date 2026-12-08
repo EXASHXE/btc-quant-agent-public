@@ -310,3 +310,31 @@ def test_v67_inspection_first_screen_and_two_folds():
     assert "行情指标" not in _text(native, expanded=False)
     assert "策略覆盖" not in _text(native, expanded=False)
     assert "当前价格" in _text(native, expanded=False)
+
+
+def test_v610_highlights_theme_and_trend_icon_contract(monkeypatch):
+    from quant_agent_bridge import native_card_ui as ui
+    from quant_agent_bridge import v6_visual_ui as v6
+    monkeypatch.setenv("QUANT_FEISHU_TREND_LONG_IMAGE_KEY", "img_v3_00000000000000000000000000000011")
+    monkeypatch.setenv("QUANT_FEISHU_TREND_SHORT_IMAGE_KEY", "img_v3_00000000000000000000000000000012")
+    for role, icon in (("gain", "long"), ("stop", "short")):
+        chip = v6.fact_chip("4H", "结构", role, icon=icon)
+        assert chip["elements"][0]["icon"] == ui.semantic_icon(icon)
+        assert chip["elements"][0]["icon"]["tag"] == "custom_icon"
+        step = v6.timeframe_step("4H", "结构", None, role, icon)
+        assert step["columns"][0]["elements"][0]["icon"]["tag"] == "custom_icon"
+    for role in ("primary", "secondary", "gain", "stop", "short", "warn", "ai"):
+        for theme in (1, 2):
+            a, b = sorted((_luminance(ui._PALETTE[role][theme]), _luminance(ui._PALETTE["neutral"][theme])))
+            assert (b + .05) / (a + .05) >= 4.5
+
+
+def test_v610_inspection_structure_only_on_main_surface():
+    card = _overview_cards()["BTCUSDT"]
+    view = build_unified_opportunity_view(card)
+    native = render_inspection(view, card, action=_bind("inspection", card["card_id"], card["symbol"]))
+    assert "多周期结构" in _text(native, expanded=False) or "周期结构待补" in _text(native, expanded=False)
+    panel = next(n for n in native["body"]["elements"] if n.get("element_id") in ("price_history", "market_details"))
+    text = "\n".join(n["content"] for n in _payloads(panel) if "content" in n)
+    assert "多周期结构" not in text
+    assert "已发布快照结构" not in text

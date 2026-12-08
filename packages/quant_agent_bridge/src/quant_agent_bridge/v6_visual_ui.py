@@ -93,7 +93,7 @@ def metric(label: str, value: str | int, role: str = "primary", *,
         "text_size": "notation",
     }
     if icon:
-        label_item["icon"] = ui.semantic_icon(icon, role, custom=False)
+        label_item["icon"] = ui.semantic_icon(icon, role, custom=icon in {"long", "short"})
     column = {
         "tag": "column",
         "width": "weighted",
@@ -120,7 +120,7 @@ def full_width_metric(label: str, value: str | int, role: str = "primary", *,
     head_text = ui.colored(label, "secondary") + (f" · {ui.colored(detail, 'secondary')}" if detail else "")
     head = ui.caption(head_text)
     if icon:
-        head["icon"] = ui.semantic_icon(icon, role, custom=False)
+        head["icon"] = ui.semantic_icon(icon, role, custom=icon in {"long", "short"})
     return {
         "tag": "column_set",
         "flex_mode": "none",
@@ -159,13 +159,13 @@ def inline_chip(label: str, value: str | int, role: str = "secondary", *, tinted
     }
 
 
-def fact_chip(label: str, value: str | int, role: str = "secondary", *, icon: str | None = None) -> dict:
+def fact_chip(label: str, value: str | int, role: str = "secondary", *, icon: str | None = None, stacked: bool = False) -> dict:
     """One compact noninteractive semantic block. Neutral surface, colored label."""
-    item = _v4_md(f"{ui.colored(label, role)}　**{value}**", text_size="notation")
+    item = _v4_md(ui.colored(label, role) + ("  \n" if stacked else "　") + f"**{value}**", text_size="notation")
     if icon:
-        item["icon"] = ui.semantic_icon(icon, role, custom=False)
+        item["icon"] = ui.semantic_icon(icon, role, custom=icon in {"long", "short"})
     return {"tag": "column", "width": "weighted", "weight": 1, "vertical_align": "center",
-            "background_style": ui.color_token("neutral"), "padding": "5px 6px", "elements": [item]}
+            "background_style": ui.color_token("neutral"), "padding": "6px 8px", "elements": [item]}
 
 
 def chip_rows(chips: list[dict]) -> list[dict]:
@@ -177,7 +177,7 @@ def highlight_group(*elements: dict) -> dict:
     return {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "4px",
             "columns": [{"tag": "column", "width": "weighted", "weight": 1,
                          "vertical_align": "center", "background_style": ui.color_token("neutral"),
-                         "padding": "5px 7px", "vertical_spacing": "4px", "elements": list(elements)}]}
+                         "padding": "7px 8px", "vertical_spacing": "5px", "elements": list(elements)}]}
 
 
 def highlight_strip(text: str, *, role: str = "secondary", icon: str | None = None) -> dict:
@@ -218,7 +218,7 @@ def callout(text: str, role: str = "warn", *, icon: str | None = None) -> dict:
         content = text
     label = _v4_md(content, text_size="notation")
     if icon:
-        label["icon"] = ui.semantic_icon(icon, role if role in ui._PALETTE else "secondary", custom=False)
+        label["icon"] = ui.semantic_icon(icon, role if role in ui._PALETTE else "secondary", custom=icon in {"long", "short"})
     return {
         "tag": "column_set",
         "flex_mode": "none",
@@ -330,7 +330,7 @@ def timeframe_step(frame: str, headline: str, detail: str | None, role: str, ico
     """Compact aligned timeframe row; short frame label avoids narrow-column wrapping."""
     left_el = _v4_md(ui.colored(f"**{frame}**", role if role in ui._PALETTE else "primary"), text_size="notation")
     if icon:
-        left_el["icon"] = ui.semantic_icon(icon, role if role in ui._PALETTE else "secondary", custom=False)
+        left_el["icon"] = ui.semantic_icon(icon, role if role in ui._PALETTE else "secondary", custom=icon in {"long", "short"})
     left = {
         "tag": "column",
         "width": "weighted",
@@ -366,7 +366,7 @@ def timeline_item(title: str, meta: str, detail: str | None = None, *, role: str
     badge = ui.colored(f"**{title}**", role if role in ui._PALETTE else "primary")
     head = _v4_md(f"**{meta}** · {badge}", text_size="notation")
     if icon:
-        head["icon"] = ui.semantic_icon(icon, role if role in ui._PALETTE else "secondary", custom=False)
+        head["icon"] = ui.semantic_icon(icon, role if role in ui._PALETTE else "secondary", custom=icon in {"long", "short"})
     elements = [head]
     if detail:
         elements.append(caption(ui.colored(detail, "secondary")))
