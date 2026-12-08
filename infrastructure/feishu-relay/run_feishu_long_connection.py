@@ -20,7 +20,7 @@ from quant_agent_bridge.account_context_provider import readonly_risk_center_pro
 from quant_agent_bridge.cli import product_facade
 from quant_agent_bridge.client05_interaction import Client05Interaction
 from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
-from quant_agent_bridge.facade import AgentFacade, BridgeError
+from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_environment import (
     EnvironmentFeishuGatewayIngress,
     FeishuEnvironmentRouter,
@@ -187,7 +187,9 @@ def _build_sandbox_gateway(env: dict[str, Any], *, credentials_dir: Path, clock:
     if layer2_policy.enabled:
         raise BridgeError("FEISHU_RELAY_LAYER2_MUST_REMAIN_OFF")
 
-    source = AgentFacade(source_state) if unified_app_id is not None else product_facade(source_state)
+    # Always pass through the product facade so S9 activation and partial-state
+    # checks remain enforced for both legacy and unified-app ingress.
+    source = product_facade(source_state)
     facade = ReadOnlyMarketFacade(source, state)
     clock_ms = lambda: clock.sample().wall_ms
     projection = PrivateReadProjectionV1(

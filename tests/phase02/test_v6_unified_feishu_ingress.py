@@ -204,10 +204,9 @@ def test_sandbox_wiring_signed_keys_state_and_revocation(tmp_path, monkeypatch):
         return real_read(directory, name)
 
     monkeypatch.setattr(run_feishu_long_connection, "_read_credential", read_key)
-    monkeypatch.setattr(
-        run_feishu_long_connection, "product_facade",
-        Mock(side_effect=AssertionError("Sandbox ingress must use the deterministic facade")),
-    )
+    real_product_facade = run_feishu_long_connection.product_facade
+    product_facade_spy = Mock(wraps=real_product_facade)
+    monkeypatch.setattr(run_feishu_long_connection, "product_facade", product_facade_spy)
     for name, key in (("gateway", GATEWAY_KEY), ("action", SIGNING_KEY)):
         path = key_dir / f"quant-feishu-sandbox-{name}-key"
         path.write_bytes(key)
@@ -231,6 +230,7 @@ def test_sandbox_wiring_signed_keys_state_and_revocation(tmp_path, monkeypatch):
         "--credentials-dir", str(key_dir),
     ]) == 0
     assert calls == ["quant-feishu-sandbox-gateway-key", "quant-feishu-sandbox-action-key"]
+    product_facade_spy.assert_called_once_with(source)
     assert list(source.iterdir()) == []
     alias = tmp_path / "alias"
     alias.symlink_to(source, target_is_directory=True)
