@@ -100,30 +100,49 @@ def _history_chart_details(history, *, frame="4h"):
 
 def _opportunity_chart_details(view, history, *, frame):
     details = _history_chart_details(history, frame=frame)
+    if frame != "4h":
+        return details
     spec = details[1]["chart_spec"]
     levels, valid_geometry = price_levels(view)
     if valid_geometry is None:
         return details
-    # Only a coherent verified plan may overlay real or explicitly simulated closes.
-    colors = {"risk": "#CB4B58", "reward": "#258553", "neutral": "#778392", "mark": "#477EC4"}
+    # No on-chart text: Feishu mobile marker bubbles overlap even with confine.
+    # Entry boundaries share one style; TP line patterns distinguish the targets.
+    colors = {"risk": "#CB4B58", "reward": "#258553", "neutral": "#477EC4"}
     named = [(label, value, role) for label, value, role in levels
-             if label != "参考价" and isfinite(float(value))]
+             if label != "参考价" and role in colors and isfinite(float(value))]
     axis_values = [float(price) for _, price in history.points] + [float(price) for _, price, _ in named]
     lo, hi = min(axis_values), max(axis_values)
     inset = (hi - lo) * .08 or abs(hi) * .001
     spec["axes"][0].update(min=max(0, lo - inset), max=hi + inset, nice=False)
+    patterns = {"TP1": [3, 3], "TP2": [7, 3], "TP3": [9, 3, 2, 3]}
     spec["markLine"] = [
-        {"y": float(price), "line": {"style": {"stroke": colors[role], "lineDash": [4, 3]}},
-         "label": {"visible": True, "text": label, "position": "end", "confine": True}}
+        {"y": float(price), "line": {"style": {"stroke": colors[role],
+           "lineDash": patterns.get(label, [4, 3]), "lineWidth": 1.2}},
+         "label": {"visible": False}}
         for label, price, role in named
     ]
     low, high = _parse_decimal(view.entry_low), _parse_decimal(view.entry_high)
     if low is not None and high is not None and low < high:
         spec["markArea"] = {"y": float(low), "y1": float(high),
-                            "area": {"style": {"fill": "#477EC4", "fillOpacity": .10}}}
+                            "area": {"style": {"fill": "#477EC4", "fillOpacity": .16}},
+                            "label": {"visible": False}}
     spec["legends"] = {"visible": False}
     details[1]["aspect_ratio"] = "4:3"
-    details.append(ui.caption(" · ".join(f"{label} {_price(price)}" for label, price, _ in named)))
+    # A dedicated compact legend avoids collisions and keeps exact display prices.
+    entry = (f"{_price(low)}–{_price(high)}" if low is not None and high is not None
+             and low < high else _price(low or high or view.entry_reference))
+    mark_label = {"MARK_PRICE": "标记价", "QUOTE_MID": "报价中值", "QUOTE_BID": "买一价"}.get(
+        view.market_state.price_source, "快照价")
+    if entry:
+        details.append(ui.caption(f"{ui.colored('■ 入场带', 'primary')}　{entry}"))
+    details.append(ui.row(
+        f"{ui.colored('┄ 止损', 'stop')}　{_price(view.hard_stop)}",
+        _fact(mark_label, _price(view.market_state.mark_price)), weights=(1, 1)))
+    target_lines = [f"{ui.colored('┄ ' + label, 'gain')}　{_price(price)}"
+                    for label, price, role in named if role == "reward"]
+    for index in range(0, len(target_lines), 2):
+        details.append(ui.row(*target_lines[index:index+2]))
     return details
 
 
@@ -770,7 +789,7 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
         for target in targets:
             if target.label == "TP1":
                 continue
-            parts = [f"**{_t(target.label)}**　{ui.colored(_price(target.price), 'gain')}"]
+            parts = [f"**{_t(target.label)}**　{ui.colored('**' + _price(target.price) + '**', 'gain')}"]
             if math.verified and target.label in pair_by_label:
                 parts.append(f"{pair_by_label[target.label][1]:.2f}R")
             if target.exit_fraction is not None:
@@ -780,17 +799,6 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
         if secondary_lines:
             body.append(ui.caption(HARD_BREAK.join(secondary_lines)))
         body.extend(ui.allocation_bar(full_fractions))
-        rows = (
-            (_t(target.label), f"**{_price(target.price)}**",
-             f"{_metric(target.net_r)}R" if target.net_r is not None else "缺失",
-             ui.fraction_label(target.exit_fraction) if target.exit_fraction is not None else "未公布")
-            for target in targets
-        )
-        plan_detail_elements.append(v6.section("分批止盈与减仓计划", "allocation"))
-        plan_detail_elements.extend(ui.compact_market_table(
-            ("目标", "价格", "净 R" if math.verified else "来源净 R", "减仓"),
-            rows, weights=(2, 4, 3, 3), align=(1, 2, 3), separators=True,
-        ))
     if not math.verified and show_r:
         body.append(ui.caption(ui.colored("R 口径未核验", "warn")))
     elif plan.get("schema") == "CLIENT05_ILLUSTRATIVE_COST_V1" and math.verified:
@@ -798,9 +806,9 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
     if view.market_status == "WATCH" and (not targets or len(targets) != len(view.targets)):
         body.append(ui.caption("未建立的止盈位待触发后确认"))
 
-    grid = _market_grid(view, card=card, structure=h4)
+    grid = _market_grid(view, card=card, structure=h4, compact=True)
     if grid:
-        plan_detail_elements.extend([v6.section("风控与行情", "guard"), *grid])
+        plan_detail_elements.extend([ui.divider(), v6.section("风控与行情", "guard"), *grid])
     if view.reasons:
         reason_line = ui.caption(f"**{'待确认' if view.market_status == 'WATCH' else '风控提示'}** · {_reason(view)}")
         if view.market_status == "WATCH":
@@ -861,42 +869,33 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
             body.append(_button("深度研判", action("deep"), compact=True, disabled=simulation))
 
 
-    rationale = []
+    # One row per meaningful frame, no repeated prose or placeholder subheadings.
+    price_geometry = _price_geometry(view)
+    structure_rows = []
     if daily:
-        rationale.append(f"1D {_t(daily)}")
-    if geometry:
-        rationale.append(f"4H {_t(geometry)}")
+        structure_rows.append(ui.row(ui.colored("1D", "secondary"), _t(daily), weights=(1, 4)))
+    if h4:
+        role = "gain" if h4 == "UP" else "short" if h4 == "DOWN" else "warn"
+        structure_rows.append(ui.row(ui.colored("4H", role),
+            " · ".join(filter(None, (_t(_regime_label(h4) or h4), _t(geometry) if geometry else None))),
+            weights=(1, 4)))
+    if screen:
+        structure_rows.append(ui.row(ui.colored("1H", "primary"), _t(screen), weights=(1, 4)))
+    if view.confirmation_line:
+        structure_rows.append(ui.row(ui.colored("15m", "secondary"),
+            f"确认线 {_price(view.confirmation_line)}", weights=(1, 4)))
     horizon_window = HORIZONS.get(view.horizon_lane)
     if horizon_window or view.strategy_id == B2_STRATEGY:
-        rationale.append(f"研究窗口 {horizon_window or HORIZONS['INTRADAY']}")
-    if view.confirmation_line:
-        rationale.append(f"15m 确认线 {_price(view.confirmation_line)}")
+        structure_rows.append(ui.row(ui.colored("研究窗口", "secondary"),
+            horizon_window or HORIZONS["INTRADAY"], weights=(2, 3)))
+    key_levels = []
     if view.market_state.first_obstacle_price:
-        rationale.append(f"首道障碍 {_price(view.market_state.first_obstacle_price)}")
+        key_levels.append(_fact("首道障碍", _price(view.market_state.first_obstacle_price)))
     if view.invalidation_price and view.invalidation_price != view.hard_stop:
-        rationale.append(f"结构失效位 {_price(view.invalidation_price)} USDT")
-    price_geometry = _price_geometry(view)
-    timeframe_rows = []
-    if daily:
-        timeframe_rows.append(v6.timeframe_step("1D", _t(daily), "宏观背景", "primary", "structure"))
-    if h4:
-        timeframe_rows.append(v6.timeframe_step(
-            "4H", _t(_regime_label(h4) or h4), _t(geometry or "结构细节未发布"),
-            "gain" if h4 == "UP" else "short" if h4 == "DOWN" else "warn",
-            "long" if h4 == "UP" else "short" if h4 == "DOWN" else "activity",
-        ))
-    if screen:
-        timeframe_rows.append(v6.timeframe_step("1H", _t(screen), "策略形态筛选", "primary", "activity"))
-    if view.confirmation_line:
-        timeframe_rows.append(v6.timeframe_step("15m", f"确认线 {_price(view.confirmation_line)}",
-                                                "已发布触发参考位", "warn", "target"))
-
-    strategy_details: list[dict] = []
-    if timeframe_rows:
-        strategy_details.append(v6.section("多周期结构", "structure"))
-        strategy_details.extend(timeframe_rows)
-    if rationale:
-        strategy_details.append(v6.caption(" · ".join(rationale)))
+        key_levels.append(_fact("结构失效位", _price(view.invalidation_price)))
+    if key_levels:
+        structure_rows.append(ui.row(*key_levels))
+    strategy_details = [ui.divider(), v6.section("多周期结构", "structure"), *structure_rows] if structure_rows else []
     selected_history = history if history_tf == "4h" else (history_frames or {}).get(history_tf)
     receipt = card.get("evaluation_receipt") or {}
     cutoff = receipt.get("bar_cutoff_venue_ms")
@@ -913,7 +912,8 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
         history_details.extend(_opportunity_chart_details(view, selected_history, frame=history_tf))
     else:
         history_details.append(ui.caption(f"{_history_frame_label(history_tf)} 收盘走势待补 · 缺少同一发布的连续行情"))
-        history_details.extend(price_geometry)
+        if history_tf == "4h":
+            history_details.extend(price_geometry)
     panel = v6.panel("结构与走势", "strategy_details", *history_details,
                      *strategy_details, *plan_detail_elements, icon="structure")
     panel["expanded"] = bool(history_expanded)

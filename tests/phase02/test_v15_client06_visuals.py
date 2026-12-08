@@ -258,11 +258,22 @@ def test_v67_opportunity_merged_folds_and_annotated_history(direction, monkeypat
     assert [n["element_id"] for n in folds] == ["strategy_details", "source_audit"]
     spec, = [c["chart_spec"] for c in _charts(folds[0])]
     assert spec["type"] == "line" and len(spec["data"]["values"]) == 32
-    by_label = {line["label"]["text"]: line["y"] for line in spec["markLine"]}
-    assert by_label["止损"] == float(view.hard_stop)
-    assert all(by_label[t.label] == float(t.price) for t in view.targets)
+    assert all(line["label"]["visible"] is False for line in spec["markLine"])
+    values = {line["y"] for line in spec["markLine"]}
+    assert float(view.hard_stop) in values
+    assert all(float(t.price) in values for t in view.targets)
     assert spec["markArea"]["y"] == float(view.entry_low)
     assert spec["markArea"]["y1"] == float(view.entry_high)
+    assert "入场带" in _text(native) and "分批止盈与减仓计划" not in _text(native)
+    for frame in ("1h", "15m"):
+        plain = render_opportunity(view, card, action=_bind("candidate", card["card_id"], card["symbol"]),
+                                  history=histories["4h"], history_frames=histories, history_tf=frame)
+        plain_spec, = [c["chart_spec"] for c in _charts(_panel(plain, "strategy_details"))]
+        assert "markLine" not in plain_spec and "markArea" not in plain_spec
+        assert len(plain_spec["data"]["values"]) == 32
+        assert plain_spec["data"]["values"][-1]["time"] == __import__(
+            "quant_agent_bridge.client05_cards", fromlist=["_time"])._time(histories[frame].points[-1][0])
+        assert "分批止盈与减仓计划" not in _text(plain)
     controls = {n["text"]["content"]: n for n in _payloads(native) if n.get("tag") == "button"}
     assert controls["AI研判"]["icon"] == semantic_icon("ai_white")
     assert controls["深度研判"]["icon"] == semantic_icon("ai")
