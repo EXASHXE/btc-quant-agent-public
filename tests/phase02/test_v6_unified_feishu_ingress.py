@@ -430,6 +430,8 @@ def test_v63_semantic_navigation_brain_and_center_aligned_controls(callbacks, mo
 
     brain = "img_v2_00000000-0000-4000-8000-000000000003"
     monkeypatch.setenv("QUANT_FEISHU_BRAIN_IMAGE_KEY", brain)
+    white_brain = "img_v2_00000000-0000-4000-8000-000000000006"
+    monkeypatch.setenv("QUANT_FEISHU_BRAIN_WHITE_IMAGE_KEY", white_brain)
     router, _, doc, binder = callbacks
 
     def click(value, suffix):
@@ -456,7 +458,7 @@ def test_v63_semantic_navigation_brain_and_center_aligned_controls(callbacks, mo
     assert all(c["vertical_align"] == "center" for c in picker_row["columns"])
     inspection = click(_buttons(overview)["inspect"], "_inspection")
     btn = controls(inspection)
-    assert btn["inspection_ai"]["icon"] == {"tag": "custom_icon", "img_key": brain}
+    assert btn["inspection_ai"]["icon"] == {"tag": "custom_icon", "img_key": white_brain}
     assert btn["inspection_ai"]["type"] == "primary_filled"
     assert btn["overview"]["icon"]["color"] == ui.color_token("secondary")
     overview = click(_buttons(inspection)["overview"], "_return")

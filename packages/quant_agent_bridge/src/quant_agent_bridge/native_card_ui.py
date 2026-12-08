@@ -44,6 +44,7 @@ _ICONS = {
     "structure": "outline_outlined",
     "audit": "list-check_outlined",
     "ai": "robot_outlined",
+    "ai_white": "robot_outlined",
     "inspect": "card-search_outlined",
     "watch": "preview_outlined",
     "activity": "signal_outlined",
@@ -54,6 +55,7 @@ _IMAGE_ENV = {
     "long": "QUANT_FEISHU_TREND_LONG_IMAGE_KEY",
     "short": "QUANT_FEISHU_TREND_SHORT_IMAGE_KEY",
     "ai": "QUANT_FEISHU_BRAIN_IMAGE_KEY",
+    "ai_white": "QUANT_FEISHU_BRAIN_WHITE_IMAGE_KEY",
     "market": "QUANT_FEISHU_CHART_CANDLESTICK_IMAGE_KEY",
     "activity": "QUANT_FEISHU_ACTIVITY_IMAGE_KEY",
 }
@@ -88,6 +90,14 @@ ICON_ASSET_MANIFEST = {
         "png": "resources/financial_trend/activity.png",
         "svg": "resources/financial_trend/activity.svg",
         "fallback_standard_icon": _ICONS["activity"],
+    },
+}
+INSPECTION_ICON_ASSET_MANIFEST = {
+    "ai_white": {
+        "env": _IMAGE_ENV["ai_white"],
+        "png": "resources/financial_trend/brain-white.png",
+        "svg": "resources/financial_trend/brain-white.svg",
+        "fallback_standard_icon": _ICONS["ai_white"],
     },
 }
 # Feishu validates image existence and application ownership at delivery.
@@ -141,7 +151,7 @@ def icon_registry_status() -> dict[str, dict[str, object]]:
     keys, sources = _resolved_icon_keys()
     all_values = list(keys.values())
     status: dict[str, dict[str, object]] = {}
-    for name, meta in ICON_ASSET_MANIFEST.items():
+    for name, meta in (ICON_ASSET_MANIFEST | INSPECTION_ICON_ASSET_MANIFEST).items():
         key = keys[name]
         bound = bool(_IMAGE_KEY.fullmatch(key) and all_values.count(key) == 1)
         status[name] = {

@@ -125,7 +125,7 @@ def run(out, *, upload_icons=False):
         os.environ[ui.ICON_REGISTRY_ENV] = str(registry)
         for env_name in ui._IMAGE_ENV.values():
             os.environ.pop(env_name, None)
-        if not all(item["mode"] == "CUSTOM_KEY_BOUND" for item in ui.icon_registry_status().values()):
+        if not all(ui.icon_registry_status()[role]["mode"] == "CUSTOM_KEY_BOUND" for role in ui.ICON_ASSET_MANIFEST):
             raise ValueError("ICON_BINDING_FAILED")
     cards = list(cards_for_live_visual())
     custom_icon_counts = {name: sum(node.get("tag") == "custom_icon" for node in walk(card)) for name, card in cards}

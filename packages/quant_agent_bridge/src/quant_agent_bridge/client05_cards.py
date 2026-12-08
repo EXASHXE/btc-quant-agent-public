@@ -187,7 +187,7 @@ def _button(label, value, *, primary=False, compact=False, icon=None, disabled=F
         # Native custom assets retain their own colors. Filled and disabled
         # controls keep the standard icon's inherited foreground.
         role = None if disabled or (primary and not outline) else _BUTTON_ROLES.get(icon)
-        button["icon"] = ui.semantic_icon(icon, role, custom=icon == "ai" and not disabled)
+        button["icon"] = ui.semantic_icon(icon, role, custom=icon in {"ai", "ai_white"} and not disabled)
     if disabled:
         button["disabled"] = True
     else:
@@ -1019,7 +1019,7 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
     if action:
         body.append(_actions(_button("刷新行情", action("refresh"), icon="refresh", disabled=simulation),
                              _button("查看结果" if ai_state in ("PENDING", "QUEUED", "RUNNING") else "深度分析",
-                                     action("inspection_ai"), primary=True, disabled=simulation)))
+                                     action("inspection_ai"), primary=True, icon="ai_white", disabled=simulation)))
         body.append(_button("返回市场全景", action("overview"), disabled=simulation))
     full = [hz + " · 仅供研究"]
     details = list(frame_details)

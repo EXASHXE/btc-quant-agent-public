@@ -115,7 +115,8 @@ def local_listener(path):
 
 
 def serve_connection(connection, router):
-    server_deadline = time.monotonic_ns() + int(CALLBACK_TIMEOUT * 1_000_000_000)
+    started_ns = time.monotonic_ns()
+    server_deadline = started_ns + int(CALLBACK_TIMEOUT * 1_000_000_000)
     deadline = server_deadline
     try:
         check_peer(connection)
@@ -130,6 +131,7 @@ def serve_connection(connection, router):
         deadline = min(deadline, EXPIRY.unpack_from(packet)[0])
         body = packet[EXPIRY.size :]
         doc = validate_callback(body)
+        received_ms = time.time_ns() // 1_000_000
         set_deadline(connection, deadline)
         result = router.handle(body)
         response = response_bytes(result)
@@ -141,11 +143,13 @@ def serve_connection(connection, router):
         surface, action = value["surface"], value["action"]
         if surface in ACTIONS and action in ACTIONS[surface]:
             LOG.info(
-                "callback_handled event=%s surface=%s action=%s result=%s",
+                "callback_handled event=%s surface=%s action=%s result=%s local_ms=%.1f event_age_ms=%s",
                 event_hash,
                 surface,
                 action,
                 "card" if "card" in result else "toast",
+                (time.monotonic_ns() - started_ns) / 1_000_000,
+                received_ms - int(doc["header"]["create_time"]),
             )
     except (BridgeError, ValueError) as exc:
         reason = exc.code if isinstance(exc, BridgeError) else type(exc).__name__
