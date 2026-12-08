@@ -850,7 +850,7 @@ def render_mtf_regime_card(
         body.append(_actions(
             _button("刷新结构", action("refresh"), icon="refresh", disabled=is_sim),
             _button("机会中心", action("center"), disabled=is_sim),
-            _button("市场全景", action("overview"), disabled=is_sim),
         ))
+        body.append(_button("返回市场全景", action("overview"), disabled=is_sim))
 
     return _bounded_card(title, body)

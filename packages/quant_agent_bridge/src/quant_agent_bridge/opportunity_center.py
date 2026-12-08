@@ -406,10 +406,10 @@ def render_center(
                 _button("决策日志", action("journal"), compact=True, icon="audit", disabled=simulation),
                 _button("风控中心", action("risk"), compact=True, icon="guard", disabled=simulation),
             ]
-            if detail is not None:
-                v6_btns.append(_button("多周期结构", action("mtf", episode=detail.episode_id),
-                                       compact=True, icon="structure", disabled=simulation))
             body.append(_actions(*v6_btns))
+            if detail is not None:
+                body.append(_button("多周期结构", action("mtf", episode=detail.episode_id),
+                                    icon="structure", disabled=simulation))
     title = v6.header("QUANT · 机会中心",
                       SIMULATION if simulation else f"第 {page + 1}/{pages} 页 · 行情与人工关注",
                       icon="track", status=("warn", "模拟验收") if simulation else None,
@@ -610,9 +610,12 @@ def render_decision_journal(
             nav.append(_button("上一页", action("page", page=page - 1), disabled=simulation))
         if page + 1 < pages:
             nav.append(_button("下一页", action("page", page=page + 1), disabled=simulation))
-        nav.append(_button("机会中心", action("center"), disabled=simulation))
-        nav.append(_button("市场全景", action("overview"), disabled=simulation))
-        body.append(_actions(*nav))
+        if nav:
+            body.append(_actions(*nav))
+        body.append(_actions(
+            _button("机会中心", action("center"), disabled=simulation),
+            _button("市场全景", action("overview"), disabled=simulation),
+        ))
     title = v6.header(
         "QUANT · 决策日志",
         subtitle=SIMULATION if simulation else f"第 {page + 1}/{pages} 页 · 分源溯源（只读）",

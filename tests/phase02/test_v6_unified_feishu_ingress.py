@@ -420,3 +420,45 @@ def test_v62_signed_history_switch_stays_in_inspection(callbacks):
     bad = dict(value, history_tf="1d")
     with pytest.raises(BridgeError):
         click(bad, "_bad")
+
+
+def test_v63_semantic_navigation_brain_and_center_aligned_controls(callbacks, monkeypatch):
+    from test_v15_client05_premium import _assert_native
+    from test_v15_client05_sol import _payloads
+
+    from quant_agent_bridge import native_card_ui as ui
+
+    brain = "img_v2_00000000-0000-4000-8000-000000000003"
+    monkeypatch.setenv("QUANT_FEISHU_BRAIN_IMAGE_KEY", brain)
+    router, _, doc, binder = callbacks
+
+    def click(value, suffix):
+        doc["header"]["event_id"] += suffix
+        doc["event"]["action"]["value"] = value
+        result = router.handle(json_bytes(doc))["card"]["data"]
+        _assert_native(result)
+        return result
+
+    def controls(card):
+        return {n["behaviors"][0]["value"]["action"]: n for n in _payloads(card)
+                if n.get("tag") == "button" and n.get("behaviors")}
+
+    overview = click(binder("refresh", symbol="BTCUSDT"), "_nav")
+    btn = controls(overview)
+    assert btn["inspect"]["size"] == "medium"
+    assert btn["inspect"]["icon"]["token"] == ui.semantic_icon("inspect")["token"]
+    assert btn["market_ai"]["icon"] == {"tag": "custom_icon", "img_key": brain}
+    assert btn["center"]["icon"]["color"] == ui.color_token("primary")
+    assert btn["risk"]["icon"]["color"] == ui.color_token("warn")
+    picker_row = next(row for row in overview["body"]["elements"] if row.get("tag") == "column_set"
+                      and any(c["elements"][0].get("tag") == "select_static" for c in row["columns"]))
+    assert [c["weight"] for c in picker_row["columns"]] == [1, 1]
+    assert all(c["vertical_align"] == "center" for c in picker_row["columns"])
+    inspection = click(_buttons(overview)["inspect"], "_inspection")
+    btn = controls(inspection)
+    assert btn["inspection_ai"]["icon"] == {"tag": "custom_icon", "img_key": brain}
+    assert btn["overview"]["icon"]["color"] == ui.color_token("secondary")
+    overview = click(_buttons(inspection)["overview"], "_return")
+    risk = click(_buttons(overview)["risk"], "_risk")
+    assert controls(risk)["center"]["icon"]["color"] == ui.color_token("primary")
+    assert controls(risk)["overview"]["icon"]["color"] == ui.color_token("secondary")

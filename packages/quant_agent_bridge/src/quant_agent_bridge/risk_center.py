@@ -634,8 +634,8 @@ def render_risk_center(
         body.append(_actions(
             _button("刷新风控", action("refresh"), icon="refresh", disabled=simulation),
             _button("机会中心", action("center"), disabled=simulation),
-            _button("市场全景", action("overview"), disabled=simulation),
         ))
+        body.append(_button("返回市场全景", action("overview"), disabled=simulation))
 
     return _bounded_card(title, body)
 

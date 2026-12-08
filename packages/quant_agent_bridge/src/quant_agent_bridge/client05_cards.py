@@ -159,15 +159,35 @@ def _state(status):
     return ui.colored(label, color)
 
 
-def _button(label, value, *, primary=False, compact=False, icon=None, disabled=False):
+# Shared navigation affordances: colors describe destination, never trade direction.
+_BUTTON_ICONS = {
+    "查看单币": "inspect", "查看详情": "inspect",
+    "机会中心": "track", "风控中心": "guard", "返回风控中心": "guard",
+    "市场全景": "market", "返回市场全景": "market",
+    "决策日志": "audit", "多周期结构": "structure",
+    "AI 速评": "ai", "AI研判": "ai", "深度分析": "ai", "深度研判": "ai",
+    "查看结果": "ai", "返回列表": "audit", "返回机会": "track",
+}
+_BUTTON_ROLES = {
+    "inspect": "primary", "track": "primary", "guard": "warn",
+    "ai": "ai", "market": "secondary", "structure": "primary",
+    "audit": "secondary", "refresh": "secondary",
+}
+
+
+def _button(label, value, *, primary=False, compact=False, icon=None, disabled=False,
+            size=None, outline=False):
     button = {
         "tag": "button", "text": {"tag": "plain_text", "content": label},
-        "type": "primary_filled" if primary else ("text" if compact else "default"),
-        "size": "tiny" if compact else "small", "width": "default" if compact else "fill",
+        "type": ("primary" if outline else "primary_filled") if primary else ("text" if compact else "default"),
+        "size": size or ("tiny" if compact else "small"), "width": "default" if compact else "fill",
     }
+    icon = icon or _BUTTON_ICONS.get(label)
     if icon:
-        # Button icons inherit the foreground, including the filled/disabled styles.
-        button["icon"] = ui.semantic_icon(icon, custom=False)
+        # Native custom assets retain their own colors. Filled and disabled
+        # controls keep the standard icon's inherited foreground.
+        role = None if disabled or (primary and not outline) else _BUTTON_ROLES.get(icon)
+        button["icon"] = ui.semantic_icon(icon, role, custom=icon == "ai" and not disabled)
     if disabled:
         button["disabled"] = True
     else:
@@ -192,6 +212,7 @@ def _actions(*elements, weights=None):
     row = ui.row(*[""] * len(elements), weights=weights)
     for column, element in zip(row["columns"], elements, strict=True):
         column["elements"] = [element]
+        column["vertical_align"] = "center"
     return row
 
 
@@ -358,8 +379,8 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
         body.append(_actions(
             _select([(s, s.removesuffix("USDT")) for s in symbols], selected, action("select"),
                     disabled=simulation),
-            _button("查看单币", action("inspect"), primary=True, disabled=simulation),
-            weights=(4, 3),
+            _button("查看单币", action("inspect"), primary=True, size="medium", disabled=simulation),
+            weights=(1, 1),
         ))
         secondary_btns = [
             _button("刷新行情", action("refresh"), icon="refresh", disabled=simulation),
@@ -998,7 +1019,7 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
     if action:
         body.append(_actions(_button("刷新行情", action("refresh"), icon="refresh", disabled=simulation),
                              _button("查看结果" if ai_state in ("PENDING", "QUEUED", "RUNNING") else "深度分析",
-                                     action("inspection_ai"), primary=True, disabled=simulation)))
+                                     action("inspection_ai"), primary=True, outline=True, disabled=simulation)))
         body.append(_button("返回市场全景", action("overview"), disabled=simulation))
     full = [hz + " · 仅供研究"]
     details = list(frame_details)
