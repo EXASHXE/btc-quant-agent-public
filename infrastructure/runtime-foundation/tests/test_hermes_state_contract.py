@@ -83,3 +83,45 @@ def test_state_backup_detects_tampering_and_refuses_nonempty_restore(tmp_path):
     archive.write_bytes(archive.read_bytes() + b"corrupt")
     with pytest.raises(StateBackupError, match="SHA256 mismatch"):
         verify_state_backup(backup_dir)
+
+
+def test_r2_f01_vanishing_sqlite_sidecar_is_excluded_before_stat(tmp_path: Path, monkeypatch) -> None:
+    """R2-F01: vanishing SQLite sidecar must be excluded before is_file/tar.add."""
+    state_root = tmp_path / "hermes-state"
+    state_root.mkdir()
+    db_path = state_root / "state.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)")
+        conn.execute("INSERT INTO kv VALUES (?, ?)", ("status", "ok"))
+        conn.commit()
+
+    vanished_wal = state_root / "state.db-wal"
+    orig_rglob = Path.rglob
+    orig_is_file = Path.is_file
+    rglob_calls = 0
+
+    def fake_rglob(self: Path, pattern: str):
+        nonlocal rglob_calls
+        items = list(orig_rglob(self, pattern))
+        if self == state_root and pattern == "*":
+            rglob_calls += 1
+            if rglob_calls >= 2:
+                items.append(vanished_wal)
+        return iter(items)
+
+    def fake_is_file(self: Path, *args, **kwargs):
+        if self == vanished_wal:
+            return True
+        return orig_is_file(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rglob", fake_rglob)
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+
+    backup_dir = tmp_path / "backup"
+    manifest = create_state_backup(state_root, backup_dir)
+    assert manifest["sqlite_databases"] == 1
+
+    archive_file = backup_dir / manifest["archive"]
+    with tarfile.open(archive_file, "r:*") as tf:
+        names = tf.getnames()
+    assert not any(n.endswith("state.db-wal") for n in names)

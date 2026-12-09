@@ -86,9 +86,9 @@ def create_state_backup(state_root: Path, backup_dir: Path) -> dict[str, object]
     archive_path = backup_dir / archive_name
     with tarfile.open(archive_path, "w") as tar:
         for entry in sorted(state_root.rglob("*")):
-            if entry.is_symlink():
+            if _is_sqlite_or_sidecar(entry, sqlite_rels, state_root):
                 continue
-            if entry.is_file() and _is_sqlite_or_sidecar(entry, sqlite_rels, state_root):
+            if entry.is_symlink():
                 continue
             tar.add(entry, arcname=entry.relative_to(state_root).as_posix(), recursive=False)
     os.chmod(archive_path, 0o600)

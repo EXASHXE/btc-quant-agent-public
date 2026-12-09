@@ -195,3 +195,85 @@ def test_one_click_deploy_upgrade_rollback_and_transactional_recovery(tmp_path):
     assert (install_link / "VERSION").read_text(encoding="utf-8") == "1.0.0-olympus\n"
     st = run_status(config_path=cfg_path)
     assert st["active_target"].endswith("hermes-agent-1.0.0")
+
+
+def test_r2_f02_dirty_pinned_git_source_rejected(tmp_path):
+    import subprocess
+
+    cfg_path = _write_runtime_config(tmp_path)
+    repo = tmp_path / "git-src"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.email", "test@local"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.name", "test"], cwd=str(repo), check=True)
+    (repo / "a.txt").write_text("clean\n", encoding="utf-8")
+    subprocess.run(["git", "add", "a.txt"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(repo), text=True).strip()
+
+    pins = json.loads(PINS_PATH.read_text(encoding="utf-8"))
+    pins["hermes_commit"] = head
+    custom_pins = tmp_path / "pins.json"
+    custom_pins.write_text(json.dumps(pins), encoding="utf-8")
+
+    # Dirty tracked file must be rejected
+    (repo / "a.txt").write_text("modified\n", encoding="utf-8")
+    with pytest.raises(ReleaseError, match="uncommitted or untracked"):
+        run_deploy_or_upgrade(
+            mode="deploy", config_path=cfg_path, pins_path=custom_pins, repo_root=REPO_ROOT,
+            source_dir=repo, release_id="hermes-dirty", backup_dir=None, unit_files=[],
+            health_cmd=None, skip_backup=True, skip_overlay=True, dry_run=True,
+        )
+
+
+def test_r2_f03_and_f04_force_restage_rollback_and_rollback_state_failure(tmp_path):
+    cfg_path = _write_runtime_config(tmp_path)
+    src_v1 = tmp_path / "src-v1"
+    src_v1.mkdir()
+    (src_v1 / "VERSION").write_text("V1_GOOD\n", encoding="utf-8")
+
+    src_v1_bad = tmp_path / "src-v1-bad"
+    src_v1_bad.mkdir()
+    (src_v1_bad / "VERSION").write_text("V1_BAD\n", encoding="utf-8")
+
+    src_v2 = tmp_path / "src-v2"
+    src_v2.mkdir()
+    (src_v2 / "VERSION").write_text("V2_GOOD\n", encoding="utf-8")
+
+    install_link = tmp_path / "usr/local/lib/hermes-agent"
+    run_deploy_or_upgrade(
+        mode="deploy", config_path=cfg_path, pins_path=PINS_PATH, repo_root=REPO_ROOT,
+        source_dir=src_v1, release_id="hermes-v1", backup_dir=None, unit_files=[],
+        health_cmd="true", skip_backup=True, skip_overlay=True, dry_run=False,
+        allow_unpinned_source=True,
+    )
+    assert (install_link / "VERSION").read_text(encoding="utf-8") == "V1_GOOD\n"
+
+    # R2-F03: force_restage over active release restores original V1_GOOD bytes on health failure
+    with pytest.raises(ReleaseError, match="auto-rolled back"):
+        run_deploy_or_upgrade(
+            mode="upgrade", config_path=cfg_path, pins_path=PINS_PATH, repo_root=REPO_ROOT,
+            source_dir=src_v1_bad, release_id="hermes-v1", backup_dir=None, unit_files=[],
+            health_cmd="false", skip_backup=True, skip_overlay=True, dry_run=False,
+            allow_unpinned_source=True, force_restage=True,
+        )
+    assert (install_link / "VERSION").read_text(encoding="utf-8") == "V1_GOOD\n"
+
+    # Upgrade to v2 so manual rollback has a distinct previous_target
+    run_deploy_or_upgrade(
+        mode="upgrade", config_path=cfg_path, pins_path=PINS_PATH, repo_root=REPO_ROOT,
+        source_dir=src_v2, release_id="hermes-v2", backup_dir=None, unit_files=[],
+        health_cmd="true", skip_backup=True, skip_overlay=True, dry_run=False,
+        allow_unpinned_source=True,
+    )
+    assert (install_link / "VERSION").read_text(encoding="utf-8") == "V2_GOOD\n"
+
+    # R2-F04: manual run_rollback reverts symlink if _write_state fails
+    with (
+        patch("hermes_release._write_state", side_effect=OSError("disk full")),
+        pytest.raises(ReleaseError, match="reverted symlink"),
+    ):
+        run_rollback(config_path=cfg_path)
+    assert (install_link / "VERSION").read_text(encoding="utf-8") == "V2_GOOD\n"
+    st = run_status(config_path=cfg_path)
+    assert st["active_target"] == st["release_state"]["current_target"]

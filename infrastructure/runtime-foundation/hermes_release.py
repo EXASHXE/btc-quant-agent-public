@@ -50,8 +50,17 @@ def _verify_source_identity(source_dir: Path, expected_commit: str, *, allow_unp
         if proc.returncode != 0:
             raise ReleaseError(f"failed to read git HEAD from {source_dir}")
         actual = proc.stdout.strip()
-        if not allow_unpinned and actual != expected_commit:
-            raise ReleaseError(f"source_dir commit {actual} != pinned {expected_commit}")
+        if not allow_unpinned:
+            if actual != expected_commit:
+                raise ReleaseError(f"source_dir commit {actual} != pinned {expected_commit}")
+            st = subprocess.run(
+                ["git", "-C", str(source_dir), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if st.returncode != 0 or st.stdout.strip():
+                raise ReleaseError(f"source_dir {source_dir} has uncommitted or untracked changes")
         return actual
     if not allow_unpinned:
         raise ReleaseError(
@@ -207,19 +216,26 @@ def run_deploy_or_upgrade(
         backup_result = create_state_backup(h.home, chosen_backup)
         verify_state_backup(chosen_backup)
 
-    # Stage freshly into temp dir before placing at staged_target (never reuse stale bytes)
+    # Stage freshly into temp dir; park any existing staged_target until transaction succeeds
     tmp_stage = h.releases / f".staging-{release_id}-{os.getpid()}"
-    if tmp_stage.exists():
-        shutil.rmtree(tmp_stage)
+    backup_old = h.releases / f".old-{release_id}-{os.getpid()}"
+    for scratch in (tmp_stage, backup_old):
+        if scratch.exists():
+            shutil.rmtree(scratch)
     shutil.copytree(source_dir, tmp_stage, symlinks=True)
-    if staged_target.exists():
-        shutil.rmtree(staged_target)
-    os.replace(str(tmp_stage), str(staged_target))
 
     plugin_snapshot = _snapshot_plugin_files(h.feishu_plugin) if not skip_overlay else {}
     previous_target: Path | None = None
     switched = False
+    parked_old = False
+    placed_new = False
     try:
+        if staged_target.exists():
+            os.replace(str(staged_target), str(backup_old))
+            parked_old = True
+        os.replace(str(tmp_stage), str(staged_target))
+        placed_new = True
+
         overlay_result: dict[str, object] = {"status": "SKIPPED"}
         if not skip_overlay:
             overlay_result = apply_feishu_overlay(
@@ -257,6 +273,14 @@ def run_deploy_or_upgrade(
         }
         _write_state(h.release_state, state_doc)
     except Exception as exc:
+        if parked_old and backup_old.exists():
+            if staged_target.exists():
+                shutil.rmtree(staged_target)
+            os.replace(str(backup_old), str(staged_target))
+        elif placed_new and staged_target.exists():
+            shutil.rmtree(staged_target)
+        if tmp_stage.exists():
+            shutil.rmtree(tmp_stage)
         if switched:
             if previous_target is not None and previous_target.is_dir():
                 _atomic_symlink_switch(h.install_root, previous_target)
@@ -265,6 +289,8 @@ def run_deploy_or_upgrade(
         if plugin_snapshot:
             _restore_plugin_files(plugin_snapshot)
         raise ReleaseError(f"{exc}; auto-rolled back transaction") from exc
+    if parked_old and backup_old.exists():
+        shutil.rmtree(backup_old)
 
     return {"status": "PASS", **state_doc}
 
@@ -291,7 +317,12 @@ def run_rollback(*, config_path: Path) -> dict[str, object]:
         "current_target": str(prev_path),
         "previous_target": str(current_before) if current_before is not None else None,
     }
-    _write_state(h.release_state, updated)
+    try:
+        _write_state(h.release_state, updated)
+    except Exception as exc:
+        if current_before is not None and current_before.is_dir():
+            _atomic_symlink_switch(h.install_root, current_before)
+        raise ReleaseError(f"rollback state write failed ({exc}); reverted symlink") from exc
     return {"status": "PASS", **updated}
 
 
