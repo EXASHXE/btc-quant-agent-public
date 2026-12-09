@@ -1,0 +1,132 @@
+{
+  "claim_schema": {
+    "refs": "nonempty array of evidence IDs",
+    "text": "concise Chinese without numerical claims"
+  },
+  "core_statuses": [
+    "NO_SETUP",
+    "WATCH",
+    "EXECUTABLE",
+    "INVALID",
+    "SOURCE_BLOCKED"
+  ],
+  "evidence_classes": [
+    "DIRECT",
+    "CERTIFIED_DERIVED",
+    "PROXY",
+    "KNOWLEDGE",
+    "UNAVAILABLE"
+  ],
+  "holdout": "LOCKED",
+  "knowledge_version": "2026-12-09.1",
+  "numeric_refs": "array of evidence IDs in numeric_dictionary, each referenced by a claim",
+  "policy_version": "3.0.0",
+  "public_only_initial": true,
+  "quality_weights": {
+    "clarity": 10,
+    "counterevidence": 20,
+    "fact_accuracy": 25,
+    "incremental_value": 25,
+    "strategy_fit": 15,
+    "uncertainty": 5
+  },
+  "request_required": [
+    "request_id",
+    "snapshot_id",
+    "scope",
+    "as_of_ms",
+    "core_status",
+    "tier",
+    "evidence",
+    "numeric_dictionary",
+    "knowledge_version",
+    "skill_version",
+    "policy_version",
+    "evidence_digest",
+    "publication",
+    "scan",
+    "symbols",
+    "analytical_eligible",
+    "execution_eligible"
+  ],
+  "request_schema": "QUANT_AI_ADVISORY_V3_REQUEST",
+  "response_required": [
+    "schema",
+    "request_id",
+    "snapshot_id",
+    "scope",
+    "core_status",
+    "tier",
+    "thesis",
+    "supporting_evidence",
+    "contradictory_evidence",
+    "conditional_scenarios",
+    "watch_conditions",
+    "limitations",
+    "numeric_refs",
+    "skill_version",
+    "knowledge_version",
+    "policy_version",
+    "evidence_digest"
+  ],
+  "response_schema": "QUANT_AI_ADVISORY_V3",
+  "s9": "DEFAULT_OFF",
+  "schema": "QUANT_AI_ADVISORY_V3",
+  "scopes": [
+    "MARKET",
+    "INSPECTION",
+    "CANDIDATE"
+  ],
+  "skill_version": "3.0.0",
+  "status": "IMPLEMENTED_CANDIDATE",
+  "tiers": {
+    "FAST": {
+      "max_input_tokens": 4096,
+      "max_output_tokens": 512,
+      "proposed_timeout_ms": 10000
+    },
+    "STRONG": {
+      "max_input_tokens": 8192,
+      "max_output_tokens": 1024,
+      "proposed_timeout_ms": 30000
+    },
+    "ZERO": {
+      "model_calls": 0
+    }
+  },
+  "trade_mode": "DISABLED",
+  "visible_limits": {
+    "EXECUTABLE": [
+      100,
+      240
+    ],
+    "INSPECTION": [
+      90,
+      240
+    ],
+    "INSPECTION_NO_SETUP": [
+      60,
+      120
+    ],
+    "INVALID": [
+      50,
+      80
+    ],
+    "MARKET": [
+      100,
+      240
+    ],
+    "SOURCE_BLOCKED": [
+      40,
+      60
+    ],
+    "STRONG": [
+      100,
+      500
+    ],
+    "WATCH": [
+      80,
+      180
+    ]
+  }
+}

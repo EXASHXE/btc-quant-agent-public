@@ -1,0 +1,34 @@
+{
+  "activation": "EXAMPLE_ONLY_NOT_A_DEPLOYABLE_CONFIG",
+  "default": {
+    "advisory": {"enabled": false},
+    "card_update": {"enabled": false}
+  },
+  "owner_authorized_candidate_advisory": {
+    "enabled": true,
+    "provider": "REPLACE_WITH_VERIFIED_PROVIDER",
+    "fast_model": "REPLACE_WITH_VERIFIED_MODEL",
+    "deep_model": "REPLACE_WITH_VERIFIED_MODEL",
+    "max_hermes_session_tokens": 16384,
+    "v3": {
+      "skill_directory": "/REPLACE_WITH_APPROVED_ABSOLUTE_SKILL_DIRECTORY",
+      "daily_call_cap": 4,
+      "cooldown_seconds": 900,
+      "auto": {
+        "enabled": false,
+        "poll_interval_seconds": 15,
+        "periodic_enabled": true,
+        "material_enabled": true
+      },
+      "tiers": {
+        "FAST": {"input_tokens": 4096, "output_tokens": 512, "timeout_ms": 10000},
+        "STRONG": {"input_tokens": 8192, "output_tokens": 1024, "timeout_ms": 30000}
+      }
+    }
+  },
+  "owner_authorized_card_update": {
+    "enabled": true,
+    "feishu_config_path": "/REPLACE_WITH_APPROVED_PRIVATE_CONFIG",
+    "feishu_config_sha256": "REPLACE_WITH_VERIFIED_SHA256"
+  }
+}

@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -15,9 +16,15 @@ from quant_core.radar_runtime import radar_state_path
 from quant_core.review_storage import review_db
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
-from . import market_summary_view
+from . import advisory_v3, market_summary_view
 from .ai_workspace import APP_ID as _APP_ID
-from .ai_workspace import DAY_MS, ReviewBinding, ReviewLedger
+from .ai_workspace import (
+    DAY_MS,
+    AdvisorySystemPrincipal,
+    ReviewBinding,
+    ReviewLedger,
+    decode_review_origin,
+)
 from .ai_workspace import LEGACY_SCHEMA as _SCHEMA
 from .candidate_events import classify_candidate_events
 from .client05_cards import (
@@ -87,6 +94,8 @@ from .risk_center import (
 )
 from .unified_opportunity_view import build_unified_opportunity_view
 
+LOG = logging.getLogger(__name__)
+
 CARD_FORMAT = CLIENT05_CARD_FORMAT
 ACTIONS = {
     "overview": {"select", "inspect", "refresh", "market_ai", "center", "risk"},
@@ -111,6 +120,7 @@ class CapturedMarket:
     contexts: dict
     history_by_symbol: dict[str, ClosedPriceHistory] = field(default_factory=dict)
     history_frames_by_symbol: dict[str, dict[str, ClosedPriceHistory]] = field(default_factory=dict)
+    volume_by_symbol: dict = field(default_factory=dict)
 
 
 class MarketSnapshotCache:
@@ -158,6 +168,7 @@ def capture_latest(interaction):
     changes = {}
     histories = {}
     frame_histories = {}
+    volume = {}
     for symbol, card in rows.items():
         try:
             contexts[symbol] = interaction.market_context(card_id=card["card_id"])
@@ -188,6 +199,7 @@ def capture_latest(interaction):
                         history = project_closed_price_history(bars, cutoff_ms=cutoff, published_ms=published)
                         if history is not None:
                             histories[symbol] = history
+                            volume[symbol] = advisory_v3.closed_bar_behavior(bars, history)
                         frames = {}
                         for frame in ("1h", "15m"):
                             extra = project_closed_price_history(
@@ -217,6 +229,7 @@ def capture_latest(interaction):
                 published = card["evaluation_receipt"]["source_published_venue_ms"]
                 histories[symbol] = project_closed_price_history(
                     bars, cutoff_ms=cutoff, published_ms=published, max_bars=32)
+                volume[symbol] = advisory_v3.closed_bar_behavior(bars, histories[symbol])
                 change = extract_causal_4h_change_from_bars(
                     bars, bar_cutoff_ms=cutoff, as_of_ms=published,
                     source_publication_sha256=receipt["source_publication_sha256"])
@@ -228,7 +241,7 @@ def capture_latest(interaction):
         cards=list(rows.values()), contexts_by_symbol=contexts, causal_4h_change_by_symbol=changes,
         latest_in_window=True,
     )
-    return CapturedMarket(view, rows, contexts, histories, frame_histories)
+    return CapturedMarket(view, rows, contexts, histories, frame_histories, volume)
 
 
 def overview_binding(view):
@@ -261,7 +274,8 @@ class Client05Interaction:
                  authorized=lambda: False, capture=None, enable_workspace=False,
                  enable_v6_terminal=False, risk_provider=None, incident_ledger=None,
                  update_transport=None, update_config_path=None, update_config_sha256=None,
-                 environment_id="production", home_chat_id=None):
+                 environment_id="production", home_chat_id=None, v3_backend=None, v3_limits=None,
+                 v3_auto_config=None):
         if environment_id not in {"sandbox", "production"}:
             raise BridgeError("FEISHU_ENVIRONMENT_INVALID")
         self.environment_id = environment_id
@@ -274,6 +288,24 @@ class Client05Interaction:
         self.ledger = ledger
         self.candidate_backend = candidate_backend
         self.market_backend = market_backend
+        self.v3_backend = v3_backend
+        self.v3_limits = v3_limits or advisory_v3.TIER_LIMITS
+        self.v3_auto_config = v3_auto_config or {
+            "enabled": False, "poll_interval_seconds": 15,
+            "periodic_enabled": True, "material_enabled": True,
+        }
+        if (type(self.v3_auto_config) is not dict
+                or set(self.v3_auto_config) != {"enabled", "poll_interval_seconds", "periodic_enabled", "material_enabled"}
+                or type(self.v3_auto_config["enabled"]) is not bool
+                or type(self.v3_auto_config["poll_interval_seconds"]) is not int
+                or not 5 <= self.v3_auto_config["poll_interval_seconds"] <= 300
+                or type(self.v3_auto_config["periodic_enabled"]) is not bool
+                or type(self.v3_auto_config["material_enabled"]) is not bool
+                or (self.v3_auto_config["enabled"] and v3_backend is None)):
+            raise BridgeError("ADVISORY_V3_AUTO_CONFIG")
+        if v3_backend is not None and not enable_workspace:
+            raise BridgeError("ADVISORY_V3_WORKSPACE_REQUIRED")
+        self._auto_last_check = 0.0
         self.authorized = authorized
         self.capture = capture or (lambda: capture_latest(interaction))
         revision = getattr(getattr(interaction, "facade", None), "public_snapshot_revision", None)
@@ -304,46 +336,168 @@ class Client05Interaction:
         row = self.workspace.next_job()
         if row is not None:
             try:
-                origin = FeishuOrigin(**json.loads(row["origin"]))
-                authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
-                self._handle(origin, json.loads(row["action"]), signing_key=signing_key, job=row)
-            except (ValueError, OSError):
-                self.workspace.skip(row, "STALE")
-            else:
-                # Snapshot checks can return before reaching the worker.
+                origin = decode_review_origin(json.loads(row["origin"]))
+                if isinstance(origin, AdvisorySystemPrincipal):
+                    self._run_system_market_job(row, origin)
+                else:
+                    authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
+                    self._handle(origin, json.loads(row["action"]), signing_key=signing_key, job=row)
+                    # Snapshot checks can return before reaching the worker.
+                    self.workspace.skip(row, "STALE")
+            except (BridgeError, ValueError, OSError, sqlite3.Error):
                 self.workspace.skip(row, "STALE")
         self._deliver_one(signing_key)
 
     def service_workspace(self, *, signing_key):
-        """Use one active worker slot in the existing ingress lifecycle."""
-        if self.workspace is None or not self.ledger.exists() or not self.slot.acquire(blocking=False):
+        """Run bounded auto publication observation and one durable workspace step."""
+        if self.workspace is None:
             return
+        auto_due = False
+        if self.v3_auto_config["enabled"]:
+            try:
+                self.workspace.ensure()
+                now = monotonic()
+                auto_due = now - self._auto_last_check >= self.v3_auto_config["poll_interval_seconds"]
+                if auto_due:
+                    self._auto_last_check = now
+            except (OSError, ValueError, sqlite3.Error):
+                return
+        if not self.ledger.exists() or not self.authorized() or not self.slot.acquire(blocking=False):
+            return
+
         def work():
             try:
+                if auto_due:
+                    self._produce_auto_market_review()
                 self.tick(signing_key=signing_key)
-            except (OSError, ValueError, sqlite3.Error):
-                # A later tick can recover persisted claims.
-                pass
+            except (BridgeError, OSError, ValueError, sqlite3.Error) as exc:
+                # A later tick can recover; never log provider payloads or source records.
+                LOG.warning("ADVISORY_V3_WORKSPACE_TICK_FAILED exception_type=%s", type(exc).__name__)
             finally:
                 self.slot.release()
+
         try:
-            if self.authorized() is True and self.workspace.has_work():
+            if auto_due or self.workspace.has_work():
                 Thread(target=work, name="quant-client07-tick", daemon=True).start()
                 return
         except (OSError, ValueError, sqlite3.Error, RuntimeError):
             pass
         self.slot.release()
 
+    def _produce_auto_market_review(self):
+        """Observe one immutable publication; atomically persist watermark and optional job."""
+        if (not self.v3_auto_config["enabled"] or self.v3_backend is None
+                or self.policy.enabled is not True or self.authorized() is not True):
+            return
+        captured = self._capture_market(force=True)
+        view = captured.view
+        signature = advisory_v3.publication_signature(view, captured.cards)
+        watermark = self.workspace.auto_watermark()
+        if watermark is None:
+            self.workspace.auto_observe(
+                expected_publication=None, publication=view.source_publication_sha256,
+                scan_id=view.source_scan_id, tick_ms=view.tick_ms, signature=signature,
+                cooldown_seconds=self.policy.symbol_cooldown_seconds)
+            return
+        if watermark["publication_sha"] == view.source_publication_sha256:
+            return
+        now = self.clock_ms()
+        plan = advisory_v3.plan_publication_review(
+            view, previous_signature=watermark["signature"], current_signature=signature,
+            last_market_tick=watermark["tick_ms"], allow_periodic=self.v3_auto_config["periodic_enabled"],
+            allow_material=self.v3_auto_config["material_enabled"],
+        )
+        # capture_latest validates publication-relative consistency; this separate
+        # wall-clock gate prevents an old but internally consistent publication
+        # from being packaged or admitted for a new automatic model invocation.
+        fresh = (type(view.as_of_ms) is int and 0 <= now - view.as_of_ms <= SUMMARY_MAX_AGE_MS)
+        binding = None
+        legacy_id = input_digest = None
+        eligible = False
+        if plan and fresh:
+            decision = plan[0]
+            tier = decision["tier"]
+            bundle = advisory_v3.build_bundle(
+                captured, scope="MARKET", snapshot_id=overview_binding(view), tier=tier)
+            expires_ms = view.as_of_ms + SUMMARY_MAX_AGE_MS
+            model = self.policy.model_for_tier(tier)
+            limits = self.v3_limits[tier]
+            action = {
+                "surface": "overview", "scope": "MARKET", "action": "auto_market_review",
+                "snapshot": overview_binding(view), "revision": 1, "tier": tier,
+                "publication": view.source_publication_sha256, "scan": view.source_scan_id,
+                "tick_ms": view.tick_ms, "changed_symbols": list(decision["changed_symbols"]),
+                "trigger": decision["trigger"], "periodic": decision["periodic"],
+                "material": decision["material"], "conflict": decision["conflict"],
+                "symbols": list(bundle.body["symbols"]), "bundle_request_id": bundle.body["request_id"],
+                "evidence_digest": bundle.body["evidence_digest"],
+            }
+            principal = AdvisorySystemPrincipal(
+                "SYSTEM", "quant-advisory-v3-auto", "system:quant-advisory-v3-auto",
+                "system:public-market",
+                "sys_" + digest([view.source_publication_sha256, bundle.body["request_id"]])[:48],
+                now,
+            )
+            binding = ReviewBinding(principal, action, None, expires_ms, contract_version=advisory_v3.REQUEST)
+            legacy_id = digest([binding.request_id, bundle.body["request_id"]])
+            fingerprint = digest([
+                sha256(bundle.prompt).hexdigest(), model, tier, list(limits),
+                getattr(self.v3_backend, "skill_digest", None), getattr(self.v3_backend, "provider", None),
+            ])
+            overhead = getattr(self.v3_backend, "input_overhead", 0)
+            eligible = (expires_ms > now and self.policy.enabled and self.authorized() is True
+                        and estimate_tokens(bundle.prompt) + overhead <= limits[0])
+            input_digest = fingerprint
+        self.workspace.auto_observe(
+            expected_publication=watermark["publication_sha"], publication=view.source_publication_sha256,
+            scan_id=view.source_scan_id, tick_ms=view.tick_ms, signature=signature,
+            binding=binding, legacy_id=legacy_id, input_digest=input_digest, may_enqueue=eligible,
+            cooldown_seconds=self.policy.symbol_cooldown_seconds,
+        )
+
+    def _system_market_current(self, action):
+        try:
+            captured = self._capture_market(force=True)
+            return (captured.view.source_publication_sha256 == action["publication"]
+                    and captured.view.source_scan_id == action["scan"]
+                    and overview_binding(captured.view) == action["snapshot"])
+        except (OSError, ValueError, KeyError, BridgeError):
+            return False
+
+    def _run_system_market_job(self, row, principal):
+        action = json.loads(row["action"])
+        if (self.v3_backend is None or action.get("scope") != "MARKET"
+                or action.get("action") != "auto_market_review"
+                or action.get("tier") not in advisory_v3.TIER_LIMITS
+                or not self.authorized() or self.clock_ms() >= row["expires_ms"]):
+            self.workspace.skip(row, "POLICY_SKIP")
+            return
+        captured = self._capture_market(force=True)
+        if not self._system_market_current(action):
+            self.workspace.skip(row, "STALE")
+            return
+        bundle = advisory_v3.build_bundle(
+            captured, scope="MARKET", snapshot_id=action["snapshot"], tier=action["tier"])
+        if (bundle.body["request_id"] != action.get("bundle_request_id")
+                or bundle.body["evidence_digest"] != action.get("evidence_digest")):
+            self.workspace.skip(row, "STALE")
+            return
+        binding = ReviewBinding(principal, action, None, row["expires_ms"], contract_version=advisory_v3.REQUEST)
+        self._v3_job(bundle, binding, job=row, current=lambda: self._system_market_current(action))
+
     def _deliver_one(self, signing_key):
         row = self.workspace.next_delivery()
         if row is None:
+            return
+        value = json.loads(row["action"])
+        if value["surface"] in {"overview", "inspection"} and self.v3_backend is not None:
+            self._deliver_summary_v3(row, signing_key)
             return
         key = CardUpdateKey(**json.loads(row["update_key"])) if row["update_key"] else None
         if row["delivery"] == "CLAIMED":
             state = self._update_state(key) if key else "NOT_UPDATED"
             self.workspace.delivery_result(row, "FALLBACK" if state in ("NOT_UPDATED", "FAILED") else state)
             return
-        value = json.loads(row["action"])
         if value["surface"] != "candidate" or self.update_transport is None:
             self.workspace.delivery_result(row, "FALLBACK")
             return
@@ -355,7 +509,7 @@ class Client05Interaction:
             card = self.interaction.facade.card_detail(value["snapshot"])
             context = self.interaction.market_context(card_id=card["card_id"])
             event = self._event(card, context)
-            result = validate_event_advisory_v2(json.loads(row["result"]))
+            result = validate_event_advisory_v2(advisory_v3.stored_candidate(json.loads(row["result"])))
             expected = review_action_id_for_environment(
                 {name: field for name, field in value.items() if name != "action_id"}, chat_id=origin.chat_id,
                 sender_open_id=origin.sender_open_id, signing_key=signing_key,
@@ -401,6 +555,90 @@ class Client05Interaction:
             elif state == "STALE":
                 state = "FALLBACK"
         self.workspace.delivery_result(row, "FALLBACK" if state in ("NOT_UPDATED", "FAILED") else state)
+
+    def _deliver_summary_v3(self, row, signing_key):
+        """Same durable review/outbox lifecycle, but a summary has no candidate episode."""
+        if row["delivery"] == "CLAIMED":
+            self.workspace.summary_finish_patch(row, "AMBIGUOUS" if row["update_key"] else "FALLBACK")
+            return
+        if self.update_transport is None:
+            self.workspace.delivery_result(row, "FALLBACK")
+            return
+        from .feishu_sender import FeishuConfig
+
+        claimed = False
+        state = "FALLBACK"
+        try:
+            origin = FeishuOrigin(**json.loads(row["origin"]))
+            value = json.loads(row["action"])
+            result = json.loads(row["result"])
+            if result.get("schema") != advisory_v3.RESPONSE:
+                return
+            expected = review_action_id_for_environment(
+                {k: v for k, v in value.items() if k != "action_id"},
+                chat_id=origin.chat_id, sender_open_id=origin.sender_open_id, signing_key=signing_key,
+                expected_chat_id=self.home_chat_id)
+            def authorized():
+                if (self.authorized() is not True or self.clock_ms() >= row["expires_ms"]
+                        or not hmac.compare_digest(expected, value["action_id"])):
+                    return False
+                authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
+                return True
+
+            if not authorized() or not self._market_current(origin, value):
+                return
+            captured = self._capture_market(force=True)
+            scope = "MARKET" if value["surface"] == "overview" else "INSPECTION"
+            bundle = advisory_v3.build_bundle(captured, scope=scope, snapshot_id=value["snapshot"],
+                                              tier=result["tier"], symbol=value.get("symbol"))
+            if (bundle.body["evidence_digest"] != result["evidence_digest"]
+                    or bundle.body["request_id"] != result["request_id"]):
+                return
+            def binder(kind, snapshot, *, selected=None, revision=None):
+                return bind_actions(kind, snapshot, chat_id=origin.chat_id, sender_open_id=origin.sender_open_id,
+                                    signing_key=signing_key, symbol=selected, revision=value["revision"] + 1,
+                                    environment_id=self.environment_id, expected_chat_id=self.home_chat_id)
+
+            rendered = self._market(origin, value, value.get("symbol"), binder,
+                                    override_review=advisory_v3.review_lines(result), captured_override=captured)
+            config = FeishuConfig.load(self.update_config_path, expected_sha256=self.update_config_sha256)
+            if (config.receive_id != origin.chat_id or config.receive_id_type != "chat_id"
+                    or not config.enable_native_card_update):
+                return
+            key = advisory_v3.SummaryPatchKey(row["request_id"], origin.message_id, origin.chat_id,
+                                             value["revision"] + 1, value["snapshot"], digest(rendered))
+            if not self.workspace.summary_claim_patch(row, origin, value, key):
+                return
+            claimed = True
+            # The durable claim blocks competing navigation, not the callback thread.
+            if not authorized() or not self._market_snapshot_current(origin, value):
+                return
+            state = "AMBIGUOUS"
+            status, outcome = self.update_transport(origin.message_id, rendered, key, config)
+            code = outcome.get("code") if type(outcome) is dict else None
+            if status == 200 and type(code) is int and code == 0:
+                state = "UPDATED"
+            elif (status == 200 and type(code) is int) or status in {400, 401, 403, 404}:
+                state = "FALLBACK"
+        except (ValueError, OSError, KeyError, sqlite3.Error):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            # Provider exceptions can contain sensitive wire payloads; log type only.
+            LOG.warning("ADVISORY_V3_PATCH_FAILURE exception_type=%s", type(exc).__name__)
+        finally:
+            if claimed:
+                self.workspace.summary_finish_patch(row, state)
+            else:
+                self.workspace.delivery_result(row, "FALLBACK")
+
+    def reconcile_summary_update(self, key, *, independently_confirmed):
+        if self.v3_backend is None or self.authorized() is not True or independently_confirmed is not True:
+            raise BridgeError("SUMMARY_PATCH_RECONCILIATION_NOT_AUTHORIZED")
+        origin = self.workspace.reconciliation_origin(key)
+        if origin is None:
+            raise BridgeError("SUMMARY_PATCH_RECONCILIATION_NOT_AUTHORIZED")
+        authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
+        self.workspace.summary_reconcile(key, independently_confirmed=True)
 
     def _update_state(self, key):
         return CardUpdateOutbox(self.interaction.facade.state).update_state(key)
@@ -488,7 +726,15 @@ class Client05Interaction:
         if not hmac.compare_digest(action_id, expected):
             raise BridgeError("CLIENT05_ACTION_AUDIENCE")
 
+        summary_revisioned = (self.v3_backend is not None and self.update_transport is not None
+                              and surface != "candidate")
+        if (summary_revisioned and job is None
+                and (not self._summary_anchor(origin) or not self.workspace.summary_admit(origin, value))):
+            return {"toast": {"type": "info", "content": "原卡版本已更新或回执待确认"}}
+
         def binder(kind, key, *, selected=None, revision=1):
+            if summary_revisioned and job is None:
+                revision = value["revision"] + 1
             if kind == "overview" and selected is None:
                 selected = market_symbol
             bind = bind_actions(kind, key, chat_id=origin.chat_id, sender_open_id=origin.sender_open_id,
@@ -499,7 +745,7 @@ class Client05Interaction:
                 return lambda name, **extra: bind(name, market_symbol=market_symbol, **extra)
             return bind
 
-        if surface != "candidate" and value["revision"] != 1:
+        if surface != "candidate" and not summary_revisioned and value["revision"] != 1:
             raise BridgeError("CLIENT05_ACTION_ARGUMENT")
         if surface == "center" or action == "center":
             if self.workspace is None or not self._summary_anchor(origin):
@@ -522,17 +768,38 @@ class Client05Interaction:
                 return {"toast": {"type": "info", "content": "原卡片已更新或回执待确认 · 请查看最新消息"}}
             rendered = self._candidate(origin, value, binder, job=job)
         else:
-            rendered = self._market(origin, value, option if action == "select" else symbol, binder, job=job)
+            rendered = self._market(origin, value, option if action == "select" else symbol, binder, job=job,
+                                    with_state=summary_revisioned and job is None and action in _AI_ACTIONS)
+        if summary_revisioned and job is None and action in _AI_ACTIONS:
+            rendered, state = rendered
+            binding = ReviewBinding(origin, value, None, 0, contract_version=advisory_v3.REQUEST)
+            outcome = self.workspace.outcome(binding.request_id)
+            # Never replace a card while the PATCH is queued or ambiguous.
+            # Click fallback is a distinct callback successor, not provider ACK.
+            if (state == "COMPLETE" and outcome and outcome["delivery"] == "FALLBACK"
+                    and self.workspace.summary_advance(origin, value)):
+                return {"card": {"type": "raw", "data": rendered}}
+            label = {"QUEUED": "AI 已排队", "RUNNING": "AI 研判中", "COMPLETE": "AI 已核验 · 原卡更新处理中",
+                     "EXPIRED": "行情已过期", "STALE": "快照已变化", "FAILED": "研判失败",
+                     "POLICY_SKIP": "当前无可用研判", "UNAVAILABLE": "AI 暂不可用"}.get(state, "请查看最新卡片")
+            if state == "COMPLETE" and outcome and outcome["delivery"] == "UPDATED":
+                label = "AI 已核验 · 原卡已更新"
+            return {"toast": {"type": "info", "content": label}}
+        if summary_revisioned and job is None and not self.workspace.summary_advance(origin, value):
+            return {"toast": {"type": "info", "content": "原卡正在更新"}}
         return {"card": {"type": "raw", "data": rendered}}
 
-    def _market(self, origin, value, symbol, binder, *, job=None):
+    def _market(self, origin, value, symbol, binder, *, job=None, with_state=False,
+                override_review=None, captured_override=None):
         surface, action, snapshot = value["surface"], value["action"], value["snapshot"]
-        captured = self._capture_market(force=action == "refresh")
+        captured = captured_override or self._capture_market(force=action == "refresh")
+        def finish(card, state):
+            return (card, state) if with_state else card
         view = captured.view
         selected = symbol if symbol in view.configured_symbols else view.configured_symbols[0]
         now = self.clock_ms()
-        historical = view.as_of_ms is None or now - view.as_of_ms > SUMMARY_MAX_AGE_MS
-        state = "UNAVAILABLE" if self.market_backend is None or not self.policy.enabled else "UNKNOWN"
+        historical = view.as_of_ms is None or not 0 <= now - view.as_of_ms <= SUMMARY_MAX_AGE_MS
+        state = "UNAVAILABLE" if (self.market_backend is None and self.v3_backend is None) or not self.policy.enabled else "UNKNOWN"
         notice = "历史快照 · 尚无更新发布" if historical else None
         if surface == "inspection" and action == "overview":
             if not self._summary_anchor(origin):
@@ -550,7 +817,9 @@ class Client05Interaction:
             elif action == "refresh" and not historical:
                 notice = "已核对最新发布"
             review = None
-            if action == "market_ai" and state != "POLICY_SKIP":
+            if action == "market_ai" and override_review is not None and state != "POLICY_SKIP" and not historical:
+                state, review = "COMPLETE", override_review
+            elif action == "market_ai" and state != "POLICY_SKIP":
                 facts = [
                     {"symbol": row.symbol, "status": row.disposition, "price": row.latest_price,
                      "change_4h": row.change_4h_pct, "structure": row.structure_label,
@@ -560,22 +829,22 @@ class Client05Interaction:
                 if historical or not any(row.latest_price is not None for row in view.rows):
                     state = "EXPIRED" if historical and self.workspace is not None else "POLICY_SKIP"
                 else:
-                    state, review = self._market_job(origin, value, view, facts, job=job)
-            return render_overview(
+                    state, review = self._market_job(origin, value, view, facts, job=job, captured=captured)
+            return finish(render_overview(
                 view, action=binder("overview", revision, selected=selected), selected=selected, ai_state=state,
                 review=review, notice=notice, center=self.workspace is not None and self._summary_anchor(origin),
                 risk=self.enable_v6_terminal,
-            )
+            ), state)
 
         row = next(row for row in view.rows if row.symbol == selected)
         card = captured.cards.get(selected)
         if card is None:
             # A blocked/missing row has no Card A. Build a display-only no-facts
             # input and retain the actual source disposition and reason.
-            return render_unavailable_inspection(
+            return finish(render_unavailable_inspection(
                 view, row, notice=notice,
                 action=binder("inspection", digest([overview_binding(view), selected, row.disposition]), selected=selected),
-            )
+            ), "UNAVAILABLE")
         context = captured.contexts.get(selected)
         projection, _ = self._projection(card, context)
         revision = card["card_id"]
@@ -587,21 +856,23 @@ class Client05Interaction:
         if action == "inspection_ai":
             if snapshot != revision or historical or not row.valid_fact or projection.market_status == "SOURCE_BLOCKED":
                 state = "EXPIRED" if historical and self.workspace is not None else "POLICY_SKIP"
+            elif override_review is not None:
+                state, review = "COMPLETE", override_review
             else:
                 m = projection.market_state
                 facts = [{"symbol": selected, "status": projection.market_status, "price": m.mark_price,
                           "structure": m.structure_label, "atr_4h": m.atr_4h, "funding": m.funding_rate,
                           "observed_oi_base": row.observed_oi_base, "observed_spread_usdt": row.observed_spread_usdt,
                           "reasons": list(projection.reasons)}]
-                state, review = self._market_job(origin, value, view, facts, job=job)
-        return render_inspection(
+                state, review = self._market_job(origin, value, view, facts, job=job, captured=captured)
+        return finish(render_inspection(
             projection, card, action=binder("inspection", revision, selected=selected),
             summary_row=row, history=captured.history_by_symbol.get(selected) if row.valid_fact else None,
             notice=notice, ai_state=state, review=review,
             history_frames=captured.history_frames_by_symbol.get(selected, {})
             if row.valid_fact and self.enable_v6_terminal else None,
             history_tf=value.get("history_tf", "4h"), history_expanded=action == "history_tf",
-        )
+        ), state)
 
     def _center(self, origin, value, option, binder):
         view = self.capture().view
@@ -922,21 +1193,21 @@ class Client05Interaction:
             binding = ReviewBinding(origin, value, event.event_id, min(
                 view.expires_at_ms,
                 utc_milliseconds(event.tick_utc) + self.policy.max_event_age_seconds * 1000,
-            ))
+            ), contract_version=advisory_v3.REQUEST if self.v3_backend is not None else None)
         if action in ("fast", "deep"):
             state, result = self._candidate_job(
                 value["action_id"], action, event, card, context, assessment, binding=binding, job=job,
             )
             if state == "POLICY_SKIP" and eligibility == "UNAVAILABLE":
                 state = "UNAVAILABLE"
-            advisory = validate_event_advisory_v2(result) if state == "COMPLETE" else None
+            advisory = validate_event_advisory_v2(advisory_v3.stored_candidate(result)) if state == "COMPLETE" else None
             public = state == "COMPLETE"
         elif (binding is not None and self.authorized() is True
               and self._candidate_anchor_current(origin, value, card=card)):
             result = self.workspace.candidate_result(binding)
             if result is not None:
                 state, public = "COMPLETE", True
-                advisory = validate_event_advisory_v2(result)
+                advisory = validate_event_advisory_v2(advisory_v3.stored_candidate(result))
         if public and advisory is not None and event is not None and advisory.verification_status == "VERIFIED":
             view = build_unified_opportunity_view(
                 card, market_context=context, event=event, advisory=advisory, now_ms=now,
@@ -1036,6 +1307,12 @@ class Client05Interaction:
         return self.capture()
 
     def _market_current(self, origin, value):
+        if (self.v3_backend is not None and self.update_transport is not None
+                and not self.workspace.summary_current(origin, value)):
+            return False
+        return self._market_snapshot_current(origin, value)
+
+    def _market_snapshot_current(self, origin, value):
         captured = self._capture_market(force=True)
         if value["surface"] == "inspection":
             card = captured.cards.get(value.get("symbol"))
@@ -1044,7 +1321,9 @@ class Client05Interaction:
             current = overview_binding(captured.view) == value["snapshot"]
         return current and self._summary_anchor(origin)
 
-    def _market_job(self, origin, value, view, facts, *, job=None):
+    def _market_job(self, origin, value, view, facts, *, job=None, captured=None):
+        if self.v3_backend is not None:
+            return self._market_v3(origin, value, captured, job=job)
         if self.market_backend is None:
             return "UNAVAILABLE", None
         surface = value["surface"]
@@ -1065,6 +1344,13 @@ class Client05Interaction:
         return state, (result["thesis"], result["limitation"], result.get("verified_ms")) if result else None
 
     def _candidate_eligibility(self, event, card, assessment, now):
+        if self.v3_backend is not None:
+            if event is None:
+                return "NO_EVENT"
+            if (event.market_status not in {"WATCH", "EXECUTABLE"}
+                    or now >= utc_milliseconds(event.tick_utc) + self.policy.max_event_age_seconds * 1000):
+                return "INELIGIBLE"
+            return "AVAILABLE"
         if self.candidate_backend is None:
             return "UNAVAILABLE"
         if event is None:
@@ -1080,6 +1366,10 @@ class Client05Interaction:
             return "NO_EVENT", None
         eligibility = self._candidate_eligibility(event, card, assessment, self.clock_ms())
         tier = "FAST" if action == "fast" else "STRONG"
+        if self.v3_backend is not None:
+            if eligibility != "AVAILABLE" or binding is None:
+                return "POLICY_SKIP", None
+            return self._candidate_v3(event, card, context, binding, job=job, deep=action == "deep")
         if eligibility != "AVAILABLE" or (event.market_status == "WATCH" and tier != "FAST"):
             return "POLICY_SKIP", None
         model = self.policy.model_for_tier(tier)
@@ -1103,11 +1393,71 @@ class Client05Interaction:
             tier=tier, current=lambda: self._candidate_anchor_current(binding.origin, binding.action, card=card),
         )
 
-    def _review_job(self, legacy_id, prompt, model, backend, verify, *, binding, job, tier, current):
+    def _market_v3(self, origin, value, captured, *, job):
+        if captured is None or not self._summary_anchor(origin):
+            return "UNAVAILABLE", None
+        scope = "MARKET" if value["surface"] == "overview" else "INSPECTION"
+        symbol = value.get("symbol")
+        try:
+            probe = advisory_v3.build_bundle(captured, scope=scope, snapshot_id=value["snapshot"],
+                                             symbol=symbol, tier="ZERO")
+            tier = advisory_v3.route(scope=scope, status=probe.body["core_status"], explicit=True,
+                                     deep=scope == "INSPECTION" and probe.body["core_status"] != "NO_SETUP")
+            if tier == "ZERO":
+                return "POLICY_SKIP", None
+            bundle = advisory_v3.build_bundle(captured, scope=scope, snapshot_id=value["snapshot"],
+                                              symbol=symbol, tier=tier)
+        except (ValueError, OSError, KeyError):
+            return "POLICY_SKIP", None
+        binding = ReviewBinding(origin, value, None, captured.view.as_of_ms + SUMMARY_MAX_AGE_MS,
+                                contract_version=advisory_v3.REQUEST)
+        state, result = self._v3_job(bundle, binding, job=job,
+                                     current=lambda: self._market_current(origin, value))
+        return state, advisory_v3.review_lines(result) if result else None
+
+    def _candidate_v3(self, event, card, context, binding, *, job, deep):
+        try:
+            captured = self._capture_market()
+            tier = advisory_v3.route(scope="CANDIDATE", status=event.market_status, explicit=True, deep=deep)
+            if tier == "ZERO":
+                return "POLICY_SKIP", None
+            bundle = advisory_v3.build_bundle(captured, scope="CANDIDATE", snapshot_id=card["card_id"],
+                                              symbol=card["symbol"], event=event, card=card, context=context,
+                                              tier=tier)
+        except (ValueError, OSError, KeyError):
+            return "POLICY_SKIP", None
+        account = LockedAccountContextProvider().read()
+
+        def compat(result):
+            return result | {"candidate_v2": advisory_v3.candidate_compat(result, event, account)}
+
+        return self._v3_job(bundle, binding, job=job, transform=compat,
+                            current=lambda: self._candidate_anchor_current(binding.origin, binding.action, card=card))
+
+    def _v3_job(self, bundle, binding, *, job, current, transform=lambda result: result):
+        tier = bundle.body["tier"]
+        model = self.policy.model_for_tier(tier)
+        limits = self.v3_limits[tier]
+
+        def verify(reply):
+            stamp = self.clock_ms()
+            if stamp >= binding.expires_ms:
+                raise ValueError("ADVISORY_V3_STALE")
+            return transform(advisory_v3.verify(reply, bundle, model=model, maximum=limits[1], now_ms=stamp))
+
+        return self._review_job(digest([binding.request_id, bundle.body["request_id"]]),
+                                bundle.prompt, model, self.v3_backend, verify, binding=binding, job=job,
+                                tier=tier, current=current, tier_limits=limits)
+
+    def _review_job(self, legacy_id, prompt, model, backend, verify, *, binding, job, tier, current, tier_limits=None):
         if binding is None:
             return self._job(legacy_id, prompt, model, backend, verify)
-        eligible = self.policy.enabled and self.authorized() is True and estimate_tokens(prompt) <= self.policy.max_input_tokens
-        fingerprint = sha256(prompt).hexdigest()
+        max_input = tier_limits[0] if tier_limits else self.policy.max_input_tokens
+        overhead = getattr(backend, "input_overhead", 0) if tier_limits else 0
+        eligible = self.policy.enabled and self.authorized() is True and estimate_tokens(prompt) + overhead <= max_input
+        fingerprint = (digest([sha256(prompt).hexdigest(), model, tier, list(tier_limits),
+                               getattr(backend, "skill_digest", None), getattr(backend, "provider", None)])
+                       if tier_limits else sha256(prompt).hexdigest())
         if job is None:
             state, result = self.workspace.request(binding, legacy_id, input_digest=fingerprint, may_enqueue=eligible)
         elif (not eligible or job["request_id"] != binding.request_id or job["binding"] != binding.identity
@@ -1118,12 +1468,13 @@ class Client05Interaction:
             def authorized():
                 if self.authorized() is not True:
                     return False
-                authorize(binding.origin, self.interaction.policy,
-                          home_chat_id=self.home_chat_id)
+                if isinstance(binding.origin, AdvisorySystemPrincipal):
+                    return binding.origin.principal_type == "SYSTEM"
+                authorize(binding.origin, self.interaction.policy, home_chat_id=self.home_chat_id)
                 return True
             # The callback response is irrelevant to the pump. A new click reads the durable result.
             self.workspace.execute(job, model=model, tier=tier, prompt=prompt, backend=backend,
-                                   verify=verify, authorized=authorized, current=current)
+                                   verify=verify, authorized=authorized, current=current, tier_limits=tier_limits)
             return "RUNNING", None
         return ("COMPLETE" if state == "VERIFIED" else state), result
 

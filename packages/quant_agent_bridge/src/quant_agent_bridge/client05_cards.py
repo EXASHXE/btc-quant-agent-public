@@ -474,6 +474,8 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
         body.append(_ai(ai_state, thesis=review[0] if review else None,
                         contrary=review[1] if review else None, title="手动 AI 速评",
                         lines=_review_stamp(review)))
+        if review and len(review) > 3 and review[3]:
+            body.append(v6.panel("完整AI研判", "market_ai_details", ui.caption(_t(review[3])), icon="ai"))
 
     strategy_panel_elements = [
         v6.section("市场体制", "market"),
@@ -1119,7 +1121,9 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
     panel["expanded"] = bool(history_expanded)
     body.append(panel)
     body.append(_audit(view, card, additional=history_evidence,
-                       details=(v6.panel("AI 深度研判", "inspection_ai", ai_details, icon="ai"),),
+                       details=(v6.panel("AI 深度研判", "inspection_ai", ai_details,
+                                         *([ui.caption(_t(review[3]))] if review and len(review) > 3 and review[3] else []),
+                                         icon="ai"),),
                        title="深度详情"))
     return _bounded_card(title, body)
 

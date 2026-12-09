@@ -1,18 +1,18 @@
 """Durable append-only delivery outcomes with one send attempt per delivery key."""
 
-from contextlib import contextmanager
-from dataclasses import dataclass
 import os
-from pathlib import Path
-from typing import NamedTuple
 import re
 import sqlite3
 import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import NamedTuple
 
 from quant_core.model import digest
 from quant_transport.budget import secure_database
 
-from .facade import BridgeError, CONTRACT_ID
+from .facade import CONTRACT_ID, BridgeError
 
 APP_ID = 0x51424F58
 CARD_UPDATES_APP_ID = 0x51425550
@@ -845,6 +845,30 @@ class SummaryDeliveryOutbox:
                    WHERE receive_id=? AND message_id=? AND state='PROVIDER_ACK' LIMIT 1""",
                 (receive_id, message_id),
             ).fetchone() is not None
+
+    @staticmethod
+    def read_anchor_created_ms(state, original_message_id):
+        """Read the original summary creation time only for a provider-ACKed message."""
+        if type(original_message_id) is not str or MESSAGE_ID.fullmatch(original_message_id) is None:
+            return None
+        path = Path(state).absolute() / SUMMARY_DELIVERY_NAME
+        if not path.is_file():
+            return None
+        try:
+            db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
+            try:
+                db.execute("PRAGMA trusted_schema=OFF")
+                if (db.execute("PRAGMA application_id").fetchone()[0] != SUMMARY_DELIVERY_APP_ID
+                        or db.execute("PRAGMA user_version").fetchone()[0] != 1):
+                    return None
+                rows = db.execute("""SELECT s.created_ms FROM summary_slots s
+                    JOIN summary_delivery_events e USING(receive_id,tick_ms,config_sha256)
+                    WHERE e.message_id=? AND e.state='PROVIDER_ACK' LIMIT 2""", (original_message_id,)).fetchall()
+                return rows[0][0] if len(rows) == 1 and type(rows[0][0]) is int and rows[0][0] > 0 else None
+            finally:
+                db.close()
+        except (OSError, ValueError, sqlite3.Error):
+            return None
 
     @staticmethod
     def _slot_row(db, key: SummaryDeliveryKey):
