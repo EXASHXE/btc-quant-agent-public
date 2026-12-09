@@ -29,10 +29,29 @@ def load_sibling(name):
     return module
 
 
-APPROVAL = Path("/etc/quant-s6-radar/owner-approved")
-CONFIG = Path("/root/.quant-v080/config.json")
-BIN = Path("/root/.quant-v080-venv/bin")
-STATE = "/root/.quant-v080"
+def _resolve_runtime_defaults(runtime_config_path: str | None = None) -> tuple[Path, Path, Path, str]:
+    cfg_path = runtime_config_path or os.environ.get("QUANT_RUNTIME_CONFIG")
+    if cfg_path:
+        try:
+            from quant_runtime import RuntimeConfig, RuntimePaths
+            rp = RuntimePaths.from_config(RuntimeConfig.from_file(cfg_path))
+            return (
+                rp.config / "owner-approved",
+                rp.operator / "config.json",
+                rp.python_env / "bin",
+                str(rp.operator),
+            )
+        except Exception:
+            pass
+    return (
+        Path("/etc/quant-s6-radar/owner-approved"),
+        Path("/root/.quant-v080/config.json"),
+        Path("/root/.quant-v080-venv/bin"),
+        "/root/.quant-v080",
+    )
+
+
+APPROVAL, CONFIG, BIN, STATE = _resolve_runtime_defaults()
 STAGE = "S3_PLAN_A"
 
 EXPECTED_APPROVAL_UID = 0
