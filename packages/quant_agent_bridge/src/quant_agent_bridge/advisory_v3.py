@@ -43,7 +43,7 @@ CLASSES = {"DIRECT", "CERTIFIED_DERIVED", "PROXY", "KNOWLEDGE", "UNAVAILABLE"}
 LIMITS = {"MARKET": (100, 240), "INSPECTION": (90, 240), "NO_SETUP": (60, 120),
           "WATCH": (80, 180), "EXECUTABLE": (100, 240), "STRONG": (100, 500),
           "INVALID": (50, 80), "SOURCE_BLOCKED": (40, 60)}
-TIER_LIMITS = {"FAST": (4096, 512, 10000), "STRONG": (8192, 1024, 30000)}
+TIER_LIMITS = {"FAST": (4096, 512, 45000), "STRONG": (8192, 1024, 60000)}
 CLAIMS = ("thesis", "supporting_evidence", "contradictory_evidence",
           "conditional_scenarios", "watch_conditions", "limitations")
 BINDINGS = ("request_id", "snapshot_id", "scope", "core_status", "tier",
