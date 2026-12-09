@@ -32,10 +32,14 @@ jobs:
           python -m venv "$RUNNER_TEMP/quant-venv"
           source "$RUNNER_TEMP/quant-venv/bin/activate"
           python -m pip install --find-links "$RUNNER_TEMP/bootstrap" 'setuptools>=65' wheel 'pytest>=8,<10'
-          packages=(packages/quant_transport packages/quant_core packages/quant_agent_bridge packages/quant_research)
+          packages=(packages/quant_transport packages/quant_core packages/quant_agent_bridge packages/quant_research packages/quant_runtime)
           if [[ "$QUANT_INSTALL_MODE" == editable ]]; then
+            editable=()
+            for package in "${packages[@]}"; do
+              editable+=(-e "$package")
+            done
             python -m pip install --no-build-isolation --no-deps \
-              -e "${packages[0]}" -e "${packages[1]}" -e "${packages[2]}" -e "${packages[3]}"
+              "${editable[@]}"
           else
             python -m pip wheel --no-build-isolation --no-deps --wheel-dir "$RUNNER_TEMP/wheels" "${packages[@]}"
             python -m pip install --no-deps "$RUNNER_TEMP"/wheels/*.whl

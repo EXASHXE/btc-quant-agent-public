@@ -1,4 +1,4 @@
-"""Verify a committed RC3, G2 or G25 build and emit its canonical release manifest."""
+"""Verify a committed release build and emit its canonical manifest."""
 
 import argparse
 import csv
@@ -24,6 +24,9 @@ PACKAGES = {
     "quant_agent_bridge": (("quant-core", "quant-transport"), "quant-bridge"),
     "quant_research": (("quant-core",), "quant-research"),
 }
+RUNTIME_PACKAGES = PACKAGES | {"quant_runtime": ((), None)}
+DISTRIBUTION_SET_VERSION = 2
+RUNTIME_FOUNDATION_BASE = "678199d6b828a20ce3792975fbbecd40dc635bdb"
 SOURCE = {
     "g1c": "c484d3746fc6cb747e60bec014174207f576a22d",
     "g1": "fc8fb53a06f23cbb756c84f169d78f44166f8e84",
@@ -129,7 +132,7 @@ def _distributions(site):
 
 
 def _metadata(package, project, contents, version):
-    deps, command = PACKAGES[package]
+    deps, command = RUNTIME_PACKAGES[package]
     name = package.replace("_", "-")
     dist = f"{package}-{version}.dist-info/"
     requires = [f"{dep}=={version}" for dep in deps]
@@ -172,7 +175,7 @@ def _installed_inventory(root):
 
 def verify_wheel(wheel_path, package, sources, project, site, venv, *, version=VERSION):
     """Return stable wheel pins and separate path-specific installed RECORD evidence."""
-    _, command = PACKAGES[package]
+    _, command = RUNTIME_PACKAGES[package]
     root = f"{package}-{version}.dist-info"
     record = root + "/RECORD"
     generated = {root + "/" + filename for filename in INSTALLER_FILES}
@@ -238,6 +241,10 @@ def _unique(pairs):
 
 def canonical_json(document):
     return (json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False) + "\n").encode()
+
+
+def wheel_sha256sums(wheels):
+    return "".join(f"{wheels[name]['sha256']}  {name}\n" for name in sorted(wheels)).encode("ascii")
 
 
 def generate(repo, commit, wheel_dir, venv):
@@ -310,7 +317,7 @@ def generate(repo, commit, wheel_dir, venv):
     }, receipts
 
 
-def generate_g2(repo, commit, wheel_dir, venv, *, g25=False, v13=False):
+def generate_g2(repo, commit, wheel_dir, venv, *, g25=False, v13=False, runtime_foundation=False):
     def git(*args):
         return subprocess.check_output(["git", "--no-replace-objects", "-C", repo, *args])
 
@@ -322,6 +329,9 @@ def generate_g2(repo, commit, wheel_dir, venv, *, g25=False, v13=False):
     assets = G2_ASSETS + (RADAR + "bootstrap_daily_use.py",) if g25 else G2_ASSETS
     _require(re.fullmatch(r"[0-9a-f]{40}", commit) and git("rev-parse", f"{commit}^{{commit}}").strip().decode() == commit,
              "full candidate commit required")
+    if runtime_foundation:
+        git("merge-base", "--is-ancestor", RUNTIME_FOUNDATION_BASE, commit)
+        v13 = True
     if v13:
         base, profile = V13_BASE, V13_PROFILE
         assets = G2_ASSETS + (RADAR + "bootstrap_daily_use.py", RADAR + "horizon_advisory.py")
@@ -334,16 +344,19 @@ def generate_g2(repo, commit, wheel_dir, venv, *, g25=False, v13=False):
              "G2 frozen path changed")
     sites = list((venv / "lib").glob("python*/site-packages"))
     _require(len(sites) == 1 and sites[0].resolve(strict=True) == sites[0], "exact installed site required")
+    packages = RUNTIME_PACKAGES if runtime_foundation else PACKAGES
     projects = {
-        package: tomllib.loads(blob(f"packages/{package}/pyproject.toml").decode())["project"] for package in PACKAGES
+        package: tomllib.loads(blob(f"packages/{package}/pyproject.toml").decode())["project"]
+        for package in packages
     }
     version = projects["quant_core"]["version"]
     _require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.dev[0-9]+|rc[0-9]+)?", version), "G2 version invalid")
     if v13:
         _require(version == "1.3.0", "v1.3 version mismatch")
-    names = {package: f"{package}-{version}-py3-none-any.whl" for package in PACKAGES}
-    _require({entry.name for entry in wheel_dir.iterdir()} == set(names.values()), "expected exactly four G2 wheels")
-    _require(_distributions(sites[0]) == {f"{package}-{version}.dist-info" for package in PACKAGES},
+    names = {package: f"{package}-{version}-py3-none-any.whl" for package in packages}
+    _require({entry.name for entry in wheel_dir.iterdir()} == set(names.values()),
+             f"expected exactly {len(packages)} release wheels")
+    _require(_distributions(sites[0]) == {f"{package}-{version}.dist-info" for package in packages},
              "unexpected installed distribution identity")
     wheels, receipts, payloads = {}, {}, {}
     for package, name in names.items():
@@ -360,6 +373,8 @@ def generate_g2(repo, commit, wheel_dir, venv, *, g25=False, v13=False):
         payloads.update(wheels[name]["payload_sha256"])
     return {
         "schema": SCHEMA, "release_profile": profile, "release_version": version,
+        **({"distribution_set_version": DISTRIBUTION_SET_VERSION,
+            "wheel_sha256sums_sha256": _digest(wheel_sha256sums(wheels))} if runtime_foundation else {}),
         "head": commit,
         **({"source_baseline": base, "integrated_inputs": list(V13_INPUTS),
             "rollback_baseline": base, "rollback_release": "1.1.0.dev0",
@@ -385,20 +400,34 @@ def main(argv=None):
     profile.add_argument("--g2", action="store_true")
     profile.add_argument("--g25", action="store_true")
     profile.add_argument("--v13", action="store_true")
+    profile.add_argument("--runtime-foundation", action="store_true", help="Generate a five-wheel V1 manifest")
     args = parser.parse_args(argv)
     inputs = (args.repo.resolve(), args.commit, args.wheel_dir.absolute(), args.venv.absolute())
-    if args.g2 or args.g25 or args.v13:
-        document, receipts = generate_g2(*inputs, g25=args.g25, v13=args.v13)
+    if args.g2 or args.g25 or args.v13 or args.runtime_foundation:
+        document, receipts = generate_g2(
+            *inputs, g25=args.g25, v13=args.v13, runtime_foundation=args.runtime_foundation,
+        )
     else:
         document, receipts = generate(*inputs)
     raw = canonical_json(document)
+    checksums = args.manifest.with_name("WHEEL_SHA256SUMS")
+    sums = wheel_sha256sums(document["wheels"]) if args.runtime_foundation else None
+    if sums is not None:
+        _require(args.manifest.resolve() != checksums.resolve(), "manifest and checksum paths must differ")
     if args.verify:
         actual = _file(args.manifest.absolute())
         json.loads(actual, object_pairs_hook=_unique)
         _require(actual == raw, "manifest bytes differ from verified artifacts")
+        if sums is not None:
+            _require(_file(checksums.absolute()) == sums, "wheel checksums differ from verified artifacts")
     else:
+        if sums is not None:
+            _require(not os.path.lexists(checksums), "wheel checksum output already exists")
         with args.manifest.open("xb") as stream:
             stream.write(raw)
+        if sums is not None:
+            with checksums.open("xb") as stream:
+                stream.write(sums)
     if args.install_receipt:
         with args.install_receipt.open("xb") as stream:
             stream.write(canonical_json({"manifest_sha256": _digest(raw), "installed_wheels": receipts}))

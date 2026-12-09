@@ -171,13 +171,14 @@ def _iter_pkg_files(pkg_name: str) -> list[Path]:
     return files
 
 
-def test_i01_ast_dependency_allowlist_all_four_packages():
-    """Enforce x-dependency-allowlist across every runtime module in all 4 distributions."""
+def test_i01_ast_dependency_allowlist_all_packages():
+    """Enforce the dependency allowlist across all five distributions."""
     allowlists = {
         "quant_transport": STDLIB_TOP_LEVEL | {"quant_transport"},
         "quant_core": STDLIB_TOP_LEVEL | {"quant_core", "quant_transport"},
         "quant_agent_bridge": STDLIB_TOP_LEVEL | {"quant_agent_bridge", "quant_core", "quant_transport"},
         "quant_research": STDLIB_TOP_LEVEL | {"quant_research", "quant_core"},
+        "quant_runtime": STDLIB_TOP_LEVEL | {"quant_runtime"},
     }
     for pkg_name, allowed in allowlists.items():
         for py_file in _iter_pkg_files(pkg_name):
@@ -240,13 +241,14 @@ def test_i01_context_reader_and_radar_snapshot_isolation():
         assert "feishu" not in joined and "journal" not in joined and "transport_v3" not in joined
 
 
-def test_i01_pyproject_four_distributions_and_no_extra_runtime_deps():
-    """Verify exact 4-distribution metadata and zero added third-party runtime dependencies."""
+def test_i01_pyproject_distributions_and_no_extra_runtime_deps():
+    """Verify the five distribution identities and their runtime dependencies."""
     expected = {
         "quant_transport": ("quant-transport", []),
         "quant_core": ("quant-core", ["quant-transport==1.3.0"]),
         "quant_agent_bridge": ("quant-agent-bridge", ["quant-core==1.3.0", "quant-transport==1.3.0"]),
         "quant_research": ("quant-research", ["quant-core==1.3.0"]),
+        "quant_runtime": ("quant-runtime", []),
     }
     for folder, (dist_name, deps) in expected.items():
         data = tomllib.loads((PACKAGES_DIR / folder / "pyproject.toml").read_text(encoding="utf-8"))

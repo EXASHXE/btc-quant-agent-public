@@ -1,6 +1,11 @@
 [tool.pytest.ini_options]
 minversion = "8.0"
-testpaths = ["tests/phase01", "tests/phase02", "packages/quant_research/tests"]
+testpaths = [
+  "tests/phase01",
+  "tests/phase02",
+  "packages/quant_research/tests",
+  "packages/quant_runtime/tests",
+]
 pythonpath = [
   "tests/phase01",
   "tests/phase01/oracle",
@@ -18,6 +23,7 @@ src = [
   "packages/quant_core/src",
   "packages/quant_agent_bridge/src",
   "packages/quant_research/src",
+  "packages/quant_runtime/src",
   "tests",
 ]
 extend-exclude = ["baseline", "workspaces", "tests/fixtures/v080_oracle"]

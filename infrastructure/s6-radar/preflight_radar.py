@@ -28,6 +28,10 @@ OUTBOX_APP_ID = 0x51424F58
 LEGACY_RELEASE_VERSION = "1.0.0rc2"
 V13_RELEASE_VERSION = "1.3.0"
 V2_DEVELOPMENT_VERSION = "1.1.0.dev0"
+LEGACY_DISTRIBUTIONS = ("quant-transport", "quant-core", "quant-agent-bridge", "quant-research")
+RUNTIME_DISTRIBUTIONS = (*LEGACY_DISTRIBUTIONS, "quant-runtime")
+RELEASE_SCHEMA = "QUANT_S5_UNIFIED_RELEASE_V1"
+DISTRIBUTION_SET_VERSION = 2
 
 LAYER1_UNSIGNED_GET_ROUTES = frozenset({
     "/fapi/v1/time",
@@ -677,37 +681,110 @@ def _check_layer1_scope(
     }
 
 
+def _runtime_manifest_pin(path: Path, expected_version: str, uid: int) -> str | None:
+    raw = run_radar._read_regular_file_bytes(
+        path, label="Release manifest", check_owner_uid=uid, forbid_group_world_write=True,
+        max_bytes=1_048_576,
+    )
+    manifest = run_radar._parse_strict_json(raw, "Release manifest")
+    if manifest.get("schema") != RELEASE_SCHEMA:
+        raise ValueError("unsupported release manifest schema")
+    wheels = manifest.get("wheels")
+    pins = manifest.get("python_payloads")
+    if "distribution_set_version" not in manifest:
+        if ("wheel_sha256sums_sha256" in manifest
+                or isinstance(wheels, dict) and any(name.startswith("quant_runtime-") for name in wheels)
+                or isinstance(pins, dict) and any(name.startswith(("quant_runtime/", "quant_runtime-")) for name in pins)):
+            raise ValueError("five-wheel release requires a distribution set version")
+        return None
+    version = manifest["distribution_set_version"]
+    if type(version) is not int or version != DISTRIBUTION_SET_VERSION:
+        raise ValueError("unsupported release distribution set version")
+    if manifest.get("release_version") != expected_version:
+        raise ValueError("release manifest version does not match expected version")
+    stems = [name.replace("-", "_") for name in RUNTIME_DISTRIBUTIONS]
+    names = {f"{stem}-{expected_version}-py3-none-any.whl": stem for stem in stems}
+    if not isinstance(wheels, dict) or wheels.keys() != names.keys():
+        raise ValueError("release manifest must pin exactly five wheel names and versions")
+    combined = {}
+    sums = []
+    for name, stem in sorted(names.items()):
+        wheel = wheels[name]
+        if not isinstance(wheel, dict):
+            raise ValueError("invalid wheel record in release manifest")  # noqa: TRY004
+        wheel_hash = wheel.get("sha256")
+        record_hash = wheel.get("zip_record_sha256")
+        if not all(isinstance(pin, str) and SHA256_RE.fullmatch(pin) for pin in (wheel_hash, record_hash)):
+            raise ValueError("invalid wheel checksum in release manifest")
+        payload = wheel.get("payload_sha256")
+        dist_info = f"{stem}-{expected_version}.dist-info/"
+        if (not isinstance(payload, dict)
+                or not {stem + "/__init__.py", dist_info + "METADATA"} <= payload.keys()
+                or not all(relative.startswith((stem + "/", dist_info))
+                           and not set(relative.split("/")) & {"", ".", ".."}
+                           and all(32 <= ord(char) < 127 and char not in "\\:" for char in relative)
+                           and isinstance(pin, str) and SHA256_RE.fullmatch(pin)
+                           for relative, pin in payload.items())
+                or type(wheel.get("zip_record_entries")) is not int
+                or wheel["zip_record_entries"] != len(payload) + 1):
+            raise ValueError("missing or invalid wheel payload checksums in release manifest")
+        if stem == "quant_runtime" and not {
+            "quant_runtime/config.py", "quant_runtime/paths.py",
+            dist_info + "WHEEL", dist_info + "top_level.txt",
+        } <= payload.keys():
+            raise ValueError("missing runtime foundation payload pins")
+        combined.update(payload)
+        sums.append(f"{wheel_hash}  {name}\n")
+    if pins != combined or manifest.get("wheel_sha256sums_sha256") != hashlib.sha256(
+        "".join(sums).encode("ascii"),
+    ).hexdigest():
+        raise ValueError("release checksum index does not match the wheel records")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def _check_cli_versions(
     venv_dir: Path,
     expected_version: str,
     *,
     runner: Callable[[list[str]], subprocess.CompletedProcess[str]],
+    runtime_foundation: bool = False,
 ) -> dict[str, object]:
     errors: list[str] = []
     py_bin = venv_dir / "bin/python"
     if not os.access(py_bin, os.X_OK):
         return {"status": "FAIL", "errors": [f"venv python not executable at {py_bin}"]}
 
+    distributions = RUNTIME_DISTRIBUTIONS if runtime_foundation else LEGACY_DISTRIBUTIONS
+    runtime_import = "import quant_runtime; " if runtime_foundation else ""
+    runtime_field = ", 'runtime_version': quant_runtime.__version__" if runtime_foundation else ""
     probe_code = (
         "import importlib.metadata as m, json, quant_agent_bridge; "
-        "dists = {p: m.version(p) for p in ('quant-transport', 'quant-core', 'quant-agent-bridge', 'quant-research')}; "
-        "print(json.dumps({'distributions': dists, 'bridge_version': quant_agent_bridge.__version__}))"
+        + runtime_import
+        + f"dists = {{p: m.version(p) for p in {distributions!r}}}; "
+        + "print(json.dumps({'distributions': dists, 'bridge_version': quant_agent_bridge.__version__"
+        + runtime_field + "}))"
     )
     proc = runner([str(py_bin), "-I", "-B", "-c", probe_code])
     versions = {}
     bridge_ver = None
+    runtime_ver = None
     if proc.returncode != 0:
         errors.append(f"venv version probe failed ({proc.returncode}): {proc.stderr.strip()}")
     else:
         try:
             payload = json.loads(proc.stdout)
+            if not isinstance(payload, dict) or not isinstance(payload.get("distributions"), dict):
+                raise ValueError("missing distribution version map")  # noqa: TRY004
             versions = payload.get("distributions") or {}
             bridge_ver = payload.get("bridge_version")
-            for dist in ("quant-transport", "quant-core", "quant-agent-bridge", "quant-research"):
+            runtime_ver = payload.get("runtime_version")
+            for dist in distributions:
                 if versions.get(dist) != expected_version:
                     errors.append(f"{dist} version {versions.get(dist)!r} != expected {expected_version!r}")
             if bridge_ver != expected_version:
                 errors.append(f"quant_agent_bridge.__version__={bridge_ver!r} != expected {expected_version!r}")
+            if runtime_foundation and runtime_ver != expected_version:
+                errors.append(f"quant_runtime.__version__={runtime_ver!r} != expected {expected_version!r}")
         except ValueError as exc:
             errors.append(f"venv version probe invalid JSON: {exc}")
 
@@ -716,6 +793,7 @@ def _check_cli_versions(
         "expected_version": expected_version,
         "distributions": versions,
         "bridge_version": bridge_ver,
+        **({"runtime_version": runtime_ver} if runtime_foundation else {}),
         "errors": errors,
     }
 
@@ -941,6 +1019,7 @@ def run_preflight(
 
     v2 = expected_cadence in run_radar.RECURRING_CADENCES
     approval_path = approval_path or (run_radar.RECURRING_APPROVAL if v2 else run_radar.APPROVAL)
+    explicit_manifest = release_manifest_path is not None
     release_manifest_path = release_manifest_path or approval_path.with_name("RELEASE_MANIFEST.json")
     expected_version = expected_version or (V13_RELEASE_VERSION if v2 else LEGACY_RELEASE_VERSION)
 
@@ -963,7 +1042,6 @@ def run_preflight(
         require_approval=require_approval,
         runner=exec_runner,
     )
-    cli_res = _check_cli_versions(venv_dir, expected_version, runner=exec_runner)
     approval_res = _check_owner_approval(
         approval_path,
         state_dir / "config.json",
@@ -977,6 +1055,19 @@ def run_preflight(
         expected_uid=approval_uid,
         runner=exec_runner,
     )
+    manifest_pin = approval_res.get("release_manifest_sha256")
+    runtime_pin = None
+    package_set_errors = []
+    if explicit_manifest or manifest_pin or os.path.lexists(release_manifest_path):
+        try:
+            runtime_pin = _runtime_manifest_pin(release_manifest_path, expected_version, approval_uid)
+            if runtime_pin and manifest_pin and runtime_pin != manifest_pin:
+                raise ValueError("release manifest changed after approval check")
+        except (OSError, ValueError, RecursionError) as exc:
+            package_set_errors.append(f"release package set check failed: {exc}")
+    cli_res = _check_cli_versions(
+        venv_dir, expected_version, runner=exec_runner, runtime_foundation=runtime_pin is not None,
+    )
 
     checks = {
         "personal_config": config_res,
@@ -985,8 +1076,9 @@ def run_preflight(
         "rc2_cli_versions" if not v2 and expected_version == LEGACY_RELEASE_VERSION else "cli_versions": cli_res,
         "owner_approval": approval_res,
     }
-    manifest_pin = approval_res.get("release_manifest_sha256")
-    if v2 and manifest_pin:
+    if package_set_errors:
+        checks["release_package_set"] = {"status": "FAIL", "errors": package_set_errors}
+    elif runtime_pin or (v2 and manifest_pin):
         probe = (
             "import runpy, sys; "
             "runpy.run_path(sys.argv[1])['verify_runtime_release'](sys.argv[2], sys.argv[3])"
@@ -995,11 +1087,11 @@ def run_preflight(
         try:
             proc = exec_runner([str(venv_dir / "bin/python"), "-I", "-B", "-c", probe,
                                 str(Path(__file__).resolve().with_name("run_radar.py")),
-                                str(release_manifest_path), manifest_pin])
+                                str(release_manifest_path), runtime_pin or manifest_pin])
             if proc.returncode != 0:
-                errors.append("V2 runtime does not match the approved release payload")
+                errors.append("installed runtime does not match the release payload")
         except OSError:
-            errors.append("V2 runtime release probe could not run")
+            errors.append("runtime release probe could not run")
         checks["runtime_release"] = {"status": "FAIL" if errors else "PASS", "errors": errors}
 
     ok = all(section["status"] == "PASS" for section in checks.values())
@@ -1048,7 +1140,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--approval", type=Path)
     parser.add_argument("--stage", default=run_radar.STAGE, choices=("S2_CANARY", "S3_PLAN_A"))
     parser.add_argument("--expected-version", help="Exact distribution version from the approved release")
-    parser.add_argument("--release-manifest", type=Path, help="V2 release manifest, defaulting beside the approval")
+    parser.add_argument("--release-manifest", type=Path, help="Release manifest, defaulting beside the approval")
     parser.add_argument("--expected-cadence", choices=sorted(run_radar.ALLOWED_CADENCES), default=None)
     parser.add_argument("--timer-unit", type=Path, default=None)
     parser.add_argument("--manual-field-run", action="store_true")
