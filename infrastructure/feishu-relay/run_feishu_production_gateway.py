@@ -35,6 +35,12 @@ from quant_transport.layer2 import Layer2Policy
 from quant_transport.scope import absolute_path, protected_file
 
 
+def _trigger_radar_refresh(workspace, clock_ms):
+    trigger = workspace / ".refresh_radar_trigger"
+    trigger.write_text(f"{clock_ms()}\n", encoding="utf-8")
+    return True
+
+
 def _digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
@@ -203,6 +209,8 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
         update_transport=transport, update_config_path=update_path, update_config_sha256=update_sha,
         environment_id="production", home_chat_id=env["home_chat_id"],
         v3_backend=v3_backend, v3_limits=v3_limits, v3_auto_config=v3_auto_config,
+        summary_max_age_ms=960_000,
+        on_refresh_request=lambda: _trigger_radar_refresh(workspace, clock_ms),
     )
 
     def card_allowed(origin, value):

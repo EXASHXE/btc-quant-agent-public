@@ -275,7 +275,7 @@ class Client05Interaction:
                  enable_v6_terminal=False, risk_provider=None, incident_ledger=None,
                  update_transport=None, update_config_path=None, update_config_sha256=None,
                  environment_id="production", home_chat_id=None, v3_backend=None, v3_limits=None,
-                 v3_auto_config=None):
+                 v3_auto_config=None, summary_max_age_ms=SUMMARY_MAX_AGE_MS, on_refresh_request=None):
         if environment_id not in {"sandbox", "production"}:
             raise BridgeError("FEISHU_ENVIRONMENT_INVALID")
         self.environment_id = environment_id
@@ -289,6 +289,8 @@ class Client05Interaction:
         self.candidate_backend = candidate_backend
         self.market_backend = market_backend
         self.v3_backend = v3_backend
+        self.summary_max_age_ms = int(summary_max_age_ms)
+        self._on_refresh_request = on_refresh_request
         self.v3_limits = v3_limits or advisory_v3.TIER_LIMITS
         self.v3_auto_config = v3_auto_config or {
             "enabled": False, "poll_interval_seconds": 15,
@@ -410,7 +412,7 @@ class Client05Interaction:
         # capture_latest validates publication-relative consistency; this separate
         # wall-clock gate prevents an old but internally consistent publication
         # from being packaged or admitted for a new automatic model invocation.
-        fresh = (type(view.as_of_ms) is int and 0 <= now - view.as_of_ms <= SUMMARY_MAX_AGE_MS)
+        fresh = (type(view.as_of_ms) is int and 0 <= now - view.as_of_ms <= self.summary_max_age_ms)
         binding = None
         legacy_id = input_digest = None
         eligible = False
@@ -419,7 +421,7 @@ class Client05Interaction:
             tier = decision["tier"]
             bundle = advisory_v3.build_bundle(
                 captured, scope="MARKET", snapshot_id=overview_binding(view), tier=tier)
-            expires_ms = view.as_of_ms + SUMMARY_MAX_AGE_MS
+            expires_ms = view.as_of_ms + self.summary_max_age_ms
             model = self.policy.model_for_tier(tier)
             limits = self.v3_limits[tier]
             action = {
@@ -792,15 +794,21 @@ class Client05Interaction:
     def _market(self, origin, value, symbol, binder, *, job=None, with_state=False,
                 override_review=None, captured_override=None):
         surface, action, snapshot = value["surface"], value["action"], value["snapshot"]
+        refresh_triggered = False
+        if action == "refresh" and self._on_refresh_request is not None:
+            try:
+                refresh_triggered = bool(self._on_refresh_request())
+            except OSError:
+                refresh_triggered = False
         captured = captured_override or self._capture_market(force=action == "refresh")
         def finish(card, state):
             return (card, state) if with_state else card
         view = captured.view
         selected = symbol if symbol in view.configured_symbols else view.configured_symbols[0]
         now = self.clock_ms()
-        historical = view.as_of_ms is None or not 0 <= now - view.as_of_ms <= SUMMARY_MAX_AGE_MS
+        historical = view.as_of_ms is None or not 0 <= now - view.as_of_ms <= self.summary_max_age_ms
         state = "UNAVAILABLE" if (self.market_backend is None and self.v3_backend is None) or not self.policy.enabled else "UNKNOWN"
-        notice = "历史快照 · 尚无更新发布" if historical else None
+        notice = ("已触发实时行情扫描 · 稍候再点刷新" if (historical and refresh_triggered) else ("历史快照 · 尚无更新发布" if historical else None))
         if surface == "inspection" and action == "overview":
             if not self._summary_anchor(origin):
                 raise BridgeError("CLIENT07_CENTER_UNAVAILABLE")
@@ -815,7 +823,7 @@ class Client05Interaction:
                 notice = "已切换至最新发布" if not historical else notice
                 state = "POLICY_SKIP" if action in _AI_ACTIONS else state
             elif action == "refresh" and not historical:
-                notice = "已核对最新发布"
+                notice = "已核对最新发布 · 已触发后台更新" if refresh_triggered else "已核对最新发布"
             review = None
             if action == "market_ai" and override_review is not None and state != "POLICY_SKIP" and not historical:
                 state, review = "COMPLETE", override_review
@@ -1335,7 +1343,7 @@ class Client05Interaction:
         if self.workspace is not None:
             if not self._summary_anchor(origin):
                 return "UNAVAILABLE", None
-            binding = ReviewBinding(origin, value, None, view.as_of_ms + SUMMARY_MAX_AGE_MS)
+            binding = ReviewBinding(origin, value, None, view.as_of_ms + self.summary_max_age_ms)
         state, result = self._review_job(
             request_key, request.prompt, model, self.market_backend,
             lambda reply: verify_market_review(reply, request, model=model, maximum=self.policy.max_output_tokens),
@@ -1409,7 +1417,7 @@ class Client05Interaction:
                                               symbol=symbol, tier=tier)
         except (ValueError, OSError, KeyError):
             return "POLICY_SKIP", None
-        binding = ReviewBinding(origin, value, None, captured.view.as_of_ms + SUMMARY_MAX_AGE_MS,
+        binding = ReviewBinding(origin, value, None, captured.view.as_of_ms + self.summary_max_age_ms,
                                 contract_version=advisory_v3.REQUEST)
         state, result = self._v3_job(bundle, binding, job=job,
                                      current=lambda: self._market_current(origin, value))
