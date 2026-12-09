@@ -1829,8 +1829,15 @@ def _run_v2(
         ledger = policy.TickLedger(root / "recurrence.sqlite")
         result["reconciled_delivery"] = _reconcile_alerts(ledger, state_dir, initial.approved_destination)
         journal = state_dir / "decision.sqlite"
-        reader = CoreJournalReader(journal) if journal.exists() else None
-        previous = reader.cards() if reader else []
+        from quant_core.radar_journal import radar_reader_from_env
+
+        fast_reader = radar_reader_from_env(state_dir) if activation is None and not field else None
+        reader = (fast_reader or CoreJournalReader(journal)) if journal.exists() else None
+        prepare_started = time.monotonic()
+        previous = (fast_reader.previous_cards() if fast_reader is not None else reader.cards()) if reader else []
+        result["journal_prepare_ms"] = round((time.monotonic() - prepare_started) * 1000)
+        if fast_reader is not None and reader is not None:
+            result["journal_checkpoint_mode"] = fast_reader.verification_source
         stamp = SystemClock().sample()
         current_ms = int(now_fn().timestamp() * 1000)
         if current_tick() != tick_info:
@@ -1963,7 +1970,7 @@ def _run_v2(
         result["network_plan"] = mode
         telemetry.update(requests=requests, weight=weight, mode=mode,
                          breaker=scan.get("proxy_breaker_state", telemetry["breaker"]))
-        reader = CoreJournalReader(journal)
+        reader = fast_reader or CoreJournalReader(journal)
         cards = [reader.card(cid) for cid in card_ids]
         if any(card is None or card.get("symbol") not in universe or card["symbol"] in reported_errors
                or (card.get("evaluation_receipt") or {}).get("source_scan_id") != scan["scan"] for card in cards

@@ -183,16 +183,21 @@ def offline_scope(stage, clock, symbols=SYMBOLS, budget=None):
                  digest(ident), symbols)
 
 
-def _evaluate_unlocked(state, scan, *, origin=None, symbol=None, symbols=None):
+def _evaluate_unlocked(state, scan, *, origin=None, symbol=None, symbols=None, radar_reader=None):
     require_b2_writer(state)
     journal_path = state / "decision.sqlite"
+    if radar_reader is not None:
+        check(radar_reader.path == journal_path.absolute(), "RADAR_CHECKPOINT_PATH_MISMATCH")
     if journal_path.exists():
-        CoreJournalReader(journal_path).refresh()
+        (radar_reader or CoreJournalReader(journal_path)).refresh()
     journal = Journal(journal_path, create=True, policy=DEFAULT_POLICY)
     adapter = CausalAdapter(state / "market_evidence.sqlite", lineage_origin=origin)
     engine = Engine(adapter, journal)
     selected = symbols if symbols is not None else (symbol,) if symbol else adapter.qualified_symbols(scan)
-    return [engine.evaluate(s, scan=scan) for s in selected]
+    cards = [engine.evaluate(s, scan=scan) for s in selected]
+    if radar_reader is not None:
+        radar_reader.refresh()  # attest the newly published exact snapshot
+    return cards
 
 
 def evaluate(state, scan, *, origin=None, symbol=None, symbols=None):
@@ -281,7 +286,11 @@ def scan(args):
         if wire is None:
             scope = _personal_scan_scope(state, args.stage, config_pin)
         symbols = scope.symbols
+        radar_reader = None
         if scheduler_tick is not None:
+            from .radar_journal import radar_reader_from_env
+
+            radar_reader = radar_reader_from_env(state)
             now = SystemClock().sample().wall_ms
             require(scheduler_tick % 300_000 == 0 and 15_000 <= now - scheduler_tick <= 45_000,
                     "RADAR_TICK_WINDOW_CLOSED")
@@ -289,14 +298,17 @@ def scan(args):
                 from .radar_runtime import active_symbols
 
                 journal = state / "decision.sqlite"
-                symbols = active_symbols(CoreJournalReader(journal).cards(), now, symbols=scope.symbols) if journal.exists() else ()
+                previous = (radar_reader.latest_cards() if radar_reader is not None
+                            else CoreJournalReader(journal).cards()) if journal.exists() else []
+                symbols = active_symbols(previous, now, symbols=scope.symbols)
                 if not symbols:
                     return {"radar_v2": {"scan": "SKIPPED_NO_ACTIVE", "cards": []}, "attempts": 0}
         if wire is None:
             wire = TransportV3(confirm_personal(scope, yes=args.yes))
         payload = _collect_live(state, scope, wire, scheduler_tick, incremental=radar_v2)
         cards = (_evaluate_unlocked(state, payload["scan"], origin=ORIGIN_GENUINE,
-                                    symbols=tuple(symbol for symbol in symbols if symbol in payload["fast_age_ms"]))
+                                    symbols=tuple(symbol for symbol in symbols if symbol in payload["fast_age_ms"]),
+                                    **({"radar_reader": radar_reader} if radar_reader is not None else {}))
                  if scope.stage == "S3_PLAN_A" else [])
         return result(state, payload, cards, ORIGIN_GENUINE)
 
