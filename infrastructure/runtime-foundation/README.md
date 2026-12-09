@@ -60,3 +60,19 @@ original approval pin: an old manifest cannot attest modified preflight bytes.
 
 No production manifest has been replaced. Runtime callers, service access
 policies, data/schema registries and migration tooling remain later work.
+
+## Hermes v1.0.0 Olympus Extension & Unified Release CLI
+
+`RuntimeConfig` accepts an optional `hermes` block (`install_root`, `releases`,
+`home`, `plugins`, `callback_socket`, `runs_port`, `systemd_unit`) that keeps
+both the installation entry point (`install_root` symlink) and persistent data
+root (`home`) independent of Hermes release versions, while preserving the
+protected-namespace fence for QUANT business stores.
+
+Unified one-click deploy / upgrade / rollback CLI:
+
+```bash
+python3 infrastructure/runtime-foundation/hermes_release.py preflight --config /etc/quant/runtime.json
+python3 infrastructure/runtime-foundation/hermes_release.py upgrade --config /etc/quant/runtime.json --source-dir <staged_tree> --release-id hermes-agent-1.0.0 --health-cmd "<probe>"
+python3 infrastructure/runtime-foundation/hermes_release.py rollback --config /etc/quant/runtime.json
+```

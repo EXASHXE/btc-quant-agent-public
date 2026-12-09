@@ -5,6 +5,7 @@ testpaths = [
   "tests/phase02",
   "packages/quant_research/tests",
   "packages/quant_runtime/tests",
+  "infrastructure/runtime-foundation/tests",
 ]
 pythonpath = [
   "tests/phase01",
