@@ -48,7 +48,7 @@ Use a compact versioned feature registry, causal definitions and fold-local tran
 | DATA-04 R2 | Full causal v2 feature store, source integrity and streaming materialization | fc1db68 ACCEPTED_OFFLINE by Sol; pinned input for the two research lanes. |
 | ML-01 | Mechanism design and preregistration draft | Architecture accepted offline; draft partial, M01-M04 tracked in ML-02A. |
 | ML-02A | Mechanism-driven blind feasibility, candidate pool and effective blocks | Sol ACCEPTED_OFFLINE for cross-block sensitivity; original protocol unchanged. No pilot authorization. |
-| ML-03A | Independent ML-native opportunity discovery; joint asset, market state, entry and exit design without relying on legacy rule signals | R1.1 PARTIAL_ACCEPTANCE; Owner-approved Gate 2/R1.2 protocol-only correction in the existing thread. Independent review remains open. |
+| ML-03A | Independent ML-native opportunity discovery; joint asset, market state, entry and exit design without relying on legacy rule signals | R1.2 blocked by Sol on input integrity; R1.2.1 Worker-delivered and sealed, independent QA pending. Protocol-only, no trial or training. |
 | ML-02B | One bounded empirical pilot, fixed comparators and exit/cost protocol | PROPOSED; separate Owner authorization after feasibility |
 | ML-03B/C | Future implementation/environment verification and separately governed empirical run | NOT AUTHORIZED. Verify runtime dependencies before implementation; allocate no trial based on a design handoff. |
 | Forward capture | Lightweight observed public quote/derivatives collection | Optional parallel proposal; no activation implied |

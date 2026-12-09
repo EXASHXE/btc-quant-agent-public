@@ -1,12 +1,12 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-09 (UTC+08), three-lane progress reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot:** 2026-12-09 (UTC+08), 13:00 incremental reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
 QUANT is a personal, local, noncommercial quantitative decision-support system, not an autonomous trading bot. The four-package architecture is quant_transport, quant_core, quant_agent_bridge, and quant_research. Frozen B2 remains the deterministic production decision baseline; this is an engineering baseline, not proof of sustained Alpha.
 
-V6.11 UI is frozen at e7df491 and Owner-accepted live. Source main remains c84ca117923b08ffbbbd7d4a3254e4206184cc72 and is untouched; the installed Radar runtime is the separately QA-accepted candidate 07fdf0fb. Its production full-plan canary completed 09:45 with five symbols, PUBLISHED and exact checkpoint hit. Hermes ingress and Radar timer are active. AI V3 and native original-card PATCH remain separate and are not enabled.
+V6.11 UI is frozen at e7df491 and Owner-accepted live. Local engineering main 678199d contains independently accepted Radar + AI V3 integration 658b6de. The Hermes gateway has the new QUANT plugin and advisory skill on Hermes v0.23.4; the separately released Radar runtime remains 07fdf0fb. AI V3 and native original-card PATCH remain inactive.
 
 Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in. Intended timeframe stack: 1D background, 4H regime, 1H setup, 15m trigger, 5m/quote actionability.
 
@@ -15,7 +15,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - Owner accepted V6.11 real-card UI and directed UI freeze, main integration and formal Hermes route. Frozen UI e7df491; release assembly 6dbb830; scanner compatibility delta c84ca11. Base independent ACCEPTED_OFFLINE is cited by release receipt; exact hotfix QA not established.
 - Production V6.11 deterministic UI is OWNER_ACCEPTED_LIVE on c84ca11 after a production send with provider ACK. Preserve frozen UI e7df491. This does not qualify AI, app-initiated original-card PATCH, routine delivery or the compatibility delta for independent QA.
 - RADAR-PERF-01 07fdf0f is LIVE in the production Radar runtime after Neon ACCEPTED_OFFLINE and Owner authorization. The 09:45 full plan published five latest cards; journal checkpoint exact-hit, preparation 955ms, 48 attempts, 63 requests / 93 weight, zero retries, 59.566s CPU and 1.4 GiB peak RSS. A fresh systemd process confirmed post-scan exact checkpoint hit in 558ms and DB SHA parity. Timer active; rollback backup retained. No strategy, UI, trade or AI V3 change.
-- AI Advisory V3 Stage 1/2 is Neon ACCEPTED_OFFLINE at 3590c1e (101/101 independent regressions); automatic review remains off. The separate Radar + AI integration branch is in progress at eea88d8. B03 path/context verification and B02 Stage 3 live provider, model quality and original-card PATCH remain open; OPS-01 is not closed.
+- Radar + AI Advisory V3 658b6de passed Neon offline QA (213/213); B03 is closed offline and the Owner-authorized local main merge is verified. Hermes deployment reconnected Feishu, but no live model or original-card ACK was tested. B02 and OPS-01 remain open. Hermes v1.0.0 compatibility is under assessment, not deployed.
 - Original DATA launches failed during the ACP/T3 transport incident; replacement tasks subsequently completed. T3 MCP thread list works at this checkpoint. Prior network rule reload correlated with intermittent T3 Connect failure; specific causality and durable fix remain unverified. TUN stays off; preserve current working network absent recurrence.
 
 ## Current research and engineering
@@ -33,13 +33,13 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - DATA-01 inventory and DATA-02 R2 foundation delivered; replacement T3 threads completed. DATA-02 R2 8daa587 has correct ab0a35e2 ancestry per handoff, 49 Worker tests, manifest adapter, row-wise availability and duplicate conflict fixes. Do not reuse the failed original worktree.
 - DATA-03 R2 bff3d95 repaired the major timestamp gaps, published 44 logical entries in active inventory; its ACCEPTED_OFFLINE/27 tests are cited by DATA-04 R2 handoff. Exact QA receipt not re-opened here. Four SOL index 5m bars remain genuinely missing per backfill report.
 - DATA-04 R2 fc1db68 is Sol ACCEPTED_OFFLINE. Full v2 store: 1,119 partitions, 2,815,152 feature rows, 65 features. This is a shared research input, not an efficacy result.
-- ML-01 architecture is accepted offline; the draft was partial. ML-02A cross-block sensitivity is Sol ACCEPTED_OFFLINE (zero trial); ML-03A R1.1 remains PARTIAL_ACCEPTANCE. Owner-authorized Gate 2/R1.2 protocol correction is running in the existing thread at readback. No training, outcomes or Trial #33. See [Hybrid ML roadmap](HYBRID_ML_ROADMAP.md).
+- ML-01 architecture and ML-02A sensitivity are accepted offline. Sol blocked ML-03A Gate 2 R1.2 on input integrity. Owner-authorized R1.2.1 is sealed and T3-completed, with independent Sol QA pending. No training, outcomes or Trial #33. See [Hybrid ML roadmap](HYBRID_ML_ROADMAP.md).
 - Practical data/research first; no indiscriminate bulk AggTrades/full L2, enterprise defensive framework or unnecessary gates. Historical exposed windows remain development evidence.
 
 ## Runtime foundation
 
-- Runtime Path & Data Contract Refactoring V1.1 is revised after Neon ACCEPTED_WITH_REVISIONS on V1.0; V1.1 delta review and design freeze are pending. Plan an inventory and minimal Legacy-compatible RuntimePaths slice first; no production path migration now.
-- The joint product integration uses existing path interfaces and does not wait for a full portability rewrite. Hybrid ML research on the pinned v2 feature store continues in parallel.
+- Neon accepted Runtime Foundation V1.1 for design. Phase 0/1 was implemented offline by Sol WEB at 1f7a457 (handoff 64cf28d); independent Neon QA and Phase 2 component integration remain open. No production path migration.
+- Hybrid ML remains independent on the pinned v2 feature store. Coordinate only shared interfaces; do not rebase research onto an unaccepted runtime candidate.
 
 ## Non-negotiable invariants
 
@@ -51,7 +51,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 
 ## Roles and execution defaults
 
-Sol WEB and Neon WEB are coequal Controllers; name one accountable Controller per task. Workers cannot self-accept, grant authority, or dispatch follow-on work. Default is read-only audit/planning and NO_AUTO_DISPATCH. Independent QA is cross-family: Codex/OpenAI-family work to Neon; Gemini/AGY work to Sol, subject to actual executed-family verification.
+Sol and Neon are coequal Controllers; each family has Infrastructure and Strategy Research [bootstraps](../INDEX.md#choose-a-role-bootstrap). Name one accountable Controller per task. Default is read-only planning and NO_AUTO_DISPATCH. Review across model families; verify actual execution identity. Workers cannot self-accept or dispatch follow-on work.
 
 For parallel work, use the routing contract: stagger task launches; group multiple AGY tasks on one available AGY account within a batch when feasible; rebalance AGY-A/B over successive batches; preserve long-run approximate 1:1:1 substantive workload across Codex, AGY-A, and AGY-B. Prefix-cache reuse is provider-managed and unguaranteed. Do not trade correctness or useful parallelism for speculative cache savings.
 

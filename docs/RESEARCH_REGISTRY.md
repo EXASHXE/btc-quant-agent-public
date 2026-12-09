@@ -210,3 +210,8 @@ The prior pending DATA-04 R2 QA and proposed-only ML-02A statuses are superseded
 ## 2026-12-09 — Hybrid ML blind feasibility and Gate 2
 
 Sol independently accepted the ML-02A cross-block sensitivity offline. This supports feasibility, not economic performance; retain the original 48h preregistration. ML-03A R1.1 is PARTIAL_ACCEPTANCE; the Owner authorized protocol-only Gate 2/R1.2 to fix the out-of-fold weighted quintile and fold aggregation contract. No training, label/outcome access, ML-02B or ML-03B/C authorization, Trial #33, or promotion. M_global=32 / DSR_INCREMENT=+13; Holdout locked and machine-readable eligibility unchanged.
+
+
+## 2026-12-09 — ML-03A Gate 2 integrity revision
+
+Independent Sol QA blocked R1.2 because the input contract did not enforce the complete expected event set. Owner authorized the R1.2.1 validator-only repair. T3 reports completion and the 5-file seal verified; 13 synthetic checks passed per Worker in both Python environments. Independent QA of R1.2.1 is pending. There is no observed efficacy, training, trial reservation, or registry promotion. M_global=32 / DSR_INCREMENT=+13; Holdout remains locked.

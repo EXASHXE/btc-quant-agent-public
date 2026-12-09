@@ -252,3 +252,13 @@ The controlled offline benchmark (34.9619s baseline vs 0.8119s warm) measures th
 | V6.11 Radar + AI Advisory integration | Neon final Stage 1/2 QA; local refs 3590c1e, 07fdf0f and eea88d8 | Stage 1/2 accepted offline; joint delta in progress, B03 and B02 open. Keep production deterministic UI and installed Radar unchanged. |
 | Hybrid ML Gate 2 | Sol independent feasibility and R1.1 QA; Owner protocol-only grant and T3 readback | ML-02A sensitivity accepted offline, ML-03A R1.1 partial; Gate 2/R1.2 in progress at readback. No new trial or training. |
 | Runtime Path & Data Contract Refactoring | Owner portability direction; Neon V1.0 audit; Controller V1.1 | Design revised, not frozen. Inventory and Legacy-compatible slice first; no current-host migration or release approval. |
+
+
+## 2026-12-09 — 13:00 (UTC+08) integration and foundation checkpoint
+
+| Decision / evidence | Authority / source | Disposition |
+|---|---|---|
+| Radar + AI V3 | Neon exact-head QA; Owner merge grant; local Git readback | 658b6de ACCEPTED_OFFLINE (213/213), B03 closed offline, merged as 678199d. B02 and OPS-01 remain open. |
+| Hermes QUANT deployment | Owner deployment request; sealed deployment receipt, gateway readback | New QUANT plugin and skill deployed from 678199d under existing Hermes v0.23.4, Feishu reconnected. AI V3 inactive; v1.0.0 cutover not performed. |
+| Runtime Foundation Phase 0/1 | Neon V1.1 design acceptance; Owner-directed Sol WEB remote implementation; sealed receipt | 1f7a457 implementation with 64cf28d handoff; 18/18 seal. Independent implementation QA pending; no Phase 2 or production migration. |
+| ML-03A Gate 2 | Sol R1.2 blocker, Owner repair grant, T3 and R1.2.1 seal | Worker delivered validator repair only. Independent Sol QA pending. No trial, training or eligibility change. |

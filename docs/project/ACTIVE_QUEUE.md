@@ -1,15 +1,15 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-09 (UTC+08), three-lane progress reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-09 (UTC+08), 13:00 incremental reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE; frozen UI e7df491; source main c84ca11 untouched. | Observe normal delivery and retain exact compatibility-delta QA scope; no visual redesign. |
+| V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE; frozen UI e7df491; pre-integration production UI pin c84ca11. | Observe normal delivery and retain exact compatibility-delta QA scope; no visual redesign. |
 | RADAR-PERF-01 | 07fdf0f LIVE_ROLLOUT_COMPLETE / LIVE_CANARY_PASS after Neon ACCEPTED_OFFLINE and Owner authorization. 09:45 full plan PUBLISHED 5/5; exact checkpoint hit; post-scan cross-process hit and DB SHA parity verified. | Observe recurring cadence, journal_prepare_ms, checkpoint mode, memory and service result. Keep rollback backup. No additional tuning absent measured regression. |
-| Radar + AI Advisory V3 integration | Stage 1/2 Neon ACCEPTED_OFFLINE at 3590c1e; separate integration branch eea88d8 has in-progress changes. Production remains frozen UI plus installed 07fdf0f; no V3 activation. | Close B03: one Relay history projection path, correct Radar card-context reader, freshness and restart tests. Obtain independent QA of the integration delta; no broad RuntimePaths rewrite. |
-| AI Advisory V3 B02 / OPS-01 | Stage 3 live qualification not established. B01 automatic wiring is offline-accepted and default-off. | After integration QA, plan separately authorized isolated provider/model, output quality, runtime isolation, same-card PATCH with ACK and revision reconciliation; observe actual cache/cost telemetry. |
+| Hermes QUANT deployment / v1.0.0 compatibility | 658b6de Neon ACCEPTED_OFFLINE (213/213), B03 closed offline and merged into local main 678199d. New QUANT plugin and skill deployed on Hermes v0.23.4; gateway active and Feishu WebSocket reconnected per receipt. | Validate Feishu adapter/IPC and provider compatibility in isolation before any Hermes version cutover. Formal in-process source attestation and fresh card-delivery verification remain open. |
+| AI Advisory V3 B02 / OPS-01 | Stage 3 live qualification not established. B01 automatic wiring is offline-accepted and default-off. | Plan separately authorized isolated provider/model, output quality, runtime isolation, same-card PATCH with ACK and revision reconciliation; observe actual cache/cost telemetry. |
 
 ## P1 — Hybrid ML data and research
 
@@ -21,7 +21,7 @@
 | DATA-04 R2 | fc1db68 ACCEPTED_OFFLINE by Sol; 64/64 regressions and 1,119/1,119 feature hashes independently verified. | Reuse exact v2 store pin in both research lanes; account for field missingness in training designs; no repeat full audit. |
 | ML-01 design | Sol accepted architecture offline; preregistration draft PARTIAL_ACCEPTANCE (M01-M04). | Assess candidate-pool independence, capacity, validation folds and model-specific metrics in ML-02A delta QA. |
 | ML-02A blind feasibility | a995ca38 base; Sol ACCEPTED_OFFLINE for the follow-up cross-block sensitivity, original 48h protocol unchanged. | Retain the sealed feasibility and sensitivity evidence; any empirical pilot remains a separate decision. |
-| ML-03A native opportunity discovery | R1.1 PARTIAL_ACCEPTANCE; Owner-approved Gate 2/R1.2 running in the original thread at readback. | Seal and independently review the out-of-fold forecast sorting, weighted quintile/tie and fold aggregation contract. No training; ML-03B/C remain separately gated. |
+| ML-03A native opportunity discovery | R1.2 Sol BLOCKED on event-input integrity. Owner-approved R1.2.1 delivered, T3 COMPLETED, seal 5/5; 13/13 synthetic checks in two Python environments per Worker. | Sol independently verify the canonical event manifest and strict rejection behavior. Do not start ML-03B/C or reserve a trial from this delivery. |
 | ML-02B empirical pilot | NOT AUTHORIZED / NOT DISPATCHED. | Only after independent feasibility QA and an exact separate Owner grant. No Trial #33. |
 | S2-F02 / orthogonal L1 | Prior scoped ab0a35e2 QA; 549d8353 PARTIAL_ACCEPTANCE/HOLD, VOL_COMP drop retained. | Reuse practical shared-reader fixes; any corrected feasibility is not independent fresh OOS. No repeat of Trial #32. |
 | Trial #32 provenance | Negative efficacy independently supported; original grant/signoff not found on disk. | Retain result, evidence caveat and M_global=32; reconcile existing records when available, not a new defensive task. |
@@ -32,7 +32,7 @@ T3 list directly confirms original DATA-01/02 launches FAILED and replacement in
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| Runtime Foundation V1.1 / State Portability | V1.0 Neon ACCEPTED_WITH_REVISIONS; Controller issued revised V1.1, not frozen. No implementation or migration confirmed. | Review V1.1 delta and freeze design; inventory paths, dataset owners and service permissions, then scope the Legacy-compatible RuntimePaths slice. Defer physical migration, restore tooling, full registry and one-command rollout. Preserve source lineage, card IDs, and service isolation. |
+| Runtime Foundation V1.1 / State Portability | Neon ACCEPTED_FOR_DESIGN. Phase 0/1 offline implementation 1f7a457 with handoff 64cf28d; exact-handoff Neon QA pending. The failed initial T3 attempt was superseded by Owner-directed Sol WEB remote implementation. | Independently review Phase 0/1. Phase 2 component wiring and service-permission parity are separate; preserve Legacy paths and keep Hybrid ML independent. No physical migration. |
 
 ## P2 — Separately gated research progression
 
