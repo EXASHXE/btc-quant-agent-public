@@ -10,7 +10,7 @@ Stage 1/2 implementation commit: cf64d2c8d68c71726d1e5eabb520eab7a0724ff0
 Kickoff: 8aad90872212425bd65a8cafa174d5ec05d389d3
 Branch: feat/v611-ai-advisory-v3
 Frozen UI: e7df491
-Candidate HEAD is the evidence-seal commit immediately following the Stage 1/2 implementation commit; see final QA handoff / git rev-parse HEAD.
+Candidate HEAD is the latest evidence-seal commit after the Stage 1/2 implementation commit; see final QA handoff / git rev-parse HEAD.
 
 ## Completed in this increment
 

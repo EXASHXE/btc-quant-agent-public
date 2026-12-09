@@ -3,6 +3,7 @@ A	deliverables/v6.11-ai-advisory-v3/QUALITY_EVALUATION.md
 A	deliverables/v6.11-ai-advisory-v3/REPRODUCE.sh
 A	deliverables/v6.11-ai-advisory-v3/SHA256SUMS
 A	deliverables/v6.11-ai-advisory-v3/SOURCE_SHA256SUMS
+A	deliverables/v6.11-ai-advisory-v3/STAGE12_EXECUTION.md
 A	deliverables/v6.11-ai-advisory-v3/TEST_RESULTS.txt
 A	deliverables/v6.11-ai-advisory-v3/WRITE_SET.txt
 A	infrastructure/feishu-relay/AI_ADVISORY_V3_CONTRACT.md
@@ -22,4 +23,3 @@ M	packages/quant_agent_bridge/src/quant_agent_bridge/hermes_runs_client.py
 M	packages/quant_agent_bridge/src/quant_agent_bridge/outbox.py
 A	tests/phase02/test_v611_advisory_v3.py
 M	tests/phase02/test_v611_production_route.py
-A	deliverables/v6.11-ai-advisory-v3/STAGE12_EXECUTION.md
