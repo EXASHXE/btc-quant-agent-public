@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-09 (UTC+08), 13:00 incremental reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-09 (UTC+08), 17:00 incremental reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE; frozen UI e7df491; pre-integration production UI pin c84ca11. | Observe normal delivery and retain exact compatibility-delta QA scope; no visual redesign. |
 | RADAR-PERF-01 | 07fdf0f LIVE_ROLLOUT_COMPLETE / LIVE_CANARY_PASS after Neon ACCEPTED_OFFLINE and Owner authorization. 09:45 full plan PUBLISHED 5/5; exact checkpoint hit; post-scan cross-process hit and DB SHA parity verified. | Observe recurring cadence, journal_prepare_ms, checkpoint mode, memory and service result. Keep rollback backup. No additional tuning absent measured regression. |
-| Hermes QUANT deployment / v1.0.0 compatibility | 658b6de Neon ACCEPTED_OFFLINE (213/213), B03 closed offline and merged into local main 678199d. New QUANT plugin and skill deployed on Hermes v0.23.4; gateway active and Feishu WebSocket reconnected per receipt. | Validate Feishu adapter/IPC and provider compatibility in isolation before any Hermes version cutover. Formal in-process source attestation and fresh card-delivery verification remain open. |
+| Hermes Olympus G-H3 / G-H4 | Neon ACCEPTED_OFFLINE for compatibility probe; Owner authorized single-host upgrade and basic Feishu/QUANT callback verification. Isolated regressions logged; at readback the gateway was stopped and installed Hermes still v0.23.4. No completed cutover or callback receipt. | Verify final installed version, gateway recovery, source attestation and ordinary message / reserved callback ACK. Keep G-H5 AI activation separate. |
 | AI Advisory V3 B02 / OPS-01 | Stage 3 live qualification not established. B01 automatic wiring is offline-accepted and default-off. | Plan separately authorized isolated provider/model, output quality, runtime isolation, same-card PATCH with ACK and revision reconciliation; observe actual cache/cost telemetry. |
 
 ## P1 — Hybrid ML data and research
@@ -21,8 +21,9 @@
 | DATA-04 R2 | fc1db68 ACCEPTED_OFFLINE by Sol; 64/64 regressions and 1,119/1,119 feature hashes independently verified. | Reuse exact v2 store pin in both research lanes; account for field missingness in training designs; no repeat full audit. |
 | ML-01 design | Sol accepted architecture offline; preregistration draft PARTIAL_ACCEPTANCE (M01-M04). | Assess candidate-pool independence, capacity, validation folds and model-specific metrics in ML-02A delta QA. |
 | ML-02A blind feasibility | a995ca38 base; Sol ACCEPTED_OFFLINE for the follow-up cross-block sensitivity, original 48h protocol unchanged. | Retain the sealed feasibility and sensitivity evidence; any empirical pilot remains a separate decision. |
-| ML-03A native opportunity discovery | R1.2 Sol BLOCKED on event-input integrity. Owner-approved R1.2.1 delivered, T3 COMPLETED, seal 5/5; 13/13 synthetic checks in two Python environments per Worker. | Sol independently verify the canonical event manifest and strict rejection behavior. Do not start ML-03B/C or reserve a trial from this delivery. |
-| ML-02B empirical pilot | NOT AUTHORIZED / NOT DISPATCHED. | Only after independent feasibility QA and an exact separate Owner grant. No Trial #33. |
+| ML-03A native opportunity discovery | R1.2 blocked; R1.2.1 input-integrity repair accepted in Sol's scoped ML-03B review. | Preserve the sealed preregistration lineage; no claim of real model performance. |
+| ML-02B empirical pilot | Initial 96a98e9 PARTIAL_ACCEPTANCE; HOLD_BEFORE_OUTCOME on ledger eligibility. R3 79cea34 T3 COMPLETED and seal verified; synthetic-only repair. | Sol exact-head QA; settle the governed ledger slot and preregistered comparator path before resuming any real pilot. R3 repair does not carry empirical authorization. |
+| ML-03B native implementation / ML-03C | 4628e83 PARTIAL_ACCEPTANCE; scoped blind feasibility accepted; R3 45ede88 sealed on disk, T3 still RUNNING at readback. No ML-03C authorization. | Reconcile terminal T3 record and obtain Sol exact-head QA; no empirical run or trial allocation. |
 | S2-F02 / orthogonal L1 | Prior scoped ab0a35e2 QA; 549d8353 PARTIAL_ACCEPTANCE/HOLD, VOL_COMP drop retained. | Reuse practical shared-reader fixes; any corrected feasibility is not independent fresh OOS. No repeat of Trial #32. |
 | Trial #32 provenance | Negative efficacy independently supported; original grant/signoff not found on disk. | Retain result, evidence caveat and M_global=32; reconcile existing records when available, not a new defensive task. |
 
@@ -32,7 +33,7 @@ T3 list directly confirms original DATA-01/02 launches FAILED and replacement in
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| Runtime Foundation V1.1 / State Portability | Neon ACCEPTED_FOR_DESIGN. Phase 0/1 offline implementation 1f7a457 with handoff 64cf28d; exact-handoff Neon QA pending. The failed initial T3 attempt was superseded by Owner-directed Sol WEB remote implementation. | Independently review Phase 0/1. Phase 2 component wiring and service-permission parity are separate; preserve Legacy paths and keep Hybrid ML independent. No physical migration. |
+| Runtime Foundation / State Portability | Phase 0/1 offline implementation 1f7a457 with handoff 64cf28d; independent implementation QA pending. V1.2 architecture including Hermes compatibility ACCEPTED_FOR_DESIGN. | Independently review Phase 0/1 and keep Phase 2 wiring incremental; no broad migration. Preserve Legacy paths and keep Hybrid ML independent. |
 
 ## P2 — Separately gated research progression
 

@@ -215,3 +215,8 @@ Sol independently accepted the ML-02A cross-block sensitivity offline. This supp
 ## 2026-12-09 — ML-03A Gate 2 integrity revision
 
 Independent Sol QA blocked R1.2 because the input contract did not enforce the complete expected event set. Owner authorized the R1.2.1 validator-only repair. T3 reports completion and the 5-file seal verified; 13 synthetic checks passed per Worker in both Python environments. Independent QA of R1.2.1 is pending. There is no observed efficacy, training, trial reservation, or registry promotion. M_global=32 / DSR_INCREMENT=+13; Holdout remains locked.
+
+
+## 2026-12-09 — Hybrid ML scoped QA and pre-outcome holds
+
+Sol's initial ML-02B and ML-03B QA dispositions are PARTIAL_ACCEPTANCE. The ML-03B review accepted the scoped ML-03A Gate 2 integrity repair and blind feasibility, not economic efficacy. R3 repairs are sealed at 79cea34 and 45ede88, pending independent QA. ML-02B holds before outcome because eligibility and exact ledger admission remain unresolved; ML-03C is separately unauthorized. Neither used new trials, real outcomes, or Holdout. M_global=32 / DSR_INCREMENT=+13; registry eligibility unchanged.

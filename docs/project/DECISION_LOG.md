@@ -262,3 +262,13 @@ The controlled offline benchmark (34.9619s baseline vs 0.8119s warm) measures th
 | Hermes QUANT deployment | Owner deployment request; sealed deployment receipt, gateway readback | New QUANT plugin and skill deployed from 678199d under existing Hermes v0.23.4, Feishu reconnected. AI V3 inactive; v1.0.0 cutover not performed. |
 | Runtime Foundation Phase 0/1 | Neon V1.1 design acceptance; Owner-directed Sol WEB remote implementation; sealed receipt | 1f7a457 implementation with 64cf28d handoff; 18/18 seal. Independent implementation QA pending; no Phase 2 or production migration. |
 | ML-03A Gate 2 | Sol R1.2 blocker, Owner repair grant, T3 and R1.2.1 seal | Worker delivered validator repair only. Independent Sol QA pending. No trial, training or eligibility change. |
+
+
+## 2026-12-09 — 17:00 (UTC+08) Olympus and Hybrid ML checkpoint
+
+| Decision / evidence | Authority / source | Disposition |
+|---|---|---|
+| Hermes Olympus G-H3/G-H4 | Neon exact-version compatibility QA; separate Owner cutover grant; logs and service/version readback | Offline probe accepted. Cutover underway, no finished cutover or live ACK verified. AI V3 remains inactive. |
+| Runtime Foundation V1.2 | Neon architecture audit, Controller closeout | Accepted for design including Hermes compatibility; Phase 0/1 implementation QA open. |
+| Hybrid ML repairs | Sol initial independent QA, Owner R3 repair direction, local Git/seals and T3 | Original packages partial; R3 79cea34 and 45ede88 awaiting independent QA. Zero new trials and no outcome access. |
+| Remote execution routing | Owner direction and documentation commit aece0be | Existing entry policy now distinguishes Windows host from WSL/Linux work; no new document. |
