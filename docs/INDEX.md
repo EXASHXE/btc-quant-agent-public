@@ -9,11 +9,20 @@
 | 1 | [Agent entry policy](../AGENTS.md) | Every new agent conversation |
 | 2 | [Current context](project/CURRENT_CONTEXT.md) | Every new agent conversation; compact state and invariants |
 | 3 | [Active queue](project/ACTIVE_QUEUE.md) | Every new agent conversation; only live tasks and next actions |
-| 4 | Role bootstrap | Every new role-specific conversation |
+| 4 | [Role bootstrap](#choose-a-role-bootstrap) | Select one matching the new conversation's primary responsibility |
 | 5 | [Role and deliverable contract](governance/ROLE_AND_DELIVERABLE_CONTRACT.md) | Planning, task prompts, QA, handoffs, or Owner-facing artifacts |
 | 6 | [Authority and boundaries](governance/AUTHORITY_AND_BOUNDARIES.md) | Permissions, data access, deployment, external effects, or state changes |
 | 7 | [Model and resource routing](governance/MODEL_AND_RESOURCE_ROUTING.md) | T3 routing, parallel dispatch, model/effort, account choice, cache, or R5 |
 | 8 | Domain reference | Only the relevant product, research, module, or architecture task |
+
+## Choose a role bootstrap
+
+| Focus | Sol WEB | Neon WEB |
+|---|---|---|
+| Infrastructure: UI/UX, frontend/backend, AI advisory integration, runtime and delivery | [Sol Infrastructure](prompts/bootstrap/SOL_WEB.md) | [Neon Infrastructure](prompts/bootstrap/NEON_WEB.md) |
+| Strategy Research: hypotheses, Hybrid ML, experiment design, validation and independent scientific review | [Sol Strategy Research](prompts/bootstrap/SOL_WEB_RESEARCH.md) | [Neon Strategy Research](prompts/bootstrap/NEON_WEB_RESEARCH.md) |
+
+Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) for a bounded Worker assignment. Choose the WEB focus by primary responsibility, not by provider family or permanent rank. Both families support both focuses and retain the same governance and opposite-family review rules.
 
 ## Authority map
 

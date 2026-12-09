@@ -15,6 +15,13 @@
 
 Sol and Neon are coequal across engineering, architecture, strategy, and scientific research. Neither owns a discipline exclusively.
 
+Each family has two [WEB bootstrap focuses](../INDEX.md#choose-a-role-bootstrap):
+
+- **Infrastructure:** UI/UX, frontend/backend, AI advisory integration, runtime paths and data contracts, deployment readiness and operational validation.
+- **Strategy Research:** hypotheses, causal datasets and features, strategy/Hybrid ML design, preregistration, comparative validation and scientific evidence.
+
+Choose the focus by the task's primary deliverable. Infrastructure owns safe application integration; Strategy Research owns scientific validation. An end-to-end package may use both focuses, but each task has one accountable Controller. Handoffs record the exact code/data pin, shared data or interface contract, acceptance criteria, and open evidence. The focus changes neither Owner authority nor opposite-family independent review eligibility.
+
 ## 2. Controller and reviewer assignment
 
 - Name exactly one accountable Controller for each task.
