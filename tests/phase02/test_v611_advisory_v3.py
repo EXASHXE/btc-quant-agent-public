@@ -17,6 +17,7 @@ from quant_agent_bridge.ai_workspace import AdvisorySystemPrincipal, ReviewBindi
 from quant_agent_bridge.client05_interaction import (
     CapturedMarket,
     Client05Interaction,
+    capture_latest,
     overview_binding,
 )
 from quant_agent_bridge.event_advisory import BackendReply, estimate_tokens
@@ -24,6 +25,7 @@ from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
 from quant_agent_bridge.hermes_adapter import HOME_CHAT, FeishuOrigin
 from quant_agent_bridge.market_summary_view import (
     SUMMARY_CADENCE_MS,
+    SUMMARY_MAX_AGE_MS,
     ClosedPriceHistory,
     build_market_summary_view,
 )
@@ -521,3 +523,91 @@ def test_auto_publication_review_end_to_end_offline(summary_client, monkeypatch)
         row=db.execute("SELECT state,invocation,delivery FROM workspace_reviews_v1 WHERE request_id=?",
                        (row["request_id"],)).fetchone()
     assert tuple(row)==("VERIFIED","RETURNED","NOT_REQUIRED")
+
+
+def test_auto_publication_review_rejects_wall_clock_stale_capture(summary_client, monkeypatch):
+    import quant_agent_bridge.client05_interaction as client_module
+
+    class InlineThread:
+        def __init__(self, target, **_kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(client_module, "Thread", InlineThread)
+    f = summary_client
+    fresh_capture = capture(
+        tick=DAY_4H + SUMMARY_CADENCE_MS,
+        now=NOW + SUMMARY_CADENCE_MS,
+        pub_sha="b" * 64,
+        scan_id=43,
+    )
+    stale_now = fresh_capture.view.as_of_ms + SUMMARY_MAX_AGE_MS + 1
+    calls = []
+
+    def generate(prompt, **kwargs):
+        calls.append(json.loads(prompt))
+        return BackendReply(
+            json.dumps(response(json.loads(prompt)), ensure_ascii=False).encode(),
+            kwargs["model_requested"],
+        )
+
+    cl = f.make()
+    cl.v3_backend = generate
+    cl.v3_auto_config = {
+        "enabled": True,
+        "poll_interval_seconds": 15,
+        "periodic_enabled": True,
+        "material_enabled": True,
+    }
+    cl.clock_ms = lambda: NOW
+    cl.workspace.clock_ms = lambda: NOW
+    cl.capture = lambda: f.c
+    cl.service_workspace(signing_key=SIGNING_KEY)
+    assert cl.workspace.auto_watermark()["publication_sha"] == f.c.view.source_publication_sha256
+
+    cl.capture = lambda: fresh_capture
+    cl.clock_ms = lambda: stale_now
+    cl.workspace.clock_ms = lambda: stale_now
+    cl._auto_last_check = 0.0
+    cl.service_workspace(signing_key=SIGNING_KEY)
+
+    assert cl.workspace.auto_watermark()["publication_sha"] == fresh_capture.view.source_publication_sha256
+    assert cl.workspace.next_job() is None
+    assert calls == []
+    with cl.workspace._write() as db:
+        assert db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0] == 0
+
+
+def test_capture_latest_reads_the_facade_injected_workspace_history(tmp_path, monkeypatch):
+    import quant_agent_bridge.client05_interaction as client_module
+
+    card = _card("BTCUSDT", DAY_4H, status="NO_SETUP")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(mode=0o700)
+    history_path = workspace / "public_history_4h.json"
+    observed = []
+
+    facade = SimpleNamespace(
+        state=tmp_path / "operator-state",
+        public_history_path=history_path,
+        projection_only=True,
+        latest_cards=lambda: [card],
+    )
+    interaction = SimpleNamespace(
+        facade=facade,
+        market_context=lambda **_kwargs: {"reason": "CONTEXT_ABSENT"},
+    )
+
+    def read_history(path, _card, *, frame="4h"):
+        observed.append((path, frame))
+        return []
+
+    monkeypatch.setattr(client_module, "read_projected_bars", read_history)
+    captured = capture_latest(interaction)
+
+    assert observed
+    assert {path for path, _frame in observed} == {history_path}
+    assert {frame for _path, frame in observed} == {"4h", "1h", "15m"}
+    assert captured.view.source_publication_sha256 == card["evaluation_receipt"]["source_publication_sha256"]

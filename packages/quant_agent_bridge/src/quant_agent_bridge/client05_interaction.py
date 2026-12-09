@@ -401,20 +401,24 @@ class Client05Interaction:
             return
         if watermark["publication_sha"] == view.source_publication_sha256:
             return
+        now = self.clock_ms()
         plan = advisory_v3.plan_publication_review(
             view, previous_signature=watermark["signature"], current_signature=signature,
             last_market_tick=watermark["tick_ms"], allow_periodic=self.v3_auto_config["periodic_enabled"],
             allow_material=self.v3_auto_config["material_enabled"],
         )
+        # capture_latest validates publication-relative consistency; this separate
+        # wall-clock gate prevents an old but internally consistent publication
+        # from being packaged or admitted for a new automatic model invocation.
+        fresh = (type(view.as_of_ms) is int and 0 <= now - view.as_of_ms <= SUMMARY_MAX_AGE_MS)
         binding = None
         legacy_id = input_digest = None
         eligible = False
-        if plan:
+        if plan and fresh:
             decision = plan[0]
             tier = decision["tier"]
             bundle = advisory_v3.build_bundle(
                 captured, scope="MARKET", snapshot_id=overview_binding(view), tier=tier)
-            now = self.clock_ms()
             expires_ms = view.as_of_ms + SUMMARY_MAX_AGE_MS
             model = self.policy.model_for_tier(tier)
             limits = self.v3_limits[tier]

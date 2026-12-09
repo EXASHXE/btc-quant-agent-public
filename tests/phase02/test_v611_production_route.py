@@ -47,7 +47,11 @@ def production_fixture(private_state, interaction, monkeypatch):  # noqa: F811
     config_path = private_state.parent / "unified.json"
     config_path.write_bytes(json_bytes(config))
     config_path.chmod(0o600)
-    monkeypatch.setattr(prod, "ProductionPublicFacade", lambda state, **kwargs: interaction.facade)
+    def facade_factory(state, **kwargs):
+        interaction.facade.public_history_path = kwargs["history_path"]
+        return interaction.facade
+
+    monkeypatch.setattr(prod, "ProductionPublicFacade", facade_factory)
     monkeypatch.setattr(interaction.facade, "market_context", interaction.market_context, raising=False)
     monkeypatch.setattr(runner, "SystemClock",
                         lambda: SimpleNamespace(sample=lambda: SimpleNamespace(wall_ms=clock[0])))
@@ -64,6 +68,7 @@ def test_production_real_route_assembly_and_ack(private_state, interaction, monk
         assert gateway.client05.environment_id == "production"
         assert gateway.client05.ledger.parent == workspace
         assert gateway.client05.interaction.facade.state == private_state
+        assert gateway.client05.interaction.facade.public_history_path == private_state / "public_history_4h.json"
         assert gateway.allow_trade_callbacks is False
         assert gateway.client05.candidate_backend is None
         assert gateway.client05.update_transport is None
@@ -213,3 +218,60 @@ def test_v3_enabled_route_assembles_without_provider_call(private_state, interac
     assert runner.main(["--config",str(path),"--socket",str(workspace/"socket"),
                         "--credentials-dir",str(creds)]) == 0
     assert constructed == [("fixture",skill)]
+    assert interaction.facade.public_history_path == workspace / "public_history_4h.json"
+
+
+def test_history_refresher_rebuilds_injected_workspace_projection_after_restart(tmp_path, monkeypatch):
+    import quant_agent_bridge.production_history as history
+
+    class InlineThread:
+        def __init__(self, target, **_kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(history, "Thread", InlineThread)
+    state = tmp_path / "operator-state"
+    workspace = tmp_path / "workspace"
+    state.mkdir(mode=0o700)
+    workspace.mkdir(mode=0o700)
+    target = workspace / "public_history_4h.json"
+    cards = [{
+        "card_id": "a" * 64,
+        "evaluation_receipt": {
+            "source_scan_id": 7,
+            "source_publication_sha256": "b" * 64,
+            "bar_cutoff_venue_ms": 1_735_689_600_000,
+            "source_published_venue_ms": 1_735_689_601_000,
+        },
+    }]
+    facade = SimpleNamespace(
+        state=state,
+        public_history_path=target,
+        latest_cards=lambda: cards,
+    )
+    writes = []
+
+    def project(state_arg, cards_arg, target_arg):
+        writes.append((state_arg, tuple(card["card_id"] for card in cards_arg), target_arg))
+        target_arg.write_text(f"projection-{len(writes)}", encoding="utf-8")
+        return 1
+
+    monkeypatch.setattr(history, "project_publication", project)
+    first = history.HistoryRefresher(facade, authorized=lambda: True, min_interval=0)
+    first.tick()
+    assert target.read_text(encoding="utf-8") == "projection-1"
+    assert writes == [(state, ("a" * 64,), target)]
+
+    # Same process skips an already materialized publication.
+    first.last_check = 0.0
+    first.tick()
+    assert len(writes) == 1
+
+    # A fresh process has no in-memory watermark and reconstructs the projection
+    # from the durable publication into the same injected Workspace path.
+    restarted = history.HistoryRefresher(facade, authorized=lambda: True, min_interval=0)
+    restarted.tick()
+    assert target.read_text(encoding="utf-8") == "projection-2"
+    assert len(writes) == 2 and writes[-1][2] == workspace / "public_history_4h.json"

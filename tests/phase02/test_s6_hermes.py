@@ -10,6 +10,7 @@ from types import SimpleNamespace as Data
 import pytest
 
 from quant_agent_bridge.hermes_adapter import HOME_CHAT
+from quant_core.radar_runtime import radar_state_path
 
 ASSETS = Path(__file__).resolve().parents[2] / "packages/quant_agent_bridge/hermes_assets"
 SENDER = "ou_s6_paired_sender"
@@ -187,7 +188,10 @@ def write_sidecar(state: Path, card):
         "context_sha": canonical_sha(ctx),
         "context": ctx,
     }
-    radar = state / "radar-v2"
+    radar_root = radar_state_path(state)
+    radar_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    radar_root.chmod(0o700)
+    radar = radar_root / "radar-v2"
     radar.mkdir(mode=0o700, exist_ok=True)
     ctx_dir = radar / "card-context"
     ctx_dir.mkdir(mode=0o700, exist_ok=True)

@@ -18,6 +18,7 @@ from quant_agent_bridge.context_reader import (
 )
 from quant_agent_bridge.facade import AgentFacade, BridgeError
 from quant_core.model import DecisionError
+from quant_core.radar_runtime import radar_state_path
 
 CONTEXT_READER_PATH = (
     Path(__file__).resolve().parents[2]
@@ -228,6 +229,8 @@ def make_envelope(card, ctx, *, card_id=None, card_sha=None, context_sha=None):
 
 
 def write_sidecar(state: Path, card_id: str, raw: bytes, *, dir_mode=0o700, file_mode=0o600) -> Path:
+    state.mkdir(mode=dir_mode, parents=True, exist_ok=True)
+    state.chmod(dir_mode)
     radar = state / "radar-v2"
     radar.mkdir(mode=dir_mode, exist_ok=True)
     radar.chmod(dir_mode)
@@ -308,7 +311,7 @@ def test_market_context_query_by_symbol_and_card_id_both_lanes(private_state, wr
     namespace = "LIVE_PUBLIC" if lane == "PERSONAL_PUBLIC_MARKET_GENUINE" else "RESEARCH_OFFLINE"
     basis = "DURABLE_PUBLICATION" if lane == "PERSONAL_PUBLIC_MARKET_GENUINE" else "SYNTHETIC"
     ctx = make_market_context(card, namespace=namespace, basis=basis)
-    write_sidecar(private_state, card["card_id"], canonical_json_bytes(make_envelope(card, ctx)))
+    write_sidecar(radar_state_path(private_state), card["card_id"], canonical_json_bytes(make_envelope(card, ctx)))
 
     facade = AgentFacade(private_state)
     by_sym = facade.query("market_context", symbol=symbol)
@@ -415,7 +418,7 @@ def test_market_context_cli_rejects_invalid_selectors_and_extra_args(private_sta
 
 def test_missing_card_and_no_fallback_to_older_card(private_state, write_card):
     older = write_card(symbol="ETHUSDT", stamp=1_735_689_720_000)
-    write_sidecar(private_state, older["card_id"], canonical_json_bytes(make_envelope(older, make_market_context(older))))
+    write_sidecar(radar_state_path(private_state), older["card_id"], canonical_json_bytes(make_envelope(older, make_market_context(older))))
     newer = write_card(symbol="ETHUSDT", stamp=1_735_690_020_000)
 
     facade = AgentFacade(private_state)
@@ -441,25 +444,27 @@ def test_missing_card_and_no_fallback_to_older_card(private_state, write_card):
 def test_absent_sidecar_does_not_create_dirs_and_missing_stamp_is_unverified(private_state, write_card):
     card = write_card(symbol="BTCUSDT")
     facade = AgentFacade(private_state)
+    radar_root = radar_state_path(private_state)
+    radar_root.mkdir(mode=0o700)
     before = sorted(os.listdir(private_state))
 
     res = facade.query("market_context", symbol="BTCUSDT")
     assert res["reason"] == "CONTEXT_ABSENT"
     assert res["context"] is None
-    assert not (private_state / "radar-v2").exists()
+    assert not (radar_root / "radar-v2").exists()
     assert sorted(os.listdir(private_state)) == before
 
-    # Create radar-v2 only (without card-context) -> still CONTEXT_ABSENT and no dir created.
-    (private_state / "radar-v2").mkdir(mode=0o700)
+    # Create the nested Radar V2 root only (without card-context) -> still CONTEXT_ABSENT.
+    (radar_root / "radar-v2").mkdir(mode=0o700)
     assert facade.query("market_context", symbol="BTCUSDT")["reason"] == "CONTEXT_ABSENT"
-    assert not (private_state / "radar-v2" / "card-context").exists()
+    assert not (radar_root / "radar-v2" / "card-context").exists()
 
     # Card without source_published_venue_ms -> UNVERIFIED_BINDING even if sidecar exists.
     unverified_card = deepcopy(card)
     unverified_card["evaluation_receipt"] = {"source_lane": "SYNTHETIC_QA_ONLY"}
     ctx = make_market_context(card)
-    write_sidecar(private_state, card["card_id"], canonical_json_bytes(make_envelope(unverified_card, ctx)))
-    unverified_res = read_card_context(private_state, unverified_card, card_lane="SYNTHETIC")
+    write_sidecar(radar_state_path(private_state), card["card_id"], canonical_json_bytes(make_envelope(unverified_card, ctx)))
+    unverified_res = read_card_context(radar_state_path(private_state), unverified_card, card_lane="SYNTHETIC")
     assert unverified_res == {
         "schema": "S6_CONTEXT_QUERY_V1",
         "card_id": card["card_id"],
@@ -573,7 +578,7 @@ def test_context_invalid_variants_and_no_leaked_content(private_state, write_car
     variants = _mutate_invalid_variants(card)
 
     for name, raw in variants.items():
-        write_sidecar(private_state, card["card_id"], raw)
+        write_sidecar(radar_state_path(private_state), card["card_id"], raw)
         res = facade.query("market_context", card_id=card["card_id"])
         assert res["reason"] == "CONTEXT_INVALID", name
         assert res["context"] is None, name
@@ -588,7 +593,7 @@ def test_context_invalid_variants_and_no_leaked_content(private_state, write_car
     ]:
         bad_ctx = make_market_context(genuine_card, namespace=bad_ns, basis=bad_basis)
         write_sidecar(
-            private_state,
+            radar_state_path(private_state),
             genuine_card["card_id"],
             canonical_json_bytes(make_envelope(genuine_card, bad_ctx)),
         )
@@ -603,7 +608,7 @@ def test_filesystem_security_failures_return_source_unavailable(private_state, w
     facade = AgentFacade(private_state)
 
     # 1. File permission too permissive (0644, 0640, 0700)
-    path = write_sidecar(private_state, card["card_id"], raw)
+    path = write_sidecar(radar_state_path(private_state), card["card_id"], raw)
     for bad_mode in (0o644, 0o640, 0o700):
         path.chmod(bad_mode)
         assert facade.query("market_context", card_id=card["card_id"])["reason"] == "SOURCE_UNAVAILABLE"
@@ -633,19 +638,20 @@ def test_filesystem_security_failures_return_source_unavailable(private_state, w
     assert facade.query("market_context", card_id=card["card_id"])["reason"] == "SOURCE_UNAVAILABLE"
     path.rmdir()
 
-    # 5. Bad dir permissions on card-context, radar-v2, and state
-    path = write_sidecar(private_state, card["card_id"], raw)
-    ctx_dir = private_state / "radar-v2" / "card-context"
-    radar_dir = private_state / "radar-v2"
+    # 5. Bad dir permissions on card-context, Radar's nested root, and Radar state root.
+    path = write_sidecar(radar_state_path(private_state), card["card_id"], raw)
+    radar_root = radar_state_path(private_state)
+    ctx_dir = radar_root / "radar-v2" / "card-context"
+    radar_dir = radar_root / "radar-v2"
     ctx_dir.chmod(0o755)
     assert facade.query("market_context", card_id=card["card_id"])["reason"] == "SOURCE_UNAVAILABLE"
     ctx_dir.chmod(0o700)
     radar_dir.chmod(0o755)
     assert facade.query("market_context", card_id=card["card_id"])["reason"] == "SOURCE_UNAVAILABLE"
     radar_dir.chmod(0o700)
-    private_state.chmod(0o755)
+    radar_root.chmod(0o755)
     assert facade.query("market_context", card_id=card["card_id"])["reason"] == "SOURCE_UNAVAILABLE"
-    private_state.chmod(0o700)
+    radar_root.chmod(0o700)
 
     # 6. Symlinked card-context directory
     real_ctx_dir = tmp_path / "real-card-context"
@@ -660,7 +666,7 @@ def test_filesystem_security_failures_return_source_unavailable(private_state, w
 
 def test_corrupt_journal_fails_closed_even_with_valid_sidecar(private_state, write_card):
     card = write_card(symbol="BTCUSDT")
-    write_sidecar(private_state, card["card_id"], canonical_json_bytes(make_envelope(card, make_market_context(card))))
+    write_sidecar(radar_state_path(private_state), card["card_id"], canonical_json_bytes(make_envelope(card, make_market_context(card))))
     (private_state / "decision.sqlite").write_bytes(b"corrupted journal bytes")
 
     facade = AgentFacade(private_state)
@@ -676,7 +682,7 @@ def test_corrupt_journal_fails_closed_even_with_valid_sidecar(private_state, wri
 def test_cli_render_radar_v2_is_explicit_opt_in(private_state, write_card):
     btc = write_card(symbol="BTCUSDT", status="WATCH")
     eth = write_card(symbol="ETHUSDT", status="NO_SETUP")
-    write_sidecar(private_state, btc["card_id"], canonical_json_bytes(make_envelope(btc, make_market_context(btc))))
+    write_sidecar(radar_state_path(private_state), btc["card_id"], canonical_json_bytes(make_envelope(btc, make_market_context(btc))))
 
     v1_btc = call_bridge("render", "--state", private_state, "--card-id", btc["card_id"])
     v2_btc = call_bridge("render", "--radar-v2", "--state", private_state, "--card-id", btc["card_id"])

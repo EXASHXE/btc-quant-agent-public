@@ -228,7 +228,7 @@ class AgentFacade:
                 raise BridgeError("NOT_FOUND")
             card = cards[0]
         lane = card_evidence(card)
-        return read_card_context(self.state, card, card_lane=lane)
+        return read_card_context(radar_state_path(self.state), card, card_lane=lane)
 
     def query(
         self,

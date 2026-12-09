@@ -14,6 +14,7 @@ from quant_agent_bridge.context_reader import canonical_sha256, validate_query_r
 from quant_agent_bridge.facade import AgentFacade
 from quant_agent_bridge.feishu_card import render_card
 from quant_core.market_context import FundingPoint, OiPoint
+from quant_core.radar_runtime import radar_state_path
 from quant_core.radar_snapshot import admit_offline_kline_rows, build_snapshot, publish_snapshot
 from quant_core.rolling_cache import FRAMES_MS, RETENTION_OPENS, RollingCache, WriteBar
 from quant_transport.routes import SYMBOLS
@@ -269,7 +270,10 @@ def build_shadow_comparison_bundle(tmp_path: Path, private_state: Path, write_ca
                 funding=funding_pts,
                 evidence={"publication_sha": PUB_SHA, "observation_shas": obs_shas},
             )
-            publish_snapshot(private_state, env)
+            radar_root = radar_state_path(private_state)
+            radar_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            radar_root.chmod(0o700)
+            publish_snapshot(radar_root, env)
 
         q_resp = facade.query("market_context", card_id=card["card_id"])
         if kind == "absent_sidecar":

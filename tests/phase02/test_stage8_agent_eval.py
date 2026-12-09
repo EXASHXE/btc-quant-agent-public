@@ -54,6 +54,7 @@ from quant_agent_bridge.synthetic_fixtures import (
     make_snapshot,
     publish_cards_to_journal,
 )
+from quant_core.radar_runtime import radar_state_path
 from quant_core.radar_snapshot import admit_offline_kline_rows, build_snapshot, publish_snapshot
 from quant_core.rolling_cache import FRAMES_MS, RETENTION_OPENS, RollingCache, WriteBar
 
@@ -299,7 +300,10 @@ def _publish_real_s6_sidecar(tmp_path: Path, state: Path, card: dict[str, Any]) 
         tick=Decimal("0.10"),
         evidence={"publication_sha": "f" * 64, "basis": "SYNTHETIC"},
     )
-    return publish_snapshot(state, env)
+    radar_root = radar_state_path(state)
+    radar_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    radar_root.chmod(0o700)
+    return publish_snapshot(radar_root, env)
 
 
 def _setup_state_and_plugin(

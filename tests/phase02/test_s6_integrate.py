@@ -26,6 +26,7 @@ from quant_core.collector import ORIGIN_GENUINE, collect
 from quant_core.fixtures import FixtureClock, FixtureTransport
 from quant_core.market_context import FundingPoint, OiPoint, RollingVpAccumulator
 from quant_core.model import digest
+from quant_core.radar_runtime import radar_state_path
 from quant_core.radar_snapshot import (
     SnapshotError,
     admit_offline_kline_rows,
@@ -221,8 +222,8 @@ def test_i02_full_synthetic_e2e_cache_snapshot_bridge_card_and_hermes(tmp_path, 
     assert ctx["features"]["oi"]["values"]["lag5"]["status"] == "OK"
     assert ctx["features"]["oi"]["values"]["lag15"]["status"] == "OK"
 
-    published_path = publish_snapshot(private_state, envelope)
-    assert published_path == private_state / "radar-v2" / "card-context" / f"{card['card_id']}.json"
+    published_path = publish_operator_snapshot(private_state, envelope)
+    assert published_path == radar_state_path(private_state) / "radar-v2" / "card-context" / f"{card['card_id']}.json"
     assert (os.stat(published_path).st_mode & 0o777) == 0o600
     assert os.stat(published_path).st_nlink == 1
 
@@ -287,7 +288,7 @@ def test_i02_full_synthetic_e2e_cache_snapshot_bridge_card_and_hermes(tmp_path, 
     assert hermes_out == resp_sym
 
 
-def test_i02_simulated_genuine_rc2_receipt_admission_and_lane_isolation(tmp_path, write_card):
+def test_i02_simulated_genuine_rc2_receipt_admission_and_lane_isolation(tmp_path, write_card, monkeypatch):
     """Verify RC2 genuine receipt admission (offline TLS fixture), lane isolation, and LIVE_PUBLIC binding."""
     state_dir = tmp_path / "genuine_sim_state"
     state_dir.mkdir(mode=0o700)
@@ -334,6 +335,52 @@ def test_i02_simulated_genuine_rc2_receipt_admission_and_lane_isolation(tmp_path
     cards = evaluate(state_dir, publication["scan"], origin=ORIGIN_GENUINE)
     btc_card = next(c for c in cards if c["symbol"] == "BTCUSDT")
     assert btc_card["evidence"] == "PERSONAL_PUBLIC_MARKET_GENUINE"
+
+    # Exercise the real Relay writer and restart recovery against the durable genuine-shaped
+    # publication, while keeping the target in an isolated Workspace directory.
+    from quant_agent_bridge import production_history
+    from quant_agent_bridge.public_history import read_projected_bars
+
+    class InlineThread:
+        def __init__(self, target, **_kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(production_history, "Thread", InlineThread)
+    real_project = production_history.project_publication
+    project_calls = []
+
+    def tracked_project(state, current_cards, target):
+        project_calls.append(target)
+        return real_project(state, current_cards, target)
+
+    monkeypatch.setattr(production_history, "project_publication", tracked_project)
+    history_workspace = tmp_path / "relay-workspace"
+    history_workspace.mkdir(mode=0o700)
+    history_path = history_workspace / "public_history_4h.json"
+    history_facade = Data(
+        state=state_dir,
+        public_history_path=history_path,
+        latest_cards=lambda: cards,
+    )
+    refresher = production_history.HistoryRefresher(
+        history_facade, authorized=lambda: True, min_interval=0,
+    )
+    refresher.tick()
+    assert history_path.is_file() and project_calls == [history_path]
+    assert len(read_projected_bars(history_path, btc_card, frame="4h")) >= 6
+    refresher.last_check = 0.0
+    refresher.tick()
+    assert project_calls == [history_path]  # Same process does not reproject the same publication.
+
+    restarted = production_history.HistoryRefresher(
+        history_facade, authorized=lambda: True, min_interval=0,
+    )
+    restarted.tick()
+    assert project_calls == [history_path, history_path]
+    assert len(read_projected_bars(history_path, btc_card, frame="4h")) >= 6
 
     # Cross-lane rejection: RESEARCH_OFFLINE must refuse ORIGIN_GENUINE publication.
     with pytest.raises(SnapshotError) as exc_cross:
@@ -383,7 +430,7 @@ def test_i02_simulated_genuine_rc2_receipt_admission_and_lane_isolation(tmp_path
     assert ctx["features"]["oi"]["status"] == "DATA_UNAVAILABLE"
     assert ctx["features"]["oi"]["values"]["lag5"]["status"] == "UNIT_UNKNOWN"
 
-    publish_snapshot(state_dir, env)
+    publish_operator_snapshot(state_dir, env)
     facade = AgentFacade(state_dir)
     q = facade.query("market_context", card_id=btc_card["card_id"])
     assert q["reason"] == ""
@@ -422,7 +469,7 @@ def test_i02_archive_final_bar_rejected_by_bridge_reader(tmp_path, private_state
         evidence={"publication_sha": PUB_SHA, "basis": "ARCHIVE_FINAL_BAR"},
     )
     assert env["context"]["basis"] == "ARCHIVE_FINAL_BAR"
-    publish_snapshot(private_state, env)
+    publish_operator_snapshot(private_state, env)
 
     # Bridge reader MUST refuse ARCHIVE_FINAL_BAR attachment to a Feishu card.
     resp = AgentFacade(private_state).query("market_context", card_id=card["card_id"])
@@ -568,11 +615,11 @@ def test_i02_publish_idempotency_binding_conflict_temp_reconcile_and_corruption(
     _populate_offline_cache(cache, symbol, E_BASE, basis="SYNTHETIC", counts={"5m": 400, "15m": 96, "1h": 168, "4h": 90, "1d": 45})
 
     env1 = build_snapshot(cache, card=card, bar_cutoff_ms=E_BASE, tick=TICK, evidence={"publication_sha": PUB_SHA})
-    path1 = publish_snapshot(private_state, env1)
+    path1 = publish_operator_snapshot(private_state, env1)
     original_bytes = path1.read_bytes()
 
     # Equal-digest retry is idempotent.
-    path2 = publish_snapshot(private_state, env1)
+    path2 = publish_operator_snapshot(private_state, env1)
     assert path2 == path1
     assert path1.read_bytes() == original_bytes
 
@@ -580,7 +627,7 @@ def test_i02_publish_idempotency_binding_conflict_temp_reconcile_and_corruption(
     env2 = build_snapshot(cache, card=card, bar_cutoff_ms=E_BASE, tick=TICK, evidence={"publication_sha": "9" * 64})
     assert env2["context_sha"] != env1["context_sha"]
     with pytest.raises(SnapshotError) as exc_conflict:
-        publish_snapshot(private_state, env2)
+        publish_operator_snapshot(private_state, env2)
     assert exc_conflict.value.code == "BINDING_CONFLICT"
     assert path1.read_bytes() == original_bytes
 
@@ -591,7 +638,7 @@ def test_i02_publish_idempotency_binding_conflict_temp_reconcile_and_corruption(
     facade = AgentFacade(private_state)
     assert facade.query("market_context", card_id=card["card_id"])["reason"] == "SOURCE_UNAVAILABLE"
 
-    publish_snapshot(private_state, env1)
+    publish_operator_snapshot(private_state, env1)
     assert not abandoned_tmp.exists()
     assert os.stat(path1).st_nlink == 1
     assert facade.query("market_context", card_id=card["card_id"])["reason"] == ""
@@ -639,7 +686,8 @@ def test_i02_readonly_operator_copy_replay_without_mutation(tmp_path, core_state
     latest = cards[-1]
     symbol = latest["symbol"]
 
-    # Before publishing any sidecar, Bridge gracefully reports CONTEXT_ABSENT without fabricating data.
+    # Before publishing any sidecar, an initialized empty Radar root reports CONTEXT_ABSENT.
+    radar_state_path(copy_state).mkdir(mode=0o700)
     facade = AgentFacade(copy_state)
     absent = facade.query("market_context", card_id=latest["card_id"])
     assert absent["reason"] == "CONTEXT_ABSENT"
@@ -677,7 +725,7 @@ def test_i02_readonly_operator_copy_replay_without_mutation(tmp_path, core_state
         assert env["context"]["features"]["vp7"]["status"] == "FEATURE_WARMUP"
         assert env["context"]["features"]["vp14"]["status"] == "FEATURE_WARMUP"
         assert env["context"]["features"]["activity"]["status"] == "OK"
-        publish_snapshot(copy_state, env)
+        publish_operator_snapshot(copy_state, env)
 
         found = facade.query("market_context", card_id=latest["card_id"])
         assert found["reason"] == ""
@@ -689,3 +737,10 @@ def test_i02_readonly_operator_copy_replay_without_mutation(tmp_path, core_state
     # Strict invariance check on source SQLite files!
     assert _sha256_file(src_dec) == dec_before
     assert _sha256_file(src_ev) == ev_before
+
+
+def publish_operator_snapshot(operator_state: Path, envelope: dict[str, Any]) -> Path:
+    radar_root = radar_state_path(operator_state)
+    radar_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    radar_root.chmod(0o700)
+    return publish_snapshot(radar_root, envelope)
