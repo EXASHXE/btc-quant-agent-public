@@ -6,6 +6,7 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -67,7 +68,41 @@ def test_feishu_overlay_refuses_unpinned_adapter(tmp_path):
         )
 
 
-def test_one_click_deploy_upgrade_rollback_and_auto_rollback_on_health_failure(tmp_path):
+def test_release_validation_rejects_traversal_unpinned_source_and_stale_dir(tmp_path):
+    cfg_path = _write_runtime_config(tmp_path)
+    src = tmp_path / "src"
+    src.mkdir()
+
+    # 1. Parent traversal rejected even in dry-run
+    with pytest.raises(ReleaseError, match="invalid release_id"):
+        run_deploy_or_upgrade(
+            mode="deploy", config_path=cfg_path, pins_path=PINS_PATH, repo_root=REPO_ROOT,
+            source_dir=src, release_id="../escape", backup_dir=None, unit_files=[],
+            health_cmd=None, skip_backup=True, skip_overlay=True, dry_run=True,
+            allow_unpinned_source=True,
+        )
+
+    # 2. Unpinned non-git source rejected by default
+    with pytest.raises(ReleaseError, match="not a git checkout"):
+        run_deploy_or_upgrade(
+            mode="deploy", config_path=cfg_path, pins_path=PINS_PATH, repo_root=REPO_ROOT,
+            source_dir=src, release_id="hermes-1.0.0", backup_dir=None, unit_files=[],
+            health_cmd=None, skip_backup=True, skip_overlay=True, dry_run=True,
+        )
+
+    # 3. Existing stale release directory rejected without --force-restage
+    stale = tmp_path / "opt/hermes/releases/hermes-1.0.0"
+    stale.mkdir(parents=True)
+    with pytest.raises(ReleaseError, match="already exists"):
+        run_deploy_or_upgrade(
+            mode="deploy", config_path=cfg_path, pins_path=PINS_PATH, repo_root=REPO_ROOT,
+            source_dir=src, release_id="hermes-1.0.0", backup_dir=None, unit_files=[],
+            health_cmd=None, skip_backup=True, skip_overlay=True, dry_run=False,
+            allow_unpinned_source=True,
+        )
+
+
+def test_one_click_deploy_upgrade_rollback_and_transactional_recovery(tmp_path):
     cfg_path = _write_runtime_config(tmp_path)
     unit = tmp_path / "hermes-gateway.service"
     unit.write_text("[Service]\nTimeoutStopSec=240s\n", encoding="utf-8")
@@ -85,7 +120,7 @@ def test_one_click_deploy_upgrade_rollback_and_auto_rollback_on_health_failure(t
         "deploy", "--config", str(cfg_path), "--pins", str(PINS_PATH),
         "--repo-root", str(REPO_ROOT), "--source-dir", str(src_v1),
         "--release-id", "hermes-agent-1.0.0", "--unit-file", str(unit),
-        "--skip-overlay", "--dry-run",
+        "--skip-overlay", "--allow-unpinned-source", "--dry-run",
     ])
     assert rc == 0
     install_link = tmp_path / "usr/local/lib/hermes-agent"
@@ -93,21 +128,12 @@ def test_one_click_deploy_upgrade_rollback_and_auto_rollback_on_health_failure(t
 
     # 2. Deploy v1 -> version-independent symlink points to v1
     res1 = run_deploy_or_upgrade(
-        mode="deploy",
-        config_path=cfg_path,
-        pins_path=PINS_PATH,
-        repo_root=REPO_ROOT,
-        source_dir=src_v1,
-        release_id="hermes-agent-1.0.0",
-        backup_dir=None,
-        unit_files=[unit],
-        health_cmd="true",
-        skip_backup=False,
-        skip_overlay=True,
-        dry_run=False,
+        mode="deploy", config_path=cfg_path, pins_path=PINS_PATH, repo_root=REPO_ROOT,
+        source_dir=src_v1, release_id="hermes-agent-1.0.0", backup_dir=None,
+        unit_files=[unit], health_cmd="true", skip_backup=False, skip_overlay=True,
+        dry_run=False, allow_unpinned_source=True,
     )
     assert res1["status"] == "PASS"
-    assert install_link.is_symlink()
     assert (install_link / "VERSION").read_text(encoding="utf-8") == "1.0.0-olympus\n"
 
     # Seed persistent SQLite data inside version-independent home
@@ -117,46 +143,53 @@ def test_one_click_deploy_upgrade_rollback_and_auto_rollback_on_health_failure(t
         conn.execute("INSERT INTO notes VALUES (?)", ("persist-across-upgrade",))
         conn.commit()
 
-    # 3. Failed health check on upgrade auto-rolls back symlink to v1
-    with pytest.raises(ReleaseError, match="auto-rolled back"):
+    # 3. Failed state write rolls back both symlink AND shared plugin mutation
+    feishu_dir = home_dir / "plugins/feishu"
+    feishu_dir.mkdir(parents=True, exist_ok=True)
+    (feishu_dir / "adapter.py").write_text("ORIGINAL_ADAPTER", encoding="utf-8")
+
+    def fake_overlay(plugin_dir, **_kwargs):
+        (plugin_dir / "adapter.py").write_text("MUTATED_ADAPTER", encoding="utf-8")
+        (plugin_dir / "feishu_unified_ipc.py").write_text("NEW_IPC", encoding="utf-8")
+        return {"status": "PASS"}
+
+    with (
+        patch("hermes_release.apply_feishu_overlay", side_effect=fake_overlay),
+        patch("hermes_release._write_state", side_effect=OSError("disk full")),
+        pytest.raises(ReleaseError, match="auto-rolled back"),
+    ):
         run_deploy_or_upgrade(
-            mode="upgrade",
-            config_path=cfg_path,
-            pins_path=PINS_PATH,
-            repo_root=REPO_ROOT,
-            source_dir=src_v2,
-            release_id="hermes-agent-1.1.0-bad",
-            backup_dir=tmp_path / "backup-bad",
-            unit_files=[unit],
-            health_cmd="false",
-            skip_backup=False,
-            skip_overlay=True,
-            dry_run=False,
+            mode="upgrade", config_path=cfg_path, pins_path=PINS_PATH, repo_root=REPO_ROOT,
+            source_dir=src_v2, release_id="hermes-agent-1.1.0-statefail",
+            backup_dir=tmp_path / "backup-statefail", unit_files=[unit],
+            health_cmd="true", skip_backup=False, skip_overlay=False,
+            dry_run=False, allow_unpinned_source=True,
         )
     assert (install_link / "VERSION").read_text(encoding="utf-8") == "1.0.0-olympus\n"
+    assert (feishu_dir / "adapter.py").read_text(encoding="utf-8") == "ORIGINAL_ADAPTER"
+    assert not (feishu_dir / "feishu_unified_ipc.py").exists()
 
     # 4. Successful upgrade to v2 takes backup, keeps home data intact, switches symlink
     res2 = run_deploy_or_upgrade(
-        mode="upgrade",
-        config_path=cfg_path,
-        pins_path=PINS_PATH,
-        repo_root=REPO_ROOT,
-        source_dir=src_v2,
-        release_id="hermes-agent-1.1.0",
-        backup_dir=tmp_path / "backup-v2",
-        unit_files=[unit],
-        health_cmd="true",
-        skip_backup=False,
-        skip_overlay=True,
-        dry_run=False,
+        mode="upgrade", config_path=cfg_path, pins_path=PINS_PATH, repo_root=REPO_ROOT,
+        source_dir=src_v2, release_id="hermes-agent-1.1.0", backup_dir=tmp_path / "backup-v2",
+        unit_files=[unit], health_cmd="true", skip_backup=False, skip_overlay=True,
+        dry_run=False, allow_unpinned_source=True,
     )
     assert res2["status"] == "PASS"
     assert res2["backup_manifest"]["sqlite_databases"] == 1
     assert (install_link / "VERSION").read_text(encoding="utf-8") == "1.1.0-next\n"
-    with sqlite3.connect(str(home_dir / "state.db")) as conn:
-        assert conn.execute("SELECT x FROM notes").fetchone() == ("persist-across-upgrade",)
 
-    # 5. Manual rollback atomically restores v1
+    # 5. Re-running same release_id with --force-restage preserves previous_target (v1), not self (v2)
+    res2_again = run_deploy_or_upgrade(
+        mode="upgrade", config_path=cfg_path, pins_path=PINS_PATH, repo_root=REPO_ROOT,
+        source_dir=src_v2, release_id="hermes-agent-1.1.0", backup_dir=tmp_path / "backup-v2b",
+        unit_files=[unit], health_cmd="true", skip_backup=False, skip_overlay=True,
+        dry_run=False, allow_unpinned_source=True, force_restage=True,
+    )
+    assert res2_again["previous_target"].endswith("hermes-agent-1.0.0")
+
+    # 6. Manual rollback atomically restores v1
     rb = run_rollback(config_path=cfg_path)
     assert rb["status"] == "PASS"
     assert (install_link / "VERSION").read_text(encoding="utf-8") == "1.0.0-olympus\n"

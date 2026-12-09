@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import tarfile
 from datetime import UTC, datetime
@@ -12,6 +13,7 @@ from pathlib import Path
 
 BACKUP_SCHEMA = "HERMES_STATE_BACKUP_V1"
 SQLITE_SUFFIXES = frozenset({".db", ".sqlite", ".sqlite3"})
+SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 
 
 class StateBackupError(ValueError):
@@ -35,8 +37,15 @@ def _check_sqlite_integrity(db_path: Path) -> str:
     return str(row[0])
 
 
+def _is_sqlite_or_sidecar(path: Path, sqlite_rels: set[str], state_root: Path) -> bool:
+    rel = path.relative_to(state_root).as_posix()
+    if rel in sqlite_rels:
+        return True
+    return any(rel.endswith(suf) and rel[: -len(suf)] in sqlite_rels for suf in SQLITE_SIDECAR_SUFFIXES)
+
+
 def snapshot_sqlite_databases(state_root: Path, snapshot_dir: Path) -> list[dict[str, object]]:
-    """Take consistent online SQLite backups via sqlite3.Connection.backup()."""
+    """Take consistent online SQLite backups preserving collision-free relative paths."""
     state_root = state_root.resolve()
     snapshot_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(snapshot_dir, 0o700)
@@ -45,15 +54,15 @@ def snapshot_sqlite_databases(state_root: Path, snapshot_dir: Path) -> list[dict
         if path.is_symlink() or not path.is_file() or path.suffix.lower() not in SQLITE_SUFFIXES:
             continue
         rel = path.relative_to(state_root).as_posix()
-        safe_name = rel.replace("/", "__")
-        dest = snapshot_dir / safe_name
+        dest = snapshot_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(str(path)) as src, sqlite3.connect(str(dest)) as dst:
             src.backup(dst)
         os.chmod(dest, 0o600)
         integrity = _check_sqlite_integrity(dest)
         records.append({
             "relative_path": rel,
-            "snapshot_file": safe_name,
+            "snapshot_file": rel,
             "size_bytes": dest.stat().st_size,
             "sha256": sha256_file(dest),
             "integrity": integrity,
@@ -62,7 +71,7 @@ def snapshot_sqlite_databases(state_root: Path, snapshot_dir: Path) -> list[dict
 
 
 def create_state_backup(state_root: Path, backup_dir: Path) -> dict[str, object]:
-    """Create a mode-0600 tar archive plus consistent SQLite snapshots and manifest."""
+    """Create a mode-0600 tar archive (non-SQLite files) plus consistent SQLite snapshots."""
     state_root = state_root.resolve()
     if not state_root.is_dir():
         raise StateBackupError(f"state_root does not exist: {state_root}")
@@ -71,12 +80,15 @@ def create_state_backup(state_root: Path, backup_dir: Path) -> dict[str, object]
 
     snapshots_dir = backup_dir / "sqlite-snapshots"
     sqlite_records = snapshot_sqlite_databases(state_root, snapshots_dir)
+    sqlite_rels = {str(rec["relative_path"]) for rec in sqlite_records}
 
     archive_name = "hermes-home-backup.tar"
     archive_path = backup_dir / archive_name
     with tarfile.open(archive_path, "w") as tar:
         for entry in sorted(state_root.rglob("*")):
             if entry.is_symlink():
+                continue
+            if entry.is_file() and _is_sqlite_or_sidecar(entry, sqlite_rels, state_root):
                 continue
             tar.add(entry, arcname=entry.relative_to(state_root).as_posix(), recursive=False)
     os.chmod(archive_path, 0o600)
@@ -104,7 +116,7 @@ def create_state_backup(state_root: Path, backup_dir: Path) -> dict[str, object]
 
 
 def verify_state_backup(backup_dir: Path) -> dict[str, object]:
-    """Verify backup manifest, archive SHA256, and every SQLite snapshot."""
+    """Verify backup manifest, archive SHA256, and every consistent SQLite snapshot."""
     manifest_path = backup_dir / "backup-manifest.json"
     if not manifest_path.is_file():
         raise StateBackupError("missing backup-manifest.json")
@@ -115,26 +127,31 @@ def verify_state_backup(backup_dir: Path) -> dict[str, object]:
     archive_path = backup_dir / str(manifest["archive"])
     if not archive_path.is_file():
         raise StateBackupError("missing backup archive")
-    actual_sha = sha256_file(archive_path)
-    if actual_sha != manifest.get("archive_sha256"):
+    if sha256_file(archive_path) != manifest.get("archive_sha256"):
         raise StateBackupError("backup archive SHA256 mismatch")
 
     snapshots_dir = backup_dir / "sqlite-snapshots"
     records = manifest.get("sqlite_records", [])
     if not isinstance(records, list) or len(records) != manifest.get("sqlite_databases"):
         raise StateBackupError("sqlite_records count mismatch")
+    seen_rels: set[str] = set()
     for rec in records:
-        snap = snapshots_dir / str(rec["snapshot_file"])
+        rel = str(rec["relative_path"])
+        snap_rel = Path(str(rec["snapshot_file"]))
+        if snap_rel.is_absolute() or ".." in snap_rel.parts or rel in seen_rels:
+            raise StateBackupError(f"invalid or duplicate SQLite snapshot record: {rel}")
+        seen_rels.add(rel)
+        snap = snapshots_dir / snap_rel
         if not snap.is_file():
-            raise StateBackupError(f"missing SQLite snapshot: {snap.name}")
+            raise StateBackupError(f"missing SQLite snapshot: {snap_rel}")
         if sha256_file(snap) != rec["sha256"]:
-            raise StateBackupError(f"SQLite snapshot SHA256 mismatch: {snap.name}")
+            raise StateBackupError(f"SQLite snapshot SHA256 mismatch: {snap_rel}")
         _check_sqlite_integrity(snap)
     return manifest
 
 
 def restore_state_backup(backup_dir: Path, target_dir: Path) -> dict[str, object]:
-    """Verify backup and restore safely into an empty target directory."""
+    """Verify backup, restore non-SQLite files from tar, and restore SQLite DBs from verified snapshots."""
     manifest = verify_state_backup(backup_dir)
     if target_dir.exists() and any(target_dir.iterdir()):
         raise StateBackupError(f"restore target must be empty: {target_dir}")
@@ -149,12 +166,18 @@ def restore_state_backup(backup_dir: Path, target_dir: Path) -> dict[str, object
                 raise StateBackupError(f"unsafe archive member rejected: {member.name}")
         tar.extractall(path=target_dir, filter="data")
 
+    snapshots_dir = backup_dir / "sqlite-snapshots"
     restored_dbs = 0
     for rec in manifest["sqlite_records"]:
-        db_path = target_dir / str(rec["relative_path"])
-        if not db_path.is_file():
-            raise StateBackupError(f"restored SQLite database missing: {rec['relative_path']}")
-        _check_sqlite_integrity(db_path)
+        rel = Path(str(rec["relative_path"]))
+        if rel.is_absolute() or ".." in rel.parts:
+            raise StateBackupError(f"unsafe SQLite restore path: {rel}")
+        snap = snapshots_dir / str(rec["snapshot_file"])
+        dest = target_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(snap, dest)
+        os.chmod(dest, 0o600)
+        _check_sqlite_integrity(dest)
         restored_dbs += 1
     return {
         "restored_to": str(target_dir),

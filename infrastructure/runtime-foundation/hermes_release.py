@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,10 +24,41 @@ from hermes_state import create_state_backup, verify_state_backup
 from quant_runtime import RuntimeConfig, RuntimePaths
 
 RELEASE_STATE_SCHEMA = "QUANT_HERMES_RELEASE_STATE_V1"
+_RELEASE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 
 class ReleaseError(RuntimeError):
     """Raised when a release transaction fails."""
+
+
+def _validate_release_id(release_id: str) -> str:
+    if not _RELEASE_ID_RE.fullmatch(release_id) or release_id in (".", ".."):
+        raise ReleaseError(f"invalid release_id: {release_id!r}")
+    return release_id
+
+
+def _verify_source_identity(source_dir: Path, expected_commit: str, *, allow_unpinned: bool) -> str | None:
+    if not source_dir.is_dir():
+        raise ReleaseError(f"source_dir does not exist: {source_dir}")
+    if (source_dir / ".git").exists():
+        proc = subprocess.run(
+            ["git", "-C", str(source_dir), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise ReleaseError(f"failed to read git HEAD from {source_dir}")
+        actual = proc.stdout.strip()
+        if not allow_unpinned and actual != expected_commit:
+            raise ReleaseError(f"source_dir commit {actual} != pinned {expected_commit}")
+        return actual
+    if not allow_unpinned:
+        raise ReleaseError(
+            f"source_dir {source_dir} is not a git checkout matching {expected_commit}; "
+            "pass --allow-unpinned-source to override"
+        )
+    return None
 
 
 def _atomic_symlink_switch(link_path: Path, target: Path) -> Path | None:
@@ -55,12 +87,33 @@ def _load_paths(config_path: Path) -> RuntimePaths:
     return paths
 
 
+def _read_state(state_path: Path) -> dict[str, object] | None:
+    if not state_path.is_file():
+        return None
+    return json.loads(state_path.read_text(encoding="utf-8"))
+
+
 def _write_state(state_path: Path, doc: dict[str, object]) -> None:
     state_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = state_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.chmod(tmp, 0o600)
     os.replace(str(tmp), str(state_path))
+
+
+def _snapshot_plugin_files(plugin_dir: Path) -> dict[Path, bytes | None]:
+    targets = (plugin_dir / "adapter.py", plugin_dir / "feishu_unified_ipc.py")
+    return {p: (p.read_bytes() if p.is_file() else None) for p in targets}
+
+
+def _restore_plugin_files(snapshot: dict[Path, bytes | None]) -> None:
+    for path, content in snapshot.items():
+        if content is None:
+            if path.is_file():
+                path.unlink()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
 
 
 def run_preflight(
@@ -107,7 +160,10 @@ def run_deploy_or_upgrade(
     skip_backup: bool,
     skip_overlay: bool,
     dry_run: bool,
+    allow_unpinned_source: bool = False,
+    force_restage: bool = False,
 ) -> dict[str, object]:
+    _validate_release_id(release_id)
     preflight = run_preflight(
         config_path=config_path,
         pins_path=pins_path,
@@ -118,16 +174,22 @@ def run_deploy_or_upgrade(
     assert paths.hermes is not None
     h = paths.hermes
     pins = load_source_pins(pins_path)
+    source_commit = _verify_source_identity(
+        source_dir, str(pins["hermes_commit"]), allow_unpinned=allow_unpinned_source
+    )
 
-    if not source_dir.is_dir():
-        raise ReleaseError(f"source_dir does not exist: {source_dir}")
     staged_target = h.releases / release_id
+    if staged_target.exists() and not force_restage:
+        raise ReleaseError(
+            f"release directory already exists: {staged_target}; use a new release_id or --force-restage"
+        )
 
     if dry_run:
         return {
             "status": "DRY_RUN",
             "mode": mode,
             "release_id": release_id,
+            "source_commit": source_commit,
             "install_root": str(h.install_root),
             "staged_target": str(staged_target),
             "home": str(h.home),
@@ -138,50 +200,72 @@ def run_deploy_or_upgrade(
     h.home.mkdir(parents=True, exist_ok=True)
     h.plugins.mkdir(parents=True, exist_ok=True)
 
+    prior_state = _read_state(h.release_state)
     backup_result: dict[str, object] | None = None
     if not skip_backup and any(h.home.iterdir()):
         chosen_backup = backup_dir or (h.releases / f"backup-{release_id}")
         backup_result = create_state_backup(h.home, chosen_backup)
         verify_state_backup(chosen_backup)
 
-    if not staged_target.exists():
-        shutil.copytree(source_dir, staged_target, symlinks=True)
+    # Stage freshly into temp dir before placing at staged_target (never reuse stale bytes)
+    tmp_stage = h.releases / f".staging-{release_id}-{os.getpid()}"
+    if tmp_stage.exists():
+        shutil.rmtree(tmp_stage)
+    shutil.copytree(source_dir, tmp_stage, symlinks=True)
+    if staged_target.exists():
+        shutil.rmtree(staged_target)
+    os.replace(str(tmp_stage), str(staged_target))
 
-    overlay_result: dict[str, object] = {"status": "SKIPPED"}
-    if not skip_overlay:
-        overlay_result = apply_feishu_overlay(
-            h.feishu_plugin,
-            patch_path=repo_root / "infrastructure/feishu-relay/patches" / str(pins["feishu_plugin"]["patch"]),
-            ipc_path=repo_root / str(pins["feishu_plugin"]["ipc_module"]),
-            pins=pins,
-        )
+    plugin_snapshot = _snapshot_plugin_files(h.feishu_plugin) if not skip_overlay else {}
+    previous_target: Path | None = None
+    switched = False
+    try:
+        overlay_result: dict[str, object] = {"status": "SKIPPED"}
+        if not skip_overlay:
+            overlay_result = apply_feishu_overlay(
+                h.feishu_plugin,
+                patch_path=repo_root / "infrastructure/feishu-relay/patches" / str(pins["feishu_plugin"]["patch"]),
+                ipc_path=repo_root / str(pins["feishu_plugin"]["ipc_module"]),
+                pins=pins,
+            )
 
-    previous_target = _atomic_symlink_switch(h.install_root, staged_target)
+        previous_target = _atomic_symlink_switch(h.install_root, staged_target)
+        switched = True
 
-    if health_cmd:
-        proc = subprocess.run(health_cmd, shell=True, capture_output=True, text=True, check=False)
-        if proc.returncode != 0:
+        if health_cmd:
+            proc = subprocess.run(health_cmd, shell=True, capture_output=True, text=True, check=False)
+            if proc.returncode != 0:
+                raise ReleaseError(f"post-switch health check failed ({proc.returncode})")
+
+        resolved_target = str(staged_target.resolve())
+        recorded_previous = str(previous_target) if previous_target is not None else None
+        if recorded_previous == resolved_target and prior_state is not None:
+            recorded_previous = prior_state.get("previous_target")  # preserve distinct rollback target
+
+        state_doc: dict[str, object] = {
+            "schema": RELEASE_STATE_SCHEMA,
+            "updated_utc": datetime.now(UTC).isoformat(),
+            "mode": mode,
+            "release_id": release_id,
+            "source_commit": source_commit,
+            "install_root": str(h.install_root),
+            "current_target": resolved_target,
+            "previous_target": recorded_previous,
+            "home": str(h.home),
+            "backup_manifest": backup_result,
+            "overlay": overlay_result,
+        }
+        _write_state(h.release_state, state_doc)
+    except Exception as exc:
+        if switched:
             if previous_target is not None and previous_target.is_dir():
                 _atomic_symlink_switch(h.install_root, previous_target)
             elif h.install_root.is_symlink():
                 h.install_root.unlink()
-            raise ReleaseError(
-                f"post-switch health check failed ({proc.returncode}); auto-rolled back to {previous_target}"
-            )
+        if plugin_snapshot:
+            _restore_plugin_files(plugin_snapshot)
+        raise ReleaseError(f"{exc}; auto-rolled back transaction") from exc
 
-    state_doc: dict[str, object] = {
-        "schema": RELEASE_STATE_SCHEMA,
-        "updated_utc": datetime.now(UTC).isoformat(),
-        "mode": mode,
-        "release_id": release_id,
-        "install_root": str(h.install_root),
-        "current_target": str(staged_target.resolve()),
-        "previous_target": str(previous_target) if previous_target is not None else None,
-        "home": str(h.home),
-        "backup_manifest": backup_result,
-        "overlay": overlay_result,
-    }
-    _write_state(h.release_state, state_doc)
     return {"status": "PASS", **state_doc}
 
 
@@ -189,19 +273,22 @@ def run_rollback(*, config_path: Path) -> dict[str, object]:
     paths = _load_paths(config_path)
     assert paths.hermes is not None
     h = paths.hermes
-    if not h.release_state.is_file():
+    state = _read_state(h.release_state)
+    if state is None:
         raise ReleaseError(f"missing release state file: {h.release_state}")
-    state = json.loads(h.release_state.read_text(encoding="utf-8"))
     previous = state.get("previous_target")
     if not previous:
         raise ReleaseError("no previous_target recorded for rollback")
-    prev_path = Path(str(previous))
+    prev_path = Path(str(previous)).resolve()
+    current_resolved = h.install_root.resolve() if h.install_root.is_symlink() else None
+    if current_resolved == prev_path:
+        raise ReleaseError(f"rollback target equals current active target: {prev_path}")
     current_before = _atomic_symlink_switch(h.install_root, prev_path)
     updated: dict[str, object] = {
         **state,
         "updated_utc": datetime.now(UTC).isoformat(),
         "mode": "rollback",
-        "current_target": str(prev_path.resolve()),
+        "current_target": str(prev_path),
         "previous_target": str(current_before) if current_before is not None else None,
     }
     _write_state(h.release_state, updated)
@@ -213,13 +300,12 @@ def run_status(*, config_path: Path) -> dict[str, object]:
     assert paths.hermes is not None
     h = paths.hermes
     target = str(h.install_root.resolve()) if h.install_root.is_symlink() else None
-    state = json.loads(h.release_state.read_text(encoding="utf-8")) if h.release_state.is_file() else None
     return {
         "profile": paths.profile,
         "install_root": str(h.install_root),
         "active_target": target,
         "home": str(h.home),
-        "release_state": state,
+        "release_state": _read_state(h.release_state),
     }
 
 
@@ -243,6 +329,8 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--health-cmd", default=None)
             p.add_argument("--skip-backup", action="store_true")
             p.add_argument("--skip-overlay", action="store_true")
+            p.add_argument("--allow-unpinned-source", action="store_true")
+            p.add_argument("--force-restage", action="store_true")
             p.add_argument("--dry-run", action="store_true")
 
     for name in ("rollback", "status"):
@@ -272,6 +360,8 @@ def main(argv: list[str] | None = None) -> int:
                 skip_backup=args.skip_backup,
                 skip_overlay=args.skip_overlay,
                 dry_run=args.dry_run,
+                allow_unpinned_source=args.allow_unpinned_source,
+                force_restage=args.force_restage,
             )
         elif args.cmd == "rollback":
             out = run_rollback(config_path=args.config)

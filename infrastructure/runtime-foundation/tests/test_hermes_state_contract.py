@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -30,11 +31,12 @@ def _create_wal_db(path: Path, value: str) -> None:
         conn.commit()
 
 
-def test_state_backup_verify_and_restore_roundtrip(tmp_path):
+def test_state_backup_collision_free_snapshots_and_snapshot_backed_restore(tmp_path):
     state_root = tmp_path / "hermes_home"
     state_root.mkdir(mode=0o700)
-    _create_wal_db(state_root / "state.db", "olympus-1.0.0")
-    _create_wal_db(state_root / "nested/sessions.sqlite", "session-ok")
+    # Previously colliding names: a/b.db vs a__b.db
+    _create_wal_db(state_root / "a/b.db", "nested-value")
+    _create_wal_db(state_root / "a__b.db", "flat-value")
     (state_root / "config.yaml").write_text("version: 54\n", encoding="utf-8")
 
     backup_dir = tmp_path / "backup"
@@ -44,14 +46,23 @@ def test_state_backup_verify_and_restore_roundtrip(tmp_path):
     assert manifest["sqlite_integrity"] == "ALL_OK"
     assert (backup_dir / "hermes-home-backup.tar").stat().st_mode & 0o777 == 0o600
 
+    # Tar excludes raw SQLite files; restore comes from verified consistent snapshots
+    with tarfile.open(backup_dir / "hermes-home-backup.tar", "r") as tar:
+        names = tar.getnames()
+    assert "config.yaml" in names
+    assert "a/b.db" not in names
+    assert "a__b.db" not in names
+
     verified = verify_state_backup(backup_dir)
     assert verified["archive_sha256"] == manifest["archive_sha256"]
 
     restored_dir = tmp_path / "restored"
     result = restore_state_backup(backup_dir, restored_dir)
     assert result["sqlite_databases_verified"] == 2
-    with sqlite3.connect(str(restored_dir / "state.db")) as conn:
-        assert conn.execute("SELECT v FROM kv WHERE k=?", ("release",)).fetchone() == ("olympus-1.0.0",)
+    with sqlite3.connect(str(restored_dir / "a/b.db")) as conn:
+        assert conn.execute("SELECT v FROM kv WHERE k=?", ("release",)).fetchone() == ("nested-value",)
+    with sqlite3.connect(str(restored_dir / "a__b.db")) as conn:
+        assert conn.execute("SELECT v FROM kv WHERE k=?", ("release",)).fetchone() == ("flat-value",)
     assert (restored_dir / "config.yaml").read_text(encoding="utf-8") == "version: 54\n"
 
 
