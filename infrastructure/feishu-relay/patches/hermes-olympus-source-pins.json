@@ -1,0 +1,47 @@
+{
+  "schema": "QUANT_HERMES_OLYMPUS_SOURCE_PINS_V1",
+  "hermes_release": "1.0.0 Olympus",
+  "hermes_commit": "2e0157dd930767521e3f9ed1a7f61a7b59a0576d",
+  "previous_hermes_commit": "8fc0374447313e276f6b9a2764bfc750190c966a",
+  "python_requires": ">=3.11",
+  "systemd_min_timeout_stop_sec": 210,
+  "feishu_plugin": {
+    "repo": "https://github.com/NousResearch/hermes-official-plugins",
+    "version": "2.0.0",
+    "commit": "e4bebe24b33aabd1680aec8409b6d79699b3a8d0",
+    "requires_hermes": ">=0.23.4",
+    "patch": "hermes-olympus-feishu-callback.patch",
+    "patch_sha256": "47b8a3a8ce2e8bc270cd2c1950c8e18389855692dac65175307a684c1e7bdfdd",
+    "file": "adapter.py",
+    "base_adapter_sha256": "aa76ec1b64320fcb3223c70c377a1d40b28c79c0cc3c558159a1da1b12e5dd6e",
+    "patched_adapter_sha256": "38b0a1f612f7f5380d9a128a4855cfb180fa90824ded5aec05f33fb5e9690498",
+    "ipc_module": "packages/quant_agent_bridge/src/quant_agent_bridge/feishu_unified_ipc.py",
+    "ipc_module_sha256": "a825947a58c598eab2457b83560db4adbbf3cc68b3572b1e090cc4625bd007b7"
+  },
+  "google_plugin": {
+    "repo": "https://github.com/NousResearch/hermes-official-plugins",
+    "catalog_version": "1.0.0",
+    "catalog_commit": "436d7be866a2fafa046a1c14e97ac1474bb7f767",
+    "observed_live_version": "1.0.2",
+    "observed_live_commit": "006253fa6fd766b05461b44b28aa613111be701b"
+  },
+  "session_reset_plugin": {
+    "repo": "https://github.com/fastfinge/hermes-session-reset-policy",
+    "version": "0.4.3",
+    "commit": "88b0a7ba5807d16a3ee3bd63cef425f2385083a7"
+  },
+  "sdk": {
+    "lark_oapi_version": "1.7.5",
+    "qrcode_version": "7.4.2",
+    "patch": "lark-oapi-1.7.5-card-frame.patch",
+    "file": "lark_oapi/ws/client.py",
+    "patched_sha256": "7db10284c201429c778621475859f460670e6d80bb707253518988a56ab35dd4",
+    "source_sha256": {
+      "lark_oapi/ws/client.py": "ce05f37d012929721b6484e419340c2ae9ab707510e2cb414123984816df1614",
+      "lark_oapi/event/dispatcher_handler.py": "98695075d462f9725e80545463503846905792a944494d343c3687ae2e6e0dca",
+      "lark_oapi/event/context.py": "b88cc5c64797f063facd7f4995ed1c4f96536347f084818e2cf2e7fd51330132",
+      "lark_oapi/event/callback/model/p2_card_action_trigger.py": "2f554d601b285d16c7fb2f666c08e040ac2bda6a30a04b0e0e41ac5366730d00",
+      "lark_oapi/core/construct.py": "08ab02fb96f36bb474d4f0c4da959bc938655e2d682c0b63474603dcb7b1fec3"
+    }
+  }
+}
