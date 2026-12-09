@@ -27,10 +27,21 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--socket", required=True)
+    parser.add_argument("--socket", default=None)
+    parser.add_argument("--runtime-config", default=os.environ.get("QUANT_RUNTIME_CONFIG"))
     parser.add_argument("--credentials-dir", default=os.environ.get("CREDENTIALS_DIRECTORY"))
     args = parser.parse_args(argv)
     try:
+        runtime_paths = None
+        if args.runtime_config:
+            from quant_runtime import RuntimeConfig, RuntimePaths
+            runtime_paths = RuntimePaths.from_config(RuntimeConfig.from_file(args.runtime_config))
+        socket_arg = args.socket
+        if not socket_arg:
+            if runtime_paths is not None and runtime_paths.hermes is not None:
+                socket_arg = str(runtime_paths.hermes.callback_socket)
+            else:
+                raise BridgeError("FEISHU_UNIFIED_SOCKET_MISSING")
         config_path = absolute_path(args.config)
         raw = _read_private_file(config_path)
         config = json_body(raw)
@@ -77,12 +88,15 @@ def main(argv=None):
             if sandbox["enabled"]:
                 # A live production journal and writable workspace cannot overlap Sandbox.
                 sandbox_paths = [absolute_path(sandbox[k]) for k in ("state", "source_market_state")]
-                prod_paths = [absolute_path(production.get(k)) for k in ("state", "workspace_state")]
+                prod_state = absolute_path(production["state"]) if "state" in production else (runtime_paths.operator if runtime_paths is not None else absolute_path(None))
+                prod_ws = absolute_path(production["workspace_state"]) if "workspace_state" in production else (runtime_paths.workspace if runtime_paths is not None else absolute_path(None))
+                prod_paths = [prod_state, prod_ws]
                 if any(a.is_relative_to(b) or b.is_relative_to(a) for a in sandbox_paths for b in prod_paths):
                     raise BridgeError("FEISHU_UNIFIED_STATE_ISOLATION")
             gateway, key = build_production_gateway(
                 production, credentials_dir=credentials, clock=clock,
                 config_path=config_path, config_raw=raw, app_id=config["app_id"],
+                runtime_paths=runtime_paths,
             )
             gateways["production"], keys["production"] = gateway, key
         all_keys = [value for gateway in gateways.values()
@@ -94,9 +108,9 @@ def main(argv=None):
             enabled={name: True for name in gateways}, clock_ms=lambda: clock.sample().wall_ms,
         )
         if production["enabled"]:
-            serve(Path(args.socket), router, workspace_tick=gateways["production"].service_workspace)
+            serve(Path(socket_arg), router, workspace_tick=gateways["production"].service_workspace)
         else:
-            serve(Path(args.socket), router)
+            serve(Path(socket_arg), router)
         return 0
     except (BridgeError, ValueError, OSError, sqlite3.Error) as exc:
         LOG.error("FEISHU_UNIFIED_STARTUP_BLOCKED reason=%s", exc.code if isinstance(exc, BridgeError) else type(exc).__name__)

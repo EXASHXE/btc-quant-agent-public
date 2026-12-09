@@ -39,19 +39,20 @@ def _digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def build_production_gateway(env, *, credentials_dir, clock, config_path, config_raw, app_id):
-    required = {"enabled", "state", "workspace_state", "pairing_policy",
-                "home_chat_id", "recipient_open_id", "layer2"}
-    optional = {"advisory", "card_update"}
+def build_production_gateway(env, *, credentials_dir, clock, config_path, config_raw, app_id, runtime_paths=None):
+    required = {"enabled", "pairing_policy", "home_chat_id", "recipient_open_id", "layer2"}
+    if runtime_paths is None:
+        required |= {"state", "workspace_state"}
+    optional = {"state", "workspace_state", "advisory", "card_update"}
     if (type(env) is not dict or not required <= env.keys() or not env.keys() <= required | optional
             or env["enabled"] is not True or env["layer2"] != {"enabled": False}
             or type(env["recipient_open_id"]) is not str or not OPEN_ID.fullmatch(env["recipient_open_id"])
             or type(env["home_chat_id"]) is not str or not re.fullmatch(r"oc_[A-Za-z0-9_:-]+", env["home_chat_id"])):
         raise BridgeError("FEISHU_PRODUCTION_CONFIG")
-    state = absolute_path(env["state"])
-    workspace = absolute_path(env["workspace_state"])
+    state = absolute_path(env["state"]) if "state" in env else runtime_paths.operator
+    workspace = absolute_path(env["workspace_state"]) if "workspace_state" in env else runtime_paths.workspace
     pairing = absolute_path(env["pairing_policy"])
-    radar = radar_state_path(state)
+    radar = runtime_paths.radar if runtime_paths is not None else radar_state_path(state)
     if (any(x.resolve() != x for x in (state, workspace, pairing, radar))
             or not (state / "decision.sqlite").is_file()
             or not radar.is_dir() or workspace == state or workspace == radar
@@ -71,9 +72,12 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
 
     policy = Layer2Policy.parse(env["layer2"])
     clock_ms = lambda: clock.sample().wall_ms
-    history_path = (workspace if isinstance(env.get("advisory"), dict)
-                    and env["advisory"].get("enabled") is True and "v3" in env["advisory"]
-                    else state) / "public_history_4h.json"
+    if runtime_paths is not None:
+        history_path = runtime_paths.public_history
+    else:
+        history_path = (workspace if isinstance(env.get("advisory"), dict)
+                        and env["advisory"].get("enabled") is True and "v3" in env["advisory"]
+                        else state) / "public_history_4h.json"
     facade = ProductionPublicFacade(state, history_path=history_path)
     projection = PrivateReadProjectionV1(
         authorized_recipient=env["recipient_open_id"],
