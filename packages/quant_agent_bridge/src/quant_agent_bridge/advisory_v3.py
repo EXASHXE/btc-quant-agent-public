@@ -8,13 +8,25 @@ from pathlib import Path
 from unicodedata import normalize
 
 from quant_core.model import digest, encode
+
 from .context_reader import parse_strict_json
 from .event_advisory import (
-    BackendReply, UNKNOWN_MODEL, valid_provider_usage, visible_reply_within_budget,
-    build_authoritative_numbers, build_causal_advisory_context,
-    _COMMAND_RE, _PROMOTION_RE, _OVERRIDE_VETO_RE, _FABRICATED_PROB_RE,
-    _QUALIFICATION_PROMOTION_RE, _SECRET_MARKER, _make_advisory_v2,
-    _source_references, NumericReferenceV2, DELIVERY_LABEL_VERIFIED,
+    _COMMAND_RE,
+    _FABRICATED_PROB_RE,
+    _OVERRIDE_VETO_RE,
+    _PROMOTION_RE,
+    _QUALIFICATION_PROMOTION_RE,
+    _SECRET_MARKER,
+    DELIVERY_LABEL_VERIFIED,
+    UNKNOWN_MODEL,
+    BackendReply,
+    NumericReferenceV2,
+    _make_advisory_v2,
+    _source_references,
+    build_authoritative_numbers,
+    build_causal_advisory_context,
+    valid_provider_usage,
+    visible_reply_within_budget,
 )
 from .facade import card_evidence
 from .mtf_regime_view import build_mtf_regime_view
@@ -37,15 +49,24 @@ CLAIMS = ("thesis", "supporting_evidence", "contradictory_evidence",
 BINDINGS = ("request_id", "snapshot_id", "scope", "core_status", "tier",
             "skill_version", "knowledge_version", "policy_version", "evidence_digest")
 KNOWLEDGE = (
-    ("B2", "Frozen B2 trend pullback / early continuation; engineering baseline only. "
-           "Daily background and four-hour regime constrain hourly setup; closed trigger and current quote determine actionability."),
-    ("RISK", "WATCH is pre-execution analysis; no execution without Core confirmation. "
-             "Adverse structure, chasing, costs and stale evidence can invalidate geometry. No shadow strategy promotion."),
-    ("RESEARCH", "CROWDING_EXHAUSTION_SWING_REV_V1 prospective shadow only; "
-                 "L2 comparison was against price-only control, not Frozen B2. FLOW_VOL_TREND_V1 and ATR-floor trial failed; no strategy change."),
+    ("B2", ("Frozen B2 trend pullback / early continuation; engineering baseline only. "
+            "Daily background and four-hour regime constrain hourly setup; closed trigger and current quote determine actionability.")),
+    ("RISK", ("WATCH is pre-execution analysis; no execution without Core confirmation. "
+              "Adverse structure, chasing, costs and stale evidence can invalidate geometry. No shadow strategy promotion.")),
+    ("RESEARCH", ("CROWDING_EXHAUSTION_SWING_REV_V1 prospective shadow only; "
+                  "L2 comparison was against price-only control, not Frozen B2. FLOW_VOL_TREND_V1 and ATR-floor trial failed; no strategy change.")),
 )
 _SHA = re.compile(r"[a-f0-9]{64}")
 _SAFE_CODE = re.compile(r"[A-Za-z0-9_.:/ -]{1,120}")
+_CN_NUM = "零〇一二两三四五六七八九十百千万亿"
+_CN_NUM_EXPR = rf"(?:[{_CN_NUM}]+(?:[到至][{_CN_NUM}]+)?(?:几|多)?|半)"
+_NUMERIC_FACT_RE = re.compile(
+    rf"(?<!第)(?:百分之[{_CN_NUM}]+|[{_CN_NUM}]+分之[{_CN_NUM}]+|"
+    rf"{_CN_NUM_EXPR}(?:点[{_CN_NUM}]+)?(?:半|[%％]|倍|次|个|根|枚|张|位|档|笔|单|"
+    rf"美元|美金|USDT|BTC|ETH|SOL|小时|分钟|天|周|日|月|年|基点|bps?|元|块|成))",
+    re.IGNORECASE,
+)
+
 
 def _require(condition, code):
     if not condition:
@@ -73,7 +94,7 @@ def route(*, scope, status, explicit=False, deep=False, material=False, periodic
             return "ZERO"
     elif not (explicit or material):
         return "ZERO"
-    if explicit and deep or conflict and (explicit or material):
+    if explicit and deep or conflict and (explicit or material or periodic):
         return "STRONG"
     return "FAST"
 
@@ -226,14 +247,15 @@ def build_bundle(captured, *, scope, snapshot_id, tier, symbol=None, event=None,
             b.num("candidate."+key, "CERTIFIED_DERIVED", causal["fees_and_costs"][key])
     for key, value in KNOWLEDGE:
         b.add("knowledge."+key, "KNOWLEDGE", value)
-    body = dict(schema=REQUEST, snapshot_id=snapshot_id, scope=scope, core_status=status, tier=tier,
-                as_of_ms=view.as_of_ms, publication=view.source_publication_sha256, scan=view.source_scan_id,
-                symbols=[r.symbol for r in rows], evidence=b.evidence, numeric_dictionary=b.numbers,
-                skill_version=SKILL_VERSION, knowledge_version=KNOWLEDGE_VERSION, policy_version=POLICY_VERSION,
-                analytical_eligible=status not in {"INVALID", "SOURCE_BLOCKED"},
-                market_execution_eligible=scope != "MARKET" and status == "EXECUTABLE",
-                execution_eligible=False,
-                event_id=event.event_id if event else None)
+    body = {
+        "schema": REQUEST, "snapshot_id": snapshot_id, "scope": scope, "core_status": status, "tier": tier,
+        "as_of_ms": view.as_of_ms, "publication": view.source_publication_sha256, "scan": view.source_scan_id,
+        "symbols": [r.symbol for r in rows], "evidence": b.evidence, "numeric_dictionary": b.numbers,
+        "skill_version": SKILL_VERSION, "knowledge_version": KNOWLEDGE_VERSION, "policy_version": POLICY_VERSION,
+        "analytical_eligible": status not in {"INVALID", "SOURCE_BLOCKED"},
+        "market_execution_eligible": scope != "MARKET" and status == "EXECUTABLE",
+        "execution_eligible": False, "event_id": event.event_id if event else None,
+    }
     body["visible_limits"] = dict(zip(("summary", "total"), limits(body)))
     body["evidence_digest"] = digest(body)
     body["request_id"] = digest([REQUEST, body["evidence_digest"]])
@@ -272,8 +294,8 @@ def verify(reply, bundle, *, model, maximum, now_ms):
                      and text == text.strip() and redact_untrusted_text(text) == text, "TEXT")
             norm = normalize("NFKC", text)
             nonnumeric = re.sub(r"(?i)(?<![A-Za-z0-9])(?:1D|4H|1H|15m|5m)(?![A-Za-z0-9])", "", norm)
-            nonnumeric = re.sub(r"进一步|一致|统一|单一|一旦|一方面|另一方面|一并|一同", "", nonnumeric)
-            _require(not any(ch.isnumeric() for ch in nonnumeric) and "%" not in norm
+            _require(not re.search(r"[0-9]", nonnumeric) and not re.search(r"[%％]", norm)
+                     and not _NUMERIC_FACT_RE.search(norm)
                      and not any(regex.search(norm) for regex in (_COMMAND_RE, _OVERRIDE_VETO_RE,
                          _FABRICATED_PROB_RE, _QUALIFICATION_PROMOTION_RE, _SECRET_MARKER))
                      and ((body["core_status"] == "EXECUTABLE" and body["scope"] != "MARKET") or not _PROMOTION_RE.search(norm)), "UNSAFE_TEXT")
@@ -356,24 +378,47 @@ class SummaryPatchKey:
                  and isinstance(self.receive_id, str) and self.receive_id.startswith("oc_"), "PATCH_KEY")
 
 
-def plan_publication_review(current, previous=None, *, last_market_tick=None):
-    """Pure producer-side adapter: one aggregate periodic/material review, no candle fan-out.
+def publication_signature(view, cards=None):
+    cards = cards or {}
+    return {
+        r.symbol: [
+            _status(r), r.structure_bucket, r.direction, r.daily_tone,
+            (cards.get(r.symbol) or {}).get("episode_id")
+            if _status(r) in {"WATCH", "EXECUTABLE"} else None,
+        ]
+        for r in view.rows if r.valid_fact
+    }
 
-    The caller must persist its watermark and supply an authorized system job anchor.
-    It does not enqueue, invoke providers, or invent human callback identities.
+
+def plan_publication_review(current, previous=None, *, previous_signature=None, current_signature=None,
+                            last_market_tick=None, allow_periodic=True, allow_material=True):
+    """Pure producer-side adapter: one aggregate review per new 4H tick or material change.
+
+    The caller persists its watermark and supplies a system principal. No candle
+    fan-out, provider call, queue mutation or synthetic human callback is done here.
     """
-    def signature(view):
-        return {r.symbol: (_status(r), r.structure_bucket, r.direction, r.daily_tone)
-                for r in view.rows if r.valid_fact}
-    if previous is not None and current.source_publication_sha256 == previous.source_publication_sha256:
+    now = current_signature if current_signature is not None else publication_signature(current)
+    if not now or current.source_publication_sha256 == getattr(previous, "source_publication_sha256", None):
         return ()
-    now, before = signature(current), signature(previous) if previous is not None else {}
-    changes = tuple(sorted(s for s, facts in now.items() if s in before and before[s] != facts))
-    periodic = last_market_tick is None or current.tick_ms > last_market_tick
-    if not now or not (periodic or changes):
+    before = publication_signature(previous) if previous is not None else (previous_signature or {})
+    changes = (tuple(sorted(s for s in set(now) | set(before) if now.get(s) != before.get(s)))
+               if allow_material else ())
+    periodic = (last_market_tick is None if previous is None and previous_signature is None
+                else last_market_tick is not None and current.tick_ms > last_market_tick)
+    periodic = periodic and allow_periodic
+    if not (periodic or changes):
         return ()
+    statuses = {facts[0] for facts in now.values()}
     status = next((state for state in ("EXECUTABLE", "WATCH", "NO_SETUP", "INVALID")
-                   if any(f[0] == state for f in now.values())), "SOURCE_BLOCKED")
-    tier = route(scope="MARKET", status=status, material=bool(changes), periodic=periodic)
-    return ({"scope": "MARKET", "tier": tier, "changed_symbols": changes,
-             "tick_ms": current.tick_ms, "publication": current.source_publication_sha256},) if tier != "ZERO" else ()
+                   if state in statuses), "SOURCE_BLOCKED")
+    conflict = any((facts[1] == "UP" and facts[3] == "DOWN")
+                   or (facts[1] == "DOWN" and facts[3] == "UP") for facts in now.values())
+    tier = route(scope="MARKET", status=status, material=bool(changes), periodic=periodic,
+                 conflict=conflict)
+    return ({
+        "scope": "MARKET", "tier": tier, "changed_symbols": changes,
+        "tick_ms": current.tick_ms, "publication": current.source_publication_sha256,
+        "periodic": periodic, "material": bool(changes), "conflict": conflict,
+        "trigger": ("PERIODIC_AND_MATERIAL" if periodic and changes else
+                    "PERIODIC" if periodic else "MATERIAL"),
+    },) if tier != "ZERO" else ()

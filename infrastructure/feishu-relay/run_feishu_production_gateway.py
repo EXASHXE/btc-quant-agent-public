@@ -128,6 +128,8 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
         raise BridgeError("FEISHU_PRODUCTION_ADVISORY_CONFIG")
     advisory_policy = EventAdvisoryPolicy(advisory_version="v2")
     candidate_backend = market_backend = v3_backend = v3_limits = None
+    v3_auto_config = {"enabled": False, "poll_interval_seconds": 15,
+                      "periodic_enabled": True, "material_enabled": True}
     if advisory["enabled"]:
         if not {"enabled", "provider", "fast_model", "deep_model"} <= advisory.keys() or not advisory.keys() <= {
             "enabled", "provider", "fast_model", "deep_model", "max_hermes_session_tokens", "v3"
@@ -137,9 +139,25 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
         options = {}
         if v3 is not None:
             from quant_agent_bridge.advisory_v3 import TIER_LIMITS
-            if (type(v3) is not dict or set(v3) != {"skill_directory", "daily_call_cap", "tiers"}
+            required_v3 = {"skill_directory", "daily_call_cap", "tiers"}
+            allowed_v3 = required_v3 | {"cooldown_seconds", "auto"}
+            if (type(v3) is not dict or not required_v3 <= v3.keys() <= allowed_v3
                     or type(v3["tiers"]) is not dict or set(v3["tiers"]) != set(TIER_LIMITS)):
                 raise BridgeError("ADVISORY_V3_CONFIG")
+            cooldown = v3.get("cooldown_seconds", 900)
+            if type(cooldown) is not int or not 0 <= cooldown <= 86_400:
+                raise BridgeError("ADVISORY_V3_COOLDOWN_CONFIG")
+            auto = v3.get("auto", v3_auto_config)
+            if (type(auto) is not dict
+                    or set(auto) != {"enabled", "poll_interval_seconds", "periodic_enabled", "material_enabled"}
+                    or type(auto["enabled"]) is not bool
+                    or type(auto["poll_interval_seconds"]) is not int
+                    or not 5 <= auto["poll_interval_seconds"] <= 300
+                    or type(auto["periodic_enabled"]) is not bool
+                    or type(auto["material_enabled"]) is not bool
+                    or (auto["enabled"] and not (auto["periodic_enabled"] or auto["material_enabled"]))):
+                raise BridgeError("ADVISORY_V3_AUTO_CONFIG")
+            v3_auto_config = dict(auto)
             v3_limits = {}
             for tier, ceilings in TIER_LIMITS.items():
                 values = v3["tiers"][tier]
@@ -150,9 +168,12 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
                        for v, lo, hi in zip(limits, (128, 128, 1), ceilings)):
                     raise BridgeError("ADVISORY_V3_TIER_CONFIG")
                 v3_limits[tier] = limits
-            options = dict(daily_call_cap=v3["daily_call_cap"],
-                           max_input_tokens=max(v[0] for v in v3_limits.values()),
-                           max_output_tokens=max(v[1] for v in v3_limits.values()))
+            options = {
+                "daily_call_cap": v3["daily_call_cap"],
+                "symbol_cooldown_seconds": cooldown,
+                "max_input_tokens": max(v[0] for v in v3_limits.values()),
+                "max_output_tokens": max(v[1] for v in v3_limits.values()),
+            }
         advisory_policy = EventAdvisoryPolicy(
             enabled=True, advisory_version="v2", native_provider=advisory["provider"],
             model_requested=advisory["fast_model"], fast_model_requested=advisory["fast_model"],
@@ -177,7 +198,7 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
         incident_ledger=GuardianIncidentLedger(workspace),
         update_transport=transport, update_config_path=update_path, update_config_sha256=update_sha,
         environment_id="production", home_chat_id=env["home_chat_id"],
-        v3_backend=v3_backend, v3_limits=v3_limits,
+        v3_backend=v3_backend, v3_limits=v3_limits, v3_auto_config=v3_auto_config,
     )
 
     def card_allowed(origin, value):

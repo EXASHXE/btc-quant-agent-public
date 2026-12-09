@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -15,9 +16,15 @@ from quant_core.radar_runtime import radar_state_path
 from quant_core.review_storage import review_db
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
-from . import market_summary_view, advisory_v3
+from . import advisory_v3, market_summary_view
 from .ai_workspace import APP_ID as _APP_ID
-from .ai_workspace import DAY_MS, ReviewBinding, ReviewLedger
+from .ai_workspace import (
+    DAY_MS,
+    AdvisorySystemPrincipal,
+    ReviewBinding,
+    ReviewLedger,
+    decode_review_origin,
+)
 from .ai_workspace import LEGACY_SCHEMA as _SCHEMA
 from .candidate_events import classify_candidate_events
 from .client05_cards import (
@@ -86,6 +93,8 @@ from .risk_center import (
     risk_center_binding,
 )
 from .unified_opportunity_view import build_unified_opportunity_view
+
+LOG = logging.getLogger(__name__)
 
 CARD_FORMAT = CLIENT05_CARD_FORMAT
 ACTIONS = {
@@ -265,7 +274,8 @@ class Client05Interaction:
                  authorized=lambda: False, capture=None, enable_workspace=False,
                  enable_v6_terminal=False, risk_provider=None, incident_ledger=None,
                  update_transport=None, update_config_path=None, update_config_sha256=None,
-                 environment_id="production", home_chat_id=None, v3_backend=None, v3_limits=None):
+                 environment_id="production", home_chat_id=None, v3_backend=None, v3_limits=None,
+                 v3_auto_config=None):
         if environment_id not in {"sandbox", "production"}:
             raise BridgeError("FEISHU_ENVIRONMENT_INVALID")
         self.environment_id = environment_id
@@ -280,8 +290,22 @@ class Client05Interaction:
         self.market_backend = market_backend
         self.v3_backend = v3_backend
         self.v3_limits = v3_limits or advisory_v3.TIER_LIMITS
+        self.v3_auto_config = v3_auto_config or {
+            "enabled": False, "poll_interval_seconds": 15,
+            "periodic_enabled": True, "material_enabled": True,
+        }
+        if (type(self.v3_auto_config) is not dict
+                or set(self.v3_auto_config) != {"enabled", "poll_interval_seconds", "periodic_enabled", "material_enabled"}
+                or type(self.v3_auto_config["enabled"]) is not bool
+                or type(self.v3_auto_config["poll_interval_seconds"]) is not int
+                or not 5 <= self.v3_auto_config["poll_interval_seconds"] <= 300
+                or type(self.v3_auto_config["periodic_enabled"]) is not bool
+                or type(self.v3_auto_config["material_enabled"]) is not bool
+                or (self.v3_auto_config["enabled"] and v3_backend is None)):
+            raise BridgeError("ADVISORY_V3_AUTO_CONFIG")
         if v3_backend is not None and not enable_workspace:
             raise BridgeError("ADVISORY_V3_WORKSPACE_REQUIRED")
+        self._auto_last_check = 0.0
         self.authorized = authorized
         self.capture = capture or (lambda: capture_latest(interaction))
         revision = getattr(getattr(interaction, "facade", None), "public_snapshot_revision", None)
@@ -312,35 +336,150 @@ class Client05Interaction:
         row = self.workspace.next_job()
         if row is not None:
             try:
-                origin = FeishuOrigin(**json.loads(row["origin"]))
-                authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
-                self._handle(origin, json.loads(row["action"]), signing_key=signing_key, job=row)
-            except (ValueError, OSError):
-                self.workspace.skip(row, "STALE")
-            else:
-                # Snapshot checks can return before reaching the worker.
+                origin = decode_review_origin(json.loads(row["origin"]))
+                if isinstance(origin, AdvisorySystemPrincipal):
+                    self._run_system_market_job(row, origin)
+                else:
+                    authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
+                    self._handle(origin, json.loads(row["action"]), signing_key=signing_key, job=row)
+                    # Snapshot checks can return before reaching the worker.
+                    self.workspace.skip(row, "STALE")
+            except (BridgeError, ValueError, OSError, sqlite3.Error):
                 self.workspace.skip(row, "STALE")
         self._deliver_one(signing_key)
 
     def service_workspace(self, *, signing_key):
-        """Use one active worker slot in the existing ingress lifecycle."""
-        if self.workspace is None or not self.ledger.exists() or not self.slot.acquire(blocking=False):
+        """Run bounded auto publication observation and one durable workspace step."""
+        if self.workspace is None:
             return
+        auto_due = False
+        if self.v3_auto_config["enabled"]:
+            try:
+                self.workspace.ensure()
+                now = monotonic()
+                auto_due = now - self._auto_last_check >= self.v3_auto_config["poll_interval_seconds"]
+                if auto_due:
+                    self._auto_last_check = now
+            except (OSError, ValueError, sqlite3.Error):
+                return
+        if not self.ledger.exists() or not self.authorized() or not self.slot.acquire(blocking=False):
+            return
+
         def work():
             try:
+                if auto_due:
+                    self._produce_auto_market_review()
                 self.tick(signing_key=signing_key)
-            except (OSError, ValueError, sqlite3.Error):
-                # A later tick can recover persisted claims.
-                pass
+            except (BridgeError, OSError, ValueError, sqlite3.Error) as exc:
+                # A later tick can recover; never log provider payloads or source records.
+                LOG.warning("ADVISORY_V3_WORKSPACE_TICK_FAILED exception_type=%s", type(exc).__name__)
             finally:
                 self.slot.release()
+
         try:
-            if self.authorized() is True and self.workspace.has_work():
+            if auto_due or self.workspace.has_work():
                 Thread(target=work, name="quant-client07-tick", daemon=True).start()
                 return
         except (OSError, ValueError, sqlite3.Error, RuntimeError):
             pass
         self.slot.release()
+
+    def _produce_auto_market_review(self):
+        """Observe one immutable publication; atomically persist watermark and optional job."""
+        if (not self.v3_auto_config["enabled"] or self.v3_backend is None
+                or self.policy.enabled is not True or self.authorized() is not True):
+            return
+        captured = self._capture_market(force=True)
+        view = captured.view
+        signature = advisory_v3.publication_signature(view, captured.cards)
+        watermark = self.workspace.auto_watermark()
+        if watermark is None:
+            self.workspace.auto_observe(
+                expected_publication=None, publication=view.source_publication_sha256,
+                scan_id=view.source_scan_id, tick_ms=view.tick_ms, signature=signature,
+                cooldown_seconds=self.policy.symbol_cooldown_seconds)
+            return
+        if watermark["publication_sha"] == view.source_publication_sha256:
+            return
+        plan = advisory_v3.plan_publication_review(
+            view, previous_signature=watermark["signature"], current_signature=signature,
+            last_market_tick=watermark["tick_ms"], allow_periodic=self.v3_auto_config["periodic_enabled"],
+            allow_material=self.v3_auto_config["material_enabled"],
+        )
+        binding = None
+        legacy_id = input_digest = None
+        eligible = False
+        if plan:
+            decision = plan[0]
+            tier = decision["tier"]
+            bundle = advisory_v3.build_bundle(
+                captured, scope="MARKET", snapshot_id=overview_binding(view), tier=tier)
+            now = self.clock_ms()
+            expires_ms = view.as_of_ms + SUMMARY_MAX_AGE_MS
+            model = self.policy.model_for_tier(tier)
+            limits = self.v3_limits[tier]
+            action = {
+                "surface": "overview", "scope": "MARKET", "action": "auto_market_review",
+                "snapshot": overview_binding(view), "revision": 1, "tier": tier,
+                "publication": view.source_publication_sha256, "scan": view.source_scan_id,
+                "tick_ms": view.tick_ms, "changed_symbols": list(decision["changed_symbols"]),
+                "trigger": decision["trigger"], "periodic": decision["periodic"],
+                "material": decision["material"], "conflict": decision["conflict"],
+                "symbols": list(bundle.body["symbols"]), "bundle_request_id": bundle.body["request_id"],
+                "evidence_digest": bundle.body["evidence_digest"],
+            }
+            principal = AdvisorySystemPrincipal(
+                "SYSTEM", "quant-advisory-v3-auto", "system:quant-advisory-v3-auto",
+                "system:public-market",
+                "sys_" + digest([view.source_publication_sha256, bundle.body["request_id"]])[:48],
+                now,
+            )
+            binding = ReviewBinding(principal, action, None, expires_ms, contract_version=advisory_v3.REQUEST)
+            legacy_id = digest([binding.request_id, bundle.body["request_id"]])
+            fingerprint = digest([
+                sha256(bundle.prompt).hexdigest(), model, tier, list(limits),
+                getattr(self.v3_backend, "skill_digest", None), getattr(self.v3_backend, "provider", None),
+            ])
+            overhead = getattr(self.v3_backend, "input_overhead", 0)
+            eligible = (expires_ms > now and self.policy.enabled and self.authorized() is True
+                        and estimate_tokens(bundle.prompt) + overhead <= limits[0])
+            input_digest = fingerprint
+        self.workspace.auto_observe(
+            expected_publication=watermark["publication_sha"], publication=view.source_publication_sha256,
+            scan_id=view.source_scan_id, tick_ms=view.tick_ms, signature=signature,
+            binding=binding, legacy_id=legacy_id, input_digest=input_digest, may_enqueue=eligible,
+            cooldown_seconds=self.policy.symbol_cooldown_seconds,
+        )
+
+    def _system_market_current(self, action):
+        try:
+            captured = self._capture_market(force=True)
+            return (captured.view.source_publication_sha256 == action["publication"]
+                    and captured.view.source_scan_id == action["scan"]
+                    and overview_binding(captured.view) == action["snapshot"])
+        except (OSError, ValueError, KeyError, BridgeError):
+            return False
+
+    def _run_system_market_job(self, row, principal):
+        action = json.loads(row["action"])
+        if (self.v3_backend is None or action.get("scope") != "MARKET"
+                or action.get("action") != "auto_market_review"
+                or action.get("tier") not in advisory_v3.TIER_LIMITS
+                or not self.authorized() or self.clock_ms() >= row["expires_ms"]):
+            self.workspace.skip(row, "POLICY_SKIP")
+            return
+        captured = self._capture_market(force=True)
+        if not self._system_market_current(action):
+            self.workspace.skip(row, "STALE")
+            return
+        bundle = advisory_v3.build_bundle(
+            captured, scope="MARKET", snapshot_id=action["snapshot"], tier=action["tier"])
+        if (bundle.body["request_id"] != action.get("bundle_request_id")
+                or bundle.body["evidence_digest"] != action.get("evidence_digest")):
+            self.workspace.skip(row, "STALE")
+            return
+        binding = ReviewBinding(principal, action, None, row["expires_ms"], contract_version=advisory_v3.REQUEST)
+        self._v3_job(bundle, binding, job=row, current=lambda: self._system_market_current(action))
 
     def _deliver_one(self, signing_key):
         row = self.workspace.next_delivery()
@@ -479,9 +618,9 @@ class Client05Interaction:
                 state = "FALLBACK"
         except (ValueError, OSError, KeyError, sqlite3.Error):
             pass
-        except Exception:
-            # Provider exceptions can contain sensitive wire payloads.
-            pass
+        except Exception as exc:  # noqa: BLE001
+            # Provider exceptions can contain sensitive wire payloads; log type only.
+            LOG.warning("ADVISORY_V3_PATCH_FAILURE exception_type=%s", type(exc).__name__)
         finally:
             if claimed:
                 self.workspace.summary_finish_patch(row, state)
@@ -585,9 +724,9 @@ class Client05Interaction:
 
         summary_revisioned = (self.v3_backend is not None and self.update_transport is not None
                               and surface != "candidate")
-        if summary_revisioned and job is None:
-            if not self._summary_anchor(origin) or not self.workspace.summary_admit(origin, value):
-                return {"toast": {"type": "info", "content": "原卡版本已更新或回执待确认"}}
+        if (summary_revisioned and job is None
+                and (not self._summary_anchor(origin) or not self.workspace.summary_admit(origin, value))):
+            return {"toast": {"type": "info", "content": "原卡版本已更新或回执待确认"}}
 
         def binder(kind, key, *, selected=None, revision=1):
             if summary_revisioned and job is None:
@@ -633,9 +772,9 @@ class Client05Interaction:
             outcome = self.workspace.outcome(binding.request_id)
             # Never replace a card while the PATCH is queued or ambiguous.
             # Click fallback is a distinct callback successor, not provider ACK.
-            if state == "COMPLETE" and outcome and outcome["delivery"] == "FALLBACK":
-                if self.workspace.summary_advance(origin, value):
-                    return {"card": {"type": "raw", "data": rendered}}
+            if (state == "COMPLETE" and outcome and outcome["delivery"] == "FALLBACK"
+                    and self.workspace.summary_advance(origin, value)):
+                return {"card": {"type": "raw", "data": rendered}}
             label = {"QUEUED": "AI 已排队", "RUNNING": "AI 研判中", "COMPLETE": "AI 已核验 · 原卡更新处理中",
                      "EXPIRED": "行情已过期", "STALE": "快照已变化", "FAILED": "研判失败",
                      "POLICY_SKIP": "当前无可用研判", "UNAVAILABLE": "AI 暂不可用"}.get(state, "请查看最新卡片")
@@ -1325,8 +1464,9 @@ class Client05Interaction:
             def authorized():
                 if self.authorized() is not True:
                     return False
-                authorize(binding.origin, self.interaction.policy,
-                          home_chat_id=self.home_chat_id)
+                if isinstance(binding.origin, AdvisorySystemPrincipal):
+                    return binding.origin.principal_type == "SYSTEM"
+                authorize(binding.origin, self.interaction.policy, home_chat_id=self.home_chat_id)
                 return True
             # The callback response is irrelevant to the pump. A new click reads the durable result.
             self.workspace.execute(job, model=model, tier=tier, prompt=prompt, backend=backend,

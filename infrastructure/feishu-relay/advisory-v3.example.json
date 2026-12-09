@@ -13,6 +13,13 @@
     "v3": {
       "skill_directory": "/REPLACE_WITH_APPROVED_ABSOLUTE_SKILL_DIRECTORY",
       "daily_call_cap": 4,
+      "cooldown_seconds": 900,
+      "auto": {
+        "enabled": false,
+        "poll_interval_seconds": 15,
+        "periodic_enabled": true,
+        "material_enabled": true
+      },
       "tiers": {
         "FAST": {"input_tokens": 4096, "output_tokens": 512, "timeout_ms": 10000},
         "STRONG": {"input_tokens": 8192, "output_tokens": 1024, "timeout_ms": 30000}

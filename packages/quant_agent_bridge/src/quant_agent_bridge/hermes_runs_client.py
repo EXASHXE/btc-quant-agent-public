@@ -1,14 +1,14 @@
 """Bounded client for the source-pinned Hermes native Runs protocol."""
 
-from contextlib import suppress
-from dataclasses import dataclass, field
-from hashlib import sha256
 import http.client
 import os
-from pathlib import Path
 import re
 import socket
 import stat
+from contextlib import suppress
+from dataclasses import dataclass, field
+from hashlib import sha256
+from pathlib import Path
 from threading import Timer
 from time import monotonic, sleep
 
@@ -37,6 +37,7 @@ FEISHU_CREDENTIAL_NAME = "quant-feishu-analysis"
 FEISHU_GATEWAY_KEY = "quant-feishu-gateway-key"
 FEISHU_ACTION_KEY = "quant-feishu-action-key"
 RUN_ID = re.compile(r"run_[0-9a-f]{32}")
+ADVISORY_V3_SESSION = re.compile(r"quant:advisory:v3:[0-9a-f]{64}")
 IDENTITY = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
 SHA = re.compile(r"[0-9a-f]{64}")
 CREDENTIAL = re.compile(rb"[A-Za-z0-9_.~+/=-]{16,512}")
@@ -270,7 +271,9 @@ class HermesRunsClient:
         body = json_body(request.body)
         claimed = sha256(encode({"body": body, "gateway_session_key": request.session_key}).encode()).hexdigest()
         if (request.session_key not in (DECLARED_SESSION, ADVISORY_SESSION, MARKET_REVIEW_SESSION)
-                or claimed != request.fingerprint or not re.fullmatch(r"quant-v1-[a-f0-9]{64}", request.key)):
+                and ADVISORY_V3_SESSION.fullmatch(request.session_key) is None):
+            raise RunsError("RUNS_INTENT_MISMATCH")
+        if (claimed != request.fingerprint or not re.fullmatch(r"quant-v1-[a-f0-9]{64}", request.key)):
             raise RunsError("RUNS_INTENT_MISMATCH")
         record, echoed, replay = self._wire("POST", "/v1/runs", body=request.body, request=request, deadline=deadline)
         run_id, state = record.get("run_id"), record.get("status")
@@ -463,13 +466,14 @@ def hermes_v3_backend(credentials_directory, provider, *, skill_directory, port=
         parsed = json_body(prompt)
         if (type(parsed) is not dict or parsed.get("schema") != REQUEST
                 or parsed.get("skill_version") != SKILL_VERSION or parsed.get("tier") not in TIER_LIMITS
+                or not isinstance(parsed.get("request_id"), str) or not SHA.fullmatch(parsed["request_id"])
                 or not isinstance(model_requested, str) or not IDENTITY.fullmatch(model_requested)):
             raise RunsError("ADVISORY_V3_NATIVE_BINDING")
         if estimate_tokens(prompt) + estimate_tokens(instructions) > max_input_tokens:
             raise RunsError("ADVISORY_V3_NATIVE_INPUT_BUDGET")
         body = {"provider": provider, "model": model_requested, "instructions": instructions,
                 "input": prompt.decode("utf-8")}
-        request = _run_request(body, "advisory-v3", "quant:advisory:v3")
+        request = _run_request(body, "advisory-v3", "quant:advisory:v3:" + parsed["request_id"])
         return run_advisory_request(client, request, provider=provider, model_requested=model_requested,
                                     timeout_ms=timeout_ms, poll_interval_s=poll_interval_s)
 

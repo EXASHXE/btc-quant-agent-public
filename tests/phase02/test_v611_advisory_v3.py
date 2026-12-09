@@ -1,34 +1,45 @@
 """V3 offline product fixtures and durable delivery tests. No real model or provider calls."""
 import json
 from dataclasses import replace
+from decimal import Decimal as D
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_v13_market_summary import DAY_4H, CFG_SHA, _card
-from test_v15_client05_sol import _bind, _buttons, _text, _qualified_candidate
+from test_v13_market_summary import CFG_SHA, DAY_4H, _card
+from test_v15_client05_sol import _bind, _buttons, _text
 from test_v15_client07_workspace import workspace  # noqa: F401
 from test_w2_p0_daily_use_hardening import SENDER, SIGNING_KEY, interaction  # noqa: F401
 
 from quant_agent_bridge import advisory_v3 as v3
-from quant_agent_bridge.ai_workspace import ReviewBinding
-from quant_agent_bridge.client05_interaction import CapturedMarket, Client05Interaction, overview_binding
+from quant_agent_bridge.ai_workspace import AdvisorySystemPrincipal, ReviewBinding, ReviewLedger
+from quant_agent_bridge.client05_interaction import (
+    CapturedMarket,
+    Client05Interaction,
+    overview_binding,
+)
 from quant_agent_bridge.event_advisory import BackendReply, estimate_tokens
 from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
 from quant_agent_bridge.hermes_adapter import HOME_CHAT, FeishuOrigin
-from quant_agent_bridge.market_summary_view import build_market_summary_view
+from quant_agent_bridge.market_summary_view import (
+    SUMMARY_CADENCE_MS,
+    ClosedPriceHistory,
+    build_market_summary_view,
+)
 from quant_agent_bridge.outbox import SummaryDeliveryKey, SummaryDeliveryOutbox
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
 SKILL = Path(__file__).resolve().parents[2] / "packages/quant_agent_bridge/hermes_assets/skills/quant-advisory"
 NOW = DAY_4H + 16_000
 
-def capture(*, status="NO_SETUP", divergence=False, missing=False):
-    cards = {s: _card(s, DAY_4H, status=status if s == "BTCUSDT" else "NO_SETUP",
+def capture(*, status="NO_SETUP", divergence=False, missing=False, tick=DAY_4H, now=NOW,
+            pub_sha="a"*64, scan_id=42):
+    cards = {s: _card(s, tick, status=status if s == "BTCUSDT" else "NO_SETUP",
+                      pub_sha=pub_sha, scan_id=scan_id,
                       regime_state="DOWN" if divergence and s == "ETHUSDT" else "UP")
              for s in DAILY_USE_SYMBOLS if not missing or s != "LINKUSDT"}
-    view = build_market_summary_view(configured_symbols=DAILY_USE_SYMBOLS, tick_ms=DAY_4H, now_ms=NOW,
+    view = build_market_summary_view(configured_symbols=DAILY_USE_SYMBOLS, tick_ms=tick, now_ms=now,
                                      cards=list(cards.values()), latest_in_window=True)
     return CapturedMarket(view, cards, {})
 
@@ -82,6 +93,46 @@ def test_hard_failures(mutate):
         v3.verify(BackendReply(json.dumps(r,ensure_ascii=False).encode(),"fixture-v1"),b,
                   model="fixture-v1",maximum=512,now_ms=NOW)
 
+
+@pytest.mark.parametrize("text", [
+    "一般情况下继续观察结构",
+    "一定要等待确认信号",
+    "行情一直处于观察阶段",
+    "第一步先检查趋势方向",
+    "十分重要的是保留不确定性",
+    "进一步核对收盘结构",
+    "一旦出现失效条件就停止观察",
+])
+def test_chinese_numeral_words_are_not_numeric_claims(text):
+    c=capture()
+    b=v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="FAST")
+    r=response(b.body)
+    r["thesis"]["text"]=text
+    verified=v3.verify(BackendReply(json.dumps(r,ensure_ascii=False).encode(),"fixture-v1"),b,
+                        model="fixture-v1",maximum=512,now_ms=NOW)
+    assert verified["thesis"]["text"]==text
+
+
+@pytest.mark.parametrize("text", [
+    "价格上涨10%",
+    "回撤三成后仍需确认",
+    "波动扩大两倍",
+    "等待三根K线确认",
+    "百分之十的涨幅尚未确认",
+    "价格达到一万USDT后再观察",
+    "一到两倍的空间仍需复核",
+    "该变化仅为三分之一",
+    "等待一半样本确认",
+])
+def test_unbound_numeric_claims_remain_rejected(text):
+    c=capture()
+    b=v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="FAST")
+    r=response(b.body)
+    r["thesis"]["text"]=text
+    with pytest.raises(ValueError,match="UNSAFE_TEXT"):
+        v3.verify(BackendReply(json.dumps(r,ensure_ascii=False).encode(),"fixture-v1"),b,
+                  model="fixture-v1",maximum=512,now_ms=NOW)
+
 def test_routing():
     for state in ("INVALID","SOURCE_BLOCKED"):
         assert v3.route(scope="CANDIDATE",status=state,explicit=True,deep=True)=="ZERO"
@@ -90,9 +141,10 @@ def test_routing():
     assert v3.route(scope="CANDIDATE",status="WATCH",material=True)=="FAST"
     assert v3.route(scope="CANDIDATE",status="WATCH",conflict=True,material=True)=="STRONG"
     assert v3.route(scope="MARKET",status="NO_SETUP",periodic=True)=="FAST"
+    assert v3.route(scope="MARKET",status="NO_SETUP",periodic=True,conflict=True)=="STRONG"
 
 @pytest.fixture
-def summary_client(private_state, interaction):
+def summary_client(private_state, interaction):  # noqa: F811
     c = capture()
     calls=[]; patches=[]
     out=SummaryDeliveryOutbox(private_state)
@@ -174,7 +226,7 @@ def test_summary_ambiguous_recovery(summary_client):
     cl.reconcile_summary_update(f.patches[0][2],independently_confirmed=True)
     assert cl.workspace.outcome(key)["delivery"]=="UPDATED"
 
-def test_candidate_v3_native_card_delivery(workspace):
+def test_candidate_v3_native_card_delivery(workspace):  # noqa: F811
     f=workspace; patches=[]; calls=[]
     def patch(message,card,key,config):
         patches.append((message,card,key))
@@ -211,18 +263,27 @@ def test_native_runs_skill_injection_and_zero_block(monkeypatch):
     monkeypatch.setattr(native,"run_advisory_request",run)
     invoke=native.hermes_v3_backend(Path("/unused"),"fixture-provider",skill_directory=SKILL)
     c=capture()
-    args=dict(model_requested="fixture-model",max_input_tokens=4096,max_output_tokens=512,timeout_ms=1000)
+    args={"model_requested":"fixture-model","max_input_tokens":4096,"max_output_tokens":512,"timeout_ms":1000}
     b=v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="FAST")
     invoke(b.prompt,**args)
     assert len(observed)==1
     request,kwargs=observed[0]
     assert kwargs["provider"]=="fixture-provider"
-    assert "quant:advisory:v3" in repr(request)
-    assert "Skill digest" in json.loads(request.body)["instructions"] and "No tools" in json.loads(request.body)["instructions"]
+    assert request.session_key == "quant:advisory:v3:" + b.body["request_id"]
+    wire = json.loads(request.body)
+    assert "Skill digest" in wire["instructions"] and "No tools" in wire["instructions"]
+    assert not {"conversation_id", "previous_response_id", "messages", "history"} & wire.keys()
+    other = v3.build_bundle(c,scope="MARKET",snapshot_id="b"*64,tier="FAST")
+    invoke(other.prompt,**args)
+    invoke(b.prompt,**args)
+    assert len(observed)==3
+    assert observed[0][0].session_key != observed[1][0].session_key
+    assert observed[0][0].session_key == observed[2][0].session_key
+    assert observed[0][0].key == observed[2][0].key
     z=v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="ZERO")
     with pytest.raises(native.RunsError):
         invoke(z.prompt,**args)
-    assert len(observed)==1
+    assert len(observed)==3
 
 def test_aggregate_trigger_planner_no_per_candle_fanout():
     current=capture().view
@@ -236,8 +297,7 @@ def test_aggregate_trigger_planner_no_per_candle_fanout():
     assert planned[0]["scope"]=="MARKET"
 
 def test_closed_volume_proxy_is_bound_and_missing_is_not_zero():
-    from decimal import Decimal as D
-    from quant_agent_bridge.market_summary_view import ClosedPriceHistory
+
     c=capture()
     receipt=c.cards["BTCUSDT"]["evaluation_receipt"]
     cutoff=receipt["bar_cutoff_venue_ms"]
@@ -278,3 +338,186 @@ def test_invalidation_and_missing_fail_closed():
         v3.verify(backend(b.prompt,model_requested="fixture-v1"),b,model="fixture-v1",maximum=512,now_ms=NOW)
     assert "失效" in v3.deterministic_reason("INVALID")
     assert v3.route(scope="INSPECTION",status="SOURCE_BLOCKED",explicit=True)=="ZERO"
+
+
+
+def test_material_horizon_conflict_and_universe_changes_trigger_one_aggregate():
+    current=capture().view
+    prior=v3.publication_signature(current)
+    rows=tuple(replace(r,daily_tone="DOWN") if r.symbol=="BTCUSDT" else r for r in current.rows)
+    conflict=replace(current,rows=rows,source_publication_sha256="d"*64)
+    planned=v3.plan_publication_review(conflict,previous_signature=prior,last_market_tick=current.tick_ms)
+    assert len(planned)==1 and planned[0]["tier"]=="STRONG"
+    assert planned[0]["changed_symbols"]==("BTCUSDT",)
+
+    sparse={"BTCUSDT":prior["BTCUSDT"]}
+    expanded=v3.plan_publication_review(current,previous_signature=sparse,last_market_tick=current.tick_ms)
+    assert len(expanded)==1
+    assert set(expanded[0]["changed_symbols"])==set(DAILY_USE_SYMBOLS)-{"BTCUSDT"}
+
+
+def test_new_watch_episode_triggers_once_not_each_publication():
+    before=capture(status="NO_SETUP")
+    after=capture(status="WATCH",pub_sha="b"*64)
+    before_sig=v3.publication_signature(before.view,before.cards)
+    after_sig=v3.publication_signature(after.view,after.cards)
+    plan=v3.plan_publication_review(after.view,previous_signature=before_sig,current_signature=after_sig,
+                                    last_market_tick=before.view.tick_ms)
+    assert len(plan)==1 and plan[0]["tier"]=="FAST"
+    assert plan[0]["changed_symbols"]==("BTCUSDT",)
+    next_publication=capture(status="WATCH",pub_sha="c"*64)
+    next_sig=v3.publication_signature(next_publication.view,next_publication.cards)
+    same_episode=v3.plan_publication_review(next_publication.view,previous_signature=after_sig,
+                                            current_signature=next_sig,last_market_tick=after.view.tick_ms)
+    assert next_sig==after_sig, (after_sig,next_sig)
+    assert same_episode==()
+
+def _system_binding(snapshot, *, publication, tier="FAST", stamp=NOW):
+    action = {"surface":"overview","scope":"MARKET","action":"auto_market_review",
+              "snapshot":snapshot,"revision":1,"tier":tier,"symbols":list(DAILY_USE_SYMBOLS),
+              "publication":publication}
+    principal = AdvisorySystemPrincipal("SYSTEM","quant-advisory-v3-auto",
+        "system:quant-advisory-v3-auto","system:public-market",
+        "sys_"+sha256((publication+tier).encode()).hexdigest()[:48],stamp)
+    return ReviewBinding(principal,action,None,stamp+240_000,contract_version=v3.REQUEST)
+
+
+def test_auto_watermark_shared_budget_cooldown_and_system_identity(tmp_path):
+    now=[NOW]
+    policy=EventAdvisoryPolicy(enabled=True,daily_call_cap=3,symbol_cooldown_seconds=900)
+    ledger=ReviewLedger(tmp_path/"shared-review.sqlite",lambda:now[0],policy)
+    ledger.ensure()
+    first=capture().view
+    signature=v3.publication_signature(first)
+    assert ledger.auto_observe(expected_publication=None,publication=first.source_publication_sha256,
+        scan_id=first.source_scan_id,tick_ms=first.tick_ms,signature=signature)[0]=="SEEDED"
+    assert ledger.auto_observe(expected_publication=None,publication=first.source_publication_sha256,
+        scan_id=first.source_scan_id,tick_ms=first.tick_ms,signature=signature)[0]=="DUPLICATE"
+
+    # A human request and a system request use the same V3 ledger, daily cap and symbol cooldown.
+    human=FeishuOrigin(SENDER,HOME_CHAT,"om_shared_manual",NOW)
+    human_action={"surface":"overview","scope":"MARKET","action":"market_ai",
+                  "snapshot":"a"*64,"revision":1,"tier":"FAST"}
+    human_binding=ReviewBinding(human,human_action,None,NOW+240_000,contract_version=v3.REQUEST)
+    assert ledger.request(human_binding,"legacy-human",input_digest="1"*64,may_enqueue=True)[0]=="QUEUED"
+
+    second_pub="b"*64
+    system=_system_binding("c"*64,publication=second_pub)
+    state,_=ledger.auto_observe(expected_publication=first.source_publication_sha256,
+        publication=second_pub,scan_id=first.source_scan_id+1,tick_ms=first.tick_ms,
+        signature=signature,binding=system,legacy_id="legacy-system",
+        input_digest="2"*64,may_enqueue=True)
+    assert state=="POLICY_SKIP"  # recent human call cools down the automatic producer
+
+    # Explicit human intent can override cooldown but consumes the same daily budget.
+    human2=FeishuOrigin(SENDER,HOME_CHAT,"om_shared_manual2",NOW+1)
+    human_binding2=ReviewBinding(human2,human_action|{"snapshot":"d"*64},None,NOW+240_000,
+                                 contract_version=v3.REQUEST)
+    assert ledger.request(human_binding2,"legacy-human2",input_digest="3"*64,may_enqueue=True)[0]=="QUEUED"
+    assert ledger.request(_system_binding("e"*64,publication="f"*64),"legacy-system2",
+                          input_digest="4"*64,may_enqueue=True)[0]=="POLICY_SKIP"
+    with ledger._write() as db:
+        assert db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]==2
+        assert db.execute("SELECT COUNT(*) FROM advisory_v3_cooldowns_v1").fetchone()[0]==len(DAILY_USE_SYMBOLS)
+
+
+def test_auto_job_is_durable_and_never_fabricates_feishu_origin(tmp_path):
+    now=[NOW]
+    policy=EventAdvisoryPolicy(enabled=True,daily_call_cap=4,symbol_cooldown_seconds=0)
+    ledger=ReviewLedger(tmp_path/"auto-review.sqlite",lambda:now[0],policy)
+    view=capture().view
+    signature=v3.publication_signature(view)
+    ledger.auto_observe(expected_publication=None,publication=view.source_publication_sha256,
+        scan_id=view.source_scan_id,tick_ms=view.tick_ms,signature=signature)
+    pub2="b"*64
+    binding=_system_binding("c"*64,publication=pub2)
+    state,_=ledger.auto_observe(expected_publication=view.source_publication_sha256,publication=pub2,
+        scan_id=view.source_scan_id+1,tick_ms=view.tick_ms+SUMMARY_CADENCE_MS,
+        signature=signature,binding=binding,legacy_id="legacy-auto",input_digest="5"*64,may_enqueue=True)
+    assert state=="QUEUED"
+    row=ledger.next_job()
+    assert row is not None and json.loads(row["origin"])["principal_type"]=="SYSTEM"
+    assert row["delivery"]=="NOT_REQUIRED"
+    assert ledger.auto_watermark()["publication_sha"]==pub2
+
+
+def test_compatible_verified_result_reuse_does_not_consume_budget(tmp_path):
+    now=[NOW]
+    policy=EventAdvisoryPolicy(enabled=True,daily_call_cap=1,symbol_cooldown_seconds=0)
+    ledger=ReviewLedger(tmp_path/"reuse-review.sqlite",lambda:now[0],policy)
+    human=FeishuOrigin(SENDER,HOME_CHAT,"om_reuse_source",NOW)
+    action={"surface":"overview","scope":"MARKET","action":"market_ai","snapshot":"a"*64,
+            "revision":1,"tier":"FAST"}
+    source=ReviewBinding(human,action,None,NOW+240_000,contract_version=v3.REQUEST)
+    assert ledger.request(source,"legacy-source",input_digest="6"*64,may_enqueue=True)[0]=="QUEUED"
+    system=_system_binding("b"*64,publication="8"*64)
+    assert ledger.request(system,"legacy-follower",input_digest="6"*64,may_enqueue=True)[0]=="QUEUED"
+    with ledger._write() as db:
+        assert db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]==1
+        follower=db.execute("SELECT invocation FROM workspace_reviews_v1 WHERE request_id=?",
+                            (system.request_id,)).fetchone()
+        assert follower["invocation"]=="WAITING_REUSE"
+    result={"schema":v3.RESPONSE,"evidence_digest":"7"*64}
+    with ledger._write() as db:
+        db.execute("""UPDATE workspace_reviews_v1 SET state='VERIFIED',invocation='RETURNED',
+            verified_ms=?,result=?,metrics='{}',delivery='FALLBACK' WHERE request_id=?""",
+            (NOW,json.dumps(result),source.request_id))
+    assert ledger.next_job() is None  # resolves follower without a second provider invocation
+    follower=ledger.outcome(system.request_id)
+    assert follower["state"]=="VERIFIED" and follower["invocation"]=="REUSED"
+    assert follower["delivery"]=="NOT_REQUIRED"
+    # A later compatible request reuses the verified result directly.
+    system2=_system_binding("9"*64,publication="8"*64)
+    state,reused=ledger.request(system2,"legacy-reuse",input_digest="6"*64,may_enqueue=True)
+    assert state=="VERIFIED" and reused["schema"]==v3.RESPONSE
+    with ledger._write() as db:
+        row=db.execute("SELECT invocation,delivery FROM workspace_reviews_v1 WHERE request_id=?",
+                       (system2.request_id,)).fetchone()
+        assert tuple(row)==("REUSED","NOT_REQUIRED")
+        assert db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]==1
+
+
+def test_auto_publication_review_end_to_end_offline(summary_client, monkeypatch):
+    import quant_agent_bridge.client05_interaction as client_module
+
+    class InlineThread:
+        def __init__(self, target, **_kwargs):
+            self.target = target
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(client_module, "Thread", InlineThread)
+    f=summary_client
+    next_tick=DAY_4H+SUMMARY_CADENCE_MS
+    next_now=NOW+SUMMARY_CADENCE_MS
+    next_capture=capture(tick=next_tick,now=next_now,pub_sha="b"*64,scan_id=43)
+    calls=[]
+    def generate(prompt,**kwargs):
+        body=json.loads(prompt)
+        calls.append(body)
+        return BackendReply(json.dumps(response(body),ensure_ascii=False).encode(),kwargs["model_requested"])
+    cl=f.make()
+    cl.v3_backend=generate
+    cl.v3_auto_config={"enabled":True,"poll_interval_seconds":15,
+                       "periodic_enabled":True,"material_enabled":True}
+    cl.clock_ms=lambda:next_now
+    cl.workspace.clock_ms=lambda:next_now
+    cl.capture=lambda: f.c
+    cl.service_workspace(signing_key=SIGNING_KEY)  # first publication seeds; no model call
+    assert cl.workspace.auto_watermark()["publication_sha"]==f.c.view.source_publication_sha256
+    cl.capture=lambda:next_capture
+    cl._auto_last_check=0.0
+    cl.service_workspace(signing_key=SIGNING_KEY)  # new 4H publication queues and executes once
+    with cl.workspace._write() as db:
+        stored=db.execute("SELECT request_id,origin FROM workspace_reviews_v1 ORDER BY created_ms DESC LIMIT 1").fetchone()
+    assert stored is not None and json.loads(stored["origin"])["principal_type"]=="SYSTEM"
+    row=cl.workspace.outcome(stored["request_id"])
+    assert row is not None and row["state"]=="VERIFIED"
+    assert row["delivery"]=="NOT_REQUIRED"
+    rows=cl.workspace.verified_candidates(set(),origin=f.origin)
+    assert rows==()
+    assert len(calls)==1 and calls[0]["scope"]=="MARKET"
+    with cl.workspace._write() as db:
+        row=db.execute("SELECT state,invocation,delivery FROM workspace_reviews_v1 WHERE request_id=?",
+                       (row["request_id"],)).fetchone()
+    assert tuple(row)==("VERIFIED","RETURNED","NOT_REQUIRED")

@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import http.client
+import logging
 import re
 import ssl
 import time
@@ -21,18 +22,23 @@ from quant_transport.routes import SourceBlocked
 from quant_transport.scope import protected_file, reject_environment
 
 from .advisory_policy import require_advisory_metadata_binding
-from .candidate_events import require_event_card_binding
 from .analysis_card import freshness, read_analysis, render_analysis
+from .candidate_events import require_event_card_binding
 from .context_reader import read_card_context
 from .event_advisory import DELIVERY_LABEL_FALLBACK, EventAdvisoryV2, validate_event_advisory_v2
 from .facade import BridgeError, card_evidence, positive_timestamp, sha256_text, source_as_of
 from .feishu_card import (
-    label_deterministic_fallback, render_card, render_event_advisory_v2, render_event_cards_v2,
-    render_guardian_alert_card, render_market_summary_card, render_opportunity_candidate,
-    with_review_buttons, with_unified_review_buttons,
+    label_deterministic_fallback,
+    render_card,
+    render_event_advisory_v2,
+    render_event_cards_v2,
+    render_guardian_alert_card,
+    render_market_summary_card,
+    render_opportunity_candidate,
+    with_review_buttons,
+    with_unified_review_buttons,
 )
 from .feishu_payload import interactive_request, patch_card_request, request_bytes
-from .trade_cards import DEFAULT_TRADE_MODE, TRADE_CARD_TYPES, normalize_trade_mode
 from .hermes_adapter import OPEN_ID, FeishuOrigin, authorize
 from .hermes_runs_client import FEISHU_ACTION_KEY, FEISHU_CREDENTIAL_NAME, scoped_credential
 from .market_summary_view import SUMMARY_CADENCE_MS, MarketSummaryViewV1
@@ -45,11 +51,14 @@ from .outbox import (
     SummaryDeliveryOutbox,
 )
 from .s9_publication import S9PublicationGate, build_dual_delivery_identity
+from .trade_cards import DEFAULT_TRADE_MODE, TRADE_CARD_TYPES, normalize_trade_mode
 from .unified_opportunity_view import (
     RENDER_MODE_DUAL_CARD,
     RENDER_MODE_UNIFIED_PREMIUM_V4,
     RENDER_MODES,
 )
+
+LOG = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://open.feishu.cn"
 TOKEN_PATH = "/open-apis/auth/v3/tenant_access_token/internal"
@@ -289,7 +298,8 @@ def build_feishu_patch_transport(
                 status, outcome = http_request("PATCH", path, headers, body_bytes, REQUEST_TIMEOUT)
             else:
                 status, outcome = _default_http("PATCH", path, headers, body_bytes, REQUEST_TIMEOUT, config)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("FEISHU_PATCH_TRANSPORT_FAILURE exception_type=%s", type(exc).__name__)
             return None, {}
         if type(status) is not int or type(outcome) is not dict:
             return None, {}
@@ -986,7 +996,8 @@ class FeishuSender:
                 "native_update_api_status": NATIVE_CARD_UPDATE_VERIFICATION_STATUS,
                 "fallback_reason": exc.code,
             }
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("FEISHU_CARD_UPDATE_FAILURE exception_type=%s", type(exc).__name__)
             status, outcome = None, {}
 
         outcome = outcome if type(outcome) is dict else {}

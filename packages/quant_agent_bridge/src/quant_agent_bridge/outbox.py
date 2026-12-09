@@ -1,18 +1,18 @@
 """Durable append-only delivery outcomes with one send attempt per delivery key."""
 
-from contextlib import contextmanager
-from dataclasses import dataclass
 import os
-from pathlib import Path
-from typing import NamedTuple
 import re
 import sqlite3
 import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import NamedTuple
 
 from quant_core.model import digest
 from quant_transport.budget import secure_database
 
-from .facade import BridgeError, CONTRACT_ID
+from .facade import CONTRACT_ID, BridgeError
 
 APP_ID = 0x51424F58
 CARD_UPDATES_APP_ID = 0x51425550

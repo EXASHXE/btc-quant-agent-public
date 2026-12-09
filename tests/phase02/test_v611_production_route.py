@@ -179,15 +179,19 @@ def test_bounded_reader_rejects_synthetic(private_state, write_card):
         ProductionPublicFacade(private_state).latest_cards()
 
 
-def test_v3_enabled_route_assembles_without_provider_call(private_state, interaction, monkeypatch):
-    from quant_agent_bridge.advisory_v3 import TIER_LIMITS
+@pytest.mark.parametrize("auto_enabled", [False, True])
+def test_v3_enabled_route_assembles_without_provider_call(private_state, interaction, monkeypatch, auto_enabled):  # noqa: F811
     from pathlib import Path
+
+    from quant_agent_bridge.advisory_v3 import TIER_LIMITS
     runner, _, _, cfg, path, creds, workspace = production_fixture(private_state, interaction, monkeypatch)
     import run_feishu_production_gateway as prod
     env = cfg["environments"]["production"]
     skill = Path(__file__).resolve().parents[2] / "packages/quant_agent_bridge/hermes_assets/skills/quant-advisory"
     env["advisory"] = {"enabled":True,"provider":"fixture","fast_model":"local-test-fast",
                        "deep_model":"local-test-strong","v3":{"skill_directory":str(skill),"daily_call_cap":4,
+                       "cooldown_seconds":900,
+                       "auto":{"enabled":auto_enabled,"poll_interval_seconds":15,"periodic_enabled":True,"material_enabled":True},
                        "tiers":{k:dict(zip(("input_tokens","output_tokens","timeout_ms"),v))
                                 for k,v in TIER_LIMITS.items()}}}
     path.write_bytes(json_bytes(cfg))
@@ -201,6 +205,8 @@ def test_v3_enabled_route_assembles_without_provider_call(private_state, interac
         assert cl.v3_backend is not None and cl.candidate_backend is None and cl.market_backend is None
         assert cl.ledger == workspace / "client05_reviews_v3.sqlite"
         assert cl.policy.daily_call_cap == 4
+        assert cl.policy.symbol_cooldown_seconds == 900
+        assert cl.v3_auto_config["enabled"] is auto_enabled
         assert cl.v3_limits == TIER_LIMITS
         assert cl.update_transport is None
     monkeypatch.setattr(runner,"serve",serve)
