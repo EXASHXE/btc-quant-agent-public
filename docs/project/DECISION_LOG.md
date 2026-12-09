@@ -243,3 +243,12 @@ Documentation only; no service, strategy, model or execution mutation.
 | Runtime and rollback | systemd state and sealed rollout evidence | Radar timer active/waiting; oneshot inactive/success; Hermes gateway and unified ingress active. Backup retained. Source main c84ca11 untouched. B2 frozen, HOLDOUT locked, S9 default-off, F2-B closed, TRADE_MODE disabled, M_global=32 unchanged. |
 
 The controlled offline benchmark (34.9619s baseline vs 0.8119s warm) measures the journal-reader hot path, not end-to-end Radar speed. Live full-plan evidence is recorded separately. AI Advisory V3 remains an independent workstream; no AI activation or OPS-01 closure is inferred.
+
+
+## 2026-12-09 — Three parallel lanes reconciled
+
+| Decision / evidence | Authority / source | Disposition |
+|---|---|---|
+| V6.11 Radar + AI Advisory integration | Neon final Stage 1/2 QA; local refs 3590c1e, 07fdf0f and eea88d8 | Stage 1/2 accepted offline; joint delta in progress, B03 and B02 open. Keep production deterministic UI and installed Radar unchanged. |
+| Hybrid ML Gate 2 | Sol independent feasibility and R1.1 QA; Owner protocol-only grant and T3 readback | ML-02A sensitivity accepted offline, ML-03A R1.1 partial; Gate 2/R1.2 in progress at readback. No new trial or training. |
+| Runtime Path & Data Contract Refactoring | Owner portability direction; Neon V1.0 audit; Controller V1.1 | Design revised, not frozen. Inventory and Legacy-compatible slice first; no current-host migration or release approval. |

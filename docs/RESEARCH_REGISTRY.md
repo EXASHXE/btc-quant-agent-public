@@ -205,3 +205,8 @@ DATA01 inventory, DATA02 R2 8daa587, DATA03 R2 bff3d95, DATA04 R2 fc1db68 and ML
 ## 2026-12-09 — DATA-04 R2 acceptance and outcome-blind research progress
 
 The prior pending DATA-04 R2 QA and proposed-only ML-02A statuses are superseded. Sol independently accepted fc1db68 offline; the v2 store is an engineering input, not an eligible strategy. Sol accepted ML-01 architecture offline and marked preregistration partial (M01-M04). Owner separately authorized two zero-trial tasks, mechanism-driven blind feasibility ML-02A and ML-native opportunity design ML-03A. ML-02A a995ca38 is Worker-delivered (13/13 seal, READY_FOR_OWNER_REVIEW), not independently accepted. ML-03A is RUNNING as checked in T3. Neither authorizes ML-02B, training, outcome access or Trial #33. M_global=32; DSR_INCREMENT=+13; machine-readable registry and Runtime eligibility unchanged.
+
+
+## 2026-12-09 — Hybrid ML blind feasibility and Gate 2
+
+Sol independently accepted the ML-02A cross-block sensitivity offline. This supports feasibility, not economic performance; retain the original 48h preregistration. ML-03A R1.1 is PARTIAL_ACCEPTANCE; the Owner authorized protocol-only Gate 2/R1.2 to fix the out-of-fold weighted quintile and fold aggregation contract. No training, label/outcome access, ML-02B or ML-03B/C authorization, Trial #33, or promotion. M_global=32 / DSR_INCREMENT=+13; Holdout locked and machine-readable eligibility unchanged.

@@ -1,6 +1,6 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-09 (UTC+08), 09:46 production rollout reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot:** 2026-12-09 (UTC+08), three-lane progress reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
@@ -15,7 +15,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - Owner accepted V6.11 real-card UI and directed UI freeze, main integration and formal Hermes route. Frozen UI e7df491; release assembly 6dbb830; scanner compatibility delta c84ca11. Base independent ACCEPTED_OFFLINE is cited by release receipt; exact hotfix QA not established.
 - Production V6.11 deterministic UI is OWNER_ACCEPTED_LIVE on c84ca11 after a production send with provider ACK. Preserve frozen UI e7df491. This does not qualify AI, app-initiated original-card PATCH, routine delivery or the compatibility delta for independent QA.
 - RADAR-PERF-01 07fdf0f is LIVE in the production Radar runtime after Neon ACCEPTED_OFFLINE and Owner authorization. The 09:45 full plan published five latest cards; journal checkpoint exact-hit, preparation 955ms, 48 attempts, 63 requests / 93 weight, zero retries, 59.566s CPU and 1.4 GiB peak RSS. A fresh systemd process confirmed post-scan exact checkpoint hit in 558ms and DB SHA parity. Timer active; rollback backup retained. No strategy, UI, trade or AI V3 change.
-- AI V3 b90bf92 (code 6e338f2) remains a separate active implementation worktree with uncommitted Bridge/Relay/test modifications. No final candidate or new independent QA yet; no live V3 model calls or production activation. Automatic event consumption, model-quality evaluation and native AI-to-original-card verification remain open. OPS-01 is not closed.
+- AI Advisory V3 Stage 1/2 is Neon ACCEPTED_OFFLINE at 3590c1e (101/101 independent regressions); automatic review remains off. The separate Radar + AI integration branch is in progress at eea88d8. B03 path/context verification and B02 Stage 3 live provider, model quality and original-card PATCH remain open; OPS-01 is not closed.
 - Original DATA launches failed during the ACP/T3 transport incident; replacement tasks subsequently completed. T3 MCP thread list works at this checkpoint. Prior network rule reload correlated with intermittent T3 Connect failure; specific causality and durable fix remain unverified. TUN stays off; preserve current working network absent recurrence.
 
 ## Current research and engineering
@@ -33,8 +33,13 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - DATA-01 inventory and DATA-02 R2 foundation delivered; replacement T3 threads completed. DATA-02 R2 8daa587 has correct ab0a35e2 ancestry per handoff, 49 Worker tests, manifest adapter, row-wise availability and duplicate conflict fixes. Do not reuse the failed original worktree.
 - DATA-03 R2 bff3d95 repaired the major timestamp gaps, published 44 logical entries in active inventory; its ACCEPTED_OFFLINE/27 tests are cited by DATA-04 R2 handoff. Exact QA receipt not re-opened here. Four SOL index 5m bars remain genuinely missing per backfill report.
 - DATA-04 R2 fc1db68 is Sol ACCEPTED_OFFLINE. Full v2 store: 1,119 partitions, 2,815,152 feature rows, 65 features. This is a shared research input, not an efficacy result.
-- ML-01 design accepted offline, preregistration partial. Owner-authorized ML-02A feasibility a995ca38 delivered, independent QA pending; ML-03A native design was RUNNING at check. ML-02B and Trial #33 remain unauthorized. See [Hybrid ML roadmap](HYBRID_ML_ROADMAP.md).
+- ML-01 architecture is accepted offline; the draft was partial. ML-02A cross-block sensitivity is Sol ACCEPTED_OFFLINE (zero trial); ML-03A R1.1 remains PARTIAL_ACCEPTANCE. Owner-authorized Gate 2/R1.2 protocol correction is running in the existing thread at readback. No training, outcomes or Trial #33. See [Hybrid ML roadmap](HYBRID_ML_ROADMAP.md).
 - Practical data/research first; no indiscriminate bulk AggTrades/full L2, enterprise defensive framework or unnecessary gates. Historical exposed windows remain development evidence.
+
+## Runtime foundation
+
+- Runtime Path & Data Contract Refactoring V1.1 is revised after Neon ACCEPTED_WITH_REVISIONS on V1.0; V1.1 delta review and design freeze are pending. Plan an inventory and minimal Legacy-compatible RuntimePaths slice first; no production path migration now.
+- The joint product integration uses existing path interfaces and does not wait for a full portability rewrite. Hybrid ML research on the pinned v2 feature store continues in parallel.
 
 ## Non-negotiable invariants
 

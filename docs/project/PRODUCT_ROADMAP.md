@@ -1,6 +1,6 @@
 # QUANT — Owner Product Roadmap V2.1 (Current)
 
-**Effective baseline:** Owner decisions through 2026-12-08 (UTC+08). This document governs product design and priority, not task dispatch or live-operation permission. PROJECT_STATE and ACTIVE_QUEUE govern observed status and current work.
+**Effective baseline:** Owner decisions through 2026-12-09 (UTC+08). This document governs product design and priority, not task dispatch or live-operation permission. PROJECT_STATE and ACTIVE_QUEUE govern observed status and current work.
 
 ## 1. Owner product decisions
 
@@ -20,9 +20,10 @@
 ## 3. Current product priorities
 
 1. **V6.11 deterministic UI accepted live:** preserve frozen e7df491 and the Owner-approved production scope at c84ca11. The Owner directed separate Radar performance and AI Advisory V3 work after the production card check; track routine delivery and exact-head engineering QA separately.
-2. **AI Advisory V3:** separate design and implementation lane, beginning at 8aad908. Native AI and original-card PATCH are disabled in current UI release; validate real verifier/AI-to-original-card path for OPS-01. Keep deterministic fallback and existing risk boundaries.
+2. **V6.11 UI + AI integration:** close the Radar/AI compatibility delta on a separate branch before Stage 3 live qualification. Preserve deterministic UI and fallback when AI is unavailable. Native AI and original-card PATCH remain disabled in production; OPS-01 requires verified original-card delivery.
 3. Mobile terminal: concise KPI-first overview, five-symbol selector, market/inspection/opportunity/risk navigation, real price history and progressive disclosure. Avoid reopening frozen design absent concrete issue or Owner request.
-4. Continue Hybrid ML as principal research-development lane, now that UI is deployed and data foundation delivered. No new production promotion implied.
+4. Continue Hybrid ML as principal research-development lane on the delivered data foundation. No production promotion implied.
+5. **Runtime portability:** standardize paths and data contracts for repeatable install/update without moving current state now. Keep this work in parallel design; prioritize the minimal compatible slice, preserve history and isolation, and defer a broad migration.
 
 ## 4. Research and strategy direction
 
