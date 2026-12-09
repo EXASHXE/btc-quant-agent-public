@@ -226,3 +226,69 @@ def test_layout_rejects_symlinks_and_file_collisions(tmp_path):
     paths.public_history.mkdir()
     with pytest.raises(RuntimeConfigError, match="collides"):
         paths.validate()
+
+
+def test_hermes_paths_version_independent_linux_standard_and_wsl2(tmp_path):
+    std_cfg = RuntimeConfig.from_mapping({
+        "schema": "QUANT_RUNTIME_CONFIG_V1",
+        "profile": "linux_standard",
+        "environment": "production",
+        "paths": {"root": str(tmp_path)},
+        "credentials_mode": "systemd_load_credential",
+        "hermes": {},
+    })
+    std = RuntimePaths.from_config(std_cfg, environ={})
+    assert std.hermes is not None
+    assert std.hermes.install_root == tmp_path / "usr/local/lib/hermes-agent"
+    assert std.hermes.releases == tmp_path / "opt/hermes/releases"
+    assert std.hermes.home == tmp_path / "var/lib/hermes"
+    assert std.hermes.plugins == tmp_path / "var/lib/hermes/plugins"
+    assert std.hermes.callback_socket == tmp_path / "run/quant/sockets/feishu-callback.sock"
+    assert std.hermes.runs_port == 8642
+    std.ensure_layout(root=tmp_path)
+    assert std.hermes.releases.is_dir()
+    assert std.hermes.home.is_dir()
+    assert std.hermes.plugins.is_dir()
+
+    wsl_home = tmp_path / "home"
+    wsl_home.mkdir(mode=0o700)
+    wsl_cfg = RuntimeConfig.from_mapping({
+        "schema": "QUANT_RUNTIME_CONFIG_V1",
+        "profile": "wsl2",
+        "environment": "development",
+        "paths": {},
+        "credentials_mode": "private_directory",
+        "hermes": {"runs_port": 8643},
+    })
+    wsl = RuntimePaths.from_config(wsl_cfg, environ={"HOME": str(wsl_home)})
+    assert wsl.hermes is not None
+    assert wsl.hermes.install_root == wsl_home / ".local/share/hermes/current"
+    assert wsl.hermes.home == wsl_home / ".local/share/hermes/home"
+    assert wsl.hermes.runs_port == 8643
+
+
+def test_hermes_paths_reject_overlap_and_protected_namespaces(tmp_path):
+    with pytest.raises(RuntimeConfigError, match="overlap"):
+        RuntimePaths.from_config(
+            RuntimeConfig.from_mapping({
+                "schema": "QUANT_RUNTIME_CONFIG_V1",
+                "profile": "linux_standard",
+                "environment": "test",
+                "paths": {"root": str(tmp_path)},
+                "credentials_mode": "systemd_load_credential",
+                "hermes": {"home": str(tmp_path / "var/lib/quant/operator")},
+            }),
+            environ={},
+        )
+    with pytest.raises(RuntimeConfigError, match="protected"):
+        RuntimePaths.from_config(
+            RuntimeConfig.from_mapping({
+                "schema": "QUANT_RUNTIME_CONFIG_V1",
+                "profile": "linux_standard",
+                "environment": "test",
+                "paths": {"root": str(tmp_path)},
+                "credentials_mode": "systemd_load_credential",
+                "hermes": {"home": str(tmp_path / "holdout/hermes")},
+            }),
+            environ={},
+        )

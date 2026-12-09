@@ -15,11 +15,20 @@ _PROTECTED = frozenset({
     ".git", ".hermes", ".quant-research-data", "holdout", "final_holdout", "final_holdout.sqlite", "dev_research",
     "dev_research.sqlite", "research", "research.sqlite", "quant_research", "research_offline",
 })
+_HERMES_FORBIDDEN = _PROTECTED - {".hermes"}
 _DIRECTORY_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 
 
 def _overlap(first, second):
     return first.is_relative_to(second) or second.is_relative_to(first)
+
+
+def _crosses(path: Path, forbidden: frozenset[str]) -> bool:
+    return any(
+        part.casefold() in forbidden
+        or part.casefold().startswith((".quant-research", "final_holdout", "dev_research"))
+        for part in path.parts
+    )
 
 
 @contextmanager
@@ -52,6 +61,62 @@ def _open_directory(path, *, parent=None, create=False, missing_ok=False):
         os.close(fd)
 
 
+@dataclass(frozen=True, slots=True)
+class HermesPaths:
+    """Version-independent logical entry points and state roots for Hermes runtime."""
+
+    install_root: Path
+    releases: Path
+    home: Path
+    plugins: Path
+    callback_socket: Path
+    runs_port: int = 8642
+    systemd_unit: str = "hermes-gateway.service"
+
+    @property
+    def feishu_plugin(self) -> Path:
+        return self.plugins / "feishu"
+
+    @property
+    def release_state(self) -> Path:
+        return self.home / "quant-release-state.json"
+
+
+def _resolve_hermes(
+    config: RuntimeConfig, *, root: Path | None, state_base: Path | None, run: Path
+) -> HermesPaths | None:
+    if config.hermes is None:
+        return None
+    h = config.hermes
+    if config.profile == "linux_standard":
+        base = Path("/") if root is None else root
+        install_root = h.get("install_root", base / "usr/local/lib/hermes-agent")
+        releases = h.get("releases", base / "opt/hermes/releases")
+        home = h.get("home", base / "var/lib/hermes")
+        callback_socket = h.get("callback_socket", run / "sockets/feishu-callback.sock")
+    elif config.profile == "wsl2":
+        assert state_base is not None
+        install_root = h.get("install_root", state_base / "hermes/current")
+        releases = h.get("releases", state_base / "hermes/releases")
+        home = h.get("home", state_base / "hermes/home")
+        callback_socket = h.get("callback_socket", run / "sockets/feishu-callback.sock")
+    else:
+        install_root = h.get("install_root", Path("/usr/local/lib/hermes-agent"))
+        releases = h.get("releases", install_root.parent / "hermes-releases")
+        home = h.get("home", Path("/root/.hermes"))
+        callback_socket = h.get("callback_socket", Path("/run/quant-feishu-unified/callback.sock"))
+    plugins = h.get("plugins", home / "plugins")
+    return HermesPaths(
+        install_root=install_root,
+        releases=releases,
+        home=home,
+        plugins=plugins,
+        callback_socket=callback_socket,
+        runs_port=int(h.get("runs_port", 8642)),
+        systemd_unit=str(h.get("systemd_unit", "hermes-gateway.service")),
+    )
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class RuntimePaths:
     profile: str
@@ -67,31 +132,42 @@ class RuntimePaths:
     python_env: Path
     public_history: Path
     credentials_directory: Path | None
+    hermes: HermesPaths | None = None
 
     @classmethod
     def from_config(
         cls, config: RuntimeConfig, *, environ: Mapping[str, str] | None = None
     ) -> "RuntimePaths":
         """Resolve paths without accessing the filesystem."""
-        config = RuntimeConfig.from_mapping({
+        raw_doc: dict[str, object] = {
             "schema": config.schema, "profile": config.profile, "environment": config.environment,
             "paths": {key: str(value) for key, value in config.paths.items()},
             "credentials_mode": config.credentials_mode,
-        })
+        }
+        if config.hermes is not None:
+            raw_doc["hermes"] = {
+                key: (str(value) if isinstance(value, Path) else value)
+                for key, value in config.hermes.items()
+            }
+        config = RuntimeConfig.from_mapping(raw_doc)
         env = os.environ if environ is None else environ
         injected = env.get("CREDENTIALS_DIRECTORY")
         credentials = _absolute(injected) if injected and config.profile != "wsl2" else None
         if config.profile == "legacy":
-            paths = cls(config.profile, **config.paths, credentials_directory=credentials)
+            hermes = _resolve_hermes(config, root=None, state_base=None, run=config.paths["run"])
+            paths = cls(config.profile, **config.paths, credentials_directory=credentials, hermes=hermes)
         else:
+            root = None
+            state_base = None
             if config.profile == "linux_standard":
                 root = config.paths.get("root", Path("/"))
                 app, conf, state = root / "opt/quant", root / "etc/quant", root / "var/lib/quant"
                 cache, logs, run = root / "var/cache/quant", root / "var/log/quant", root / "run/quant"
             elif config.profile == "wsl2":
                 home = _absolute(env.get("HOME"))
+                state_base = _absolute(env.get("XDG_DATA_HOME") or str(home / ".local/share"))
                 conf = _absolute(env.get("XDG_CONFIG_HOME") or str(home / ".config")) / "quant"
-                state = _absolute(env.get("XDG_DATA_HOME") or str(home / ".local/share")) / "quant"
+                state = state_base / "quant"
                 cache = _absolute(env.get("XDG_CACHE_HOME") or str(home / ".cache")) / "quant"
                 state_home = _absolute(env.get("XDG_STATE_HOME") or str(home / ".local/state"))
                 logs = state_home / "quant/log"
@@ -100,10 +176,11 @@ class RuntimePaths:
                 app, credentials = state / "app", conf / "credentials"
             else:
                 raise RuntimeConfigError("unsupported runtime profile")
+            hermes = _resolve_hermes(config, root=root, state_base=state_base, run=run)
             paths = cls(
                 config.profile, app, conf, state / "operator", state / "radar",
                 state / "workspace", state / "delivery", cache / "rolling", logs, run,
-                app / "current/venv", state / "workspace" / _HISTORY, credentials,
+                app / "current/venv", state / "workspace" / _HISTORY, credentials, hermes,
             )
         paths._validate_relationships()
         return paths
@@ -156,7 +233,7 @@ class RuntimePaths:
             raise RuntimeConfigError("public history must be the configured workspace or Legacy projection")
         for path in (*roots.values(), self.public_history):
             _absolute(str(path))
-            if any(part.casefold() in _PROTECTED or part.casefold().startswith((".quant-research", "final_holdout", "dev_research")) for part in path.parts):
+            if _crosses(path, _PROTECTED):
                 raise RuntimeConfigError("runtime path crosses a protected namespace")
         for (name, first), (other, second) in combinations(roots.items(), 2):
             if not _overlap(first, second):
@@ -172,13 +249,30 @@ class RuntimePaths:
                 if {name, other} == {"radar", "cache"} and self.cache == self.radar / "radar-v2/live_public":
                     continue
             raise RuntimeConfigError("runtime paths overlap")
+        if self.hermes is not None:
+            h = self.hermes
+            for path in (h.install_root, h.releases, h.home, h.plugins, h.callback_socket):
+                _absolute(str(path))
+                if _crosses(path, _HERMES_FORBIDDEN):
+                    raise RuntimeConfigError("hermes runtime path crosses a protected namespace")
+            for h_path in (h.install_root, h.releases, h.home, h.plugins):
+                for q_name, q_path in roots.items():
+                    if q_name == "run":
+                        continue
+                    if _overlap(h_path, q_path):
+                        raise RuntimeConfigError("hermes runtime path overlaps QUANT runtime root")
+            if _overlap(h.install_root, h.home) or _overlap(h.releases, h.home):
+                raise RuntimeConfigError("hermes install/releases paths must not overlap hermes home")
 
     def _layout_directories(self):
-        return (
+        dirs = [
             self.app / "releases", self.bin, self.config / "policies", self.config / "feishu",
             self.operator, self.radar, self.workspace, self.delivery, self.cache, self.logs,
             self.run / "locks", self.run / "sockets",
-        )
+        ]
+        if self.hermes is not None:
+            dirs.extend([self.hermes.releases, self.hermes.home, self.hermes.plugins])
+        return tuple(dirs)
 
     def validate(self, *, require_existing: bool = False) -> None:
         """Check relationships and directory metadata, without opening files."""
