@@ -272,3 +272,12 @@ The controlled offline benchmark (34.9619s baseline vs 0.8119s warm) measures th
 | Runtime Foundation V1.2 | Neon architecture audit, Controller closeout | Accepted for design including Hermes compatibility; Phase 0/1 implementation QA open. |
 | Hybrid ML repairs | Sol initial independent QA, Owner R3 repair direction, local Git/seals and T3 | Original packages partial; R3 79cea34 and 45ede88 awaiting independent QA. Zero new trials and no outcome access. |
 | Remote execution routing | Owner direction and documentation commit aece0be | Existing entry policy now distinguishes Windows host from WSL/Linux work; no new document. |
+
+
+## 2026-12-09 — 17:54 (UTC+08) on-demand acceptance checkpoint
+
+| Decision / evidence | Authority / source | Disposition |
+|---|---|---|
+| Hermes Olympus cutover and Feishu G-H4 | Neon QA-RECEIPT-NEON-HERMES-OLYMPUS-CUTOVER-GH4-20261209 and service/version readback | Cutover, rollback readiness, ordinary message and live callback pass within scope. Post-start evidence closeout pending. G-H5 not verified; AI V3 inactive. |
+| ML-03B R3 45ede88 | Sol independent regression and local seal/T3 readback | ACCEPTED_OFFLINE; 104/104, empirical mode closed, no ML-03C authorization. |
+| ML-02B R4 70c6f04 | Owner scoped repair grant, Sol independent QA and local seal/T3 readback | PARTIAL_ACCEPTANCE / HOLD_BEFORE_OUTCOME; one P1 isolation issue remains. No new trial. |

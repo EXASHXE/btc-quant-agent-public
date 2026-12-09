@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-09 (UTC+08), 17:00 incremental reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-09 (UTC+08), 17:54 on-demand reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE; frozen UI e7df491; pre-integration production UI pin c84ca11. | Observe normal delivery and retain exact compatibility-delta QA scope; no visual redesign. |
 | RADAR-PERF-01 | 07fdf0f LIVE_ROLLOUT_COMPLETE / LIVE_CANARY_PASS after Neon ACCEPTED_OFFLINE and Owner authorization. 09:45 full plan PUBLISHED 5/5; exact checkpoint hit; post-scan cross-process hit and DB SHA parity verified. | Observe recurring cadence, journal_prepare_ms, checkpoint mode, memory and service result. Keep rollback backup. No additional tuning absent measured regression. |
-| Hermes Olympus G-H3 / G-H4 | Neon ACCEPTED_OFFLINE for compatibility probe; Owner authorized single-host upgrade and basic Feishu/QUANT callback verification. Isolated regressions logged; at readback the gateway was stopped and installed Hermes still v0.23.4. No completed cutover or callback receipt. | Verify final installed version, gateway recovery, source attestation and ordinary message / reserved callback ACK. Keep G-H5 AI activation separate. |
+| Hermes Olympus closeout | G-H3 cutover and G-H4 live Feishu accepted in scoped Neon QA; both services active on 2e0157d. Operator manifest still pre-start and package-level seal absent. | Reconcile the post-start manifest and closeout checksums without reopening G-H4. Keep G-H5 separate. |
 | AI Advisory V3 B02 / OPS-01 | Stage 3 live qualification not established. B01 automatic wiring is offline-accepted and default-off. | Plan separately authorized isolated provider/model, output quality, runtime isolation, same-card PATCH with ACK and revision reconciliation; observe actual cache/cost telemetry. |
 
 ## P1 — Hybrid ML data and research
@@ -22,8 +22,8 @@
 | ML-01 design | Sol accepted architecture offline; preregistration draft PARTIAL_ACCEPTANCE (M01-M04). | Assess candidate-pool independence, capacity, validation folds and model-specific metrics in ML-02A delta QA. |
 | ML-02A blind feasibility | a995ca38 base; Sol ACCEPTED_OFFLINE for the follow-up cross-block sensitivity, original 48h protocol unchanged. | Retain the sealed feasibility and sensitivity evidence; any empirical pilot remains a separate decision. |
 | ML-03A native opportunity discovery | R1.2 blocked; R1.2.1 input-integrity repair accepted in Sol's scoped ML-03B review. | Preserve the sealed preregistration lineage; no claim of real model performance. |
-| ML-02B empirical pilot | Initial 96a98e9 PARTIAL_ACCEPTANCE; HOLD_BEFORE_OUTCOME on ledger eligibility. R3 79cea34 T3 COMPLETED and seal verified; synthetic-only repair. | Sol exact-head QA; settle the governed ledger slot and preregistered comparator path before resuming any real pilot. R3 repair does not carry empirical authorization. |
-| ML-03B native implementation / ML-03C | 4628e83 PARTIAL_ACCEPTANCE; scoped blind feasibility accepted; R3 45ede88 sealed on disk, T3 still RUNNING at readback. No ML-03C authorization. | Reconcile terminal T3 record and obtain Sol exact-head QA; no empirical run or trial allocation. |
+| ML-02B empirical pilot | R4 70c6f04 PARTIAL_ACCEPTANCE / HOLD_BEFORE_OUTCOME; independent Sol found one P1 in synthetic ledger isolation. Trusted grant and canonical pilot slot are not provisioned. | Consider the targeted R5 repair only after separate Owner approval. Independently verify the fix and satisfy the grant, ledger and comparator prerequisites before any empirical execution. |
+| ML-03B native implementation / ML-03C | R3 45ede88 T3 COMPLETED and Sol ACCEPTED_OFFLINE (104/104 independently reproduced), with empirical mode closed. ML-03C NOT AUTHORIZED. | Preserve accepted scope. Validate grant-state and holdout-boundary handling before any future ML-03C; no run or trial allocation now. |
 | S2-F02 / orthogonal L1 | Prior scoped ab0a35e2 QA; 549d8353 PARTIAL_ACCEPTANCE/HOLD, VOL_COMP drop retained. | Reuse practical shared-reader fixes; any corrected feasibility is not independent fresh OOS. No repeat of Trial #32. |
 | Trial #32 provenance | Negative efficacy independently supported; original grant/signoff not found on disk. | Retain result, evidence caveat and M_global=32; reconcile existing records when available, not a new defensive task. |
 

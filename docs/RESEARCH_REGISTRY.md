@@ -220,3 +220,8 @@ Independent Sol QA blocked R1.2 because the input contract did not enforce the c
 ## 2026-12-09 — Hybrid ML scoped QA and pre-outcome holds
 
 Sol's initial ML-02B and ML-03B QA dispositions are PARTIAL_ACCEPTANCE. The ML-03B review accepted the scoped ML-03A Gate 2 integrity repair and blind feasibility, not economic efficacy. R3 repairs are sealed at 79cea34 and 45ede88, pending independent QA. ML-02B holds before outcome because eligibility and exact ledger admission remain unresolved; ML-03C is separately unauthorized. Neither used new trials, real outcomes, or Holdout. M_global=32 / DSR_INCREMENT=+13; registry eligibility unchanged.
+
+
+## 2026-12-09 — ML-03B offline acceptance and ML-02B R4 hold
+
+Sol independently accepted ML-03B 45ede88 offline (104/104 tests). This accepts scoped offline implementation, not ML-03C or strategy qualification. Sol marked ML-02B R4 70c6f04 PARTIAL_ACCEPTANCE / HOLD_BEFORE_OUTCOME with one P1 synthetic ledger isolation finding and unresolved real admission prerequisites. No empirical outcome, training or new trial was recorded in these repairs. M_global=32 / DSR_INCREMENT=+13; Holdout and registry eligibility unchanged.
