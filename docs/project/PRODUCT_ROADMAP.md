@@ -19,7 +19,7 @@
 
 ## 3. Current product priorities
 
-1. **V6.11 personal-use UI frozen and production route active.** Owner accepted real cards; frozen UI e7df491, current main c84ca11. Preserve established A1 surfaces and B2 grouped chart legend (UI option names, not the strategy B2). A production canary has provider ACK; routine delivery and authenticated callbacks still need evidence.
+1. **V6.11 deterministic UI accepted live:** preserve frozen e7df491 and the Owner-approved production scope at c84ca11. The Owner directed separate Radar performance and AI Advisory V3 work after the production card check; track routine delivery and exact-head engineering QA separately.
 2. **AI Advisory V3:** separate design and implementation lane, beginning at 8aad908. Native AI and original-card PATCH are disabled in current UI release; validate real verifier/AI-to-original-card path for OPS-01. Keep deterministic fallback and existing risk boundaries.
 3. Mobile terminal: concise KPI-first overview, five-symbol selector, market/inspection/opportunity/risk navigation, real price history and progressive disclosure. Avoid reopening frozen design absent concrete issue or Owner request.
 4. Continue Hybrid ML as principal research-development lane, now that UI is deployed and data foundation delivered. No new production promotion implied.

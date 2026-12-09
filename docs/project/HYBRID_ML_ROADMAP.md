@@ -1,6 +1,6 @@
 # QUANT — Hybrid ML Research and Data Roadmap V1
 
-**Owner direction:** 2026-12-08 (UTC+08); refreshed 2026-12-09 01:26. Data foundation and ML-01 design delivered; QA/authorization remain scoped as recorded below. V6.11 UI production route active; AI V3 separate. This roadmap is not an empirical result or a new trial grant.
+**Owner direction:** 2026-12-08 (UTC+08); refreshed 2026-12-09 09:00. V6.11 deterministic UI accepted live; AI V3 separate. DATA-04 R2 accepted offline; two outcome-blind research lanes explicitly authorized. This roadmap is not an empirical result or trial grant.
 
 ## 1. Objective and scientific scope
 
@@ -45,9 +45,10 @@ Use a compact versioned feature registry, causal definitions and fold-local tran
 | DATA-01 | Inventory legacy/local and official history | COMPLETE; final handoff inspected, replacement T3 thread completed |
 | DATA-02 R2 | Shared readers, row-wise availability, funding/OI semantics, causal joins and duplicate conflicts | COMPLETE 8daa587; reconcile exact QA; 49 Worker tests |
 | DATA-03 R2 | Backfill, independent time-grid audit, repaired gaps and active inventory | COMPLETE bff3d95; downstream cites ACCEPTED_OFFLINE, 27 tests |
-| DATA-04 R2 | Full causal v2 feature store, source integrity and streaming materialization | COMPLETE fc1db68, independent Sol QA pending |
-| ML-01 | Mechanism design and preregistration draft | COMPLETE, independent Sol QA pending |
-| ML-02A | Outcome-blind event pool/effective-block feasibility, using accepted data/feature pins | PROPOSED; requires QA closure and Owner authorization |
+| DATA-04 R2 | Full causal v2 feature store, source integrity and streaming materialization | fc1db68 ACCEPTED_OFFLINE by Sol; pinned input for the two research lanes. |
+| ML-01 | Mechanism design and preregistration draft | Architecture accepted offline; draft partial, M01-M04 tracked in ML-02A. |
+| ML-02A | Mechanism-driven blind feasibility, candidate pool and effective blocks | a995ca38 delivered after Owner authorization; Sol QA pending. |
+| ML-03A | Independent ML-native opportunity discovery; joint asset, market state, entry and exit design without relying on legacy rule signals | Owner-authorized design in progress per T3; no outcome reads or pilot authorization. |
 | ML-02B | One bounded empirical pilot, fixed comparators and exit/cost protocol | PROPOSED; separate Owner authorization after feasibility |
 | Forward capture | Lightweight observed public quote/derivatives collection | Optional parallel proposal; no activation implied |
 

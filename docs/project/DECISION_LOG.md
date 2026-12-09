@@ -221,3 +221,12 @@ Documentation sync only; does not grant new tasks, empirical trials, production 
 | Network | Dec 8 transport diagnostics, Owner node/reload observations; current T3 list success | Prior intermittent 7844 and ACP failures; exact routing causality not established. No new network changes in this sync. |
 
 Documentation only; no service, strategy, model or execution mutation.
+
+## 2026-12-09 — 09:00 (UTC+08) receipt reconciliation
+
+| Event | Evidence reference | Disposition |
+|---|---|---|
+| V6.11 UI production acceptance | Owner live card feedback; PKG-V611-HERMES-UI-LAUNCH-20261209 | OWNER_ACCEPTED_LIVE for deterministic UI; retain e7df491 freeze and c84ca11 production baseline. No AI or app-initiated PATCH acceptance. |
+| Radar and AI parallel work | Owner decision; PKG-V611-RADAR-PERF-01-20261209; AI worker handoff | Radar 07fdf0f staged, not activated; AI b90bf92 partial offline. Independent QA pending. |
+| DATA-04 R2 and ML-01 | Sol exact-head QA reports; DATA-04 R2 15/15 evidence seal | DATA-04 R2 fc1db68 ACCEPTED_OFFLINE; ML-01 architecture accepted, preregistration draft partial. |
+| ML-02A and ML-03A | Owner-authorized AGY-B staggered dispatch; T3 readback; PKG-V15-ML02A-BLIND-FEASIBILITY-20261209 | ML-02A delivered at a995ca38 for exact-head QA; ML-03A running at check. Both outcome-blind. ML-02B and Trial #33 not authorized. |

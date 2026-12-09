@@ -1,6 +1,6 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-09 (UTC+08), 01:26 evidence reconciliation. **Purpose:** compact startup context for new Controller and Worker conversations. For exact evidence, read PROJECT_STATE; for live work, read ACTIVE_QUEUE.
+**Snapshot:** 2026-12-09 (UTC+08), 09:00 evidence reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
@@ -13,8 +13,8 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 ## Current product and operations
 
 - Owner accepted V6.11 real-card UI and directed UI freeze, main integration and formal Hermes route. Frozen UI e7df491; release assembly 6dbb830; scanner compatibility delta c84ca11. Base independent ACCEPTED_OFFLINE is cited by release receipt; exact hotfix QA not established.
-- Production route active (Hermes sole ingress); OWNER_UI_CANARY_20261209.json records SENT/provider_ack=true, five valid facts and source age 61,742 ms. This is a canary, not proof of routine scheduled delivery or authenticated production callback/PATCH/AI. At sync, ingress and gateway active, Radar timer waiting, oneshot inactive with Result=success. OPS-01 remains open for native AI-to-original-card trace.
-- AI Advisory V3 design kickoff 8aad908, isolated worktree, not installed. UI frozen; avoid unrelated redesign. Reconcile CLIENT07 inherited coverage as needed, not a redundant project.
+- Production V6.11 deterministic UI is OWNER_ACCEPTED_LIVE on c84ca11 after a production send with provider ACK. Preserve frozen UI e7df491. This does not qualify AI, app-initiated original-card PATCH, routine delivery or the compatibility delta for independent QA.
+- Radar 07fdf0f is staged, not active, pending independent QA. AI V3 b90bf92 (code 6e338f2) is partial offline implementation: three manual entries, 78 tests reported, zero real model calls. Automatic event consumption and native AI-to-original-card verification remain open. OPS-01 is not closed.
 - Original DATA launches failed during the ACP/T3 transport incident; replacement tasks subsequently completed. T3 MCP thread list works at this checkpoint. Prior network rule reload correlated with intermittent T3 Connect failure; specific causality and durable fix remain unverified. TUN stays off; preserve current working network absent recurrence.
 
 ## Current research and engineering
@@ -31,8 +31,8 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 
 - DATA-01 inventory and DATA-02 R2 foundation delivered; replacement T3 threads completed. DATA-02 R2 8daa587 has correct ab0a35e2 ancestry per handoff, 49 Worker tests, manifest adapter, row-wise availability and duplicate conflict fixes. Do not reuse the failed original worktree.
 - DATA-03 R2 bff3d95 repaired the major timestamp gaps, published 44 logical entries in active inventory; its ACCEPTED_OFFLINE/27 tests are cited by DATA-04 R2 handoff. Exact QA receipt not re-opened here. Four SOL index 5m bars remain genuinely missing per backfill report.
-- DATA-04 R2 fc1db68 COMPLETE, pending independent Sol QA. Full v2 store: 1,119 partitions, 2,815,152 rows, 65 features, five symbols, five frames, 2021-12 through 2026-04 subject to listing dates. Manifest hash independently matched; Worker 64-test suite and full-store validation reported. Native DuckDB unavailable; PyArrow fallback verified in report.
-- ML-01 design COMPLETE, independent QA pending; proposed ML-PILOT-01 VOL_COMPRESSION_RELEASE_POOL_V1, not authorized. No ML-02A feasibility scan, labels, models, new trials or promotion authorized by this sync. Next reconcile exact QA for DATA04 R2 and ML01, then Owner decides a bounded feasibility step. See [Hybrid ML roadmap](HYBRID_ML_ROADMAP.md).
+- DATA-04 R2 fc1db68 is Sol ACCEPTED_OFFLINE. Full v2 store: 1,119 partitions, 2,815,152 feature rows, 65 features. This is a shared research input, not an efficacy result.
+- ML-01 design accepted offline, preregistration partial. Owner-authorized ML-02A feasibility a995ca38 delivered, independent QA pending; ML-03A native design was RUNNING at check. ML-02B and Trial #33 remain unauthorized. See [Hybrid ML roadmap](HYBRID_ML_ROADMAP.md).
 - Practical data/research first; no indiscriminate bulk AggTrades/full L2, enterprise defensive framework or unnecessary gates. Historical exposed windows remain development evidence.
 
 ## Non-negotiable invariants

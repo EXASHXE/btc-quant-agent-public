@@ -1,13 +1,14 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-09 (UTC+08), 01:26 evidence reconciliation. This is the sole live task queue. Closed work is summarized below; full evidence is in PROJECT_STATE and DECISION_LOG. A queue entry is not execution authorization.
+**As of:** 2026-12-09 (UTC+08), 09:00 evidence reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| V6.11 UI release | Owner accepted/froze e7df491; main c84ca11 installed and remote main matches. Production route active, subsequent canary SENT/provider ACK. | Preserve frozen UI; reconcile exact c84ca11 compatibility-delta QA and observe ordinary Radar delivery/authenticated callbacks. No broad redesign. |
-| AI Advisory V3 / OPS-01 | Design kickoff 8aad908 not installed; new-ingress AI and native PATCH disabled. No joined native AI-to-original-card ACK verified. | Continue separately authorized advisory design/implementation and independent QA; validate actual native AI, verifier and original-card update together. Deterministic canary is not AI success. |
+| V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE on c84ca11; frozen UI e7df491. | Observe regular Radar card delivery and retain exact compatibility-delta QA scope; no visual redesign. |
+| RADAR-PERF-01 | 07fdf0f sealed and staged, not activated; independent QA not run. | Review exact head and benchmark parity, then separately authorize and verify bounded rollout. |
+| AI Advisory V3 / OPS-01 | b90bf92 / 6e338f2 partial offline implementation; no live model calls, activation or independent QA. | Close automatic event consumer and validate actual Hermes result, verifier and original-card provider ACK on final head. Keep deterministic fallback and AI evidence separate. |
 
 ## P1 — Hybrid ML data and research
 
@@ -16,9 +17,11 @@
 | DATA-01 inventory | COMPLETE; final handoff and replacement T3 completion inspected. | Retain inventory and measured reuse constraints; no repeat dispatch. |
 | DATA-02 R2 foundation | 8daa587, COMPLETE; 49 Worker tests, 4/4 sealed files, corrected base per handoff. | Preserve existing exact-head QA if available; F01-F03 corrections and downstream F04/F05 scope documented. No duplicate implementation. |
 | DATA-03 R2 | bff3d95, COMPLETE; downstream handoff cites Sol ACCEPTED_OFFLINE (27/27 tests). Active and sealed inventory match; 44 logical entries. | Preserve repaired dataset and documented upstream gaps. Reconcile original QA receipt if needed; no repeat backfill. |
-| DATA-04 R2 | fc1db68, COMPLETE; full v2 store 1,119 partitions / 2,815,152 rows; 15/15 evidence seals, actual manifest hash matches; Worker 64 tests and full validation. | Independent Sol QA on exact head, source pin, representative causal joins/grid/gap behavior and materialized files; no blanket re-audit of accepted engine. |
-| ML-01 design | COMPLETE; 4/4 seals; proposed ML-PILOT-01 / VOL_COMPRESSION_RELEASE_POOL_V1, not authorized. | Sol independent review of mechanism independence, effective event blocks, cost/label assumptions and preregistration draft; reconcile v2 data coverage with design. |
-| ML-02A / ML-02B | PROPOSED, NOT AUTHORIZED. | After DATA04 and ML01 QA, Owner decides outcome-blind feasibility (ML-02A), then separately decides empirical pilot (ML-02B). No Trial #33 or outcome scan now. |
+| DATA-04 R2 | fc1db68 ACCEPTED_OFFLINE by Sol; 64/64 regressions and 1,119/1,119 feature hashes independently verified. | Reuse exact v2 store pin in both research lanes; account for field missingness in training designs; no repeat full audit. |
+| ML-01 design | Sol accepted architecture offline; preregistration draft PARTIAL_ACCEPTANCE (M01-M04). | Assess candidate-pool independence, capacity, validation folds and model-specific metrics in ML-02A delta QA. |
+| ML-02A blind feasibility | a995ca38 completed (T3 and sealed handoff); reported READY_FOR_OWNER_REVIEW, 13/13 sealed files. | Sol exact-head independent QA of feasibility and frozen draft. This is not an empirical result. |
+| ML-03A native opportunity discovery | T3 RUNNING at check; local outcome-blind design drafts present. | Await exact head, sealed handoff and independent review. Research design only. |
+| ML-02B empirical pilot | NOT AUTHORIZED / NOT DISPATCHED. | Only after independent feasibility QA and an exact separate Owner grant. No Trial #33. |
 | S2-F02 / orthogonal L1 | Prior scoped ab0a35e2 QA; 549d8353 PARTIAL_ACCEPTANCE/HOLD, VOL_COMP drop retained. | Reuse practical shared-reader fixes; any corrected feasibility is not independent fresh OOS. No repeat of Trial #32. |
 | Trial #32 provenance | Negative efficacy independently supported; original grant/signoff not found on disk. | Retain result, evidence caveat and M_global=32; reconcile existing records when available, not a new defensive task. |
 
