@@ -230,3 +230,16 @@ Documentation only; no service, strategy, model or execution mutation.
 | Radar and AI parallel work | Owner decision; PKG-V611-RADAR-PERF-01-20261209; AI worker handoff | Radar 07fdf0f staged, not activated; AI b90bf92 partial offline. Independent QA pending. |
 | DATA-04 R2 and ML-01 | Sol exact-head QA reports; DATA-04 R2 15/15 evidence seal | DATA-04 R2 fc1db68 ACCEPTED_OFFLINE; ML-01 architecture accepted, preregistration draft partial. |
 | ML-02A and ML-03A | Owner-authorized AGY-B staggered dispatch; T3 readback; PKG-V15-ML02A-BLIND-FEASIBILITY-20261209 | ML-02A delivered at a995ca38 for exact-head QA; ML-03A running at check. Both outcome-blind. ML-02B and Trial #33 not authorized. |
+
+
+## 2026-12-09 — 09:46 (UTC+08) RADAR-PERF-01 production rollout
+
+| Decision / evidence | Authority / source | Disposition |
+|---|---|---|
+| RADAR-PERF-01 exact candidate | QA-RECEIPT-NEON-V611-RADAR-PERF-01-20261209; candidate 07fdf0fb0b334762e757d3accc0504db624da1de; manifest SHA256 e909f8a4bbda390037ef9a76a7b80887df21aa4498738e440411c43ded6cf4de | Independent ACCEPTED_OFFLINE; no offline blockers. |
+| Production rollout | Explicit Owner approval in current project conversation; live evidence PKG-V611-RADAR-PERF-01-LIVE-ROLLOUT-20261209 | Four exact wheels and pinned runner installed; only release_manifest_sha256 migrated in the recurrence approval. Dedicated verifier credential loaded by Radar service; decision.sqlite normalized to 0600; canonical checkpoint seeded. Preflight and systemd unit verification PASS. |
+| First live full plan | 2026-12-09 09:45:15 CST; Radar service journal and post-scan verification | PUBLISHED five symbols; MULTI_HORIZON_COMPLETE; 48 attempts, 63 requests / 93 weight, zero retries; EXACT_CHECKPOINT_HIT; journal_prepare_ms=955; 59.566s CPU, 1.4 GiB peak RSS; service success. No eligible opportunity, no AI V3 call, no delivery. |
+| Post-write checkpoint | Separate systemd process with service-scoped credential | EXACT_CHECKPOINT_HIT in 558ms; five latest symbols verified; checkpoint SHA matches the full database bytes. |
+| Runtime and rollback | systemd state and sealed rollout evidence | Radar timer active/waiting; oneshot inactive/success; Hermes gateway and unified ingress active. Backup retained. Source main c84ca11 untouched. B2 frozen, HOLDOUT locked, S9 default-off, F2-B closed, TRADE_MODE disabled, M_global=32 unchanged. |
+
+The controlled offline benchmark (34.9619s baseline vs 0.8119s warm) measures the journal-reader hot path, not end-to-end Radar speed. Live full-plan evidence is recorded separately. AI Advisory V3 remains an independent workstream; no AI activation or OPS-01 closure is inferred.

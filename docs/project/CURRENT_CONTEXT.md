@@ -1,12 +1,12 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-09 (UTC+08), 09:00 evidence reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot:** 2026-12-09 (UTC+08), 09:46 production rollout reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
 QUANT is a personal, local, noncommercial quantitative decision-support system, not an autonomous trading bot. The four-package architecture is quant_transport, quant_core, quant_agent_bridge, and quant_research. Frozen B2 remains the deterministic production decision baseline; this is an engineering baseline, not proof of sustained Alpha.
 
-V6.11 UI is frozen at e7df491. Production route main c84ca117923b08ffbbbd7d4a3254e4206184cc72 is merged, pushed and installed per release receipt; local and remote main match. Hermes ingress and Radar timer active; a subsequent production canary records provider ACK. AI V3 and native original-card PATCH are separate, not enabled by this release.
+V6.11 UI is frozen at e7df491 and Owner-accepted live. Source main remains c84ca117923b08ffbbbd7d4a3254e4206184cc72 and is untouched; the installed Radar runtime is the separately QA-accepted candidate 07fdf0fb. Its production full-plan canary completed 09:45 with five symbols, PUBLISHED and exact checkpoint hit. Hermes ingress and Radar timer are active. AI V3 and native original-card PATCH remain separate and are not enabled.
 
 Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in. Intended timeframe stack: 1D background, 4H regime, 1H setup, 15m trigger, 5m/quote actionability.
 
@@ -14,7 +14,8 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 
 - Owner accepted V6.11 real-card UI and directed UI freeze, main integration and formal Hermes route. Frozen UI e7df491; release assembly 6dbb830; scanner compatibility delta c84ca11. Base independent ACCEPTED_OFFLINE is cited by release receipt; exact hotfix QA not established.
 - Production V6.11 deterministic UI is OWNER_ACCEPTED_LIVE on c84ca11 after a production send with provider ACK. Preserve frozen UI e7df491. This does not qualify AI, app-initiated original-card PATCH, routine delivery or the compatibility delta for independent QA.
-- Radar 07fdf0f is staged, not active, pending independent QA. AI V3 b90bf92 (code 6e338f2) is partial offline implementation: three manual entries, 78 tests reported, zero real model calls. Automatic event consumption and native AI-to-original-card verification remain open. OPS-01 is not closed.
+- RADAR-PERF-01 07fdf0f is LIVE in the production Radar runtime after Neon ACCEPTED_OFFLINE and Owner authorization. The 09:45 full plan published five latest cards; journal checkpoint exact-hit, preparation 955ms, 48 attempts, 63 requests / 93 weight, zero retries, 59.566s CPU and 1.4 GiB peak RSS. A fresh systemd process confirmed post-scan exact checkpoint hit in 558ms and DB SHA parity. Timer active; rollback backup retained. No strategy, UI, trade or AI V3 change.
+- AI V3 b90bf92 (code 6e338f2) remains a separate active implementation worktree with uncommitted Bridge/Relay/test modifications. No final candidate or new independent QA yet; no live V3 model calls or production activation. Automatic event consumption, model-quality evaluation and native AI-to-original-card verification remain open. OPS-01 is not closed.
 - Original DATA launches failed during the ACP/T3 transport incident; replacement tasks subsequently completed. T3 MCP thread list works at this checkpoint. Prior network rule reload correlated with intermittent T3 Connect failure; specific causality and durable fix remain unverified. TUN stays off; preserve current working network absent recurrence.
 
 ## Current research and engineering

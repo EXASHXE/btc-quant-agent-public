@@ -1,14 +1,14 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-09 (UTC+08), 09:00 evidence reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-09 (UTC+08), 09:46 production rollout reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE on c84ca11; frozen UI e7df491. | Observe regular Radar card delivery and retain exact compatibility-delta QA scope; no visual redesign. |
-| RADAR-PERF-01 | 07fdf0f sealed and staged, not activated; independent QA not run. | Review exact head and benchmark parity, then separately authorize and verify bounded rollout. |
-| AI Advisory V3 / OPS-01 | b90bf92 / 6e338f2 partial offline implementation; no live model calls, activation or independent QA. | Close automatic event consumer and validate actual Hermes result, verifier and original-card provider ACK on final head. Keep deterministic fallback and AI evidence separate. |
+| V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE; frozen UI e7df491; source main c84ca11 untouched. | Observe normal delivery and retain exact compatibility-delta QA scope; no visual redesign. |
+| RADAR-PERF-01 | 07fdf0f LIVE_ROLLOUT_COMPLETE / LIVE_CANARY_PASS after Neon ACCEPTED_OFFLINE and Owner authorization. 09:45 full plan PUBLISHED 5/5; exact checkpoint hit; post-scan cross-process hit and DB SHA parity verified. | Observe recurring cadence, journal_prepare_ms, checkpoint mode, memory and service result. Keep rollback backup. No additional tuning absent measured regression. |
+| AI Advisory V3 / OPS-01 | Worker implementation active in separate feat/v611-ai-advisory-v3 worktree; uncommitted Bridge/Relay/test modifications observed; no final candidate or new QA. No V3 live model calls or production activation. | Complete implementation, offline quality evaluation and sealed handoff; then independent Neon QA. Keep deterministic fallback and AI evidence separate. OPS-01 remains open until joined native AI/verifier/original-card provider ACK. |
 
 ## P1 — Hybrid ML data and research
 
