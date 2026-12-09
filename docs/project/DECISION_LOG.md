@@ -281,3 +281,13 @@ The controlled offline benchmark (34.9619s baseline vs 0.8119s warm) measures th
 | Hermes Olympus cutover and Feishu G-H4 | Neon QA-RECEIPT-NEON-HERMES-OLYMPUS-CUTOVER-GH4-20261209 and service/version readback | Cutover, rollback readiness, ordinary message and live callback pass within scope. Post-start evidence closeout pending. G-H5 not verified; AI V3 inactive. |
 | ML-03B R3 45ede88 | Sol independent regression and local seal/T3 readback | ACCEPTED_OFFLINE; 104/104, empirical mode closed, no ML-03C authorization. |
 | ML-02B R4 70c6f04 | Owner scoped repair grant, Sol independent QA and local seal/T3 readback | PARTIAL_ACCEPTANCE / HOLD_BEFORE_OUTCOME; one P1 isolation issue remains. No new trial. |
+
+## 2026-12-09 — 21:00 (UTC+08) scheduled reconciliation
+
+| Decision / evidence | Authority / source | Disposition |
+|---|---|---|
+| Olympus G-H3/G-H4 evidence closeout | Operator closeout and direct verification of 47 sealed files | Post-start manifest ACTIVE_POST_CUTOVER; existing scoped QA unchanged. G-H5 and original-card AI writeback not verified. |
+| Runtime Foundation Phase 0/1 and Runs pin | Batch A handoff and direct Git lineage | Merged into local engineering main 8430c6b; not a live migration. |
+| Runtime Foundation + Hermes Closure | Sol independent R2 receipt and Neon R3 sealed delivery | R2 f4b9a56 held; R3 656402d awaiting independent exact-head QA; no merge or release. |
+| ML-02B R5 and R6 | Sol independent R5 review and direct local Git/seals | R5 28ab09b9 partial; R6 75a6cbb awaiting independent QA. Preserve HOLD_BEFORE_OUTCOME and zero new trials. |
+| Windows Agent fallback | Owner routing update and published docs commit 629c65d | Existing entry policy describes Windows-to-WSL fallback; maintenance automation access scope unchanged. |

@@ -49,7 +49,7 @@ Use a compact versioned feature registry, causal definitions and fold-local tran
 | ML-01 | Mechanism design and preregistration draft | Architecture accepted offline; draft partial, M01-M04 tracked in ML-02A. |
 | ML-02A | Mechanism-driven blind feasibility, candidate pool and effective blocks | Sol ACCEPTED_OFFLINE for cross-block sensitivity; original protocol unchanged. No pilot authorization. |
 | ML-03A | Independent ML-native opportunity design and canonical Gate 2 protocol | R1.2 blocked; R1.2.1 input-integrity repair accepted within scoped Sol ML-03B review. No empirical result. |
-| ML-02B | One bounded empirical pilot with fixed preregistered comparators | R4 PARTIAL_ACCEPTANCE / HOLD_BEFORE_OUTCOME. One P1 isolation issue remains, with no trusted grant or eligible ledger slot provisioned. |
+| ML-02B | One bounded empirical pilot with fixed preregistered comparators | R5 PARTIAL_ACCEPTANCE; one P1 isolation issue. R6 75a6cbb delivered, pending independent QA. HOLD_BEFORE_OUTCOME; trusted grant and eligible ledger slot not provisioned. |
 | ML-03B / ML-03C | Native offline implementation and blind feasibility; later separately authorized empirical run | ML-03B R3 Sol ACCEPTED_OFFLINE. ML-03C NOT AUTHORIZED / NOT RUN; real execution remains closed. |
 | Forward capture | Lightweight observed public quote/derivatives collection | Optional parallel proposal; no activation implied |
 

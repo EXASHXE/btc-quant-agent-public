@@ -225,3 +225,7 @@ Sol's initial ML-02B and ML-03B QA dispositions are PARTIAL_ACCEPTANCE. The ML-0
 ## 2026-12-09 — ML-03B offline acceptance and ML-02B R4 hold
 
 Sol independently accepted ML-03B 45ede88 offline (104/104 tests). This accepts scoped offline implementation, not ML-03C or strategy qualification. Sol marked ML-02B R4 70c6f04 PARTIAL_ACCEPTANCE / HOLD_BEFORE_OUTCOME with one P1 synthetic ledger isolation finding and unresolved real admission prerequisites. No empirical outcome, training or new trial was recorded in these repairs. M_global=32 / DSR_INCREMENT=+13; Holdout and registry eligibility unchanged.
+
+## 2026-12-09 — ML-02B R5 review and R6 delivery
+
+Sol marked R5 28ab09b9 PARTIAL_ACCEPTANCE / HOLD_BEFORE_OUTCOME after finding one remaining synthetic ledger isolation issue. R6 75a6cbb is a sealed offline delivery (7/7) pending independent exact-head QA. This is not empirical admission or an efficacy result: trusted grant, eligible pilot slot and comparator readiness are separate. No Trial #33 or real outcome access was established; M_global=32, DSR_INCREMENT=+13, Holdout locked and registry eligibility unchanged.

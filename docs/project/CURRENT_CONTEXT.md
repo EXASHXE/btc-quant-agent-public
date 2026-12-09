@@ -1,12 +1,12 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-09 (UTC+08), 17:54 on-demand reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot:** 2026-12-09 (UTC+08), 21:00 scheduled reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
 QUANT is a personal, local, noncommercial quantitative decision-support system, not an autonomous trading bot. The four-package architecture is quant_transport, quant_core, quant_agent_bridge, and quant_research. Frozen B2 remains the deterministic production decision baseline; this is an engineering baseline, not proof of sustained Alpha.
 
-V6.11 UI is frozen at e7df491 and Owner-accepted live. Local engineering main 678199d contains independently accepted Radar + AI V3 integration 658b6de. Hermes v1.0.0 Olympus (2e0157d) is installed; Hermes and Feishu unified ingress are active. The separately released Radar runtime remains 07fdf0fb. AI V3 and native original-card PATCH remain inactive.
+V6.11 UI is frozen at e7df491 and Owner-accepted live. Local engineering main 8430c6b includes the accepted Radar + AI V3 integration 658b6de, Runtime Foundation Phase 0/1, and the Olympus Runs source pin; this is not a new production release. Hermes v1.0.0 Olympus (2e0157d) is installed; Hermes and Feishu unified ingress are active. The separately released Radar runtime remains 07fdf0fb. AI V3 and native original-card PATCH remain inactive.
 
 Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in. Intended timeframe stack: 1D background, 4H regime, 1H setup, 15m trigger, 5m/quote actionability.
 
@@ -15,7 +15,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - Owner accepted V6.11 real-card UI and directed UI freeze, main integration and formal Hermes route. Frozen UI e7df491; release assembly 6dbb830; scanner compatibility delta c84ca11. Base independent ACCEPTED_OFFLINE is cited by release receipt; exact hotfix QA not established.
 - Production V6.11 deterministic UI is OWNER_ACCEPTED_LIVE on c84ca11 after a production send with provider ACK. Preserve frozen UI e7df491. This does not qualify AI, app-initiated original-card PATCH, routine delivery or the compatibility delta for independent QA.
 - RADAR-PERF-01 07fdf0f is LIVE in the production Radar runtime after Neon ACCEPTED_OFFLINE and Owner authorization. The 09:45 full plan published five latest cards; journal checkpoint exact-hit, preparation 955ms, 48 attempts, 63 requests / 93 weight, zero retries, 59.566s CPU and 1.4 GiB peak RSS. A fresh systemd process confirmed post-scan exact checkpoint hit in 558ms and DB SHA parity. Timer active; rollback backup retained. No strategy, UI, trade or AI V3 change.
-- Neon scoped QA accepted the Olympus cutover, rollback readiness, and G-H4 live Feishu ordinary message and QUANT card callback. G-H5 live AI and the original-card update path remain unverified; AI V3 is inactive. B02 and OPS-01 remain open.
+- Neon scoped QA accepted the Olympus cutover, rollback readiness, and G-H4 live Feishu ordinary message and QUANT card callback. The post-cutover manifest is active and 47/47 closeout checksums passed. G-H5 live AI and the original-card update path remain unverified; AI V3 is inactive. B02 and OPS-01 remain open.
 - Original DATA launches failed during the ACP/T3 transport incident; replacement tasks subsequently completed. T3 MCP thread list works at this checkpoint. Prior network rule reload correlated with intermittent T3 Connect failure; specific causality and durable fix remain unverified. TUN stays off; preserve current working network absent recurrence.
 
 ## Current research and engineering
@@ -33,12 +33,12 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - DATA-01 inventory and DATA-02 R2 foundation delivered; replacement T3 threads completed. DATA-02 R2 8daa587 has correct ab0a35e2 ancestry per handoff, 49 Worker tests, manifest adapter, row-wise availability and duplicate conflict fixes. Do not reuse the failed original worktree.
 - DATA-03 R2 bff3d95 repaired the major timestamp gaps, published 44 logical entries in active inventory; its ACCEPTED_OFFLINE/27 tests are cited by DATA-04 R2 handoff. Exact QA receipt not re-opened here. Four SOL index 5m bars remain genuinely missing per backfill report.
 - DATA-04 R2 fc1db68 is Sol ACCEPTED_OFFLINE. Full v2 store: 1,119 partitions, 2,815,152 feature rows, 65 features. This is a shared research input, not an efficacy result.
-- ML-03B R3 45ede88 is Sol ACCEPTED_OFFLINE; empirical execution remains closed and ML-03C is not authorized. ML-02B R4 70c6f04 is PARTIAL_ACCEPTANCE / HOLD_BEFORE_OUTCOME with one P1 isolation finding and no provisioned trusted grant or pilot ledger slot. No new trial or real outcome read.
+- ML-03B R3 45ede88 is Sol ACCEPTED_OFFLINE; empirical execution remains closed and ML-03C is not authorized. ML-02B R5 28ab09b9 remains PARTIAL_ACCEPTANCE with one P1; R6 75a6cbb is delivered, not independently accepted. HOLD_BEFORE_OUTCOME remains in effect. No new trial or real outcome read.
 - Practical data/research first; no indiscriminate bulk AggTrades/full L2, enterprise defensive framework or unnecessary gates. Historical exposed windows remain development evidence.
 
 ## Runtime foundation
 
-- Phase 0/1 remains offline-delivered at 1f7a457 (handoff 64cf28d), with independent implementation QA pending. Neon accepted the V1.2 design direction integrating Hermes compatibility into Runtime Foundation; Phase 2 wiring and portability remain separate from the current upgrade.
+- Phase 0/1 and the Olympus Runs source pin are merged into local main 8430c6b; the Batch A handoff cites offline QA. The separate Runtime/Hermes Closure R3 656402d is delivered, not independently accepted or merged. No production RuntimePaths migration or unified release-tool activation.
 - Hybrid ML remains independent on the pinned v2 feature store. Coordinate only shared interfaces; do not rebase research onto an unaccepted runtime candidate.
 
 ## Non-negotiable invariants
