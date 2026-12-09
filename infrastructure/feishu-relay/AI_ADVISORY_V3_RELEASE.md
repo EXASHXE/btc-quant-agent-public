@@ -1,65 +1,48 @@
-# AI Advisory V3 candidate integration and rollback
+# QUANT AI Advisory V3 — staged release and rollback guide
 
-Status: PARTIAL_IMPLEMENTED_OFFLINE. Not authorized or ready for activation.
-Production base c84ca117923b08ffbbbd7d4a3254e4206184cc72; kickoff
-8aad90872212425bd65a8cafa174d5ec05d389d3. Frozen UI e7df491.
-The example is a configuration fragment catalog, not a runnable unified config.
+Lifecycle: offline candidate only. This document is not an activation approval.
 
-## Offline deployment preparation
+## Configuration
 
-1. Verify the exact reviewed source SHA and evidence SHA256SUMS. Integrate only
-   after the independent reviewer has accepted the delta and Owner has
-   authorized integration with RADAR-PERF-01. Do not overwrite its work.
-2. Build/stage the bridge and relay in a separate installation; copy the
-   versioned quant-advisory skill directory and all references as an immutable
-   asset. Pin its path and verify its content digest. Do not edit live config.
-3. Retain existing unified production config and pairing; advisory and
-   card_update remain {"enabled":false}. Existing deterministic delivery,
-   callback navigation, public-only mode and disabled trade routes must pass.
-4. In a separately approved environment, verify actual provider/model names
-   against the installed native Runs backend without speculative model IDs.
-   Verify no private memory/tools/retrieval and session isolation at provider
-   runtime. The application instructions are not a hard sandbox guarantee.
-   Verify provider billing/session token controls before any spend.
-5. Only with separate Owner authorization and closed remaining gaps, select
-   the example's advisory fragment, replace every placeholder with validated
-   operator values and put it under environments.production.advisory. The V3
-   config uses the existing policy and dedicated client05_reviews_v3.sqlite.
-   Use one active advisory configuration; do not run legacy and V3 on the same
-   budget concurrently. Daily cap shown is a proposed starting cap, not approval.
-6. PATCH must remain disabled until separately accepted. Enabling requires
-   approved Feishu config and exact SHA256, native card update permission,
-   matching app and original chat, verified provider-ACKed anchor and approval.
-   Market/inspection revisions are tracked in the review ledger; candidate
-   revisions use the existing CardUpdateOutbox. Never blindly replay ambiguous
-   writes. Test real ACK and reconciled revisions separately.
-7. Observe public-history cache producer and consumers: V3 selects a scoped
-   workspace cache; baseline deterministic route retains its existing path.
-   Confirm freshness and missingness before judging advisory quality.
+The example at advisory-v3.example.json is the canonical shape. Keep automatic review disabled until a separate Owner authorization explicitly approves the provider, budget, runtime isolation and staging verification.
+
+Required V3 fields:
+- skill_directory: approved absolute directory containing the versioned quant-advisory skill and all references.
+- daily_call_cap: shared daily cap for manual and automatic V3 provider invocations.
+- tiers: FAST and STRONG input/output/time ceilings and timeouts.
+- cooldown_seconds: shared per-symbol automatic cooldown (manual explicit intent can override while updating the shared cooldown record).
+- auto.enabled: false by default.
+- auto.poll_interval_seconds: 15 by default; bounded to 5–300 seconds.
+- auto.periodic_enabled / auto.material_enabled: independent trigger controls.
+
+Provider and model identifiers are read from the existing configured provider/model policy. Do not add guessed model names or credentials to this example.
+
+## Staged deployment sequence (not performed)
+
+1. Reconcile the public-history path with the concurrent Radar integration and independently review the final candidate.
+2. Confirm provider availability, allowed model identifiers, runtime sandbox/isolation, skill directory permissions, request/response limits and the approved spend cap in an isolated staging environment.
+3. Deploy through the normal approved release pipeline with automatic review still disabled.
+4. Verify deterministic card delivery remains independent of AI availability.
+5. Verify manual V3 request admission, durable job recovery, output verification, original-card PATCH, provider ACK and revision reconciliation on MARKET, INSPECTION and CANDIDATE surfaces using test/staging messages.
+6. Obtain a separate Owner activation authorization before enabling any live provider invocation or automatic review.
+7. If automatic review is approved, enable auto.enabled only after the above checks. Start with the bounded poll interval and approved shared daily cap/cooldown; monitor invocation counts, timeouts, stale skips, verifier failures and delivery reconciliation.
+
+No production deployment, provider call, live PATCH, ACK or automatic activation was executed by the Stage 1/2 worker.
 
 ## Rollback
 
-Disable new advisory admissions and card updates by restoring the approved
-baseline configuration; drain or explicitly cancel queued work with no new
-provider attempts. Reconcile CLAIMED/AMBIGUOUS writes independently before
-resuming writes; unknown outcomes are not automatic retry authorization.
-Retain V3 ledger and evidence read-only. Stop candidate process; restore
-previous reviewed package/config and restart baseline through Owner-approved
-procedure. Legacy ledger remains separate; do not attempt schema downgrade or
-copy pending V3 jobs into it. Reconfirm deterministic send/navigation, original
-message state, absence of AI calls, TRADE_MODE=DISABLED and layer2 off.
-No procedure in this file was applied to production.
+1. Disable auto.enabled and restart/reload only through the approved operational process.
+2. Disable the V3 route or restore the previously approved gateway configuration/code revision if V3 itself must be rolled back.
+3. Preserve the additive V3 review tables and watermark for audit/recovery; do not delete or rewrite the shared CLIENT05 ledger during rollback.
+4. Confirm the deterministic V6.11 card path is healthy and AI requests are no longer admitted.
+5. Record the exact rollback revision and verify the live route has returned to the pre-V3 behavior.
 
-## Remaining integration dependencies
+The schema changes are additive. Do not roll back by modifying Core journal integrity, quant_transport, Radar scheduler/collector, Frozen B2, HOLDOUT, S9, F2-B or TRADE_MODE.
 
-Automatic material-event/periodic producer and durable watermark/system
-principal adapter not connected. No fabricated user-origin callback should
-substitute for system authorization. Reuse existing event bus/summary delivery
-hooks after coordination; no Core or Radar hot path changes in this delta.
-Implement budget/cooldown/dedup across automated and manual requests; verify
-rollback budget continuity across ledger namespaces. Real availability, model
-timeouts and provider ACK require authorized environment testing. The verifier
-checks references and lexical/numerical constraints, not general semantic
-entailment of every Chinese claim. Evidence pack volume behavior is 4H OHLCV
-proxy, not true orderflow; deeper volume, relative strength and approved
-historical knowledge coverage remain to be assessed. Cross-family QA required.
+## Known integration dependencies and release blockers
+
+- Radar integration must reconcile public_history_4h.json path ownership before combined release.
+- Genuine provider/model availability and runtime isolation have not been established.
+- Genuine provider output quality has not been scored.
+- Live Feishu original-card PATCH/provider ACK and revision reconciliation have not been run.
+- Independent QA of the Stage 1/2 delta and separate Owner activation authorization are required.
