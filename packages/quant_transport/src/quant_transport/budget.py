@@ -50,6 +50,24 @@ def encode(data):
     return json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def source_lineage(db, origin, legacy_path):
+    """Read the persisted logical lineage; unseeded legacy stores keep their old identity."""
+    row = db.execute("SELECT value FROM settings WHERE key=?", ("source_lineage:" + origin,)).fetchone()
+    if row is None:
+        return sha256(encode([origin, str(Path(legacy_path).absolute())]).encode()).hexdigest()
+    value = json.loads(row[0])
+    require(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value), "SOURCE_LINEAGE_INVALID")
+    return value
+
+
+def bind_source_lineage(db, origin, lineage):
+    """Insert once; an existing identity must agree and is never overwritten."""
+    require(isinstance(lineage, str) and re.fullmatch(r"[0-9a-f]{64}", lineage), "SOURCE_LINEAGE_INVALID")
+    key = "source_lineage:" + origin
+    db.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO NOTHING", (key, encode(lineage)))
+    require(source_lineage(db, origin, "/") == lineage, "SOURCE_LINEAGE_CONFLICT")
+
+
 def boot_id():
     return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
@@ -172,6 +190,14 @@ class BudgetLedger:
                     "COLD_START_HEADROOM_EXCEEDS_BOOTSTRAP",
                     "headroom_weight must be <= 62 until exchangeInfo initializes venue_limits",
                 )
+            key = "source_lineage:" + origin
+            if not db.execute("SELECT 1 FROM settings WHERE key=?", (key,)).fetchone():
+                existing = db.execute("SELECT 1 FROM runs WHERE origin=? LIMIT 1", (origin,)).fetchone()
+                lineage = (source_lineage(db, origin, self.path) if existing else
+                           sha256(encode(["QUANT_SOURCE_LINEAGE_V1", origin, scope.run_id]).encode()).hexdigest())
+                bind_source_lineage(db, origin, lineage)
+            else:
+                source_lineage(db, origin, self.path)  # Validate the persisted identity.
             # The caller serializes scans with an OS lock. An earlier unfinished
             # run keeps its spent identity but never resumes.
             db.execute("UPDATE runs SET state='ABANDONED', issue='PROCESS_INTERRUPTED' WHERE state IN ('CLAIMED','PUBLISH_PENDING')")

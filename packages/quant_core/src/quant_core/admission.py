@@ -8,7 +8,7 @@ from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 
-from quant_transport.budget import APP_ID
+from quant_transport.budget import APP_ID, BudgetLedger, bind_source_lineage, source_lineage
 from quant_transport.clock import Sample, TIMING_MODEL, check_elapsed
 from quant_transport.http_entity import json_body
 from quant_transport.routes import (
@@ -402,6 +402,33 @@ def admit_bar(candle: Candle, row_sha: str, receipt: Receipt, visible_ms: int, p
     )
 
 
+def seed_relocated_lineage(evidence_path, decision_path, *, legacy_path, origin):
+    """Bind a relocated legacy ledger to its verified, unchanged decision history.
+
+    Caller must quiesce writers and hold both scan locks. No historical row is rewritten.
+    """
+    from .reader import CoreJournalReader
+
+    evidence_path, decision_path = Path(evidence_path), Path(decision_path)
+    require(evidence_path.is_file() and decision_path.is_file(), "LINEAGE_MIGRATION_STORE_MISSING")
+    expected = digest([origin, str(Path(legacy_path).absolute())])
+    cards = CoreJournalReader(decision_path).cards()
+    receipts = [card["evaluation_receipt"] for card in cards if card.get("evaluation_receipt") is not None]
+    require(bool(receipts) and all(r["source_origin"] == origin and r["source_lineage"] == expected
+                                  for r in receipts), "LINEAGE_MIGRATION_HISTORY_CONFLICT")
+    ledger = BudgetLedger(evidence_path)
+    with ledger.connection(write=True) as db:
+        require(not db.execute("SELECT 1 FROM runs WHERE origin<>? LIMIT 1", (origin,)).fetchone(),
+                "LINEAGE_MIGRATION_ORIGIN_CONFLICT")
+        for r in receipts:
+            row = db.execute("SELECT p.sha256,r.origin,r.state FROM publications p JOIN runs r ON r.id=p.scan "
+                             "WHERE p.scan=?", (r["source_scan_id"],)).fetchone()
+            require(row and tuple(row) == (r["source_publication_sha256"], origin, "COMPLETE"),
+                    "LINEAGE_MIGRATION_PUBLICATION_CONFLICT")
+        bind_source_lineage(db, origin, expected)
+    return {"source_lineage": expected, "verified_cards": len(receipts)}
+
+
 class CausalAdapter:
     def __init__(self, path, *, lineage_origin=None):
         self.path = Path(path).absolute()
@@ -504,7 +531,7 @@ class CausalAdapter:
             "schema": RECEIPT, "adapter": ADAPTER, "source_origin": origin, "source_lane": lane,
             "source_scan_id": row["scan"], "source_publication_sha256": row["sha256"],
             "source_published_venue_ms": visible, "bar_cutoff_venue_ms": cutoff,
-            "source_lineage": digest([origin, str(self.path)]),
+            "source_lineage": source_lineage(db, origin, self.path),
             "raw_receipts": deepcopy(publication["receipts"]) if verified is not None else publication["receipts"],
             "warnings": [QA, "NOT_GENUINE_MARKET"] if lane == QA else [],
         }

@@ -120,6 +120,11 @@ def build(bundle, engineering, builder):
         for base in (radar, ingress):
             root = "packages/quant_core/src/quant_core/radar_runtime.py"
             (base / root).write_text(read(engineering, root))
+            for lineage_path in ("packages/quant_core/src/quant_core/admission.py",
+                                 "packages/quant_transport/src/quant_transport/budget.py"):
+                if read(RADAR, lineage_path) != read(INGRESS, lineage_path):
+                    raise ValueError("Production lineage source pins diverged")
+                (base / lineage_path).write_text(read(engineering, lineage_path))
             # Both installed CLI entrypoints must inherit the runtime binding,
             # without importing the candidate's unrelated business changes.
             cli_path = "packages/quant_core/src/quant_core/cli.py"

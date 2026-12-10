@@ -74,3 +74,59 @@ def test_port_evaluates_b2_market_and_keeps_candle_revisions_causal(tmp_path):
     assert new_bar.source["previous_revision_sha256"] == old_bar.source["source_row_sha256"]
     assert new_bar.source["previous_receipt_id"] == old_bar.source["receipt_id"]
     assert adapter.read("BTCUSDT", as_of_ms=first["as_of_ms"]) == old_market
+
+
+def test_relocated_legacy_lineage_preserves_history_and_publishes(tmp_path):
+    import sqlite3
+    import pytest
+    from quant_core.admission import seed_relocated_lineage
+    from quant_core.model import digest
+    from quant_core.reader import CoreJournalReader
+    from quant_transport.routes import SourceBlocked
+
+    original = fresh_dir(tmp_path, "old")
+    evidence = original / "market_evidence.sqlite"
+    clock = FixtureClock()
+    ledger = BudgetLedger(evidence, clock=clock, boot="test")
+    first = collect(ledger, offline_scope("S3_PLAN_A", clock), FixtureTransport(clock), origin=ORIGIN_FIXTURE)
+    # Reproduce a pre-lineage-release store before its first card.
+    with ledger.connection(write=True) as db:
+        db.execute("DELETE FROM settings WHERE key=?", ("source_lineage:" + ORIGIN_FIXTURE,))
+    before = evaluate(original, first["scan"])
+    old_id = digest([ORIGIN_FIXTURE, str(evidence)])
+    assert all(c["evaluation_receipt"]["source_lineage"] == old_id for c in before)
+    moved = tmp_path / "relocated"
+    original.rename(moved)
+    new_evidence = moved / evidence.name
+    decision = moved / "decision.sqlite"
+    reader = CoreJournalReader(decision)
+    prefix = reader.cards()
+    with pytest.raises(SourceBlocked, match="LINEAGE_MIGRATION_HISTORY_CONFLICT"):
+        seed_relocated_lineage(new_evidence, decision, legacy_path=tmp_path / "wrong", origin=ORIGIN_FIXTURE)
+    receipt = seed_relocated_lineage(new_evidence, decision, legacy_path=evidence, origin=ORIGIN_FIXTURE)
+    assert receipt == {"source_lineage": old_id, "verified_cards": len(before)}
+    assert seed_relocated_lineage(new_evidence, decision, legacy_path=evidence, origin=ORIGIN_FIXTURE) == receipt
+    assert reader.cards() == prefix
+    clock.advance(300_000)
+    second = collect(BudgetLedger(new_evidence, clock=clock, boot="test"),
+                     offline_scope("S3_PLAN_A", clock), FixtureTransport(clock), origin=ORIGIN_FIXTURE)
+    after = evaluate(moved, second["scan"])
+    assert all(c["evaluation_receipt"]["source_lineage"] == old_id for c in after)
+    verified = CoreJournalReader(decision).cards()
+    assert len(verified) == len(before) + len(after)
+    assert all(c in verified for c in prefix)
+    with sqlite3.connect(new_evidence) as db:
+        assert json.loads(db.execute("SELECT value FROM settings WHERE key=?",
+                                    ("source_lineage:" + ORIGIN_FIXTURE,)).fetchone()[0]) == old_id
+
+
+def test_new_store_lineage_is_stable_across_relocation(tmp_path):
+    original = fresh_dir(tmp_path, "fresh")
+    path = original / "market_evidence.sqlite"
+    clock = FixtureClock()
+    first = collect(BudgetLedger(path, clock=clock, boot="test"), offline_scope("S3_PLAN_A", clock),
+                    FixtureTransport(clock), origin=ORIGIN_FIXTURE)
+    expected = CausalAdapter(path).read("BTCUSDT", scan=first["scan"]).source["source_lineage"]
+    moved = tmp_path / "moved"
+    original.rename(moved)
+    assert CausalAdapter(moved / path.name).read("BTCUSDT", scan=first["scan"]).source["source_lineage"] == expected
