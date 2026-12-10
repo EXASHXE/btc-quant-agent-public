@@ -10,7 +10,9 @@ QUANT is personal, local, noncommercial quantitative decision support, not auton
 
 ## 2. Startup reading
 
-For each new conversation, read:
+Load **Desktop Commander Remote MCP** and **T3 Code MCP** at startup. Verify through read-only device/project lists; report each as READY/UNAVAILABLE.
+
+Read:
 1. AGENTS.md and docs/INDEX.md.
 2. docs/project/CURRENT_CONTEXT.md and docs/project/ACTIVE_QUEUE.md.
 3. This role bootstrap and ROLE_AND_DELIVERABLE_CONTRACT.
