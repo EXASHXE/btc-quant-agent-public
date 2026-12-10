@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-10 (UTC+08), 17:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-10 (UTC+08), 19:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
@@ -9,7 +9,7 @@
 | V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE; frozen UI e7df491; pre-integration production UI pin c84ca11. | Observe normal delivery and retain exact compatibility-delta QA scope; no visual redesign. |
 | RADAR-PERF-01 | 07fdf0f LIVE_ROLLOUT_COMPLETE / LIVE_CANARY_PASS after Neon ACCEPTED_OFFLINE and Owner authorization. 09:45 full plan PUBLISHED 5/5; exact checkpoint hit; post-scan cross-process hit and DB SHA parity verified. | Observe recurring cadence, journal_prepare_ms, checkpoint mode, memory and service result. Keep rollback backup. No additional tuning absent measured regression. |
 | Hermes Olympus closeout | G-H3 cutover and G-H4 live Feishu accepted in scoped Neon QA. Post-start manifest ACTIVE_POST_CUTOVER and 47/47 package checksums verified. | Closed within this scope; observe service health and track G-H5 separately. |
-| AI Advisory V3 B02 / OPS-01 | Sol G-H5 PARTIAL_ACCEPTANCE / BLOCKED on a72cd7c. Production deployment and auto triggers verified; 0 VERIFIED outputs, no original-card ACK. | R1.1 415b87c is Neon ACCEPTED_OFFLINE. NB-02 read-only ingress access verified; R1.2 207dd4f delivered on a candidate branch, independent exact-head QA pending. NB-03 model canaries passed 4/4; the Owner-authorized T3 Sandbox task is running. Require same-card PATCH ACK and revision reconciliation; this does not activate production writeback. |
+| AI Advisory V3 B02 / OPS-01 | Sol G-H5 PARTIAL_ACCEPTANCE / BLOCKED on a72cd7c. Production deployment and auto triggers verified; 0 VERIFIED outputs, no original-card ACK. | R1.1 415b87c is Neon ACCEPTED_OFFLINE. NB-02 read-only ingress access verified; R1.2 207dd4f delivered on a candidate branch, independent exact-head QA pending. NB-03 Sandbox d150377 is OWNER_ACCEPTED_LIVE after a real same-card PATCH ACK and revision reconciliation. Obtain Neon exact-head QA before environment closeout. Production native publication and automatic writeback remain separate. |
 
 ## P1 — Hybrid ML data and research
 
@@ -41,6 +41,7 @@ T3 list directly confirms original DATA-01/02 launches FAILED and replacement in
 
 | Lane | Current state | Next valid action |
 |---|---|---|
+| Runtime environment closeout | Owner requested stable, version-independent runtime paths and data-preserving reinstall after Neon QA. No migration or lifecycle implementation verified. | Preserve evidence and existing local data; verify relocatable runtime and reinstall against retained data before claiming completion. |
 | Global Refactoring R2 | PROPOSED; Controller reviewed overlap on a72cd7c. No execution branch or dispatch verified. | Finish the scoped G-H5/Runtime production verification before changing the overlapping Bridge and Runtime paths. If separately authorized, pin the then-current main and use one worktree and integrated candidate. |
 | Existing trial evidence review | Read-only diagnosis and append-only clarification can proceed independently. | Keep Trial #33/#34 results intact. Defer new strategy code on shared interfaces and new trials until interfaces are stable and separately authorized. |
 

@@ -1,6 +1,6 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-10 (UTC+08), 17:00 scheduled reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot:** 2026-12-10 (UTC+08), 19:00 scheduled reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
@@ -15,7 +15,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - Owner accepted V6.11 real-card UI and directed UI freeze, main integration and formal Hermes route. Frozen UI e7df491; release assembly 6dbb830; scanner compatibility delta c84ca11. Base independent ACCEPTED_OFFLINE is cited by release receipt; exact hotfix QA not established.
 - Production V6.11 deterministic UI is OWNER_ACCEPTED_LIVE on c84ca11 after a production send with provider ACK. Preserve frozen UI e7df491. This does not qualify AI, app-initiated original-card PATCH, routine delivery or the compatibility delta for independent QA.
 - RADAR-PERF-01 07fdf0f is LIVE in the production Radar runtime after Neon ACCEPTED_OFFLINE and Owner authorization. The 09:45 full plan published five latest cards; journal checkpoint exact-hit, preparation 955ms, 48 attempts, 63 requests / 93 weight, zero retries, 59.566s CPU and 1.4 GiB peak RSS. A fresh systemd process confirmed post-scan exact checkpoint hit in 558ms and DB SHA parity. Timer active; rollback backup retained. No strategy, UI, trade or AI V3 change.
-- Olympus cutover and G-H4 passed within the scoped Neon review; 47/47 closeout checksums verified. G-H5 independent Sol QA found automatic triggers active but 0 verified outputs and 0 original-card PATCH acknowledgments. B02 and OPS-01 stay open. Neon accepted R1.1 415b87c offline. NB-02 live ingress read-only access was verified; R1.2 207dd4f is a separate undeployed candidate. Four Skill 3.0.1 model canaries passed. An Owner-authorized Sandbox task is running; original-card PATCH, provider ACK and revision reconciliation are not yet verified.
+- Olympus cutover and G-H4 passed within the scoped Neon review; 47/47 closeout checksums verified. G-H5 independent Sol QA found automatic triggers active but 0 verified outputs and 0 original-card PATCH acknowledgments. B02 and OPS-01 stay open. Neon accepted R1.1 415b87c offline. NB-02 live ingress read-only access was verified; R1.2 207dd4f is a separate undeployed candidate. Four Skill 3.0.1 model canaries passed. NB-03 Sandbox d150377 is OWNER_ACCEPTED_LIVE after real AI and same-card PATCH with a provider ACK; Neon exact-head QA and production native publication/writeback remain unverified.
 - Original DATA launches failed during the ACP/T3 transport incident; replacement tasks subsequently completed. T3 MCP thread list works at this checkpoint. Prior network rule reload correlated with intermittent T3 Connect failure; specific causality and durable fix remain unverified. TUN stays off; preserve current working network absent recurrence.
 
 ## Current research and engineering

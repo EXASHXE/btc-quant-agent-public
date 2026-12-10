@@ -1,6 +1,6 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-10 (UTC+08), 17:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
+**Status date:** 2026-12-10 (UTC+08), 19:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
 
 ## 1. Product and production baseline
 
@@ -127,11 +127,11 @@ Neon QA-NEON-GH5-R1_1-20261210 accepted exact head 415b87c offline, closing B-01
 
 For NB-02, the closure report verifies read-only Hermes evidence access in the live ingress service after a controlled ingress restart. This closes the mount prerequisite, not adoption of the new application reader. R1.2 207dd4f was verified on its candidate branch locally and remotely; its regression summary reports 2,113/2,125 passed and the same 12 baseline failures. Independent QA of R1.2 is not yet established; it is not merged or deployed. Engineering main remains a72cd7c.
 
-For NB-03, the model canary summary records four successful Skill 3.0.1 runs with verified execution evidence. The Owner separately authorized a private Sandbox end-to-end test only. The T3 task is running with Codex Sol requested; the executed model is not yet attested. Same-card PATCH, provider acknowledgment and revision reconciliation have not been verified. Production writeback remains off in the checked evidence.
+For NB-03, the model canary summary records four successful Skill 3.0.1 runs with verified execution evidence. The Owner separately authorized a private Sandbox end-to-end test only. The earlier T3 task ended interrupted; its earlier runs do not supply final acceptance. Sol WEB performed the final Sandbox test directly. The Owner accepted the UI and functional test at d150377. The evidence hash matched the handoff; it records five real market contexts and a READY Sandbox publication, verified model identity and isolation, one primary model call (15.302 s), the same original Feishu card, one PATCH receipt (HTTP 200, provider code 0), and revision 1 to 2 with navigation later reaching revision 4. The evidence records temporary routing removed and production ingress restored. This is OWNER_ACCEPTED_LIVE for the Sandbox only, not an independent Neon receipt, repeat-delivery idempotency proof, production native publication, or production G-H5 acceptance. Engineering main remains a72cd7c.
 
 ### Global Refactoring R2 planning checkpoint — 2026-12-10
 
-The Owner asked whether to complete G-H5 and Runtime closure before a single broad refactor and then resume strategy research. The Controller recommended this sequence; it is a planning proposal, not an execution grant. On a72cd7c the overlap review identified shared Feishu/Advisory and Runtime entry points, and strategy consumers of Core interfaces. Preserve the current RuntimePaths implementation, 15-minute Radar freshness and nonblocking refresh, FAST/STRONG ceilings, frozen B2 behavior, and public research interfaces. Read-only postmortems can continue without joining research candidates to the refactor. No implementation kickoff or deployment is verified.
+The Owner asked whether to complete G-H5 and Runtime closure before a single broad refactor and then resume strategy research. The Controller recommended this sequence; it is a planning proposal, not an execution grant. On a72cd7c the overlap review identified shared Feishu/Advisory and Runtime entry points, and strategy consumers of Core interfaces. Preserve the current RuntimePaths implementation, 15-minute Radar freshness and nonblocking refresh, FAST/STRONG ceilings, frozen B2 behavior, and public research interfaces. Read-only postmortems can continue without joining research candidates to the refactor. No implementation kickoff or deployment is verified. The Owner requested environment closeout after Neon QA: stable runtime paths and a one-step uninstall/reinstall lifecycle that retains and reconnects local data. Treat path migration and lifecycle verification as follow-up work, not shipped behavior.
 
 ### Operations and next phase
 

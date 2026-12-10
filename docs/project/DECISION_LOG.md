@@ -314,3 +314,7 @@ Neon receipt QA-NEON-GH5-R1-20261210 blocked 5b111b4 on two defects and missing 
 ## 2026-12-10 — G-H5 R1.1 acceptance and Sandbox grant
 
 Neon exact-head QA-NEON-GH5-R1_1-20261210 accepted 415b87c offline; 57/57 evidence files verified. NB-02 live read-only ingress access was verified separately from R1.2 application deployment. The Owner granted a bounded Sandbox canary for real analysis, same-card PATCH, provider acknowledgment and revision reconciliation, and requested Codex Sol via T3. The Sandbox run is underway; this neither changes production authority nor establishes live G-H5 acceptance.
+
+## 2026-12-10 — NB-03 Sandbox Owner acceptance and closeout scope
+
+The Owner accepted the live Sandbox UI and functional test on d150377. The checked evidence records verified AI, one same-card PATCH acknowledgment and revision reconciliation, and restoration of temporary routing. The final verification was direct WEB, not a completed T3 delivery. The Owner requested independent Neon QA before environment closeout, with stable runtime paths and data-preserving reinstall. No production activation, native publication verification, or refactor kickoff is implied.
