@@ -2096,24 +2096,6 @@ def _run_v2(
                         )):
                     raise ApprovalError("V2_EVENT_PUBLICATION_BINDING")
                 events = scan_candidate_events(root, cards, previous, tick_ms=tick, symbols=universe)
-                if not field and activation is None and "owner_advisory" in config:
-                    try:
-                        horizon = load_sibling("horizon_advisory")
-                        owner, terms = horizon.parse_owner_advisory(config["owner_advisory"], universe)
-                        advisory_ms = int(now_fn().timestamp() * 1000)
-                        if horizon.active_owner_grant(owner, advisory_ms) and approve() == initial:
-                            account = account_provider.read_snapshot() if hasattr(account_provider, "read_snapshot") else None
-                            summary_horizon, horizon_cards, horizon_contexts, horizon_events = horizon.plan_horizon_advisories(
-                                state_dir, root, ledger, cards, source, policy=owner, terms=terms,
-                                account=account, tick=tick, now_ms=advisory_ms,
-                                max_events=advisory_policy.max_events_per_cycle,
-                            )
-                            result["multi_horizon_advisory"] = summary_horizon
-                            events = (*events, *horizon_events)
-                    except (OSError, RuntimeError, ValueError, KeyError, sqlite3.Error) as exc:
-                        result["multi_horizon_advisory_error"] = getattr(exc, "code", type(exc).__name__)
-                if horizon_contexts and approve() != initial:
-                    raise ApprovalError("V13_ADVISORY_APPROVAL_CHANGED")
                 bus = EventBus(root / "candidate_events.sqlite", event_policy)
                 telemetry["queue"] = bus
                 result["candidate_events"] = bus.publish(events, now_ms=int(now_fn().timestamp() * 1000))

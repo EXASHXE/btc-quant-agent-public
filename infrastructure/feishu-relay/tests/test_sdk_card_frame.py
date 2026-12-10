@@ -7,7 +7,9 @@ import json
 import unittest
 from unittest.mock import AsyncMock, Mock
 
-import lark_oapi as lark
+import pytest
+
+lark = pytest.importorskip("lark_oapi")
 from lark_oapi.event.callback.model.p2_card_action_trigger import P2CardActionTriggerResponse
 from lark_oapi.event.dispatcher_handler import EventDispatcherHandler
 from lark_oapi.ws.client import Client

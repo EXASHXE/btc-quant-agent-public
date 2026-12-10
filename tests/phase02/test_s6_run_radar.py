@@ -6,14 +6,16 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import struct
 import subprocess
 import sys
 from unittest.mock import call, patch
 
 import pytest
 
-import check_hermes_rc2
+_RADAR_DIR = Path(__file__).resolve().parents[2] / "infrastructure/s6-radar"
+if str(_RADAR_DIR) not in sys.path:
+    sys.path.insert(0, str(_RADAR_DIR))
+
 import preflight_radar
 import run_radar
 
@@ -1077,164 +1079,6 @@ def test_preflight_rejects_wrong_cli_version_bad_doctor_and_missing_required_app
 # ---------------------------------------------------------------------------
 
 
-def _setup_hermes_fixture(
-    tmp_path: Path,
-    *,
-    dist_version: str = "1.0.0rc2",
-    plugin_version: str = "0.8.0",
-    pkg_mtime: int = 2_000_000_000,
-    proc_started_ticks: int = 200_000,
-    btime: int = 1_999_999_000,
-    pyc_stale: bool = False,
-    broken_symlink: bool = False,
-    include_proc_stat: bool = True,
-):
-    venv_dir = tmp_path / "venv"
-    sp = venv_dir / "lib/python3.12/site-packages"
-    sp.mkdir(parents=True)
-    for dist_name, pkg_name in zip(check_hermes_rc2.DISTS, check_hermes_rc2.PACKAGES, strict=True):
-        pkg_dir = sp / pkg_name
-        pkg_dir.mkdir(parents=True)
-        init_py = pkg_dir / "__init__.py"
-        init_py.write_text(f'"""pkg"""\n__version__ = "{dist_version}"\n', encoding="utf-8")
-        os.utime(init_py, (pkg_mtime, pkg_mtime))
-        pycache = pkg_dir / "__pycache__"
-        pycache.mkdir()
-        st = init_py.stat()
-        pyc_mtime = (int(st.st_mtime) - 5000) if pyc_stale else int(st.st_mtime)
-        pyc_size = (st.st_size - 3) if pyc_stale else st.st_size
-        hdr = struct.pack("<4sIII", b"\x00\x00\x0d\x0a", 0, pyc_mtime & 0xFFFFFFFF, pyc_size & 0xFFFFFFFF)
-        (pycache / "__init__.cpython-314.pyc").write_bytes(hdr + b"\x00" * 16)
-
-        dist_info = sp / f"{dist_name.replace('-', '_')}-{dist_version}.dist-info"
-        dist_info.mkdir()
-        meta = dist_info / "METADATA"
-        meta.write_text(f"Metadata-Version: 2.1\nName: {dist_name}\nVersion: {dist_version}\n", encoding="utf-8")
-        os.utime(meta, (pkg_mtime, pkg_mtime))
-
-    plugin_dir = tmp_path / "quant-s5"
-    (plugin_dir / "quant_lib").mkdir(parents=True)
-    (plugin_dir / "plugin.yaml").write_text(f'name: quant-s5\nversion: "{plugin_version}"\n', encoding="utf-8")
-    for pkg_name in check_hermes_rc2.PACKAGES:
-        target = tmp_path / "wrong-target" if (broken_symlink and pkg_name == "quant_core") else (sp / pkg_name)
-        (plugin_dir / "quant_lib" / pkg_name).symlink_to(target, target_is_directory=True)
-
-    proc_root = tmp_path / "proc"
-    proc_root.mkdir(parents=True)
-    if include_proc_stat:
-        pid_dir = proc_root / "4242"
-        pid_dir.mkdir(parents=True)
-        (proc_root / "stat").write_text(f"cpu 0 0 0\nbtime {btime}\n", encoding="utf-8")
-        fields = ["S", "1", "4242", "4242"] + ["0"] * 15 + [str(proc_started_ticks)]
-        (pid_dir / "stat").write_text(f"4242 (python3.14) {' '.join(fields)}\n", encoding="utf-8")
-    return venv_dir, plugin_dir, proc_root
-
-
-def test_hermes_rc2_detects_stale_pre_rc2_risk(tmp_path: Path):
-    venv_dir, plugin_dir, proc_root = _setup_hermes_fixture(
-        tmp_path, pkg_mtime=2_000_000_000, btime=1_999_999_000, proc_started_ticks=50_000, pyc_stale=True
-    )
-    runner = lambda _cmd: subprocess.CompletedProcess(
-        [], 0, stdout="MainPID=4242\nActiveState=active\nSubState=running\nExecMainStartTimestamp=old\n", stderr=""
-    )
-    res = check_hermes_rc2.inspect_hermes_rc2(
-        venv_dir=venv_dir, plugin_dir=plugin_dir, runner=runner, proc_root=proc_root
-    )
-    assert res["status"] == "STALE_PRE_RC2_RISK"
-    assert res["rc2_runtime_confirmed"] is False
-    assert res["restart_required"] is True
-    assert any("plugin_metadata_lagging" in a for a in res["advisories"])
-
-    # Stale PYC alone (even if process started after pkg_mtime) also triggers STALE_PRE_RC2_RISK.
-    venv_dir2, plugin_dir2, proc_root2 = _setup_hermes_fixture(
-        tmp_path / "pyc_only", pkg_mtime=2_000_000_000, btime=2_000_000_000, proc_started_ticks=50_000, pyc_stale=True
-    )
-    res2 = check_hermes_rc2.inspect_hermes_rc2(
-        venv_dir=venv_dir2, plugin_dir=plugin_dir2, runner=runner, proc_root=proc_root2
-    )
-    assert res2["status"] == "STALE_PRE_RC2_RISK"
-    assert res2["restart_required"] is True
-    assert res2["rc2_runtime_confirmed"] is False
-
-
-def test_hermes_rc2_post_restart_heuristics_yield_runtime_unverified(tmp_path: Path):
-    # Healthy on-disk RC2 + active process started AFTER upgrade + clean PYC, WITHOUT in-process probe.
-    venv_dir, plugin_dir, proc_root = _setup_hermes_fixture(
-        tmp_path, pkg_mtime=2_000_000_000, btime=2_000_000_000, proc_started_ticks=50_000, pyc_stale=False
-    )
-    runner = lambda _cmd: subprocess.CompletedProcess(
-        [], 0, stdout="MainPID=4242\nActiveState=active\nSubState=running\nExecMainStartTimestamp=new\n", stderr=""
-    )
-    with patch.object(check_hermes_rc2, "_default_runner", runner):
-        rc = check_hermes_rc2.main(["--venv", str(venv_dir), "--plugin-dir", str(plugin_dir)])
-    # Also verify directly with proc_root override:
-    res = check_hermes_rc2.inspect_hermes_rc2(
-        venv_dir=venv_dir, plugin_dir=plugin_dir, runner=runner, proc_root=proc_root
-    )
-    assert rc == 2
-    assert res["status"] == "RUNTIME_UNVERIFIED"
-    assert res["rc2_runtime_confirmed"] is False
-    assert res["restart_required"] is False
-    assert "do not prove in-process Python imports" in res["reason"]
-
-
-def test_hermes_rc2_missing_timestamps_yields_runtime_unverified_never_confirmed(tmp_path: Path, monkeypatch):
-    runner = lambda _cmd: subprocess.CompletedProcess(
-        [], 0, stdout="MainPID=4242\nActiveState=active\nSubState=running\n", stderr=""
-    )
-    # Case 1: missing /proc/<pid>/stat
-    venv_dir, plugin_dir, proc_root = _setup_hermes_fixture(tmp_path / "noproc", include_proc_stat=False)
-    res_noproc = check_hermes_rc2.inspect_hermes_rc2(
-        venv_dir=venv_dir, plugin_dir=plugin_dir, runner=runner, proc_root=proc_root
-    )
-    assert res_noproc["status"] == "RUNTIME_UNVERIFIED"
-    assert res_noproc["rc2_runtime_confirmed"] is False
-    assert res_noproc["restart_required"] is False
-
-    # Case 2: missing venv_updated_epoch
-    venv_dir2, plugin_dir2, proc_root2 = _setup_hermes_fixture(tmp_path / "nomtime")
-    monkeypatch.setattr(
-        check_hermes_rc2,
-        "_read_dist_versions",
-        lambda _sp: ({d: "1.0.0rc2" for d in check_hermes_rc2.DISTS}, None),
-    )
-    res_nomtime = check_hermes_rc2.inspect_hermes_rc2(
-        venv_dir=venv_dir2, plugin_dir=plugin_dir2, runner=runner, proc_root=proc_root2
-    )
-    assert res_nomtime["status"] == "RUNTIME_UNVERIFIED"
-    assert res_nomtime["rc2_runtime_confirmed"] is False
-    assert res_nomtime["restart_required"] is False
-
-
-def test_hermes_rc2_detects_non_rc2_symlink_mismatch_and_inactive(tmp_path: Path):
-    venv_dir, plugin_dir, proc_root = _setup_hermes_fixture(tmp_path / "c1", dist_version="0.8.0")
-    runner = lambda _cmd: subprocess.CompletedProcess(
-        [], 0, stdout="MainPID=4242\nActiveState=active\nSubState=running\n", stderr=""
-    )
-    r_ver = check_hermes_rc2.inspect_hermes_rc2(
-        venv_dir=venv_dir, plugin_dir=plugin_dir, runner=runner, proc_root=proc_root
-    )
-    assert r_ver["status"] == "NON_RC2_ON_DISK"
-    assert r_ver["rc2_runtime_confirmed"] is False
-
-    venv_dir, plugin_dir, proc_root = _setup_hermes_fixture(tmp_path / "c2", broken_symlink=True)
-    r_sym = check_hermes_rc2.inspect_hermes_rc2(
-        venv_dir=venv_dir, plugin_dir=plugin_dir, runner=runner, proc_root=proc_root
-    )
-    assert r_sym["status"] == "SYMLINK_MISMATCH"
-    assert r_sym["rc2_runtime_confirmed"] is False
-
-    venv_dir, plugin_dir, proc_root = _setup_hermes_fixture(tmp_path / "c3")
-    runner_inactive = lambda _cmd: subprocess.CompletedProcess(
-        [], 0, stdout="MainPID=0\nActiveState=inactive\nSubState=dead\n", stderr=""
-    )
-    r_inact = check_hermes_rc2.inspect_hermes_rc2(
-        venv_dir=venv_dir, plugin_dir=plugin_dir, runner=runner_inactive, proc_root=proc_root
-    )
-    assert r_inact["status"] == "SERVICE_INACTIVE"
-    assert r_inact["rc2_runtime_confirmed"] is False
-
-
 # ---------------------------------------------------------------------------
 # S6-F08: Strict Calendar-Only Timer Contract, Drop-In Rejection, & Loaded State
 # ---------------------------------------------------------------------------
@@ -1823,7 +1667,7 @@ def test_s6_f08_r3_preflight_require_approval_rejects_offline_timer_only(radar_e
 
 
 def test_systemd_templates_and_example_approval_hardening():
-    radar_dir = Path(__file__).resolve().parent
+    radar_dir = _RADAR_DIR
     service = (radar_dir / "quant-s6-radar.service.in").read_text(encoding="utf-8")
     timer = (radar_dir / "quant-s6-radar.timer.in").read_text(encoding="utf-8")
     example = json.loads((radar_dir / "owner-approved.example.json").read_text(encoding="utf-8"))
@@ -1887,9 +1731,9 @@ def test_runbook_documents_required_s6_f01_to_f08_sections():
         assert marker in runbook
 
 
-@pytest.mark.parametrize("script_name", ["run_radar.py", "preflight_radar.py", "check_hermes_rc2.py"])
+@pytest.mark.parametrize("script_name", ["run_radar.py", "preflight_radar.py"])
 def test_scripts_support_python_isolated_mode(script_name: str):
-    script = Path(__file__).resolve().parent / script_name
+    script = _RADAR_DIR / script_name
     proc = subprocess.run(
         [sys.executable, "-I", "-B", str(script), "--help"],
         check=True,

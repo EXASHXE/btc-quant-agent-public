@@ -6,13 +6,16 @@ testpaths = [
   "packages/quant_research/tests",
   "packages/quant_runtime/tests",
   "infrastructure/runtime-foundation/tests",
+  "infrastructure/feishu-relay/tests",
 ]
 pythonpath = [
   "tests/phase01",
   "tests/phase01/oracle",
   "tests/phase01/qa_hook",
+  "tests/qa",
   "tests/fixtures/v080_oracle",
   "packages/quant_research/tests",
+  "infrastructure/feishu-relay",
 ]
 addopts = "-q -ra -p no:cacheprovider"
 

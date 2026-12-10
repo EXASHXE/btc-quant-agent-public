@@ -205,13 +205,6 @@ def _check_personal_config(
             )
         )):
             raise ValueError("EVENT_ADVISORY_REQUIRES_ENABLED_BUS_AND_APPROVED_BACKEND")
-        if "owner_advisory" in data:
-            owner_advisory, _ = run_radar.load_sibling("horizon_advisory").parse_owner_advisory(
-                data["owner_advisory"], symbols,
-            )
-            if (owner_advisory.allow_unvalidated_personal_advisory and not owner_advisory.revoked
-                    and not (event_bus.enabled and advisory.enabled and advisory.advisory_version == "v2")):
-                raise ValueError("OWNER_ADVISORY_REQUIRES_EVENT_ADVISORY_V2")
     except ValueError as exc:
         return {"status": "FAIL", "errors": [*errors, str(exc)], "config_sha256": config_sha256}
 

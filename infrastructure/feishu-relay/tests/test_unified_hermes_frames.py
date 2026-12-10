@@ -14,8 +14,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-import lark_oapi as lark
 import pytest
+
+lark = pytest.importorskip("lark_oapi")
+pytest.importorskip("plugins.platforms.feishu")
 from lark_oapi.event.callback.model.p2_card_action_trigger import P2CardActionTrigger
 from lark_oapi.ws.client import Client
 from lark_oapi.ws.const import (

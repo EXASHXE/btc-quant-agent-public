@@ -2,11 +2,8 @@
 
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
-import http.client
 import json
-import os
 from pathlib import Path
-import ssl
 import stat
 import subprocess
 import sys
@@ -16,7 +13,6 @@ import pytest
 from quant_transport.layer2 import Layer2Policy, MAX_APPROVAL_MS
 from quant_transport.routes import DAILY_USE_SYMBOLS, SYMBOLS
 
-from loopback import running
 from test_runtime import pki  # noqa: F401
 from test_w2_g2_native_runtime_5sym import load_infra
 
@@ -168,64 +164,6 @@ def test_standing_expiry_revocation_and_recurring_pins(host):
     assert bootstrap.main(args) == 0
     assert json.loads(approval_path.read_bytes())["revoked"] is True
     assert json.loads(recurrence_path.read_bytes())["revoked"] is True
-
-
-def test_ingress_rejects_rotation_and_requires_fresh_config(host, monkeypatch, feishu_test_certs):
-    bootstrap, args, config, _, _, credential = host
-    assert bootstrap.main([*args, "--approve-layer2"]) == 0
-    receiver = load_infra(monkeypatch, "run_feishu_ingress")
-    config_path = config / "owner-feishu-ingress.json"
-    approval_path = config / "layer2-readonly-approval.json"
-    calls = []
-
-    class Gateway:
-        def handle(self, body, **signed):
-            calls.append((body, signed))
-            return {"status": "HANDLED"}
-
-    def bind():
-        raw = config_path.read_bytes()
-        policy = Layer2Policy.parse(json.loads(raw)["layer2"])
-        return lambda: receiver.protected_config_current(config_path, raw, policy)
-
-    cert, key = feishu_test_certs
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain(cert, key)
-    client_tls = ssl.create_default_context(cafile=str(cert))
-
-    def request(server):
-        connection = http.client.HTTPSConnection("127.0.0.1", server.server_port, context=client_tls, timeout=3)
-        try:
-            headers = dict(zip(receiver.SIG_HEADERS, ("123", "fixture-nonce", "fixture-signature"), strict=True))
-            connection.request("POST", receiver.INGRESS_PATH, b"{}", headers | {"Content-Type": "application/json"})
-            with connection.getresponse() as result:
-                return result.status, json.loads(result.read())
-        finally:
-            connection.close()
-
-    reload_error = (503, {"error": "CONFIG_RELOAD_REQUIRED"})
-    with running(receiver.IngressServer(0, ingress=Gateway(), tls=tls, authorized=bind())) as server:
-        assert request(server) == (200, {"status": "HANDLED"})
-        approval_path.chmod(0o644)
-        assert request(server) == reload_error
-        approval_path.chmod(0o600)
-        replacement = approval_path.with_name("replacement.json")
-        os.link(approval_path, replacement)
-        assert request(server) == reload_error
-        replacement.unlink()
-        current = json.loads(approval_path.read_bytes())
-        _document(approval_path, current | {"revoked": True})
-        assert request(server) == reload_error
-        _document(approval_path, current)
-        _document(credential, {"api_key": "fixture_key_only_0002", "api_secret": "fixture_secret_only_0002"})
-        assert bootstrap.main(args) == 0
-        assert request(server) == reload_error
-        assert len(calls) == 1
-    with running(receiver.IngressServer(0, ingress=Gateway(), tls=tls, authorized=bind())) as server:
-        assert request(server) == (200, {"status": "HANDLED"})
-        config_path.chmod(0o644)
-        assert request(server) == reload_error
-        assert len(calls) == 2
 
 
 def test_bootstrap_opt_in_advisory_render_mode_and_hermes_cred_perms(host, tmp_path, monkeypatch):

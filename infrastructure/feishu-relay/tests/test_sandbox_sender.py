@@ -20,7 +20,7 @@ def test_sandbox_sender_binds_sandbox_marker_and_center_button(monkeypatch):
     key = b"s" * 32
     observed = {}
 
-    def fake_render(view, *, action, center=False, risk=False, notice=None):
+    def fake_render(view, *, action, center=False, risk=False, notice=None, sandbox_canary=False):
         observed["center"] = center
         observed["risk"] = risk
         observed["value"] = action("center")

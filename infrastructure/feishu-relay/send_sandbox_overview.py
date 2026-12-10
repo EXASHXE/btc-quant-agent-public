@@ -23,6 +23,7 @@ from quant_agent_bridge.feishu_sender import FeishuSender
 from quant_agent_bridge.hermes_adapter import paired_senders
 from quant_agent_bridge.market_summary_view import SUMMARY_MAX_AGE_MS
 from quant_agent_bridge.publication_manifest import MANIFEST_DB_NAME
+from quant_core.cli import state_path
 from quant_transport.clock import SystemClock
 from quant_transport.http_entity import json_body
 from quant_transport.scope import absolute_path, protected_file
@@ -101,7 +102,7 @@ def bind_sender_icon_registry(config_path):
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--feishu-config", type=Path, default=Path("/root/.quant-v080/feishu.json"))
+    parser.add_argument("--feishu-config", type=Path, default=state_path() / "feishu.json")
     parser.add_argument(
         "--credentials-dir", type=Path, default=Path("/root/.quant-v6-sandbox/credentials")
     )
