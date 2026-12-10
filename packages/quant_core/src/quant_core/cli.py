@@ -40,6 +40,10 @@ from .reader import CoreJournalReader
 def state_path(state=None):
     if state is not None:
         return absolute_path(state)
+    if os.environ.get("QUANT_RUNTIME_CONFIG"):
+        from quant_runtime import RuntimePaths
+
+        return RuntimePaths.configured().operator
     return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".quant-v080"
 
 

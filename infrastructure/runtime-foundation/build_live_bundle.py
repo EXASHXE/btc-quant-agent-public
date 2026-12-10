@@ -120,6 +120,16 @@ def build(bundle, engineering, builder):
         for base in (radar, ingress):
             root = "packages/quant_core/src/quant_core/radar_runtime.py"
             (base / root).write_text(read(engineering, root))
+            # Both installed CLI entrypoints must inherit the runtime binding,
+            # without importing the candidate's unrelated business changes.
+            cli_path = "packages/quant_core/src/quant_core/cli.py"
+            cli = base / cli_path
+            text = cli.read_text()
+            source_cli = read(engineering, cli_path)
+            start, end = "def state_path(state=None):", "\n\ndef private_state("
+            old_state = text[text.index(start):text.index(end, text.index(start))]
+            new_state = source_cli[source_cli.index(start):source_cli.index(end, source_cli.index(start))]
+            cli.write_text(replace(text, old_state, new_state))
             sender = base / "packages/quant_agent_bridge/src/quant_agent_bridge/feishu_sender.py"
             old = sender.read_text()
             sender.write_text(replace(replace(old,

@@ -121,3 +121,21 @@ def test_production_gateway_resolves_paths_from_runtime_paths(tmp_path: Path) ->
         runtime_paths=rp,
     )
     assert (ws / "public_history_4h.json") in gateway.interaction.facade.__dict__.values()
+
+
+def test_core_and_bridge_cli_default_to_configured_operator(tmp_path, monkeypatch):
+    from quant_core.cli import state_path
+    from quant_agent_bridge.cli import state_path as bridge_state_path
+
+    cfg = tmp_path / "runtime.json"
+    cfg.write_text(json.dumps({
+        "schema": "QUANT_RUNTIME_CONFIG_V1",
+        "profile": "linux_standard",
+        "environment": "production",
+        "paths": {"root": str(tmp_path)},
+        "credentials_mode": "systemd_load_credential",
+    }))
+    monkeypatch.setenv("QUANT_RUNTIME_CONFIG", str(cfg))
+    assert state_path() == tmp_path / "var/lib/quant/operator"
+    assert bridge_state_path() == state_path()
+    assert state_path(str(tmp_path / "offline")) == tmp_path / "offline"
