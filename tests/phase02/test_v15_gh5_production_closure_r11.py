@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from hashlib import sha256
 from time import monotonic
 
@@ -96,3 +97,87 @@ def test_events_stream_has_independent_cap_and_accepts_over_64k(monkeypatch, tmp
     assert observed["path"] == f"/v1/runs/{run_id}/events"
     assert len(events) == 1 and events[0]["padding"] == "x" * 70_000
     assert digest == sha256(raw).hexdigest()
+
+
+def test_runs_completion_time_uses_terminal_sse_timestamp_when_poll_omits_updated_at():
+    from quant_agent_bridge.hermes_runs_client import _run_completion_timestamp
+
+    run_id = "run_" + "a" * 32
+    status = {"run_id": run_id, "status": "completed", "created_at": Decimal("100.0")}
+    events = [
+        {"event": "message.delta", "run_id": run_id, "seq": 0, "timestamp": 100.5},
+        {"event": "run.completed", "run_id": run_id, "seq": 1, "timestamp": Decimal("101.25")},
+    ]
+    assert _run_completion_timestamp(status, events, run_id) == 101.25
+
+
+def test_runs_completion_time_prefers_valid_poll_updated_at():
+    from quant_agent_bridge.hermes_runs_client import _run_completion_timestamp
+
+    run_id = "run_" + "a" * 32
+    status = {"run_id": run_id, "status": "completed", "updated_at": 102.5}
+    events = [{"event": "run.completed", "run_id": run_id, "seq": 0, "timestamp": 101.25}]
+    assert _run_completion_timestamp(status, events, run_id) == 102.5
+
+
+@pytest.mark.parametrize("events", [
+    [],
+    [{"event": "message.delta", "run_id": "run_" + "a" * 32, "seq": 0, "timestamp": 101.0}],
+    [{"event": "run.completed", "run_id": "run_" + "b" * 32, "seq": 0, "timestamp": 101.0}],
+    [{"event": "run.completed", "run_id": "run_" + "a" * 32, "seq": 0}],
+])
+def test_runs_completion_time_fails_closed_without_matching_terminal_timestamp(events):
+    from quant_agent_bridge.hermes_runs_client import _run_completion_timestamp
+
+    run_id = "run_" + "a" * 32
+    status = {"run_id": run_id, "status": "completed", "created_at": 100.0}
+    assert _run_completion_timestamp(status, events, run_id) is None
+
+
+def test_runs_status_timestamps_normalize_decimal_json_numbers():
+    from quant_agent_bridge.hermes_runs_client import _run_timestamp
+
+    assert _run_timestamp(Decimal("100.25")) == 100.25
+    assert _run_timestamp(100) == 100.0
+    assert _run_timestamp("100.25") is None
+    assert _run_timestamp(float("inf")) is None
+
+
+@pytest.mark.parametrize("text", [
+    "暂无可执行信号",
+    "当前不具备可执行条件",
+    "目前不可执行",
+    "尚未达到EXECUTABLE状态",
+    "not yet executable",
+    "non-executable setup",
+])
+def test_v3_status_promotion_filter_allows_explicit_negative_context(text):
+    from quant_agent_bridge.advisory_v3 import _positive_status_promotion
+
+    assert _positive_status_promotion(text) is False
+
+
+@pytest.mark.parametrize("text", [
+    "已出现可执行信号",
+    "当前状态为EXECUTABLE",
+    "This setup is executable",
+])
+def test_v3_status_promotion_filter_rejects_affirmative_promotion(text):
+    from quant_agent_bridge.advisory_v3 import _positive_status_promotion
+
+    assert _positive_status_promotion(text) is True
+
+
+def test_v3_allows_only_cited_evidence_backed_project_codes_in_visible_text():
+    from quant_agent_bridge.advisory_v3 import _strip_cited_evidence_codes
+
+    evidence = {
+        "knowledge.B2": ["KNOWLEDGE", "Frozen B2 is a deterministic baseline."],
+        "knowledge.G-H5": ["KNOWLEDGE", "GH5 is the current integration package."],
+    }
+    text = "B2 remains the baseline; G-H5 is the integration package."
+    stripped = _strip_cited_evidence_codes(
+        text, ["knowledge.B2", "knowledge.G-H5"], evidence
+    )
+    assert stripped == " remains the baseline;  is the integration package."
+    assert _strip_cited_evidence_codes(text, ["knowledge.RISK"], evidence) == text

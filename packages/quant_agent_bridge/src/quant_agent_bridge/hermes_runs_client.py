@@ -1,12 +1,14 @@
 """Bounded client for the source-pinned Hermes native Runs protocol."""
 
 import http.client
+import math
 import os
 import re
 import socket
 import stat
 from contextlib import suppress
 from dataclasses import dataclass, field
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 from threading import Timer
@@ -404,6 +406,27 @@ def _poll_advisory_status(client, run_id, *, deadline, poll_interval_s):
     raise TimeoutError("ADVISORY_NATIVE_DEADLINE")
 
 
+def _run_timestamp(value):
+    if type(value) not in (int, float, Decimal):
+        return None
+    normalized = float(value)
+    return normalized if math.isfinite(normalized) and normalized > 0 else None
+
+
+def _run_completion_timestamp(status, events, run_id):
+    """Normalize the poll timestamp or attest the terminal SSE timestamp."""
+    raw = status.get("updated_at")
+    if raw is None:
+        if status.get("status") != "completed" or not isinstance(events, list) or not events:
+            return None
+        terminal = events[-1]
+        if (type(terminal) is not dict or terminal.get("event") != "run.completed"
+                or terminal.get("run_id") != run_id):
+            return None
+        raw = terminal.get("timestamp")
+    return _run_timestamp(raw)
+
+
 def run_advisory_request(client, request, *, provider, model_requested, timeout_ms,
                          poll_interval_s=POLL_INTERVAL_S, skill_sha256=None,
                          state_db_path="/root/.hermes/state.db", require_execution_evidence=True):
@@ -455,6 +478,8 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
     session_id = telemetry["physical_session_id"]
     events = None
     events_sha256 = None
+    run_created_at = _run_timestamp(status.get("created_at"))
+    run_updated_at = _run_timestamp(status.get("updated_at"))
     runtime_provider = telemetry["provider"]
     runtime_model = telemetry["model"]
     reader = HermesStateDBEvidenceReader(state_db_path)
@@ -471,11 +496,12 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
         })
     try:
         events, events_sha256 = client.events(run_id, deadline=deadline)
+        run_updated_at = _run_completion_timestamp(status, events, run_id)
         evidence = reader.verify_execution(
             run_id=run_id,
             session_id=session_id,
-            run_created_at=status.get("created_at"),
-            run_updated_at=status.get("updated_at"),
+            run_created_at=run_created_at,
+            run_updated_at=run_updated_at,
             runtime_provider=runtime_provider,
             runtime_model=runtime_model,
             events=events,
@@ -490,8 +516,8 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
             evidence = reader.verify_execution(
                 run_id=run_id,
                 session_id=session_id,
-                run_created_at=status.get("created_at"),
-                run_updated_at=status.get("updated_at"),
+                run_created_at=run_created_at,
+                run_updated_at=run_updated_at,
                 runtime_provider=runtime_provider,
                 runtime_model=runtime_model,
                 events=events,
@@ -526,7 +552,7 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
         try:
             identity = reader.read_session_usage(
                 run_id=run_id, session_id=session_id,
-                run_created_at=status.get("created_at"), run_updated_at=status.get("updated_at"),
+                run_created_at=run_created_at, run_updated_at=run_updated_at,
                 runtime_provider=runtime_provider, runtime_model=runtime_model,
             )
         except HermesStateEvidenceError as error:

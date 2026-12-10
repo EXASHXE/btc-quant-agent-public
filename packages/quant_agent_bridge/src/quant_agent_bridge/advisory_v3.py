@@ -72,6 +72,43 @@ _NUMERIC_FACT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_NEGATED_PROMOTION_PREFIX_RE = re.compile(
+    r"(?:暂无|尚无|没有|并无|未出现|未形成|尚未形成|尚未达到|未达到|未满足|不满足|"
+    r"不具备|不具|不能|不可|不宜|不建议|禁止|拒绝|不|无|not(?:\s+yet)?|never|non[- ]?)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _positive_status_promotion(text: str) -> bool:
+    """Ignore explicit denials while still rejecting affirmative status promotion."""
+    for match in _PROMOTION_RE.finditer(text):
+        prefix = text[max(0, match.start() - 24):match.start()]
+        if _NEGATED_PROMOTION_PREFIX_RE.search(prefix):
+            continue
+        return True
+    return False
+
+
+def _strip_cited_evidence_codes(text: str, refs, evidence: dict) -> str:
+    """Exclude only exact alphanumeric project codes that this claim explicitly cites."""
+    if type(refs) is not list or type(evidence) is not dict:
+        return text
+    evidence_codes = {
+        key.rsplit(".", 1)[-1]
+        for key in evidence
+        if type(key) is str
+        and re.fullmatch(r"[A-Z][A-Z0-9-]{0,15}", key.rsplit(".", 1)[-1], re.IGNORECASE)
+        and re.search(r"[0-9]", key.rsplit(".", 1)[-1])
+    }
+    cited_codes = {
+        ref.rsplit(".", 1)[-1]
+        for ref in refs if type(ref) is str and "." in ref
+    }
+    for code in sorted(evidence_codes & cited_codes, key=len, reverse=True):
+        token = re.compile(r"(?<![A-Za-z0-9])" + re.escape(code) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+        text = token.sub("", text)
+    return text
+
 
 def _require(condition, code):
     if not condition:
@@ -382,11 +419,12 @@ def verify(reply, bundle, *, model, maximum, now_ms):
                      and text == text.strip() and redact_untrusted_text(text) == text, "TEXT")
             norm = normalize("NFKC", text)
             nonnumeric = re.sub(r"(?i)(?<![A-Za-z0-9])(?:1D|4H|1H|15m|5m)(?![A-Za-z0-9])", "", norm)
+            nonnumeric = _strip_cited_evidence_codes(nonnumeric, refs, body["evidence"])
             _require(not re.search(r"[0-9]", nonnumeric) and not re.search(r"[%％]", norm)
                      and not _NUMERIC_FACT_RE.search(norm)
                      and not any(regex.search(norm) for regex in (_COMMAND_RE, _OVERRIDE_VETO_RE,
                          _FABRICATED_PROB_RE, _QUALIFICATION_PROMOTION_RE, _SECRET_MARKER))
-                     and ((body["core_status"] == "EXECUTABLE" and body["scope"] != "MARKET") or not _PROMOTION_RE.search(norm)), "UNSAFE_TEXT")
+                     and ((body["core_status"] == "EXECUTABLE" and body["scope"] != "MARKET") or not _positive_status_promotion(norm)), "UNSAFE_TEXT")
             _require(type(refs) is list and 1 <= len(refs) <= 5
                      and all(type(r) is str and r in body["evidence"] for r in refs)
                      and len(set(refs)) == len(refs), "EVIDENCE_REF")
