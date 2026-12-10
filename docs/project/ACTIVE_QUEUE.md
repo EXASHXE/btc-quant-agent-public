@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-10 (UTC+08), 21:00 daily reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-10 (UTC+08), 23:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
@@ -42,7 +42,7 @@ T3 list directly confirms original DATA-01/02 launches FAILED and replacement in
 | Lane | Current state | Next valid action |
 |---|---|---|
 | Runtime environment closeout | Neon ACCEPTED_LIVE on c53acbf scope: standard paths, data-preserving reinstall, lineage, natural Radar publication and scoped read-only Layer 2 rebinding. | Closed within receipt scope; retain rollback and provenance. Installed composite is not full main. |
-| Global Refactoring R2.2 | Planning-ready on c53acbf, no execution dispatch verified. Same-thread planning and execution with an architecture review is a Controller recommendation. | If authorized, use one integrated candidate, preserve verified Runtime and frozen research contracts, and obtain opposite-family exact-head QA. Carry deferred G-H5 proof separately from deployment. |
+| Global Refactoring R3 Core Edition | Planning delivered and three artifacts seal-verified on c53acbf; the dedicated worktree is clean at baseline. No implementation run or commit verified. | If authorized, proceed through the two sequential stages while preserving V6.11 behavior, Runtime lifecycle and TRADE-01 offline capabilities. Obtain opposite-family exact-head QA. Production G-H5 qualification remains separate. |
 | Existing trial evidence review | Read-only diagnosis and append-only clarification can proceed independently. | Keep Trial #33/#34 results intact. Defer new strategy code on shared interfaces and new trials until interfaces are stable and separately authorized. |
 
 ## P2 — Separately gated research progression

@@ -322,3 +322,7 @@ The Owner accepted the live Sandbox UI and functional test on d150377. The check
 ## 2026-12-10 — Runtime live acceptance and Git-only integration
 
 Neon accepted Runtime Finalization on c53acbf with no blockers; data-preserving reinstall, natural Scan 1045, lineage and scoped Layer 2 rebinding passed. The Owner authorized only the subsequent Git integration; local and remote main fast-forwarded to c53acbf without redeploying. NB-03 scoped Sandbox acceptance does not establish native production Manifest or automatic original-card PATCH. R2.2 workflow remains proposed, not dispatched.
+
+## 2026-12-10 — Global Refactoring R3 Core Edition planning
+
+Owner scope direction retained the TRADE-01 offline scaffold and prioritized legacy retirement and deep architectural simplification without a fixed line-count quota. AGY Neon planning on c53acbf produced a sealed blueprint and two sequential execution prompts. The worktree remains at baseline; no implementation, QA acceptance, deployment or strategy change is implied.

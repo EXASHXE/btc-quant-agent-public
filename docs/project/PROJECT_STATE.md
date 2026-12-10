@@ -1,6 +1,6 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-10 (UTC+08), 21:00 daily reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
+**Status date:** 2026-12-10 (UTC+08), 23:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
 
 ## 1. Product and production baseline
 
@@ -133,11 +133,13 @@ For NB-03, the model canary summary records four successful Skill 3.0.1 runs wit
 
 Neon QA-V15-RUNTIME-FINALIZE-REINSTALLABILITY-FINAL-20261210 accepted the Runtime Finalization scope on c53acbf with zero blockers. All three evidence digests matched. Paths no longer depend on old version names within the verified production scope; actual uninstall/reinstall preserved data and restored product health. The natural five-symbol Radar Scan 1045 published independently of the Owner-confirmed manual Scan 1044; the receipt verified a single logical lineage across 3,954 cards. The read-only Layer 2 path rebinding closed without expanding scope. Production card updates remained disabled.
 
-The installed v1.3.0-runtime-c53acbf is the production-compatible composite (source c1c9e2b), not the full engineering main checkout. T3 did not deliver final operational acceptance; direct Sol WEB closeout and Neon independent QA superseded that run's terminal state. Native G-H5 Manifest integration, automatic production Feishu PATCH, verifier refinement and full integrated regression remain deferred to R2.2.
+The installed v1.3.0-runtime-c53acbf is the production-compatible composite (source c1c9e2b), not the full engineering main checkout. T3 did not deliver final operational acceptance; direct Sol WEB closeout and Neon independent QA superseded that run's terminal state. Native G-H5 Manifest integration, automatic production Feishu PATCH, verifier refinement and full integrated regression remain deferred to the global refactor and its separately authorized live qualification.
 
-### Global Refactoring R2.2 planning checkpoint — 2026-12-10
+### Global Refactoring R3 Core Edition planning checkpoint — 2026-12-10
 
-The earlier overlap review on a72cd7c identified shared Feishu/Advisory and Runtime entry points and research consumers of Core interfaces. Plan on c53acbf, pin the installed composite separately, and preserve RuntimePaths, quantctl reinstallability, path-independent lineage, Radar freshness/background refresh, advisory ceilings and fallback, Frozen B2, and public research interfaces. The Controller recommended one planning and implementation thread with one architecture review before writes and independent exact-head QA at completion. This is not an executor assignment or dispatch; neither refactor deployment nor a new research trial is implied.
+The Global Refactoring R3 Core Edition supersedes the R2.2 planning checkpoint. Local AGY Neon planning completed two runs with executed model gemini-4-neon-xhigh. The upgraded architecture blueprint and two execution prompts verified against 3/3 sealed checksums. Stage A covers W0–W2; Stage B resumes from Stage A for W3–W5. The dedicated worktree is clean at c53acbf, with no implementation commit or separate execution run verified. This is planning delivery, not code acceptance or deployment.
+
+The Owner's scope upgrade calls for retiring superseded generations, redesigning surviving non-strategy components and retaining TRADE-01 offline drafting, planning, confirmation cards and reconciliation. TRADE remains disabled. Preserve the V6.11 card contract, RuntimePaths, reinstallability, lineage, Radar freshness, Frozen B2 and research interfaces. The blueprint estimates non-research source and infrastructure at 84,712 to about 65,700 lines on its narrower counting scope; this is an estimate, not a quota or measured reduction. Independent exact-head QA remains required; native production G-H5 and automatic original-card writeback are not accepted by the plan.
 
 ### Operations and next phase
 
