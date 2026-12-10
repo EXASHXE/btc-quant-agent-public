@@ -1,6 +1,6 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-10 (UTC+08), 13:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
+**Status date:** 2026-12-10 (UTC+08), 15:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
 
 ## 1. Product and production baseline
 
@@ -119,7 +119,11 @@ At the initial R3 integration checkpoint, the Owner reported production activati
 
 ### G-H5 production QA — 2026-12-10
 
-Sol QA-V15-GH5-AI-ADVISORY-V3-SOL-20261210 on a72cd7c returned PARTIAL_ACCEPTANCE / BLOCKED. The receipt verified deployed source and Skill assets, enabled production advisory and auto triggering, and 92 targeted test passes. Of 21 durable reviews, 9 failed and 12 became stale; 17 Hermes Runs backend responses returned with no confirmed executed-model identity, zero verified outputs and zero original-card ACKs. The recorded blockers are inconsistent session-versus-request budget accounting, missing executed-model provenance, disabled original-card delivery, and unverified output quality and runtime isolation. No full G-H5 acceptance. The Owner subsequently authorized QUANT-only R1 on a72cd7c for direct WEB implementation, offline regression and historical replay, without T3, a push, merge, live calls or production changes. Direct WSL inspection showed an isolated worktree with in-progress changes at the base commit and preliminary replay artifacts. No final candidate commit, full evidence seal or independent QA was located. This does not qualify G-H5.
+Sol QA-V15-GH5-AI-ADVISORY-V3-SOL-20261210 on a72cd7c returned PARTIAL_ACCEPTANCE / BLOCKED. The receipt verified deployed source and Skill assets, enabled production advisory and auto triggering, and 92 targeted test passes. Of 21 durable reviews, 9 failed and 12 became stale; 17 Hermes Runs backend responses returned with no confirmed executed-model identity, zero verified outputs and zero original-card ACKs. The recorded blockers are inconsistent session-versus-request budget accounting, missing executed-model provenance, disabled original-card delivery, and unverified output quality and runtime isolation. No full G-H5 acceptance. The Owner subsequently authorized QUANT-only R1 on a72cd7c for direct WEB implementation, offline regression and historical replay, without T3, a push, merge, live calls or production changes.
+
+Sol WEB reported R1 delivery at 5b111b4; the local worktree and 66/66 sealed files were directly verified. Neon receipt QA-NEON-GH5-R1-20261210 returned BLOCKED on that head: optional Hermes title generation could reject a valid primary inference (B-01), ingress rejected supported budget configurations (B-02), and independent full-suite regression at the final head was missing (B-03). The full-suite result on 7a9f733d does not transfer to 5b111b4.
+
+Local R1.1 415b87c addresses the reported title/accounting coupling and configuration parsing, and separates the event-stream read limit from the ordinary JSON limit. Targeted logs show 137 passes and a separate 86-pass run; the counts are not additive. Full-suite attempts are incomplete or unreconciled against baseline, and no final R1.1 seal or independent acceptance was located. Engineering main remains a72cd7c; no production or original-card acceptance follows.
 
 ### Global Refactoring R2 planning checkpoint — 2026-12-10
 

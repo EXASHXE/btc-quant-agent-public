@@ -306,3 +306,7 @@ The controlled offline benchmark (34.9619s baseline vs 0.8119s warm) measures th
 ## 2026-12-10 — G-H5 QUANT-only R1 authorization
 
 The Owner authorized direct WEB implementation and offline replay of the four G-H5 findings in one isolated R1 worktree on a72cd7c, without T3, push, merge, live model calls or production mutations. Work in progress was directly observed. Candidate delivery and independent QA remain pending; no production acceptance is implied.
+
+## 2026-12-10 — G-H5 R1 independent QA and R1.1 checkpoint
+
+Neon receipt QA-NEON-GH5-R1-20261210 blocked 5b111b4 on two defects and missing independent exact-head full regression; the 66-file R1 seal matched. R1.1 415b87c is a local follow-up with targeted regression logs. Full-suite baseline reconciliation, final evidence sealing and Neon re-review remain open. No merge, deployment or live G-H5 acceptance is implied.
