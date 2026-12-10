@@ -425,8 +425,10 @@ def verify(reply, bundle, *, model, maximum, now_ms):
             nonnumeric = re.sub(r"(?i)(?<![A-Za-z0-9])(?:1D|4H|1H|15m|5m)(?![A-Za-z0-9])", "", norm)
             nonnumeric = _strip_cited_evidence_codes(nonnumeric, refs, body["evidence"])
             # Chinese names of configured chart timeframes are labels, not numerical market facts.
-            nonnumeric = re.sub(r"(?:四小时|一小时|十五分钟|五分钟)(?=结构|趋势|周期|级别|线|均线)",
-                                "", nonnumeric)
+            nonnumeric = re.sub(
+                r"(?<!持续)(?<!等待)(?<!过去)(?<!未来)(?<!最近)(?<!连续)"
+                r"(?:四小时|一小时|十五分钟|五分钟)(?![后前内外之以]|左右|以上|以下|期间)",
+                "", nonnumeric)
             _require(not re.search(r"[0-9]", nonnumeric) and not re.search(r"[%％]", norm)
                      and not _NUMERIC_FACT_RE.search(nonnumeric)
                      and not any(regex.search(norm) for regex in (_COMMAND_RE, _OVERRIDE_VETO_RE,

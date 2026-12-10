@@ -18,7 +18,7 @@ from typing import Any
 
 from quant_agent_bridge.account_context_provider import readonly_risk_center_provider
 from quant_agent_bridge.cli import product_facade
-from quant_agent_bridge.client05_interaction import Client05Interaction, overview_binding
+from quant_agent_bridge.client05_interaction import ACTIONS, Client05Interaction
 from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
 from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_environment import (
@@ -302,14 +302,13 @@ def _build_sandbox_gateway(env: dict[str, Any], *, credentials_dir: Path, clock:
 
             def _market_snapshot_current(self, origin, value):
                 capture = self._capture_market()
-                return (value["surface"] == "overview" and value["snapshot"] == overview_binding(capture.view)
-                        and canary.ready(capture, clock_ms()) and canary.matches_publication(capture)
-                        and self._summary_anchor(origin))
+                return (canary.ready(capture, clock_ms()) and canary.matches_publication(capture)
+                        and super()._market_snapshot_current(origin, value))
 
         patch = build_feishu_patch_transport(clock_ms=clock_ms, original_created_ms_lookup=anchor_created)
 
         def transport(message_id, card, key, config):
-            if (not canary_worker or not authorized() or key.revision != 2
+            if (not canary_worker or not authorized() or key.revision < 2
                     or anchor_created(message_id) is None or config != canary.load_feishu()):
                 raise BridgeError("SANDBOX_CANARY_PATCH_NOT_AUTHORIZED")
             return patch(message_id, card, key, config)
@@ -348,8 +347,18 @@ def _build_sandbox_gateway(env: dict[str, Any], *, credentials_dir: Path, clock:
             if not authorized():
                 return False
             if canary is not None:
-                return (value["surface"] == "overview" and value["action"] == "market_ai"
-                        and value["revision"] == 1 and client05._market_snapshot_current(origin, value))
+                # Reuse the normal signed navigation handlers for the bound Sandbox card.
+                surface, action = value.get("surface"), value.get("action")
+                if surface == "candidate" or action not in ACTIONS.get(surface, ()):
+                    return False
+                capture = client05._capture_market()
+                if (not client05._summary_anchor(origin) or not canary.ready(capture, clock_ms())
+                        or not canary.matches_publication(capture)
+                        or not client05.workspace.summary_current(origin, value, callback=True)):
+                    return False
+                if action in {"market_ai", "inspection_ai"}:
+                    return client05._market_snapshot_current(origin, value)
+                return True
             if value["surface"] == "candidate":
                 card = facade.card_detail(value["snapshot"])
                 return client05._candidate_anchor_current(origin, value, card=card)

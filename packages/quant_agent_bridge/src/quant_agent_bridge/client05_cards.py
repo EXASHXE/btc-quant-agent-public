@@ -467,7 +467,7 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
             f"{_state(state)} · {_t('、'.join(names))}" for state, names in uncovered.items()
         )))
 
-    if action and not sandbox_canary:
+    if action:
         body.append(_actions(
             _select([(s, s.removesuffix("USDT")) for s in symbols], selected, action("select"),
                     disabled=simulation),
@@ -476,8 +476,9 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
         ))
         secondary_btns = [
             _button("刷新行情", action("refresh"), icon="refresh", disabled=simulation),
-            _button("AI 速评", action("market_ai"), disabled=simulation),
         ]
+        if not sandbox_canary:
+            secondary_btns.append(_button("AI 速评", action("market_ai"), disabled=simulation))
         if center and not simulation:
             modules = [_button("机会中心", action("center"), icon="track")]
             if risk:

@@ -632,14 +632,18 @@ class ReviewLedger:
                 return True
             return row["state"] == "CURRENT"
 
-    def summary_current(self, origin, value):
+    def summary_current(self, origin, value, *, callback=False):
+        initial = callback and value["revision"] == 1
         if not self.path.exists():
-            return False
+            return initial
         with review_db(self.path, APP_ID) as db:
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='summary_advisory_anchor_v3'").fetchone():
-                return False
+                return initial
             row = self._summary_row(db, origin)
-            return self._summary_matches(row, origin, value) and row["state"] == "CURRENT"
+            if row is None:
+                return initial
+            states = {"CURRENT", "CALLBACK_PENDING"} if callback else {"CURRENT"}
+            return self._summary_matches(row, origin, value) and row["state"] in states
 
     def summary_advance(self, origin, value):
         """Reserve a successor before returning a navigation callback card."""

@@ -190,6 +190,7 @@ def test_sandbox_canary_joined_ack_and_idempotent_sender_retry(canary_fixture):
     card = json.loads(json.loads(f.patches[0])["content"])
     assert "Sandbox · AI 验收 · v2" in _text(card)
     assert "market_ai" not in _buttons(card)
+    assert {"select", "inspect", "refresh", "center", "risk"} <= _buttons(card).keys()
     assert json.loads(key)["revision"] == revision
     assert json.loads(key)["payload_digest"] == digest(card)
     assert receipt == {"http_status": 200, "provider_code": 0, "response_sha256": digest({"code": 0}),
@@ -298,3 +299,23 @@ def test_sandbox_failure_is_written_to_original_card(canary_fixture):
     with sqlite3.connect(f.canary.ledger) as db:
         assert db.execute("SELECT state,delivery FROM workspace_reviews_v1").fetchone() == ("FAILED", "UPDATED")
         assert db.execute("SELECT revision FROM summary_advisory_anchor_v3").fetchone() == (2,)
+
+def test_sandbox_overview_keeps_single_symbol_navigation(canary_fixture):
+    f = canary_fixture
+    router = FeishuEnvironmentRouter(
+        gateways={"sandbox": f.gateway()}, gateway_keys={"sandbox": GATEWAY_KEY},
+        enabled={"sandbox": True}, clock_ms=lambda: f.now[0],
+    )
+    f.send_receipt(f.canary.delivery_identity, MESSAGE)
+    action = f.action()
+    bind = bind_actions("overview", action["snapshot"], chat_id=HOME_CHAT,
+                        sender_open_id=SENDER, signing_key=SIGNING_KEY,
+                        symbol="BTCUSDT", revision=1, environment_id="sandbox",
+                        expected_chat_id=HOME_CHAT)
+    detail = router.handle(f.callback(bind("inspect")))
+    detail_card = detail["card"]["data"]
+    back = _buttons(detail_card)["overview"]
+    assert back["revision"] == 2
+    overview = router.handle(f.callback(back, event_id="evt_return"))
+    assert {"market_ai", "select", "inspect", "refresh", "center", "risk"} <= _buttons(overview["card"]["data"]).keys()
+    assert _buttons(overview["card"]["data"])["market_ai"]["revision"] == 3

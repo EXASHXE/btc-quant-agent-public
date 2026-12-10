@@ -924,7 +924,7 @@ class Client05Interaction:
             return render_overview(
                 view, action=binder("overview", overview_binding(view), selected=selected),
                 selected=selected, ai_state=state, notice=notice, center=self.workspace is not None,
-                risk=self.enable_v6_terminal,
+                risk=self.enable_v6_terminal, sandbox_canary=self.summary_patch_receipts,
             )
         if surface == "overview" and action != "inspect":
             revision = overview_binding(view)
@@ -979,6 +979,8 @@ class Client05Interaction:
         if action == "inspection_ai":
             if snapshot != revision or historical or not row.valid_fact or projection.market_status == "SOURCE_BLOCKED":
                 state = "EXPIRED" if historical and self.workspace is not None else "POLICY_SKIP"
+            elif override_state == "FAILED":
+                state = "FAILED"
             elif override_review is not None:
                 state, review = "COMPLETE", override_review
             else:
@@ -1005,7 +1007,8 @@ class Client05Interaction:
         action = value["action"]
         if action == "overview":
             return render_overview(view, action=binder("overview", overview_binding(view)),
-                                   selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal)
+                                   selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal,
+                                   sandbox_canary=self.summary_patch_receipts)
         if action == "journal":
             return self._journal(origin, {"surface": "journal", "action": "page", "page": 0, "snapshot": value["snapshot"]}, None, binder)
         if action == "risk":
@@ -1137,7 +1140,8 @@ class Client05Interaction:
         action = value["action"]
         if action == "overview":
             return render_overview(view, action=binder("overview", overview_binding(view)),
-                                   selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal)
+                                   selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal,
+                                   sandbox_canary=self.summary_patch_receipts)
         if action == "center":
             return self._center(origin, {"surface": "overview", "action": "center", "snapshot": value["snapshot"]}, None, binder)
         symbol = value.get("symbol")
@@ -1185,7 +1189,8 @@ class Client05Interaction:
         action = value["action"]
         if action == "overview":
             return render_overview(view_mkt, action=binder("overview", overview_binding(view_mkt)),
-                                   selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal)
+                                   selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal,
+                                   sandbox_canary=self.summary_patch_receipts)
         if action == "center":
             return self._center(origin, {"surface": "overview", "action": "center", "snapshot": value["snapshot"]}, None, binder)
         ledger = self._active_incident_ledger()
@@ -1236,7 +1241,8 @@ class Client05Interaction:
         action = value["action"]
         if action == "overview":
             return render_overview(captured.view, action=binder("overview", overview_binding(captured.view)),
-                                   selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal)
+                                   selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal,
+                                   sandbox_canary=self.summary_patch_receipts)
         if action == "center":
             return self._center(origin, {"surface": "overview", "action": "center", "snapshot": value["snapshot"]}, None, binder)
         symbol = value.get("symbol") or captured.view.configured_symbols[0]
@@ -1608,8 +1614,8 @@ class Client05Interaction:
             self.workspace.execute(job, model=model, tier=tier, prompt=prompt, backend=backend,
                                    verify=verify, authorized=authorized, current=current, tier_limits=tier_limits,
                                    deliver_failure=(self.summary_patch_receipts
-                                                    and binding.action.get("surface") == "overview"
-                                                    and binding.action.get("action") == "market_ai"))
+                                                    and binding.action.get("surface") in {"overview", "inspection"}
+                                                    and binding.action.get("action") in {"market_ai", "inspection_ai"}))
             return "RUNNING", None
         return ("COMPLETE" if state == "VERIFIED" else state), result
 
