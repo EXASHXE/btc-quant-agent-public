@@ -39,7 +39,7 @@ from .plan_manifest import (
     NominalPlanManifestV1,
     parse_warmup_frames,
 )
-from .plan_manifest import completed_end as completed_end
+from .plan_manifest import completed_end as completed_end  # noqa: PLC0414 - established collection API
 from .plan_manifest import kline_request as kline_request
 from .plan_manifest import observation_plan as observation_plan
 from .plan_manifest import observation_request as observation_request

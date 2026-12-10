@@ -188,14 +188,13 @@ def test_operational_summary_matches_only_unique_durable_collections(private_sta
 @pytest.mark.parametrize("field", (False, True))
 @pytest.mark.parametrize(("extra", "status"), (
     ({}, 0),
-    ({"multi_horizon_advisory_error": "FAILED"}, 1),
-    ({"multi_horizon_delivery": [{"status": "SENT"}, {"status": "NOT_SENT"}]}, 1),
-    ({"multi_horizon_delivery": [{"status": "ALREADY_SENT"}]}, 0),
-    ({"multi_horizon_delivery": [{}]}, 1),
-    ({"event_advisory_delivery": [{"delivery_status": "NOT_SENT"}]}, 1),
+    ({"market_summary_error": "FAILED"}, 1),
+    ({"unified_opportunity_delivery": [{"status": "SENT"}, {"status": "NOT_SENT"}]}, 1),
+    ({"unified_opportunity_delivery": [{"status": "ALREADY_SENT"}]}, 0),
+    ({"unified_opportunity_delivery": [{}]}, 1),
     ({"delivery": [{"state": "UNKNOWN_DELIVERY"}]}, 1),
 ))
-def test_horizon_delivery_exit_code(monkeypatch, field, extra, status):
+def test_v6_delivery_exit_code(monkeypatch, field, extra, status):
     result = {"scan": "PUBLISHED", "delivery": [], **extra}
     monkeypatch.setattr(radar, "run_field" if field else "run_recurrence", lambda **kwargs: result)
     args = (["--manual-v2-field"] if field else

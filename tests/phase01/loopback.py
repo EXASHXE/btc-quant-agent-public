@@ -1,9 +1,5 @@
 """Real loopback HTTP CONNECT and TLS fixtures."""
 
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from urllib.parse import parse_qsl, urlsplit
 import json
 import select
 import socket
@@ -12,6 +8,10 @@ import ssl
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 from quant_core.fixtures import make_body
 from quant_transport.routes import FUNDING, HOST, INSTRUMENTS, OI, OI_HISTORY, Request

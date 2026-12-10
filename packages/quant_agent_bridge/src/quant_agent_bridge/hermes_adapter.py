@@ -10,15 +10,16 @@ from stat import S_IMODE, S_ISREG
 
 from quant_core.journal import MANUAL_ACTIONS
 
+from . import feishu_environment
 from ._primitives import (
     BridgeError,
     positive_timestamp,
     sha256_text,
 )
 from .facade import AgentFacade
-from .feishu_environment import HOME_CHAT as HOME_CHAT
-from .feishu_environment import OPEN_ID as OPEN_ID
 
+HOME_CHAT = feishu_environment.HOME_CHAT
+OPEN_ID = feishu_environment.OPEN_ID
 MESSAGE_ID = re.compile(r"om_[A-Za-z0-9_-]{1,100}")
 POLICY_MAX_BYTES = 128 * 1024
 FEEDBACK_FIELDS = {"sender_open_id", "chat_id", "card_id", "action", "time_ms", "note"}

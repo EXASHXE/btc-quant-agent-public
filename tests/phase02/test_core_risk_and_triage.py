@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import FrozenInstanceError, replace
 from decimal import Decimal
-import sqlite3
 
 import pytest
-
 from test_i1_monitoring import TICK, genuine_card, radar_response
 
 from quant_core.account_context import (
@@ -62,7 +61,7 @@ INSTRUMENT = InstrumentConstraints(
     step_size=Decimal("0.01"),
     tick_size=Decimal("0.1"),
     min_qty=Decimal("0.01"),
-    min_notional=Decimal("10"),
+    min_notional=Decimal(10),
 )
 
 
@@ -147,8 +146,8 @@ def _orders(*rows, now=NOW, normal="OK", algo="OK"):
 def test_risk_profiles_defaults_bounds_and_fail_closed_validation():
     assert RISK_PROFILES == ("RESEARCH_SHADOW", "CONSERVATIVE_PILOT", "STANDARD", "OWNER_CEILING")
     shadow = OwnerRiskPolicy.from_profile("RESEARCH_SHADOW")
-    assert shadow.per_trade_risk_pct == Decimal("0")
-    assert shadow.max_portfolio_risk_pct == Decimal("0")
+    assert shadow.per_trade_risk_pct == Decimal(0)
+    assert shadow.max_portfolio_risk_pct == Decimal(0)
 
     pilot = OwnerRiskPolicy.from_profile("CONSERVATIVE_PILOT")
     assert pilot.per_trade_risk_pct == PILOT_MIN_PER_TRADE_RISK_PCT == Decimal("0.0025")
@@ -184,9 +183,9 @@ def test_fixed_r_sizing_math_off_universe_r01_and_fail_closed():
         per_trade_risk_pct=Decimal("0.02"),
         max_portfolio_risk_pct=Decimal("0.06"),
         correlated_cluster_risk_pct=Decimal("0.04"),
-        fee_bps=Decimal("5"),
-        slippage_bps=Decimal("5"),
-        max_leverage_cap=Decimal("5"),
+        fee_bps=Decimal(5),
+        slippage_bps=Decimal(5),
+        max_leverage_cap=Decimal(5),
     )
     clean_acct = _fresh_account(equity="10000", available="10000", initial="0")
     sized = size_position_fixed_r(
@@ -195,7 +194,7 @@ def test_fixed_r_sizing_math_off_universe_r01_and_fail_closed():
         open_orders=_orders(), now_ms=NOW, instrument_leverage="3", maintenance_margin_rate="0.005",
     )
     assert sized.status == "OK" and sized.quantity == "19.62"
-    assert Decimal(sized.actual_risk_usdt) <= Decimal("200")
+    assert Decimal(sized.actual_risk_usdt) <= Decimal(200)
 
     off_pos = _pos("PEPEUSDT", "10000", "0.50", "0.50", "5000", side="LONG")
     off_stop = OpenOrderSnapshotV1(
@@ -229,11 +228,11 @@ def test_fixed_r_sizing_math_off_universe_r01_and_fail_closed():
         ({"stop_price": None}, "MISSING_ENTRY_OR_STOP"),
         ({"stop_price": "105"}, "INVALID_STOP_SIDE"),
     ):
-        base = dict(
-            account=clean_acct, positions=(), symbol="BTCUSDT", direction="LONG",
-            entry_price="100", stop_price="90", instrument=INSTRUMENT, policy=policy,
-            open_orders=_orders(), now_ms=NOW, instrument_leverage="3", maintenance_margin_rate="0.005",
-        )
+        base = {
+            "account": clean_acct, "positions": (), "symbol": "BTCUSDT", "direction": "LONG",
+            "entry_price": "100", "stop_price": "90", "instrument": INSTRUMENT, "policy": policy,
+            "open_orders": _orders(), "now_ms": NOW, "instrument_leverage": "3", "maintenance_margin_rate": "0.005",
+        }
         res = size_position_fixed_r(**(base | overrides))
         assert res.status == "SIZING_UNAVAILABLE" and res.reason_code == reason
 
@@ -267,7 +266,7 @@ def test_sequential_batch_risk_reservation_prevents_double_spend():
     assert batch.items[2].sizing.status == "OK"
     assert batch.items[3].sizing.binding_constraint == "PORTFOLIO_RISK_BUDGET"
     assert batch.items[4].sizing.status == "SIZING_UNAVAILABLE"
-    assert Decimal(batch.total_reserved_risk_usdt) <= Decimal("120")
+    assert Decimal(batch.total_reserved_risk_usdt) <= Decimal(120)
 
 
 def test_opportunity_triage_admission_scorecard_and_cross_horizon_selection(private_state):
@@ -286,7 +285,7 @@ def test_opportunity_triage_admission_scorecard_and_cross_horizon_selection(priv
             TriageCandidate(sol_card, radar_response(sol_card, TICK)),
             TriageCandidate(ada_card, None),
         ],
-        tick_ms=TICK, now_ms=NOW, policy=OpportunityTriagePolicy(max_spread_bps=Decimal("50")),
+        tick_ms=TICK, now_ms=NOW, policy=OpportunityTriagePolicy(max_spread_bps=Decimal(50)),
         scorecard=scorecard,
     )
     by_sym = {row.symbol: row for row in assessments}

@@ -699,7 +699,7 @@ def _runtime_manifest_pin(path: Path, expected_version: str, uid: int) -> str | 
     for name, stem in sorted(names.items()):
         wheel = wheels[name]
         if not isinstance(wheel, dict):
-            raise ValueError("invalid wheel record in release manifest")
+            raise ValueError("invalid wheel record in release manifest")  # noqa: TRY004 - manifest validation error
         wheel_hash = wheel.get("sha256")
         record_hash = wheel.get("zip_record_sha256")
         if not all(isinstance(pin, str) and SHA256_RE.fullmatch(pin) for pin in (wheel_hash, record_hash)):
@@ -762,7 +762,7 @@ def _check_cli_versions(
         try:
             payload = strict_json_loads(proc.stdout)
             if not isinstance(payload, dict) or not isinstance(payload.get("distributions"), dict):
-                raise ValueError("missing distribution version map")
+                raise ValueError("missing distribution version map")  # noqa: TRY004 - probe validation error
             versions = payload.get("distributions") or {}
             bridge_ver = payload.get("bridge_version")
             runtime_ver = payload.get("runtime_version")

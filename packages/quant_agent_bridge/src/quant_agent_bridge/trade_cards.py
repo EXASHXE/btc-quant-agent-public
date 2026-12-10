@@ -10,6 +10,7 @@ from typing import Any
 
 from quant_core.model import digest, encode
 
+from . import trade_contracts
 from ._primitives import (
     BridgeError,
     card_evidence,
@@ -19,75 +20,6 @@ from ._primitives import (
 from .feishu_environment import TRADE_REVIEW_CARD_FORMAT as RENDER_MODE_UNIFIED_PREMIUM_V4
 from .hermes_adapter import HOME_CHAT, OPEN_ID
 from .review_privacy import stable_id
-from .trade_contracts import (
-    AUTONOMOUS_TRADING_ENABLED as AUTONOMOUS_TRADING_ENABLED,
-)
-from .trade_contracts import (
-    DEFAULT_TRADE_MODE as DEFAULT_TRADE_MODE,
-)
-from .trade_contracts import (
-    LIVE_TRADING_ENABLED as LIVE_TRADING_ENABLED,
-)
-from .trade_contracts import (
-    TRADE_API_KEY_STATUS as TRADE_API_KEY_STATUS,
-)
-from .trade_contracts import (
-    TRADE_INTENT_SOURCES as TRADE_INTENT_SOURCES,
-)
-from .trade_contracts import (
-    ExecutionResultLike as ExecutionResultLike,
-)
-from .trade_contracts import (
-    ExecutionResultV1 as ExecutionResultV1,
-)
-from .trade_contracts import (
-    OrderLegV1 as OrderLegV1,
-)
-from .trade_contracts import (
-    OrderPlanLike as OrderPlanLike,
-)
-from .trade_contracts import (
-    OrderPlanV1 as OrderPlanV1,
-)
-from .trade_contracts import (
-    OrderPlanValidationV1 as OrderPlanValidationV1,
-)
-from .trade_contracts import (
-    TradeAction as TradeAction,
-)
-from .trade_contracts import (
-    TradeConfirmationV1 as TradeConfirmationV1,
-)
-from .trade_contracts import (
-    TradeIntentLike as TradeIntentLike,
-)
-from .trade_contracts import (
-    TradeIntentV1 as TradeIntentV1,
-)
-from .trade_contracts import (
-    TradeMode as TradeMode,
-)
-from .trade_contracts import (
-    TradeOrderState as TradeOrderState,
-)
-from .trade_contracts import (
-    build_trade_confirmation as build_trade_confirmation,
-)
-from .trade_contracts import (
-    build_trade_intent as build_trade_intent,
-)
-from .trade_contracts import (
-    get_contract_field as get_contract_field,
-)
-from .trade_contracts import (
-    intent_to_dict as intent_to_dict,
-)
-from .trade_contracts import (
-    normalize_trade_mode as normalize_trade_mode,
-)
-from .trade_contracts import (
-    order_plan_to_dict as order_plan_to_dict,
-)
 from .v6_cards import render_opportunity
 from .v6_opportunity_view import UnifiedOpportunityViewV1, build_unified_opportunity_view
 from .v6_ui import (
@@ -102,6 +34,31 @@ from .v6_ui import (
     utc8_compact,
     utc8_short,
 )
+
+# Existing trade-card callers share these types with the offline coordinator.
+AUTONOMOUS_TRADING_ENABLED = trade_contracts.AUTONOMOUS_TRADING_ENABLED
+DEFAULT_TRADE_MODE = trade_contracts.DEFAULT_TRADE_MODE
+LIVE_TRADING_ENABLED = trade_contracts.LIVE_TRADING_ENABLED
+TRADE_API_KEY_STATUS = trade_contracts.TRADE_API_KEY_STATUS
+TRADE_INTENT_SOURCES = trade_contracts.TRADE_INTENT_SOURCES
+ExecutionResultLike = trade_contracts.ExecutionResultLike
+ExecutionResultV1 = trade_contracts.ExecutionResultV1
+OrderLegV1 = trade_contracts.OrderLegV1
+OrderPlanLike = trade_contracts.OrderPlanLike
+OrderPlanV1 = trade_contracts.OrderPlanV1
+OrderPlanValidationV1 = trade_contracts.OrderPlanValidationV1
+TradeAction = trade_contracts.TradeAction
+TradeConfirmationV1 = trade_contracts.TradeConfirmationV1
+TradeIntentLike = trade_contracts.TradeIntentLike
+TradeIntentV1 = trade_contracts.TradeIntentV1
+TradeMode = trade_contracts.TradeMode
+TradeOrderState = trade_contracts.TradeOrderState
+build_trade_confirmation = trade_contracts.build_trade_confirmation
+build_trade_intent = trade_contracts.build_trade_intent
+get_contract_field = trade_contracts.get_contract_field
+intent_to_dict = trade_contracts.intent_to_dict
+normalize_trade_mode = trade_contracts.normalize_trade_mode
+order_plan_to_dict = trade_contracts.order_plan_to_dict
 
 RISK_DIRECTIONS = frozenset({"INCREASING", "REDUCING"})
 

@@ -1,12 +1,25 @@
 """Classify bound deterministic market cards, Radar V2 observations, and scan transitions."""
 
-from decimal import Decimal, InvalidOperation
 import re
+from decimal import Decimal, InvalidOperation
 
-from quant_core.collector import GENUINE, ORIGIN_FIXTURE, ORIGIN_GENUINE, ORIGIN_LOOPBACK, QA, completed_end
+from quant_core.collector import (
+    GENUINE,
+    ORIGIN_FIXTURE,
+    ORIGIN_GENUINE,
+    ORIGIN_LOOPBACK,
+    QA,
+    completed_end,
+)
 from quant_core.model import CARD, digest
 from quant_core.monitoring_contracts import (
-    CANDIDATE_SCHEMA, MARKET_STATUSES, CandidateEventV1, MarketSnapshotV1, RadarSnapshotV1, utc_milliseconds, utc_timestamp,
+    CANDIDATE_SCHEMA,
+    MARKET_STATUSES,
+    CandidateEventV1,
+    MarketSnapshotV1,
+    RadarSnapshotV1,
+    utc_milliseconds,
+    utc_timestamp,
 )
 from quant_transport.routes import DAILY_USE_SYMBOLS, SYMBOLS, is_symbol
 

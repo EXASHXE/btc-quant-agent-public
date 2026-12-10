@@ -707,7 +707,7 @@ class TradeCoordinator:
                 exchange_order_id=query_exch_id,
                 is_algo=bool(row["is_algo"]),
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - transport faults retain reconciliation state
             still_unknown = self.store.update_leg_state(
                 client_order_id=client_order_id,
                 state=TradeOrderState.UNKNOWN,

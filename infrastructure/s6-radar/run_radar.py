@@ -12,10 +12,10 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
 
 
 def load_sibling(name):
@@ -143,7 +143,8 @@ def validate_approval(*, approval_path=None, config_path=None, expected_uid=None
         approval_path=approval_path, config_path=CONFIG if config_path is None else config_path,
         config_uid=uid if config_path is not None else None, expected_uid=uid,
         expected_cadence=expected_cadence, release_manifest_path=release_manifest_path or RELEASE_MANIFEST,
-        load_sibling=load_sibling, **kwargs,
+        load_sibling=load_sibling, config_digest=compute_config_sha256,
+        loaded_timer_verifier=verify_loaded_systemd_timer, **kwargs,
     )
 
 

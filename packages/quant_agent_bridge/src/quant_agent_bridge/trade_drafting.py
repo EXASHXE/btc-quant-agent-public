@@ -14,8 +14,6 @@ from quant_core.review_storage import review_db
 from ._primitives import (
     BridgeError,
 )
-from .feishu_environment import HOME_CHAT as HOME_CHAT
-from .feishu_environment import OPEN_ID as OPEN_ID
 from .hermes_adapter import FeishuOrigin, authorize
 
 # ---------------------------------------------------------------------------

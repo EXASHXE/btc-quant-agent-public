@@ -180,6 +180,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         sys.exit(run(args.out_dir, upload_icons=args.upload_icons))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - QA entrypoint reports a redacted error class
         print("BLOCKED:", type(exc).__name__, flush=True)
         sys.exit(2)

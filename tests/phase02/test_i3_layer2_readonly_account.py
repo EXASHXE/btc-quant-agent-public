@@ -17,6 +17,8 @@ from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
+import test_runtime
+import test_s5_radar_runtime
 from _phase02_helpers import NOW
 from loopback import running, serve_proxy
 from test_i1_monitoring import MS, TICK, genuine_card, radar_response
@@ -49,6 +51,9 @@ from quant_transport.layer2 import (
 )
 from quant_transport.layer2_store import Layer2Store
 from quant_transport.routes import HOST, SYMBOLS, TIME, SourceBlocked
+
+field_fixture = test_s5_radar_runtime.field_fixture
+pki = test_runtime.pki
 
 REPO = Path(__file__).resolve().parents[2]
 KEY = "fixture_public_vector_001"

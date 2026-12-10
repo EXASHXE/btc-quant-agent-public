@@ -497,6 +497,8 @@ def validate_approval(
     config_uid: int | None,
     release_manifest_path: Path,
     load_sibling,
+    config_digest,
+    loaded_timer_verifier,
 
     now: datetime | None = None,
     expected_cadence: str | None = None,
@@ -524,7 +526,7 @@ def validate_approval(
                 f"Timer OnCalendar cadence {timer_cadence!r} disagrees with expected cadence {expected_cadence!r}"
             )
         if should_verify_systemd_timer(timer_unit_path, verify_systemd_timer):
-            verify_loaded_systemd_timer(
+            loaded_timer_verifier(
                 timer_unit_path,
                 expected_cadence=expected_cadence or timer_cadence,
                 expected_service_unit=expected_service_unit,
@@ -650,7 +652,7 @@ def validate_approval(
         raise ApprovalError("Approval config_sha256 must be a 64-character lowercase hex digest")
 
     try:
-        actual_sha = compute_config_sha256(config_path, expected_uid=config_uid)
+        actual_sha = config_digest(config_path, expected_uid=config_uid)
     except (RuntimeError, ValueError) as exc:
         raise ApprovalError(f"Cannot verify personal config digest: {exc}") from exc
 
@@ -787,5 +789,3 @@ def validate_field_approval(path, *, state_dir, release_path, now, runner, expec
         approved["release_manifest_sha256"], approved["max_weight"], approved["demonstrate_no_setup"],
         approved["enqueue_analysis"], hashlib.sha256(raw).hexdigest(),
     )
-
-

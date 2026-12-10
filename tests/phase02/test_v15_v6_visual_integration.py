@@ -60,13 +60,14 @@ def test_v6_opportunity_card_surfaces_plan_risk_and_target_kpis():
     card = render_opportunity(view, raw, ai_state="UNAVAILABLE")
     text = _text(card)
 
-    assert card["header"]["title"]["content"].endswith("做多")
+    assert card["header"]["title"]["content"] == "BTCUSDT"
+    assert any(tag.get("text", {}).get("content") == "做多" for tag in card["header"].get("text_tag_list", ()))
     assert "padding" not in card["header"]
     assert "计划入场区间" in text
     assert "标记价" in text
     assert "硬止损" in text
     assert "TP1 目标价" in text
-    assert "分批止盈与减仓计划" in text
+    assert "分批止盈" in text
     assert "净 R" in text
     assert "减仓" in text
     assert "多周期结构" in text
@@ -109,7 +110,7 @@ def test_v6_primary_callout_preserves_markdown_and_icon():
     label = callout["columns"][0]["elements"][0]
     assert label["tag"] == "markdown"
     assert label["content"] == text
-    assert label["icon"] == v6.ui.semantic_icon("allocation", "primary", custom=False)
+    assert label["icon"] == v6.semantic_icon("allocation", "primary", custom=False)
     assert not list(_plain_text_leaks(callout))
 
 
@@ -149,8 +150,8 @@ def test_v6_all_gallery_cards_have_no_plain_text_markup_leaks(tmp_path):
 def test_v6_native_finalize_preserves_columns_and_repairs_late_palette():
     from copy import deepcopy
 
-    original = v6.ui.native_card(v6.ui.header("native"), [
-        v6.ui.panel("详情", "detail", v6.caption("detail"), icon="audit"),
+    original = v6.native_card(v6._native_header("native"), [
+        v6.panel("详情", "detail", v6.caption("detail"), icon="audit"),
         v6.metrics(v6.metric("KPI", "1")),
     ])
     original["body"]["elements"].append(v6.callout("late warning", "warn"))
@@ -163,7 +164,7 @@ def test_v6_native_finalize_preserves_columns_and_repairs_late_palette():
     assert "padding" not in panel and "padding" not in panel["header"]
     assert normalized["body"]["elements"][1] == before["body"]["elements"][1]
     used = set()
-    v6.ui._used_colors(normalized, used)
+    v6._used_colors(normalized, used)
     assert used <= set(normalized["config"]["style"]["color"])
     assert v6.finalize_native_card(normalized) == normalized
     assert native_payload_within_limits(normalized)

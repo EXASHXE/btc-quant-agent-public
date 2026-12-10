@@ -308,3 +308,34 @@ def test_stale_missing_timestamp_and_store_round_trip(private_state):
     policy_file.chmod(0o600)
     loaded_policy = load_account_risk_policy(policy_file)
     assert loaded_policy["max_single_trade_risk_usdt"] == "200.00"
+
+
+def test_multisymbol_gross_notional_limit_blocks_overlay():
+    positions = [
+        _pos_leg(symbol="BTCUSDT", notional_usdt="9100.00"),
+        _pos_leg(symbol="ETHUSDT", position_amt="-0.1", notional_usdt="-3100.00"),
+    ]
+    snapshot = _snapshot(positions=positions)
+    overlay = compute_account_overlay(
+        _card(), snapshot, _policy(max_account_gross_notional_usdt="10000.00",
+                                   require_existing_positions_stop_protected=False), BASE_QUERY_MS,
+    )
+    assert overlay["portfolio_metrics"]["total_gross_notional_usdt"] == "12200.00"
+    assert overlay["portfolio_metrics"]["total_net_notional_usdt"] == "6000.00"
+    assert overlay["suitability_status"] == "BLOCKED_BY_ACCOUNT_POLICY"
+    assert "GROSS_NOTIONAL_EXCEEDS_LIMIT:observed=12200.00,limit=10000.00" in overlay["blocking_reasons"]
+
+
+def test_layer2_snapshot_stays_blocked_at_stage8_boundary(private_state, monkeypatch):
+    from quant_agent_bridge.stage8_facade import Stage8Facade
+
+    snapshot = _snapshot()
+    snapshot["provenance"]["source_lane"] = "LAYER2_READONLY_SNAPSHOT"
+    store = AccountSnapshotStore(private_state)
+    with pytest.raises(BridgeError, match="^ACCOUNT_LAYER2_NOT_AUTHORIZED$"):
+        store.append(snapshot)
+
+    facade = Stage8Facade(private_state, clock_ms=lambda: BASE_QUERY_MS)
+    monkeypatch.setattr(facade.account_store, "latest", lambda: snapshot)
+    with pytest.raises(BridgeError, match="^ACCOUNT_LAYER2_NOT_AUTHORIZED$"):
+        facade.account_overlay({"mode": "portfolio_summary"})

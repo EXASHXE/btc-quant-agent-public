@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler
 from types import SimpleNamespace
 
 import pytest
+import test_runtime
 from _phase02_helpers import _open_orders_venue
 from loopback import serve_proxy
 from test_i3_layer2_readonly_account import (
@@ -20,7 +21,6 @@ from test_i3_layer2_readonly_account import (
     assert_no_secrets,
     private_json,
 )
-from test_runtime import pki  # noqa: F401
 from test_w2_g2_native_runtime_5sym import load_infra
 
 from quant_agent_bridge._primitives import BridgeError
@@ -33,6 +33,8 @@ from quant_core.account_context import (
 from quant_transport import layer2
 from quant_transport.layer2_store import Layer2Store
 from quant_transport.routes import TIME, SourceBlocked
+
+pki = test_runtime.pki
 
 BOOT = "guardian-p0-test"
 ACCOUNT_RESPONSES = {

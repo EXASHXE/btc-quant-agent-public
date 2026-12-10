@@ -678,7 +678,7 @@ def test_compatible_verified_result_reuse_does_not_consume_budget(tmp_path):
 
 
 def test_auto_publication_review_end_to_end_offline(summary_client, monkeypatch):
-    from quant_agent_bridge import market_capture as client_module
+    from quant_agent_bridge import client05_interaction as client_module
 
     class InlineThread:
         def __init__(self, target, **_kwargs):
@@ -724,7 +724,7 @@ def test_auto_publication_review_end_to_end_offline(summary_client, monkeypatch)
 
 
 def test_auto_publication_review_rejects_wall_clock_stale_capture(summary_client, monkeypatch):
-    from quant_agent_bridge import market_capture as client_module
+    from quant_agent_bridge import client05_interaction as client_module
 
     class InlineThread:
         def __init__(self, target, **_kwargs):
@@ -809,14 +809,24 @@ def test_system_market_current_requires_exact_ready_generation(summary_client):
     cl.capture=lambda:capture(missing=True)
     assert not cl._system_market_current(action)
 
+    configured = cl.interaction.facade.state / "bound-generation.sqlite"
+    cl.interaction.facade.publication_manifest_path = configured
+    store = PublicationManifestStore(configured)
+    assert store.publish(**{key: manifest[key] for key in (
+        "source_publication_sha256", "source_scan_id", "bar_cutoff_venue_ms", "source_published_venue_ms",
+        "expected_symbols", "completed_symbols", "card_ids",
+    )}) == manifest
+    assert cl._system_market_current(action)
+    assert not cl._system_market_current(action | {"publication_manifest_sha256": "0" * 64})
+
 
 def test_capture_latest_reads_the_facade_injected_workspace_history(tmp_path, monkeypatch):
     from quant_agent_bridge import market_capture as client_module
 
     card = _card("BTCUSDT", DAY_4H, status="NO_SETUP")
-    workspace = tmp_path / "workspace"
-    workspace.mkdir(mode=0o700)
-    history_path = workspace / "public_history_4h.json"
+    history_dir = tmp_path / "workspace"
+    history_dir.mkdir(mode=0o700)
+    history_path = history_dir / "public_history_4h.json"
     observed = []
 
     facade = SimpleNamespace(
@@ -825,7 +835,7 @@ def test_capture_latest_reads_the_facade_injected_workspace_history(tmp_path, mo
         projection_only=True,
         latest_cards=lambda: [card],
     )
-    interaction = SimpleNamespace(
+    capture_context = SimpleNamespace(
         facade=facade,
         market_context=lambda **_kwargs: {"reason": "CONTEXT_ABSENT"},
     )
@@ -835,7 +845,7 @@ def test_capture_latest_reads_the_facade_injected_workspace_history(tmp_path, mo
         return []
 
     monkeypatch.setattr(client_module, "read_projected_bars", read_history)
-    captured = capture_latest(interaction)
+    captured = capture_latest(capture_context)
 
     assert observed
     assert {path for path, _frame in observed} == {history_path}

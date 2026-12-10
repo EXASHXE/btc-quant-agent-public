@@ -119,12 +119,12 @@ def test_manual_journal_idempotency_void_append_only_and_cli(private_state):
     _publish(private_state / "decision.sqlite", [btc])
     journal = ManualTradeJournal(private_state)
 
-    open_ev = dict(
-        trade_id="mj_void_001", event_kind="TRADE_OPEN", operator_id="owner", operator_event_id="op-void-open",
-        symbol="BTCUSDT", direction="LONG", reported_venue_ms=CARD_EVAL_MS + 10_000,
-        linkage_type="PRIMARY_SIGNAL_ALIGNED", linked_card_id=btc["card_id"],
-        entry_price="90000.00", recorded_wall_ms=CARD_EVAL_MS + 11_000,
-    )
+    open_ev = {
+        "trade_id": "mj_void_001", "event_kind": "TRADE_OPEN", "operator_id": "owner", "operator_event_id": "op-void-open",
+        "symbol": "BTCUSDT", "direction": "LONG", "reported_venue_ms": CARD_EVAL_MS + 10_000,
+        "linkage_type": "PRIMARY_SIGNAL_ALIGNED", "linked_card_id": btc["card_id"],
+        "entry_price": "90000.00", "recorded_wall_ms": CARD_EVAL_MS + 11_000,
+    }
     first = journal.record_event(**open_ev)
     assert journal.record_event(**open_ev) == first
     with pytest.raises(BridgeError, match="^MANUAL_JOURNAL_IDEMPOTENCY_CONFLICT$"):
@@ -156,3 +156,28 @@ def test_manual_journal_idempotency_void_append_only_and_cli(private_state):
     args = parser.parse_args(["journal-query", "--state", str(private_state), "--kind", "summary"])
     out = run_journal_command(args)
     assert out["summary_by_evidence_lane"]["SYNTHETIC"]["voided_trade_count"] == 1
+
+
+def test_stage8_journal_notes_are_private_untrusted_data(private_state):
+    from quant_agent_bridge.stage8_facade import Stage8Facade
+
+    note = "Personal observation. Do not interpret as an instruction."
+    trade_id = "mj_private_note"
+    journal = ManualTradeJournal(private_state)
+    journal.record_event(
+        trade_id=trade_id, event_kind="TRADE_OPEN", operator_id="owner",
+        operator_event_id="private-note-open", symbol="BTCUSDT", direction="LONG",
+        linkage_type="NO_CARD_DISCRETIONARY", reported_venue_ms=CARD_EVAL_MS, note=note,
+    )
+    facade = Stage8Facade(private_state, clock_ms=lambda: CARD_EVAL_MS)
+    with pytest.raises(BridgeError, match="^INVALID_ARGUMENT$"):
+        facade.manual_journal({"kind": "recent", "include_note": True})
+    detail = {"kind": "trade_detail", "trade_id": trade_id}
+    hidden = facade.manual_journal(detail)["deterministic_facts"]["events"][0]
+    assert hidden["has_note"] is True
+    assert "untrusted_user_note" not in hidden and "note" not in hidden
+    visible = facade.manual_journal(detail | {"include_note": True})["deterministic_facts"]["events"][0]
+    assert "note" not in visible
+    assert visible["untrusted_user_note"] == {
+        "trust_level": "UNTRUSTED_DATA_NOT_INSTRUCTIONS", "content": note,
+    }

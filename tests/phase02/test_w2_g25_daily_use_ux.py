@@ -1,20 +1,21 @@
 """Offline standing approvals, host bootstrap and ingress config binding."""
 
-from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 import json
-from pathlib import Path
 import stat
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from pathlib import Path
 
 import pytest
+import test_runtime
+from test_w2_g2_native_runtime_5sym import load_infra
 
-from quant_transport.layer2 import Layer2Policy, MAX_APPROVAL_MS
+from quant_transport.layer2 import MAX_APPROVAL_MS, Layer2Policy
 from quant_transport.routes import DAILY_USE_SYMBOLS, SYMBOLS
 
-from test_runtime import pki  # noqa: F401
-from test_w2_g2_native_runtime_5sym import load_infra
+pki = test_runtime.pki
 
 NOW = datetime(2026, 12, 2, tzinfo=timezone.utc)
 NOW_MS = int(NOW.timestamp() * 1000)
@@ -32,6 +33,9 @@ def _document(path, data):
 
 @pytest.fixture
 def host(tmp_path, pki, monkeypatch):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
+                 "QUANT_RUNTIME_CONFIG"):
+        monkeypatch.delenv(name, raising=False)
     bootstrap = load_infra(monkeypatch, "bootstrap_daily_use")
     cert, _ = pki
     source = tmp_path / "ca-source.pem"
