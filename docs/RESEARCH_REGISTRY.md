@@ -229,3 +229,11 @@ Sol independently accepted ML-03B 45ede88 offline (104/104 tests). This accepts 
 ## 2026-12-09 — ML-02B R5 review and R6 delivery
 
 Sol marked R5 28ab09b9 PARTIAL_ACCEPTANCE / HOLD_BEFORE_OUTCOME after finding one remaining synthetic ledger isolation issue. R6 75a6cbb is a sealed offline delivery (7/7) pending independent exact-head QA. This is not empirical admission or an efficacy result: trusted grant, eligible pilot slot and comparator readiness are separate. No Trial #33 or real outcome access was established; M_global=32, DSR_INCREMENT=+13, Holdout locked and registry eligibility unchanged.
+
+## 2026-12-10 — ML-02B R6 acceptance and M2 preparation
+
+Sol accepted R6 75a6cbb offline with 53 independent regressions and the prior P1 closed within the synthetic scope. M2 892ed3c (5/5 seal) provisioned two candidate slots in a derived ledger; neither provisioning nor the R6 receipt was a run grant. The later empirical results are recorded separately below.
+
+## 2026-12-10 — Dual empirical pilots closed negative
+
+Trial #33 (ML-02B, 228d811) and Trial #34 (ML-03C, ef66236) are counted and COMPLETED; M_global=34 / DSR_INCREMENT=+15. Sol accepted the negative results within scope and marked the full execution package PARTIAL_ACCEPTANCE. Both are FAIL_NO_STRATEGY_CHANGE. For #34, the replay followed the preregistered exit but immutable ledger metadata differs; append provenance rather than rewriting or rerunning. Neither trial qualifies a strategy or establishes superiority to production Frozen B2.

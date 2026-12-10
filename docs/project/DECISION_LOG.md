@@ -291,3 +291,14 @@ The controlled offline benchmark (34.9619s baseline vs 0.8119s warm) measures th
 | Runtime Foundation + Hermes Closure | Sol independent R2 receipt and Neon R3 sealed delivery | R2 f4b9a56 held; R3 656402d awaiting independent exact-head QA; no merge or release. |
 | ML-02B R5 and R6 | Sol independent R5 review and direct local Git/seals | R5 28ab09b9 partial; R6 75a6cbb awaiting independent QA. Preserve HOLD_BEFORE_OUTCOME and zero new trials. |
 | Windows Agent fallback | Owner routing update and published docs commit 629c65d | Existing entry policy describes Windows-to-WSL fallback; maintenance automation access scope unchanged. |
+
+## 2026-12-10 — 09:00 (UTC+08) scheduled reconciliation
+
+| Decision / evidence | Authority / source | Disposition |
+|---|---|---|
+| Runtime/Hermes R3 | Sol exact-head QA, Owner's integration update and Git readback | 656402d ACCEPTED_OFFLINE; merged as 7762b169 with matching tree; closed for offline repair. |
+| Runtime Phase 2 wiring | Local and remote Git, Owner production report and read-only runtime checks | 9a7a53bd merged as 81d09536. Runtime configuration present; exact QA, caller adoption and live G-H5 are not inferred. |
+| ML-02B R6 | QA-V15-ML02B-SOL-20261209-R6 and 7/7 sealed delivery | ACCEPTED_OFFLINE; prior P1 closed within offline scope. |
+| M2 pre-empirical preparation | Sealed M2 handoff at 892ed3c and follow-up Git delta a60c408 | Preparatory delivery predating the separately authorized trials. |
+| G-H5 production QA | Sol QA-V15-GH5-AI-ADVISORY-V3-SOL-20261210 on a72cd7c | PARTIAL_ACCEPTANCE / BLOCKED. Auto triggering active; verified output and original-card ACK absent. |
+| Trials #33 and #34 | Sol QA-V15-ML-DUAL-EMPIRICAL-SOL-20261210 | Counted at M=34; both FAIL_NO_STRATEGY_CHANGE. Append #34 provenance clarification without rewriting or rerunning. |

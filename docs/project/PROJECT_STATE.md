@@ -1,12 +1,12 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-09 (UTC+08), 21:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
+**Status date:** 2026-12-10 (UTC+08), 09:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
 
 ## 1. Product and production baseline
 
 - Project: personal, local, noncommercial quantitative decision support; not an autonomous trading bot.
 - Architecture: quant_transport, quant_core, quant_agent_bridge, quant_research.
-- Local engineering main is 8430c6b0035736cc1769b4988bb90cdb40f5e109 after the Batch A merges of Phase 0/1 and the Olympus Runs source pin. It includes the approved Radar + AI V3 integration merge 678199d. The local origin/main tracking ref remains c84ca11; no claim of remote engineering main synchronization. Frozen UI remains e7df491. The separately released Radar runtime remains 07fdf0fb0b334762e757d3accc0504db624da1de. No AI V3/native PATCH activation.
+- Local engineering main and GitHub main read back a72cd7ce69410b889c0995639a9bbd55906f53cc. It includes the accepted Runtime/Hermes R3 merge 7762b169 and Phase 2 caller bindings. Subsequent commits 384edbb and e4dec34 add 15-minute Radar freshness with background refresh, and set FAST/STRONG timeout ceilings to 45/60 seconds. These ceilings are not measured latency.
 - Frozen B2 remains the deterministic baseline. It is not evidence of persistent Alpha. S9 remains default-off.
 - Default symbols BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in. Timeframes: 1D context, 4H regime, 1H setup, 15m trigger, 5m/quote actionability.
 
@@ -98,10 +98,14 @@ T3 thread list directly verifies completed replacement DATA01/02 and DATA03/04 R
 | ML-01 | Four sealed design files; proposed VOL_COMPRESSION_RELEASE_POOL_V1 | Sol offline architecture acceptance, draft PARTIAL_ACCEPTANCE (two P1 and two P2; tracked in ML-02A). |
 | ML-02A | a995ca38fbf5220787020032372b5db964b1b7d3 on fc1db68; original 13/13 seal previously verified, follow-up 4/4 verified | Sol ACCEPTED_OFFLINE for cross-block sensitivity. The 72h non-overlap sensitivity reported Kish concentration proxies of 174.27 (training) and 238.15 (validation), above 160/120; all five validation folds passed. The original 48h protocol is unchanged; no efficacy claim. |
 | ML-03A | R1.2 blocked on canonical event completeness; R1.2.1 seal 5/5 | QA-SOL-V15-ML03B-20261209 accepted the R1.2.1 integrity repair within its reviewed scope. No empirical authorization follows. |
-| ML-02B | R4 70c6f04 previously held; R5 28ab09b9083a854ef58b31d684a4793aae929e03 (6/6 seal); R6 75a6cbb94bfc542db69dc6814f0a108ef17ff249 (R5 parent, 7/7 seal) | Sol R5 PARTIAL_ACCEPTANCE / HOLD_BEFORE_OUTCOME: 40 focused and 11 prior regressions passed, but one P1 synthetic ledger isolation finding remains. R6 handoff reports 42 focused and 11 prior passes; independent R6 QA not located. No real outcome read or change to the canonical ledger was reported. Trusted grant, eligible pilot slot and comparator readiness remain separate prerequisites. |
-| ML-03B | 45ede88fa1f7b9c97936884a2f74de0bf133fa62; T3 COMPLETED, seal 7/7 | Sol ACCEPTED_OFFLINE with 104/104 independently reproduced and Ruff passing. Synthetic runner and closed empirical entry accepted within that revision. Explicit grant state and fixed holdout-boundary binding remain future ML-03C review items. ML-03C is not authorized; no actual outcome read. |
+| ML-02B | R6 75a6cbb94bfc542db69dc6814f0a108ef17ff249 (7/7 seal); M2 892ed3c (5/5 seal) and runner delta a60c408 preceded Trial #33 at 228d811 | Sol R6 QA accepted 53/53 regressions and closed the prior P1 within the single-writer synthetic scope. The separate Trial #33 empirical run completed but failed its scientific gates. |
+| ML-03B | 45ede88fa1f7b9c97936884a2f74de0bf133fa62; T3 COMPLETED, seal 7/7 | Sol ACCEPTED_OFFLINE with 104/104 independently reproduced and Ruff passing. Synthetic runner and closed empirical entry accepted within that revision. Trial #34 at ef66236 used a subsequent authorized empirical path; R3 acceptance does not cover its execution chain. |
 
-Actual active data inventory and v2 feature-store manifest SHA-256 directly matched handoffs. DATA03 R2 reports 50 repaired monthly files, 44 logical entries, repaired SOL perp 1,440 missing 5m slots, BTC index 3,456, ETH index 864; SOL index retains 4 verified upstream missing 5m bars. Spot halt, OI gaps and prelisting periods remain explicitly classified, not fabricated values. DATA04 R2 reports 2,086 source files verified, 795 core partitions and 324 extension partitions, 206 documented skips; 1,426,806,407 bytes; pre-boundary 2021-12 to 2026-05-01 exclusive. 5m/15m/1h/4h/1d, BTC/ETH/SOL plus LINK/HYPE. HYPE has no pre-boundary spot basis, early derivative ratios sparse. Native DuckDB unavailable; PyArrow fallback verified per report. Full-store validation and resource telemetry are Worker-reported, not an independent rerun. No labels, outcomes or model fits reported; M_global=32.
+Actual active data inventory and v2 feature-store manifest SHA-256 directly matched handoffs. DATA03 R2 reports 50 repaired monthly files, 44 logical entries, repaired SOL perp 1,440 missing 5m slots, BTC index 3,456, ETH index 864; SOL index retains 4 verified upstream missing 5m bars. Spot halt, OI gaps and prelisting periods remain explicitly classified, not fabricated values. DATA04 R2 reports 2,086 source files verified, 795 core partitions and 324 extension partitions, 206 documented skips; 1,426,806,407 bytes; pre-boundary 2021-12 to 2026-05-01 exclusive. 5m/15m/1h/4h/1d, BTC/ETH/SOL plus LINK/HYPE. HYPE has no pre-boundary spot basis, early derivative ratios sparse. Native DuckDB unavailable; PyArrow fallback verified per report. Full-store validation and resource telemetry are Worker-reported, not an independent rerun. No labels, outcomes or model fits were included in the DATA-04 delivery.
+
+### Dual empirical pilots — Trials #33 and #34
+
+Sol receipt QA-V15-ML-DUAL-EMPIRICAL-SOL-20261210 independently confirmed 13/13 evidence files, 4/4 ledger snapshots, both trials COMPLETED and two single-use grants. M_global=34 (+15 vs 19); QA consumed zero trials. Both sealed outcomes are FAIL_NO_STRATEGY_CHANGE. Trial #33 had 421 trades and +17.13R, missing the expectancy and drawdown gates. C0 improvement was supported; C1 improvement was not statistically significant. Trial #34 had 105 trades and +1.67R, failing incremental value and robustness. Neither provided a full production Frozen B2 comparison. The package is PARTIAL_ACCEPTANCE: Trial #34 replay followed the preregistered exit but the immutable ledger names a different exit, parts of the execution chain were not sealed, and the disposition summary is empty despite the sealed FAIL result. Preserve history and append clarification; no rerun or promotion. Output timestamps respected the cutoff in the reviewed evidence; full historical I/O was not independently reconstructed.
 
 ### Runtime Path & Data Contract Refactoring
 
@@ -109,7 +113,13 @@ The Owner requested a portable path and data contract without migrating the curr
 
 Neon V1.2 architecture review was ACCEPTED_FOR_DESIGN per Controller closeout. Integrate the Hermes version and plugin compatibility contracts into Runtime Foundation without restarting Phase 0/1. Standalone bounded cutover does not prove Phase 2 integration, platform portability or new environment install/restore.
 
-The separate Runtime Foundation + Hermes Closure candidate covers Olympus plugin compatibility, RuntimePaths integration, state portability and a unified release workflow. Sol QA-V15-RUNTIME-HERMES-CLOSURE-SOL-20261209 held R1 f5f5ad8; its R2 receipt held f4b9a56 despite 75 reproduced passes (three deselected) because backup consistency, release-source integrity and rollback behavior still had material gaps. Neon R3 656402df6a229356d97672e369e57af80af5c1bd directly descends from R2; the current 10-entry evidence seal passed and the handoff reports a passing targeted suite. Exact-head independent R3 QA was not located, and the candidate is not on local main. This does not reopen the already accepted Olympus cutover or G-H4.
+The separate Runtime Foundation + Hermes Closure candidate covers Olympus plugin compatibility, RuntimePaths integration, state portability and a unified release workflow. R2 f4b9a56 was held. Sol QA-V15-RUNTIME-HERMES-CLOSURE-SOL-20261209-R3 accepted exact R3 656402df6a229356d97672e369e57af80af5c1bd offline: four R2 findings closed, 78 tests passed with three historical assertions deselected, and 10/10 sealed files. Direct Git comparison confirmed that integration 7762b169a8907096509aa5fd13e0823525f13fef has the exact accepted R3 file tree. The subsequent Phase 2 delta 9a7a53bd2965cdbbd7bc4078184c43ea2d931066 integrates Feishu ingress/gateway and Radar defaults; Phase 2 first entered main at merge 81d09536. R3 acceptance does not extend to this new delta.
+
+At the initial R3 integration checkpoint, the Owner reported production activation. Readback verified the Linux runtime profile with Hermes configuration, active Hermes/Feishu services and Radar timer; the services' start times predate both merges. Sol's post-integration readback also reported the installed runtime distribution, but no new release-state manifest. This verifies configuration and service availability, not the new code loaded by every caller, a unified release transaction, or live G-H5 and original-card AI writeback.
+
+### G-H5 production QA — 2026-12-10
+
+Sol QA-V15-GH5-AI-ADVISORY-V3-SOL-20261210 on a72cd7c returned PARTIAL_ACCEPTANCE / BLOCKED. The receipt verified deployed source and Skill assets, enabled production advisory and auto triggering, and 92 targeted test passes. Of 21 durable reviews, 9 failed and 12 became stale; 17 Hermes Runs backend responses returned with no confirmed executed-model identity, zero verified outputs and zero original-card ACKs. The recorded blockers are inconsistent session-versus-request budget accounting, missing executed-model provenance, disabled original-card delivery, and unverified output quality and runtime isolation. No full G-H5 acceptance. One scoped remediation is proposed; no automatic dispatch.
 
 ### Operations and next phase
 
@@ -119,7 +129,7 @@ The separate Runtime Foundation + Hermes Closure candidate covers Olympus plugin
 
 ## 6. Hard invariants and permission boundaries
 
-HOLDOUT=LOCKED; B2=FROZEN; S9=DEFAULT_OFF; F2-B=CLOSED; TRADE_MODE=DISABLED; TRADE_API_KEY=NOT_CONFIGURED; M_global=32; DSR_INCREMENT=+13.
+HOLDOUT=LOCKED; B2=FROZEN; S9=DEFAULT_OFF; F2-B=CLOSED; TRADE_MODE=DISABLED; TRADE_API_KEY=NOT_CONFIGURED; M_global=34; DSR_INCREMENT=+15.
 
 No live trade, trade key, order route, Holdout access, further outcome-bearing trial, registry promotion, Stage 2B activation, service mutation, deployment, or external provider operation is authorized by this status document. Obtain the exact applicable Owner grant.
 

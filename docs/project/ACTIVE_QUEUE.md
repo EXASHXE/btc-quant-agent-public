@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-09 (UTC+08), 21:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-10 (UTC+08), 09:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
@@ -9,7 +9,7 @@
 | V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE; frozen UI e7df491; pre-integration production UI pin c84ca11. | Observe normal delivery and retain exact compatibility-delta QA scope; no visual redesign. |
 | RADAR-PERF-01 | 07fdf0f LIVE_ROLLOUT_COMPLETE / LIVE_CANARY_PASS after Neon ACCEPTED_OFFLINE and Owner authorization. 09:45 full plan PUBLISHED 5/5; exact checkpoint hit; post-scan cross-process hit and DB SHA parity verified. | Observe recurring cadence, journal_prepare_ms, checkpoint mode, memory and service result. Keep rollback backup. No additional tuning absent measured regression. |
 | Hermes Olympus closeout | G-H3 cutover and G-H4 live Feishu accepted in scoped Neon QA. Post-start manifest ACTIVE_POST_CUTOVER and 47/47 package checksums verified. | Closed within this scope; observe service health and track G-H5 separately. |
-| AI Advisory V3 B02 / OPS-01 | Stage 3 live qualification not established. B01 automatic wiring is offline-accepted and default-off. | Plan separately authorized isolated provider/model, output quality, runtime isolation, same-card PATCH with ACK and revision reconciliation; observe actual cache/cost telemetry. |
+| AI Advisory V3 B02 / OPS-01 | Sol G-H5 PARTIAL_ACCEPTANCE / BLOCKED on a72cd7c. Production deployment and auto triggers verified; 0 VERIFIED outputs, no original-card ACK. | Close the scoped budget, actual model identity, delivery and isolation gaps. A targeted repair is proposed, not dispatched here. |
 
 ## P1 — Hybrid ML data and research
 
@@ -22,10 +22,11 @@
 | ML-01 design | Sol accepted architecture offline; preregistration draft PARTIAL_ACCEPTANCE (M01-M04). | Assess candidate-pool independence, capacity, validation folds and model-specific metrics in ML-02A delta QA. |
 | ML-02A blind feasibility | a995ca38 base; Sol ACCEPTED_OFFLINE for the follow-up cross-block sensitivity, original 48h protocol unchanged. | Retain the sealed feasibility and sensitivity evidence; any empirical pilot remains a separate decision. |
 | ML-03A native opportunity discovery | R1.2 blocked; R1.2.1 input-integrity repair accepted in Sol's scoped ML-03B review. | Preserve the sealed preregistration lineage; no claim of real model performance. |
-| ML-02B empirical pilot | R5 28ab09b9 PARTIAL_ACCEPTANCE; one P1 synthetic ledger isolation issue. R6 75a6cbb delivered with 7/7 seal; HOLD_BEFORE_OUTCOME. Trusted grant and eligible pilot slot not provisioned. | Obtain independent exact-head R6 QA; comparator, grant and pilot slot remain separate prerequisites before empirical execution. |
-| ML-03B native implementation / ML-03C | R3 45ede88 T3 COMPLETED and Sol ACCEPTED_OFFLINE (104/104 independently reproduced), with empirical mode closed. ML-03C NOT AUTHORIZED. | Preserve accepted scope. Validate grant-state and holdout-boundary handling before any future ML-03C; no run or trial allocation now. |
+| ML-02B empirical pilot | R6 accepted offline; Trial #33 COMPLETED, FAIL_NO_STRATEGY_CHANGE. | Preserve negative result; use existing evidence for candidate-pool, cost and drawdown diagnosis if requested. No rerun. |
+| ML-03B native implementation / ML-03C | ML-03B R3 accepted offline; Trial #34 COMPLETED, FAIL_NO_STRATEGY_CHANGE. Current QNET mechanism closes negative. | Do not retune or rerun the tested mechanism. |
 | S2-F02 / orthogonal L1 | Prior scoped ab0a35e2 QA; 549d8353 PARTIAL_ACCEPTANCE/HOLD, VOL_COMP drop retained. | Reuse practical shared-reader fixes; any corrected feasibility is not independent fresh OOS. No repeat of Trial #32. |
-| Trial #32 provenance | Negative efficacy independently supported; original grant/signoff not found on disk. | Retain result, evidence caveat and M_global=32; reconcile existing records when available, not a new defensive task. |
+| Trial #32 provenance | Negative efficacy independently supported; original grant/signoff not found on disk. | Retain result and evidence caveat; reconcile existing records when available, not a new defensive task. |
+| Dual pilot closeout | Sol supports both negative outcomes and M_global=34; full execution package PARTIAL_ACCEPTANCE. | Append provenance clarification for Trial #34 exit identity and incomplete execution evidence without rewriting the ledger or rerunning either pilot. |
 
 T3 list directly confirms original DATA-01/02 launches FAILED and replacement inventory/foundation, DATA03/04 R1, DATA03/04 R2 and ML01 threads COMPLETED. Completion is not QA acceptance. DATA03 R2 + ML01 ran in Wave 1; DATA04 R2 followed in Wave 2 after reported F01/F02 closure. No additional dispatch is implied beyond separately recorded Owner grants.
 
@@ -33,8 +34,8 @@ T3 list directly confirms original DATA-01/02 launches FAILED and replacement in
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| Runtime Foundation / State Portability | Phase 0/1 (handoff 64cf28d) and Olympus Runs pin db669ac merged into local main 8430c6b; no live migration. V1.2 architecture ACCEPTED_FOR_DESIGN. | Keep Phase 2 wiring incremental and separate from the current production baseline and pinned Hybrid ML input. |
-| Runtime Foundation + Hermes Closure | R2 f4b9a56 PARTIAL_ACCEPTANCE / HOLD MERGE; three P1 areas. R3 656402d delivered offline, 10/10 seal, independent exact-head QA pending. | Confirm R3 independently before merge; no release or production activation inferred. |
+| Runtime Foundation / State Portability | Phase 0/1 and the Runs pin are in engineering main. Phase 2 wiring 9a7a53bd merged as 81d09536, verified on GitHub; latest main a72cd7c; Linux runtime configuration present. | Verify exact Phase 2 QA and deployed caller provenance separately; continue incremental portability, not bulk migration. |
+| Runtime Foundation + Hermes Closure | R3 656402d Sol ACCEPTED_OFFLINE, 78 tests passed and four R2 findings closed. Integrated as 7762b169 with the same file tree. | Offline repair and integration closed. Keep runtime activation evidence and G-H5 qualification separate; no R4 for this scope. |
 
 ## P2 — Separately gated research progression
 
@@ -51,7 +52,7 @@ Stage 3 promotion, Holdout single-use verification, H4 meta-ranker, machine-read
 
 - Trial #30 FLOW_VOL_TREND_V1: L2_FAIL / NO_STRATEGY_CHANGE; tested variant closed.
 - Trial #31 CROWDING_EXHAUSTION_SWING_REV_V1: L2_PASS against price-only control; prospective shadow candidate only, not production promotion.
-- Trial #32 S02-V2-ATR-FLOOR Option B: independently supported L2_FAIL / NO_STRATEGY_CHANGE, 3/6 positive quarters; reported primary DSR 0.2081. Retain M_global=32 and do not rerun. Full package acceptance remains partial.
+- Trial #32 S02-V2-ATR-FLOOR Option B: independently supported L2_FAIL / NO_STRATEGY_CHANGE, 3/6 positive quarters; reported primary DSR 0.2081. Retain this counted trial and do not rerun. Full package acceptance remains partial.
 - S1-R2: ACCEPTED_OFFLINE; two P2 limitations deferred to Stage 2B.
 - Wave B residual audit: CLOSED_WITH_HISTORICAL_LIMITATIONS; preserve documented caveats.
 - S2-R2 exact head d4b4dfaf: PARTIAL_ACCEPTANCE; S2-F01 closed, S2-F02/F03 remain P1 at that historical revision. On 3d7d605d Sol closes downstream F03 only; F02 remains open.
