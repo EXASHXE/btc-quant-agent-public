@@ -205,6 +205,32 @@ def test_visible_text_limit_and_five_ref_cap_are_independent():
                   model="fixture-v1",maximum=512,now_ms=NOW)
 
 
+@pytest.mark.parametrize("auxiliary_status", [
+    "FINAL", "PENDING_AT_OBSERVATION", "DERIVED_OR_UNAVAILABLE", "UNAVAILABLE",
+])
+def test_v3_verifier_does_not_gate_main_run_on_best_effort_title_accounting(auxiliary_status):
+    c = capture()
+    bundle = v3.build_bundle(c, scope="MARKET", snapshot_id=overview_binding(c.view), tier="FAST")
+    fixture = reply_for(bundle.body, response(bundle.body), "fixture-v1")
+    reply = replace(
+        fixture,
+        model_executed="gemini-4-hydrogen",
+        model_requested="gemini-4-hydrogen",
+        provider_requested="gemini",
+        provider_executed="gemini",
+        execution_provenance="HERMES_RUNS_EVENTS_AND_STATE_DB_SCHEMA_35",
+        identity_verification_reason="MATCHED_RUNS_RUNTIME_AND_STATE_DB",
+        input_tokens_scope="HERMES_SESSION",
+        output_tokens_scope="HERMES_SESSION",
+        run_id="run_" + "a" * 32,
+        physical_session_id="run_" + "a" * 32,
+        events_sha256="b" * 64,
+        auxiliary_accounting_status=auxiliary_status,
+    )
+    verified = v3.verify(reply, bundle, model="gemini-4-hydrogen", maximum=512, now_ms=NOW)
+    assert verified["core_status"] == bundle.body["core_status"]
+
+
 def test_v3_verifier_requires_attested_executed_identity_and_isolation():
     c=capture()
     b=v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="FAST")

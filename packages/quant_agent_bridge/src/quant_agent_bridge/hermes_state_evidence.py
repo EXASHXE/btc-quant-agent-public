@@ -369,7 +369,9 @@ class HermesStateDBEvidenceReader:
                 "auxiliary_accounting_status": (
                     "FINAL" if session["title_source"] == "llm"
                     and task_totals.get("title_generation", {}).get("api_call_count", 0) > 0
-                    else "PENDING_OR_UNATTESTED"
+                    else "PENDING_AT_OBSERVATION" if session["title_source"] == "llm"
+                    else "DERIVED_OR_UNAVAILABLE" if session["title_source"] == "derived"
+                    else "UNAVAILABLE"
                 ),
                 "main_api_call_count": main_totals["api_call_count"],
                 "auxiliary_api_call_count": sum(v["api_call_count"] for v in task_totals.values()),

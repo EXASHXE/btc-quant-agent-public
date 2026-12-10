@@ -346,19 +346,37 @@ def test_publication_manifest_only_exposes_complete_ready_generation(tmp_path):
     assert next_generation["generation_id"] != ready["generation_id"]
 
 
-def test_title_usage_not_final_cannot_be_verified(tmp_path):
-    db = make_state_db(tmp_path / "pending-title.db")
+def test_derived_title_without_auxiliary_usage_does_not_reject_main_run(tmp_path):
+    db = make_state_db(tmp_path / "derived-title.db")
     conn = sqlite3.connect(db)
     conn.execute("UPDATE sessions SET title_source='derived'")
+    conn.execute("DELETE FROM session_model_usage WHERE task='title_generation'")
     conn.commit()
     conn.close()
     request = make_advisory_request(b"offline prompt", provider="gemini", model=MODEL)
-    with pytest.raises(RunsError) as caught:
-        run_advisory_request(FakeRunsClient(), request, provider="gemini",
-                             model_requested=MODEL, timeout_ms=150, state_db_path=db)
-    assert caught.value.code == "AUXILIARY_ACCOUNTING_UNATTESTED"
-    assert caught.value.metrics["identity_verified"] is True
-    assert caught.value.metrics["auxiliary_accounting_status"] == "PENDING_OR_UNATTESTED"
+    reply = run_advisory_request(FakeRunsClient(), request, provider="gemini",
+                                 model_requested=MODEL, timeout_ms=500, state_db_path=db)
+    assert reply.identity_verified is True and reply.isolation_verified is True
+    assert reply.auxiliary_accounting_status == "DERIVED_OR_UNAVAILABLE"
+    assert reply.auxiliary_api_call_count == 0
+    assert reply.total_tokens == 530
+    assert reply.total_cost_usd == pytest.approx(0.0005)
+
+
+def test_llm_title_usage_pending_is_bounded_and_does_not_reject_main_run(tmp_path):
+    db = make_state_db(tmp_path / "pending-title.db")
+    conn = sqlite3.connect(db)
+    conn.execute("DELETE FROM session_model_usage WHERE task='title_generation'")
+    conn.commit()
+    conn.close()
+    request = make_advisory_request(b"offline prompt", provider="gemini", model=MODEL)
+    reply = run_advisory_request(FakeRunsClient(), request, provider="gemini",
+                                 model_requested=MODEL, timeout_ms=1500, state_db_path=db)
+    assert reply.identity_verified is True and reply.isolation_verified is True
+    assert reply.auxiliary_accounting_status == "PENDING_AT_OBSERVATION"
+    assert reply.auxiliary_api_call_count == 0
+    assert reply.total_tokens == 530
+    assert reply.total_cost_usd == pytest.approx(0.0005)
 
 
 def test_late_title_usage_keeps_main_window_and_total_cost(tmp_path):

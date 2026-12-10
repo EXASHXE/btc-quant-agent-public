@@ -352,7 +352,9 @@ def verify(reply, bundle, *, model, maximum, now_ms):
                  and type(reply.events_sha256) is str and _SHA.fullmatch(reply.events_sha256)
                  and reply.tool_call_count == 0 and reply.approval_event_count == 0,
                  "EXECUTION_ISOLATION_UNVERIFIED")
-        _require(reply.auxiliary_accounting_status == "FINAL", "AUXILIARY_ACCOUNTING_UNATTESTED")
+        _require(reply.auxiliary_accounting_status in {
+            "FINAL", "PENDING_AT_OBSERVATION", "DERIVED_OR_UNAVAILABLE", "UNAVAILABLE",
+        }, "AUXILIARY_ACCOUNTING_STATUS")
     measured = measure_visible_output(reply.output)
     _require(measured is not None, "OUTPUT_JSON")
     _require(reply.visible_output_tokens in (None, measured["visible_output_tokens"])

@@ -44,6 +44,8 @@ IDENTITY = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
 SHA = re.compile(r"[0-9a-f]{64}")
 CREDENTIAL = re.compile(rb"[A-Za-z0-9_.~+/=-]{16,512}")
 MAX_WIRE_BYTES = 65_536
+MAX_EVENTS_WIRE_BYTES = 1_048_576
+AUXILIARY_ACCOUNTING_WAIT_S = 1.0
 MUTATION_TIMEOUT_S = 3.0
 STATUS_TIMEOUT_S = 6.0
 POLL_INTERVAL_S = 0.5
@@ -312,8 +314,8 @@ class HermesRunsClient:
                 content_type = (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
                 if response.status != 200 or content_type != "text/event-stream":
                     raise RunsError("RUNS_EVENTS_UNATTESTED")
-                raw = response.read(MAX_WIRE_BYTES + 1)
-            if monotonic() >= wire_deadline or len(raw) > MAX_WIRE_BYTES:
+                raw = response.read(MAX_EVENTS_WIRE_BYTES + 1)
+            if monotonic() >= wire_deadline or len(raw) > MAX_EVENTS_WIRE_BYTES:
                 raise RunsError("RUNS_EVENTS_UNATTESTED")
             try:
                 text = raw.decode("utf-8").replace("\r\n", "\n")
@@ -469,7 +471,22 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
         })
     try:
         events, events_sha256 = client.events(run_id, deadline=deadline)
-        while True:
+        evidence = reader.verify_execution(
+            run_id=run_id,
+            session_id=session_id,
+            run_created_at=status.get("created_at"),
+            run_updated_at=status.get("updated_at"),
+            runtime_provider=runtime_provider,
+            runtime_model=runtime_model,
+            events=events,
+        )
+        # Hermes title upgrades are best-effort background work. Wait briefly
+        # only when the session says an LLM title exists but its usage row has
+        # not landed yet; derived/unavailable titles never block main inference.
+        auxiliary_deadline = min(deadline, monotonic() + AUXILIARY_ACCOUNTING_WAIT_S)
+        while (evidence["auxiliary_accounting_status"] == "PENDING_AT_OBSERVATION"
+               and monotonic() < auxiliary_deadline):
+            sleep(min(0.1, max(0.0, auxiliary_deadline - monotonic())))
             evidence = reader.verify_execution(
                 run_id=run_id,
                 session_id=session_id,
@@ -479,15 +496,6 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
                 runtime_model=runtime_model,
                 events=events,
             )
-            # Hermes launches title upgrades on a separate thread. Its llm title
-            # is persisted after accounting; a terminal main run alone is not
-            # proof that the final auxiliary bill has arrived.
-            if evidence["auxiliary_accounting_status"] == "FINAL":
-                break
-            remaining = deadline - monotonic()
-            if remaining <= 0.05:
-                raise HermesStateEvidenceError("AUXILIARY_ACCOUNTING_UNATTESTED", evidence)
-            sleep(min(0.05, remaining))
     except HermesStateEvidenceError as error:
         identity_verified = error.metrics.get("identity_verified", False) is True
         identity_reason = error.metrics.get("identity_verification_reason")

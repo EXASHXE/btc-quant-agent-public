@@ -133,6 +133,16 @@ def protected_config_current(config_path, raw, policy):
     return True
 
 
+
+
+def _validate_client05_advisory_config(ai):
+    optional = "".join(
+        f" {key}" for key in ("max_hermes_session_tokens", "max_hermes_session_input_tokens")
+        if type(ai) is dict and key in ai
+    )
+    return fields(ai, "provider fast_model deep_model" + optional, "FEISHU_GATEWAY_CONFIG")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True)
@@ -209,8 +219,7 @@ def main(argv=None):
             candidate_backend = market_backend = None
             advisory_policy = EventAdvisoryPolicy(advisory_version="v2")
             if ai is not None:
-                session_cap = " max_hermes_session_tokens/max_hermes_session_input_tokens" if type(ai) is dict and ({"max_hermes_session_tokens", "max_hermes_session_input_tokens"} & ai.keys()) else ""
-                fields(ai, "provider fast_model deep_model" + session_cap, "FEISHU_GATEWAY_CONFIG")
+                _validate_client05_advisory_config(ai)
                 advisory_policy = EventAdvisoryPolicy(
                     enabled=True, advisory_version="v2", native_provider=ai["provider"],
                     model_requested=ai["fast_model"],
