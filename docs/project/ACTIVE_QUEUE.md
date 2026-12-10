@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-10 (UTC+08), 09:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-10 (UTC+08), 11:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
@@ -36,6 +36,13 @@ T3 list directly confirms original DATA-01/02 launches FAILED and replacement in
 |---|---|---|
 | Runtime Foundation / State Portability | Phase 0/1 and the Runs pin are in engineering main. Phase 2 wiring 9a7a53bd merged as 81d09536, verified on GitHub; latest main a72cd7c; Linux runtime configuration present. | Verify exact Phase 2 QA and deployed caller provenance separately; continue incremental portability, not bulk migration. |
 | Runtime Foundation + Hermes Closure | R3 656402d Sol ACCEPTED_OFFLINE, 78 tests passed and four R2 findings closed. Integrated as 7762b169 with the same file tree. | Offline repair and integration closed. Keep runtime activation evidence and G-H5 qualification separate; no R4 for this scope. |
+
+## Proposed sequencing — not execution authorization
+
+| Lane | Current state | Next valid action |
+|---|---|---|
+| Global Refactoring R2 | PROPOSED; Controller reviewed overlap on a72cd7c. No execution branch or dispatch verified. | Finish the scoped G-H5/Runtime production verification before changing the overlapping Bridge and Runtime paths. If separately authorized, pin the then-current main and use one worktree and integrated candidate. |
+| Existing trial evidence review | Read-only diagnosis and append-only clarification can proceed independently. | Keep Trial #33/#34 results intact. Defer new strategy code on shared interfaces and new trials until interfaces are stable and separately authorized. |
 
 ## P2 — Separately gated research progression
 

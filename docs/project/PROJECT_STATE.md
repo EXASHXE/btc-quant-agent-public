@@ -1,6 +1,6 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-10 (UTC+08), 09:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
+**Status date:** 2026-12-10 (UTC+08), 11:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
 
 ## 1. Product and production baseline
 
@@ -120,6 +120,10 @@ At the initial R3 integration checkpoint, the Owner reported production activati
 ### G-H5 production QA — 2026-12-10
 
 Sol QA-V15-GH5-AI-ADVISORY-V3-SOL-20261210 on a72cd7c returned PARTIAL_ACCEPTANCE / BLOCKED. The receipt verified deployed source and Skill assets, enabled production advisory and auto triggering, and 92 targeted test passes. Of 21 durable reviews, 9 failed and 12 became stale; 17 Hermes Runs backend responses returned with no confirmed executed-model identity, zero verified outputs and zero original-card ACKs. The recorded blockers are inconsistent session-versus-request budget accounting, missing executed-model provenance, disabled original-card delivery, and unverified output quality and runtime isolation. No full G-H5 acceptance. One scoped remediation is proposed; no automatic dispatch.
+
+### Global Refactoring R2 planning checkpoint — 2026-12-10
+
+The Owner asked whether to complete G-H5 and Runtime closure before a single broad refactor and then resume strategy research. The Controller recommended this sequence; it is a planning proposal, not an execution grant. On a72cd7c the overlap review identified shared Feishu/Advisory and Runtime entry points, and strategy consumers of Core interfaces. Preserve the current RuntimePaths implementation, 15-minute Radar freshness and nonblocking refresh, FAST/STRONG ceilings, frozen B2 behavior, and public research interfaces. Read-only postmortems can continue without joining research candidates to the refactor. No implementation kickoff or deployment is verified.
 
 ### Operations and next phase
 
