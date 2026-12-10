@@ -90,7 +90,7 @@ class PrivateReadProjectionV1:
     def read(self, *, authenticated_recipient, episode_id, symbol, journal_entry_id=None, sample_id=None,
              trade_ids=(), order_ids=(), income_ids=(), through_ms=None, limit=10):
         """Read one stable-ID review with bounded recent watchlist and memory rows for the symbol."""
-        from .facade import BridgeError
+        from ._primitives import BridgeError
         from .manual_journal import QMTJ_APP_ID
         from .review_reconciliation import reconcile_review
 

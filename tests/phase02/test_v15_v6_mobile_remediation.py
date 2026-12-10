@@ -30,12 +30,12 @@ from test_v15_client06c_release import _assert_budget
 from test_v15_v6_integrated_terminal import _fresh_account, _pos
 from test_v15_v6_visual_integration import _plain_text_leaks
 
-from quant_agent_bridge import native_card_ui as ui
-from quant_agent_bridge.client05_cards import render_overview
-from quant_agent_bridge.client05_interaction import overview_binding
+from quant_agent_bridge import v6_ui as ui
+from quant_agent_bridge.feishu_environment import overview_binding
 from quant_agent_bridge.mtf_regime_view import build_mtf_regime_view, render_mtf_regime_card
 from quant_agent_bridge.opportunity_center import OpportunityEntry, render_center
 from quant_agent_bridge.risk_center import build_risk_center_view, render_risk_center
+from quant_agent_bridge.v6_cards import render_overview
 from quant_core.account_context import OpenOrdersSnapshotV1
 from quant_core.monitoring_contracts import utc_timestamp
 from quant_core.portfolio_risk import OwnerRiskPolicy
@@ -106,7 +106,7 @@ def test_long_and_short_opportunity_distinct_semantic_headers_and_full_width_ent
         assert all(label in compact for label in ("TP1", "TP2", "TP3", "分批止盈"))
         assert all(label in compact for label in ("50%", "30%", "20%"))
         for target in _illustration("LONG" if expected_range.startswith("43,425") else "SHORT")["plan"]["targets"]:
-            from quant_agent_bridge.client05_cards import _price
+            from quant_agent_bridge.v6_ui import _price
             assert _price(target["price"]) in compact
 
 

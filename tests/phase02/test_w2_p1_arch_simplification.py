@@ -1,15 +1,22 @@
 """Offline parity and read-only projection tests for Wave II P1."""
 
-from dataclasses import replace
-from datetime import UTC, datetime
 import json
 from collections import Counter
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _phase02_helpers import ACTOR_REF, NOW, START, SYMBOL, THROUGH, _triage_card, _wire_rows
+from test_i3_layer2_readonly_account import Clock
+from test_s5_cadence import policy as cadence_policy
+from test_s5_cadence import runner as radar
+from test_s9_strategy_runtime import _make_generation_for_cycle, _private_dir
+from test_w2a_incremental_and_telemetry import _fixture_budget
 
-from quant_agent_bridge.facade import AgentFacade, BridgeError
+from quant_agent_bridge._primitives import BridgeError
+from quant_agent_bridge.facade import AgentFacade
 from quant_agent_bridge.manual_journal import ManualTradeJournal
 from quant_agent_bridge.opportunity_watchlist import OpportunityWatchlist
 from quant_agent_bridge.read_projection import PrivateReadProjectionV1
@@ -27,7 +34,12 @@ from quant_core.prospective_scorecard import CausalOutcome, ProspectiveScorecard
 from quant_core.radar_runtime import radar_state_path
 from quant_core.regime_router import SHADOW_STRATEGY_IDS
 from quant_core.rolling_cache import RollingCache
-from quant_core.runtime_telemetry import CycleTelemetry, RuntimeTelemetry, RuntimeTelemetryViewV1, read_operational_summary
+from quant_core.runtime_telemetry import (
+    CycleTelemetry,
+    RuntimeTelemetry,
+    RuntimeTelemetryViewV1,
+    read_operational_summary,
+)
 from quant_core.shadow_strategies import SHADOW_SIGNAL_REASON
 from quant_core.strategy_runtime import FixtureInputProvider, StrategyRuntime
 from quant_core.strategy_selection import SelectionManager
@@ -36,12 +48,6 @@ from quant_transport.budget import BudgetLedger
 from quant_transport.layer2_store import ACCOUNT_CAPTURE, Layer2Store
 from quant_transport.routes import DAILY_USE_SYMBOLS, FAMILIES, KLINES, SYMBOLS, SourceBlocked
 from quant_transport.scope import TransportProfile
-
-from test_i3_layer2_readonly_account import Clock
-from test_s5_cadence import policy as cadence_policy, runner as radar
-from test_s9_strategy_runtime import _make_generation_for_cycle, _private_dir
-from test_w2a_incremental_and_telemetry import _fixture_budget
-from _phase02_helpers import ACTOR_REF, NOW, START, SYMBOL, THROUGH, _triage_card, _wire_rows
 
 TICK = 1_735_689_600_000
 PUBLICATION = "a" * 64

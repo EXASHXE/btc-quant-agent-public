@@ -14,9 +14,12 @@ from test_v611_advisory_v3 import NOW, SKILL, backend, capture
 from test_w2_p0_daily_use_hardening import OTHER, SENDER, SIGNING_KEY
 
 from quant_agent_bridge import client05_interaction, outbox
-from quant_agent_bridge.client05_interaction import bind_actions, overview_binding
-from quant_agent_bridge.facade import BridgeError
-from quant_agent_bridge.feishu_environment import FeishuEnvironmentRouter
+from quant_agent_bridge._primitives import BridgeError
+from quant_agent_bridge.feishu_environment import (
+    bind_actions,
+    overview_binding,
+)
+from quant_agent_bridge.feishu_interaction import FeishuEnvironmentRouter
 from quant_agent_bridge.feishu_sender import build_feishu_patch_transport
 from quant_agent_bridge.feishu_unified_ipc import json_bytes
 from quant_agent_bridge.hermes_adapter import HOME_CHAT

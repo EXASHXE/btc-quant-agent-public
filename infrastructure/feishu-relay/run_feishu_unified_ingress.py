@@ -17,8 +17,8 @@ from run_feishu_long_connection import (
 from run_feishu_production_gateway import build_production_gateway
 from sandbox_canary import SandboxCanary
 
-from quant_agent_bridge.facade import BridgeError
-from quant_agent_bridge.feishu_environment import FeishuEnvironmentRouter
+from quant_agent_bridge._primitives import BridgeError
+from quant_agent_bridge.feishu_interaction import FeishuEnvironmentRouter
 from quant_agent_bridge.feishu_unified_ingress import APP_ID, CHAT_ID, serve
 from quant_transport.clock import SystemClock
 from quant_transport.http_entity import json_body

@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 from hashlib import sha256
+from pathlib import Path
 from time import monotonic
 
 import pytest
-from test_w2_g2_native_runtime_5sym import load_infra
+
+RELAY = Path(__file__).resolve().parents[2] / "infrastructure/feishu-relay"
 
 from quant_agent_bridge import hermes_runs_client
 
@@ -17,20 +19,24 @@ from quant_agent_bridge import hermes_runs_client
     {"max_hermes_session_tokens": 32_768, "max_hermes_session_input_tokens": 16_384},
 ])
 def test_ingress_accepts_each_optional_session_cap_configuration(monkeypatch, optional):
-    ingress = load_infra(monkeypatch, "run_feishu_ingress")
+    monkeypatch.syspath_prepend(str(RELAY))
+    from run_feishu_production_gateway import _validate_advisory_config
     config = {
+        "enabled": True,
         "provider": "gemini",
         "fast_model": "gemini-4-hydrogen",
         "deep_model": "gemini-4-hydrogen",
         **optional,
     }
-    assert ingress._validate_client05_advisory_config(config) is config
+    _validate_advisory_config(config)
 
 
 def test_ingress_rejects_unknown_advisory_config_key(monkeypatch):
-    ingress = load_infra(monkeypatch, "run_feishu_ingress")
-    with pytest.raises(ValueError, match="FEISHU_GATEWAY_CONFIG"):
-        ingress._validate_client05_advisory_config({
+    monkeypatch.syspath_prepend(str(RELAY))
+    from run_feishu_production_gateway import _validate_advisory_config
+    with pytest.raises(ValueError, match="FEISHU_PRODUCTION_ADVISORY_CONFIG"):
+        _validate_advisory_config({
+            "enabled": True,
             "provider": "gemini",
             "fast_model": "gemini-4-hydrogen",
             "deep_model": "gemini-4-hydrogen",

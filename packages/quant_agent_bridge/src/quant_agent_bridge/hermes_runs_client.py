@@ -214,34 +214,47 @@ class HermesRunsClient:
     def __repr__(self) -> str:
         return f"HermesRunsClient(host={HOST!r}, port={self.port})"
 
-    def _wire(self, method, path, *, body=None, request=None, deadline):
+    def _exchange(self, method, path, *, body=None, request=None, deadline, events=False):
+        """Run one authenticated, bounded loopback exchange."""
+        read = method == "GET"
+        timeout_code = "RUNS_EVENTS_DEADLINE" if events else "RUNS_WIRE_DEADLINE"
+        unconfirmed = "RUNS_EVENTS_UNATTESTED" if events else "RUNS_EFFECT_UNCONFIRMED"
         if deadline <= monotonic():
-            raise RunsError("RUNS_WIRE_DEADLINE")
-        status_read = method == "GET"
+            raise RunsError(timeout_code)
         try:
             token = private_credential(self._directory)
         except OSError:
-            raise RunsError("RUNS_EFFECT_UNCONFIRMED") from None
+            raise RunsError(unconfirmed) from None
+
         started = monotonic()
-        wire_deadline = min(deadline, started + STATUS_TIMEOUT_S) if status_read else deadline
+        wire_deadline = min(deadline, started + STATUS_TIMEOUT_S) if read else deadline
         left = wire_deadline - started
         if left <= 0:
-            raise RunsError("RUNS_WIRE_DEADLINE")
-        socket_timeout = left if status_read else min(MUTATION_TIMEOUT_S, left)
-        connection = http.client.HTTPConnection(HOST, self.port, timeout=socket_timeout)
+            raise RunsError(timeout_code)
+        media_type = "text/event-stream" if events else "application/json"
+        maximum = MAX_EVENTS_WIRE_BYTES if events else MAX_WIRE_BYTES
+        headers = {"Authorization": "Bearer " + token, "Accept": media_type}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        if request is not None:
+            headers.update({"Idempotency-Key": request.key, "X-Hermes-Session-Key": request.session_key})
+        if events:
+            headers["Cache-Control"] = "no-cache"
+        connection = http.client.HTTPConnection(
+            HOST, self.port, timeout=left if read else min(MUTATION_TIMEOUT_S, left),
+        )
         timer = None
+
+        def deadline_error():
+            if events:
+                return RunsError("RUNS_EVENTS_UNATTESTED")
+            return RetryableStatusError("RUNS_STATUS_TIMEOUT") if read else RunsError(timeout_code)
+
         try:
-            headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
-            if body is not None:
-                headers["Content-Type"] = "application/json"
-            if request is not None:
-                headers.update({"Idempotency-Key": request.key, "X-Hermes-Session-Key": request.session_key})
             connection.connect()
             remaining = wire_deadline - monotonic()
             if remaining <= 0:
-                if status_read:
-                    raise RetryableStatusError("RUNS_STATUS_TIMEOUT")
-                raise RunsError("RUNS_WIRE_DEADLINE")
+                raise deadline_error()
             transport_socket = connection.sock
 
             def end_exchange():
@@ -251,98 +264,72 @@ class HermesRunsClient:
             timer = Timer(remaining, end_exchange)
             timer.daemon = True
             timer.start()
-            connection.request(method, path, body=body, headers=headers)
+            if events:
+                connection.request(method, path, headers=headers)
+            else:
+                connection.request(method, path, body=body, headers=headers)
             with connection.getresponse() as reply:
-                if reply.status != (202 if request is not None else 200):
-                    if status_read and reply.status in RETRYABLE_STATUS_HTTP:
-                        raise RetryableStatusError("RUNS_STATUS_HTTP_TRANSIENT")
-                    raise RunsError("RUNS_HTTP_UNCONFIRMED")
-                echoed_session = reply.getheader("X-Hermes-Session-Key")
-                replay_header = reply.getheader("Idempotency-Replayed")
-                raw = reply.read(MAX_WIRE_BYTES + 1)
-            if status_read and monotonic() >= wire_deadline:
-                raise RetryableStatusError("RUNS_STATUS_TIMEOUT")
-            if monotonic() >= deadline or len(raw) > MAX_WIRE_BYTES:
-                raise RunsError("RUNS_REPLY_BOUNDED")
-            record = json_body(raw)
-            if type(record) is not dict:
-                raise RunsError("RUNS_REPLY_INVALID")
-            return record, echoed_session, replay_header
+                if events:
+                    content_type = (reply.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+                    if reply.status != 200 or content_type != media_type:
+                        raise RunsError(unconfirmed)
+                    session = replayed = None
+                else:
+                    if reply.status != (202 if request is not None else 200):
+                        if read and reply.status in RETRYABLE_STATUS_HTTP:
+                            raise RetryableStatusError("RUNS_STATUS_HTTP_TRANSIENT")
+                        raise RunsError("RUNS_HTTP_UNCONFIRMED")
+                    session = reply.getheader("X-Hermes-Session-Key")
+                    replayed = reply.getheader("Idempotency-Replayed")
+                raw = reply.read(maximum + 1)
+            if read and monotonic() >= wire_deadline:
+                raise deadline_error()
+            if monotonic() >= deadline or len(raw) > maximum:
+                raise RunsError(unconfirmed if events else "RUNS_REPLY_BOUNDED")
+            return raw, session, replayed
+        except RunsError:
+            raise
         except (OSError, http.client.HTTPException, ValueError) as exc:
-            if isinstance(exc, RunsError):
-                raise
-            if status_read:
+            if read and not events:
                 if isinstance(exc, (OSError, http.client.HTTPException)):
                     raise RetryableStatusError("RUNS_STATUS_TRANSPORT_TRANSIENT") from None
                 raise RunsError("RUNS_STATUS_UNCONFIRMED") from None
-            raise RunsError("RUNS_EFFECT_UNCONFIRMED") from None
+            raise RunsError(unconfirmed) from None
         finally:
             if timer is not None:
                 timer.cancel()
             connection.close()
 
+    def _wire(self, method, path, *, body=None, request=None, deadline):
+        raw, session, replayed = self._exchange(method, path, body=body, request=request, deadline=deadline)
+        try:
+            record = json_body(raw)
+        except ValueError:
+            code = "RUNS_STATUS_UNCONFIRMED" if method == "GET" else "RUNS_EFFECT_UNCONFIRMED"
+            raise RunsError(code) from None
+        if type(record) is not dict:
+            raise RunsError("RUNS_REPLY_INVALID")
+        return record, session, replayed
+
     def events(self, run_id, *, deadline):
-        """Read the terminal run's retained SSE history; no model or provider action."""
-        path = self._run_path(run_id) + "/events"
-        if deadline <= monotonic():
-            raise RunsError("RUNS_EVENTS_DEADLINE")
+        """Read retained terminal SSE history with its own wire size limit."""
+        raw, _, _ = self._exchange("GET", self._run_path(run_id) + "/events", deadline=deadline, events=True)
+        events = []
         try:
-            token = private_credential(self._directory)
-        except OSError:
-            raise RunsError("RUNS_EVENTS_UNATTESTED") from None
-        wire_deadline = min(deadline, monotonic() + STATUS_TIMEOUT_S)
-        left = wire_deadline - monotonic()
-        if left <= 0:
-            raise RunsError("RUNS_EVENTS_DEADLINE")
-        connection = http.client.HTTPConnection(HOST, self.port, timeout=left)
-        timer = None
-        try:
-            connection.connect()
-            transport_socket = connection.sock
-
-            def end_exchange():
-                with suppress(OSError):
-                    transport_socket.shutdown(socket.SHUT_RDWR)
-
-            timer = Timer(left, end_exchange)
-            timer.daemon = True
-            timer.start()
-            connection.request("GET", path, headers={
-                "Authorization": "Bearer " + token,
-                "Accept": "text/event-stream",
-                "Cache-Control": "no-cache",
-            })
-            with connection.getresponse() as response:
-                content_type = (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
-                if response.status != 200 or content_type != "text/event-stream":
-                    raise RunsError("RUNS_EVENTS_UNATTESTED")
-                raw = response.read(MAX_EVENTS_WIRE_BYTES + 1)
-            if monotonic() >= wire_deadline or len(raw) > MAX_EVENTS_WIRE_BYTES:
-                raise RunsError("RUNS_EVENTS_UNATTESTED")
-            try:
-                text = raw.decode("utf-8").replace("\r\n", "\n")
-            except UnicodeDecodeError:
-                raise RunsError("RUNS_EVENTS_UNATTESTED") from None
-            events = []
+            text = raw.decode("utf-8").replace("\r\n", "\n")
             for frame in text.split("\n\n"):
                 data = "\n".join(line[5:].lstrip() for line in frame.splitlines() if line.startswith("data:"))
                 if not data or data == "[DONE]":
                     continue
                 record = json_body(data.encode("utf-8"))
                 if type(record) is not dict:
-                    raise RunsError("RUNS_EVENTS_UNATTESTED")
+                    raise ValueError
                 events.append(record)
-            if not events:
-                raise RunsError("RUNS_EVENTS_UNATTESTED")
-            return events, sha256(raw).hexdigest()
-        except RunsError:
-            raise
-        except (OSError, http.client.HTTPException, ValueError):
+        except ValueError:
             raise RunsError("RUNS_EVENTS_UNATTESTED") from None
-        finally:
-            if timer is not None:
-                timer.cancel()
-            connection.close()
+        if not events:
+            raise RunsError("RUNS_EVENTS_UNATTESTED")
+        return events, sha256(raw).hexdigest()
 
     def start(self, request, *, deadline):
         body = json_body(request.body)
@@ -543,7 +530,6 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
         code = ("PROVIDER_MODEL_UNATTESTED" if not identity_verified
                 else "TOOL_CALLS_PRESENT" if error.reason == "TOOL_CALLS_PRESENT"
                 else "APPROVAL_INTERVENED" if error.reason == "APPROVAL_INTERVENED"
-                else "AUXILIARY_ACCOUNTING_UNATTESTED" if error.reason == "AUXILIARY_ACCOUNTING_UNATTESTED"
                 else "EXECUTION_ISOLATION_UNVERIFIED")
         raise RunsError(code, metrics=detail) from None
     except RunsError:

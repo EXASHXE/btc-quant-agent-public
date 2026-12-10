@@ -4,15 +4,19 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
 from quant_core.model import digest
 from quant_transport.budget import secure_database
+from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
 
-from .facade import CONTRACT_ID, BridgeError
+from ._primitives import (
+    CONTRACT_ID,
+    BridgeError,
+)
 
 APP_ID = 0x51424F58
 CARD_UPDATES_APP_ID = 0x51425550
@@ -80,17 +84,12 @@ class Outbox:
 
     @contextmanager
     def _connection(self, *, write=False):
-        mode = "rw" if write else "ro"
-        db = sqlite3.connect(self.path.as_uri() + f"?mode={mode}", uri=True, timeout=3)
-        try:
-            db.execute("PRAGMA trusted_schema=OFF")
-            if write:
-                db.execute("PRAGMA synchronous=FULL")
-                db.execute("BEGIN IMMEDIATE")
-            with db:
+        if write:
+            with open_rw_sqlite(self.path, begin=True) as db:
                 yield db
-        finally:
-            db.close()
+        else:
+            with open_readonly_sqlite(self.path) as db:
+                yield db
 
     @staticmethod
     def _last(db, key):
@@ -315,19 +314,12 @@ class CardUpdateOutbox:
 
     @contextmanager
     def _connection(self, *, write=False):
-        mode = "rw" if write else "ro"
-        db = sqlite3.connect(self.path.as_uri() + f"?mode={mode}", uri=True, timeout=3)
-        try:
-            db.row_factory = sqlite3.Row
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA trusted_schema=OFF")
-            if write:
-                db.execute("PRAGMA synchronous=FULL")
-                db.execute("BEGIN IMMEDIATE")
-            with db:
+        if write:
+            with open_rw_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True, begin=True) as db:
                 yield db
-        finally:
-            db.close()
+        else:
+            with open_readonly_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True) as db:
+                yield db
 
     @staticmethod
     def _exact_rows(db, key: CardUpdateKey):
@@ -455,13 +447,8 @@ class CardUpdateOutbox:
         if not db_path.is_file():
             return None
         try:
-            db = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=3)
-            try:
-                db.row_factory = sqlite3.Row
-                db.execute("PRAGMA trusted_schema=OFF")
-                if (db.execute("PRAGMA application_id").fetchone()[0] != CARD_UPDATES_APP_ID
-                        or db.execute("PRAGMA user_version").fetchone()[0] != 1):
-                    return None
+            with open_readonly_sqlite(db_path, row_factory=sqlite3.Row,
+                                      app_id=CARD_UPDATES_APP_ID, user_version=1) as db:
                 row = db.execute(
                     "SELECT created_ms FROM card_message_anchors WHERE original_message_id=?",
                     (original_message_id,),
@@ -470,8 +457,6 @@ class CardUpdateOutbox:
                     return None
                 val = row["created_ms"]
                 return val if type(val) is int and val > 0 else None
-            finally:
-                db.close()
         except (OSError, ValueError, sqlite3.Error):
             return None
 
@@ -824,19 +809,12 @@ class SummaryDeliveryOutbox:
 
     @contextmanager
     def _connection(self, *, write=False):
-        mode = "rw" if write else "ro"
-        db = sqlite3.connect(self.path.as_uri() + f"?mode={mode}", uri=True, timeout=3)
-        try:
-            db.row_factory = sqlite3.Row
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA trusted_schema=OFF")
-            if write:
-                db.execute("PRAGMA synchronous=FULL")
-                db.execute("BEGIN IMMEDIATE")
-            with db:
+        if write:
+            with open_rw_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True, begin=True) as db:
                 yield db
-        finally:
-            db.close()
+        else:
+            with open_readonly_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True) as db:
+                yield db
 
     def has_acknowledged_message(self, *, receive_id, message_id):
         with self._connection() as db:
@@ -852,12 +830,10 @@ class SummaryDeliveryOutbox:
         path = Path(state).absolute() / SUMMARY_DELIVERY_NAME
         if not path.is_file():
             return None
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
-            db.row_factory = sqlite3.Row
-            db.execute("PRAGMA trusted_schema=OFF")
-            if (db.execute("PRAGMA application_id").fetchone()[0] != SUMMARY_DELIVERY_APP_ID
-                    or db.execute("PRAGMA user_version").fetchone()[0] != 1):
-                raise BridgeError("OUTBOX_WRONG_SCHEMA")
+        with open_readonly_sqlite(
+            path, timeout=0.25, row_factory=sqlite3.Row, app_id=SUMMARY_DELIVERY_APP_ID,
+            user_version=1, error_cls=BridgeError, error_code="OUTBOX_WRONG_SCHEMA",
+        ) as db:
             row = db.execute(
                 """SELECT s.*,e.message_id FROM summary_slots s
                    JOIN summary_delivery_events e USING(receive_id,tick_ms,config_sha256)
@@ -875,18 +851,11 @@ class SummaryDeliveryOutbox:
         if not path.is_file():
             return None
         try:
-            db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
-            try:
-                db.execute("PRAGMA trusted_schema=OFF")
-                if (db.execute("PRAGMA application_id").fetchone()[0] != SUMMARY_DELIVERY_APP_ID
-                        or db.execute("PRAGMA user_version").fetchone()[0] != 1):
-                    return None
+            with open_readonly_sqlite(path, timeout=0.25, app_id=SUMMARY_DELIVERY_APP_ID, user_version=1) as db:
                 rows = db.execute("""SELECT s.created_ms FROM summary_slots s
                     JOIN summary_delivery_events e USING(receive_id,tick_ms,config_sha256)
                     WHERE e.message_id=? AND e.state='PROVIDER_ACK' LIMIT 2""", (original_message_id,)).fetchall()
                 return rows[0][0] if len(rows) == 1 and type(rows[0][0]) is int and rows[0][0] > 0 else None
-            finally:
-                db.close()
         except (OSError, ValueError, sqlite3.Error):
             return None
 

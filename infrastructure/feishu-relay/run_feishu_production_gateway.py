@@ -6,12 +6,11 @@ import re
 
 from run_feishu_long_connection import _private_directory, _read_credential, _read_private_file
 
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.account_context_provider import readonly_risk_center_provider
-from quant_agent_bridge.client05_interaction import Client05Interaction
 from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
-from quant_agent_bridge.facade import BridgeError
-from quant_agent_bridge.feishu_environment import EnvironmentFeishuGatewayIngress
-from quant_agent_bridge.feishu_interaction import FeishuInteraction
+from quant_agent_bridge.client05_interaction import Client05Interaction
+from quant_agent_bridge.feishu_interaction import EnvironmentFeishuGatewayIngress, FeishuInteraction
 from quant_agent_bridge.feishu_sender import build_feishu_patch_transport
 from quant_agent_bridge.guardian_incidents import GuardianIncidentLedger
 from quant_agent_bridge.hermes_adapter import OPEN_ID, paired_senders
@@ -43,6 +42,15 @@ def _trigger_radar_refresh(workspace, clock_ms):
 
 def _digest(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+def _validate_advisory_config(advisory):
+    if type(advisory) is not dict or type(advisory.get("enabled")) is not bool:
+        raise BridgeError("FEISHU_PRODUCTION_ADVISORY_CONFIG")
+    required = {"enabled", "provider", "fast_model", "deep_model"} if advisory["enabled"] else {"enabled"}
+    optional = {"max_hermes_session_tokens", "max_hermes_session_input_tokens", "v3"} if advisory["enabled"] else set()
+    if not required <= advisory.keys() <= required | optional:
+        raise BridgeError("FEISHU_PRODUCTION_ADVISORY_CONFIG")
 
 
 def build_production_gateway(env, *, credentials_dir, clock, config_path, config_raw, app_id, runtime_paths=None):
@@ -134,18 +142,12 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
             return False
 
     advisory = env.get("advisory", {"enabled": False})
-    if type(advisory) is not dict or type(advisory.get("enabled")) is not bool:
-        raise BridgeError("FEISHU_PRODUCTION_ADVISORY_CONFIG")
+    _validate_advisory_config(advisory)
     advisory_policy = EventAdvisoryPolicy(advisory_version="v2")
     candidate_backend = market_backend = v3_backend = v3_limits = None
     v3_auto_config = {"enabled": False, "poll_interval_seconds": 15,
                       "periodic_enabled": True, "material_enabled": True}
     if advisory["enabled"]:
-        if not {"enabled", "provider", "fast_model", "deep_model"} <= advisory.keys() or not advisory.keys() <= {
-            "enabled", "provider", "fast_model", "deep_model", "max_hermes_session_tokens",
-            "max_hermes_session_input_tokens", "v3"
-        }:
-            raise BridgeError("FEISHU_PRODUCTION_ADVISORY_CONFIG")
         v3 = advisory.get("v3")
         options = {}
         if v3 is not None:
@@ -198,8 +200,6 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
         else:
             candidate_backend = hermes_loopback_advisory_backend(credentials_dir, advisory["provider"], public_only=True)
             market_backend = hermes_market_review_backend(credentials_dir, advisory["provider"])
-    elif set(advisory) != {"enabled"}:
-        raise BridgeError("FEISHU_PRODUCTION_ADVISORY_CONFIG")
     client = Client05Interaction(
         interaction, clock_ms=clock_ms, policy=advisory_policy,
         ledger=workspace / ("client05_reviews_v3.sqlite" if v3_backend else "client05_reviews.sqlite"), authorized=authorized,

@@ -24,7 +24,7 @@ def test_sender_exit_requires_terminal_provider_ack(monkeypatch):
 def test_owner_inspection_identity_is_explicit_and_idempotent(monkeypatch):
     import pytest
 
-    from quant_agent_bridge.facade import BridgeError
+    from quant_agent_bridge._primitives import BridgeError
 
     relay = Path(__file__).resolve().parents[2] / "infrastructure/feishu-relay"
     monkeypatch.syspath_prepend(str(relay))

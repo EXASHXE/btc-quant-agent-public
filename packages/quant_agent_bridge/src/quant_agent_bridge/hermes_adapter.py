@@ -15,7 +15,14 @@ from quant_core.journal import MANUAL_ACTIONS
 from quant_core.model import digest
 from quant_core.review_storage import review_db
 
-from .facade import AgentFacade, BridgeError, positive_timestamp, sha256_text
+from ._primitives import (
+    BridgeError,
+    positive_timestamp,
+    sha256_text,
+)
+from .facade import AgentFacade
+from .feishu_environment import HOME_CHAT as HOME_CHAT
+from .feishu_environment import OPEN_ID as OPEN_ID
 from .hermes_runs_client import (
     HermesRunsClient,
     RunsError,
@@ -42,8 +49,6 @@ def native_advisory_backend(credentials_directory, provider):
     return NativeHermesAdvisoryBackend(invoke, public_only=True)
 
 
-HOME_CHAT = "oc_placeholder_chat_id"
-OPEN_ID = re.compile(r"ou_[A-Za-z0-9_-]{1,64}")
 MESSAGE_ID = re.compile(r"om_[A-Za-z0-9_-]{1,100}")
 POLICY_MAX_BYTES = 128 * 1024
 FEEDBACK_FIELDS = {"sender_open_id", "chat_id", "card_id", "action", "time_ms", "note"}
@@ -249,7 +254,7 @@ def parse_nl_trade_request(
     Fail-closed on ambiguous/missing required fields or secret-like text.
     Never submits or triggers any order.
     """
-    from .trade_cards import TRADE_INTENT_SOURCES, TradeAction
+    from .trade_contracts import TRADE_INTENT_SOURCES, TradeAction
 
     parsed: dict[str, Any] = {}
     if nl_text is not None:
@@ -406,7 +411,7 @@ def parse_nl_trade_request(
 def _build_order_plan_instance(**kwargs: Any) -> Any:
     from dataclasses import fields as dataclass_fields
 
-    from .trade_cards import OrderPlanV1
+    from .trade_contracts import OrderPlanV1
 
     if is_dataclass(OrderPlanV1):
         known = {f.name for f in dataclass_fields(OrderPlanV1)}
@@ -437,7 +442,7 @@ def build_offline_order_plan(
     - estimated_fee is UNAVAILABLE whenever an entry reference price is absent (never
       substitutes a TP/SL price and never silently emits 0.0000).
     """
-    from .trade_cards import OrderLegV1, TradeAction, get_contract_field
+    from .trade_contracts import OrderLegV1, TradeAction, get_contract_field
 
     intent_id = str(get_contract_field(intent, "intent_id"))
     revision = int(get_contract_field(intent, "revision"))
@@ -671,7 +676,7 @@ def draft_trade_intent(
     NEVER executes or submits an exchange order directly. Only the authenticated
     Owner confirmation callback invokes TradeCoordinator.
     """
-    from .trade_cards import (
+    from .trade_contracts import (
         AUTONOMOUS_TRADING_ENABLED,
         LIVE_TRADING_ENABLED,
         TRADE_API_KEY_STATUS,
@@ -833,7 +838,7 @@ def query_trade_status(
 
     Strictly distinguishes ACKNOWLEDGED from FILLED and never executes or mutates orders.
     """
-    from .trade_cards import (
+    from .trade_contracts import (
         AUTONOMOUS_TRADING_ENABLED,
         LIVE_TRADING_ENABLED,
         TRADE_API_KEY_STATUS,
@@ -974,7 +979,7 @@ def _classify_filled_leg_role(
     no role/order_type/side/reduce_only/is_algo/client_order_id/order_plan signal,
     raise BridgeError('TRADE_JOURNAL_LEG_ROLE_AMBIGUOUS') rather than double-counting.
     """
-    from .trade_cards import TradeAction, get_contract_field
+    from .trade_contracts import TradeAction, get_contract_field
 
     raw_role = get_contract_field(leg, "leg_role") or get_contract_field(leg, "role")
     coid = str(get_contract_field(leg, "client_order_id") or "").strip()
@@ -1069,7 +1074,7 @@ def link_execution_result_to_journal(
       their own exact exchange_order_id and executed_qty (never added to entry quantity_base).
     - Realized fills are NEVER blended with hypothetical research outcomes.
     """
-    from .trade_cards import TradeAction, TradeMode, get_contract_field, normalize_trade_mode
+    from .trade_contracts import TradeAction, TradeMode, get_contract_field, normalize_trade_mode
 
     mode = normalize_trade_mode(get_contract_field(execution_result, "mode"))
     if mode == TradeMode.DISABLED.value:

@@ -4,8 +4,10 @@ import json
 
 import pytest
 
-from quant_agent_bridge import cli as bridge_cli, feishu_sender
-from quant_agent_bridge.facade import AgentFacade, BridgeError
+from quant_agent_bridge import cli as bridge_cli
+from quant_agent_bridge import feishu_sender
+from quant_agent_bridge._primitives import BridgeError
+from quant_agent_bridge.facade import AgentFacade
 from quant_core import cli
 from quant_core.radar_runtime import radar_state_path
 
@@ -136,13 +138,14 @@ def test_live_entrypoints_with_injected_transport_and_mock_provider(private_stat
 
 @pytest.fixture
 def field_fixture(private_state, tmp_path, monkeypatch):
-    from datetime import datetime, timezone
-    from hashlib import sha256
     import importlib.util
     import os
+    import sys
+    from datetime import datetime, timezone
+    from hashlib import sha256
     from pathlib import Path
     from subprocess import CompletedProcess
-    import sys
+
     from quant_transport.scope import default_personal_config
 
     repo = Path(__file__).resolve().parents[2]
@@ -233,6 +236,7 @@ def test_manual_field_refuses_before_dispatch(field_fixture, case):
 def test_manual_field_actual_entrypoints_and_one_shot(field_fixture, monkeypatch, capsys, effect):
     from dataclasses import replace
     from hashlib import sha256
+
     from quant_core.fixtures import FixtureClock, FixtureTransport
     from quant_transport.budget import BudgetLedger
     from quant_transport.scope import SYSTEM_CA

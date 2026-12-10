@@ -25,8 +25,13 @@ from quant_core.position_guardian import (
     PositionStatusV1,
 )
 from quant_transport.budget import secure_database
+from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
 
-from .facade import BridgeError, positive_timestamp, sha256_text
+from ._primitives import (
+    BridgeError,
+    positive_timestamp,
+    sha256_text,
+)
 
 GUARDIAN_INCIDENTS_DB = "guardian_incidents.sqlite"
 GUARDIAN_INCIDENTS_APP_ID = 0x5147494E  # 'QGIN'
@@ -406,19 +411,12 @@ class GuardianIncidentLedger:
 
     @contextmanager
     def _connect(self, *, write: bool = False):
-        mode = "rw" if write else "ro"
-        db = sqlite3.connect(self.path.as_uri() + f"?mode={mode}", uri=True, timeout=3)
-        db.row_factory = sqlite3.Row
-        try:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA trusted_schema=OFF")
-            if write:
-                db.execute("PRAGMA synchronous=FULL")
-                db.execute("BEGIN IMMEDIATE")
-            with db:
+        if write:
+            with open_rw_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True, begin=True) as db:
                 yield db
-        finally:
-            db.close()
+        else:
+            with open_readonly_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True) as db:
+                yield db
 
     def _is_materially_worse(self, prior: sqlite3.Row, obs: IncidentObservation) -> bool:
         prior_rank = PROTECTION_RISK_RANK.get(prior["last_protection_status"], 0)
@@ -751,7 +749,7 @@ class GuardianIncidentLedger:
         # Invoke deterministic sender outside DB transaction.
         try:
             outcome = sender(transition, nkey)
-        except Exception:  # noqa: BLE001  External delivery errors must never leak or trigger blind resends.
+        except Exception:
             outcome = {"status": "UNKNOWN_DELIVERY"}
 
         outcome = outcome if type(outcome) is dict else {}
@@ -887,7 +885,8 @@ def render_guardian_incident_card(
     """
     from quant_core.position_guardian import GUARDIAN_DISCLAIMER
 
-    from .feishu_card import (
+    from .review_privacy import redact_untrusted_text
+    from .v6_ui import (
         _GUARDIAN_COPY,
         _GUARDIAN_PROTECTION,
         _escape_v4_text,
@@ -896,7 +895,6 @@ def render_guardian_incident_card(
         utc8,
         utc8_short,
     )
-    from .review_privacy import redact_untrusted_text
 
     if type(transition) is not IncidentTransition:
         raise ValueError("GUARDIAN_INCIDENT_TRANSITION_REQUIRED")
@@ -928,8 +926,11 @@ def render_guardian_incident_card(
     inc_fp = inc.incident_id[:12]
 
     if native:
-        from . import v6_visual_ui as v6
-        from .native_card_ui import caption, colored
+        from . import v6_ui as v6
+        from .v6_ui import (
+            caption,
+            colored,
+        )
 
         scope_zh = f"{sym_label} ({leg_label})" + ("（监控币种外）" if inc.is_off_universe else "")
         when_txt = utc8_short(event_ms)

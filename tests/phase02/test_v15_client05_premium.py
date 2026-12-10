@@ -18,12 +18,14 @@ from test_v15_client05_sol import (
     _text,
 )
 
-from quant_agent_bridge.client05_cards import render_overview
-from quant_agent_bridge.client05_interaction import overview_binding
 from quant_agent_bridge.exit_math_view import verify_exit_math
-from quant_agent_bridge.feishu_card import render_guardian_alert_card
+from quant_agent_bridge.feishu_environment import overview_binding
 from quant_agent_bridge.market_summary_view import build_market_summary_view
-from quant_agent_bridge.native_card_ui import allocation_bar, color_token
+from quant_agent_bridge.v6_cards import render_guardian_alert_card, render_overview
+from quant_agent_bridge.v6_ui import (
+    allocation_bar,
+    color_token,
+)
 from quant_core.position_guardian import PositionGuardian
 
 # This is a narrow allowlist for the features we emit. It is not an API emulator.

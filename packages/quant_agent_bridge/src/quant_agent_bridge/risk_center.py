@@ -33,9 +33,14 @@ from quant_core.position_guardian import (
     PositionStatusV1,
 )
 
-from . import native_card_ui as ui
-from . import v6_visual_ui as v6
-from .client05_cards import (
+from . import v6_ui as ui
+from . import v6_ui as v6
+from ._primitives import (
+    BridgeError,
+    positive_timestamp,
+)
+from .guardian_incidents import OPEN_INCIDENT_STATES, GuardianIncidentRecord
+from .v6_ui import (
     HARD_BREAK,
     SIMULATION,
     _actions,
@@ -47,8 +52,6 @@ from .client05_cards import (
     _t,
     _time,
 )
-from .facade import BridgeError, positive_timestamp
-from .guardian_incidents import OPEN_INCIDENT_STATES, GuardianIncidentRecord
 
 RISK_CENTER_SCHEMA = "QUANT_RISK_CENTER_VIEW_V1"
 MAX_ACCOUNT_AGE_MS = PositionGuardianPolicy().max_account_age_ms

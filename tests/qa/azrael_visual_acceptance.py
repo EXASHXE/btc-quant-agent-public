@@ -7,20 +7,28 @@ from __future__ import annotations
 import argparse
 import hashlib
 import http.client
+import json
 import os
 import subprocess
-import json
 import sys
 import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 
-from build_v6_visual_sandbox import CASES, _card_sets, validate_preview, ROOT, walk
-from quant_agent_bridge import native_card_ui as ui
+from build_v6_visual_sandbox import CASES, ROOT, _card_sets, validate_preview, walk
+
+from quant_agent_bridge import v6_ui as ui
 from quant_agent_bridge.feishu_payload import interactive_request
 from quant_agent_bridge.feishu_sender import (
-    FeishuConfig, TOKEN_PATH, MESSAGES_PATH, TOKEN, IDENTIFIER, endpoint,
-    post_json, tls_context, DEFAULT_BASE_URL,
+    DEFAULT_BASE_URL,
+    IDENTIFIER,
+    MESSAGES_PATH,
+    TOKEN,
+    TOKEN_PATH,
+    FeishuConfig,
+    endpoint,
+    post_json,
+    tls_context,
 )
 
 sys.path.insert(0, str(ROOT / "infrastructure" / "s6-radar"))

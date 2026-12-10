@@ -1,42 +1,51 @@
 """Offline signed GET, lease-free account cache and advisory integration checks."""
 
 import ast
-from contextlib import contextmanager, nullcontext
-from datetime import UTC, datetime
-from hashlib import sha256
 import hmac
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from pathlib import Path
 import pickle
 import sqlite3
 import ssl
 import stat
+from contextlib import contextmanager, nullcontext
+from datetime import UTC, datetime
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
-
+from _phase02_helpers import NOW
 from loopback import running, serve_proxy
 from test_i1_monitoring import MS, TICK, genuine_card, radar_response
-from _phase02_helpers import NOW
-from test_runtime import pki
-from test_s5_radar_runtime import field_fixture
 from test_s6_bridge import make_envelope, write_sidecar
 from test_s6_dependencies import FROZEN_B2_KERNEL_SHA256, FROZEN_CLOCK_SHA256
 
 from quant_agent_bridge.account_context_provider import ReadOnlyAccountContextProvider
-from quant_agent_bridge.feishu_card import render_card
+from quant_agent_bridge.v6_cards import render_opportunity
+from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
 from quant_core import cli
 from quant_core.collector import GENUINE
 from quant_core.journal import Journal
 from quant_core.model import DEFAULT_POLICY, digest
 from quant_core.radar_runtime import radar_state_path
-from quant_transport.clock import Sample, TIMING_MODEL
+from quant_transport.clock import TIMING_MODEL, Sample
 from quant_transport.layer2 import (
-    ACCOUNT, APPROVAL_FILENAME, APPROVAL_SCHEMA, BALANCE, CA_FILENAME, CREDENTIAL_FILENAME, FETCH_ORDER,
-    OFFLINE_MODE, POSITION_RISK, READ_ONLY_ROUTES, Layer2Policy, Layer2Transport, SyntheticCredentials,
+    ACCOUNT,
+    APPROVAL_FILENAME,
+    APPROVAL_SCHEMA,
+    BALANCE,
+    CA_FILENAME,
+    CREDENTIAL_FILENAME,
+    FETCH_ORDER,
+    OFFLINE_MODE,
+    POSITION_RISK,
+    READ_ONLY_ROUTES,
+    Layer2Policy,
+    Layer2Transport,
+    SyntheticCredentials,
 )
 from quant_transport.layer2_store import Layer2Store
 from quant_transport.routes import HOST, SYMBOLS, TIME, SourceBlocked
@@ -461,7 +470,7 @@ def test_radar_runner_reads_only_authorized_cache_and_preserves_card_a(field_fix
     def call(*args):
         assert args[:2] == ("quant", "scan")
         card, context = persist(TICK, "1D_DOWN|4H_RANGE", 2)
-        rendered_a.update(render_card(card, market_context=context))
+        rendered_a.update(render_opportunity(build_unified_opportunity_view(card, market_context=context), card))
         return {
             "stage": "S3_PLAN_A", "lane": GENUINE, "retry": 0, "attempts": 39, "total_weight": 57,
             "scan": 2, "card_ids": [card["card_id"]],

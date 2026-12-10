@@ -48,9 +48,10 @@ def test_mobile_history_fold_preserves_all_prices_and_readable_time_anchors():
     from test_v15_client05_premium import _assert_native
     from test_v15_client05_sol import _overview_cards, _payloads
 
-    from quant_agent_bridge.client05_cards import _time, render_inspection
     from quant_agent_bridge.market_summary_view import ClosedPriceHistory
-    from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
+    from quant_agent_bridge.v6_cards import render_inspection
+    from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
+    from quant_agent_bridge.v6_ui import _time
 
     for synthetic in (False, True):
         source = _overview_cards(synthetic=synthetic)["BTCUSDT"]

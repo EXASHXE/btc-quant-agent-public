@@ -11,7 +11,7 @@ from contextlib import contextmanager, suppress
 
 from quant_transport.http_entity import json_body
 
-from .facade import BridgeError
+from ._primitives import BridgeError
 from .feishu_unified_ipc import (
     CALLBACK_TIMEOUT,
     EXPIRY,
@@ -166,7 +166,7 @@ def serve_connection(connection, router):
         reason = exc.code if isinstance(exc, BridgeError) else type(exc).__name__
         LOG.warning("callback_rejected reason=%s", reason)
         response = response_bytes(failure_response())
-    except Exception:  # noqa: BLE001 - the callback boundary emits a sanitized failure.
+    except Exception:
         LOG.warning("callback_unavailable")
         response = response_bytes(failure_response())
     try:

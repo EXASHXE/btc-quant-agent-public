@@ -1,4 +1,4 @@
-"""Typed, fail-closed aggregation for unified V4 opportunity cards.
+"""Typed, fail-closed aggregation for V6.11 opportunity cards.
 
 Aggregates deterministic Core Card A facts, verified Radar V2 market context,
 authoritative qualification metadata, deterministic position sizing, and optional
@@ -8,11 +8,11 @@ geometry, qualification, risk, or lifecycle state.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 import math
 import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from typing import Any, Literal
 
 from quant_core.monitoring_contracts import (
@@ -31,8 +31,26 @@ from ._primitives import BridgeError, card_evidence, positive_timestamp, source_
 from .advisory_types import DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED
 from .advisory_v3 import EventAdvisoryV2, validate_advisory_result
 from .candidate_events import require_event_card_binding
-from .context_reader import SYMBOLS, ContextValidationError, extract_verified_atr, validate_query_response
+from .context_reader import (
+    SYMBOLS,
+    ContextValidationError,
+    extract_verified_atr,
+    validate_query_response,
+)
 from .review_privacy import redact_untrusted_text
+from .v6_ui import (
+    EXCHANGE_OI_PROVENANCE,
+    OBSERVED_QUOTE_SOURCE,
+    _exact_decimal_str,
+    _format_pct_trim,
+    _format_signed_pct,
+    _observed_open_interest,
+    _observed_quote_spread,
+    _parse_decimal,
+    _trim_decimal_str,
+    format_analytical_decimal,
+    format_tick_decimal,
+)
 
 ADVISORY_ELIGIBILITY_LABELS: dict[str, str] = {
     "ENGINEERING_QUALIFIED": "工程合格（仅影子观测，禁止个人辅助卡片）",
@@ -46,10 +64,6 @@ ECONOMIC_STATUS_BADGE_LABELS: dict[str, str] = {
 }
 
 UNIFIED_VIEW_SCHEMA = "QUANT_UNIFIED_OPPORTUNITY_VIEW_V1"
-RENDER_MODE_UNIFIED_PREMIUM_V4 = "UNIFIED_PREMIUM_V4"
-RENDER_MODE_DUAL_CARD = "DUAL_CARD"
-RENDER_MODES: tuple[str, ...] = (RENDER_MODE_UNIFIED_PREMIUM_V4, RENDER_MODE_DUAL_CARD)
-DEFAULT_CANDIDATE_RENDER_MODE = RENDER_MODE_UNIFIED_PREMIUM_V4
 DEFAULT_MAX_ADVISORY_AGE_MS = 300_000
 DELIVERY_LABEL_AI_DISABLED = "AI_DISABLED"
 DELIVERY_LABEL_AI_UNAVAILABLE = "AI_UNAVAILABLE"
@@ -73,201 +87,7 @@ RISK_PROFILE_LABELS: dict[str, str] = {
     "OWNER_CEILING": "Owner 上限档位",
 }
 
-_DECIMAL_RE = re.compile(r"\A[+-]?\d+(?:\.\d+)?\Z")
 _SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
-
-
-def _parse_decimal(value: object) -> Decimal | None:
-    if value is None or type(value) is bool:
-        return None
-    if isinstance(value, Decimal):
-        return value if value.is_finite() else None
-    if type(value) is int:
-        return Decimal(value)
-    if type(value) is str and _DECIMAL_RE.fullmatch(value) and len(value) <= 96:
-        try:
-            dec = Decimal(value)
-            return dec if dec.is_finite() else None
-        except InvalidOperation:
-            return None
-    return None
-
-
-def _exact_decimal_str(value: object) -> str | None:
-    """Return exact decimal text preserving tick precision, or None if invalid."""
-    if value is None or type(value) is bool:
-        return None
-    if isinstance(value, Decimal):
-        if not value.is_finite():
-            return None
-        return format(value, "f")
-    if type(value) is int:
-        return str(value)
-    if type(value) is str and _DECIMAL_RE.fullmatch(value) and len(value) <= 96:
-        if _parse_decimal(value) is None:
-            return None
-        return value
-    return None
-
-
-OBSERVED_QUOTE_SOURCE = "QUOTE_OBSERVED_ONLY"
-EXCHANGE_OI_PROVENANCE = "EXCHANGE_REPORTED_POINT_IN_TIME"
-
-
-def _observed_quote_spread(quote_values: Mapping) -> str | None:
-    spread = _parse_decimal(quote_values.get("spread"))
-    if spread is not None and spread >= 0:
-        return _exact_decimal_str(quote_values.get("spread"))
-    bid = _parse_decimal(quote_values.get("bidPrice"))
-    ask = _parse_decimal(quote_values.get("askPrice"))
-    if bid is not None and ask is not None and 0 < bid <= ask:
-        # Two bounded decimal strings can span both sides of the decimal point.
-        with localcontext(Context(prec=192)):
-            return format(ask - bid, "f")
-    return None
-
-
-def _observed_open_interest(card_context: Mapping) -> str | None:
-    oi = card_context.get("oi")
-    values = oi.get("values") if isinstance(oi, Mapping) else None
-    if isinstance(values, Mapping):
-        raw = values.get("openInterest")
-        oi_base = _parse_decimal(raw)
-        if oi_base is not None and oi_base >= 0:
-            return _exact_decimal_str(raw)
-    return None
-
-
-def format_tick_decimal(raw: str | Decimal | None, *, grouping: bool = True) -> str:
-    """Format a decimal price/number preserving every fractional tick digit verbatim."""
-    text = _exact_decimal_str(raw)
-    if text is None:
-        return "未提供"
-    sign = ""
-    if text[0] in ("+", "-"):
-        sign, text = text[0], text[1:]
-    if "." in text:
-        int_part, frac_part = text.split(".", 1)
-    else:
-        int_part, frac_part = text, None
-    int_clean = int_part.lstrip("0") or "0"
-    if grouping and len(int_clean) >= 4:
-        chunks = []
-        while len(int_clean) > 3:
-            chunks.append(int_clean[-3:])
-            int_clean = int_clean[:-3]
-        chunks.append(int_clean)
-        int_formatted = ",".join(reversed(chunks))
-    else:
-        int_formatted = int_clean
-    if frac_part is not None:
-        return f"{sign}{int_formatted}.{frac_part}"
-    return f"{sign}{int_formatted}"
-
-
-def format_analytical_decimal(
-    raw: str | Decimal | int | None,
-    *,
-    signed: bool = False,
-    grouping: bool = True,
-    unavailable: str = "暂不可用",
-) -> str:
-    """Display-only formatter for derived analytical metrics (ATR, OI, spread, R ratios).
-
-    Preserves exact internal Decimal payloads on view models while formatting
-    derived values cleanly for mobile viewports (2-decimal for >=1, up to 4
-    significant decimals for 0.01..1, up to 6 decimals for <0.01). Never emits
-    30+ fractional digits.
-    """
-    dec = _parse_decimal(raw)
-    if dec is None:
-        return unavailable
-    if dec == 0:
-        return "0"
-    abs_val = dec.copy_abs()
-    if abs_val >= Decimal("1"):
-        quant, min_frac = Decimal("0.01"), 2
-    elif abs_val >= Decimal("0.01"):
-        quant, min_frac = Decimal("0.0001"), 2
-    else:
-        quant, min_frac = Decimal("0.000001"), 4
-
-    try:
-        with localcontext(Context(prec=80, rounding=ROUND_HALF_EVEN)):
-            q = abs_val.quantize(quant, rounding=ROUND_HALF_EVEN)
-    except InvalidOperation:
-        return unavailable
-    if q == 0:
-        if signed:
-            return "+<0.000001" if dec > 0 else "−<0.000001"
-        return "<0.000001" if dec > 0 else "-<0.000001"
-
-    text = format(q, "f")
-    if "." in text:
-        int_part, frac_part = text.split(".", 1)
-        while len(frac_part) > min_frac and frac_part.endswith("0"):
-            frac_part = frac_part[:-1]
-    else:
-        int_part, frac_part = text, "0" * min_frac
-
-    int_clean = int_part.lstrip("0") or "0"
-    if grouping and len(int_clean) >= 4:
-        chunks = []
-        while len(int_clean) > 3:
-            chunks.append(int_clean[-3:])
-            int_clean = int_clean[:-3]
-        chunks.append(int_clean)
-        int_formatted = ",".join(reversed(chunks))
-    else:
-        int_formatted = int_clean
-
-    if dec < 0:
-        sign = "−" if signed else "-"
-    elif signed and dec > 0:
-        sign = "+"
-    else:
-        sign = ""
-    return f"{sign}{int_formatted}.{frac_part}" if frac_part else f"{sign}{int_formatted}"
-
-
-def _trim_decimal_str(value: Decimal) -> str:
-    """Format finite Decimal trimming only fractional trailing zeros (never integer zeros)."""
-    text = format(value, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text
-
-
-def _format_pct_trim(fraction: Decimal) -> str:
-    with localcontext(Context(prec=40, rounding=ROUND_HALF_EVEN)):
-        pct = fraction * Decimal(100)
-        q = pct.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
-        text = format(q, "f")
-        if text.endswith(".00"):
-            return text[:-3] + "%"
-        if q.copy_abs() < Decimal("1"):
-            return text + "%"
-        return _trim_decimal_str(q) + "%"
-
-
-def _format_signed_pct(ratio: Decimal) -> str:
-    with localcontext(Context(prec=40, rounding=ROUND_HALF_EVEN)):
-        pct = ratio * Decimal(100)
-        abs_pct = pct.copy_abs()
-        quant = Decimal("0.01") if abs_pct >= Decimal("0.01") or abs_pct == 0 else Decimal("0.0001")
-        q = pct.quantize(quant, rounding=ROUND_HALF_EVEN)
-        sign = "+" if q > 0 else ("−" if q < 0 else "")
-        body = _trim_decimal_str(q.copy_abs()) if quant == Decimal("0.0001") else format(q.copy_abs(), "f")
-        return f"{sign}{body}%"
-
-
-def _format_r(value: Decimal, *, signed: bool = True) -> str:
-    with localcontext(Context(prec=40, rounding=ROUND_HALF_EVEN)):
-        q = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
-        if signed:
-            sign = "+" if q > 0 else ("−" if q < 0 else "")
-            return f"{sign}{format(q.copy_abs(), 'f')}R"
-        return f"{format(q, 'f')}R"
 
 
 def _split_symbol(symbol: str) -> tuple[str, str]:

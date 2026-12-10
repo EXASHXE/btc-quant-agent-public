@@ -7,6 +7,11 @@ from typing import Any
 
 from quant_core.model import digest
 
+from ._primitives import (
+    BridgeError,
+    card_evidence,
+    source_as_of,
+)
 from .account_model import (
     ACCOUNT_OVERLAY_SCHEMA,
     DECIMAL_RE,
@@ -22,7 +27,6 @@ from .account_model import (
     validate_account_risk_policy,
     validate_account_snapshot,
 )
-from .facade import BridgeError, card_evidence, source_as_of
 
 CORE_LIMIT_FIELDS = (
     "max_snapshot_age_ms",

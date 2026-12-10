@@ -16,7 +16,7 @@ import sys
 import sysconfig
 import time
 from contextlib import contextmanager, suppress
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Sequence
@@ -1456,7 +1456,11 @@ def _run_v2(
     """Use the same immutable scan, transitions and exact-card sender for both modes."""
     from quant_agent_bridge.account_context_provider import layer2_account_provider
     from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
-    from quant_agent_bridge.candidate_events import delivery_selection, plan_scan, scan_candidate_events
+    from quant_agent_bridge.candidate_events import (
+        delivery_selection,
+        plan_scan,
+        scan_candidate_events,
+    )
     from quant_core.cli import (
         private_state,
         read_s9_product_activation,
@@ -1805,8 +1809,11 @@ def _run_v2(
         native_advisories = [row["advisory"] for row in native_receipts if row.get("card_a_delivery_ready")
                              and row.get("advisory") is not None]
         if unified_mode and s9_binding is None:
+            from quant_agent_bridge._primitives import (
+                positive_timestamp,
+                source_as_of,
+            )
             from quant_agent_bridge.context_reader import read_card_context
-            from quant_agent_bridge.facade import positive_timestamp, source_as_of
             from quant_core.model import digest
             from quant_core.monitoring_contracts import utc_milliseconds
 

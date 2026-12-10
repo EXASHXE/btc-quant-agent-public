@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _phase02_helpers import NOW, TICK, _capture_with_card, _v3_fixture_reply
 from test_v15_client05_sol import (
     _bind,
     _buttons,
@@ -20,19 +21,20 @@ from test_v15_client05_sol import (
     _qualified_candidate,
     _text,
 )
-from _phase02_helpers import NOW, TICK, _capture_with_card, _v3_fixture_reply
 from test_v15_client06c_release import _assert_budget
 from test_w2_p0_daily_use_hardening import SENDER, SIGNING_KEY, interaction  # noqa: F401
 
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
 from quant_agent_bridge.ai_workspace import AI_STATE_VOCABULARY, workspace_ai_state_summary
 from quant_agent_bridge.client05_interaction import (
     CapturedMarket,
     Client05Interaction,
+)
+from quant_agent_bridge.feishu_environment import (
     bind_actions,
     overview_binding,
 )
-from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_payload import patch_card_request
 from quant_agent_bridge.feishu_sender import (
     NATIVE_CARD_UPDATE_DEFAULT_ENABLED,

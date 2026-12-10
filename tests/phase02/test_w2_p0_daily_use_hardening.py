@@ -1,34 +1,38 @@
 """Offline P0 daily-use regression tests."""
 
+import importlib.util
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
-import importlib.util
-import json
 from pathlib import Path
 from subprocess import CompletedProcess
-from threading import Event
 from types import SimpleNamespace
 
 import pytest
+from _phase02_helpers import NOW, START, SYMBOL, TICK, _candidate, _wire_rows
 
-from quant_agent_bridge.facade import AgentFacade, BridgeError
-from quant_agent_bridge.feishu_card import render_card, with_review_buttons
+from quant_agent_bridge._primitives import BridgeError
+from quant_agent_bridge.facade import AgentFacade
+from quant_agent_bridge.feishu_environment import review_action_id
 from quant_agent_bridge.feishu_interaction import FeishuInteraction
 from quant_agent_bridge.feishu_sender import FeishuSender
 from quant_agent_bridge.hermes_adapter import HOME_CHAT, FeishuOrigin
 from quant_agent_bridge.manual_journal import ManualTradeJournal
 from quant_agent_bridge.opportunity_watchlist import INTENTION_NOTICE, OpportunityWatchlist
 from quant_agent_bridge.outbox import DeliveryKey, Outbox
-from quant_agent_bridge.review_reconciliation import FillReferenceV1, ReviewWindowSummaryV1, ReviewWindowScopeV1, review_window
+from quant_agent_bridge.review_reconciliation import (
+    FillReferenceV1,
+    ReviewWindowScopeV1,
+    ReviewWindowSummaryV1,
+    review_window,
+)
 from quant_agent_bridge.trade_memory import TradeMemory
 from quant_core.exchange_history import ExchangeHistoryStore
 from quant_core.model import digest
 from quant_core.monitoring_contracts import utc_timestamp
 from quant_core.prospective_scorecard import CausalOutcome, ProspectiveScorecard, ProspectiveSignal
 from quant_transport import layer2
-
-from _phase02_helpers import NOW, START, SYMBOL, TICK, _candidate, _wire_rows
 
 SENDER = "ou_paired_test"
 OTHER = "ou_other_test"
@@ -60,10 +64,13 @@ def test_callback_and_text_share_replay_ordering(interaction, write_card):
     episode = {"episode_id": digest(["p0-episode"]), "group_id": digest(["p0-group"]),
                "symbol": SYMBOL, "expires_at_ms": NOW + 60_000}
     card = write_card(episode=episode, stamp=NOW - 1000)
-    rendered = with_review_buttons(render_card(card), card, chat_id=HOME_CHAT,
-                                   sender_open_id=SENDER, signing_key=SIGNING_KEY)
-    assert not any(private in json.dumps(rendered) for private in (HOME_CHAT, SENDER, SIGNING_KEY.decode()))
-    actions = {button["value"]["action"]: button["value"] for button in rendered["elements"][-1]["actions"]}
+    actions = {}
+    for action in ("details", "track", "skip", "intended_action"):
+        value = {"action": action, "card_id": card["card_id"], "episode_id": episode["episode_id"]}
+        actions[action] = value | {"action_id": review_action_id(
+            value, chat_id=HOME_CHAT, sender_open_id=SENDER, signing_key=SIGNING_KEY,
+        )}
+    assert not any(private in json.dumps(actions) for private in (HOME_CHAT, SENDER, SIGNING_KEY.decode()))
 
     def callback(action, stamp, sender=SENDER):
         return interaction.handle_callback(_origin("card", stamp, sender), actions[action], signing_key=SIGNING_KEY)

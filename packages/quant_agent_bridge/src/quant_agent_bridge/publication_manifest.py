@@ -9,6 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from quant_core.model import digest, encode
+from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
 
 MANIFEST_DB_NAME = "advisory_v3_publications.sqlite"
 MANIFEST_APP_ID = 0x5141504D
@@ -75,10 +76,7 @@ class PublicationManifestStore:
         )
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            db = sqlite3.connect(self.path, timeout=1.0)
-            try:
-                db.execute("PRAGMA trusted_schema=OFF")
-                db.execute("PRAGMA synchronous=FULL")
+            with open_rw_sqlite(self.path, mode="rwc", timeout=1.0, begin=True) as db:
                 identity = db.execute("PRAGMA application_id").fetchone()[0]
                 version = db.execute("PRAGMA user_version").fetchone()[0]
                 if identity == 0:
@@ -101,7 +99,6 @@ class PublicationManifestStore:
                     manifest_sha256 TEXT NOT NULL,
                     created_ms INTEGER NOT NULL
                 ) WITHOUT ROWID""")
-                db.execute("BEGIN IMMEDIATE")
                 db.execute("""INSERT INTO publication_manifests_v1(
                     generation_id,status,source_publication_sha256,source_scan_id,
                     bar_cutoff_venue_ms,source_published_venue_ms,expected_symbols,
@@ -122,9 +119,6 @@ class PublicationManifestStore:
                     manifest["manifest_sha256"],
                     time.time_ns() // 1_000_000,
                 ))
-                db.commit()
-            finally:
-                db.close()
         except PublicationManifestError:
             raise
         except (OSError, sqlite3.Error):
@@ -135,7 +129,7 @@ class PublicationManifestStore:
         """Publish the producer's completed, journal-verified cards for one scan."""
         if not cards:
             raise PublicationManifestError("PUBLICATION_MANIFEST_INPUT_INVALID")
-        from .facade import card_evidence
+        from ._primitives import card_evidence
         keys = ("source_publication_sha256", "source_scan_id",
                 "bar_cutoff_venue_ms", "source_published_venue_ms")
         expected = tuple(expected_symbols)
@@ -154,15 +148,8 @@ class PublicationManifestStore:
         if type(generation_id) is not str or not _SHA256.fullmatch(generation_id) or not self.path.is_file():
             return None
         try:
-            db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
-            db.row_factory = sqlite3.Row
-            try:
-                db.execute("PRAGMA query_only=ON")
-                db.execute("PRAGMA trusted_schema=OFF")
-                if (db.execute("PRAGMA query_only").fetchone()[0] != 1
-                        or db.execute("PRAGMA application_id").fetchone()[0] != MANIFEST_APP_ID
-                        or db.execute("PRAGMA user_version").fetchone()[0] != MANIFEST_SCHEMA_VERSION):
-                    return None
+            with open_readonly_sqlite(self.path, timeout=0.25, row_factory=sqlite3.Row,
+                                      app_id=MANIFEST_APP_ID, user_version=MANIFEST_SCHEMA_VERSION) as db:
                 row = db.execute("SELECT * FROM publication_manifests_v1 WHERE generation_id=? AND status='READY'",
                                  (generation_id,)).fetchone()
                 if row is None:
@@ -184,8 +171,6 @@ class PublicationManifestStore:
                         or sha256(encode(body).encode("utf-8")).hexdigest() != row["manifest_sha256"]):
                     return None
                 return body | {"manifest_sha256": row["manifest_sha256"]}
-            finally:
-                db.close()
         except (OSError, sqlite3.Error, ValueError, TypeError):
             return None
 
@@ -194,19 +179,13 @@ class PublicationManifestStore:
         if not self.path.is_file():
             return None
         try:
-            db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
-            try:
-                db.execute("PRAGMA query_only=ON")
-                if (db.execute("PRAGMA application_id").fetchone()[0] != MANIFEST_APP_ID
-                        or db.execute("PRAGMA user_version").fetchone()[0] != MANIFEST_SCHEMA_VERSION):
-                    return None
+            with open_readonly_sqlite(self.path, timeout=0.25, app_id=MANIFEST_APP_ID,
+                                      user_version=MANIFEST_SCHEMA_VERSION) as db:
                 rows = db.execute(
                     "SELECT generation_id,source_published_venue_ms,source_scan_id "
                     "FROM publication_manifests_v1 WHERE status='READY' "
                     "ORDER BY source_published_venue_ms DESC,source_scan_id DESC LIMIT 2"
                 ).fetchall()
-            finally:
-                db.close()
             if not rows or (len(rows) > 1 and rows[0][1:] == rows[1][1:]):
                 return None
             return self.read_ready(rows[0][0])

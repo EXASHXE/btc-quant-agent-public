@@ -21,10 +21,11 @@ from ._primitives import (
     sha256_text,
 )
 from .facade import AgentFacade
-from .feishu_card import render_card
 from .feishu_sender import FeishuSender, radar_card_context
 from .hermes_runs_client import FEISHU_ACTION_KEY, scoped_credential
 from .journal_cli import register_journal_subparsers, run_journal_command
+from .v6_cards import render_opportunity
+from .v6_opportunity_view import build_unified_opportunity_view
 
 MAX_OUTPUT_BYTES = 8_000_000
 
@@ -138,11 +139,13 @@ def run(args):
     if args.command == "render":
         if args.radar_v2:
             results = [
-                render_card(card, market_context=radar_card_context(facade, card, legacy=True))
+                render_opportunity(build_unified_opportunity_view(
+                    card, market_context=radar_card_context(facade, card, legacy=True),
+                ), card)
                 for card in cards
             ]
         else:
-            results = [render_card(card) for card in cards]
+            results = [render_opportunity(build_unified_opportunity_view(card), card) for card in cards]
     else:
         if args.config is not None and not args.live_feishu:
             raise BridgeError("FEISHU_CONFIG_REQUIRES_LIVE_FLAG")

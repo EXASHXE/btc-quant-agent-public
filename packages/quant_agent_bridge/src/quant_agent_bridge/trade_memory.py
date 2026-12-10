@@ -1,15 +1,15 @@
 """Local, explicit lessons and error patterns for on-demand review."""
 
-from dataclasses import dataclass
 import json
-from pathlib import Path
 import re
+from dataclasses import dataclass
+from pathlib import Path
 
 from quant_core.monitoring_contracts import utc_timestamp
 from quant_core.review_storage import review_db
 from quant_transport.routes import is_symbol
 
-from .facade import BridgeError
+from ._primitives import BridgeError
 from .review_privacy import private_text, stable_id
 
 TRADE_MEMORY_DB = "trade_memory.sqlite"

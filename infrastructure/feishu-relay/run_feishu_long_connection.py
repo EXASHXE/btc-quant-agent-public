@@ -16,16 +16,16 @@ import time
 from pathlib import Path
 from typing import Any
 
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.account_context_provider import readonly_risk_center_provider
+from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
 from quant_agent_bridge.cli import product_facade
 from quant_agent_bridge.client05_interaction import ACTIONS, Client05Interaction
-from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
-from quant_agent_bridge.facade import BridgeError
-from quant_agent_bridge.feishu_environment import (
+from quant_agent_bridge.feishu_interaction import (
     EnvironmentFeishuGatewayIngress,
     FeishuEnvironmentRouter,
+    FeishuInteraction,
 )
-from quant_agent_bridge.feishu_interaction import FeishuInteraction
 from quant_agent_bridge.feishu_sender import build_feishu_patch_transport
 from quant_agent_bridge.hermes_adapter import OPEN_ID, paired_senders
 from quant_agent_bridge.hermes_runs_client import hermes_v3_backend
@@ -470,7 +470,7 @@ def main(argv=None) -> int:
             except BridgeError as exc:
                 LOG.warning("card_callback_rejected code=%s", exc.code)
                 return _toast_response(P2CardActionTriggerResponse, message="未授权或验收环境已关闭")
-            except Exception as exc:  # noqa: BLE001 - SDK callback must always receive a safe response.
+            except Exception as exc:
                 LOG.error("card_callback_failed type=%s", type(exc).__name__)
                 return _toast_response(P2CardActionTriggerResponse, message="服务暂不可用，请稍后重试")
             finally:

@@ -17,6 +17,11 @@ from quant_core.review_storage import review_db
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
 from . import advisory_v3, market_summary_view
+from ._primitives import (
+    BridgeError,
+    card_evidence,
+    positive_timestamp,
+)
 from .advisory_types import DELIVERY_LABEL_VERIFIED, BackendReply, estimate_tokens
 from .advisory_v3 import validate_advisory_result
 from .ai_workspace import APP_ID as _APP_ID
@@ -29,16 +34,12 @@ from .ai_workspace import (
 )
 from .ai_workspace import LEGACY_SCHEMA as _SCHEMA
 from .candidate_events import classify_candidate_events
-from .client05_cards import (
-    SKIP_REASONS,
-    render_inspection,
-    render_opportunity,
-    render_overview,
-    render_skip_confirmation,
-    render_unavailable_inspection,
+from .feishu_environment import (
+    CARD_FORMAT,
+    bind_actions,
+    overview_binding,
+    review_action_id_for_environment,
 )
-from .facade import BridgeError, card_evidence, positive_timestamp
-from .feishu_environment import CLIENT05_CARD_FORMAT, review_action_id_for_environment
 from .guardian_incidents import GUARDIAN_INCIDENTS_DB, GuardianIncidentLedger
 from .hermes_adapter import HOME_CHAT, FeishuOrigin, authorize
 from .market_review import market_review_request, verify_market_review
@@ -87,11 +88,18 @@ from .risk_center import (
     render_risk_center,
     risk_center_binding,
 )
-from .unified_opportunity_view import build_unified_opportunity_view
+from .v6_cards import (
+    render_inspection,
+    render_opportunity,
+    render_overview,
+    render_skip_confirmation,
+    render_unavailable_inspection,
+)
+from .v6_opportunity_view import build_unified_opportunity_view
+from .v6_ui import SKIP_REASONS
 
 LOG = logging.getLogger(__name__)
 
-CARD_FORMAT = CLIENT05_CARD_FORMAT
 ACTIONS = {
     "overview": {"select", "inspect", "refresh", "market_ai", "center", "risk"},
     "center": {
@@ -278,31 +286,6 @@ def capture_latest(interaction):
     except PublicationManifestError:
         raise BridgeError("PUBLICATION_INCOMPLETE") from None
     return CapturedMarket(view, rows, contexts, histories, frame_histories, volume, manifest)
-
-
-def overview_binding(view):
-    return digest([
-        view.source_publication_sha256, view.source_scan_id, view.tick_ms, view.as_of_ms,
-        [(row.symbol, row.card_id, row.disposition) for row in view.rows],
-    ])
-
-
-def bind_actions(surface, snapshot, *, chat_id, sender_open_id, signing_key, symbol=None, revision=1,
-                 environment_id="production", expected_chat_id=HOME_CHAT):
-    if environment_id not in {"sandbox", "production"} or type(expected_chat_id) is not str or not expected_chat_id:
-        raise BridgeError("FEISHU_ENVIRONMENT_INVALID")
-    def bind(action, **extra):
-        value = {"card_format": CARD_FORMAT, "surface": surface, "snapshot": snapshot,
-                 "revision": revision, "action": action, "quant_environment": environment_id, **extra}
-        if symbol is not None and action != "center":
-            value["symbol"] = symbol
-        if surface == "overview" and symbol is not None and action in ("center", "risk"):
-            value["market_symbol"] = symbol
-        return value | {"action_id": review_action_id_for_environment(
-            value, chat_id=chat_id, sender_open_id=sender_open_id, signing_key=signing_key,
-            expected_chat_id=expected_chat_id,
-        )}
-    return bind
 
 
 class Client05Interaction:
@@ -723,7 +706,7 @@ class Client05Interaction:
                 state = "FALLBACK"
         except (ValueError, OSError, KeyError, sqlite3.Error):
             pass
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # Provider exceptions can contain sensitive wire payloads; log type only.
             LOG.warning("ADVISORY_V3_PATCH_FAILURE exception_type=%s", type(exc).__name__)
         finally:
@@ -914,7 +897,7 @@ class Client05Interaction:
             return render_overview(
                 view, action=binder("overview", overview_binding(view), selected=selected),
                 selected=selected, ai_state=state, notice=notice, center=self.workspace is not None,
-                risk=self.enable_v6_terminal, sandbox_canary=self.summary_patch_receipts,
+                risk=self.enable_v6_terminal, compact_patch_receipts=self.summary_patch_receipts,
             )
         if surface == "overview" and action != "inspect":
             revision = overview_binding(view)
@@ -946,7 +929,7 @@ class Client05Interaction:
                 view, action=binder("overview", revision, selected=selected), selected=selected, ai_state=state,
                 review=review, notice=notice,
                 center=self.workspace is not None and self._summary_anchor(origin),
-                risk=self.enable_v6_terminal, sandbox_canary=self.summary_patch_receipts,
+                risk=self.enable_v6_terminal, compact_patch_receipts=self.summary_patch_receipts,
             ), state)
 
         row = next(row for row in view.rows if row.symbol == selected)
@@ -998,7 +981,7 @@ class Client05Interaction:
         if action == "overview":
             return render_overview(view, action=binder("overview", overview_binding(view)),
                                    selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal,
-                                   sandbox_canary=self.summary_patch_receipts)
+                                   compact_patch_receipts=self.summary_patch_receipts)
         if action == "journal":
             return self._journal(origin, {"surface": "journal", "action": "page", "page": 0, "snapshot": value["snapshot"]}, None, binder)
         if action == "risk":
@@ -1131,7 +1114,7 @@ class Client05Interaction:
         if action == "overview":
             return render_overview(view, action=binder("overview", overview_binding(view)),
                                    selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal,
-                                   sandbox_canary=self.summary_patch_receipts)
+                                   compact_patch_receipts=self.summary_patch_receipts)
         if action == "center":
             return self._center(origin, {"surface": "overview", "action": "center", "snapshot": value["snapshot"]}, None, binder)
         symbol = value.get("symbol")
@@ -1180,7 +1163,7 @@ class Client05Interaction:
         if action == "overview":
             return render_overview(view_mkt, action=binder("overview", overview_binding(view_mkt)),
                                    selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal,
-                                   sandbox_canary=self.summary_patch_receipts)
+                                   compact_patch_receipts=self.summary_patch_receipts)
         if action == "center":
             return self._center(origin, {"surface": "overview", "action": "center", "snapshot": value["snapshot"]}, None, binder)
         ledger = self._active_incident_ledger()
@@ -1232,7 +1215,7 @@ class Client05Interaction:
         if action == "overview":
             return render_overview(captured.view, action=binder("overview", overview_binding(captured.view)),
                                    selected=value.get("market_symbol"), center=True, risk=self.enable_v6_terminal,
-                                   sandbox_canary=self.summary_patch_receipts)
+                                   compact_patch_receipts=self.summary_patch_receipts)
         if action == "center":
             return self._center(origin, {"surface": "overview", "action": "center", "snapshot": value["snapshot"]}, None, binder)
         symbol = value.get("symbol") or captured.view.configured_symbols[0]
@@ -1463,7 +1446,7 @@ class Client05Interaction:
         return state, (result["thesis"], result["limitation"], result.get("verified_ms")) if result else None
 
     def _candidate_eligibility(self, event, card, assessment, now):
-        if self.v3_backend is None:
+        if getattr(self, "v3_backend", None) is None:
             return "UNAVAILABLE"
         if event is None:
             return "NO_EVENT"
@@ -1616,7 +1599,7 @@ class Client05Interaction:
                             and self.policy.reply_budget_reason(reply) is None):
                         result = verify(reply)
                         state = "COMPLETE"
-            except Exception:  # noqa: BLE001
+            except Exception:
                 # Provider exceptions may carry sensitive wire contents.
                 result = None
             finally:

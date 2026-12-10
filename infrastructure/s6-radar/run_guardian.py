@@ -3,13 +3,14 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import sqlite3
 import ssl
+from pathlib import Path
 from types import SimpleNamespace
 
 from cadence_policy import TickLedger, guardian_tick
-from quant_agent_bridge.facade import BridgeError
+
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.feishu_sender import FeishuSender
 from quant_agent_bridge.guardian_incidents import (
     GuardianIncidentLedger,

@@ -1,5 +1,6 @@
 """Read-only JSON queries and the separate owner-entered feedback action."""
 
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -134,7 +135,9 @@ class AgentFacade:
                 raise BridgeError("NOT_FOUND")
             card = cards[0]
         lane = card_evidence(card)
-        return read_card_context(radar_state_path(self.state), card, card_lane=lane)
+        radar_root = radar_state_path(self.state)
+        root = radar_root if os.path.lexists(radar_root) else self.state
+        return read_card_context(root, card, card_lane=lane)
 
     def query(
         self,

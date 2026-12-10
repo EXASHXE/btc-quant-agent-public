@@ -6,16 +6,17 @@ state transitions, and execution results in `bridge_trade_execution.sqlite` (mod
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import sqlite3
 import stat
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Iterator
 
 from quant_core.model import encode
 from quant_core.trade_planner import OrderPlanV1
+from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
 
 from .trade_contracts import (
     ExecutionResultV1,
@@ -200,27 +201,12 @@ class TradeExecutionStore:
     @contextmanager
     def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
         _ensure_secure_0600_sqlite(self.path)
-        mode = "rw" if write else "ro"
-        db = sqlite3.connect(self.path.as_uri() + f"?mode={mode}", uri=True, timeout=5)
-        db.row_factory = sqlite3.Row
-        try:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA trusted_schema=OFF")
-            if write:
-                db.execute("PRAGMA synchronous=FULL")
-                db.execute("BEGIN IMMEDIATE")
-            else:
-                db.execute("PRAGMA query_only=ON")
-                db.execute("BEGIN")
-            yield db
-            if write:
-                db.commit()
-        except BaseException:
-            if write:
-                db.rollback()
-            raise
-        finally:
-            db.close()
+        if write:
+            with open_rw_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True, timeout=5, begin=True) as db:
+                yield db
+        else:
+            with open_readonly_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True, timeout=5, begin=True) as db:
+                yield db
 
     def _init_db(self) -> None:
         _ensure_secure_0600_sqlite(self.path)

@@ -14,15 +14,19 @@ from unittest.mock import patch
 
 from sandbox_canary import SandboxCanary, inspection_delivery_identity
 
-from quant_agent_bridge import native_card_ui
+from quant_agent_bridge import v6_ui as native_card_ui
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.cli import product_facade
-from quant_agent_bridge.client05_cards import render_overview
-from quant_agent_bridge.client05_interaction import bind_actions, capture_latest, overview_binding
-from quant_agent_bridge.facade import BridgeError
+from quant_agent_bridge.client05_interaction import capture_latest
+from quant_agent_bridge.feishu_environment import (
+    bind_actions,
+    overview_binding,
+)
 from quant_agent_bridge.feishu_sender import FeishuSender
 from quant_agent_bridge.hermes_adapter import paired_senders
 from quant_agent_bridge.market_summary_view import SUMMARY_MAX_AGE_MS
 from quant_agent_bridge.publication_manifest import MANIFEST_DB_NAME
+from quant_agent_bridge.v6_cards import render_overview
 from quant_core.cli import state_path
 from quant_transport.clock import SystemClock
 from quant_transport.http_entity import json_body
@@ -37,10 +41,10 @@ class SandboxFeishuSender(FeishuSender):
         return True
 
     def send_market_summary(self, *args, **kwargs):
-        from quant_agent_bridge import client05_cards, client05_interaction
+        from quant_agent_bridge import feishu_environment, v6_cards
 
-        original_bind = client05_interaction.bind_actions
-        original_render = client05_cards.render_overview
+        original_bind = feishu_environment.bind_actions
+        original_render = v6_cards.render_overview
 
         def sandbox_bind(*bind_args, **bind_kwargs):
             bind_kwargs["environment_id"] = "sandbox"
@@ -51,12 +55,12 @@ class SandboxFeishuSender(FeishuSender):
             render_kwargs["center"] = True
             render_kwargs["risk"] = True
             render_kwargs["notice"] = "Sandbox · 交互验收 · 独立状态 · 行情快照只读"
-            render_kwargs["sandbox_canary"] = self.canary
+            render_kwargs["compact_patch_receipts"] = self.canary
             return original_render(*render_args, **render_kwargs)
 
         with (
-            patch.object(client05_interaction, "bind_actions", sandbox_bind),
-            patch.object(client05_cards, "render_overview", sandbox_render),
+            patch.object(feishu_environment, "bind_actions", sandbox_bind),
+            patch.object(v6_cards, "render_overview", sandbox_render),
         ):
             return super().send_market_summary(*args, **kwargs)
 

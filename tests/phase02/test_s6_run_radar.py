@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import call, patch
 
 import pytest
@@ -440,7 +440,8 @@ def test_s6_f06_cadence_mismatch_counterexamples_block_before_scan(radar_env):
 
 def test_s6_f06_destination_mismatch_real_bridge_blocks_before_http_or_outbox(radar_env, monkeypatch):
     from quant_agent_bridge import feishu_sender
-    from quant_agent_bridge.facade import AgentFacade, BridgeError
+    from quant_agent_bridge._primitives import BridgeError
+    from quant_agent_bridge.facade import AgentFacade
     from quant_agent_bridge.feishu_sender import FeishuSender
     from quant_core.engine_v1 import base_card
     from quant_core.journal import Journal

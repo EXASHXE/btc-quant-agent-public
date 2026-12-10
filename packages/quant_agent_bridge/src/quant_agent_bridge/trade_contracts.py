@@ -6,16 +6,16 @@ Does not import or depend on quant_transport.trade_transport (built in parallel 
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
-from enum import StrEnum
 import hmac
 import re
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 from quant_core.model import digest
 
-from .facade import BridgeError
+from ._primitives import BridgeError
 
 TRADE_MODE_DEFAULT = "DISABLED"
 TRADE_API_KEY_DEFAULT = "NOT_CONFIGURED"

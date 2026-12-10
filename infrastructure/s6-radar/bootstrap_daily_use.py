@@ -1,33 +1,46 @@
 """Provision or refresh QUANT daily-use configs locally as root."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
-from datetime import datetime, timedelta, timezone
 import fcntl
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import ssl
 import stat
 import sys
+from contextlib import ExitStack, contextmanager
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from pathlib import Path
 
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cadence_policy
 import run_radar
+
 from quant_agent_bridge.advisory_types import FIXTURE_MODEL, EventAdvisoryPolicy
 from quant_agent_bridge.feishu_sender import FeishuConfig
 from quant_agent_bridge.hermes_adapter import OPEN_ID
 from quant_agent_bridge.hermes_runs_client import CREDENTIAL_NAME
-from quant_agent_bridge.unified_opportunity_view import RENDER_MODES
 from quant_core.radar_runtime import radar_state_path
 from quant_transport.http_entity import json_body
-from quant_transport.layer2 import LIVE_APPROVAL_FILENAME, LIVE_APPROVAL_SCHEMA, LIVE_MODE, OPEN_ORDER_ROUTES, READ_ONLY_ROUTES
-from quant_transport.routes import DAILY_USE_SYMBOLS, HOST, PORT, SYMBOLS, require, scan_request_limit
+from quant_transport.layer2 import (
+    LIVE_APPROVAL_FILENAME,
+    LIVE_APPROVAL_SCHEMA,
+    LIVE_MODE,
+    OPEN_ORDER_ROUTES,
+    READ_ONLY_ROUTES,
+)
+from quant_transport.routes import (
+    DAILY_USE_SYMBOLS,
+    HOST,
+    PORT,
+    SYMBOLS,
+    require,
+    scan_request_limit,
+)
 from quant_transport.scope import absolute_path, open_directory, protected_file
 from quant_transport.transport_v3 import MAX_CA_BYTES, pinned_context
 
@@ -214,7 +227,7 @@ def bootstrap(args, *, now):
         rolling["requests"] = max(rolling["requests"], requests)
         market["event_advisory"] = market.get("event_advisory", {"enabled": False}) | {"advisory_version": "v2"}
         if getattr(args, "advisory_render_mode", None) is not None:
-            require(args.advisory_render_mode in RENDER_MODES, "BOOTSTRAP_ADVISORY_RENDER_MODE_INVALID")
+            require(args.advisory_render_mode == "UNIFIED_PREMIUM_V4", "BOOTSTRAP_ADVISORY_RENDER_MODE_INVALID")
             market["event_advisory"]["render_mode"] = args.advisory_render_mode
         requested_provider = getattr(args, "advisory_native_provider", None)
         requested_model = getattr(args, "advisory_model_requested", None)
@@ -388,7 +401,7 @@ def main(argv=None):
     parser.add_argument("--owner-advisory-policy", help="install a private local v1.3 Owner advisory policy JSON")
     parser.add_argument(
         "--advisory-render-mode",
-        choices=RENDER_MODES,
+        choices=("UNIFIED_PREMIUM_V4",),
         default=None,
         help="opt-in event advisory card render mode (default preserves DUAL_CARD)",
     )

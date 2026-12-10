@@ -22,9 +22,13 @@ from quant_core.rolling_cache import BASES as CACHE_BASES
 from quant_core.rolling_cache import WriteBar
 from quant_transport.routes import DAILY_USE_SYMBOLS, SYMBOLS
 
+from ._primitives import (
+    BridgeError,
+    card_evidence,
+    positive_timestamp,
+)
 from .context_reader import ContextValidationError, extract_verified_atr, validate_query_response
-from .facade import BridgeError, card_evidence, positive_timestamp
-from .unified_opportunity_view import (
+from .v6_ui import (
     EXCHANGE_OI_PROVENANCE,
     OBSERVED_QUOTE_SOURCE,
     _exact_decimal_str,
@@ -32,7 +36,6 @@ from .unified_opportunity_view import (
     _observed_open_interest,
     _observed_quote_spread,
     _parse_decimal,
-    format_tick_decimal,
 )
 
 SUMMARY_VIEW_SCHEMA = "QUANT_MARKET_SUMMARY_VIEW_V1"
@@ -133,59 +136,6 @@ def translate_summary_reason(code: str | None) -> str | None:
     if label:
         return f"{frame} {label}" if frame in ("5m", "15m", "1h", "4h", "1d") else label
     return "条件未满足"
-
-
-def format_display_price(raw: str | Decimal | None) -> str:
-    """Display-only UI price formatter; never mutates authoritative Decimal payloads.
-
-    Examples:
-        51155.00000000 -> 51,155.00
-        1556.99000000  -> 1,556.99
-        64.28000000    -> 64.28
-        62.29800000    -> 62.298
-        8.31210000     -> 8.3121
-    """
-    dec = _parse_decimal(raw)
-    if dec is None:
-        return "-"
-    abs_val = dec.copy_abs()
-    if abs_val >= Decimal("100"):
-        quant, min_frac = Decimal("0.01"), 2
-    elif abs_val >= Decimal("10"):
-        quant, min_frac = Decimal("0.001"), 2
-    elif abs_val >= Decimal("1"):
-        quant, min_frac = Decimal("0.0001"), 2
-    elif abs_val >= Decimal("0.01"):
-        quant, min_frac = Decimal("0.0001"), 4
-    else:
-        quant, min_frac = Decimal("0.000001"), 4
-
-    with localcontext(Context(prec=40, rounding=ROUND_HALF_EVEN)):
-        q = dec.quantize(quant, rounding=ROUND_HALF_EVEN)
-    if q == 0 and dec != 0:
-        return format_tick_decimal(raw, grouping=False)
-
-    text = format(q, "f")
-    sign = ""
-    if text[0] in ("+", "-"):
-        sign, text = text[0], text[1:]
-    if "." in text:
-        int_part, frac_part = text.split(".", 1)
-        while len(frac_part) > min_frac and frac_part.endswith("0"):
-            frac_part = frac_part[:-1]
-    else:
-        int_part, frac_part = text, "0" * min_frac
-    int_clean = int_part.lstrip("0") or "0"
-    if len(int_clean) >= 4:
-        chunks = []
-        while len(int_clean) > 3:
-            chunks.append(int_clean[-3:])
-            int_clean = int_clean[:-3]
-        chunks.append(int_clean)
-        int_formatted = ",".join(reversed(chunks))
-    else:
-        int_formatted = int_clean
-    return f"{sign}{int_formatted}.{frac_part}" if frac_part else f"{sign}{int_formatted}"
 
 
 @dataclass(frozen=True, slots=True)

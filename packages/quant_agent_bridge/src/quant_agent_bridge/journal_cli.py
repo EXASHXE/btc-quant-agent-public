@@ -12,8 +12,8 @@ from quant_core.cli import state_path
 from quant_core.model import DecisionError
 from quant_transport.routes import SourceBlocked
 
+from ._primitives import BridgeError
 from .account_model import DIRECTIONS, MARGIN_TYPES, POSITION_MODES
-from .facade import BridgeError
 from .manual_journal import (
     EVENT_KINDS,
     EXCHANGE_FILL_VERIFICATIONS,

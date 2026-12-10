@@ -9,11 +9,14 @@ from pathlib import Path
 from test_v15_client05_premium import _illustration
 from test_v15_client05_sol import _overview, _overview_cards, _text
 
-from quant_agent_bridge import v6_visual_ui as v6
-from quant_agent_bridge.client05_cards import render_opportunity, render_overview
-from quant_agent_bridge.client05_interaction import overview_binding
+from quant_agent_bridge import v6_ui as v6
+from quant_agent_bridge.feishu_environment import overview_binding
 from quant_agent_bridge.feishu_payload import native_payload_within_limits
-from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
+from quant_agent_bridge.v6_cards import (
+    render_opportunity,
+    render_overview,
+)
+from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
 
 
 def _has_tag(node, tag):

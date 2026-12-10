@@ -32,7 +32,7 @@ from lark_oapi.ws.pb.pbbp2_pb2 import Frame
 from plugins.platforms.feishu import adapter as hermes
 from plugins.platforms.feishu import feishu_unified_ipc as hermes_ipc
 
-from quant_agent_bridge.feishu_environment import FeishuEnvironmentRouter
+from quant_agent_bridge.feishu_interaction import FeishuEnvironmentRouter
 from quant_agent_bridge.feishu_unified_ingress import local_listener, serve_connection
 from quant_agent_bridge.feishu_unified_ipc import EXPIRY, SOCKET_VARIABLE, json_bytes, send_packet
 

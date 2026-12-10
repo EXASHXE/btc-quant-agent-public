@@ -1,14 +1,32 @@
 """Offline qualification of the combined trade transport, planner and Feishu workflow."""
 
+import json
 from dataclasses import replace
 from decimal import Decimal
-import json
 
 import pytest
+from test_v14_trade01c_feishu_ux import (
+    ACTION_KEY,
+    GATEWAY_KEY,
+    NOW_MS,
+    OTHER_OPEN_ID,
+    OWNER_OPEN_ID,
+    _collect_buttons,
+    _gateway_sign,
+    _make_genuine_card,
+    _make_interaction,
+    _make_origin,
+    _setup_state_with_card,
+    _write_policy,
+)
 
-from quant_agent_bridge.facade import BridgeError
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.feishu_interaction import FeishuGatewayIngress
-from quant_agent_bridge.hermes_adapter import HOME_CHAT, draft_trade_intent, link_execution_result_to_journal
+from quant_agent_bridge.hermes_adapter import (
+    HOME_CHAT,
+    draft_trade_intent,
+    link_execution_result_to_journal,
+)
 from quant_agent_bridge.trade_contracts import (
     TradeConfirmationV1,
     TradeExecutionError,
@@ -24,21 +42,6 @@ from quant_core.trade_planner import PositionContextV1, SymbolTradingRulesV1
 from quant_transport.routes import SourceBlocked
 from quant_transport.trade_fixture import FixtureExchange
 from quant_transport.trade_transport import TradeTransportAdapter
-
-from test_v14_trade01c_feishu_ux import (
-    ACTION_KEY,
-    GATEWAY_KEY,
-    NOW_MS,
-    OTHER_OPEN_ID,
-    OWNER_OPEN_ID,
-    _collect_buttons,
-    _gateway_sign,
-    _make_genuine_card,
-    _make_interaction,
-    _make_origin,
-    _setup_state_with_card,
-    _write_policy,
-)
 
 SYMBOL = "BTCUSDT"
 RULES = SymbolTradingRulesV1(SYMBOL, Decimal("1"), Decimal("0.01"), Decimal("0.01"), Decimal("10"))

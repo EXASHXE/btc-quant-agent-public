@@ -11,19 +11,18 @@ Covers:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from decimal import Decimal
-from hashlib import sha256
 import hmac
-from importlib.util import module_from_spec, spec_from_file_location
 import json
+from dataclasses import dataclass
+from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from quant_agent_bridge.facade import AgentFacade, BridgeError
-from quant_agent_bridge.feishu_card import with_unified_review_buttons
+from quant_agent_bridge._primitives import BridgeError
+from quant_agent_bridge.facade import AgentFacade
 from quant_agent_bridge.feishu_interaction import FeishuGatewayIngress, FeishuInteraction
 from quant_agent_bridge.feishu_sender import FeishuSender
 from quant_agent_bridge.hermes_adapter import (
@@ -57,12 +56,13 @@ from quant_agent_bridge.trade_cards import (
     render_order_card,
     render_position_card,
     render_trade_confirmation_card,
+    with_opportunity_trade_buttons,
 )
 from quant_agent_bridge.trade_memory import TRADE_MEMORY_DB, TradeMemory
 from quant_core.collector import GENUINE
+from quant_core.engine_v1 import base_card
 from quant_core.exchange_history import EXCHANGE_HISTORY_DB, ExchangeHistoryStore
 from quant_core.journal import Journal
-from quant_core.engine_v1 import base_card
 from quant_core.model import DEFAULT_POLICY, digest
 from quant_core.radar_runtime import radar_state_path
 
@@ -273,16 +273,14 @@ def test_v4_opportunity_position_order_and_confirmation_cards():
     assert [b["value"]["action"] for b in opp_buttons] == list(OPPORTUNITY_TRADE_BUTTONS)
     assert all(b["value"]["card_type"] == "OPPORTUNITY_CARD" and b["value"]["action_id"] for b in opp_buttons)
 
-    # Also verify feishu_card.with_unified_review_buttons delegates cleanly when include_trade_actions=True.
     base_v4 = render_opportunity_trade_card(card, now_ms=NOW_MS)["card_unified"]
-    wired = with_unified_review_buttons(
+    wired = with_opportunity_trade_buttons(
         base_v4,
         card,
         chat_id=HOME_CHAT,
         sender_open_id=OWNER_OPEN_ID,
         signing_key=ACTION_KEY,
         revision=2,
-        include_trade_actions=True,
         trade_mode="SIMULATION",
         now_ms=NOW_MS,
     )

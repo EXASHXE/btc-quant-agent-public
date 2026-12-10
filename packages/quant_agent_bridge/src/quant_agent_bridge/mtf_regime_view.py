@@ -10,25 +10,33 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import native_card_ui as ui
-from . import v6_visual_ui as v6
-from .client05_cards import (
+from . import v6_ui as ui
+from . import v6_ui as v6
+from ._primitives import (
+    BridgeError,
+    card_evidence,
+    positive_timestamp,
+    source_as_of,
+)
+from .v6_ui import (
     B2_STRATEGY,
+    DAILY,
     HARD_BREAK,
+    REGIME,
+    SIGNAL,
     SIMULATION,
     STATES,
+    STRUCTURE,
     _actions,
     _bounded_card,
     _button,
     _fingerprint,
     _metric,
+    _observed_quote_spread,
     _price,
     _t,
     _time,
 )
-from .facade import BridgeError, card_evidence, positive_timestamp, source_as_of
-from .feishu_card import DAILY, REGIME, SIGNAL, STRUCTURE
-from .unified_opportunity_view import _observed_quote_spread
 
 MTF_VIEW_SCHEMA = "QUANT_MTF_REGIME_VIEW_V1"
 DEFAULT_MAX_SNAPSHOT_AGE_MS = 240_000  # 4 minutes (matches Radar V2 freshness)

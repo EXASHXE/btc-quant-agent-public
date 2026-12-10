@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from quant_agent_bridge.facade import BridgeError
-from quant_agent_bridge.feishu_environment import FeishuEnvironmentRouter
+from quant_agent_bridge._primitives import BridgeError
+from quant_agent_bridge.feishu_interaction import FeishuEnvironmentRouter
 
 NOW = 1_800_000_000_000
 SANDBOX_KEY = b"s" * 32
@@ -96,8 +96,7 @@ def test_router_rejects_reused_environment_keys():
 
 
 def test_configured_home_chat_and_environment_are_bound_into_action_signature(tmp_path):
-    from quant_agent_bridge.client05_interaction import bind_actions
-    from quant_agent_bridge.feishu_environment import review_action_id_for_environment
+    from quant_agent_bridge.feishu_environment import bind_actions, review_action_id_for_environment
     from quant_agent_bridge.hermes_adapter import FeishuOrigin, authorize
 
     owner = "ou_sandbox_owner"

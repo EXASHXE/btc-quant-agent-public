@@ -22,13 +22,16 @@ from test_v15_client05_sol import (
     _text,
 )
 
-from quant_agent_bridge.client05_cards import render_inspection, render_overview
 from quant_agent_bridge.client05_interaction import capture_latest
 from quant_agent_bridge.client06_charts import price_levels, scenario_chart
 from quant_agent_bridge.market_summary_view import SUMMARY_CADENCE_MS as FRAME
 from quant_agent_bridge.market_summary_view import project_closed_price_history
-from quant_agent_bridge.native_card_ui import allocation_bar
-from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
+from quant_agent_bridge.v6_cards import (
+    render_inspection,
+    render_overview,
+)
+from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
+from quant_agent_bridge.v6_ui import allocation_bar
 from quant_core.model import Bar
 from quant_core.radar_runtime import radar_state_path
 
@@ -150,7 +153,7 @@ def test_inspection_history_causal_cut_and_source_agreement():
     visual, = _charts(_panel(native, "price_history"))
     points = visual["chart_spec"]["data"]["values"]
     assert [p["close"] for p in points] == [float(bar.close) for bar in bars]
-    from quant_agent_bridge.client05_cards import _time
+    from quant_agent_bridge.v6_ui import _time
 
     assert [p["time"] for p in points] == [_time(bar.end_ms) for bar in bars]
     assert "模拟行情" in _text(native, expanded=False) and "4H 收盘价" not in _text(native, expanded=False)
@@ -238,9 +241,9 @@ def test_overview_omits_uncovered_metric_columns_and_marks_partial():
 
 @pytest.mark.parametrize("direction", ["LONG", "SHORT"])
 def test_v67_opportunity_merged_folds_and_annotated_history(direction, monkeypatch):
-    from quant_agent_bridge.client05_cards import render_opportunity
     from quant_agent_bridge.market_summary_view import ClosedPriceHistory
-    from quant_agent_bridge.native_card_ui import semantic_icon
+    from quant_agent_bridge.v6_cards import render_opportunity
+    from quant_agent_bridge.v6_ui import semantic_icon
 
     monkeypatch.setenv("QUANT_FEISHU_BRAIN_IMAGE_KEY", "img_v3_00000000000000000000000000000001")
     monkeypatch.setenv("QUANT_FEISHU_BRAIN_WHITE_IMAGE_KEY", "img_v3_00000000000000000000000000000002")
@@ -289,7 +292,7 @@ def test_v67_opportunity_merged_folds_and_annotated_history(direction, monkeypat
         assert "markLine" not in plain_spec and "markArea" not in plain_spec
         assert len(plain_spec["data"]["values"]) == 32
         assert plain_spec["data"]["values"][-1]["time"] == __import__(
-            "quant_agent_bridge.client05_cards", fromlist=["_time"])._time(histories[frame].points[-1][0])
+            "quant_agent_bridge.v6_ui", fromlist=["_time"])._time(histories[frame].points[-1][0])
         assert "分批止盈与减仓计划" not in _text(plain)
     controls = {n["text"]["content"]: n for n in _payloads(native) if n.get("tag") == "button"}
     assert controls["AI研判"]["icon"] == semantic_icon("ai_white")
@@ -313,8 +316,8 @@ def test_v67_inspection_first_screen_and_two_folds():
 
 
 def test_v610_highlights_theme_and_trend_icon_contract(monkeypatch):
-    from quant_agent_bridge import native_card_ui as ui
-    from quant_agent_bridge import v6_visual_ui as v6
+    from quant_agent_bridge import v6_ui as ui
+    from quant_agent_bridge import v6_ui as v6
     monkeypatch.setenv("QUANT_FEISHU_TREND_LONG_IMAGE_KEY", "img_v3_00000000000000000000000000000011")
     monkeypatch.setenv("QUANT_FEISHU_TREND_SHORT_IMAGE_KEY", "img_v3_00000000000000000000000000000012")
     for role, icon in (("gain", "long"), ("stop", "short")):

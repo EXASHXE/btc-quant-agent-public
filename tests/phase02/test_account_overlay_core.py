@@ -8,6 +8,7 @@ import stat
 
 import pytest
 
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.account_model import (
     ACCOUNT_POLICY_SCHEMA,
     ACCOUNT_SNAPSHOT_SCHEMA,
@@ -27,7 +28,6 @@ from quant_agent_bridge.account_store import (
     AccountSnapshotStore,
     load_account_risk_policy,
 )
-from quant_agent_bridge.facade import BridgeError
 from quant_core.model import CARD, DEFAULT_POLICY, SYNTHETIC, digest
 
 BASE_QUERY_MS = 1_760_000_000_000

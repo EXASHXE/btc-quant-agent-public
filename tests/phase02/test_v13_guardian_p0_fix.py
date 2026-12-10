@@ -1,30 +1,38 @@
 """Offline regressions for Guardian capture, sizing lockout and delivery diagnostics."""
 
-from contextlib import nullcontext
-from dataclasses import asdict
 import http.client
-from http.server import BaseHTTPRequestHandler
 import json
 import sqlite3
 import ssl
+from contextlib import nullcontext
+from dataclasses import asdict
+from http.server import BaseHTTPRequestHandler
 from types import SimpleNamespace
 
 import pytest
-
+from _phase02_helpers import _open_orders_venue
 from loopback import serve_proxy
 from test_i3_layer2_readonly_account import (
-    Clock, SECRET, account_venue, approval_policy, assert_no_secrets, private_json,
+    SECRET,
+    Clock,
+    account_venue,
+    approval_policy,
+    assert_no_secrets,
+    private_json,
 )
 from test_runtime import pki  # noqa: F401
 from test_w2_g2_native_runtime_5sym import load_infra
-from _phase02_helpers import _open_orders_venue
 
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.account_context_provider import ReadOnlyAccountContextProvider
-from quant_agent_bridge.facade import BridgeError
-from quant_core.account_context import AccountContextCache, capture_guardian_context, refresh_account_cache
+from quant_core.account_context import (
+    AccountContextCache,
+    capture_guardian_context,
+    refresh_account_cache,
+)
 from quant_transport import layer2
 from quant_transport.layer2_store import Layer2Store
-from quant_transport.routes import SourceBlocked, TIME
+from quant_transport.routes import TIME, SourceBlocked
 
 BOOT = "guardian-p0-test"
 ACCOUNT_RESPONSES = {

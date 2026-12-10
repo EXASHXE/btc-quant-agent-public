@@ -9,7 +9,7 @@ import stat
 
 import pytest
 
-from quant_agent_bridge.facade import BridgeError
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.journal_cli import register_journal_subparsers, run_journal_command
 from quant_agent_bridge.manual_journal import (
     CAUSALITY_CLAIM,

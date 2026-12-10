@@ -23,11 +23,13 @@ from test_v15_client05_sol import (
     _watch_card_unestablished_tp1,
 )
 
-from quant_agent_bridge.client05_cards import render_opportunity, render_overview
-from quant_agent_bridge.client05_interaction import overview_binding
-from quant_agent_bridge.feishu_card import render_opportunity_candidate
-from quant_agent_bridge.native_card_ui import trend_icon
-from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
+from quant_agent_bridge.feishu_environment import overview_binding
+from quant_agent_bridge.v6_cards import (
+    render_opportunity,
+    render_overview,
+)
+from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
+from quant_agent_bridge.v6_ui import trend_icon
 
 ASSETS = files("quant_agent_bridge").joinpath("resources").joinpath("financial_trend")
 LONG_ENV = "QUANT_FEISHU_TREND_LONG_IMAGE_KEY"
@@ -129,9 +131,8 @@ def test_actual_renderer_long_short_watch_and_overview(resources):
     for direction, label, key in (("LONG", "做多", LONG_KEY), ("SHORT", "做空", SHORT_KEY)):
         source = _illustration(direction)
         original = deepcopy(source)
-        composed = render_opportunity_candidate(source, client05=True, now_ms=PLAN)
-        view = composed["view"]
-        _assert_direction_header(composed["card_unified"], label, key)
+        view = build_unified_opportunity_view(source, now_ms=PLAN)
+        _assert_direction_header(render_opportunity(view, source), label, key)
         case = render_opportunity(view, source, action=_bind("candidate", source["card_id"], source["symbol"]))
         _assert_direction_header(case, label, key)
         assert source == original and view.direction == direction

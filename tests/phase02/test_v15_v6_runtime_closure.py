@@ -27,6 +27,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _phase02_helpers import NOW, TICK, _capture_with_card, _open_orders_venue, _v3_fixture_reply
 from test_i3_layer2_readonly_account import Clock, approval_policy, private_json
 from test_runtime import pki  # noqa: F401
 from test_v15_client05_sol import (
@@ -37,13 +38,13 @@ from test_v15_client05_sol import (
     _qualified_candidate,
     _text,
 )
-from _phase02_helpers import NOW, TICK, _capture_with_card, _open_orders_venue, _v3_fixture_reply
 from test_v15_client06c_release import _assert_budget, config_file, offline_feishu  # noqa: F401
 from test_v15_v6_integrated_terminal import _fresh_account, _make_feishu_config, _pos, _stop_order
 from test_w2_g2_native_runtime_5sym import load_infra
 from test_w2_p0_daily_use_hardening import SENDER, SIGNING_KEY, interaction  # noqa: F401
 
 from quant_agent_bridge import feishu_sender
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.account_context_provider import (
     ReadOnlyAccountContextProvider,
     readonly_risk_center_provider,
@@ -52,9 +53,8 @@ from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
 from quant_agent_bridge.client05_interaction import (
     CapturedMarket,
     Client05Interaction,
-    bind_actions,
 )
-from quant_agent_bridge.facade import BridgeError
+from quant_agent_bridge.feishu_environment import bind_actions
 from quant_agent_bridge.feishu_sender import (
     FEISHU_PATCH_MAX_AGE_MS,
     NATIVE_CARD_UPDATE_DEFAULT_ENABLED,

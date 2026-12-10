@@ -1,19 +1,23 @@
 """Read-only joins across human review, prospective outcomes, and exchange observations."""
 
+import re
+import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from typing import Literal
-import re
-import sqlite3
 
-from quant_core.exchange_history import HistoricalOrderSnapshotV1, IncomeSnapshotV1, UserTradeSnapshotV1
+from quant_core.exchange_history import (
+    HistoricalOrderSnapshotV1,
+    IncomeSnapshotV1,
+    UserTradeSnapshotV1,
+)
 from quant_core.monitoring_contracts import utc_timestamp
 from quant_core.prospective_scorecard import ProspectiveScorecard
 from quant_transport.layer2 import ALL_ORDERS, HISTORY_ROUTES, INCOME, USER_TRADES
 from quant_transport.routes import SourceBlocked, is_symbol
 
-from .facade import BridgeError
+from ._primitives import BridgeError
 from .review_privacy import redact_query, stable_id
 
 

@@ -11,7 +11,7 @@ from typing import Any
 from quant_core.model import VENUE as CORE_VENUE
 from quant_core.model import digest
 
-from .facade import BridgeError
+from ._primitives import BridgeError
 
 CONTRACT_ID = "S8_QUANT_AGENT_CONTEXT_V1"
 ACCOUNT_SNAPSHOT_SCHEMA = "S8_ACCOUNT_SNAPSHOT_V1"

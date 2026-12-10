@@ -1062,8 +1062,11 @@ def verify(reply, bundle, *, model, maximum, now_ms):
             _require(type(claim) is dict and set(claim) == {"text", "refs"}, "CLAIM_SCHEMA")
             text, refs = claim["text"], claim["refs"]
             _require(type(text) is str and 0 < len(text) <= (summary if field == "thesis" else total)
-                     and text == text.strip() and redact_untrusted_text(text) == text, "TEXT")
+                     and text == text.strip(), "TEXT")
             norm = normalize("NFKC", text)
+            _require(not any(regex.search(norm) for regex in (_COMMAND_RE, _SECRET_MARKER, _OVERRIDE_VETO_RE)),
+                     "UNSAFE_TEXT")
+            _require(redact_untrusted_text(text) == text, "TEXT")
             nonnumeric = re.sub(r"(?i)(?<![A-Za-z0-9])(?:1D|4H|1H|15m|5m)(?![A-Za-z0-9])", "", norm)
             nonnumeric = _strip_cited_evidence_codes(nonnumeric, refs, body["evidence"])
             # Chinese names of configured chart timeframes are labels, not numerical market facts.
@@ -1073,8 +1076,7 @@ def verify(reply, bundle, *, model, maximum, now_ms):
                 "", nonnumeric)
             safe_text = (not re.search(r"[0-9]", nonnumeric) and not re.search(r"[%％]", norm)
                      and not _NUMERIC_FACT_RE.search(nonnumeric)
-                     and not any(regex.search(norm) for regex in (_COMMAND_RE, _OVERRIDE_VETO_RE,
-                         _FABRICATED_PROB_RE, _QUALIFICATION_PROMOTION_RE, _SECRET_MARKER))
+                     and not any(regex.search(norm) for regex in (_FABRICATED_PROB_RE, _QUALIFICATION_PROMOTION_RE))
                      and ((body["core_status"] == "EXECUTABLE" and body["scope"] != "MARKET") or not _positive_status_promotion(norm)))
             _require(type(refs) is list and 1 <= len(refs) <= 5
                      and all(type(r) is str and r in body["evidence"] for r in refs)
@@ -1097,8 +1099,7 @@ def verify(reply, bundle, *, model, maximum, now_ms):
              and len(set(refs)) == len(refs), "NUMERIC_REF")
     refs = [r for r in refs if r in used]
     result["numeric_refs"] = refs
-    if omitted_claims:
-        result["omitted_claims"] = omitted_claims
+    result["omitted_claims"] = omitted_claims
     rendered_numbers = [body["numeric_dictionary"][r] for r in refs]
     _require(sum(map(len, texts)) + sum(map(len, rendered_numbers)) <= total, "VISIBLE_LIMIT")
     _require(type(now_ms) is int and now_ms >= body["as_of_ms"], "CLOCK")

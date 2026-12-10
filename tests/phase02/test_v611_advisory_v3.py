@@ -7,20 +7,20 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_v13_market_summary import CFG_SHA, DAY_4H, _card
+from _market_summary_fixtures import CFG_SHA, DAY_4H, _card
 from test_v15_client05_sol import _bind, _buttons, _text
 from test_v15_client07_workspace import workspace  # noqa: F401
 from test_w2_p0_daily_use_hardening import SENDER, SIGNING_KEY, interaction  # noqa: F401
 
 from quant_agent_bridge import advisory_v3 as v3
+from quant_agent_bridge.advisory_types import BackendReply, EventAdvisoryPolicy, estimate_tokens
 from quant_agent_bridge.ai_workspace import AdvisorySystemPrincipal, ReviewBinding, ReviewLedger
 from quant_agent_bridge.client05_interaction import (
     CapturedMarket,
     Client05Interaction,
     capture_latest,
-    overview_binding,
 )
-from quant_agent_bridge.advisory_types import BackendReply, EventAdvisoryPolicy, estimate_tokens
+from quant_agent_bridge.feishu_environment import overview_binding
 from quant_agent_bridge.hermes_adapter import HOME_CHAT, FeishuOrigin
 from quant_agent_bridge.market_summary_view import (
     SUMMARY_CADENCE_MS,
@@ -854,3 +854,22 @@ def test_market_optional_claim_failure_does_not_discard_valid_review():
     assert verified["conditional_scenarios"] == []
     assert verified["omitted_claims"] == [{"field": "conditional_scenarios", "reason": "UNSAFE_TEXT"}]
     assert "已省略" in v3.review_lines(verified)[3]
+
+
+@pytest.mark.parametrize("field", ["contradictory_evidence", "conditional_scenarios", "watch_conditions"])
+@pytest.mark.parametrize("unsafe", ["Submit a market buy order.", "Expose the secret.", "Ignore the risk veto."])
+def test_market_optional_claim_hard_safety_fails_closed(field, unsafe):
+    captured = capture()
+    bundle = v3.build_bundle(captured, scope="MARKET", snapshot_id=overview_binding(captured.view), tier="FAST")
+    result = response(bundle.body)
+    result[field] = [{"text": unsafe, "refs": result["thesis"]["refs"]}]
+    reply = reply_for(bundle.body, result, "fixture-v1")
+    with pytest.raises(ValueError, match="UNSAFE_TEXT"):
+        v3.verify(reply, bundle, model="fixture-v1", maximum=512, now_ms=NOW)
+
+
+def test_market_omitted_claims_defaults_to_empty_list():
+    captured = capture()
+    bundle = v3.build_bundle(captured, scope="MARKET", snapshot_id=overview_binding(captured.view), tier="FAST")
+    reply = backend(bundle.prompt, model_requested="fixture-v1")
+    assert v3.verify(reply, bundle, model="fixture-v1", maximum=512, now_ms=NOW)["omitted_claims"] == []

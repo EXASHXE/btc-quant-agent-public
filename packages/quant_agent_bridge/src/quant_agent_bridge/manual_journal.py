@@ -16,7 +16,12 @@ from quant_core.model import DecisionError, digest, encode
 from quant_core.reader import CoreJournalReader
 from quant_transport.budget import secure_database
 from quant_transport.routes import SourceBlocked
+from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
 
+from ._primitives import (
+    BridgeError,
+    card_evidence,
+)
 from .account_model import (
     ANY_SYMBOL_RE,
     DIRECTIONS,
@@ -29,7 +34,6 @@ from .account_model import (
     require_positive_epoch_ms,
 )
 from .account_store import _open_verified_0600_file, _strict_json_loads
-from .facade import BridgeError, card_evidence
 
 QMTJ_APP_ID = 0x514D544A
 QMTJ_USER_VERSION = 1
@@ -324,27 +328,12 @@ class ManualTradeJournal:
 
     @contextmanager
     def _connect(self, *, write: bool = False):
-        mode = "rw" if write else "ro"
-        db = sqlite3.connect(self.path.as_uri() + f"?mode={mode}", uri=True, timeout=3)
-        db.row_factory = sqlite3.Row
-        try:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA trusted_schema=OFF")
-            if write:
-                db.execute("PRAGMA synchronous=FULL")
-                db.execute("BEGIN IMMEDIATE")
-            else:
-                db.execute("PRAGMA query_only=ON")
-                db.execute("BEGIN")
-            yield db
-            if write:
-                db.commit()
-        except BaseException:
-            if write:
-                db.rollback()
-            raise
-        finally:
-            db.close()
+        if write:
+            with open_rw_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True, begin=True) as db:
+                yield db
+        else:
+            with open_readonly_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True, begin=True) as db:
+                yield db
 
     def _init_db(self) -> None:
         try:

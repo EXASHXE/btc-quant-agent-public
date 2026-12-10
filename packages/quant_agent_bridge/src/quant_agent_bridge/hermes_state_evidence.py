@@ -9,8 +9,11 @@ import json
 import math
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from quant_transport.sqlite_util import open_readonly_sqlite
 
 SUPPORTED_SCHEMA_VERSIONS = frozenset({35})
 DEFAULT_STATE_DB = Path("/root/.hermes/state.db")
@@ -125,6 +128,7 @@ class HermesStateDBEvidenceReader:
         self.path = Path(path)
         self.timeout = timeout
 
+    @contextmanager
     def _connect(self):
         path = self.path
         if not path.is_absolute() or path.is_symlink() or not path.is_file():
@@ -133,16 +137,12 @@ class HermesStateDBEvidenceReader:
             resolved = path.resolve(strict=True)
             if resolved != path:
                 raise HermesStateEvidenceError("STATE_DB_PATH_UNTRUSTED")
-            db = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True, timeout=self.timeout)
-            db.row_factory = sqlite3.Row
-            db.execute("PRAGMA query_only=ON")
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute(f"PRAGMA busy_timeout={max(1, int(self.timeout * 1000))}")
-            if db.execute("PRAGMA query_only").fetchone()[0] != 1:
-                db.close()
-                raise HermesStateEvidenceError("STATE_DB_NOT_READ_ONLY")
-            db.execute("BEGIN")
-            return db
+            with open_readonly_sqlite(
+                resolved, timeout=self.timeout, row_factory=sqlite3.Row, begin=True,
+                busy_timeout_ms=max(1, int(self.timeout * 1000)),
+                error_cls=HermesStateEvidenceError, error_code="STATE_DB_NOT_READ_ONLY",
+            ) as db:
+                yield db
         except HermesStateEvidenceError:
             raise
         except (OSError, ValueError, sqlite3.Error):
@@ -221,181 +221,179 @@ class HermesStateDBEvidenceReader:
                 or run_created_at <= 0 or run_updated_at < run_created_at):
             raise HermesStateEvidenceError("RUN_TIME_WINDOW_UNATTESTED")
 
-        db = self._connect()
-        try:
-            version = self._schema_version(db)
-            session = db.execute("""SELECT id,source,session_key,model,billing_provider,billing_base_url,
-                started_at,ended_at,tool_call_count,api_call_count,input_tokens,output_tokens,title_source
-                FROM sessions WHERE id=?""", (session_id,)).fetchone()
-            if session is None or session["source"] != "api_server":
-                raise HermesStateEvidenceError("STATE_DB_SESSION_MISSING")
-            if not isinstance(session["session_key"], str) or not session["session_key"]:
-                raise HermesStateEvidenceError("STATE_DB_SESSION_KEY_MISSING")
-            if db.execute("SELECT COUNT(*) FROM sessions WHERE session_key=?", (session["session_key"],)).fetchone()[0] != 1:
-                raise HermesStateEvidenceError("SESSION_REUSE_DETECTED")
-            self._timestamp_window(session["started_at"], run_created_at, run_updated_at, "sessions.started_at")
-            if session["ended_at"] is not None:
-                self._timestamp_window(session["ended_at"], run_created_at, run_updated_at, "sessions.ended_at")
+        with self._connect() as db:
+            try:
+                version = self._schema_version(db)
+                session = db.execute("""SELECT id,source,session_key,model,billing_provider,billing_base_url,
+                    started_at,ended_at,tool_call_count,api_call_count,input_tokens,output_tokens,title_source
+                    FROM sessions WHERE id=?""", (session_id,)).fetchone()
+                if session is None or session["source"] != "api_server":
+                    raise HermesStateEvidenceError("STATE_DB_SESSION_MISSING")
+                if not isinstance(session["session_key"], str) or not session["session_key"]:
+                    raise HermesStateEvidenceError("STATE_DB_SESSION_KEY_MISSING")
+                if db.execute("SELECT COUNT(*) FROM sessions WHERE session_key=?", (session["session_key"],)).fetchone()[0] != 1:
+                    raise HermesStateEvidenceError("SESSION_REUSE_DETECTED")
+                self._timestamp_window(session["started_at"], run_created_at, run_updated_at, "sessions.started_at")
+                if session["ended_at"] is not None:
+                    self._timestamp_window(session["ended_at"], run_created_at, run_updated_at, "sessions.ended_at")
 
-            rows = db.execute("""SELECT model,billing_provider,billing_base_url,billing_mode,task,
-                api_call_count,input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cache_write_tokens,
-                estimated_cost_usd,actual_cost_usd,first_seen,last_seen
-                FROM session_model_usage WHERE session_id=? ORDER BY task,model,billing_provider,billing_base_url""",
-                (session_id,),
-            ).fetchall()
-            if not rows:
-                raise HermesStateEvidenceError("STATE_DB_USAGE_MISSING")
-            main = [row for row in rows if row["task"] == ""]
-            if not main:
-                raise HermesStateEvidenceError("STATE_DB_MAIN_USAGE_MISSING")
-            identities = {(row["model"], row["billing_provider"], row["billing_base_url"]) for row in main}
-            if len(identities) != 1:
-                raise HermesStateEvidenceError("STATE_DB_IDENTITY_AMBIGUOUS")
-            model, billing_provider, billing_base_url = next(iter(identities))
-            provider = map_billing_provider(billing_provider, billing_base_url)
-            if provider is None:
-                raise HermesStateEvidenceError("BILLING_PROVIDER_ENDPOINT_UNMAPPED")
-            if type(model) is not str or not model or len(model) > 128:
-                raise HermesStateEvidenceError("STATE_DB_MODEL_UNATTESTED")
-            for field, expected in (("model", model), ("billing_provider", billing_provider),
-                                    ("billing_base_url", billing_base_url)):
-                value = session[field]
-                if value not in (None, "", expected):
-                    raise HermesStateEvidenceError("STATE_DB_IDENTITY_CONFLICT", {"identity_field": field})
-            if runtime_provider is not None or runtime_model is not None:
-                if not runtime_provider or not runtime_model:
-                    raise HermesStateEvidenceError("RUNTIME_IDENTITY_PARTIAL")
-                if runtime_provider != provider or runtime_model != model:
-                    raise HermesStateEvidenceError("RUNTIME_STATE_IDENTITY_CONFLICT")
-                identity_reason = "MATCHED_RUNS_RUNTIME_AND_STATE_DB"
-            else:
-                identity_reason = "RECOVERED_FROM_UNIQUE_STATE_DB_USAGE"
-
-            sums = {key: 0 for key in ("api_call_count", "input_tokens", "output_tokens")}
-            for row in main:
-                for key in sums:
-                    sums[key] += _counter(row[key], key)
-                self._timestamp_window(row["first_seen"], run_created_at, run_updated_at, "usage.first_seen")
-                self._timestamp_window(row["last_seen"], run_created_at, run_updated_at, "usage.last_seen")
-                if row["last_seen"] < row["first_seen"]:
-                    raise HermesStateEvidenceError("STATE_DB_TIME_INVALID", {"timestamp_field": "usage.last_seen"})
-            if sums["api_call_count"] < 1:
-                raise HermesStateEvidenceError("STATE_DB_MAIN_USAGE_MISSING")
-            for key, expected_count in sums.items():
-                if _counter(session[key], "sessions." + key) != expected_count:
-                    raise HermesStateEvidenceError("STATE_DB_SESSION_USAGE_MISMATCH", {"usage_field": key})
-
-            observed_at = time.time()
-            task_totals = {}
-            total = {key: 0 for key in (
-                "api_call_count", "input_tokens", "output_tokens", "reasoning_tokens",
-                "cache_read_tokens", "cache_write_tokens",
-            )}
-            costs = {"estimated_cost_usd": 0.0, "actual_cost_usd": 0.0}
-            main_totals = dict(total) | dict(costs)
-            total_cost_usd = 0.0
-            actual_cost_used = False
-            estimated_cost_used = False
-            for row in rows:
-                task = row["task"] or "main"
-                target = main_totals if row["task"] == "" else task_totals.setdefault(task, {
-                    **{key: 0 for key in total}, **{key: 0.0 for key in costs}, "models": [],
-                })
-                for key in total:
-                    amount = _optional_counter(row[key], key) if key in {"reasoning_tokens", "cache_read_tokens", "cache_write_tokens"} else _counter(row[key], key)
-                    target[key] += amount
-                    total[key] += amount
-                for key in costs:
-                    amount = _cost(row[key], key)
-                    target[key] += amount
-                    costs[key] += amount
-                actual_amount = _cost(row["actual_cost_usd"], "actual_cost_usd")
-                estimated_amount = _cost(row["estimated_cost_usd"], "estimated_cost_usd")
-                if actual_amount > 0:
-                    total_cost_usd += actual_amount
-                    actual_cost_used = True
+                rows = db.execute("""SELECT model,billing_provider,billing_base_url,billing_mode,task,
+                    api_call_count,input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cache_write_tokens,
+                    estimated_cost_usd,actual_cost_usd,first_seen,last_seen
+                    FROM session_model_usage WHERE session_id=? ORDER BY task,model,billing_provider,billing_base_url""",
+                    (session_id,),
+                ).fetchall()
+                if not rows:
+                    raise HermesStateEvidenceError("STATE_DB_USAGE_MISSING")
+                main = [row for row in rows if row["task"] == ""]
+                if not main:
+                    raise HermesStateEvidenceError("STATE_DB_MAIN_USAGE_MISSING")
+                identities = {(row["model"], row["billing_provider"], row["billing_base_url"]) for row in main}
+                if len(identities) != 1:
+                    raise HermesStateEvidenceError("STATE_DB_IDENTITY_AMBIGUOUS")
+                model, billing_provider, billing_base_url = next(iter(identities))
+                provider = map_billing_provider(billing_provider, billing_base_url)
+                if provider is None:
+                    raise HermesStateEvidenceError("BILLING_PROVIDER_ENDPOINT_UNMAPPED")
+                if type(model) is not str or not model or len(model) > 128:
+                    raise HermesStateEvidenceError("STATE_DB_MODEL_UNATTESTED")
+                for field, expected in (("model", model), ("billing_provider", billing_provider),
+                                        ("billing_base_url", billing_base_url)):
+                    value = session[field]
+                    if value not in (None, "", expected):
+                        raise HermesStateEvidenceError("STATE_DB_IDENTITY_CONFLICT", {"identity_field": field})
+                if runtime_provider is not None or runtime_model is not None:
+                    if not runtime_provider or not runtime_model:
+                        raise HermesStateEvidenceError("RUNTIME_IDENTITY_PARTIAL")
+                    if runtime_provider != provider or runtime_model != model:
+                        raise HermesStateEvidenceError("RUNTIME_STATE_IDENTITY_CONFLICT")
+                    identity_reason = "MATCHED_RUNS_RUNTIME_AND_STATE_DB"
                 else:
-                    total_cost_usd += estimated_amount
-                    estimated_cost_used = True
-                if row["task"] != "":
-                    model_record = {
-                        "model": row["model"], "billing_provider": row["billing_provider"],
-                        "billing_base_url": row["billing_base_url"],
-                    }
-                    if model_record not in target["models"]:
-                        target["models"].append(model_record)
-                usage_end = max(run_updated_at, observed_at) if row["task"] == "title_generation" else run_updated_at
-                self._timestamp_window(row["first_seen"], run_created_at, usage_end, "usage.first_seen")
-                self._timestamp_window(row["last_seen"], run_created_at, usage_end, "usage.last_seen")
-                if row["last_seen"] < row["first_seen"]:
-                    raise HermesStateEvidenceError("STATE_DB_TIME_INVALID", {"timestamp_field": "usage.last_seen"})
+                    identity_reason = "RECOVERED_FROM_UNIQUE_STATE_DB_USAGE"
 
-            tool_messages, approval_messages, user_messages, assistant_messages = self._message_activity(db, session_id)
-            tool_call_count = _counter(session["tool_call_count"], "sessions.tool_call_count")
-            if user_messages != 1 or assistant_messages != 1:
-                raise HermesStateEvidenceError("SESSION_REUSE_DETECTED", {
+                sums = {key: 0 for key in ("api_call_count", "input_tokens", "output_tokens")}
+                for row in main:
+                    for key in sums:
+                        sums[key] += _counter(row[key], key)
+                    self._timestamp_window(row["first_seen"], run_created_at, run_updated_at, "usage.first_seen")
+                    self._timestamp_window(row["last_seen"], run_created_at, run_updated_at, "usage.last_seen")
+                    if row["last_seen"] < row["first_seen"]:
+                        raise HermesStateEvidenceError("STATE_DB_TIME_INVALID", {"timestamp_field": "usage.last_seen"})
+                if sums["api_call_count"] < 1:
+                    raise HermesStateEvidenceError("STATE_DB_MAIN_USAGE_MISSING")
+                for key, expected_count in sums.items():
+                    if _counter(session[key], "sessions." + key) != expected_count:
+                        raise HermesStateEvidenceError("STATE_DB_SESSION_USAGE_MISMATCH", {"usage_field": key})
+
+                observed_at = time.time()
+                task_totals = {}
+                total = {key: 0 for key in (
+                    "api_call_count", "input_tokens", "output_tokens", "reasoning_tokens",
+                    "cache_read_tokens", "cache_write_tokens",
+                )}
+                costs = {"estimated_cost_usd": 0.0, "actual_cost_usd": 0.0}
+                main_totals = dict(total) | dict(costs)
+                total_cost_usd = 0.0
+                actual_cost_used = False
+                estimated_cost_used = False
+                for row in rows:
+                    task = row["task"] or "main"
+                    target = main_totals if row["task"] == "" else task_totals.setdefault(task, {
+                        **{key: 0 for key in total}, **{key: 0.0 for key in costs}, "models": [],
+                    })
+                    for key in total:
+                        amount = _optional_counter(row[key], key) if key in {"reasoning_tokens", "cache_read_tokens", "cache_write_tokens"} else _counter(row[key], key)
+                        target[key] += amount
+                        total[key] += amount
+                    for key in costs:
+                        amount = _cost(row[key], key)
+                        target[key] += amount
+                        costs[key] += amount
+                    actual_amount = _cost(row["actual_cost_usd"], "actual_cost_usd")
+                    estimated_amount = _cost(row["estimated_cost_usd"], "estimated_cost_usd")
+                    if actual_amount > 0:
+                        total_cost_usd += actual_amount
+                        actual_cost_used = True
+                    else:
+                        total_cost_usd += estimated_amount
+                        estimated_cost_used = True
+                    if row["task"] != "":
+                        model_record = {
+                            "model": row["model"], "billing_provider": row["billing_provider"],
+                            "billing_base_url": row["billing_base_url"],
+                        }
+                        if model_record not in target["models"]:
+                            target["models"].append(model_record)
+                    usage_end = max(run_updated_at, observed_at) if row["task"] == "title_generation" else run_updated_at
+                    self._timestamp_window(row["first_seen"], run_created_at, usage_end, "usage.first_seen")
+                    self._timestamp_window(row["last_seen"], run_created_at, usage_end, "usage.last_seen")
+                    if row["last_seen"] < row["first_seen"]:
+                        raise HermesStateEvidenceError("STATE_DB_TIME_INVALID", {"timestamp_field": "usage.last_seen"})
+
+                tool_messages, approval_messages, user_messages, assistant_messages = self._message_activity(db, session_id)
+                tool_call_count = _counter(session["tool_call_count"], "sessions.tool_call_count")
+                if user_messages != 1 or assistant_messages != 1:
+                    raise HermesStateEvidenceError("SESSION_REUSE_DETECTED", {
+                        "physical_session_id": session_id,
+                        "user_message_count": user_messages,
+                        "assistant_message_count": assistant_messages,
+                        "tool_call_count": tool_call_count,
+                        "api_call_count": total["api_call_count"],
+                        "input_tokens": total["input_tokens"],
+                        "output_tokens": total["output_tokens"],
+                        "total_tokens": total["input_tokens"] + total["output_tokens"],
+                        "auxiliary_usage": task_totals,
+                        "estimated_total_cost_usd": costs["estimated_cost_usd"],
+                        "actual_total_cost_usd": costs["actual_cost_usd"],
+                        "total_cost_usd": total_cost_usd,
+                        "total_cost_basis": ("MIXED" if actual_cost_used and estimated_cost_used
+                                             else "ACTUAL" if actual_cost_used else "ESTIMATED"),
+                    })
+                metrics = {
+                    "state_db_schema_version": version,
                     "physical_session_id": session_id,
-                    "user_message_count": user_messages,
-                    "assistant_message_count": assistant_messages,
-                    "tool_call_count": tool_call_count,
-                    "api_call_count": total["api_call_count"],
+                    "provider_executed": provider,
+                    "model_executed": model,
+                    "identity_verified": True,
+                    "identity_verification_reason": identity_reason,
+                    "execution_provenance": "HERMES_STATE_DB_SESSION_MODEL_USAGE",
                     "input_tokens": total["input_tokens"],
                     "output_tokens": total["output_tokens"],
                     "total_tokens": total["input_tokens"] + total["output_tokens"],
+                    "input_tokens_scope": "HERMES_SESSION",
+                    "output_tokens_scope": "HERMES_SESSION",
+                    "main_usage": main_totals,
                     "auxiliary_usage": task_totals,
+                    "title_source": session["title_source"],
+                    "usage_observed_at": observed_at,
+                    "auxiliary_accounting_status": (
+                        "FINAL" if session["title_source"] == "llm"
+                        and task_totals.get("title_generation", {}).get("api_call_count", 0) > 0
+                        else "PENDING_AT_OBSERVATION" if session["title_source"] == "llm"
+                        else "DERIVED_OR_UNAVAILABLE" if session["title_source"] == "derived"
+                        else "UNAVAILABLE"
+                    ),
+                    "main_api_call_count": main_totals["api_call_count"],
+                    "auxiliary_api_call_count": sum(v["api_call_count"] for v in task_totals.values()),
+                    "auxiliary_input_tokens": sum(v["input_tokens"] for v in task_totals.values()),
+                    "auxiliary_output_tokens": sum(v["output_tokens"] for v in task_totals.values()),
                     "estimated_total_cost_usd": costs["estimated_cost_usd"],
                     "actual_total_cost_usd": costs["actual_cost_usd"],
                     "total_cost_usd": total_cost_usd,
                     "total_cost_basis": ("MIXED" if actual_cost_used and estimated_cost_used
                                          else "ACTUAL" if actual_cost_used else "ESTIMATED"),
-                })
-            metrics = {
-                "state_db_schema_version": version,
-                "physical_session_id": session_id,
-                "provider_executed": provider,
-                "model_executed": model,
-                "identity_verified": True,
-                "identity_verification_reason": identity_reason,
-                "execution_provenance": "HERMES_STATE_DB_SESSION_MODEL_USAGE",
-                "input_tokens": total["input_tokens"],
-                "output_tokens": total["output_tokens"],
-                "total_tokens": total["input_tokens"] + total["output_tokens"],
-                "input_tokens_scope": "HERMES_SESSION",
-                "output_tokens_scope": "HERMES_SESSION",
-                "main_usage": main_totals,
-                "auxiliary_usage": task_totals,
-                "title_source": session["title_source"],
-                "usage_observed_at": observed_at,
-                "auxiliary_accounting_status": (
-                    "FINAL" if session["title_source"] == "llm"
-                    and task_totals.get("title_generation", {}).get("api_call_count", 0) > 0
-                    else "PENDING_AT_OBSERVATION" if session["title_source"] == "llm"
-                    else "DERIVED_OR_UNAVAILABLE" if session["title_source"] == "derived"
-                    else "UNAVAILABLE"
-                ),
-                "main_api_call_count": main_totals["api_call_count"],
-                "auxiliary_api_call_count": sum(v["api_call_count"] for v in task_totals.values()),
-                "auxiliary_input_tokens": sum(v["input_tokens"] for v in task_totals.values()),
-                "auxiliary_output_tokens": sum(v["output_tokens"] for v in task_totals.values()),
-                "estimated_total_cost_usd": costs["estimated_cost_usd"],
-                "actual_total_cost_usd": costs["actual_cost_usd"],
-                "total_cost_usd": total_cost_usd,
-                "total_cost_basis": ("MIXED" if actual_cost_used and estimated_cost_used
-                                     else "ACTUAL" if actual_cost_used else "ESTIMATED"),
-                "tool_call_count": tool_call_count,
-                "tool_message_count": tool_messages,
-                "approval_message_count": approval_messages,
-                "user_message_count": user_messages,
-                "assistant_message_count": assistant_messages,
-                "isolation_verified": False,
-            }
-            return metrics
-        except HermesStateEvidenceError:
-            raise
-        except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):
-            raise HermesStateEvidenceError("STATE_DB_READ_FAILED") from None
-        finally:
-            db.close()
+                    "tool_call_count": tool_call_count,
+                    "tool_message_count": tool_messages,
+                    "approval_message_count": approval_messages,
+                    "user_message_count": user_messages,
+                    "assistant_message_count": assistant_messages,
+                    "isolation_verified": False,
+                }
+                return metrics
+            except HermesStateEvidenceError:
+                raise
+            except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):
+                raise HermesStateEvidenceError("STATE_DB_READ_FAILED") from None
 
     def verify_execution(self, *, run_id, session_id, run_created_at, run_updated_at,
                          runtime_provider=None, runtime_model=None, events=None):

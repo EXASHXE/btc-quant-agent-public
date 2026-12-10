@@ -6,10 +6,17 @@ from dataclasses import dataclass
 from quant_core.model import digest
 from quant_core.monitoring_contracts import utc_milliseconds
 
-from . import native_card_ui as ui
-from . import v6_visual_ui as v6
-from .client05_cards import (
+from . import v6_ui as ui
+from . import v6_ui as v6
+from ._primitives import (
+    BridgeError,
+    card_evidence,
+)
+from .market_summary_view import translate_summary_reason
+from .opportunity_watchlist import ATTENTION_STATES, RAW_TO_ATTENTION
+from .v6_ui import (
     HARD_BREAK,
+    SIGNAL,
     SIMULATION,
     _actions,
     _bounded_card,
@@ -19,10 +26,6 @@ from .client05_cards import (
     _t,
     _time,
 )
-from .facade import BridgeError, card_evidence
-from .feishu_card import SIGNAL
-from .market_summary_view import translate_summary_reason
-from .opportunity_watchlist import ATTENTION_STATES, RAW_TO_ATTENTION
 
 HORIZON_LABELS = {
     "INTRADAY": "日内",
@@ -573,7 +576,7 @@ def render_decision_journal(
         v6.caption("口径隔离：人工意向、手工日志、交易所观测、假设评分卡与 AI 研判分源展示，不推断成交或实盘盈亏。"),
     ]
     if notice:
-        body.append(ui.callout(_t(notice), "warn"))
+        body.append(ui.guardian_callout(_t(notice), "warn"))
     if action:
         body.append(_actions(
             _select([("ALL", "全部币种"), *((s, s) for s in symbols)], symbol or "ALL",

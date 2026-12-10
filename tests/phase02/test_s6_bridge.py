@@ -10,13 +10,14 @@ from pathlib import Path
 import pytest
 
 from quant_agent_bridge import cli as bridge_cli
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.context_reader import (
     MAX_CONTEXT_BYTES,
     canonical_json_bytes,
     canonical_sha256,
     read_card_context,
 )
-from quant_agent_bridge.facade import AgentFacade, BridgeError
+from quant_agent_bridge.facade import AgentFacade
 from quant_core.model import DecisionError
 from quant_core.radar_runtime import radar_state_path
 
@@ -441,6 +442,16 @@ def test_missing_card_and_no_fallback_to_older_card(private_state, write_card):
     assert facade.query("market_context", card_id=older["card_id"])["reason"] == ""
 
 
+def test_market_context_without_radar_root_returns_absent(private_state, write_card):
+    card = write_card()
+    radar = radar_state_path(private_state)
+    assert not radar.exists()
+    result = AgentFacade(private_state).market_context(card_id=card["card_id"])
+    assert result["reason"] == "CONTEXT_ABSENT"
+    assert result["context"] is None
+    assert not radar.exists()
+
+
 def test_absent_sidecar_does_not_create_dirs_and_missing_stamp_is_unverified(private_state, write_card):
     card = write_card(symbol="BTCUSDT")
     facade = AgentFacade(private_state)
@@ -685,19 +696,19 @@ def test_cli_render_radar_v2_is_explicit_opt_in(private_state, write_card):
     write_sidecar(radar_state_path(private_state), btc["card_id"], canonical_json_bytes(make_envelope(btc, make_market_context(btc))))
 
     v1_btc = call_bridge("render", "--state", private_state, "--card-id", btc["card_id"])
-    v2_btc = call_bridge("render", "--radar-v2", "--state", private_state, "--card-id", btc["card_id"])
-    v1_texts = "\n".join(el["text"]["content"] for el in v1_btc["elements"] if el["tag"] == "div")
-    v2_texts = "\n".join(el["text"]["content"] for el in v2_btc["elements"] if el["tag"] == "div")
-    assert "行情雷达 V2 · 扫描时观察" not in v1_texts
-    assert "行情雷达 V2 · 扫描时观察" in v2_texts
-    assert "7日估算成交分布" in v2_texts
+    from quant_agent_bridge.v6_cards import render_opportunity
+    from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
+
+    facade = AgentFacade(private_state)
+    assert v1_btc == render_opportunity(build_unified_opportunity_view(btc), btc)
+    for card in (btc, eth):
+        context = facade.market_context(card_id=card["card_id"])
+        assert context["reason"] == ("" if card is btc else "CONTEXT_ABSENT")
+        expected = render_opportunity(build_unified_opportunity_view(card, market_context=context), card)
+        assert call_bridge("render", "--radar-v2", "--state", private_state, "--card-id", card["card_id"]) == expected
 
     all_v2 = call_bridge("render", "--radar-v2", "--state", private_state)
-    assert len(all_v2) == 2
-    by_sym = {item["header"]["title"]["content"].split(" · ")[1]: item for item in all_v2}
-    eth_texts = "\n".join(el["text"]["content"] for el in by_sym["ETHUSDT"]["elements"] if el["tag"] == "div")
-    assert "CONTEXT_ABSENT" in eth_texts
-    assert eth["market_status"] in by_sym["ETHUSDT"]["header"]["title"]["content"]
+    assert {item["header"]["title"]["content"] for item in all_v2} == {"BTCUSDT", "ETHUSDT"}
     assert isinstance(bridge_cli.parser(), bridge_cli.JSONParser)
     assert isinstance(sqlite3.sqlite_version, str)
 

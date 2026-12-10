@@ -13,9 +13,12 @@ from test_v15_v6_signed_gateway_route import _setup
 from test_v15_v6_signed_gateway_route import interaction as signed_route_interaction
 from test_w2_p0_daily_use_hardening import OTHER
 
-from quant_agent_bridge.client05_interaction import bind_actions, overview_binding
-from quant_agent_bridge.facade import BridgeError
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.feishu_environment import (
+    bind_actions,
+    overview_binding,
+)
+from quant_agent_bridge.feishu_interaction import (
     EnvironmentFeishuGatewayIngress,
     FeishuEnvironmentRouter,
 )
@@ -428,7 +431,7 @@ def test_v63_semantic_navigation_brain_and_center_aligned_controls(callbacks, mo
     from test_v15_client05_premium import _assert_native
     from test_v15_client05_sol import _payloads
 
-    from quant_agent_bridge import native_card_ui as ui
+    from quant_agent_bridge import v6_ui as ui
 
     brain = "img_v2_00000000-0000-4000-8000-000000000003"
     monkeypatch.setenv("QUANT_FEISHU_BRAIN_IMAGE_KEY", brain)

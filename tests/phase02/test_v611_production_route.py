@@ -5,14 +5,18 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from _market_summary_fixtures import CFG_SHA, DAY_4H, _card
 from test_v6_unified_feishu_ingress import APP, RELAY
-from test_v13_market_summary import CFG_SHA, DAY_4H, _card
 from test_v15_client05_sol import GATEWAY_KEY, _buttons, _text
 from test_v15_v6_integrated_terminal import NOW, SENDER, SIGNING_KEY
 from test_v15_v6_signed_gateway_route import _setup, interaction  # noqa: F401
 
-from quant_agent_bridge.client05_interaction import bind_actions, overview_binding
-from quant_agent_bridge.facade import AgentFacade, BridgeError
+from quant_agent_bridge._primitives import BridgeError
+from quant_agent_bridge.facade import AgentFacade
+from quant_agent_bridge.feishu_environment import (
+    bind_actions,
+    overview_binding,
+)
 from quant_agent_bridge.feishu_sender import FeishuSender
 from quant_agent_bridge.feishu_unified_ipc import json_bytes
 from quant_agent_bridge.hermes_adapter import HOME_CHAT

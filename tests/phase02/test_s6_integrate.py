@@ -14,13 +14,15 @@ from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 from types import SimpleNamespace as Data
+from typing import Any
 
 import pytest
 
 from quant_agent_bridge.context_reader import validate_query_response
 from quant_agent_bridge.facade import AgentFacade
-from quant_agent_bridge.feishu_card import render_card
 from quant_agent_bridge.hermes_adapter import HOME_CHAT
+from quant_agent_bridge.v6_cards import render_opportunity
+from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
 from quant_core.cli import evaluate
 from quant_core.collector import ORIGIN_GENUINE, collect
 from quant_core.fixtures import FixtureClock, FixtureTransport
@@ -241,16 +243,12 @@ def test_i02_full_synthetic_e2e_cache_snapshot_bridge_card_and_hermes(tmp_path, 
     assert resp_sym["market_status"] == card["market_status"]
     assert resp_sym["context"] == ctx
 
-    # Real Feishu render_card: zero B2 header/status/plan/account drift.
-    v1_card = render_card(card)
-    v2_card = render_card(card, market_context=resp_sym)
-    assert v2_card["header"] == v1_card["header"]
-    v1_titles = [el["text"]["content"] for el in v1_card["elements"] if el.get("tag") == "div" and el["text"]["tag"] == "lark_md"]
-    v2_titles = [el["text"]["content"] for el in v2_card["elements"] if el.get("tag") == "div" and el["text"]["tag"] == "lark_md"]
-    assert "**行情雷达 V2 · 扫描时观察**" in v2_titles
-    assert v2_titles.index("**行情雷达 V2 · 扫描时观察**") == v2_titles.index("**时间与新鲜度**") - 1
-    assert [t for t in v2_titles if t != "**行情雷达 V2 · 扫描时观察**"] == v1_titles
-    assert v2_card["elements"][-1] == v1_card["elements"][-1]
+    # Verified context must preserve the Core status and header in the V6 card.
+    plain = build_unified_opportunity_view(card)
+    enriched = build_unified_opportunity_view(card, market_context=resp_sym)
+    assert enriched.market_status == plain.market_status == card["market_status"]
+    assert enriched.risk == plain.risk
+    assert render_opportunity(enriched, card)["header"] == render_opportunity(plain, card)["header"]
 
     # Real Hermes quant_query handler roundtrip.
     plugin, turn, bound = _load_hermes_plugin(monkeypatch)
@@ -435,11 +433,10 @@ def test_i02_simulated_genuine_rc2_receipt_admission_and_lane_isolation(tmp_path
     q = facade.query("market_context", card_id=btc_card["card_id"])
     assert q["reason"] == ""
     assert q["context"]["basis"] == "DURABLE_PUBLICATION"
-    rendered = render_card(btc_card, market_context=q)
-    assert rendered["header"] == render_card(btc_card)["header"]
-    full_text = json.dumps(rendered, ensure_ascii=False)
-    assert "持久公开快照（LIVE_PUBLIC / DURABLE_PUBLICATION）" in full_text
-    assert "单位未核实" in full_text
+    enriched = build_unified_opportunity_view(btc_card, market_context=q)
+    assert enriched.market_status == btc_card["market_status"]
+    assert enriched.evidence_lane == "GENUINE"
+    assert render_opportunity(enriched, btc_card)["schema"] == "2.0"
 
     # Tampered raw receipt bytes in evidence DB must be rejected before WriteBar construction.
     tampered_db = tmp_path / "tampered_evidence.sqlite"
@@ -730,8 +727,8 @@ def test_i02_readonly_operator_copy_replay_without_mutation(tmp_path, core_state
         found = facade.query("market_context", card_id=latest["card_id"])
         assert found["reason"] == ""
         assert found["market_status"] == latest["market_status"]
-        v1 = render_card(latest)
-        v2 = render_card(latest, market_context=found)
+        v1 = render_opportunity(build_unified_opportunity_view(latest), latest)
+        v2 = render_opportunity(build_unified_opportunity_view(latest, market_context=found), latest)
         assert v2["header"] == v1["header"]
 
     # Strict invariance check on source SQLite files!

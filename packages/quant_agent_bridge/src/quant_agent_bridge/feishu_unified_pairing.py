@@ -7,7 +7,7 @@ import secrets
 import time
 from threading import Lock
 
-from .facade import BridgeError
+from ._primitives import BridgeError
 from .feishu_unified_ingress import APP_ID, CHAT_ID
 from .hermes_adapter import MESSAGE_ID, OPEN_ID
 

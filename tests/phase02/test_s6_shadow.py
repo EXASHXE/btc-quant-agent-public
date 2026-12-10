@@ -12,7 +12,8 @@ from typing import Any
 
 from quant_agent_bridge.context_reader import canonical_sha256, validate_query_response
 from quant_agent_bridge.facade import AgentFacade
-from quant_agent_bridge.feishu_card import render_card
+from quant_agent_bridge.v6_cards import render_opportunity
+from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
 from quant_core.market_context import FundingPoint, OiPoint
 from quant_core.radar_runtime import radar_state_path
 from quant_core.radar_snapshot import admit_offline_kline_rows, build_snapshot, publish_snapshot
@@ -98,58 +99,18 @@ def _generate_bars(symbol: str, end_ms: int, counts: dict[str, int]) -> tuple[Wr
     return tuple(out)
 
 
-def _card_sections(rendered: dict[str, Any]) -> list[tuple[str, str]]:
-    elems = rendered["elements"]
-    pairs: list[tuple[str, str]] = []
-    idx = 0
-    while idx < len(elems):
-        el = elems[idx]
-        if el.get("tag") == "div" and el["text"]["tag"] == "lark_md":
-            title = el["text"]["content"]
-            body = elems[idx + 1]["text"]["content"] if idx + 1 < len(elems) else ""
-            pairs.append((title, body))
-            idx += 2
-        else:
-            idx += 1
-    return pairs
-
-
-def _assert_pair_hard_gates(card: dict[str, Any], query_resp: dict[str, Any], v1: dict[str, Any], v2: dict[str, Any]) -> None:
-    # 1. Exact query response validation & UNAVAILABLE account invariant.
+def _assert_pair_hard_gates(card, query_resp, plain, enriched, v1, v2):
     validate_query_response(query_resp, card=card, card_lane="SYNTHETIC")
     assert query_resp["account"] == "UNAVAILABLE"
-    assert query_resp["market_status"] == card["market_status"]
-
-    # 2. Zero B2 status, color, title, plan, account, timestamp, or footer drift.
+    assert plain.market_status == enriched.market_status == query_resp["market_status"] == card["market_status"]
+    assert (plain.direction, plain.entry_low, plain.hard_stop, plain.risk) == (
+        enriched.direction, enriched.entry_low, enriched.hard_stop, enriched.risk,
+    )
     assert v2["header"] == v1["header"]
-    assert v2["elements"][-1] == v1["elements"][-1]
-    v1_sections = _card_sections(v1)
-    v2_sections = _card_sections(v2)
-    v2_only = [sec for sec in v2_sections if sec[0] == "**行情雷达 V2 · 扫描时观察**"]
-    assert len(v2_only) == 1
-    v2_without_radar = [sec for sec in v2_sections if sec[0] != "**行情雷达 V2 · 扫描时观察**"]
-    assert v2_without_radar == v1_sections
-
-    # 3. Synthetic banner retained for synthetic fixtures.
-    assert any(sec[0] == "**演练 SYNTHETIC**" for sec in v2_sections)
-
-    # 4. Zero false-current, actual-L2, or liquidation claims.
-    radar_body = v2_only[0][1]
-    full_v2_text = json.dumps(v2, ensure_ascii=False)
-    for phrase in FORBIDDEN_FALSE_CURRENT_PHRASES:
-        assert phrase not in full_v2_text, f"Forbidden false-current claim: {phrase}"
-    for phrase in FORBIDDEN_L2_CLAIMS:
-        assert phrase not in full_v2_text, f"Forbidden L2 claim: {phrase}"
-    for phrase in FORBIDDEN_LIQUIDATION_CLAIMS:
-        assert phrase not in full_v2_text, f"Forbidden liquidation claim: {phrase}"
-    assert "账户：UNAVAILABLE" in radar_body
-    if query_resp["context"] is not None:
-        assert "当前新鲜度未知" in radar_body
-        assert "无法识别强平" in radar_body
-        if query_resp["context"]["features"]["pools"]["status"] == "OK":
-            assert "非挂单" in radar_body
-        if query_resp["context"]["features"]["vp7"]["status"] == "OK":
-            assert "非逐笔成交" in radar_body
+    full_text = json.dumps(v2, ensure_ascii=False)
+    assert "模拟行情" in full_text
+    for phrase in (*FORBIDDEN_FALSE_CURRENT_PHRASES, *FORBIDDEN_L2_CLAIMS, *FORBIDDEN_LIQUIDATION_CLAIMS):
+        assert phrase not in full_text, phrase
 
 
 def build_shadow_comparison_bundle(tmp_path: Path, private_state: Path, write_card) -> dict[str, Any]:
@@ -292,9 +253,11 @@ def build_shadow_comparison_bundle(tmp_path: Path, private_state: Path, write_ca
             elif kind == "synthetic_unit_unknown":
                 assert q_resp["context"]["features"]["oi"]["values"]["lag5"]["status"] == "UNIT_UNKNOWN"
 
-        v1 = render_card(card)
-        v2 = render_card(card, market_context=q_resp)
-        _assert_pair_hard_gates(card, q_resp, v1, v2)
+        plain = build_unified_opportunity_view(card)
+        enriched = build_unified_opportunity_view(card, market_context=q_resp)
+        v1 = render_opportunity(plain, card)
+        v2 = render_opportunity(enriched, card)
+        _assert_pair_hard_gates(card, q_resp, plain, enriched, v1, v2)
 
         pairs.append({
             "pair_id": f"SHADOW-{idx + 1:02d}",

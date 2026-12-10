@@ -1,46 +1,46 @@
 """G2 regressions using synthetic accounts and loopback gateways."""
 
-from dataclasses import replace
 import hashlib
 import hmac
 import http.client
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import importlib.util
 import json
-from pathlib import Path
 import ssl
 import sys
-from threading import Event
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
-
-from quant_agent_bridge.context_reader import read_card_context
-from quant_agent_bridge.facade import AgentFacade
-from quant_agent_bridge.feishu_card import render_card, with_review_buttons
-from quant_agent_bridge.feishu_interaction import FeishuGatewayIngress
-from quant_agent_bridge.hermes_adapter import HOME_CHAT
-from quant_agent_bridge.outbox import DeliveryKey, Outbox
-from quant_agent_bridge.read_projection import PrivateReadProjectionV1
-from quant_core import cli
-from quant_core.market_context.contracts import SYMBOL_BASE_ASSET
-from quant_core.model import digest
-from quant_core.position_guardian import PositionGuardian
-from quant_core.regime_router import RegimeRouter
-from quant_core.strategy_catalog import DEFAULT_STRATEGY_CATALOG
-from quant_core.radar_runtime import radar_state_path
-from quant_core.reader import CoreJournalReader
-from quant_core.strategy_b2_adapter import B2_STRATEGY_SPEC, B2_SYMBOLS
-from quant_transport import layer2
-from quant_transport.routes import DAILY_USE_SYMBOLS, MAX_SYMBOLS, PLAN_REQUEST_LIMIT, SYMBOLS, TIME
-from quant_transport.scope import default_personal_config
-from quant_transport.transport_v3 import pinned_context
-
 from _phase02_helpers import NOW, _open_orders_venue
 from loopback import running
 from test_i3_layer2_readonly_account import Clock, approval_policy, private_json
 from test_runtime import pki  # noqa: F401
 from test_w2_p0_daily_use_hardening import OTHER, SENDER, SIGNING_KEY, interaction  # noqa: F401
 from test_w2c_multi_strategy_shadow import _trend_inputs
+
+from quant_agent_bridge._primitives import BridgeError
+from quant_agent_bridge.context_reader import read_card_context
+from quant_agent_bridge.facade import AgentFacade
+from quant_agent_bridge.feishu_environment import bind_actions, review_action_id
+from quant_agent_bridge.feishu_interaction import FeishuGatewayIngress
+from quant_agent_bridge.hermes_adapter import HOME_CHAT
+from quant_agent_bridge.outbox import DeliveryKey, Outbox
+from quant_agent_bridge.read_projection import PrivateReadProjectionV1
+from quant_agent_bridge.v6_cards import render_opportunity
+from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
+from quant_core import cli
+from quant_core.market_context.contracts import SYMBOL_BASE_ASSET
+from quant_core.model import digest
+from quant_core.radar_runtime import radar_state_path
+from quant_core.reader import CoreJournalReader
+from quant_core.regime_router import RegimeRouter
+from quant_core.strategy_b2_adapter import B2_STRATEGY_SPEC, B2_SYMBOLS
+from quant_core.strategy_catalog import DEFAULT_STRATEGY_CATALOG
+from quant_transport import layer2
+from quant_transport.routes import DAILY_USE_SYMBOLS, MAX_SYMBOLS, PLAN_REQUEST_LIMIT, SYMBOLS, TIME
+from quant_transport.scope import default_personal_config
+from quant_transport.transport_v3 import pinned_context
 
 INFRA = Path(__file__).resolve().parents[2] / "infrastructure/s6-radar"
 GATEWAY_KEY = b"synthetic-gateway-key-for-offline-test"
@@ -98,15 +98,19 @@ def test_five_symbol_plan_a_context_and_frozen_b2_replay(private_state, monkeypa
 def test_signed_feishu_gateway_over_https_and_outbox_recovery(
     private_state, monkeypatch, interaction, write_card, feishu_test_certs,
 ):
-    receiver = load_infra(monkeypatch, "run_feishu_ingress")
     episode_id = digest(["g2-episode"])
     episode = {"episode_id": episode_id, "group_id": digest(["g2-group"]),
                "symbol": "BTCUSDT", "expires_at_ms": NOW + 60_000}
     card = write_card(episode=episode, stamp=NOW - 1000)
-    rendered = with_review_buttons(render_card(card), card, chat_id=HOME_CHAT,
-                                   sender_open_id=SENDER, signing_key=SIGNING_KEY)
-    track = next(button["value"] for button in rendered["elements"][-1]["actions"]
-                 if button["value"]["action"] == "track")
+    view = build_unified_opportunity_view(card)
+    binder = bind_actions("candidate", card["card_id"], chat_id=HOME_CHAT, sender_open_id=SENDER,
+                          signing_key=SIGNING_KEY, symbol=card["symbol"])
+    rendered = render_opportunity(view, card, action=binder)
+    # The gateway keeps supporting signed Hermes text events alongside native callback routing.
+    payload = {"action": "track", "card_id": card["card_id"], "episode_id": episode_id}
+    track = payload | {"action_id": review_action_id(
+        payload, chat_id=HOME_CHAT, sender_open_id=SENDER, signing_key=SIGNING_KEY,
+    )}
     projection = PrivateReadProjectionV1(
         authorized_recipient=SENDER, account_cache_path=private_state / "account.sqlite",
         exchange_history_path=private_state / "exchange.sqlite", manual_journal_path=private_state / "manual.sqlite",
@@ -136,16 +140,37 @@ def test_signed_feishu_gateway_over_https_and_outbox_recovery(
         "event": {"operator": {"open_id": SENDER}, "action": {"value": track},
                   "context": {"open_chat_id": HOME_CHAT, "open_message_id": "om_card"}},
     }
-    with running(receiver.IngressServer(0, ingress=ingress, tls=tls, authorized=lambda: True)) as server:
+    signature_headers = ("X-Quant-Timestamp", "X-Quant-Nonce", "X-Quant-Signature")
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            try:
+                timestamp, nonce, signature = (self.headers[name] for name in signature_headers)
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                result = ingress.handle(body, timestamp=timestamp, nonce=nonce, signature=signature)
+            except BridgeError as exc:
+                status = 409 if exc.code == "FEISHU_GATEWAY_REPLAY" else 403
+                result = {"error": exc.code}
+            else:
+                status = 200
+            output = json.dumps(result).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(output)))
+            self.end_headers()
+            self.wfile.write(output)
+
+    https = HTTPServer(("127.0.0.1", 0), Handler)
+    https.socket = tls.wrap_socket(https.socket, server_side=True)
+    with running(https) as server:
         def post(document, number, *, bad=False, timestamp=NOW):
             body = json.dumps(document).encode()
             nonce = f"synthetic-nonce-{number}"
             signed = f"QUANT_FEISHU_GATEWAY_V1\n{timestamp}\n{nonce}\n".encode() + body
             signature = "0" * 64 if bad else hmac.digest(GATEWAY_KEY, signed, "sha256").hex()
-            headers = dict(zip(receiver.SIG_HEADERS, (str(timestamp), nonce, signature), strict=True))
+            headers = dict(zip(signature_headers, (str(timestamp), nonce, signature), strict=True))
             connection = http.client.HTTPSConnection("127.0.0.1", server.server_port, context=client_tls, timeout=3)
             try:
-                connection.request("POST", receiver.INGRESS_PATH, body, headers | {"Content-Type": "application/json"})
+                connection.request("POST", "/callback", body, headers | {"Content-Type": "application/json"})
                 with connection.getresponse() as reply:
                     return reply.status, json.loads(reply.read())
             finally:

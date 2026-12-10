@@ -211,7 +211,7 @@ def test_hermes_total_is_distinct_from_visible(scope, total, visible, reason):
 def test_market_receipt_and_native_center_navigation(workspace):
     from test_v15_client06c_release import _assert_budget
 
-    from quant_agent_bridge.client05_interaction import overview_binding
+    from quant_agent_bridge.feishu_environment import overview_binding
     from quant_agent_bridge.outbox import SummaryDeliveryKey, SummaryDeliveryOutbox
 
     client = workspace.make()
@@ -278,9 +278,9 @@ def test_fifteen_symbol_workspace_and_center_wire_budget(monkeypatch):
     from test_v15_client05_sol import _overview, _overview_cards
     from test_v15_client06c_release import _assert_budget
 
-    from quant_agent_bridge.client05_cards import render_overview
-    from quant_agent_bridge.client05_interaction import overview_binding
+    from quant_agent_bridge.feishu_environment import overview_binding
     from quant_agent_bridge.opportunity_center import OpportunityEntry, render_center
+    from quant_agent_bridge.v6_cards import render_overview
 
     monkeypatch.setenv("QUANT_FEISHU_TREND_LONG_IMAGE_KEY", "img_" + "a" * 128)
     view = _overview(_overview_cards(mixed=True), mixed=True)

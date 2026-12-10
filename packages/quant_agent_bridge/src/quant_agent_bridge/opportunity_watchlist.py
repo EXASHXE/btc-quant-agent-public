@@ -1,7 +1,7 @@
 """Durable human opportunity decisions and their source evidence."""
 
-from dataclasses import asdict, dataclass
 import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from quant_core.model import digest
@@ -10,8 +10,8 @@ from quant_core.opportunity_triage import validate_opportunity_assessment_v1
 from quant_core.review_storage import review_db
 from quant_transport.routes import is_symbol
 
+from ._primitives import BridgeError
 from .advisory_v3 import validate_advisory_result
-from .facade import BridgeError
 from .review_privacy import private_text, stable_id
 
 WATCHLIST_DB = "opportunity_watchlist.sqlite"

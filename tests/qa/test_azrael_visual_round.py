@@ -1,7 +1,8 @@
 import json
 
 import azrael_visual_acceptance as az
-from quant_agent_bridge import native_card_ui as ui
+
+from quant_agent_bridge import v6_ui as ui
 
 
 def test_round_uuid_scoped():
@@ -31,6 +32,7 @@ def test_all_custom_icon_roles_and_summary(monkeypatch):
 
 def test_upload_and_delivery_flow(tmp_path, monkeypatch):
     from types import SimpleNamespace
+
     import run_radar
     cfg = SimpleNamespace(receive_id="ou_test", receive_id_type="open_id",
                           app_id="cli_test", app_secret="fake_test_value",

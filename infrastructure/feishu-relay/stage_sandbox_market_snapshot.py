@@ -10,8 +10,8 @@ import stat
 from contextlib import closing
 from pathlib import Path
 
+from quant_agent_bridge._primitives import card_evidence
 from quant_agent_bridge.cli import product_facade
-from quant_agent_bridge.facade import card_evidence
 from quant_agent_bridge.publication_manifest import (
     MANIFEST_DB_NAME,
     PublicationManifestError,

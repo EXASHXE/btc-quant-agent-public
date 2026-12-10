@@ -9,6 +9,13 @@ from typing import Any
 
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
+from ._primitives import (
+    BridgeError,
+    card_evidence,
+    positive_timestamp,
+    sha256_text,
+    source_as_of,
+)
 from .account_model import (
     CONTRACT_ID,
     LAYER2_LIVE_AUTHORIZED,
@@ -19,7 +26,7 @@ from .account_model import (
 )
 from .account_overlay import compute_account_overlay, compute_portfolio_summary
 from .account_store import AccountSnapshotStore, load_account_risk_policy
-from .facade import AgentFacade, BridgeError, card_evidence
+from .facade import AgentFacade
 from .manual_journal import (
     CAUSALITY_CLAIM,
     LINKAGE_TYPES,
@@ -27,7 +34,7 @@ from .manual_journal import (
     TRADE_ID_RE,
     ManualTradeJournal,
 )
-from .read_projection import market_lane, positive_timestamp, sha256_text, source_as_of
+from .read_projection import market_lane
 
 _OVERLAY_ARG_KEYS = frozenset({"mode", "symbol", "card_id", "snapshot_id", "include_open_orders"})
 _JOURNAL_ARG_KEYS = frozenset(
@@ -91,16 +98,16 @@ class Stage8Facade:
         tool: str,
         status: str,
         market_lane: str,
-        account_lane: str,
-        journal_lane: str,
+        account_lane: str = "UNAVAILABLE",
+        journal_lane: str = "UNAVAILABLE",
         banners: list[str],
         query_wall_ms: int,
-        card_evaluated_ms: int | None,
-        market_source_as_of_ms: int | None,
-        account_venue_update_ms: int | None,
-        account_captured_local_ms: int | None,
-        account_age_ms: int | str,
-        account_freshness_status: str,
+        card_evaluated_ms: int | None = None,
+        market_source_as_of_ms: int | None = None,
+        account_venue_update_ms: int | None = None,
+        account_captured_local_ms: int | None = None,
+        account_age_ms: int | str = "UNKNOWN",
+        account_freshness_status: str = "UNAVAILABLE",
         deterministic_facts: dict[str, Any],
     ) -> dict[str, Any]:
         return {
@@ -197,11 +204,8 @@ class Stage8Facade:
                 status=status,
                 market_lane="UNAVAILABLE",
                 account_lane=snapshot["provenance"]["source_lane"],
-                journal_lane="UNAVAILABLE",
                 banners=banners,
                 query_wall_ms=now_ms,
-                card_evaluated_ms=None,
-                market_source_as_of_ms=None,
                 account_venue_update_ms=snapshot["venue_update_ms"],
                 account_captured_local_ms=snapshot["captured_local_ms"],
                 account_age_ms=anchor["snapshot_age_ms"],
@@ -235,7 +239,6 @@ class Stage8Facade:
             status=status,
             market_lane=mkt_lane,
             account_lane=snapshot["provenance"]["source_lane"],
-            journal_lane="UNAVAILABLE",
             banners=banners,
             query_wall_ms=now_ms,
             card_evaluated_ms=card["evaluated_ms"],
@@ -307,33 +310,15 @@ class Stage8Facade:
 
         trades = result["trades"]
         lanes = {t["linked_card_evidence"] for t in trades}
-        if lanes == {"GENUINE"}:
-            mkt_lane = "GENUINE"
-        elif lanes == {"SYNTHETIC"}:
-            mkt_lane = "SYNTHETIC"
-        elif "GENUINE" in lanes and "SYNTHETIC" in lanes:
-            mkt_lane = "GENUINE"
-        else:
-            mkt_lane = "UNAVAILABLE"
-
-        banners: list[str] = []
-        if "SYNTHETIC" in lanes:
-            banners.append(SYNTHETIC_MARKET_BANNER)
+        banners = [SYNTHETIC_MARKET_BANNER] if "SYNTHETIC" in lanes else []
 
         return self._envelope(
             tool="quant_manual_journal",
             status="OK",
-            market_lane=mkt_lane,
-            account_lane="UNAVAILABLE",
+            market_lane=market_lane(lanes),
             journal_lane=PROVENANCE,
             banners=banners,
             query_wall_ms=self._now_ms(),
-            card_evaluated_ms=None,
-            market_source_as_of_ms=None,
-            account_venue_update_ms=None,
-            account_captured_local_ms=None,
-            account_age_ms="UNKNOWN",
-            account_freshness_status="UNAVAILABLE",
             deterministic_facts={
                 "kind": result["kind"],
                 "provenance": PROVENANCE,
@@ -367,10 +352,8 @@ class Stage8Facade:
         if card_id is not None and (type(card_id) is not str or not sha256_text(card_id)):
             raise BridgeError("INVALID_ARGUMENT")
 
-        if symbol is not None:
-            items = [self._call_market_context(symbol=symbol)]
-        elif card_id is not None:
-            items = [self._call_market_context(card_id=card_id)]
+        if symbol is not None or card_id is not None:
+            items = [self._call_market_context(symbol=symbol, card_id=card_id)]
         else:
             items = []
             for sym in _RADAR_ORDER:
@@ -385,12 +368,10 @@ class Stage8Facade:
 
         all_clean = all(item.get("reason") == "" for item in items)
         status = "OK" if all_clean else "DEGRADED"
-        as_of_candidates = [
-            item["as_of_ms"]
-            for item in items
-            if positive_timestamp(item.get("as_of_ms"))
-        ]
-        market_source_ms = max(as_of_candidates) if as_of_candidates else None
+        market_source_ms = max(
+            (item["as_of_ms"] for item in items if positive_timestamp(item.get("as_of_ms"))),
+            default=None,
+        )
 
         card_eval_ms: int | None = None
         card_lanes: set[str] = set()
@@ -415,16 +396,10 @@ class Stage8Facade:
             tool="quant_market_context",
             status=status,
             market_lane=mkt_lane,
-            account_lane="UNAVAILABLE",
-            journal_lane="UNAVAILABLE",
             banners=banners,
             query_wall_ms=self._now_ms(),
             card_evaluated_ms=card_eval_ms,
             market_source_as_of_ms=market_source_ms,
-            account_venue_update_ms=None,
-            account_captured_local_ms=None,
-            account_age_ms="UNKNOWN",
-            account_freshness_status="UNAVAILABLE",
             deterministic_facts={
                 "canonical_reader": "quant_agent_bridge.context_reader",
                 "items": items,

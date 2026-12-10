@@ -3,7 +3,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-from quant_agent_bridge import client05_cards, client05_interaction
+from quant_agent_bridge import client05_interaction
+from quant_agent_bridge import v6_cards as client05_cards
 from quant_agent_bridge.feishu_environment import review_action_id_for_environment
 from quant_agent_bridge.feishu_sender import FeishuSender
 
@@ -60,7 +61,7 @@ def test_sandbox_sender_binds_sandbox_marker_and_center_button(monkeypatch):
 def test_initial_sender_loads_same_brain_registry(tmp_path, monkeypatch):
     import json
 
-    from quant_agent_bridge import native_card_ui as ui
+    from quant_agent_bridge import v6_ui as ui
 
     key = "img_v3_" + "a" * 32
     config = tmp_path / "ingress.json"

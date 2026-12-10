@@ -13,18 +13,28 @@ Compatibility note:
 
 from __future__ import annotations
 
+import hmac
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, is_dataclass
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
-import hmac
-import re
 from typing import Any, Protocol, runtime_checkable
 
 from quant_core.model import digest, encode
 
-from .facade import BridgeError, card_evidence, positive_timestamp, sha256_text
-from .feishu_card import (
+from ._primitives import (
+    BridgeError,
+    card_evidence,
+    positive_timestamp,
+    sha256_text,
+)
+from .feishu_environment import TRADE_REVIEW_CARD_FORMAT as RENDER_MODE_UNIFIED_PREMIUM_V4
+from .hermes_adapter import HOME_CHAT, OPEN_ID
+from .review_privacy import stable_id
+from .v6_cards import render_opportunity
+from .v6_opportunity_view import UnifiedOpportunityViewV1, build_unified_opportunity_view
+from .v6_ui import (
     V4_STYLE_COLORS,
     _escape_v4_text,
     _safe_text,
@@ -32,17 +42,9 @@ from .feishu_card import (
     _v4_kpi_column,
     _v4_kv_row,
     _v4_md,
-    render_opportunity_candidate,
-    review_action_id,
+    format_tick_decimal,
     utc8_compact,
     utc8_short,
-)
-from .hermes_adapter import HOME_CHAT, OPEN_ID
-from .review_privacy import stable_id
-from .unified_opportunity_view import (
-    RENDER_MODE_UNIFIED_PREMIUM_V4,
-    UnifiedOpportunityViewV1,
-    format_tick_decimal,
 )
 
 # ---------------------------------------------------------------------------
@@ -627,12 +629,8 @@ def render_opportunity_trade_card(
     **render_kwargs: Any,
 ) -> dict:
     """Render a JSON 2.0 V4 Opportunity Card and optionally attach HMAC-bound trade buttons."""
-    composed = render_opportunity_candidate(
-        card,
-        render_mode=RENDER_MODE_UNIFIED_PREMIUM_V4,
-        **render_kwargs,
-    )
-    rendered = composed["card_unified"]
+    view = build_unified_opportunity_view(card, **render_kwargs)
+    rendered = render_opportunity(view, card)
     if any(param is not None for param in (chat_id, sender_open_id, signing_key)):
         rendered = with_opportunity_trade_buttons(
             rendered,
@@ -640,14 +638,15 @@ def render_opportunity_trade_card(
             chat_id=chat_id or "",
             sender_open_id=sender_open_id or "",
             signing_key=signing_key or b"",
-            view=composed["view"],
+            view=view,
             revision=render_kwargs.get("revision"),
             trade_mode=trade_mode,
             is_historical_demo=bool(render_kwargs.get("is_historical_demo", False)),
             now_ms=render_kwargs.get("now_ms"),
             allow_synthetic=allow_synthetic,
         )
-    return {**composed, "card_unified": rendered}
+    return {"render_mode": RENDER_MODE_UNIFIED_PREMIUM_V4, "view": view, "card_unified": rendered,
+            "card_a": None, "card_b": None, "delivery_label": view.advisory.delivery_label}
 
 
 # ---------------------------------------------------------------------------

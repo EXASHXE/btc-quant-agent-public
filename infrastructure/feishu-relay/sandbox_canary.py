@@ -6,7 +6,10 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from quant_agent_bridge.facade import BridgeError, sha256_text
+from quant_agent_bridge._primitives import (
+    BridgeError,
+    sha256_text,
+)
 from quant_agent_bridge.feishu_sender import DEFAULT_BASE_URL, FeishuConfig
 from quant_agent_bridge.hermes_runs_client import IDENTITY
 from quant_agent_bridge.market_summary_view import SUMMARY_CADENCE_MS, SUMMARY_MAX_AGE_MS

@@ -14,6 +14,7 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 
 import pytest
+from _market_summary_fixtures import _bar_4h, _card
 from _phase02_helpers import (
     NOW,
     TICK,
@@ -22,21 +23,20 @@ from _phase02_helpers import (
     _watch_card_unestablished_tp1,
 )
 from test_i1_monitoring import radar_response
-from test_v13_market_summary import _bar_4h, _card
 from test_w2_g2_native_runtime_5sym import GATEWAY_KEY, running
 from test_w2_p0_daily_use_hardening import SENDER, SIGNING_KEY, interaction  # noqa: F401
 
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
-from quant_agent_bridge.client05_cards import render_inspection, render_opportunity, render_overview
 from quant_agent_bridge.client05_interaction import (
     Client05Interaction,
-    bind_actions,
     capture_latest,
-    overview_binding,
 )
 from quant_agent_bridge.exit_math_view import verify_exit_math
-from quant_agent_bridge.facade import BridgeError
-from quant_agent_bridge.feishu_card import render_opportunity_candidate
+from quant_agent_bridge.feishu_environment import (
+    bind_actions,
+    overview_binding,
+)
 from quant_agent_bridge.feishu_interaction import FeishuGatewayIngress
 from quant_agent_bridge.hermes_adapter import HOME_CHAT
 from quant_agent_bridge.hermes_runs_client import (
@@ -49,7 +49,12 @@ from quant_agent_bridge.market_summary_view import (
     build_market_summary_view,
     extract_causal_4h_change_from_bars,
 )
-from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
+from quant_agent_bridge.v6_cards import (
+    render_inspection,
+    render_opportunity,
+    render_overview,
+)
+from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
 from quant_core.collector import ORIGIN_FIXTURE, QA
 from quant_core.model import DEFAULT_POLICY
 from quant_core.opportunity_triage import TriageCandidate, triage_opportunities
@@ -296,8 +301,7 @@ def test_comparison_native_cases():
         assert all(not el["expanded"] for el in _payloads(payload) if el.get("tag") == "collapsible_panel")
         assert not any(el.get("tag") == "img" for el in _payloads(payload))
         assert not any(el.get("tag") == "chart" for el in payload["body"]["elements"])
-    composed = render_opportunity_candidate(long, client05=True)
-    assert composed["card_unified"]["header"] == cases["long_qualified_simulation"]["header"]
+    assert render_opportunity(build_unified_opportunity_view(long), long)["header"] == cases["long_qualified_simulation"]["header"]
     _export("comparison_cases.json", cases)
 
 

@@ -1,14 +1,16 @@
-from contextvars import ContextVar
-from dataclasses import replace
 import importlib.util
 import json
-from pathlib import Path
 import sys
-from types import ModuleType, SimpleNamespace as Data
+from contextvars import ContextVar
+from dataclasses import replace
+from pathlib import Path
+from types import ModuleType
+from types import SimpleNamespace as Data
 
 import pytest
 
-from quant_agent_bridge.facade import AgentFacade, BridgeError
+from quant_agent_bridge._primitives import BridgeError
+from quant_agent_bridge.facade import AgentFacade
 from quant_agent_bridge.hermes_adapter import HOME_CHAT, FeishuOrigin, record_feedback
 
 ASSETS = Path(__file__).resolve().parents[2] / "packages/quant_agent_bridge/hermes_assets"

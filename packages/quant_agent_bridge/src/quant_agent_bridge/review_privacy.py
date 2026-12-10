@@ -4,7 +4,7 @@ import re
 from collections.abc import Mapping
 from decimal import Decimal
 
-from .facade import BridgeError
+from ._primitives import BridgeError
 
 _PRIVATE_TEXT = re.compile(
     r"(?ix)(?:"

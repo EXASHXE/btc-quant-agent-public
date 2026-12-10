@@ -12,15 +12,16 @@ from quant_core.cli import read_s9_product_activation
 from quant_core.model import check, digest
 from quant_core.reader import CoreJournalReader
 from quant_transport.routes import DAILY_USE_SYMBOLS
+from quant_transport.sqlite_util import open_readonly_sqlite
 
-from .facade import (
-    AgentFacade,
+from ._primitives import (
     BridgeError,
     card_evidence,
     positive_timestamp,
     validate_limit,
     validate_symbol,
 )
+from .facade import AgentFacade
 
 
 class ProductionPublicFacade(AgentFacade):
@@ -36,19 +37,14 @@ class ProductionPublicFacade(AgentFacade):
     def _read(self):
         if read_s9_product_activation(self.state) is not None:
             raise BridgeError("FEISHU_PRODUCTION_S9_NOT_SUPPORTED")
-        db = sqlite3.connect((self.state / "decision.sqlite").as_uri() + "?mode=ro", uri=True, timeout=0.25)
-        db.row_factory = sqlite3.Row
         try:
-            db.execute("PRAGMA query_only=ON")
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("BEGIN")
-            yield db, CoreJournalReader.schema(db)
+            with open_readonly_sqlite(self.state / "decision.sqlite", timeout=0.25,
+                                      row_factory=sqlite3.Row, begin=True) as db:
+                yield db, CoreJournalReader.schema(db)
         except (sqlite3.Error, OSError, ValueError, KeyError) as exc:
             if isinstance(exc, BridgeError):
                 raise
             raise BridgeError(getattr(exc, "code", "PRODUCTION_PUBLIC_READ_FAILED")) from exc
-        finally:
-            db.close()
 
     @staticmethod
     def _verified(db, card_id, policy):

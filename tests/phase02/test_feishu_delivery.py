@@ -1,4 +1,3 @@
-from hashlib import sha256
 import json
 import os
 import ssl
@@ -6,6 +5,7 @@ import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -13,10 +13,11 @@ from loopback import running
 
 from quant_agent_bridge import cli as bridge_cli
 from quant_agent_bridge import feishu_sender
-from quant_agent_bridge.facade import AgentFacade, BridgeError
-from quant_agent_bridge.feishu_card import render_guardian_alert_card
+from quant_agent_bridge._primitives import BridgeError
+from quant_agent_bridge.facade import AgentFacade
 from quant_agent_bridge.feishu_sender import FeishuConfig, FeishuSender
 from quant_agent_bridge.outbox import DeliveryKey, Outbox
+from quant_agent_bridge.v6_cards import render_guardian_alert_card
 from quant_core.model import digest
 from quant_core.position_guardian import PositionGuardian
 
@@ -415,11 +416,14 @@ def test_delivery_invariance_outbox_uuid_and_secret_redaction_with_ux_cards(
     _, _, payload = calls[1]
     assert payload["uuid"] == expected_uuid
     rendered = json.loads(payload["content"])
-    assert rendered["header"]["title"]["content"] == "BTCUSDT · 重点观察 · WATCH"
-    assert all(el.get("tag") not in {"action", "button"} for el in rendered["elements"])
+    from quant_agent_bridge.v6_cards import render_opportunity
+    from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
+
+    assert rendered == render_opportunity(build_unified_opportunity_view(card), card)
+    assert rendered["header"]["title"]["content"] == "BTCUSDT"
+    assert '"behaviors"' not in payload["content"]
     text_blob = payload["content"]
-    assert "1D 背景" in text_blob and "15m 触发" in text_blob and "5m 可执行性" in text_blob
-    assert card_id in text_blob and "TRADE DISABLED" in text_blob
+    assert card_id in text_blob
     captured = capsys.readouterr()
     for secret in (APP_SECRET, ACCESS_TOKEN):
         assert secret not in captured.out + captured.err

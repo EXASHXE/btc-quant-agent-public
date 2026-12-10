@@ -31,12 +31,7 @@ from test_v15_client05_sol import (
 )
 from test_w2_p0_daily_use_hardening import SENDER, SIGNING_KEY
 
-from quant_agent_bridge.client05_cards import render_inspection, render_opportunity, render_overview
-from quant_agent_bridge.client05_interaction import (
-    CapturedMarket,
-    Client05Interaction,
-    overview_binding,
-)
+from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.advisory_types import (
     DELIVERY_LABEL_VERIFIED,
     PROVIDER_USAGE_MINIMUMS,
@@ -45,11 +40,20 @@ from quant_agent_bridge.advisory_types import (
     valid_provider_usage,
 )
 from quant_agent_bridge.advisory_v3 import _make_advisory_v2, _source_references
-from quant_agent_bridge.facade import BridgeError
+from quant_agent_bridge.client05_interaction import (
+    CapturedMarket,
+    Client05Interaction,
+)
+from quant_agent_bridge.feishu_environment import overview_binding
 from quant_agent_bridge.feishu_payload import interactive_request, request_bytes, tagged_objects
 from quant_agent_bridge.feishu_sender import FeishuConfig, FeishuSender
 from quant_agent_bridge.hermes_adapter import HOME_CHAT
-from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
+from quant_agent_bridge.v6_cards import (
+    render_inspection,
+    render_opportunity,
+    render_overview,
+)
+from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
 from quant_core.model import DEFAULT_POLICY, encode
 from quant_core.monitoring_contracts import LockedAccountContextProvider
 from quant_transport.routes import SourceBlocked
@@ -337,12 +341,12 @@ def test_radar_renderer_config_and_ingress_are_separate():
     assert bridge._native_radar_enabled(config)
     rendered = render_opportunity(view, card)
     kwargs = {
-        "view": view, "revision": 1, "config": config, "review_audience": "ou_fixture",
+        "revision": 1, "config": config, "review_audience": "ou_fixture",
         "review_signing_key": SIGNING_KEY, "include_trade_actions": False, "trade_mode": "DISABLED", "now_ms": NOW,
     }
-    assert bridge._attach_unified_buttons(rendered, card, **kwargs) == (rendered, False, False)
+    assert bridge._render_candidate(view, card, **kwargs) == (rendered, False, False)
     bound = FeishuSender(None, client05_audience=SENDER, client05_signing_key=SIGNING_KEY)
-    native, attached, trade = bound._attach_unified_buttons(rendered, card, **kwargs)
+    native, attached, trade = bound._render_candidate(view, card, **kwargs)
     assert attached and not trade and set(_buttons(native)) == {"track", "fast", "skip_menu", "deep"}
 
 
@@ -381,14 +385,10 @@ def test_real_radar_sender_paths_use_the_same_pinned_config(private_state, monke
         deadline_ms=summary.tick_ms + 120_000, **bind,
     )["status"] == "SENT"
     candidate, overview = (json.loads(body["content"]) for body in offline_feishu)
-    if flags.get("native_radar_cards"):
-        for body, rendered in zip(offline_feishu, (candidate, overview), strict=True):
-            _assert_budget(rendered)
-            assert len(request_bytes(body)) <= 28_000 and not _buttons(rendered)
-            assert body["uuid"].startswith(("qv080-", "qv13s-"))
-    else:
-        assert "config" in candidate and "style" not in overview.get("config", {})
-        assert not any(node.get("type") == "callback" for node in _payloads(candidate))
+    for body, rendered in zip(offline_feishu, (candidate, overview), strict=True):
+        _assert_budget(rendered)
+        assert len(request_bytes(body)) <= 28_000 and not _buttons(rendered)
+        assert body["uuid"].startswith(("qv080-", "qv13s-"))
 
 
 @pytest.mark.parametrize(("flags", "native"), [
@@ -437,7 +437,7 @@ def test_guardian_main_uses_separate_config_and_sanitized_critical(
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_radar_v2_bridge_cli_reads_renderer_flag(private_state, monkeypatch, capsys, offline_feishu, enabled):
+def test_radar_v2_bridge_cli_always_renders_native(private_state, monkeypatch, capsys, offline_feishu, enabled):
     from quant_agent_bridge import cli
 
     path = config_file(private_state, receive_id=HOME_CHAT, native_radar_cards=enabled)
@@ -454,5 +454,5 @@ def test_radar_v2_bridge_cli_reads_renderer_flag(private_state, monkeypatch, cap
     assert result == 0 and json.loads(capsys.readouterr().out)["status"] == "SENT"
     body, = offline_feishu
     card = json.loads(body["content"])
-    assert (card.get("schema") == "2.0") is enabled
+    assert card["schema"] == "2.0"
     assert not _buttons(card)

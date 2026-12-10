@@ -3,7 +3,7 @@
 from decimal import Decimal, localcontext
 from itertools import pairwise
 
-from .unified_opportunity_view import _parse_decimal
+from .v6_ui import _parse_decimal
 
 _COLORS = {"risk": "#CB4B58", "reward": "#258553", "neutral": "#778392", "mark": "#477EC4"}
 _PRICE_SOURCES = {"MARK_PRICE": "标记价", "QUOTE_MID": "报价中值", "QUOTE_BID": "买一报价"}
