@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 from pathlib import Path
 from unicodedata import normalize
 
@@ -18,15 +19,15 @@ from .event_advisory import (
     _QUALIFICATION_PROMOTION_RE,
     _SECRET_MARKER,
     DELIVERY_LABEL_VERIFIED,
-    UNKNOWN_MODEL,
     BackendReply,
     NumericReferenceV2,
     _make_advisory_v2,
     _source_references,
     build_authoritative_numbers,
     build_causal_advisory_context,
+    estimate_tokens,
+    valid_model,
     valid_provider_usage,
-    visible_reply_within_budget,
 )
 from .facade import card_evidence
 from .mtf_regime_view import build_mtf_regime_view
@@ -34,9 +35,9 @@ from .review_privacy import redact_untrusted_text
 
 REQUEST = "QUANT_AI_ADVISORY_V3_REQUEST"
 RESPONSE = "QUANT_AI_ADVISORY_V3"
-SKILL_VERSION = "3.0.0"
+SKILL_VERSION = "3.0.1"
 KNOWLEDGE_VERSION = "2026-12-09.1"
-POLICY_VERSION = "3.0.0"
+POLICY_VERSION = "3.0.1"
 STATES = {"NO_SETUP", "WATCH", "EXECUTABLE", "INVALID", "SOURCE_BLOCKED"}
 SCOPES = {"MARKET", "INSPECTION", "CANDIDATE"}
 CLASSES = {"DIRECT", "CERTIFIED_DERIVED", "PROXY", "KNOWLEDGE", "UNAVAILABLE"}
@@ -44,10 +45,14 @@ LIMITS = {"MARKET": (100, 240), "INSPECTION": (90, 240), "NO_SETUP": (60, 120),
           "WATCH": (80, 180), "EXECUTABLE": (100, 240), "STRONG": (100, 500),
           "INVALID": (50, 80), "SOURCE_BLOCKED": (40, 60)}
 TIER_LIMITS = {"FAST": (4096, 512, 45000), "STRONG": (8192, 1024, 60000)}
+# Historical completed payloads measured up to 542 envelope tokens; visible-copy
+# budgets remain unchanged and are enforced independently below.
+JSON_ENVELOPE_LIMITS = {"FAST": 640, "STRONG": 768}
 CLAIMS = ("thesis", "supporting_evidence", "contradictory_evidence",
           "conditional_scenarios", "watch_conditions", "limitations")
 BINDINGS = ("request_id", "snapshot_id", "scope", "core_status", "tier",
-            "skill_version", "knowledge_version", "policy_version", "evidence_digest")
+            "skill_version", "skill_sha256", "publication_generation",
+            "knowledge_version", "policy_version", "evidence_digest")
 KNOWLEDGE = (
     ("B2", ("Frozen B2 trend pullback / early continuation; engineering baseline only. "
             "Daily background and four-hour regime constrain hourly setup; closed trigger and current quote determine actionability.")),
@@ -159,13 +164,31 @@ def closed_bar_behavior(bars, history):
 def _status(row):
     return row.disposition if row.disposition in STATES else "SOURCE_BLOCKED"
 
-def build_bundle(captured, *, scope, snapshot_id, tier, symbol=None, event=None, card=None, context=None):
+def build_bundle(captured, *, scope, snapshot_id, tier, symbol=None, event=None, card=None, context=None,
+                 skill_sha256=None):
     """Only allowlisted, prevalidated public projections; no account or journal payload."""
     view = captured.view
     _require(scope in SCOPES and tier in {"ZERO", *TIER_LIMITS}, "SCOPE")
     _require(isinstance(snapshot_id, str) and _SHA.fullmatch(snapshot_id), "SNAPSHOT")
     _require(view.evidence_lane == "GENUINE" and isinstance(view.source_publication_sha256, str)
              and _SHA.fullmatch(view.source_publication_sha256) and type(view.as_of_ms) is int, "PUBLICATION")
+    manifest = getattr(captured, "publication_manifest", None)
+    expected_symbols = manifest.get("expected_symbols") if type(manifest) is dict else None
+    completed_symbols = manifest.get("completed_symbols") if type(manifest) is dict else None
+    generation = manifest.get("generation_id") if type(manifest) is dict else None
+    _require(type(manifest) is dict and manifest.get("status") == "READY"
+             and type(expected_symbols) is list and expected_symbols == completed_symbols
+             and set(expected_symbols) == {row.symbol for row in view.rows}
+             and all(row.valid_fact for row in view.rows)
+             and manifest.get("card_ids") == {row.symbol: row.card_id for row in view.rows}
+             and type(generation) is str and _SHA.fullmatch(generation)
+             and type(manifest.get("bar_cutoff_venue_ms")) is int
+             and manifest.get("source_publication_sha256") == view.source_publication_sha256
+             and manifest.get("source_scan_id") == view.source_scan_id
+             and manifest.get("source_published_venue_ms") == view.as_of_ms, "PUBLICATION_INCOMPLETE")
+    if skill_sha256 is None:
+        skill_sha256 = load_skill(Path(__file__).resolve().parents[2] / "hermes_assets/skills/quant-advisory")[1]
+    _require(type(skill_sha256) is str and _SHA.fullmatch(skill_sha256), "SKILL_SHA256")
     rows = list(view.rows) if scope == "MARKET" else [r for r in view.rows if r.symbol == symbol]
     _require(bool(rows) and (scope == "MARKET" or len(rows) == 1), "SYMBOL")
     if scope == "MARKET":
@@ -183,8 +206,9 @@ def build_bundle(captured, *, scope, snapshot_id, tier, symbol=None, event=None,
             _require(c is not None and c["card_id"] == row.card_id and card_evidence(c) == "GENUINE", "CARD")
             receipt = c.get("evaluation_receipt") or {}
             _require((receipt.get("source_publication_sha256"), receipt.get("source_scan_id"),
-                      receipt.get("source_published_venue_ms")) ==
-                     (view.source_publication_sha256, view.source_scan_id, view.as_of_ms), "MIXED_PUBLICATION")
+                      receipt.get("bar_cutoff_venue_ms"), receipt.get("source_published_venue_ms")) ==
+                     (view.source_publication_sha256, view.source_scan_id,
+                      manifest["bar_cutoff_venue_ms"], view.as_of_ms), "MIXED_PUBLICATION")
         b.add(p+"state", "CERTIFIED_DERIVED", _status(row))
         if not row.valid_fact:
             b.add(p+"coverage", "UNAVAILABLE", None)
@@ -251,7 +275,9 @@ def build_bundle(captured, *, scope, snapshot_id, tier, symbol=None, event=None,
         "schema": REQUEST, "snapshot_id": snapshot_id, "scope": scope, "core_status": status, "tier": tier,
         "as_of_ms": view.as_of_ms, "publication": view.source_publication_sha256, "scan": view.source_scan_id,
         "symbols": [r.symbol for r in rows], "evidence": b.evidence, "numeric_dictionary": b.numbers,
-        "skill_version": SKILL_VERSION, "knowledge_version": KNOWLEDGE_VERSION, "policy_version": POLICY_VERSION,
+        "skill_version": SKILL_VERSION, "skill_sha256": skill_sha256,
+        "publication_generation": generation,
+        "knowledge_version": KNOWLEDGE_VERSION, "policy_version": POLICY_VERSION,
         "analytical_eligible": status not in {"INVALID", "SOURCE_BLOCKED"},
         "market_execution_eligible": scope != "MARKET" and status == "EXECUTABLE",
         "execution_eligible": False, "event_id": event.event_id if event else None,
@@ -270,12 +296,72 @@ def limits(body):
            "INSPECTION" if body["scope"] == "INSPECTION" and body["core_status"] != "NO_SETUP" else body["core_status"])
     return LIMITS[key]
 
+def measure_visible_output(payload):
+    """Measure model-authored claim text separately from JSON envelope bytes."""
+    if type(payload) is not bytes or not payload or len(payload) > 16_384:
+        return None
+    try:
+        result = parse_strict_json(payload)
+        if type(result) is not dict:
+            return None
+        texts = []
+        for field in CLAIMS:
+            claims = [result.get(field)] if field == "thesis" else result.get(field)
+            if type(claims) is not list:
+                return None
+            for claim in claims:
+                if type(claim) is not dict or type(claim.get("text")) is not str:
+                    return None
+                texts.append(claim["text"])
+        visible = "\n".join(texts)
+        visible_tokens = estimate_tokens(visible)
+        return {
+            "visible_output_tokens": visible_tokens,
+            "visible_output_chars": sum(len(text) for text in texts),
+            "envelope_output_tokens": max(0, estimate_tokens(payload) - visible_tokens),
+            "envelope_output_chars": max(0, len(payload.decode("utf-8")) - sum(len(text) for text in texts)),
+        }
+    except (UnicodeDecodeError, ValueError, TypeError):
+        return None
+
+
 def verify(reply, bundle, *, model, maximum, now_ms):
     body = bundle.body
     _require(body["tier"] in TIER_LIMITS, "ZERO_CALL")
-    _require(type(reply) is BackendReply and type(reply.output) is bytes and 0 < len(reply.output) <= 16384
-             and reply.model_executed in (None, model, UNKNOWN_MODEL) and valid_provider_usage(reply)
-             and visible_reply_within_budget(reply, maximum), "REPLY")
+    _require(type(reply) is BackendReply and type(reply.output) is bytes
+             and 0 < len(reply.output) <= 16_384 and valid_provider_usage(reply), "REPLY")
+    _require(reply.identity_verified is True
+             and type(reply.identity_verification_reason) is str and bool(reply.identity_verification_reason)
+             and type(reply.execution_provenance) is str and bool(reply.execution_provenance)
+             and type(reply.provider_requested) is str and bool(reply.provider_requested)
+             and reply.provider_executed == reply.provider_requested
+             and reply.model_requested == model and reply.model_executed == model
+             and valid_model(reply.model_executed)
+             and reply.skill_sha256 == body["skill_sha256"], "PROVIDER_MODEL_UNATTESTED")
+    _require(reply.isolation_verified is True, "EXECUTION_ISOLATION_UNVERIFIED")
+    if reply.execution_provenance == "FIXTURE":
+        _require(reply.identity_verification_reason == "FIXTURE_IDENTITY"
+                 and reply.provider_requested == "fixture" and model.startswith("fixture"),
+                 "PROVIDER_MODEL_UNATTESTED")
+    else:
+        _require(reply.execution_provenance == "HERMES_RUNS_EVENTS_AND_STATE_DB_SCHEMA_35"
+                 and reply.input_tokens_scope == "HERMES_SESSION"
+                 and reply.output_tokens_scope == "HERMES_SESSION"
+                 and type(reply.run_id) is str and reply.run_id.startswith("run_")
+                 and type(reply.physical_session_id) is str and reply.physical_session_id == reply.run_id
+                 and type(reply.events_sha256) is str and _SHA.fullmatch(reply.events_sha256)
+                 and reply.tool_call_count == 0 and reply.approval_event_count == 0,
+                 "EXECUTION_ISOLATION_UNVERIFIED")
+        _require(reply.auxiliary_accounting_status == "FINAL", "AUXILIARY_ACCOUNTING_UNATTESTED")
+    measured = measure_visible_output(reply.output)
+    _require(measured is not None, "OUTPUT_JSON")
+    _require(reply.visible_output_tokens in (None, measured["visible_output_tokens"])
+             and reply.visible_output_chars in (None, measured["visible_output_chars"])
+             and reply.envelope_output_tokens in (None, measured["envelope_output_tokens"])
+             and reply.envelope_output_chars in (None, measured["envelope_output_chars"]), "OUTPUT_METRICS_MISMATCH")
+    _require(measured["visible_output_tokens"] <= maximum, "VISIBLE_TOKEN_LIMIT")
+    _require(measured["envelope_output_tokens"] <= JSON_ENVELOPE_LIMITS[body["tier"]],
+             "JSON_ENVELOPE_TOKEN_LIMIT")
     result = parse_strict_json(reply.output)
     _require(type(result) is dict and set(result) == {"schema", *BINDINGS, *CLAIMS, "numeric_refs"}
              and result["schema"] == RESPONSE and all(result[k] == body[k] for k in BINDINGS), "BINDING")
@@ -310,11 +396,19 @@ def verify(reply, bundle, *, model, maximum, now_ms):
     refs = result["numeric_refs"]
     _require(type(refs) is list and all(type(r) is str and r in body["numeric_dictionary"] and r in used for r in refs)
              and len(set(refs)) == len(refs), "NUMERIC_REF")
-    rendered_numbers = [r + "=" + body["numeric_dictionary"][r] for r in refs]
+    rendered_numbers = [body["numeric_dictionary"][r] for r in refs]
     _require(sum(map(len, texts)) + sum(map(len, rendered_numbers)) <= total, "VISIBLE_LIMIT")
     _require(type(now_ms) is int and now_ms >= body["as_of_ms"], "CLOCK")
     return result | {"verified_ms": now_ms, "model_requested": model,
-                     "model_executed": reply.model_executed or UNKNOWN_MODEL,
+                     "model_executed": reply.model_executed,
+                     "provider_requested": reply.provider_requested,
+                     "provider_executed": reply.provider_executed,
+                     "physical_session_id": reply.physical_session_id,
+                     "execution_provenance": reply.execution_provenance,
+                     "identity_verified": reply.identity_verified,
+                     "identity_verification_reason": reply.identity_verification_reason,
+                     "isolation_verified": reply.isolation_verified,
+                     "skill_sha256": reply.skill_sha256,
                      "numbers": {r: body["numeric_dictionary"][r] for r in refs}}
 
 def review_lines(result):
@@ -350,15 +444,17 @@ def stored_candidate(result):
     return result["candidate_v2"] if result.get("schema") == RESPONSE else result
 
 def load_skill(directory):
-    """Explicit deployment asset, pinned by content in the Runs request."""
+    """Return the actual SHA-256 of the loaded SKILL.md bytes for request binding."""
     path = Path(directory)
-    skill = (path / "SKILL.md").read_text(encoding="utf-8")
+    skill_bytes = (path / "SKILL.md").read_bytes()
+    skill = skill_bytes.decode("utf-8")
     contract = parse_strict_json((path / "references/contract.json").read_bytes())
     _require(contract.get("skill_version") == SKILL_VERSION and contract.get("schema") == RESPONSE,
              "SKILL_VERSION")
-    _require(len(skill.encode()) <= 8192, "SKILL_SIZE")
+    _require(len(skill_bytes) <= 8192, "SKILL_SIZE")
     references = [(p.name, p.read_text(encoding="utf-8")) for p in sorted((path / "references").glob("*.md"))]
-    return skill, digest([skill, contract, references])
+    _require(references and any(name == "output-contract.md" for name, _ in references), "SKILL_REFERENCES")
+    return skill, sha256(skill_bytes).hexdigest()
 
 
 @dataclass(frozen=True)

@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, suppress
-from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
 import hashlib
-import importlib.util
 import hmac
+import importlib.util
 import json
 import os
-from pathlib import Path
 import re
 import sqlite3
 import stat
@@ -19,7 +15,12 @@ import subprocess
 import sys
 import sysconfig
 import time
+from contextlib import contextmanager, suppress
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Callable, Sequence
+
 
 def load_sibling(name):
     """Load a peer script from the pinned deployment directory under Python -I."""
@@ -1715,7 +1716,12 @@ def _cycle_telemetry(root, state, tick, now, result):
     from quant_core.admission import read_store
     from quant_core.collection_planner import FULL_FALLBACK
     from quant_core.monitoring_contracts import utc_timestamp
-    from quant_core.runtime_telemetry import CycleTelemetry, RuntimeTelemetry, delivery_counts, mem_available_mib
+    from quant_core.runtime_telemetry import (
+        CycleTelemetry,
+        RuntimeTelemetry,
+        delivery_counts,
+        mem_available_mib,
+    )
 
     since = int(now().timestamp() * 1000)
     started = time.monotonic_ns()
@@ -1782,12 +1788,16 @@ def _run_v2(
     from quant_agent_bridge.candidate_events import scan_candidate_events
     from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
     from quant_agent_bridge.proactive_analysis import delivery_selection, enqueue_scan, plan_scan
-    from quant_core.event_bus import EventBus, EventBusPolicy
-    from quant_core.radar_snapshot import prune_card_context
-    from quant_transport.routes import SYMBOLS
-    from quant_core.cli import private_state, read_s9_product_activation, s9_market_publication, scan_lock
+    from quant_core.cli import (
+        private_state,
+        read_s9_product_activation,
+        s9_market_publication,
+        scan_lock,
+    )
     from quant_core.collector import GENUINE
+    from quant_core.event_bus import EventBus, EventBusPolicy
     from quant_core.radar_runtime import active_symbols, radar_state_path
+    from quant_core.radar_snapshot import prune_card_context
     from quant_core.reader import CoreJournalReader
     from quant_core.strategy_journal_v2 import (
         TERMINAL_COMPLETED_CYCLE_STATUSES,
@@ -1797,6 +1807,7 @@ def _run_v2(
     from quant_transport.budget import boot_id
     from quant_transport.clock import Sample, SystemClock
     from quant_transport.layer2 import Layer2Policy
+    from quant_transport.routes import SYMBOLS
 
     policy = load_sibling("cadence_policy")
     now_fn = clock if clock else lambda: now if now is not None else datetime.now(timezone.utc)
@@ -1996,6 +2007,29 @@ def _run_v2(
                ) or len({card["symbol"] for card in cards}) != len(cards):
             return result | {"scan": "JOURNAL_BINDING_FAILED"}
         result.update(scan="PUBLISHED", cards=card_ids, contexts=radar["cards"])
+        # Publish the generation only after the scan has returned its journal-bound
+        # cards. The V3 observer never creates READY from a partly updated journal.
+        if activation is None and not field and cards:
+            from quant_agent_bridge.publication_manifest import (
+                MANIFEST_DB_NAME,
+                PublicationManifestStore,
+            )
+            from quant_transport.routes import DAILY_USE_SYMBOLS
+
+            expected = tuple(universe)
+            if set(expected) == set(DAILY_USE_SYMBOLS):
+                expected = DAILY_USE_SYMBOLS
+            try:
+                manifest = PublicationManifestStore(state_dir / MANIFEST_DB_NAME).publish_cards(
+                    cards, expected_symbols=expected,
+                )
+                result["advisory_publication"] = {
+                    "generation_id": manifest["generation_id"], "status": manifest["status"],
+                    "expected_symbols": manifest["expected_symbols"],
+                    "completed_symbols": manifest["completed_symbols"],
+                }
+            except (OSError, ValueError, KeyError, sqlite3.Error):
+                result["advisory_publication"] = {"status": "PUBLICATION_INCOMPLETE"}
         if reported_errors:
             result["symbol_errors"] = reported_errors
         from quant_core.admission import CausalAdapter
@@ -2120,8 +2154,7 @@ def _run_v2(
         if unified_mode and s9_binding is None:
             from quant_agent_bridge.context_reader import read_card_context
             from quant_agent_bridge.event_advisory import validate_event_advisory_v2
-            from quant_agent_bridge.facade import AgentFacade, positive_timestamp, source_as_of
-            from quant_agent_bridge.feishu_sender import FeishuSender
+            from quant_agent_bridge.facade import positive_timestamp, source_as_of
             from quant_core.model import digest
             from quant_core.monitoring_contracts import utc_milliseconds
 

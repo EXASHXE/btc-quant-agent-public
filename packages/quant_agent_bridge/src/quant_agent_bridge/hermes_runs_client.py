@@ -28,7 +28,9 @@ HERMES_RUNS_CONTRACT_V1 = {
     "session_key": ADVISORY_SESSION,
     "credential_name": "quant-hermes-runs",
     "source_revision": SOURCE_REVISION,
-    "routes": ("POST /v1/runs", "GET /v1/runs/{run_id}", "POST /v1/runs/{run_id}/stop"),
+    "routes": ("POST /v1/runs", "GET /v1/runs/{run_id}",
+               "GET /v1/runs/{run_id}/events", "POST /v1/runs/{run_id}/stop"),
+    "per_request_tool_disable": "NOT_SUPPORTED_BY_SOURCE",
     "live_socket_verification": "NOT_VERIFIED",
     "live_model_calls_authorized": False,
 }
@@ -51,6 +53,12 @@ STATES = frozenset({"queued", "running", "waiting_for_approval", "stopping", "co
                     "cancelled", "interrupted", "unknown"})
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
 ADVISORY_TERMINAL = TERMINAL | {"interrupted"}
+ADVISORY_V2_INSTRUCTIONS = (
+    "Return only the EventAdvisoryV2 JSON requested in the input. Use the supplied public observations "
+    "only. Do not call tools, access memory, or retrieve other context."
+)
+MARKET_REVIEW_INSTRUCTIONS = "Return only the QUANT market-review response JSON. Use only supplied market facts."
+
 STATIC_INSTRUCTIONS = (
     "Interpret the supplied immutable QUANT observations. Return only JSON with thesis, risks, "
     "invalidation and missingness from the approved vocabulary. Do not call tools, access memory, "
@@ -65,6 +73,11 @@ DISPATCH_BLOCKERS = (
 
 class RunsError(ValueError):
     """A bounded protocol error. Carries no raw response or credential."""
+
+    def __init__(self, code, *, metrics=None):
+        super().__init__(code)
+        self.code = code
+        self.metrics = dict(metrics or {})
 
 
 class RetryableStatusError(RunsError):
@@ -129,10 +142,7 @@ def make_advisory_request(prompt, *, provider, model):
         raise RunsError("RUNS_REQUEST_INPUT")
     body = {
         "provider": provider, "model": model,
-        "instructions": (
-            "Return only the EventAdvisoryV2 JSON requested in the input. Use the supplied public observations "
-            "only. Do not call tools, access memory, or retrieve other context."
-        ),
+        "instructions": ADVISORY_V2_INSTRUCTIONS,
         "input": prompt.decode("utf-8"),
     }
     return _run_request(body, "event-advisory-v2", ADVISORY_SESSION)
@@ -267,6 +277,69 @@ class HermesRunsClient:
                 timer.cancel()
             connection.close()
 
+    def events(self, run_id, *, deadline):
+        """Read the terminal run's retained SSE history; no model or provider action."""
+        path = self._run_path(run_id) + "/events"
+        if deadline <= monotonic():
+            raise RunsError("RUNS_EVENTS_DEADLINE")
+        try:
+            token = private_credential(self._directory)
+        except OSError:
+            raise RunsError("RUNS_EVENTS_UNATTESTED") from None
+        wire_deadline = min(deadline, monotonic() + STATUS_TIMEOUT_S)
+        left = wire_deadline - monotonic()
+        if left <= 0:
+            raise RunsError("RUNS_EVENTS_DEADLINE")
+        connection = http.client.HTTPConnection(HOST, self.port, timeout=left)
+        timer = None
+        try:
+            connection.connect()
+            transport_socket = connection.sock
+
+            def end_exchange():
+                with suppress(OSError):
+                    transport_socket.shutdown(socket.SHUT_RDWR)
+
+            timer = Timer(left, end_exchange)
+            timer.daemon = True
+            timer.start()
+            connection.request("GET", path, headers={
+                "Authorization": "Bearer " + token,
+                "Accept": "text/event-stream",
+                "Cache-Control": "no-cache",
+            })
+            with connection.getresponse() as response:
+                content_type = (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if response.status != 200 or content_type != "text/event-stream":
+                    raise RunsError("RUNS_EVENTS_UNATTESTED")
+                raw = response.read(MAX_WIRE_BYTES + 1)
+            if monotonic() >= wire_deadline or len(raw) > MAX_WIRE_BYTES:
+                raise RunsError("RUNS_EVENTS_UNATTESTED")
+            try:
+                text = raw.decode("utf-8").replace("\r\n", "\n")
+            except UnicodeDecodeError:
+                raise RunsError("RUNS_EVENTS_UNATTESTED") from None
+            events = []
+            for frame in text.split("\n\n"):
+                data = "\n".join(line[5:].lstrip() for line in frame.splitlines() if line.startswith("data:"))
+                if not data or data == "[DONE]":
+                    continue
+                record = json_body(data.encode("utf-8"))
+                if type(record) is not dict:
+                    raise RunsError("RUNS_EVENTS_UNATTESTED")
+                events.append(record)
+            if not events:
+                raise RunsError("RUNS_EVENTS_UNATTESTED")
+            return events, sha256(raw).hexdigest()
+        except RunsError:
+            raise
+        except (OSError, http.client.HTTPException, ValueError):
+            raise RunsError("RUNS_EVENTS_UNATTESTED") from None
+        finally:
+            if timer is not None:
+                timer.cancel()
+            connection.close()
+
     def start(self, request, *, deadline):
         body = json_body(request.body)
         claimed = sha256(encode({"body": body, "gateway_session_key": request.session_key}).encode()).hexdigest()
@@ -330,9 +403,12 @@ def _poll_advisory_status(client, run_id, *, deadline, poll_interval_s):
 
 
 def run_advisory_request(client, request, *, provider, model_requested, timeout_ms,
-                         poll_interval_s=POLL_INTERVAL_S):
-    """Admit once, then retry only read-only status checks within the caller's budget."""
-    from .event_advisory import PROVIDER_USAGE_MINIMUMS, BackendReply
+                         poll_interval_s=POLL_INTERVAL_S, skill_sha256=None,
+                         state_db_path="/root/.hermes/state.db", require_execution_evidence=True):
+    """Admit once; verify runtime identity, retained run events and read-only state.db evidence."""
+    from .advisory_v3 import measure_visible_output
+    from .event_advisory import BackendReply
+    from .hermes_state_evidence import HermesStateDBEvidenceReader, HermesStateEvidenceError
 
     if type(timeout_ms) is not int or timeout_ms <= 0:
         raise RunsError("RUNS_WIRE_DEADLINE")
@@ -343,8 +419,6 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
     try:
         status = _poll_advisory_status(client, run_id, deadline=run_deadline, poll_interval_s=poll_interval_s)
     except (RunsError, TimeoutError) as error:
-        # A lost status response can hide a terminal run. Leave time for a
-        # final GET and reserve the rest of the original budget for a stop.
         recovery_deadline = min(deadline - cleanup_s / 2, monotonic() + cleanup_s / 2)
         status = None
         if monotonic() < recovery_deadline:
@@ -360,16 +434,167 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
 
     if status["status"] != "completed":
         raise RunsError("ADVISORY_NATIVE_RUN_FAILED")
-    telemetry = normalized_telemetry(status)
     output = status.get("output")
-    if (type(output) is not str or telemetry["provider"] not in (None, provider)
-            or telemetry["model"] not in (None, model_requested)):
+    if type(output) is not str:
         raise RunsError("ADVISORY_NATIVE_OUTPUT_UNCONFIRMED")
-    # Pass recognized counters to the advisory verifier before normalization
-    # can make a malformed counter indistinguishable from an absent one.
-    usage = status.get("usage")
-    counters = {field: usage.get(field) for field in PROVIDER_USAGE_MINIMUMS} if type(usage) is dict else {}
-    return BackendReply(output.encode("utf-8"), telemetry["model"], output_tokens_scope="HERMES_SESSION", **counters)
+    telemetry = normalized_telemetry(status)
+    if not require_execution_evidence:
+        # Legacy V2/market-review contracts predate the V3 evidence gate.
+        # Preserve their existing wire semantics, with explicit session counter scopes.
+        from .event_advisory import PROVIDER_USAGE_MINIMUMS
+        if (telemetry["provider"] not in (None, provider)
+                or telemetry["model"] not in (None, model_requested)):
+            raise RunsError("ADVISORY_NATIVE_OUTPUT_UNCONFIRMED")
+        usage = status.get("usage")
+        counters = {field: usage.get(field) for field in PROVIDER_USAGE_MINIMUMS} if type(usage) is dict else {}
+        return BackendReply(output.encode("utf-8"), telemetry["model"],
+                            input_tokens_scope="HERMES_SESSION", output_tokens_scope="HERMES_SESSION",
+                            **counters)
+    session_id = telemetry["physical_session_id"]
+    events = None
+    events_sha256 = None
+    runtime_provider = telemetry["provider"]
+    runtime_model = telemetry["model"]
+    reader = HermesStateDBEvidenceReader(state_db_path)
+    runtime = status.get("runtime")
+    if (runtime is not None and type(runtime) is not dict) or (
+        type(runtime) is dict and any(runtime.get(key) not in (None, "") and _id(runtime[key]) is None
+                                      for key in ("provider", "model"))
+    ):
+        raise RunsError("PROVIDER_MODEL_UNATTESTED", metrics={
+            "run_id": run_id, "physical_session_id": session_id,
+            "provider_requested": provider, "model_requested": model_requested,
+            "identity_verified": False, "identity_verification_reason": "RUNTIME_IDENTITY_INVALID",
+            "isolation_verified": False, "run_status": "completed",
+        })
+    try:
+        events, events_sha256 = client.events(run_id, deadline=deadline)
+        while True:
+            evidence = reader.verify_execution(
+                run_id=run_id,
+                session_id=session_id,
+                run_created_at=status.get("created_at"),
+                run_updated_at=status.get("updated_at"),
+                runtime_provider=runtime_provider,
+                runtime_model=runtime_model,
+                events=events,
+            )
+            # Hermes launches title upgrades on a separate thread. Its llm title
+            # is persisted after accounting; a terminal main run alone is not
+            # proof that the final auxiliary bill has arrived.
+            if evidence["auxiliary_accounting_status"] == "FINAL":
+                break
+            remaining = deadline - monotonic()
+            if remaining <= 0.05:
+                raise HermesStateEvidenceError("AUXILIARY_ACCOUNTING_UNATTESTED", evidence)
+            sleep(min(0.05, remaining))
+    except HermesStateEvidenceError as error:
+        identity_verified = error.metrics.get("identity_verified", False) is True
+        identity_reason = error.metrics.get("identity_verification_reason")
+        if not identity_verified:
+            identity_reason = error.reason
+        detail = error.metrics | {
+            "run_id": run_id,
+            "physical_session_id": session_id,
+            "provider_requested": provider,
+            "model_requested": model_requested,
+            "execution_provenance": "HERMES_RUNS_AND_STATE_DB",
+            "identity_verified": identity_verified,
+            "identity_verification_reason": identity_reason,
+            "isolation_verified": error.metrics.get("isolation_verified", False),
+            "isolation_verification_reason": error.reason,
+            "events_sha256": events_sha256,
+            "run_status": "completed",
+        }
+        code = ("PROVIDER_MODEL_UNATTESTED" if not identity_verified
+                else "TOOL_CALLS_PRESENT" if error.reason == "TOOL_CALLS_PRESENT"
+                else "APPROVAL_INTERVENED" if error.reason == "APPROVAL_INTERVENED"
+                else "AUXILIARY_ACCOUNTING_UNATTESTED" if error.reason == "AUXILIARY_ACCOUNTING_UNATTESTED"
+                else "EXECUTION_ISOLATION_UNVERIFIED")
+        raise RunsError(code, metrics=detail) from None
+    except RunsError:
+        # A missing/truncated SSE history is an isolation failure, not proof of
+        # a provider identity failure. Reconcile state.db separately to classify it.
+        try:
+            identity = reader.read_session_usage(
+                run_id=run_id, session_id=session_id,
+                run_created_at=status.get("created_at"), run_updated_at=status.get("updated_at"),
+                runtime_provider=runtime_provider, runtime_model=runtime_model,
+            )
+        except HermesStateEvidenceError as error:
+            detail = error.metrics | {
+                "run_id": run_id, "physical_session_id": session_id,
+                "provider_requested": provider, "model_requested": model_requested,
+                "identity_verified": False, "identity_verification_reason": error.reason,
+                "execution_provenance": "HERMES_STATE_DB", "isolation_verified": False,
+            }
+            raise RunsError("PROVIDER_MODEL_UNATTESTED", metrics=detail) from None
+        detail = identity | {
+            "run_id": run_id, "provider_requested": provider, "model_requested": model_requested,
+            "identity_verified": True,
+            "isolation_verified": False,
+            "isolation_verification_reason": "RUN_EVENTS_UNATTESTED",
+        }
+        raise RunsError("EXECUTION_ISOLATION_UNVERIFIED", metrics=detail) from None
+
+    if evidence["provider_executed"] != provider or evidence["model_executed"] != model_requested:
+        detail = evidence | {
+            "provider_requested": provider,
+            "model_requested": model_requested,
+            "identity_verified": False,
+            "identity_verification_reason": "REQUESTED_EXECUTED_IDENTITY_MISMATCH",
+            "isolation_verified": False,
+            "isolation_verification_reason": "REQUESTED_EXECUTED_IDENTITY_MISMATCH",
+            "events_sha256": events_sha256,
+        }
+        raise RunsError("PROVIDER_MODEL_UNATTESTED", metrics=detail)
+
+    visible = measure_visible_output(output.encode("utf-8"))
+    visible = visible or {}
+    return BackendReply(
+        output=output.encode("utf-8"),
+        model_executed=evidence["model_executed"],
+        input_tokens=evidence["input_tokens"],
+        output_tokens=evidence["output_tokens"],
+        input_tokens_scope="HERMES_SESSION",
+        output_tokens_scope="HERMES_SESSION",
+        visible_output_tokens=visible.get("visible_output_tokens"),
+        visible_output_chars=visible.get("visible_output_chars"),
+        envelope_output_tokens=visible.get("envelope_output_tokens"),
+        envelope_output_chars=visible.get("envelope_output_chars"),
+        reasoning_tokens=evidence["main_usage"].get("reasoning_tokens", 0)
+            + sum(item.get("reasoning_tokens", 0) for item in evidence["auxiliary_usage"].values()),
+        total_tokens=evidence["total_tokens"],
+        cache_read_tokens=evidence["main_usage"].get("cache_read_tokens", 0)
+            + sum(item.get("cache_read_tokens", 0) for item in evidence["auxiliary_usage"].values()),
+        cache_write_tokens=evidence["main_usage"].get("cache_write_tokens", 0)
+            + sum(item.get("cache_write_tokens", 0) for item in evidence["auxiliary_usage"].values()),
+        provider_requested=provider,
+        model_requested=model_requested,
+        provider_executed=evidence["provider_executed"],
+        physical_session_id=evidence["physical_session_id"],
+        execution_provenance=evidence["execution_provenance"],
+        identity_verified=evidence["identity_verified"],
+        identity_verification_reason=evidence["identity_verification_reason"],
+        isolation_verified=evidence["isolation_verified"],
+        run_id=run_id,
+        skill_sha256=skill_sha256,
+        tool_call_count=evidence["tool_call_count"],
+        approval_event_count=evidence["approval_event_count"],
+        events_sha256=events_sha256,
+        main_usage=evidence["main_usage"],
+        auxiliary_usage=evidence["auxiliary_usage"],
+        main_api_call_count=evidence["main_api_call_count"],
+        auxiliary_api_call_count=evidence["auxiliary_api_call_count"],
+        auxiliary_input_tokens=evidence["auxiliary_input_tokens"],
+        auxiliary_output_tokens=evidence["auxiliary_output_tokens"],
+        estimated_total_cost_usd=evidence["estimated_total_cost_usd"],
+        actual_total_cost_usd=evidence["actual_total_cost_usd"],
+        total_cost_usd=evidence["total_cost_usd"],
+        total_cost_basis=evidence["total_cost_basis"],
+        auxiliary_accounting_status=evidence["auxiliary_accounting_status"],
+        usage_observed_at=evidence["usage_observed_at"],
+    )
 
 
 def hermes_loopback_advisory_backend(
@@ -400,7 +625,7 @@ def hermes_loopback_advisory_backend(
     client = HermesRunsClient(credentials_directory, port=port) if credentials_directory is not None else None
 
     def invoke(prompt, *, model_requested, max_input_tokens, max_output_tokens, timeout_ms):
-        if client is None or type(prompt) is not bytes or len(prompt) > max_input_tokens:
+        if client is None or type(prompt) is not bytes or estimate_tokens(prompt) + estimate_tokens(ADVISORY_V2_INSTRUCTIONS) > max_input_tokens:
             raise RunsError("ADVISORY_NATIVE_HOST_UNAVAILABLE")
         if type(timeout_ms) is not int or timeout_ms <= 0:
             raise RunsError("RUNS_WIRE_DEADLINE")
@@ -414,8 +639,12 @@ def hermes_loopback_advisory_backend(
         return run_advisory_request(
             client, request, provider=provider, model_requested=model_requested,
             timeout_ms=timeout_ms, poll_interval_s=poll_interval_s,
+            require_execution_evidence=False,
         )
 
+    from .event_advisory import estimate_tokens
+    invoke.input_overhead = estimate_tokens(ADVISORY_V2_INSTRUCTIONS)
+    invoke.provider = provider
     return NativeHermesAdvisoryBackend(invoke, public_only=public_only)
 
 
@@ -430,19 +659,22 @@ def hermes_market_review_backend(credentials_directory, provider, *, port=None, 
 
         if not isinstance(model_requested, str) or not IDENTITY.fullmatch(model_requested):
             raise RunsError("RUNS_REQUEST_MODEL")
-        if type(prompt) is not bytes or estimate_tokens(prompt) > max_input_tokens:
+        if type(prompt) is not bytes or estimate_tokens(prompt) + estimate_tokens(MARKET_REVIEW_INSTRUCTIONS) > max_input_tokens:
             raise RunsError("RUNS_REQUEST_INPUT")
         body = {
             "provider": provider, "model": model_requested,
-            "instructions": "Return only the QUANT market-review response JSON. Use only supplied market facts.",
+            "instructions": MARKET_REVIEW_INSTRUCTIONS,
             "input": prompt.decode("utf-8"),
         }
         request = _run_request(body, "market-review-v1", MARKET_REVIEW_SESSION)
         return run_advisory_request(
             client, request, provider=provider, model_requested=model_requested, timeout_ms=timeout_ms,
-            poll_interval_s=poll_interval_s,
+            poll_interval_s=poll_interval_s, require_execution_evidence=False,
         )
 
+    from .event_advisory import estimate_tokens
+    invoke.input_overhead = estimate_tokens(MARKET_REVIEW_INSTRUCTIONS)
+    invoke.provider = provider
     return invoke
 
 
@@ -454,18 +686,20 @@ def hermes_v3_backend(credentials_directory, provider, *, skill_directory, port=
 
     if not isinstance(provider, str) or not IDENTITY.fullmatch(provider):
         raise RunsError("RUNS_REQUEST_MODEL")
-    skill, skill_digest = load_skill(skill_directory)
+    skill, skill_sha256 = load_skill(skill_directory)
     client = HermesRunsClient(credentials_directory, port=port)
 
     instructions = (
         "Use only the supplied public-market evidence. No tools, memory, external retrieval or trades. "
-        "Output exactly the requested JSON.\nSkill digest: " + skill_digest + "\n" + skill
+        "Output exactly the requested JSON. Do not invoke tools or request approvals.\n"
+        "Skill SHA-256: " + skill_sha256 + "\n" + skill
     )
 
     def invoke(prompt, *, model_requested, max_input_tokens, max_output_tokens, timeout_ms):
         parsed = json_body(prompt)
         if (type(parsed) is not dict or parsed.get("schema") != REQUEST
-                or parsed.get("skill_version") != SKILL_VERSION or parsed.get("tier") not in TIER_LIMITS
+                or parsed.get("skill_version") != SKILL_VERSION or parsed.get("skill_sha256") != skill_sha256
+                or parsed.get("tier") not in TIER_LIMITS
                 or not isinstance(parsed.get("request_id"), str) or not SHA.fullmatch(parsed["request_id"])
                 or not isinstance(model_requested, str) or not IDENTITY.fullmatch(model_requested)):
             raise RunsError("ADVISORY_V3_NATIVE_BINDING")
@@ -473,11 +707,17 @@ def hermes_v3_backend(credentials_directory, provider, *, skill_directory, port=
             raise RunsError("ADVISORY_V3_NATIVE_INPUT_BUDGET")
         body = {"provider": provider, "model": model_requested, "instructions": instructions,
                 "input": prompt.decode("utf-8")}
-        request = _run_request(body, "advisory-v3", "quant:advisory:v3:" + parsed["request_id"])
+        # The Session Key binds the full request body (including the loaded Skill SHA).
+        # Same body => same key/idempotent replay; any changed input/Skill => new physical session.
+        session_fingerprint = sha256(encode(body).encode("utf-8")).hexdigest()
+        session_key = "quant:advisory:v3:" + session_fingerprint
+        request = _run_request(body, "advisory-v3", session_key)
         return run_advisory_request(client, request, provider=provider, model_requested=model_requested,
-                                    timeout_ms=timeout_ms, poll_interval_s=poll_interval_s)
+                                    timeout_ms=timeout_ms, poll_interval_s=poll_interval_s,
+                                    skill_sha256=skill_sha256)
 
     invoke.input_overhead = estimate_tokens(instructions)
-    invoke.skill_digest = skill_digest
+    invoke.skill_sha256 = skill_sha256
+    invoke.skill_digest = skill_sha256
     invoke.provider = provider
     return invoke

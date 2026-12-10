@@ -85,6 +85,11 @@ from .outbox import (
     SummaryDeliveryOutbox,
 )
 from .public_history import read_projected_bars
+from .publication_manifest import (
+    MANIFEST_DB_NAME,
+    PublicationManifestError,
+    PublicationManifestStore,
+)
 from .review_privacy import stable_id
 from .risk_center import (
     build_risk_center_view,
@@ -121,6 +126,7 @@ class CapturedMarket:
     history_by_symbol: dict[str, ClosedPriceHistory] = field(default_factory=dict)
     history_frames_by_symbol: dict[str, dict[str, ClosedPriceHistory]] = field(default_factory=dict)
     volume_by_symbol: dict = field(default_factory=dict)
+    publication_manifest: dict | None = None
 
 
 class MarketSnapshotCache:
@@ -159,11 +165,14 @@ def capture_latest(interaction):
     source = max(candidates, key=lambda c: (c["evaluation_receipt"]["source_published_venue_ms"],
                                             c["evaluation_receipt"].get("source_scan_id", 0)))
     receipt = source["evaluation_receipt"]
-    rows = {
-        card["symbol"]: card for card in candidates
+    matching_cards = [
+        card for card in candidates
         if all(card["evaluation_receipt"].get(key) == receipt.get(key)
-               for key in ("source_publication_sha256", "source_scan_id", "bar_cutoff_venue_ms"))
-    }
+               for key in ("source_publication_sha256", "source_scan_id", "bar_cutoff_venue_ms",
+                           "source_published_venue_ms"))
+    ]
+    duplicate_symbols = len(matching_cards) != len({card.get("symbol") for card in matching_cards})
+    rows = {card["symbol"]: card for card in matching_cards}
     contexts = {}
     changes = {}
     histories = {}
@@ -241,12 +250,48 @@ def capture_latest(interaction):
         cards=list(rows.values()), contexts_by_symbol=contexts, causal_4h_change_by_symbol=changes,
         latest_in_window=True,
     )
-    return CapturedMarket(view, rows, contexts, histories, frame_histories, volume)
+    view_rows = {row.symbol: row for row in view.rows}
+    publication_matches_view = (
+        view.evidence_lane == "GENUINE"
+        and view.source_publication_sha256 == receipt.get("source_publication_sha256")
+        and view.source_scan_id == receipt.get("source_scan_id")
+        and view.as_of_ms == receipt.get("source_published_venue_ms")
+    )
+    completed_symbols = []
+    if publication_matches_view and not duplicate_symbols:
+        for symbol in DAILY_USE_SYMBOLS:
+            card = rows.get(symbol)
+            row = view_rows.get(symbol)
+            if card is not None and row is not None and row.valid_fact and card_evidence(card) == "GENUINE":
+                completed_symbols.append(symbol)
+    try:
+        # The consumer never publishes READY; only a completed Radar scan may do so.
+        observed = PublicationManifestStore._manifest(
+            source_publication_sha256=receipt.get("source_publication_sha256"),
+            source_scan_id=receipt.get("source_scan_id"),
+            bar_cutoff_venue_ms=cutoff,
+            source_published_venue_ms=receipt.get("source_published_venue_ms"),
+            expected_symbols=DAILY_USE_SYMBOLS,
+            completed_symbols=completed_symbols,
+            card_ids={symbol: rows[symbol]["card_id"] for symbol in completed_symbols},
+        )
+        manifest = None
+        if observed["status"] == "READY":
+            manifest = PublicationManifestStore(
+                interaction.facade.state / MANIFEST_DB_NAME).read_ready(observed["generation_id"])
+        if manifest != observed:
+            manifest = observed | {
+                "status": "INCOMPLETE", "manifest_sha256": None,
+                "reason": "PRODUCER_MANIFEST_NOT_READY",
+            }
+    except PublicationManifestError:
+        raise BridgeError("PUBLICATION_INCOMPLETE") from None
+    return CapturedMarket(view, rows, contexts, histories, frame_histories, volume, manifest)
 
 
 def overview_binding(view):
     return digest([
-        view.source_publication_sha256, view.source_scan_id, view.tick_ms,
+        view.source_publication_sha256, view.source_scan_id, view.tick_ms, view.as_of_ms,
         [(row.symbol, row.card_id, row.disposition) for row in view.rows],
     ])
 
@@ -370,7 +415,11 @@ class Client05Interaction:
         def work():
             try:
                 if auto_due:
-                    self._produce_auto_market_review()
+                    try:
+                        self._produce_auto_market_review()
+                    except BridgeError as exc:
+                        if str(exc) != "PUBLICATION_INCOMPLETE":
+                            raise
                 self.tick(signing_key=signing_key)
             except (BridgeError, OSError, ValueError, sqlite3.Error) as exc:
                 # A later tick can recover; never log provider payloads or source records.
@@ -391,7 +440,15 @@ class Client05Interaction:
         if (not self.v3_auto_config["enabled"] or self.v3_backend is None
                 or self.policy.enabled is not True or self.authorized() is not True):
             return
-        captured = self._capture_market(force=True)
+        try:
+            captured = self._capture_market(force=True)
+        except BridgeError as exc:
+            if str(exc) == "CLIENT05_NO_CAPTURE":
+                raise BridgeError("PUBLICATION_INCOMPLETE") from None
+            raise
+        manifest = captured.publication_manifest
+        if type(manifest) is not dict or manifest.get("status") != "READY":
+            raise BridgeError("PUBLICATION_INCOMPLETE")
         view = captured.view
         signature = advisory_v3.publication_signature(view, captured.cards)
         watermark = self.workspace.auto_watermark()
@@ -420,7 +477,8 @@ class Client05Interaction:
             decision = plan[0]
             tier = decision["tier"]
             bundle = advisory_v3.build_bundle(
-                captured, scope="MARKET", snapshot_id=overview_binding(view), tier=tier)
+                captured, scope="MARKET", snapshot_id=overview_binding(view), tier=tier,
+                skill_sha256=getattr(self.v3_backend, "skill_sha256", None))
             expires_ms = view.as_of_ms + self.summary_max_age_ms
             model = self.policy.model_for_tier(tier)
             limits = self.v3_limits[tier]
@@ -428,6 +486,9 @@ class Client05Interaction:
                 "surface": "overview", "scope": "MARKET", "action": "auto_market_review",
                 "snapshot": overview_binding(view), "revision": 1, "tier": tier,
                 "publication": view.source_publication_sha256, "scan": view.source_scan_id,
+                "publication_generation": manifest["generation_id"],
+                "publication_manifest_sha256": manifest["manifest_sha256"],
+                "expected_symbols": manifest["expected_symbols"],
                 "tick_ms": view.tick_ms, "changed_symbols": list(decision["changed_symbols"]),
                 "trigger": decision["trigger"], "periodic": decision["periodic"],
                 "material": decision["material"], "conflict": decision["conflict"],
@@ -448,6 +509,7 @@ class Client05Interaction:
             ])
             overhead = getattr(self.v3_backend, "input_overhead", 0)
             eligible = (expires_ms > now and self.policy.enabled and self.authorized() is True
+                        and type(overhead) is int and overhead >= 0
                         and estimate_tokens(bundle.prompt) + overhead <= limits[0])
             input_digest = fingerprint
         self.workspace.auto_observe(
@@ -460,7 +522,24 @@ class Client05Interaction:
     def _system_market_current(self, action):
         try:
             captured = self._capture_market(force=True)
-            return (captured.view.source_publication_sha256 == action["publication"]
+            manifest = captured.publication_manifest
+            if type(manifest) is dict and manifest.get("status") == "INCOMPLETE":
+                # During a newer partial scan the admitted READY generation is
+                # still current. Never substitute the partial cards into its prompt.
+                latest = PublicationManifestStore(
+                    self.interaction.facade.state / MANIFEST_DB_NAME).latest_ready()
+                return (latest is not None
+                        and latest["generation_id"] == action.get("publication_generation")
+                        and latest["manifest_sha256"] == action.get("publication_manifest_sha256")
+                        and latest["expected_symbols"] == action.get("expected_symbols")
+                        and latest["source_publication_sha256"] == action.get("publication")
+                        and latest["source_scan_id"] == action.get("scan"))
+            return (type(manifest) is dict and manifest.get("status") == "READY"
+                    and manifest.get("generation_id") == action.get("publication_generation")
+                    and manifest.get("manifest_sha256") == action.get("publication_manifest_sha256")
+                    and manifest.get("expected_symbols") == action.get("expected_symbols")
+                    and manifest.get("completed_symbols") == action.get("expected_symbols")
+                    and captured.view.source_publication_sha256 == action["publication"]
                     and captured.view.source_scan_id == action["scan"]
                     and overview_binding(captured.view) == action["snapshot"])
         except (OSError, ValueError, KeyError, BridgeError):
@@ -474,12 +553,22 @@ class Client05Interaction:
                 or not self.authorized() or self.clock_ms() >= row["expires_ms"]):
             self.workspace.skip(row, "POLICY_SKIP")
             return
-        captured = self._capture_market(force=True)
+        try:
+            captured = self._capture_market(force=True)
+        except BridgeError:
+            self.workspace.skip(row, "STALE")
+            return
+        if type(captured.publication_manifest) is not dict or captured.publication_manifest.get("status") != "READY":
+            # Do not consume a partial scan or discard a still-current READY job.
+            if not self._system_market_current(action):
+                self.workspace.skip(row, "STALE")
+            return
         if not self._system_market_current(action):
             self.workspace.skip(row, "STALE")
             return
         bundle = advisory_v3.build_bundle(
-            captured, scope="MARKET", snapshot_id=action["snapshot"], tier=action["tier"])
+            captured, scope="MARKET", snapshot_id=action["snapshot"], tier=action["tier"],
+            skill_sha256=getattr(self.v3_backend, "skill_sha256", None))
         if (bundle.body["request_id"] != action.get("bundle_request_id")
                 or bundle.body["evidence_digest"] != action.get("evidence_digest")):
             self.workspace.skip(row, "STALE")
@@ -592,7 +681,8 @@ class Client05Interaction:
             captured = self._capture_market(force=True)
             scope = "MARKET" if value["surface"] == "overview" else "INSPECTION"
             bundle = advisory_v3.build_bundle(captured, scope=scope, snapshot_id=value["snapshot"],
-                                              tier=result["tier"], symbol=value.get("symbol"))
+                                              tier=result["tier"], symbol=value.get("symbol"),
+                                              skill_sha256=getattr(self.v3_backend, "skill_sha256", None))
             if (bundle.body["evidence_digest"] != result["evidence_digest"]
                     or bundle.body["request_id"] != result["request_id"]):
                 return
@@ -620,6 +710,9 @@ class Client05Interaction:
             code = outcome.get("code") if type(outcome) is dict else None
             if status == 200 and type(code) is int and code == 0:
                 state = "UPDATED"
+            elif status == 409 or (type(code) is str and code.upper() in {"REVISION_CONFLICT", "REVISION_CONFLICTED"}):
+                # A provider-confirmed revision conflict is a definite non-write, not an ambiguous timeout.
+                state = "FALLBACK"
             elif (status == 200 and type(code) is int) or status in {400, 401, 403, 404}:
                 state = "FALLBACK"
         except (ValueError, OSError, KeyError, sqlite3.Error):
@@ -1322,6 +1415,10 @@ class Client05Interaction:
 
     def _market_snapshot_current(self, origin, value):
         captured = self._capture_market(force=True)
+        if self.v3_backend is not None:
+            manifest = captured.publication_manifest
+            if type(manifest) is not dict or manifest.get("status") != "READY":
+                return False
         if value["surface"] == "inspection":
             card = captured.cards.get(value.get("symbol"))
             current = card is not None and card["card_id"] == value["snapshot"]
@@ -1408,15 +1505,17 @@ class Client05Interaction:
         symbol = value.get("symbol")
         try:
             probe = advisory_v3.build_bundle(captured, scope=scope, snapshot_id=value["snapshot"],
-                                             symbol=symbol, tier="ZERO")
+                                             symbol=symbol, tier="ZERO",
+                                             skill_sha256=getattr(self.v3_backend, "skill_sha256", None))
             tier = advisory_v3.route(scope=scope, status=probe.body["core_status"], explicit=True,
                                      deep=scope == "INSPECTION" and probe.body["core_status"] != "NO_SETUP")
             if tier == "ZERO":
                 return "POLICY_SKIP", None
             bundle = advisory_v3.build_bundle(captured, scope=scope, snapshot_id=value["snapshot"],
-                                              symbol=symbol, tier=tier)
-        except (ValueError, OSError, KeyError):
-            return "POLICY_SKIP", None
+                                              symbol=symbol, tier=tier,
+                                              skill_sha256=getattr(self.v3_backend, "skill_sha256", None))
+        except (ValueError, OSError, KeyError) as exc:
+            return ("PUBLICATION_INCOMPLETE", None) if "PUBLICATION_INCOMPLETE" in str(exc) else ("POLICY_SKIP", None)
         binding = ReviewBinding(origin, value, None, captured.view.as_of_ms + self.summary_max_age_ms,
                                 contract_version=advisory_v3.REQUEST)
         state, result = self._v3_job(bundle, binding, job=job,
@@ -1431,9 +1530,9 @@ class Client05Interaction:
                 return "POLICY_SKIP", None
             bundle = advisory_v3.build_bundle(captured, scope="CANDIDATE", snapshot_id=card["card_id"],
                                               symbol=card["symbol"], event=event, card=card, context=context,
-                                              tier=tier)
-        except (ValueError, OSError, KeyError):
-            return "POLICY_SKIP", None
+                                              tier=tier, skill_sha256=getattr(self.v3_backend, "skill_sha256", None))
+        except (ValueError, OSError, KeyError) as exc:
+            return ("PUBLICATION_INCOMPLETE", None) if "PUBLICATION_INCOMPLETE" in str(exc) else ("POLICY_SKIP", None)
         account = LockedAccountContextProvider().read()
 
         def compat(result):
@@ -1461,10 +1560,13 @@ class Client05Interaction:
         if binding is None:
             return self._job(legacy_id, prompt, model, backend, verify)
         max_input = tier_limits[0] if tier_limits else self.policy.max_input_tokens
-        overhead = getattr(backend, "input_overhead", 0) if tier_limits else 0
-        eligible = self.policy.enabled and self.authorized() is True and estimate_tokens(prompt) + overhead <= max_input
+        overhead = getattr(backend, "input_overhead", 0)
+        eligible = (self.policy.enabled and self.authorized() is True
+                    and type(overhead) is int and overhead >= 0
+                    and estimate_tokens(prompt) + overhead <= max_input)
         fingerprint = (digest([sha256(prompt).hexdigest(), model, tier, list(tier_limits),
-                               getattr(backend, "skill_digest", None), getattr(backend, "provider", None)])
+                               getattr(backend, "skill_sha256", getattr(backend, "skill_digest", None)),
+                               getattr(backend, "provider", None)])
                        if tier_limits else sha256(prompt).hexdigest())
         if job is None:
             state, result = self.workspace.request(binding, legacy_id, input_digest=fingerprint, may_enqueue=eligible)
@@ -1488,8 +1590,10 @@ class Client05Interaction:
 
     def _job(self, action_id, prompt, model, backend, verify):
         now = self.clock_ms()
+        input_overhead = getattr(backend, "input_overhead", 0)
         if (not self.policy.enabled or self.authorized() is not True
-                or estimate_tokens(prompt) > self.policy.max_input_tokens):
+                or type(input_overhead) is not int or input_overhead < 0
+                or estimate_tokens(prompt) + input_overhead > self.policy.max_input_tokens):
             return "POLICY_SKIP", None
         with review_db(self.ledger, _APP_ID, schema=_SCHEMA) as db:
             row = db.execute("SELECT * FROM reviews WHERE request_id=?", (action_id,)).fetchone()

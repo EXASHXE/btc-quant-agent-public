@@ -1,7 +1,13 @@
 {
   "claim_schema": {
-    "refs": "nonempty array of evidence IDs",
-    "text": "concise Chinese without numerical claims"
+    "refs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true,
+      "items": "evidence_id"
+    },
+    "text": "concise Simplified Chinese; no unsupported numerical claims"
   },
   "core_statuses": [
     "NO_SETUP",
@@ -20,7 +26,7 @@
   "holdout": "LOCKED",
   "knowledge_version": "2026-12-09.1",
   "numeric_refs": "array of evidence IDs in numeric_dictionary, each referenced by a claim",
-  "policy_version": "3.0.0",
+  "policy_version": "3.0.1",
   "public_only_initial": true,
   "quality_weights": {
     "clarity": 10,
@@ -40,6 +46,8 @@
     "evidence",
     "numeric_dictionary",
     "knowledge_version",
+    "skill_sha256",
+    "publication_generation",
     "skill_version",
     "policy_version",
     "evidence_digest",
@@ -64,6 +72,8 @@
     "watch_conditions",
     "limitations",
     "numeric_refs",
+    "skill_sha256",
+    "publication_generation",
     "skill_version",
     "knowledge_version",
     "policy_version",
@@ -77,7 +87,7 @@
     "INSPECTION",
     "CANDIDATE"
   ],
-  "skill_version": "3.0.0",
+  "skill_version": "3.0.1",
   "status": "IMPLEMENTED_CANDIDATE",
   "tiers": {
     "FAST": {
@@ -128,5 +138,18 @@
       80,
       180
     ]
+  },
+  "output_budgets": {
+    "visible_text_tokens": {
+      "FAST": 512,
+      "STRONG": 1024
+    },
+    "json_envelope_tokens": {
+      "FAST": 640,
+      "STRONG": 768
+    },
+    "raw_json_max_bytes": 16384,
+    "hermes_session_max_total_tokens": 32768,
+    "hermes_session_max_input_tokens": null
   }
 }

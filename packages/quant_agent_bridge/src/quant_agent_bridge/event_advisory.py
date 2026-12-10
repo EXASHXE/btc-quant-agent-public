@@ -1,18 +1,31 @@
 """Grounded event advisory contract and a credential-free offline backend."""
 
+import json
+import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
 from decimal import Decimal, InvalidOperation
-import json
-import re
 from typing import Literal, Protocol
 from unicodedata import normalize
 
-from quant_core.account_context import AccountRiskSnapshotV1, OpenOrderSnapshotV1, PositionSnapshotV1
+from quant_core.account_context import (
+    AccountRiskSnapshotV1,
+    OpenOrderSnapshotV1,
+    PositionSnapshotV1,
+)
 from quant_core.model import digest, encode
 from quant_core.monitoring_contracts import (
-    ACCOUNT_STATUSES, MARKET_STATUSES, SHA256_PATTERN, UTC_PATTERN, AccountContextV1, AccountStatus,
-    CandidateEventV1, MarketStatus, utc_milliseconds, utc_timestamp,
+    ACCOUNT_STATUSES,
+    MARKET_STATUSES,
+    SHA256_PATTERN,
+    UTC_PATTERN,
+    AccountContextV1,
+    AccountStatus,
+    CandidateEventV1,
+    MarketStatus,
+    utc_milliseconds,
+    utc_timestamp,
 )
 from quant_core.opportunity_triage import OpportunityAssessmentV1
 from quant_core.portfolio_risk import OwnerRiskPolicy, PositionSizingV1
@@ -188,12 +201,41 @@ class BackendReply:
     model_executed: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    input_tokens_scope: Literal["REQUEST", "HERMES_SESSION"] = "REQUEST"
     output_tokens_scope: Literal["VISIBLE", "HERMES_SESSION"] = "VISIBLE"
     visible_output_tokens: int | None = None
+    visible_output_chars: int | None = None
+    envelope_output_tokens: int | None = None
+    envelope_output_chars: int | None = None
     reasoning_tokens: int | None = None
     total_tokens: int | None = None
     cache_read_tokens: int | None = None
     cache_write_tokens: int | None = None
+    provider_requested: str | None = None
+    model_requested: str | None = None
+    provider_executed: str | None = None
+    physical_session_id: str | None = None
+    execution_provenance: str | None = None
+    identity_verified: bool | None = None
+    identity_verification_reason: str | None = None
+    isolation_verified: bool | None = None
+    run_id: str | None = None
+    skill_sha256: str | None = None
+    tool_call_count: int | None = None
+    approval_event_count: int | None = None
+    events_sha256: str | None = None
+    main_usage: dict | None = None
+    auxiliary_usage: dict | None = None
+    main_api_call_count: int | None = None
+    auxiliary_api_call_count: int | None = None
+    auxiliary_input_tokens: int | None = None
+    auxiliary_output_tokens: int | None = None
+    estimated_total_cost_usd: float | None = None
+    actual_total_cost_usd: float | None = None
+    total_cost_usd: float | None = None
+    total_cost_basis: str | None = None
+    auxiliary_accounting_status: str | None = None
+    usage_observed_at: float | None = None
 
 
 PROVIDER_USAGE_MINIMUMS = {
@@ -203,11 +245,28 @@ PROVIDER_USAGE_MINIMUMS = {
 
 
 def valid_provider_usage(reply: BackendReply) -> bool:
-    if type(reply.output_tokens_scope) is not str or reply.output_tokens_scope not in ("VISIBLE", "HERMES_SESSION"):
+    if (type(reply.input_tokens_scope) is not str
+            or reply.input_tokens_scope not in ("REQUEST", "HERMES_SESSION")
+            or type(reply.output_tokens_scope) is not str
+            or reply.output_tokens_scope not in ("VISIBLE", "HERMES_SESSION")):
         return False
     for field, minimum in PROVIDER_USAGE_MINIMUMS.items():
         count = getattr(reply, field)
         if count is not None and (type(count) is not int or not minimum <= count < 2**63):
+            return False
+    for field in ("visible_output_chars", "envelope_output_tokens", "envelope_output_chars",
+                  "tool_call_count", "approval_event_count", "main_api_call_count",
+                  "auxiliary_api_call_count", "auxiliary_input_tokens", "auxiliary_output_tokens"):
+        count = getattr(reply, field)
+        if count is not None and (type(count) is not int or count < 0 or count >= 2**63):
+            return False
+    for field in ("estimated_total_cost_usd", "actual_total_cost_usd", "total_cost_usd"):
+        value = getattr(reply, field)
+        if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value < 0):
+            return False
+    for field in ("identity_verified", "isolation_verified"):
+        value = getattr(reply, field)
+        if value is not None and type(value) is not bool:
             return False
     return True
 
@@ -215,9 +274,28 @@ def valid_provider_usage(reply: BackendReply) -> bool:
 def visible_reply_within_budget(reply: BackendReply, maximum: int) -> bool:
     visible = reply.visible_output_tokens
     output = reply.output_tokens if reply.output_tokens_scope == "VISIBLE" else None
-    if visible is None and output is None:
-        return estimate_tokens(reply.output) <= maximum
-    return max(visible or 0, output or 0) <= maximum
+    if visible is not None:
+        return max(visible, output or 0) <= maximum
+    if output is not None:
+        return output <= maximum
+    return estimate_tokens(reply.output) <= maximum
+
+
+def backend_reply_metrics(reply: BackendReply) -> dict:
+    """Return the shared, non-payload metrics/evidence contract for a backend reply."""
+    names = (
+        "input_tokens", "output_tokens", "total_tokens", "reasoning_tokens", "cache_read_tokens",
+        "cache_write_tokens", "input_tokens_scope", "output_tokens_scope", "visible_output_tokens",
+        "visible_output_chars", "envelope_output_tokens", "envelope_output_chars", "provider_requested",
+        "model_requested", "provider_executed", "model_executed", "physical_session_id",
+        "execution_provenance", "identity_verified", "identity_verification_reason", "isolation_verified",
+        "run_id", "skill_sha256", "tool_call_count", "approval_event_count", "events_sha256",
+        "main_usage", "auxiliary_usage", "main_api_call_count", "auxiliary_api_call_count",
+        "auxiliary_input_tokens", "auxiliary_output_tokens", "estimated_total_cost_usd",
+        "actual_total_cost_usd", "total_cost_usd", "total_cost_basis",
+        "auxiliary_accounting_status", "usage_observed_at",
+    )
+    return {name: getattr(reply, name) for name in names if getattr(reply, name) is not None}
 
 
 class AdvisoryBackend(Protocol):
@@ -1429,11 +1507,13 @@ class NativeHermesAdvisoryBackend:
     def __init__(self, invoke, *, public_only=False):
         self._invoke = invoke
         self.public_only = public_only
+        self.input_overhead = getattr(invoke, "input_overhead", 0)
 
     def generate(self, prompt: bytes, *, model_requested: str, max_input_tokens: int,
                  max_output_tokens: int, timeout_ms: int) -> BackendReply:
         if (type(prompt) is not bytes or type(max_input_tokens) is not int or max_input_tokens <= 0
-                or estimate_tokens(prompt) > max_input_tokens):
+                or type(self.input_overhead) is not int or self.input_overhead < 0
+                or estimate_tokens(prompt) + self.input_overhead > max_input_tokens):
             raise ValueError("ADVISORY_NATIVE_INPUT_BUDGET")
         wire_byte_cap = max(max_input_tokens, min(32_768, max_input_tokens * 3))
         return self._invoke(

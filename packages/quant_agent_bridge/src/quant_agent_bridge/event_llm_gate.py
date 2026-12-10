@@ -1,33 +1,67 @@
 """Opt-in event dispatch with durable quota and fail-closed dry-run rendering."""
 
-from dataclasses import dataclass, fields
-from queue import Empty, Queue
 import re
 import sqlite3
-from threading import Lock, Thread
 import time
+from dataclasses import dataclass, fields
+from queue import Empty, Queue
+from threading import Lock, Thread
 from typing import Literal
 
-from quant_core.account_context import AccountRiskSnapshotV1, OpenOrderSnapshotV1, PositionSnapshotV1
-from quant_core.event_bus import MAX_COOLDOWN_SECONDS, MAX_DAILY_CALLS, EventBus, advisory_outcome_fields
-from quant_core.monitoring_contracts import AccountContextV1, LockedAccountContextProvider, utc_milliseconds
-from quant_core.opportunity_triage import OpportunityAssessmentV1, validate_opportunity_assessment_v1
+from quant_core.account_context import (
+    AccountRiskSnapshotV1,
+    OpenOrderSnapshotV1,
+    PositionSnapshotV1,
+)
+from quant_core.event_bus import (
+    MAX_COOLDOWN_SECONDS,
+    MAX_DAILY_CALLS,
+    EventBus,
+    advisory_outcome_fields,
+)
+from quant_core.monitoring_contracts import (
+    AccountContextV1,
+    LockedAccountContextProvider,
+    utc_milliseconds,
+)
+from quant_core.opportunity_triage import (
+    OpportunityAssessmentV1,
+    validate_opportunity_assessment_v1,
+)
 from quant_core.portfolio_risk import OwnerRiskPolicy, PositionSizingV1
 from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GuardianAlertV1
 
 from .advisory_policy import AdvisoryMetadataV1, require_advisory_metadata_binding
 from .candidate_events import require_event_card_binding
 from .event_advisory import (
-    DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, FIXTURE_MODEL, PROVIDER_USAGE_MINIMUMS,
+    DELIVERY_LABEL_FALLBACK,
+    DELIVERY_LABEL_VERIFIED,
+    FIXTURE_MODEL,
+    PROVIDER_USAGE_MINIMUMS,
     WATCH_ADVISORY_POLICY_INELIGIBLE,
-    AdvisoryBackend, BackendReply, advisory_prompt,
-    advisory_prompt_v2, build_authoritative_numbers, estimate_tokens, fallback_advisory_v2,
-    is_watch_advisory_eligible_assessment, rejected_advisory, route_advisory_tier, visible_reply_within_budget,
-    NativeHermesAdvisoryBackend, valid_model, valid_provider_usage, verify_advisory, verify_advisory_v2,
+    AdvisoryBackend,
+    BackendReply,
+    NativeHermesAdvisoryBackend,
+    advisory_prompt,
+    advisory_prompt_v2,
+    build_authoritative_numbers,
+    estimate_tokens,
+    fallback_advisory_v2,
+    is_watch_advisory_eligible_assessment,
+    rejected_advisory,
+    route_advisory_tier,
+    valid_model,
+    valid_provider_usage,
+    verify_advisory,
+    verify_advisory_v2,
+    visible_reply_within_budget,
 )
 from .feishu_card import (
-    render_event_advisory, render_event_advisory_v2, render_event_cards, render_event_cards_v2,
-    render_guardian_alert_card, render_opportunity_candidate,
+    render_event_advisory,
+    render_event_cards,
+    render_event_cards_v2,
+    render_guardian_alert_card,
+    render_opportunity_candidate,
 )
 from .opportunity_watchlist import WATCHLIST_DB, OpportunityWatchlist
 from .unified_opportunity_view import (
@@ -92,6 +126,7 @@ class EventAdvisoryPolicy:
     native_provider: str | None = None
     render_mode: Literal["DUAL_CARD", "UNIFIED_PREMIUM_V4"] = RENDER_MODE_DUAL_CARD
     max_hermes_session_tokens: int | None = None
+    max_hermes_session_input_tokens: int | None = None
 
     def __post_init__(self):
         bounds = (
@@ -103,9 +138,9 @@ class EventAdvisoryPolicy:
             (self.timeout_ms, 1, 10_000),
             (self.max_events_per_cycle, 1, 5),
         )
-        cap = self.max_hermes_session_tokens
-        if (cap is not None and (type(cap) is not int or not 1 <= cap <= 10_000_000)):
-            raise ValueError("INVALID_EVENT_ADVISORY_POLICY")
+        for cap in (self.max_hermes_session_tokens, self.max_hermes_session_input_tokens):
+            if cap is not None and (type(cap) is not int or not 1 <= cap <= 10_000_000):
+                raise ValueError("INVALID_EVENT_ADVISORY_POLICY")
         if (type(self.enabled) is not bool or not valid_model(self.model_requested)
                 or self.advisory_version not in ("v1", "v2")
                 or self.render_mode not in RENDER_MODES
@@ -136,16 +171,26 @@ class EventAdvisoryPolicy:
         return self.model_requested
 
 
-    def reply_budget_reason(self, reply: BackendReply) -> str | None:
+    def reply_budget_reason(self, reply: BackendReply, *, request_input_max=None,
+                            visible_output_max=None, session_default=None) -> str | None:
         if not valid_provider_usage(reply):
             return "INVALID_PROVIDER_USAGE"
-        if ((reply.input_tokens is not None and reply.input_tokens > self.max_input_tokens)
-                or (type(reply.output) is bytes
-                    and not visible_reply_within_budget(reply, self.max_output_tokens))):
-            return "PROVIDER_TOKEN_BUDGET"
+        request_cap = self.max_input_tokens if request_input_max is None else request_input_max
+        visible_cap = self.max_output_tokens if visible_output_max is None else visible_output_max
+        if reply.input_tokens_scope == "REQUEST":
+            if reply.input_tokens is not None and reply.input_tokens > request_cap:
+                return "INPUT_TOKEN_BUDGET" if request_input_max is not None else "PROVIDER_TOKEN_BUDGET"
+        elif (self.max_hermes_session_input_tokens is not None and reply.input_tokens is not None
+              and reply.input_tokens > self.max_hermes_session_input_tokens):
+            return "HERMES_SESSION_INPUT_TOKEN_BUDGET"
+        if type(reply.output) is bytes and not visible_reply_within_budget(reply, visible_cap):
+            return "VISIBLE_TOKEN_LIMIT" if visible_output_max is not None else "PROVIDER_TOKEN_BUDGET"
         cap = self.max_hermes_session_tokens
+        session_scoped = reply.output_tokens_scope == "HERMES_SESSION"
+        if cap is None and session_scoped:
+            cap = session_default
         if cap is not None:
-            if reply.output_tokens_scope != "HERMES_SESSION" or reply.total_tokens is None:
+            if not session_scoped or reply.total_tokens is None:
                 return "HERMES_SESSION_USAGE_UNKNOWN"
             if reply.total_tokens > cap:
                 return "HERMES_SESSION_TOKEN_BUDGET"
@@ -258,7 +303,10 @@ class EventAdvisoryGate:
             return finish("REJECTED", "ACCOUNT_CONTEXT_INVALID", cards=cards)
 
         prompt = advisory_prompt(event, account)
-        if estimate_tokens(prompt) > policy.max_input_tokens:
+        input_overhead = getattr(self.backend, "input_overhead", 0)
+        if type(input_overhead) is not int or input_overhead < 0:
+            return finish("REJECTED", "INPUT_OVERHEAD_INVALID", cards=cards)
+        if estimate_tokens(prompt) + input_overhead > policy.max_input_tokens:
             return finish("REJECTED", "INPUT_BUDGET", cards=cards)
 
         def fallback(reason, now_ms):
@@ -413,7 +461,15 @@ class EventAdvisoryGate:
         event = claim.event
         fresh_until = min(claim.deadline_ms, utc_milliseconds(event.tick_utc) + policy.max_event_age_seconds * 1000)
 
-        usage = {"calls": 0, "input_tokens": "UNKNOWN", "output_tokens": "UNKNOWN", "wall_ms": "UNKNOWN"}
+        usage = {
+            "calls": 0,
+            "request_input_tokens": "UNKNOWN",
+            "request_input_tokens_scope": "REQUEST",
+            "input_tokens": "UNKNOWN",
+            "output_tokens": "UNKNOWN",
+            "total_tokens": "UNKNOWN",
+            "wall_ms": "UNKNOWN",
+        }
 
         def outcome(status, reason, *, payload=None, cards=None, tier=None, tier_reasons=(),
                     delivery_label=None, card_a_delivery_ready=False):
@@ -682,7 +738,11 @@ class EventAdvisoryGate:
             )
         except (TypeError, ValueError):
             return fallback_v2("ADVISORY_CONTEXT_INVALID", now)
-        if estimate_tokens(prompt) > policy.max_input_tokens:
+        input_overhead = getattr(self.backend, "input_overhead", 0)
+        if type(input_overhead) is not int or input_overhead < 0:
+            return fallback_v2("INPUT_OVERHEAD_INVALID", now)
+        usage["request_input_tokens"] = estimate_tokens(prompt) + input_overhead
+        if usage["request_input_tokens"] > policy.max_input_tokens:
             return fallback_v2("INPUT_BUDGET", now)
 
         if not _authorized(authorized):
@@ -732,9 +792,21 @@ class EventAdvisoryGate:
         if type(reply) is BackendReply:
             if not valid_provider_usage(reply):
                 return fallback_v2("INVALID_PROVIDER_USAGE", now)
-            if reply.output_tokens_scope == "HERMES_SESSION":
+            if reply.input_tokens_scope == "HERMES_SESSION" or reply.output_tokens_scope == "HERMES_SESSION":
                 usage["usage_provenance"] = "HERMES_NORMALIZED_SESSION_COUNTERS"
+            usage["input_tokens_scope"] = reply.input_tokens_scope
             usage["output_tokens_scope"] = reply.output_tokens_scope
+            usage.update({
+                "provider_requested": reply.provider_requested,
+                "model_requested": reply.model_requested,
+                "provider_executed": reply.provider_executed,
+                "model_executed": reply.model_executed,
+                "physical_session_id": reply.physical_session_id,
+                "execution_provenance": reply.execution_provenance,
+                "identity_verified": reply.identity_verified,
+                "identity_verification_reason": reply.identity_verification_reason,
+                "isolation_verified": reply.isolation_verified,
+            })
             for field in PROVIDER_USAGE_MINIMUMS:
                 count = getattr(reply, field)
                 usage[field] = "UNKNOWN" if count is None else count

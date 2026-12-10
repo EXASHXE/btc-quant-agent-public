@@ -142,7 +142,8 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
                       "periodic_enabled": True, "material_enabled": True}
     if advisory["enabled"]:
         if not {"enabled", "provider", "fast_model", "deep_model"} <= advisory.keys() or not advisory.keys() <= {
-            "enabled", "provider", "fast_model", "deep_model", "max_hermes_session_tokens", "v3"
+            "enabled", "provider", "fast_model", "deep_model", "max_hermes_session_tokens",
+            "max_hermes_session_input_tokens", "v3"
         }:
             raise BridgeError("FEISHU_PRODUCTION_ADVISORY_CONFIG")
         v3 = advisory.get("v3")
@@ -188,7 +189,8 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
             enabled=True, advisory_version="v2", native_provider=advisory["provider"],
             model_requested=advisory["fast_model"], fast_model_requested=advisory["fast_model"],
             strong_model_requested=advisory["deep_model"],
-            max_hermes_session_tokens=advisory.get("max_hermes_session_tokens"), **options,
+            max_hermes_session_tokens=advisory.get("max_hermes_session_tokens", 32_768 if v3 is not None else None),
+            max_hermes_session_input_tokens=advisory.get("max_hermes_session_input_tokens"), **options,
         )
         if v3 is not None:
             v3_backend = hermes_v3_backend(credentials_dir, advisory["provider"],

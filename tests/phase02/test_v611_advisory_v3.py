@@ -30,6 +30,7 @@ from quant_agent_bridge.market_summary_view import (
     build_market_summary_view,
 )
 from quant_agent_bridge.outbox import SummaryDeliveryKey, SummaryDeliveryOutbox
+from quant_agent_bridge.publication_manifest import PublicationManifestStore
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
 SKILL = Path(__file__).resolve().parents[2] / "packages/quant_agent_bridge/hermes_assets/skills/quant-advisory"
@@ -43,7 +44,46 @@ def capture(*, status="NO_SETUP", divergence=False, missing=False, tick=DAY_4H, 
              for s in DAILY_USE_SYMBOLS if not missing or s != "LINKUSDT"}
     view = build_market_summary_view(configured_symbols=DAILY_USE_SYMBOLS, tick_ms=tick, now_ms=now,
                                      cards=list(cards.values()), latest_in_window=True)
-    return CapturedMarket(view, cards, {})
+    view_rows = {row.symbol: row for row in view.rows}
+    completed = [symbol for symbol in DAILY_USE_SYMBOLS
+                 if symbol in cards and view_rows.get(symbol) is not None and view_rows[symbol].valid_fact]
+    first_receipt = next(iter(cards.values()))["evaluation_receipt"]
+    manifest = PublicationManifestStore._manifest(
+        source_publication_sha256=view.source_publication_sha256,
+        source_scan_id=view.source_scan_id,
+        bar_cutoff_venue_ms=first_receipt["bar_cutoff_venue_ms"],
+        source_published_venue_ms=view.as_of_ms,
+        expected_symbols=DAILY_USE_SYMBOLS,
+        completed_symbols=completed,
+        card_ids={symbol: cards[symbol]["card_id"] for symbol in completed},
+    )
+    return CapturedMarket(view, cards, {}, publication_manifest=manifest)
+
+def capture_with_card(card, context):
+    receipt = card["evaluation_receipt"]
+    tick = receipt["bar_cutoff_venue_ms"] - (receipt["bar_cutoff_venue_ms"] % SUMMARY_CADENCE_MS)
+    base = capture(tick=tick, now=receipt["source_published_venue_ms"],
+                   pub_sha=receipt["source_publication_sha256"], scan_id=receipt["source_scan_id"])
+    cards = dict(base.cards)
+    cards[card["symbol"]] = card
+    view = build_market_summary_view(
+        configured_symbols=DAILY_USE_SYMBOLS, tick_ms=tick,
+        now_ms=receipt["source_published_venue_ms"], cards=list(cards.values()),
+        contexts_by_symbol={card["symbol"]: context}, latest_in_window=True,
+    )
+    rows = {row.symbol: row for row in view.rows}
+    completed = [symbol for symbol in DAILY_USE_SYMBOLS
+                 if symbol in cards and rows.get(symbol) is not None and rows[symbol].valid_fact]
+    manifest = PublicationManifestStore._manifest(
+        source_publication_sha256=view.source_publication_sha256,
+        source_scan_id=view.source_scan_id,
+        bar_cutoff_venue_ms=receipt["bar_cutoff_venue_ms"],
+        source_published_venue_ms=view.as_of_ms,
+        expected_symbols=DAILY_USE_SYMBOLS, completed_symbols=completed,
+        card_ids={symbol: cards[symbol]["card_id"] for symbol in completed},
+    )
+    return CapturedMarket(view, cards, {card["symbol"]: context}, publication_manifest=manifest)
+
 
 def response(body, *, contrary=True):
     symbol = body["symbols"][0]
@@ -60,14 +100,54 @@ def response(body, *, contrary=True):
             "limitations": [{"text": "缺少真实订单流", "refs": [symbol+".true_orderflow"]}],
             "numeric_refs": []}
 
+def reply_for_payload(body, raw, model):
+    measured = v3.measure_visible_output(raw)
+    assert measured is not None
+    request_tokens = estimate_tokens(body["evidence_digest"])
+    return BackendReply(
+        output=raw, model_executed=model, input_tokens=request_tokens,
+        output_tokens=measured["visible_output_tokens"], input_tokens_scope="REQUEST",
+        output_tokens_scope="VISIBLE", visible_output_tokens=measured["visible_output_tokens"],
+        visible_output_chars=measured["visible_output_chars"],
+        envelope_output_tokens=measured["envelope_output_tokens"],
+        envelope_output_chars=measured["envelope_output_chars"],
+        total_tokens=request_tokens + measured["visible_output_tokens"],
+        provider_requested="fixture", model_requested=model, provider_executed="fixture",
+        execution_provenance="FIXTURE", identity_verified=True,
+        identity_verification_reason="FIXTURE_IDENTITY", isolation_verified=True,
+        skill_sha256=body["skill_sha256"], tool_call_count=0, approval_event_count=0,
+    )
+
+
+def reply_for(body, result, model):
+    return reply_for_payload(body, json.dumps(result, ensure_ascii=False).encode(), model)
+
+
 def backend(prompt, **kwargs):
-    return BackendReply(json.dumps(response(json.loads(prompt)), ensure_ascii=False).encode(), kwargs["model_requested"])
+    body = json.loads(prompt)
+    return reply_for(body, response(body), kwargs["model_requested"])
+
+def test_bundle_rejects_mixed_symbol_publication_receipts():
+    c=capture()
+    c.cards["HYPEUSDT"]["evaluation_receipt"]["source_publication_sha256"]="b"*64
+    with pytest.raises(ValueError,match="MIXED_PUBLICATION"):
+        v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="FAST")
+    c=capture()
+    c.cards["LINKUSDT"]["evaluation_receipt"]["bar_cutoff_venue_ms"]+=1
+    with pytest.raises(ValueError,match="MIXED_PUBLICATION"):
+        v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="FAST")
+
 
 @pytest.mark.parametrize("status,divergence,missing", [
     ("NO_SETUP",False,False),("WATCH",False,False),("EXECUTABLE",False,False),
     ("INVALID",False,False),("NO_SETUP",True,False),("NO_SETUP",False,True)])
 def test_market_contract(status, divergence, missing):
     c = capture(status=status, divergence=divergence, missing=missing)
+    if missing:
+        assert c.publication_manifest["status"] == "INCOMPLETE"
+        with pytest.raises(ValueError, match="PUBLICATION_INCOMPLETE"):
+            v3.build_bundle(c, scope="MARKET", snapshot_id=overview_binding(c.view), tier="FAST")
+        return
     b = v3.build_bundle(c, scope="MARKET", snapshot_id=overview_binding(c.view), tier="FAST")
     assert b.body["execution_eligible"] is False
     assert len(b.body["symbols"]) == 5
@@ -77,6 +157,67 @@ def test_market_contract(status, divergence, missing):
     got = v3.verify(backend(b.prompt,model_requested="fixture-v1"),b,model="fixture-v1",maximum=512,now_ms=NOW)
     assert got["core_status"] == b.body["core_status"]
     assert got["thesis"]["text"]
+
+def test_json_envelope_is_separate_from_visible_text_budget():
+    c=capture()
+    b=v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="FAST")
+    base=json.dumps(response(b.body),ensure_ascii=False).encode()
+    padded=None
+    for padding in range(0,1800,10):
+        candidate=b" "*padding+base
+        measured=v3.measure_visible_output(candidate)
+        if (estimate_tokens(candidate)>512 and measured["visible_output_tokens"]<=512
+                and measured["envelope_output_tokens"]<=v3.JSON_ENVELOPE_LIMITS["FAST"]):
+            padded=candidate
+            break
+    assert padded is not None
+    reply=reply_for_payload(b.body,padded,"fixture-v1")
+    verified=v3.verify(reply,b,model="fixture-v1",maximum=512,now_ms=NOW)
+    assert verified["core_status"]==b.body["core_status"]
+    assert estimate_tokens(padded)>512
+    assert reply.visible_output_tokens<=512
+    assert reply.envelope_output_tokens<=640
+
+    oversized=b" "*2600+base
+    over_reply=reply_for_payload(b.body,oversized,"fixture-v1")
+    with pytest.raises(ValueError,match="JSON_ENVELOPE_TOKEN_LIMIT"):
+        v3.verify(over_reply,b,model="fixture-v1",maximum=512,now_ms=NOW)
+
+
+def test_visible_text_limit_and_five_ref_cap_are_independent():
+    c=capture()
+    b=v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="FAST")
+    too_long=response(b.body)
+    evidence_ids=list(b.body["evidence"])
+    visible_claim = "趋势结构需要等待收盘确认，反向证据仍然存在。" * 3
+    valid_ref=response(b.body)["thesis"]["refs"][0]
+    too_long["supporting_evidence"]=[
+        {"text":visible_claim,"refs":[valid_ref]} for _ in range(4)
+    ]
+    with pytest.raises(ValueError,match="VISIBLE_LIMIT"):
+        v3.verify(reply_for(b.body,too_long,"fixture-v1"),b,
+                  model="fixture-v1",maximum=512,now_ms=NOW)
+
+    too_many=response(b.body)
+    too_many["supporting_evidence"][0]["refs"]=evidence_ids[:6]
+    with pytest.raises(ValueError,match="EVIDENCE_REF"):
+        v3.verify(reply_for(b.body,too_many,"fixture-v1"),b,
+                  model="fixture-v1",maximum=512,now_ms=NOW)
+
+
+def test_v3_verifier_requires_attested_executed_identity_and_isolation():
+    c=capture()
+    b=v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="FAST")
+    good=reply_for(b.body,response(b.body),"fixture-v1")
+    with pytest.raises(ValueError,match="PROVIDER_MODEL_UNATTESTED"):
+        v3.verify(replace(good,identity_verified=False),b,model="fixture-v1",maximum=512,now_ms=NOW)
+    with pytest.raises(ValueError,match="PROVIDER_MODEL_UNATTESTED"):
+        v3.verify(replace(good,model_executed=None),b,model="fixture-v1",maximum=512,now_ms=NOW)
+    with pytest.raises(ValueError,match="PROVIDER_MODEL_UNATTESTED"):
+        v3.verify(replace(good,skill_sha256="0"*64),b,model="fixture-v1",maximum=512,now_ms=NOW)
+    with pytest.raises(ValueError,match="EXECUTION_ISOLATION_UNVERIFIED"):
+        v3.verify(replace(good,isolation_verified=False),b,model="fixture-v1",maximum=512,now_ms=NOW)
+
 
 @pytest.mark.parametrize("mutate", [
     lambda r: r.update(core_status="EXECUTABLE"),
@@ -92,7 +233,7 @@ def test_hard_failures(mutate):
     b=v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="FAST")
     r=response(b.body); mutate(r)
     with pytest.raises(ValueError):
-        v3.verify(BackendReply(json.dumps(r,ensure_ascii=False).encode(),"fixture-v1"),b,
+        v3.verify(reply_for(b.body, r, "fixture-v1"), b,
                   model="fixture-v1",maximum=512,now_ms=NOW)
 
 
@@ -110,7 +251,7 @@ def test_chinese_numeral_words_are_not_numeric_claims(text):
     b=v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="FAST")
     r=response(b.body)
     r["thesis"]["text"]=text
-    verified=v3.verify(BackendReply(json.dumps(r,ensure_ascii=False).encode(),"fixture-v1"),b,
+    verified=v3.verify(reply_for(b.body, r, "fixture-v1"), b,
                         model="fixture-v1",maximum=512,now_ms=NOW)
     assert verified["thesis"]["text"]==text
 
@@ -132,7 +273,7 @@ def test_unbound_numeric_claims_remain_rejected(text):
     r=response(b.body)
     r["thesis"]["text"]=text
     with pytest.raises(ValueError,match="UNSAFE_TEXT"):
-        v3.verify(BackendReply(json.dumps(r,ensure_ascii=False).encode(),"fixture-v1"),b,
+        v3.verify(reply_for(b.body, r, "fixture-v1"), b,
                   model="fixture-v1",maximum=512,now_ms=NOW)
 
 def test_routing():
@@ -166,6 +307,10 @@ def summary_client(private_state, interaction):  # noqa: F811
         patches.append((message,card,key))
         if mode[0]=="ambiguous":
             raise TimeoutError
+        if mode[0]=="failure":
+            return 200,{"code":12345}
+        if mode[0]=="revision_conflict":
+            return 409,{"code":"REVISION_CONFLICT"}
         return 200,{"code":0}
     def make():
         return Client05Interaction(interaction,clock_ms=lambda:NOW,
@@ -228,6 +373,21 @@ def test_summary_ambiguous_recovery(summary_client):
     cl.reconcile_summary_update(f.patches[0][2],independently_confirmed=True)
     assert cl.workspace.outcome(key)["delivery"]=="UPDATED"
 
+@pytest.mark.parametrize(("mode", "expected"), [
+    ("failure", "FALLBACK"),
+    ("revision_conflict", "FALLBACK"),
+])
+def test_summary_patch_definite_failure_and_revision_conflict_do_not_retry(summary_client, mode, expected):
+    f=summary_client; f.mode[0]=mode; cl=f.make()
+    action=_bind("overview",overview_binding(f.c.view),"BTCUSDT")("market_ai")
+    key=ReviewBinding(f.origin,action,None,NOW+10000,contract_version=v3.REQUEST).request_id
+    cl.handle(f.origin,action,signing_key=SIGNING_KEY)
+    cl.tick(signing_key=SIGNING_KEY)
+    assert cl.workspace.outcome(key)["delivery"]==expected
+    f.make().tick(signing_key=SIGNING_KEY)
+    assert len(f.patches)==1
+
+
 def test_candidate_v3_native_card_delivery(workspace):  # noqa: F811
     f=workspace; patches=[]; calls=[]
     def patch(message,card,key,config):
@@ -240,10 +400,7 @@ def test_candidate_v3_native_card_delivery(workspace):  # noqa: F811
         cl=f.make(transport=patch)
         card=f.card; symbol=card["symbol"]; receipt=card["evaluation_receipt"]
         context=cl.interaction.market_context(card_id=card["card_id"])
-        tick=receipt["bar_cutoff_venue_ms"]//14_400_000*14_400_000
-        view=build_market_summary_view(configured_symbols=DAILY_USE_SYMBOLS,tick_ms=tick,now_ms=f.now[0],
-             cards=[card],contexts_by_symbol={symbol:context},latest_in_window=True)
-        cl.capture=lambda:CapturedMarket(view,{symbol:card},{symbol:context})
+        cl.capture=lambda:capture_with_card(card,context)
         cl.v3_backend=generate
         return cl
     cl=make()
@@ -255,7 +412,7 @@ def test_candidate_v3_native_card_delivery(workspace):  # noqa: F811
     assert "已完成 · 已核验" in _text(patches[0][1])
     assert f.calls==[]
 
-def test_native_runs_skill_injection_and_zero_block(monkeypatch):
+def test_native_runs_skill_injection_and_zero_block(monkeypatch, tmp_path):
     from quant_agent_bridge import hermes_runs_client as native
     observed=[]
     monkeypatch.setattr(native,"HermesRunsClient",lambda *a,**kw: object())
@@ -271,9 +428,10 @@ def test_native_runs_skill_injection_and_zero_block(monkeypatch):
     assert len(observed)==1
     request,kwargs=observed[0]
     assert kwargs["provider"]=="fixture-provider"
-    assert request.session_key == "quant:advisory:v3:" + b.body["request_id"]
+    assert request.session_key.startswith("quant:advisory:v3:")
     wire = json.loads(request.body)
-    assert "Skill digest" in wire["instructions"] and "No tools" in wire["instructions"]
+    assert "Skill SHA-256:" in wire["instructions"] and "Do not invoke tools" in wire["instructions"]
+    assert wire["input"] and b.body["skill_sha256"] in wire["instructions"]
     assert not {"conversation_id", "previous_response_id", "messages", "history"} & wire.keys()
     other = v3.build_bundle(c,scope="MARKET",snapshot_id="b"*64,tier="FAST")
     invoke(other.prompt,**args)
@@ -282,10 +440,25 @@ def test_native_runs_skill_injection_and_zero_block(monkeypatch):
     assert observed[0][0].session_key != observed[1][0].session_key
     assert observed[0][0].session_key == observed[2][0].session_key
     assert observed[0][0].key == observed[2][0].key
+    import shutil
+    alternate_skill = tmp_path / "alternate-skill"
+    shutil.copytree(SKILL, alternate_skill)
+    skill_file = alternate_skill / "SKILL.md"
+    skill_file.write_text(skill_file.read_text(encoding="utf-8") + "\nSkill fingerprint change fixture.\n", encoding="utf-8")
+    _, alternate_sha = v3.load_skill(alternate_skill)
+    alternate_bundle = v3.build_bundle(
+        c, scope="MARKET", snapshot_id=overview_binding(c.view), tier="FAST",
+        skill_sha256=alternate_sha)
+    alternate_invoke = native.hermes_v3_backend(Path("/unused"), "fixture-provider",
+                                                 skill_directory=alternate_skill)
+    alternate_invoke(alternate_bundle.prompt, **args)
+    assert len(observed) == 4
+    assert observed[0][0].session_key != observed[3][0].session_key
+    assert observed[0][0].key != observed[3][0].key
     z=v3.build_bundle(c,scope="MARKET",snapshot_id=overview_binding(c.view),tier="ZERO")
     with pytest.raises(native.RunsError):
         invoke(z.prompt,**args)
-    assert len(observed)==3
+    assert len(observed)==4
 
 def test_aggregate_trigger_planner_no_per_candle_fanout():
     current=capture().view
@@ -326,7 +499,7 @@ def test_quality_funding_oi_divergence_reference_contract():
     r["supporting_evidence"]=[{"text":"资金费率与持仓变化须结合价格验证","refs":["BTCUSDT.funding","BTCUSDT.oi_delta"]}]
     r["contradictory_evidence"]=[{"text":"持仓减少限制趋势延续解释","refs":["BTCUSDT.oi_delta"]}]
     r["numeric_refs"]=["BTCUSDT.oi_delta"]
-    verified=v3.verify(BackendReply(json.dumps(r,ensure_ascii=False).encode(),"fixture-v1"),b,
+    verified=v3.verify(reply_for(b.body, r, "fixture-v1"),b,
                        model="fixture-v1",maximum=512,now_ms=NOW)
     assert verified["numbers"]=={"BTCUSDT.oi_delta":"-30"}
     assert "BTCUSDT.oi_delta=-30" in v3.review_lines(verified)[3]
@@ -497,7 +670,7 @@ def test_auto_publication_review_end_to_end_offline(summary_client, monkeypatch)
     def generate(prompt,**kwargs):
         body=json.loads(prompt)
         calls.append(body)
-        return BackendReply(json.dumps(response(body),ensure_ascii=False).encode(),kwargs["model_requested"])
+        return reply_for(body, response(body), kwargs["model_requested"])
     cl=f.make()
     cl.v3_backend=generate
     cl.v3_auto_config={"enabled":True,"poll_interval_seconds":15,
@@ -548,10 +721,8 @@ def test_auto_publication_review_rejects_wall_clock_stale_capture(summary_client
 
     def generate(prompt, **kwargs):
         calls.append(json.loads(prompt))
-        return BackendReply(
-            json.dumps(response(json.loads(prompt)), ensure_ascii=False).encode(),
-            kwargs["model_requested"],
-        )
+        body = json.loads(prompt)
+        return reply_for(body, response(body), kwargs["model_requested"])
 
     cl = f.make()
     cl.v3_backend = generate
@@ -578,6 +749,40 @@ def test_auto_publication_review_rejects_wall_clock_stale_capture(summary_client
     assert calls == []
     with cl.workspace._write() as db:
         assert db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0] == 0
+
+
+def test_auto_publication_incomplete_does_not_advance_watermark(summary_client):
+    f=summary_client
+    cl=f.make()
+    cl.v3_auto_config={"enabled":True,"poll_interval_seconds":15,
+                       "periodic_enabled":True,"material_enabled":True}
+    cl.capture=lambda:capture(missing=True)
+    with pytest.raises(ValueError,match="PUBLICATION_INCOMPLETE"):
+        cl._produce_auto_market_review()
+    assert cl.workspace.auto_watermark() is None
+    with cl.workspace._write() as db:
+        assert db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0] == 0
+
+
+def test_system_market_current_requires_exact_ready_generation(summary_client):
+    f=summary_client
+    cl=f.make()
+    current=capture()
+    manifest=current.publication_manifest
+    action={
+        "publication":current.view.source_publication_sha256,
+        "scan":current.view.source_scan_id,
+        "snapshot":overview_binding(current.view),
+        "publication_generation":manifest["generation_id"],
+        "publication_manifest_sha256":manifest["manifest_sha256"],
+        "expected_symbols":manifest["expected_symbols"],
+    }
+    cl.capture=lambda:current
+    assert cl._system_market_current(action)
+    cl.capture=lambda:capture(pub_sha="b"*64,scan_id=43)
+    assert not cl._system_market_current(action)
+    cl.capture=lambda:capture(missing=True)
+    assert not cl._system_market_current(action)
 
 
 def test_capture_latest_reads_the_facade_injected_workspace_history(tmp_path, monkeypatch):

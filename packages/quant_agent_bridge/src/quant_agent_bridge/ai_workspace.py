@@ -12,7 +12,8 @@ from quant_transport.routes import DAILY_USE_SYMBOLS
 from .event_advisory import (
     PROVIDER_USAGE_MINIMUMS,
     BackendReply,
-    valid_model,
+    backend_reply_metrics,
+    estimate_tokens,
     valid_provider_usage,
     validate_event_advisory_v2,
 )
@@ -453,6 +454,14 @@ class ReviewLedger:
         if timeout <= 0:
             self.skip(row, "EXPIRED")
             return
+        input_overhead = getattr(backend, "input_overhead", 0)
+        if type(input_overhead) is not int or input_overhead < 0:
+            request_input_tokens = None
+            preflight_reason = "INPUT_OVERHEAD_INVALID"
+        else:
+            request_input_tokens = estimate_tokens(prompt) + input_overhead
+            preflight_reason = ("REQUEST_INPUT_TOKEN_BUDGET"
+                                if request_input_tokens > max_input else None)
         until_ms = now + timeout
         with self._write() as db:
             # Only one pump can change QUEUED to RUNNING, across processes.
@@ -462,26 +471,32 @@ class ReviewLedger:
                 return
         started = monotonic()
         state, invocation, reason, result, usage = "FAILED", "UNKNOWN", "BACKEND_ERROR", None, {}
+        error_metrics = {}
         try:
             if not authorized() or not current():
                 state, invocation, reason = "STALE", "NOT_STARTED", "BINDING_CHANGED"
             elif self.clock_ms() >= until_ms:
                 state, invocation, reason = "EXPIRED", "NOT_STARTED", "REQUEST_EXPIRED"
+            elif preflight_reason is not None:
+                invocation, reason = "NOT_STARTED", preflight_reason
             else:
                 reply = backend(prompt, model_requested=model, max_input_tokens=max_input,
                                 max_output_tokens=max_output, timeout_ms=timeout)
                 invocation = "RETURNED"
                 if type(reply) is BackendReply and valid_provider_usage(reply):
-                    usage = {name: getattr(reply, name) for name in PROVIDER_USAGE_MINIMUMS}
-                    usage["output_tokens_scope"] = reply.output_tokens_scope
-                    usage["model_executed"] = reply.model_executed if valid_model(reply.model_executed) else None
+                    usage = backend_reply_metrics(reply)
                 if monotonic() - started >= timeout / 1000 or self.clock_ms() >= until_ms:
                     state, reason = "EXPIRED", "BACKEND_TIMEOUT"
                 elif not authorized() or not current():
                     state, reason = "STALE", "BINDING_CHANGED"
                 elif type(reply) is not BackendReply:
                     reason = "INVALID_BACKEND_REPLY"
-                elif (budget := self.policy.reply_budget_reason(reply)) is not None:
+                elif not valid_provider_usage(reply):
+                    reason = "INVALID_PROVIDER_USAGE"
+                elif (budget := self.policy.reply_budget_reason(
+                        reply, request_input_max=max_input if tier_limits else None,
+                        visible_output_max=max_output if tier_limits else None,
+                        session_default=32_768 if tier_limits else None)) is not None:
                     reason = budget
                 else:
                     reason = "VERIFIER_REJECTED"
@@ -489,13 +504,39 @@ class ReviewLedger:
                     state, reason = "VERIFIED", None
         except TimeoutError:
             reason = "BACKEND_TIMEOUT"
-        except Exception:  # noqa: BLE001  Provider exceptions can contain sensitive contents.
+        except Exception as exc:  # noqa: BLE001  Provider exceptions can contain sensitive contents.
             result = None
+            code = getattr(exc, "code", None)
+            if tier_limits and type(code) is str and re.fullmatch(r"[A-Z0-9_]{1,96}", code):
+                reason = code
+            elif isinstance(exc, ValueError) and str(exc).startswith("ADVISORY_V3_"):
+                verifier_code = str(exc).removeprefix("ADVISORY_V3_")
+                if re.fullmatch(r"[A-Z0-9_]{1,96}", verifier_code):
+                    reason = verifier_code
+            extra = getattr(exc, "metrics", None)
+            if type(extra) is dict:
+                error_metrics = extra
+                if extra.get("run_status") == "completed":
+                    invocation = "RETURNED"
         stamp = self.clock_ms()
         if state == "VERIFIED" and not now <= stamp < until_ms:
             state, reason, result = "EXPIRED", "REQUEST_EXPIRED", None
-        metrics = {"route": tier, "model_requested": model, "latency_ms": round((monotonic() - started) * 1000),
-                   "output_tokens_scope": None, **dict.fromkeys(PROVIDER_USAGE_MINIMUMS), **usage}
+        elif state == "VERIFIED" and (not authorized() or not current()):
+            state, reason, result = "STALE", "BINDING_CHANGED", None
+        metrics = {
+            "route": tier,
+            "model_requested": model,
+            "provider_requested": getattr(backend, "provider", None),
+            "skill_sha256": getattr(backend, "skill_sha256", None),
+            "request_input_tokens": request_input_tokens,
+            "request_input_tokens_scope": "REQUEST",
+            "input_tokens_scope": None,
+            "output_tokens_scope": None,
+            "latency_ms": round((monotonic() - started) * 1000),
+            **dict.fromkeys(PROVIDER_USAGE_MINIMUMS),
+            **usage,
+            **error_metrics,
+        }
         system_job = json.loads(row["origin"]).get("principal_type") == "SYSTEM"
         delivery = "NOT_REQUIRED" if system_job and state == "VERIFIED" else (
             "READY" if state == "VERIFIED" else "NOT_ATTEMPTED")

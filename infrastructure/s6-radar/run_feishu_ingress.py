@@ -1,27 +1,34 @@
 """Receive authenticated Feishu v2 events from the local trusted gateway."""
 
 import argparse
-from hashlib import sha256
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
-from pathlib import Path
 import re
 import sqlite3
 import ssl
 import time
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 from quant_agent_bridge.account_context_provider import readonly_risk_center_provider
 from quant_agent_bridge.cli import product_facade
 from quant_agent_bridge.client05_interaction import Client05Interaction
 from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
 from quant_agent_bridge.facade import BridgeError
-from quant_agent_bridge.feishu_interaction import GATEWAY_BODY_LIMIT, FeishuGatewayIngress, FeishuInteraction
+from quant_agent_bridge.feishu_interaction import (
+    GATEWAY_BODY_LIMIT,
+    FeishuGatewayIngress,
+    FeishuInteraction,
+)
 from quant_agent_bridge.feishu_sender import build_feishu_patch_transport
 from quant_agent_bridge.hermes_adapter import OPEN_ID
 from quant_agent_bridge.hermes_runs_client import (
-    FEISHU_ACTION_KEY, FEISHU_GATEWAY_KEY, hermes_loopback_advisory_backend,
-    hermes_market_review_backend, scoped_credential,
+    FEISHU_ACTION_KEY,
+    FEISHU_GATEWAY_KEY,
+    hermes_loopback_advisory_backend,
+    hermes_market_review_backend,
+    scoped_credential,
 )
 from quant_agent_bridge.manual_journal import JOURNAL_DB_NAME
 from quant_agent_bridge.opportunity_watchlist import WATCHLIST_DB
@@ -202,11 +209,13 @@ def main(argv=None):
             candidate_backend = market_backend = None
             advisory_policy = EventAdvisoryPolicy(advisory_version="v2")
             if ai is not None:
-                session_cap = " max_hermes_session_tokens" if type(ai) is dict and "max_hermes_session_tokens" in ai else ""
+                session_cap = " max_hermes_session_tokens/max_hermes_session_input_tokens" if type(ai) is dict and ({"max_hermes_session_tokens", "max_hermes_session_input_tokens"} & ai.keys()) else ""
                 fields(ai, "provider fast_model deep_model" + session_cap, "FEISHU_GATEWAY_CONFIG")
                 advisory_policy = EventAdvisoryPolicy(
                     enabled=True, advisory_version="v2", native_provider=ai["provider"],
-                    model_requested=ai["fast_model"], max_hermes_session_tokens=ai.get("max_hermes_session_tokens"),
+                    model_requested=ai["fast_model"],
+                    max_hermes_session_tokens=ai.get("max_hermes_session_tokens", 32_768),
+                    max_hermes_session_input_tokens=ai.get("max_hermes_session_input_tokens"),
                     fast_model_requested=ai["fast_model"], strong_model_requested=ai["deep_model"],
                 )
                 candidate_backend = hermes_loopback_advisory_backend(credentials, ai["provider"])
