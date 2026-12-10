@@ -1,12 +1,12 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-10 (UTC+08), 19:00 scheduled reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot:** 2026-12-10 (UTC+08), 21:00 daily reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
 QUANT is a personal, local, noncommercial quantitative decision-support system, not an autonomous trading bot. The four-package architecture is quant_transport, quant_core, quant_agent_bridge, and quant_research. Frozen B2 remains the deterministic production decision baseline; this is an engineering baseline, not proof of sustained Alpha.
 
-V6.11 UI remains frozen at e7df491 and Owner-accepted live. Engineering main a72cd7c includes Runtime/Hermes R3, Phase 2 caller bindings and the latest Feishu/Advisory deltas. Hermes Olympus and Feishu ingress are active. Production AI V3 automatic triggering is enabled, but G-H5 is blocked; successful verified output and original-card writeback are not established.
+V6.11 UI remains frozen at e7df491 and Owner-accepted live. Engineering main c53acbf includes Runtime Finalization and NB-03. The accepted production runtime is a compatible composite release, not an installation of full main. Production G-H5 native publication and automatic original-card writeback remain unverified.
 
 Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in. Intended timeframe stack: 1D background, 4H regime, 1H setup, 15m trigger, 5m/quote actionability.
 
@@ -15,7 +15,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - Owner accepted V6.11 real-card UI and directed UI freeze, main integration and formal Hermes route. Frozen UI e7df491; release assembly 6dbb830; scanner compatibility delta c84ca11. Base independent ACCEPTED_OFFLINE is cited by release receipt; exact hotfix QA not established.
 - Production V6.11 deterministic UI is OWNER_ACCEPTED_LIVE on c84ca11 after a production send with provider ACK. Preserve frozen UI e7df491. This does not qualify AI, app-initiated original-card PATCH, routine delivery or the compatibility delta for independent QA.
 - RADAR-PERF-01 07fdf0f is LIVE in the production Radar runtime after Neon ACCEPTED_OFFLINE and Owner authorization. The 09:45 full plan published five latest cards; journal checkpoint exact-hit, preparation 955ms, 48 attempts, 63 requests / 93 weight, zero retries, 59.566s CPU and 1.4 GiB peak RSS. A fresh systemd process confirmed post-scan exact checkpoint hit in 558ms and DB SHA parity. Timer active; rollback backup retained. No strategy, UI, trade or AI V3 change.
-- Olympus cutover and G-H4 passed within the scoped Neon review; 47/47 closeout checksums verified. G-H5 independent Sol QA found automatic triggers active but 0 verified outputs and 0 original-card PATCH acknowledgments. B02 and OPS-01 stay open. Neon accepted R1.1 415b87c offline. NB-02 live ingress read-only access was verified; R1.2 207dd4f is a separate undeployed candidate. Four Skill 3.0.1 model canaries passed. NB-03 Sandbox d150377 is OWNER_ACCEPTED_LIVE after real AI and same-card PATCH with a provider ACK; Neon exact-head QA and production native publication/writeback remain unverified.
+- Olympus cutover and G-H4 remain accepted within scope. NB-03 d150377 proved real AI and same-card PATCH after a Sandbox click; Neon accepted the tested behavior with production and live idempotency explicitly deferred. B02 and OPS-01 stay open for production proof.
 - Original DATA launches failed during the ACP/T3 transport incident; replacement tasks subsequently completed. T3 MCP thread list works at this checkpoint. Prior network rule reload correlated with intermittent T3 Connect failure; specific causality and durable fix remain unverified. TUN stays off; preserve current working network absent recurrence.
 
 ## Current research and engineering
@@ -41,7 +41,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - Sol accepted Runtime/Hermes Closure R3 656402d offline; integration 7762b169 matches its file tree. Phase 2 wiring 9a7a53bd was subsequently merged. The Linux runtime configuration is present, but full production caller adoption and the new release transaction remain unverified.
 - Hybrid ML remains independent on the pinned v2 feature store. Coordinate only shared interfaces; do not rebase research onto an unaccepted runtime candidate.
 
-- Proposed sequence: close G-H5 and verify production Runtime callers, then perform one integrated Global Refactoring R2, then resume new strategy implementation. Existing research evidence review can continue read-only. No refactor kickoff or new trial is implied.
+- Runtime Finalization is Neon ACCEPTED_LIVE: stable runtime paths, data-preserving reinstall, and natural Radar publication verified. R2.2 planning can use main c53acbf; proposed same-thread planning and execution still require Owner direction and independent exact-head QA. No refactor dispatch or new trial verified.
 
 ## Non-negotiable invariants
 

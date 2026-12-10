@@ -318,3 +318,7 @@ Neon exact-head QA-NEON-GH5-R1_1-20261210 accepted 415b87c offline; 57/57 eviden
 ## 2026-12-10 — NB-03 Sandbox Owner acceptance and closeout scope
 
 The Owner accepted the live Sandbox UI and functional test on d150377. The checked evidence records verified AI, one same-card PATCH acknowledgment and revision reconciliation, and restoration of temporary routing. The final verification was direct WEB, not a completed T3 delivery. The Owner requested independent Neon QA before environment closeout, with stable runtime paths and data-preserving reinstall. No production activation, native publication verification, or refactor kickoff is implied.
+
+## 2026-12-10 — Runtime live acceptance and Git-only integration
+
+Neon accepted Runtime Finalization on c53acbf with no blockers; data-preserving reinstall, natural Scan 1045, lineage and scoped Layer 2 rebinding passed. The Owner authorized only the subsequent Git integration; local and remote main fast-forwarded to c53acbf without redeploying. NB-03 scoped Sandbox acceptance does not establish native production Manifest or automatic original-card PATCH. R2.2 workflow remains proposed, not dispatched.

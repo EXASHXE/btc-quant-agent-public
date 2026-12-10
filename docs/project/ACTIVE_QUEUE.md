@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-10 (UTC+08), 19:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-10 (UTC+08), 21:00 daily reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
@@ -9,7 +9,7 @@
 | V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE; frozen UI e7df491; pre-integration production UI pin c84ca11. | Observe normal delivery and retain exact compatibility-delta QA scope; no visual redesign. |
 | RADAR-PERF-01 | 07fdf0f LIVE_ROLLOUT_COMPLETE / LIVE_CANARY_PASS after Neon ACCEPTED_OFFLINE and Owner authorization. 09:45 full plan PUBLISHED 5/5; exact checkpoint hit; post-scan cross-process hit and DB SHA parity verified. | Observe recurring cadence, journal_prepare_ms, checkpoint mode, memory and service result. Keep rollback backup. No additional tuning absent measured regression. |
 | Hermes Olympus closeout | G-H3 cutover and G-H4 live Feishu accepted in scoped Neon QA. Post-start manifest ACTIVE_POST_CUTOVER and 47/47 package checksums verified. | Closed within this scope; observe service health and track G-H5 separately. |
-| AI Advisory V3 B02 / OPS-01 | Sol G-H5 PARTIAL_ACCEPTANCE / BLOCKED on a72cd7c. Production deployment and auto triggers verified; 0 VERIFIED outputs, no original-card ACK. | R1.1 415b87c is Neon ACCEPTED_OFFLINE. NB-02 read-only ingress access verified; R1.2 207dd4f delivered on a candidate branch, independent exact-head QA pending. NB-03 Sandbox d150377 is OWNER_ACCEPTED_LIVE after a real same-card PATCH ACK and revision reconciliation. Obtain Neon exact-head QA before environment closeout. Production native publication and automatic writeback remain separate. |
+| AI Advisory V3 B02 / OPS-01 | R1.1 accepted offline; NB-03 d150377 Sandbox click, verified AI, same-card PATCH ACK and reconciliation passed in scoped Neon QA (PARTIAL_ACCEPTANCE overall). Integrated in main c53acbf without redeploy. | Carry native production Manifest generation and consumption, verified automatic pre-click original-card writeback, and live idempotency into separately authorized integration/qualification. Production writeback remains off. |
 
 ## P1 — Hybrid ML data and research
 
@@ -34,15 +34,15 @@ T3 list directly confirms original DATA-01/02 launches FAILED and replacement in
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| Runtime Foundation / State Portability | Phase 0/1 and the Runs pin are in engineering main. Phase 2 wiring 9a7a53bd merged as 81d09536, verified on GitHub; latest main a72cd7c; Linux runtime configuration present. | Verify exact Phase 2 QA and deployed caller provenance separately; continue incremental portability, not bulk migration. |
+| Runtime Foundation / State Portability | Phase 2 wiring 9a7a53bd merged as 81d09536; main now c53acbf. Runtime Finalization has separate live QA. | Preserve verified portable paths and track exact caller and production G-H5 adoption separately. |
 | Runtime Foundation + Hermes Closure | R3 656402d Sol ACCEPTED_OFFLINE, 78 tests passed and four R2 findings closed. Integrated as 7762b169 with the same file tree. | Offline repair and integration closed. Keep runtime activation evidence and G-H5 qualification separate; no R4 for this scope. |
 
 ## Proposed sequencing — not execution authorization
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| Runtime environment closeout | Owner requested stable, version-independent runtime paths and data-preserving reinstall after Neon QA. No migration or lifecycle implementation verified. | Preserve evidence and existing local data; verify relocatable runtime and reinstall against retained data before claiming completion. |
-| Global Refactoring R2 | PROPOSED; Controller reviewed overlap on a72cd7c. No execution branch or dispatch verified. | Finish the scoped G-H5/Runtime production verification before changing the overlapping Bridge and Runtime paths. If separately authorized, pin the then-current main and use one worktree and integrated candidate. |
+| Runtime environment closeout | Neon ACCEPTED_LIVE on c53acbf scope: standard paths, data-preserving reinstall, lineage, natural Radar publication and scoped read-only Layer 2 rebinding. | Closed within receipt scope; retain rollback and provenance. Installed composite is not full main. |
+| Global Refactoring R2.2 | Planning-ready on c53acbf, no execution dispatch verified. Same-thread planning and execution with an architecture review is a Controller recommendation. | If authorized, use one integrated candidate, preserve verified Runtime and frozen research contracts, and obtain opposite-family exact-head QA. Carry deferred G-H5 proof separately from deployment. |
 | Existing trial evidence review | Read-only diagnosis and append-only clarification can proceed independently. | Keep Trial #33/#34 results intact. Defer new strategy code on shared interfaces and new trials until interfaces are stable and separately authorized. |
 
 ## P2 — Separately gated research progression
