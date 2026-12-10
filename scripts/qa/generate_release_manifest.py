@@ -146,6 +146,8 @@ def _metadata(package, project, contents, version):
     headers = BytesHeaderParser().parsebytes(contents[dist + "METADATA"])
     requirements = [re.sub(r"\s+", "", value) for value in headers.get_all("Requires-Dist", [])]
     optional = ["pytest<10,>=8;extra=='test'"] if extras else []
+    if extras:
+        requirements = [value.replace('extra=="test"', "extra=='test'") for value in requirements]
     _require(not headers.defects and headers.get_all("Name") == [name]
              and headers.get_all("Version") == [version] and headers.get_all("Requires-Python") == [">=3.11"]
              and requirements == requires + optional and headers.get_all("Provides-Extra", []) == list(extras),

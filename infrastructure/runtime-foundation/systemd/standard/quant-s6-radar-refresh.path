@@ -1,0 +1,9 @@
+[Unit]
+Description=Trigger QUANT S6 Radar scan on Feishu card refresh click
+
+[Path]
+PathChanged=/var/lib/quant/workspace/.refresh_radar_trigger
+Unit=quant-s6-radar.service
+
+[Install]
+WantedBy=multi-user.target

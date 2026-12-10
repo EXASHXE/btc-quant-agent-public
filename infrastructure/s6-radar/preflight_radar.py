@@ -618,7 +618,7 @@ def _check_layer1_scope(
         if not supports_expected_receive_id:
             msg = (
                 "Installed quant-bridge lacks --expected-receive-id support; refresh "
-                "/root/.quant-v080-venv with the accepted quant-agent-bridge wheel before any approved Feishu delivery."
+                "the managed QUANT venv with the approved Bridge wheel before Feishu delivery."
             )
             if require_approval:
                 errors.append(msg)
@@ -991,7 +991,7 @@ def _check_owner_approval(
 def run_preflight(
     *,
     state_dir: Path = Path(run_radar.STATE),
-    venv_dir: Path = Path("/root/.quant-v080-venv"),
+    venv_dir: Path = run_radar.BIN.parent,
     approval_path: Path | None = None,
     stage: str = run_radar.STAGE,
     expected_version: str | None = None,
@@ -1020,7 +1020,10 @@ def run_preflight(
     v2 = expected_cadence in run_radar.RECURRING_CADENCES
     approval_path = approval_path or (run_radar.RECURRING_APPROVAL if v2 else run_radar.APPROVAL)
     explicit_manifest = release_manifest_path is not None
-    release_manifest_path = release_manifest_path or approval_path.with_name("RELEASE_MANIFEST.json")
+    release_manifest_path = release_manifest_path or (
+        run_radar.RELEASE_MANIFEST if approval_path == run_radar.RECURRING_APPROVAL
+        else approval_path.with_name("RELEASE_MANIFEST.json")
+    )
     expected_version = expected_version or (V13_RELEASE_VERSION if v2 else LEGACY_RELEASE_VERSION)
 
     config_res = _check_personal_config(state_dir, stage, expected_uid=uid, now_ms=now_wall)
@@ -1136,7 +1139,7 @@ def _build_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     parser.add_argument("--state", type=Path, default=Path(run_radar.STATE))
-    parser.add_argument("--venv", type=Path, default=Path("/root/.quant-v080-venv"))
+    parser.add_argument("--venv", type=Path, default=run_radar.BIN.parent)
     parser.add_argument("--approval", type=Path)
     parser.add_argument("--stage", default=run_radar.STAGE, choices=("S2_CANARY", "S3_PLAN_A"))
     parser.add_argument("--expected-version", help="Exact distribution version from the approved release")

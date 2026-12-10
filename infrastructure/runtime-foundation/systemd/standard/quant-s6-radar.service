@@ -1,0 +1,49 @@
+# Disabled until separately authorized. Pre-create the private radar sibling directory.
+[Unit]
+Description=QUANT S6 Market Structure Radar
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/quant/runtime.json
+ConditionPathExists=/opt/quant/current/radar/RELEASE_MANIFEST.json
+ConditionPathIsDirectory=/var/lib/quant/radar
+ConditionPathExists=/opt/quant/current/radar/run_radar.py
+
+[Service]
+# run_radar.py holds the private Radar scan lock for the entire recurrence.
+# A manually started overlapping recurrence exits 75 before scan dispatch.
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/quant/current/radar
+ExecStart=/opt/quant/current/venv/bin/python -I -B /opt/quant/current/radar/run_radar.py --expected-cadence 15m-5m --timer-unit /etc/systemd/system/quant-s6-radar.timer --verify-systemd-timer
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=TRADE_MODE=DISABLED
+Environment=QUANT_RUNTIME_CONFIG=/etc/quant/runtime.json
+Environment=QUANT_FEISHU_ICON_REGISTRY_PATH=/etc/quant/feishu/icons.json
+LoadCredential=quant-hermes-runs:/etc/quant/credentials/radar-hermes-runs
+LoadCredential=quant-radar-journal-verifier:/etc/quant/credentials/radar-journal-verifier
+LoadCredential=quant-feishu-action-key:/etc/quant/credentials/production-action
+TimeoutStartSec=240s
+TimeoutStopSec=10s
+Restart=no
+SuccessExitStatus=75
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=/opt/quant/current/radar /opt/quant/current/venv
+ReadWritePaths=/var/lib/quant/operator /var/lib/quant/radar /var/cache/quant/rolling
+InaccessiblePaths=/root/.hermes /root/workspace
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+StandardOutput=journal
+StandardError=journal

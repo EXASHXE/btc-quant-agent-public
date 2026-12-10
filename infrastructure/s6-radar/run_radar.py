@@ -33,17 +33,15 @@ def load_sibling(name):
 def _resolve_runtime_defaults(runtime_config_path: str | None = None) -> tuple[Path, Path, Path, str]:
     cfg_path = runtime_config_path or os.environ.get("QUANT_RUNTIME_CONFIG")
     if cfg_path:
-        try:
-            from quant_runtime import RuntimeConfig, RuntimePaths
-            rp = RuntimePaths.from_config(RuntimeConfig.from_file(cfg_path))
-            return (
-                rp.config / "owner-approved",
-                rp.operator / "config.json",
-                rp.python_env / "bin",
-                str(rp.operator),
-            )
-        except Exception:
-            pass
+        from quant_runtime import RuntimeConfig, RuntimePaths
+
+        paths = RuntimePaths.from_config(RuntimeConfig.from_file(cfg_path))
+        return (
+            paths.policies / "owner-approved",
+            paths.operator / "config.json",
+            paths.python_env / "bin",
+            str(paths.operator),
+        )
     return (
         Path("/etc/quant-s6-radar/owner-approved"),
         Path("/root/.quant-v080/config.json"),
@@ -62,6 +60,14 @@ MAX_RECURRENCE = timedelta(days=365)
 RECURRING_SCHEMA = "QUANT_S5_OWNER_RECURRENCE_V2"
 RECURRING_APPROVAL = APPROVAL.with_name("owner-recurrence-v2.json")
 RELEASE_MANIFEST = APPROVAL.with_name("RELEASE_MANIFEST.json")
+if os.environ.get("QUANT_RUNTIME_CONFIG"):
+    from quant_runtime import RuntimePaths
+
+    _paths = RuntimePaths.configured()
+    if _paths.profile != "legacy":
+        _release = Path(__file__).resolve().parent
+        RELEASE_MANIFEST = _release / "RELEASE_MANIFEST.json"
+        RECURRING_APPROVAL = _paths.policies / "releases" / _release.parent.name / RECURRING_APPROVAL.name
 RECURRING_KEYS = {"policy", "normal_minutes", "active_minutes", "summary_hours", "daily_limits",
                   "release_manifest_sha256", "feishu_config_sha256"}
 CADENCE_V2 = "15m-5m"
@@ -914,7 +920,7 @@ def verify_runtime_release(manifest_path, manifest_pin):
     manifest = _parse_strict_json(raw, "Release manifest")
     if manifest.get("schema") != "QUANT_S5_UNIFIED_RELEASE_V1":
         raise ApprovalError("V2 release manifest schema")
-    site = Path(sysconfig.get_path("purelib"))
+    site = Path(sysconfig.get_path("purelib")).resolve()
     script_dir = Path(__file__).resolve().parent
     scripts = ("run_radar.py", "cadence_policy.py", "preflight_radar.py", "run_analysis.py")
     profile = manifest.get("release_profile")
@@ -1001,7 +1007,9 @@ def validate_field_approval(path, *, state_dir, release_path, now, runner, expec
         load_sibling("preflight_radar").verify_field_units(units, runner)
     except ValueError as exc:
         raise ApprovalError(str(exc)) from exc
-    pins = {"config_sha256": state_dir / "config.json", "feishu_config_sha256": state_dir / "feishu.json",
+    from quant_core.radar_runtime import radar_feishu_config
+
+    pins = {"config_sha256": state_dir / "config.json", "feishu_config_sha256": radar_feishu_config(state_dir),
             "release_manifest_sha256": release_path}
     for name, target in pins.items():
         contents = _read_regular_file_bytes(target, label=name, check_owner_uid=expected_uid,
@@ -1011,7 +1019,7 @@ def validate_field_approval(path, *, state_dir, release_path, now, runner, expec
             raise ApprovalError("FIELD_APPROVAL_PIN_DRIFT")
     from quant_agent_bridge.feishu_sender import FeishuConfig
 
-    recipient = FeishuConfig.load(state_dir / "feishu.json", expected_sha256=approved["feishu_config_sha256"])
+    recipient = FeishuConfig.load(radar_feishu_config(state_dir), expected_sha256=approved["feishu_config_sha256"])
     if recipient.receive_id != destination:
         raise ApprovalError("FIELD_DESTINATION_BINDING_CHANGED")
     return FieldApproval(
@@ -1232,7 +1240,9 @@ def _s9_radar_approval(activation, initial, release_path, now):
             or approval.feishu_config_sha256 != initial.feishu_config_sha256
             or approval.approved_destination != initial.approved_destination):
         raise ApprovalError("S9_RADAR_APPROVAL_MISMATCH")
-    target = FeishuConfig.load(activation.state / "feishu.json", expected_sha256=approval.feishu_config_sha256)
+    from quant_core.radar_runtime import radar_feishu_config
+
+    target = FeishuConfig.load(radar_feishu_config(activation.state), expected_sha256=approval.feishu_config_sha256)
     if target.receive_id != approval.approved_destination:
         raise ApprovalError("S9_RADAR_DESTINATION_MISMATCH")
     return bundle

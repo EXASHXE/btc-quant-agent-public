@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import sqlite3
 
@@ -20,15 +21,39 @@ BOOTSTRAP_SPACING_MS = 32 * FIVE_MINUTE_MS
 
 
 def radar_state_path(operator_state: Path) -> Path:
-    """Sibling storage keeps the rolling cache outside the operator journal tree."""
+    """Resolve the production journal separately from explicit offline state."""
+    paths = _configured_paths()
+    if paths is not None and operator_state == paths.operator:
+        return paths.radar
     return operator_state.with_name(operator_state.name + "-radar-v2")
+
+
+def _configured_paths():
+    if os.environ.get("QUANT_RUNTIME_CONFIG"):
+        from quant_runtime import RuntimePaths
+        return RuntimePaths.configured()
+    return None
+
+
+def radar_feishu_config(state: Path) -> Path:
+    paths = _configured_paths()
+    if paths is not None and paths.profile != "legacy" and state == paths.operator:
+        return paths.config / "credentials" / "radar-feishu.json"
+    return state / "feishu.json"
+
+
+def _cache_root(state: Path, namespace: str) -> Path:
+    paths = _configured_paths()
+    if paths is not None and paths.profile != "legacy" and state == paths.operator and namespace == "LIVE_PUBLIC":
+        return paths.cache
+    return radar_state_path(state)
 
 
 def collection_cache(state: Path, origin: str):
     """Read an existing rolling cache without initializing a cold or damaged lane."""
     namespace = "LIVE_PUBLIC" if origin == ORIGIN_GENUINE else "RESEARCH_OFFLINE"
     try:
-        return RollingCache(radar_state_path(state), namespace)
+        return RollingCache(_cache_root(state, namespace), namespace)
     except (CacheError, OSError, sqlite3.Error, ValueError):
         return None
 
@@ -60,8 +85,9 @@ def assemble_contexts(state: Path, payload: dict, cards: list[dict], *, origin: 
     root = radar_state_path(state)
     scan, visible = payload["scan"], payload["as_of_ms"]
     try:
-        cold = not (root / ROOT_SUBDIR / NAMESPACE_DIRS[namespace] / DB_FILENAME).exists()
-        cache = RollingCache(private_state(root), namespace, create=True)
+        cache_root = _cache_root(state, namespace)
+        cold = not (cache_root / ROOT_SUBDIR / NAMESPACE_DIRS[namespace] / DB_FILENAME).exists()
+        cache = RollingCache(private_state(cache_root), namespace, create=True)
         history = _prior_publications(evidence, scan, visible, origin) if cold else []
     except (CacheError, SnapshotError, OSError, sqlite3.Error, ValueError) as exc:
         return [

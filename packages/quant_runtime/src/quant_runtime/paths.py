@@ -185,6 +185,16 @@ class RuntimePaths:
         paths._validate_relationships()
         return paths
 
+    @classmethod
+    def configured(cls) -> "RuntimePaths | None":
+        """Resolve the explicit process binding, if supplied."""
+        path = os.environ.get("QUANT_RUNTIME_CONFIG")
+        return cls.from_config(RuntimeConfig.from_file(path)) if path else None
+
+    @property
+    def policies(self) -> Path:
+        return self.config if self.profile == "legacy" else self.config / "policies"
+
     @property
     def runtime_config(self) -> Path:
         return self.config / "runtime.json"

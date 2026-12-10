@@ -16,7 +16,7 @@ from quant_core.cli import private_state
 from quant_core.model import digest
 from quant_core.monitoring_contracts import utc_milliseconds
 from quant_core.position_guardian import GuardianAlertV1
-from quant_core.radar_runtime import radar_state_path
+from quant_core.radar_runtime import radar_feishu_config, radar_state_path
 from quant_transport.http_entity import json_body
 from quant_transport.routes import SourceBlocked
 from quant_transport.scope import protected_file, reject_environment
@@ -392,7 +392,7 @@ class FeishuSender:
     def __init__(self, facade, *, config_path=None, credentials_directory=None,
                  client05=False, client05_audience=None, client05_signing_key=None, client05_v6_terminal=False):
         self.facade = facade
-        self.config_path = config_path if config_path is not None else facade.state / "feishu.json" if facade else None
+        self.config_path = config_path if config_path is not None else radar_feishu_config(facade.state) if facade else None
         self.credentials_directory = credentials_directory
 
         if (client05_audience is None) != (client05_signing_key is None):
