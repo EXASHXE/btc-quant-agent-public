@@ -1,6 +1,6 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-10 (UTC+08), 15:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
+**Status date:** 2026-12-10 (UTC+08), 17:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
 
 ## 1. Product and production baseline
 
@@ -123,7 +123,11 @@ Sol QA-V15-GH5-AI-ADVISORY-V3-SOL-20261210 on a72cd7c returned PARTIAL_ACCEPTANC
 
 Sol WEB reported R1 delivery at 5b111b4; the local worktree and 66/66 sealed files were directly verified. Neon receipt QA-NEON-GH5-R1-20261210 returned BLOCKED on that head: optional Hermes title generation could reject a valid primary inference (B-01), ingress rejected supported budget configurations (B-02), and independent full-suite regression at the final head was missing (B-03). The full-suite result on 7a9f733d does not transfer to 5b111b4.
 
-Local R1.1 415b87c addresses the reported title/accounting coupling and configuration parsing, and separates the event-stream read limit from the ordinary JSON limit. Targeted logs show 137 passes and a separate 86-pass run; the counts are not additive. Full-suite attempts are incomplete or unreconciled against baseline, and no final R1.1 seal or independent acceptance was located. Engineering main remains a72cd7c; no production or original-card acceptance follows.
+Neon QA-NEON-GH5-R1_1-20261210 accepted exact head 415b87c offline, closing B-01, B-02, B-03 and NB-01. Direct checksum verification matched 57/57. The receipt recorded 104 independent targeted passes, one deselection, and a 2,108-test full-suite comparison: 2,096 passed and the same 12 baseline failures, with no new regressions.
+
+For NB-02, the closure report verifies read-only Hermes evidence access in the live ingress service after a controlled ingress restart. This closes the mount prerequisite, not adoption of the new application reader. R1.2 207dd4f was verified on its candidate branch locally and remotely; its regression summary reports 2,113/2,125 passed and the same 12 baseline failures. Independent QA of R1.2 is not yet established; it is not merged or deployed. Engineering main remains a72cd7c.
+
+For NB-03, the model canary summary records four successful Skill 3.0.1 runs with verified execution evidence. The Owner separately authorized a private Sandbox end-to-end test only. The T3 task is running with Codex Sol requested; the executed model is not yet attested. Same-card PATCH, provider acknowledgment and revision reconciliation have not been verified. Production writeback remains off in the checked evidence.
 
 ### Global Refactoring R2 planning checkpoint — 2026-12-10
 

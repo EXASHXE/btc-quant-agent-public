@@ -310,3 +310,7 @@ The Owner authorized direct WEB implementation and offline replay of the four G-
 ## 2026-12-10 — G-H5 R1 independent QA and R1.1 checkpoint
 
 Neon receipt QA-NEON-GH5-R1-20261210 blocked 5b111b4 on two defects and missing independent exact-head full regression; the 66-file R1 seal matched. R1.1 415b87c is a local follow-up with targeted regression logs. Full-suite baseline reconciliation, final evidence sealing and Neon re-review remain open. No merge, deployment or live G-H5 acceptance is implied.
+
+## 2026-12-10 — G-H5 R1.1 acceptance and Sandbox grant
+
+Neon exact-head QA-NEON-GH5-R1_1-20261210 accepted 415b87c offline; 57/57 evidence files verified. NB-02 live read-only ingress access was verified separately from R1.2 application deployment. The Owner granted a bounded Sandbox canary for real analysis, same-card PATCH, provider acknowledgment and revision reconciliation, and requested Codex Sol via T3. The Sandbox run is underway; this neither changes production authority nor establishes live G-H5 acceptance.

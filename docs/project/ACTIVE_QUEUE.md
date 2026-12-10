@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-10 (UTC+08), 15:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-10 (UTC+08), 17:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
@@ -9,7 +9,7 @@
 | V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE; frozen UI e7df491; pre-integration production UI pin c84ca11. | Observe normal delivery and retain exact compatibility-delta QA scope; no visual redesign. |
 | RADAR-PERF-01 | 07fdf0f LIVE_ROLLOUT_COMPLETE / LIVE_CANARY_PASS after Neon ACCEPTED_OFFLINE and Owner authorization. 09:45 full plan PUBLISHED 5/5; exact checkpoint hit; post-scan cross-process hit and DB SHA parity verified. | Observe recurring cadence, journal_prepare_ms, checkpoint mode, memory and service result. Keep rollback backup. No additional tuning absent measured regression. |
 | Hermes Olympus closeout | G-H3 cutover and G-H4 live Feishu accepted in scoped Neon QA. Post-start manifest ACTIVE_POST_CUTOVER and 47/47 package checksums verified. | Closed within this scope; observe service health and track G-H5 separately. |
-| AI Advisory V3 B02 / OPS-01 | Sol G-H5 PARTIAL_ACCEPTANCE / BLOCKED on a72cd7c. Production deployment and auto triggers verified; 0 VERIFIED outputs, no original-card ACK. | Neon blocked the delivered R1 5b111b4. R1.1 415b87c is local with targeted tests; reconcile and complete full offline regression on the exact head, seal evidence, then obtain Neon re-review. Live provider/PATCH acceptance remains separate. |
+| AI Advisory V3 B02 / OPS-01 | Sol G-H5 PARTIAL_ACCEPTANCE / BLOCKED on a72cd7c. Production deployment and auto triggers verified; 0 VERIFIED outputs, no original-card ACK. | R1.1 415b87c is Neon ACCEPTED_OFFLINE. NB-02 read-only ingress access verified; R1.2 207dd4f delivered on a candidate branch, independent exact-head QA pending. NB-03 model canaries passed 4/4; the Owner-authorized T3 Sandbox task is running. Require same-card PATCH ACK and revision reconciliation; this does not activate production writeback. |
 
 ## P1 — Hybrid ML data and research
 
