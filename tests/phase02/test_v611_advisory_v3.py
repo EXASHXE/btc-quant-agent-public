@@ -398,7 +398,7 @@ def test_candidate_v3_native_card_delivery(workspace):  # noqa: F811
         return backend(prompt,**kw)
     def make():
         cl=f.make(transport=patch)
-        card=f.card; symbol=card["symbol"]; receipt=card["evaluation_receipt"]
+        card=f.card
         context=cl.interaction.market_context(card_id=card["card_id"])
         cl.capture=lambda:capture_with_card(card,context)
         cl.v3_backend=generate

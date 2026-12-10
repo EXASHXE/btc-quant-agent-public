@@ -36,6 +36,7 @@ def native_advisory_backend(credentials_directory, provider):
         request = make_advisory_request(prompt, provider=provider, model=model_requested)
         return run_advisory_request(
             client, request, provider=provider, model_requested=model_requested, timeout_ms=timeout_ms,
+            require_execution_evidence=False,
         )
 
     return NativeHermesAdvisoryBackend(invoke, public_only=True)
