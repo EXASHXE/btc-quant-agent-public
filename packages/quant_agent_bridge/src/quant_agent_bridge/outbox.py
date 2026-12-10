@@ -4,7 +4,7 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -845,6 +845,26 @@ class SummaryDeliveryOutbox:
                    WHERE receive_id=? AND message_id=? AND state='PROVIDER_ACK' LIMIT 1""",
                 (receive_id, message_id),
             ).fetchone() is not None
+
+    @staticmethod
+    def read_inspection_anchor(state, *, receive_id, tick_ms, config_sha256):
+        """Read the one joined send receipt for a pinned inspection slot."""
+        path = Path(state).absolute() / SUMMARY_DELIVERY_NAME
+        if not path.is_file():
+            return None
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA trusted_schema=OFF")
+            if (db.execute("PRAGMA application_id").fetchone()[0] != SUMMARY_DELIVERY_APP_ID
+                    or db.execute("PRAGMA user_version").fetchone()[0] != 1):
+                raise BridgeError("OUTBOX_WRONG_SCHEMA")
+            row = db.execute(
+                """SELECT s.*,e.message_id FROM summary_slots s
+                   JOIN summary_delivery_events e USING(receive_id,tick_ms,config_sha256)
+                   WHERE s.receive_id=? AND s.tick_ms=? AND s.config_sha256=? AND e.state='PROVIDER_ACK'""",
+                (receive_id, tick_ms, config_sha256),
+            ).fetchone()
+            return dict(row) if row else None
 
     @staticmethod
     def read_anchor_created_ms(state, original_message_id):

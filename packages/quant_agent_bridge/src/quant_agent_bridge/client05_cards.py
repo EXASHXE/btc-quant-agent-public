@@ -327,7 +327,8 @@ def _automatic_state(advisory):
     return "UNKNOWN"
 
 
-def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", review=None, notice=None, center=False, risk=False):
+def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", review=None, notice=None,
+                    center=False, risk=False, sandbox_canary=False):
     """V6 Adaptive Decision Terminal market overview (Mobile Compact), built from published facts only."""
     symbols = view.configured_symbols
     selected = selected if selected in symbols else symbols[0]
@@ -451,7 +452,10 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
             f"{_state(state)} · {_t('、'.join(names))}" for state, names in uncovered.items()
         )))
 
-    if action:
+    if action and sandbox_canary:
+        if ai_state != "COMPLETE":
+            body.append(_actions(_button("AI 速评", action("market_ai"), primary=True, disabled=simulation)))
+    elif action:
         body.append(_actions(
             _select([(s, s.removesuffix("USDT")) for s in symbols], selected, action("select"),
                     disabled=simulation),

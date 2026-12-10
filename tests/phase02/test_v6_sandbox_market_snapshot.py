@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 
 from quant_agent_bridge.cli import product_facade
+from quant_core.engine_v1 import base_card
 from quant_core.journal import Journal
+from quant_core.model import DEFAULT_POLICY
 
 RELAY = Path(__file__).resolve().parents[2] / "infrastructure/feishu-relay"
 
@@ -49,6 +51,38 @@ def test_snapshot_rejects_synthetic_source(private_state, write_card, tmp_path, 
     with pytest.raises(ValueError, match="SNAPSHOT_CARD_NOT_GENUINE"):
         stage(private_state, target)
     assert not target.exists()
+
+
+def test_advisory_snapshot_requires_matching_ready_producer_manifest(
+    private_state, tmp_path, monkeypatch,
+):
+    from quant_agent_bridge.publication_manifest import MANIFEST_DB_NAME, PublicationManifestStore
+
+    monkeypatch.syspath_prepend(str(RELAY))
+    import stage_sandbox_market_snapshot as snapshot
+
+    monkeypatch.setattr(snapshot, "DAILY_USE_SYMBOLS", ("BTCUSDT",))
+    stamp = 1_735_689_720_000
+    lane = "PERSONAL_PUBLIC_MARKET_GENUINE"
+    card = base_card("BTCUSDT", stamp, {
+        "source_lane": lane, "source_origin": "PERSONAL_TRANSPORT_V3",
+        "source_publication_sha256": "a" * 64, "source_scan_id": 1, "source_lineage": "b" * 64,
+        "source_published_venue_ms": stamp, "bar_cutoff_venue_ms": stamp - 1,
+    }, card_id="c" * 64, evidence=lane, market_status="NO_SETUP", policy=DEFAULT_POLICY.data())
+    journal = Journal(private_state / "decision.sqlite", create=True, policy=DEFAULT_POLICY)
+    with journal.connect(write=True) as db:
+        card = journal.publish(db, card, [("PUBLICATION", {"evaluated_venue_ms": stamp, "status": "NO_SETUP"})])
+    manifest_path = private_state / MANIFEST_DB_NAME
+    target = tmp_path / "public-snapshot"
+    with pytest.raises(ValueError, match="SNAPSHOT_PRODUCER_MANIFEST_NOT_READY"):
+        snapshot.stage(private_state, target, manifest_source=manifest_path)
+    assert not target.exists() and not manifest_path.exists()
+
+    producer = PublicationManifestStore(manifest_path).publish_cards([card], expected_symbols=("BTCUSDT",))
+    snapshot.stage(private_state, target, manifest_source=manifest_path)
+    sealed = target / MANIFEST_DB_NAME
+    assert PublicationManifestStore(sealed).read_ready(producer["generation_id"]) == producer
+    assert sealed.stat().st_mode & 0o777 == 0o400
 
 
 def test_sealed_snapshot_revision_tracks_file_changes(tmp_path, monkeypatch):

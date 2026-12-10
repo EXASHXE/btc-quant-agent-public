@@ -16,6 +16,41 @@ The local peer gate precedes strict envelope validation. The existing `FeishuEnv
 
 Success is a native inline `card` or `toast` response to the Feishu click. Failures return a short error toast when the callback can still respond. Server logs use fixed outcome strings. Keep SDK logging at INFO or higher because the pinned SDK's DEBUG mode includes decoded provider frames. An inline card result does not establish an application-initiated PATCH or joined Hermes AI trace.
 
+## One-shot Sandbox Advisory V3 canary
+
+The optional `--sandbox-canary-config` takes a protected, Sandbox-only
+`QUANT_FEISHU_UNIFIED_INGRESS_V1` config with `production` set to
+`{"enabled": false}`. Its app, paired recipient, chat and writable Sandbox state
+must match the active ingress's Sandbox binding. Its market source is a
+separately staged read-only snapshot. Use `stage_sandbox_market_snapshot.py
+--manifest-source` to carry over the exact matching READY manifest from Radar.
+The sender requires the pinned manifest, 4h tick and a publication less than
+4 minutes old. The click, model result and PATCH must fit the same window.
+
+In the Sandbox environment object, enable `advisory` with the unique
+`inspection_id`, `tick_ms`, `manifest_sha256`, approved provider and model, and
+the pinned Skill directory. Enable `card_update` with the SHA-256 of the
+protected sibling `sandbox-canary-feishu.json`. The credential must bind the
+same Feishu app and chat, the official Feishu HTTPS endpoint and native card
+update permission. Use the existing Sandbox signing credentials. Keep Layer 2
+off and explicitly set `TRADE_MODE=DISABLED`.
+
+Use `send_sandbox_overview.py --config <canary-config> --inspection-id <id>
+--send` with the Sandbox credentials directory. The sender verifies the
+active Sandbox binding in the sibling `ingress.json`. The existing SDK consumer
+admits the owner's **AI 速评** click only on the original Provider-ACKed message
+at revision 1. Ingress durably queues the job. A separate invocation with
+`--sandbox-canary-worker`, the existing ingress config and the same canary
+config processes admitted work with the Sandbox credentials and approved
+host egress. The shared ingress retains its existing network restrictions.
+
+Reconcile the send row in `bridge_summary_deliveries.sqlite` with the review
+worker's request, original-message anchor, revision 2 and Provider ACK receipt.
+The receipt records Feishu's HTTP status and result code, the SHA-256 of the
+PATCH request and the digest of the decoded provider response. A repeat of the
+same sender invocation resolves the original send receipt. An ambiguous PATCH
+requires independent provider reconciliation.
+
 ## Offline pairing
 
 `SandboxPairing` is the U1 offline challenge implementation. It requires a trusted operator to verify the exact Azrael app, owner's app-scoped open ID and P2P chat before generating the challenge. The pinned SDK does not carry chat type in a card callback, so a callback cannot certify that a chat is P2P. The challenge is valid for up to 120 seconds and must be bound to the provider-acknowledged challenge message before it can be consumed. Consumption checks the same app, chat, operator, message and nonce and returns the verified operator once. The in-memory challenge expires on process exit. The U1 service has no pairing route and never writes a pair record from a callback. U2 must arrange authorized out-of-band P2P verification, a challenge delivery and capture of the authenticated click, then stage the protected sandbox owner record explicitly. A normal business callback does not participate in pairing.

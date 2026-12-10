@@ -9,8 +9,13 @@ import os
 import sqlite3
 from pathlib import Path
 
-from run_feishu_long_connection import _build_sandbox_gateway, _read_private_file
+from run_feishu_long_connection import (
+    _build_sandbox_gateway,
+    _lock_single_consumer,
+    _read_private_file,
+)
 from run_feishu_production_gateway import build_production_gateway
+from sandbox_canary import SandboxCanary
 
 from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_environment import FeishuEnvironmentRouter
@@ -30,6 +35,8 @@ def main(argv=None):
     parser.add_argument("--socket", default=None)
     parser.add_argument("--runtime-config", default=os.environ.get("QUANT_RUNTIME_CONFIG"))
     parser.add_argument("--credentials-dir", default=os.environ.get("CREDENTIALS_DIRECTORY"))
+    parser.add_argument("--sandbox-canary-config")
+    parser.add_argument("--sandbox-canary-worker", action="store_true")
     args = parser.parse_args(argv)
     try:
         runtime_paths = None
@@ -67,32 +74,59 @@ def main(argv=None):
         clock = SystemClock()
         credentials = absolute_path(args.credentials_dir or "")
         gateways, keys = {}, {}
+        canary = None
+        if args.sandbox_canary_config:
+            if os.environ.get("TRADE_MODE", "DISABLED") != "DISABLED" or "TRADE_API_KEY" in os.environ:
+                raise BridgeError("SANDBOX_CANARY_TRADE_BOUNDARY")
+            canary_path = absolute_path(args.sandbox_canary_config)
+            if config_path != canary_path.with_name("ingress.json"):
+                raise BridgeError("SANDBOX_CANARY_INGRESS_BINDING")
+            canary = SandboxCanary.parse(canary_path, _read_private_file(canary_path))
+            canary.match_ingress(config["app_id"], sandbox)
+        elif args.sandbox_canary_worker:
+            raise BridgeError("SANDBOX_CANARY_CONFIG")
         if sandbox["enabled"]:
+            sandbox_route = canary.env if canary is not None else sandbox
             if (type(sandbox.get("home_chat_id")) is not str
                     or CHAT_ID.fullmatch(sandbox["home_chat_id"]) is None
                     or sandbox.get("radar_state", sandbox.get("state")) != sandbox.get("state")):
                 raise BridgeError("FEISHU_UNIFIED_SANDBOX_CONFIG")
             state = absolute_path(sandbox.get("state"))
-            market = absolute_path(sandbox.get("source_market_state"))
+            market = absolute_path(sandbox_route.get("source_market_state"))
             pairing_policy = absolute_path(sandbox.get("pairing_policy"))
             if (any(path.resolve() != path for path in (state, market, pairing_policy, config_path))
                     or pairing_policy.parent != config_path.parent
                     or state.is_relative_to(market) or market.is_relative_to(state)):
                 raise BridgeError("FEISHU_UNIFIED_STATE_ISOLATION")
-            gateway, key, _, _ = _build_sandbox_gateway(
-                sandbox, credentials_dir=credentials, clock=clock,
-                config_path=config_path, config_raw=raw, unified_app_id=config["app_id"],
-            )
-            gateways["sandbox"], keys["sandbox"] = gateway, key
-        if production["enabled"]:
-            if sandbox["enabled"]:
+            if production["enabled"]:
                 # A live production journal and writable workspace cannot overlap Sandbox.
-                sandbox_paths = [absolute_path(sandbox[k]) for k in ("state", "source_market_state")]
+                sandbox_paths = [state, market]
                 prod_state = absolute_path(production["state"]) if "state" in production else (runtime_paths.operator if runtime_paths is not None else absolute_path(None))
                 prod_ws = absolute_path(production["workspace_state"]) if "workspace_state" in production else (runtime_paths.workspace if runtime_paths is not None else absolute_path(None))
                 prod_paths = [prod_state, prod_ws]
+                if canary is not None and runtime_paths is not None:
+                    prod_paths.append(runtime_paths.radar)
                 if any(a.is_relative_to(b) or b.is_relative_to(a) for a in sandbox_paths for b in prod_paths):
                     raise BridgeError("FEISHU_UNIFIED_STATE_ISOLATION")
+            gateway, key, _, _ = _build_sandbox_gateway(
+                sandbox_route, credentials_dir=credentials, clock=clock,
+                config_path=config_path, config_raw=raw, unified_app_id=config["app_id"],
+                canary=canary, canary_worker=args.sandbox_canary_worker,
+            )
+            if args.sandbox_canary_worker:
+                canary.load_feishu()
+                lock_fd = _lock_single_consumer(canary.ledger.with_suffix(".lock"))
+                try:
+                    client = gateway.client05
+                    if not client.authorized() or not client.ledger.exists() or not client.workspace.has_work():
+                        LOG.warning("SANDBOX_CANARY_NO_ADMITTED_WORK")
+                        return 2
+                    client.tick(signing_key=gateway._action_key)
+                finally:
+                    os.close(lock_fd)
+                return 0
+            gateways["sandbox"], keys["sandbox"] = gateway, key
+        if production["enabled"]:
             gateway, key = build_production_gateway(
                 production, credentials_dir=credentials, clock=clock,
                 config_path=config_path, config_raw=raw, app_id=config["app_id"],

@@ -665,7 +665,7 @@ class ReviewLedger:
                        (row["request_id"], self.clock_ms(), origin.message_id))
             return True
 
-    def summary_finish_patch(self, row, state):
+    def summary_finish_patch(self, row, state, *, provider_receipt=None):
         """Never retry an ambiguous attempt. Persist anchor and delivery together."""
         if state not in {"UPDATED", "FALLBACK", "AMBIGUOUS"}:
             raise ValueError("SUMMARY_PATCH_STATE")
@@ -682,6 +682,14 @@ class ReviewLedger:
                      self.clock_ms(), key["original_message_id"], row["request_id"])).rowcount
                 if updated != 1:
                     raise ValueError("SUMMARY_PATCH_CLAIM_LOST")
+            if provider_receipt is not None:
+                if state != "UPDATED" or not job["update_key"]:
+                    raise ValueError("SUMMARY_PATCH_RECEIPT_UNBOUND")
+                db.execute("""CREATE TABLE IF NOT EXISTS summary_provider_receipts_v3 (
+                    request_id TEXT PRIMARY KEY, receipt TEXT NOT NULL
+                ) WITHOUT ROWID""")
+                db.execute("INSERT INTO summary_provider_receipts_v3 VALUES (?,?)",
+                           (row["request_id"], json.dumps(provider_receipt, sort_keys=True)))
             db.execute("UPDATE workspace_reviews_v1 SET delivery=? WHERE request_id=?",
                        (state, row["request_id"]))
 

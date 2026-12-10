@@ -12,6 +12,11 @@ from pathlib import Path
 
 from quant_agent_bridge.cli import product_facade
 from quant_agent_bridge.facade import card_evidence
+from quant_agent_bridge.publication_manifest import (
+    MANIFEST_DB_NAME,
+    PublicationManifestError,
+    PublicationManifestStore,
+)
 from quant_core.cli import read_s9_product_activation
 from quant_core.journal import APP_ID, SCHEMA, Journal
 from quant_core.model import digest
@@ -25,7 +30,7 @@ def require(condition, code):
         raise ValueError(code)
 
 
-def stage(source, target):
+def stage(source, target, *, manifest_source=None):
     source, target = Path(source), Path(target)
     require(
         source.is_absolute()
@@ -148,6 +153,30 @@ def stage(source, target):
         valid_contexts = sum(
             facade.market_context(card_id=c["card_id"])["context"] is not None for c in verified
         )
+        manifest = None
+        if manifest_source is not None:
+            receipt = verified[0]["evaluation_receipt"]
+            card_ids = {c["symbol"]: c["card_id"] for c in verified}
+            binding = {
+                "source_publication_sha256": receipt["source_publication_sha256"],
+                "source_scan_id": receipt["source_scan_id"],
+                "bar_cutoff_venue_ms": receipt.get("bar_cutoff_venue_ms"),
+                "source_published_venue_ms": receipt.get("source_published_venue_ms"),
+                "expected_symbols": DAILY_USE_SYMBOLS,
+                "completed_symbols": tuple(s for s in DAILY_USE_SYMBOLS if s in card_ids),
+                "card_ids": card_ids,
+            }
+            try:
+                expected = PublicationManifestStore._manifest(**binding)
+            except PublicationManifestError as exc:
+                raise ValueError("SNAPSHOT_PRODUCER_MANIFEST_NOT_READY") from exc
+            producer = PublicationManifestStore(manifest_source).read_ready(expected["generation_id"])
+            require(producer == expected, "SNAPSHOT_PRODUCER_MANIFEST_NOT_READY")
+            projection = target / MANIFEST_DB_NAME
+            require(PublicationManifestStore(projection).publish(**binding) == producer,
+                    "SNAPSHOT_MANIFEST_COPY_INVALID")
+            projection.chmod(0o400)
+            manifest = producer["manifest_sha256"]
         with sqlite3.connect((target / "decision.sqlite").as_uri() + "?mode=ro", uri=True) as db:
             require(
                 db.execute("SELECT count(*) FROM events WHERE kind!='PUBLICATION'").fetchone()[0]
@@ -160,11 +189,13 @@ def stage(source, target):
                     "status": "PUBLIC_SNAPSHOT_READY",
                     "cards": len(verified),
                     "publication_scan": next(iter(publications))[0],
+                    "source_published_venue_ms": verified[0]["evaluation_receipt"].get("source_published_venue_ms"),
                     "contexts_copied": copied,
                     "contexts_verified": valid_contexts,
                     "manual_events": 0,
                     "private_databases": 0,
                     "history": "LATEST_CARDS_ONLY",
+                    **({"manifest_sha256": manifest} if manifest_source is not None else {}),
                 },
                 sort_keys=True,
             ),
@@ -179,5 +210,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--source", required=True, type=Path)
     p.add_argument("--target", required=True, type=Path)
+    p.add_argument("--manifest-source", type=Path)
     args = p.parse_args()
-    stage(args.source, args.target)
+    stage(args.source, args.target, manifest_source=args.manifest_source)

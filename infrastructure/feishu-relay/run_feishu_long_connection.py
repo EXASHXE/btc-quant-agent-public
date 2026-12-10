@@ -18,7 +18,7 @@ from typing import Any
 
 from quant_agent_bridge.account_context_provider import readonly_risk_center_provider
 from quant_agent_bridge.cli import product_facade
-from quant_agent_bridge.client05_interaction import Client05Interaction
+from quant_agent_bridge.client05_interaction import Client05Interaction, overview_binding
 from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
 from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_environment import (
@@ -26,9 +26,13 @@ from quant_agent_bridge.feishu_environment import (
     FeishuEnvironmentRouter,
 )
 from quant_agent_bridge.feishu_interaction import FeishuInteraction
+from quant_agent_bridge.feishu_sender import build_feishu_patch_transport
 from quant_agent_bridge.hermes_adapter import OPEN_ID, paired_senders
+from quant_agent_bridge.hermes_runs_client import hermes_v3_backend
 from quant_agent_bridge.manual_journal import JOURNAL_DB_NAME
+from quant_agent_bridge.market_summary_view import SUMMARY_MAX_AGE_MS
 from quant_agent_bridge.opportunity_watchlist import WATCHLIST_DB
+from quant_agent_bridge.publication_manifest import MANIFEST_DB_NAME
 from quant_agent_bridge.read_projection import PrivateReadProjectionV1
 from quant_agent_bridge.trade_memory import TRADE_MEMORY_DB
 from quant_core.exchange_history import EXCHANGE_HISTORY_DB
@@ -49,12 +53,13 @@ LOG = logging.getLogger("quant.feishu.relay")
 class ReadOnlyMarketFacade:
     """Expose only immutable market-card reads while keeping all sandbox writes local."""
 
-    __slots__ = ("_source", "public_history_path", "state")
+    __slots__ = ("_source", "public_history_path", "publication_manifest_path", "state")
 
     def __init__(self, source, sandbox_state: Path):
         self._source = source
         self.state = sandbox_state
         self.public_history_path = source.state / "public_history_4h.json"
+        self.publication_manifest_path = sandbox_state / MANIFEST_DB_NAME
 
     def public_snapshot_revision(self):
         """Cheap change detector for the staged, immutable public market source."""
@@ -68,6 +73,8 @@ class ReadOnlyMarketFacade:
                    for suffix in ("-wal", "-journal", "-shm")):
                 return None
             paths = [root, root / "decision.sqlite", self.public_history_path, root / "radar-v2", context]
+            if self.publication_manifest_path.parent == root:
+                paths.append(self.publication_manifest_path)
             children = sorted(context.iterdir()) if context.is_dir() else []
             if len(children) > 32 or any(p.suffix != ".json" for p in children):
                 return None
@@ -174,13 +181,19 @@ def _load_config(path: Path) -> tuple[bytes, dict[str, Any]]:
 
 
 def _build_sandbox_gateway(env: dict[str, Any], *, credentials_dir: Path, clock: SystemClock,
-                           config_path: Path, config_raw: bytes, unified_app_id: str | None = None):
+                           config_path: Path, config_raw: bytes, unified_app_id: str | None = None,
+                           canary=None, canary_worker=False):
     required = {
         "enabled", "state", "source_market_state", "pairing_policy", "home_chat_id",
         "recipient_open_id", "enable_client05", "enable_client07_workspace",
         "enable_v6_terminal", "enable_unified_callbacks", "layer2",
     }
     optional = {"radar_state"}
+    if canary is not None:
+        if env != canary.env or unified_app_id != canary.app_id:
+            raise BridgeError("SANDBOX_CANARY_INGRESS_BINDING")
+        canary.require_sealed_snapshot()
+        optional |= {"advisory", "card_update"}
     fields(env, " ".join(sorted(required)) + "".join(f" {x}" for x in optional if x in env),
            "FEISHU_RELAY_SANDBOX_CONFIG")
     if (
@@ -255,15 +268,68 @@ def _build_sandbox_gateway(env: dict[str, Any], *, credentials_dir: Path, clock:
             return (
                 hashlib.sha256(_read_private_file(config_path)).hexdigest() == config_sha256
                 and hashlib.sha256(_read_private_file(pairing_policy)).hexdigest() == policy_sha256
+                and (canary is None or hashlib.sha256(_read_private_file(canary.path)).hexdigest()
+                     == canary.config_sha)
             )
         except (OSError, ValueError, BridgeError):
             return False
 
-    client05 = Client05Interaction(
+    client_type = Client05Interaction
+    options = {}
+    advisory_policy = EventAdvisoryPolicy(advisory_version="v2")
+    if canary is not None:
+        facade.publication_manifest_path = source_state / MANIFEST_DB_NAME
+        advisory = env["advisory"]
+        advisory_policy = EventAdvisoryPolicy(
+            enabled=True, advisory_version="v2", daily_call_cap=1,
+            native_provider=advisory["provider"], model_requested=advisory["model"],
+            fast_model_requested=advisory["model"], strong_model_requested=advisory["model"],
+            max_hermes_session_tokens=32_768,
+        )
+
+        def anchor_created(message_id):
+            anchor = canary.anchor()
+            if (anchor is not None and anchor["message_id"] == message_id
+                    and 0 <= clock_ms() - anchor["created_ms"] < SUMMARY_MAX_AGE_MS):
+                return anchor["created_ms"]
+            return None
+
+        class SandboxCanaryClient(Client05Interaction):
+            def _summary_anchor(self, origin):
+                return (origin.chat_id == env["home_chat_id"]
+                        and origin.sender_open_id == env["recipient_open_id"]
+                        and anchor_created(origin.message_id) is not None)
+
+            def _market_snapshot_current(self, origin, value):
+                capture = self._capture_market()
+                return (value["surface"] == "overview" and value["snapshot"] == overview_binding(capture.view)
+                        and canary.ready(capture, clock_ms()) and canary.matches_publication(capture)
+                        and self._summary_anchor(origin))
+
+        patch = build_feishu_patch_transport(clock_ms=clock_ms, original_created_ms_lookup=anchor_created)
+
+        def transport(message_id, card, key, config):
+            if (not canary_worker or not authorized() or key.revision != 2
+                    or anchor_created(message_id) is None or config != canary.load_feishu()):
+                raise BridgeError("SANDBOX_CANARY_PATCH_NOT_AUTHORIZED")
+            return patch(message_id, card, key, config)
+
+        client_type = SandboxCanaryClient
+        options = {
+            "v3_backend": hermes_v3_backend(
+                credentials_dir, advisory["provider"],
+                skill_directory=absolute_path(advisory["skill_directory"]), session_scope=canary.delivery_identity,
+            ),
+            "update_transport": transport, "update_config_path": canary.feishu_path,
+            "update_config_sha256": canary.feishu_sha,
+            "summary_patch_receipts": True,
+        }
+
+    client05 = client_type(
         interaction,
         clock_ms=clock_ms,
-        policy=EventAdvisoryPolicy(advisory_version="v2"),
-        ledger=radar / "client05_reviews.sqlite",
+        policy=advisory_policy,
+        ledger=radar / "client05_reviews.sqlite" if canary is None else canary.ledger,
         candidate_backend=None,
         market_backend=None,
         authorized=authorized,
@@ -272,17 +338,18 @@ def _build_sandbox_gateway(env: dict[str, Any], *, credentials_dir: Path, clock:
         risk_provider=readonly_risk_center_provider(
             radar / "account_context.sqlite", layer2_policy, clock=clock, authorized=authorized,
         ),
-        update_transport=None,
-        update_config_path=None,
-        update_config_sha256=None,
         environment_id="sandbox",
         home_chat_id=env["home_chat_id"],
+        **options,
     )
     unified_audience = None
     if unified_app_id is not None:
         def card_allowed(origin, value):
             if not authorized():
                 return False
+            if canary is not None:
+                return (value["surface"] == "overview" and value["action"] == "market_ai"
+                        and value["revision"] == 1 and client05._market_snapshot_current(origin, value))
             if value["surface"] == "candidate":
                 card = facade.card_detail(value["snapshot"])
                 return client05._candidate_anchor_current(origin, value, card=card)

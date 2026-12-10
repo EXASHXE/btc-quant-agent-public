@@ -7,11 +7,12 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import stat
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+from sandbox_canary import SandboxCanary, inspection_delivery_identity
 
 from quant_agent_bridge import native_card_ui
 from quant_agent_bridge.cli import product_facade
@@ -20,12 +21,16 @@ from quant_agent_bridge.client05_interaction import bind_actions, capture_latest
 from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_sender import FeishuSender
 from quant_agent_bridge.hermes_adapter import paired_senders
+from quant_agent_bridge.market_summary_view import SUMMARY_MAX_AGE_MS
+from quant_agent_bridge.publication_manifest import MANIFEST_DB_NAME
 from quant_transport.clock import SystemClock
 from quant_transport.http_entity import json_body
 from quant_transport.scope import absolute_path, protected_file
 
 
 class SandboxFeishuSender(FeishuSender):
+    canary = False
+
     @staticmethod
     def _native_radar_enabled(config):
         return True
@@ -45,6 +50,7 @@ class SandboxFeishuSender(FeishuSender):
             render_kwargs["center"] = True
             render_kwargs["risk"] = True
             render_kwargs["notice"] = "Sandbox · 交互验收 · 独立状态 · 行情快照只读"
+            render_kwargs["sandbox_canary"] = self.canary
             return original_render(*render_args, **render_kwargs)
 
         with (
@@ -82,17 +88,6 @@ def provider_acknowledged(outcome: dict) -> bool:
         and isinstance(outcome.get("message_id"), str)
         and bool(outcome["message_id"])
     )
-
-
-def inspection_delivery_identity(config_sha, inspection_id=None):
-    """Explicit Owner-approved resend, in the same Sandbox ACK ledger."""
-    if inspection_id is None:
-        return config_sha
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", inspection_id):
-        raise BridgeError("SANDBOX_INSPECTION_ID_INVALID")
-    return hashlib.sha256(
-        f"QUANT_SANDBOX_OWNER_INSPECTION_V1:{config_sha}:{inspection_id}".encode()
-    ).hexdigest()
 
 
 def bind_sender_icon_registry(config_path):
@@ -139,6 +134,24 @@ def main(argv=None):
     ):
         print("SANDBOX_ENVIRONMENT_NOT_ISOLATED")
         return 2
+    canary = None
+    ingress_path = ingress_sha = None
+    if "advisory" in env or "card_update" in env:
+        if "TRADE_API_KEY" in os.environ:
+            print("TRADE_BOUNDARY_INVALID")
+            return 2
+        canary = SandboxCanary.parse(config_path, config_raw)
+        if args.inspection_id != canary.inspection_id:
+            print("SANDBOX_INSPECTION_ID_MISMATCH")
+            return 2
+        ingress_path = config_path.with_name("ingress.json")
+        ingress_raw = protected_file(ingress_path, root_owned=True)
+        ingress = json_body(ingress_raw)
+        if (type(ingress) is not dict or ingress.get("schema") != config["schema"]
+                or ingress.get("enabled") is not True or type(ingress.get("environments")) is not dict):
+            raise BridgeError("SANDBOX_CANARY_INGRESS_BINDING")
+        canary.match_ingress(ingress.get("app_id"), ingress["environments"].get("sandbox"))
+        ingress_sha = hashlib.sha256(ingress_raw).hexdigest()
 
     state = absolute_path(env["state"])
     source_state = absolute_path(env["source_market_state"])
@@ -150,10 +163,18 @@ def main(argv=None):
     if env["recipient_open_id"] not in paired_senders(policy_path):
         print("SANDBOX_OWNER_NOT_PAIRED")
         return 2
-    action_key = _read_secret(absolute_path(str(args.credentials_dir)) / "feishu-action-key")
-    feishu_path = absolute_path(str(args.feishu_config))
+    if canary is not None and args.send and (anchor := canary.anchor()) is not None:
+        return print_outcome({"status": "ALREADY_SENT", "delivery_status": "SENT",
+                              "message_id": anchor["message_id"]})
+    if canary is not None:
+        canary.require_sealed_snapshot()
+    action_key = _read_secret(absolute_path(str(args.credentials_dir)) / (
+        "quant-feishu-sandbox-action-key" if canary is not None else "feishu-action-key"))
+    feishu_path = canary.feishu_path if canary is not None else absolute_path(str(args.feishu_config))
     feishu_raw = protected_file(feishu_path, root_owned=True)
     feishu = json_body(feishu_raw)
+    if canary is not None:
+        canary.load_feishu()
     if (
         feishu.get("receive_id_type") != "chat_id"
         or feishu.get("receive_id") != env["home_chat_id"]
@@ -169,6 +190,7 @@ def main(argv=None):
     facade = SimpleNamespace(
         state=state,
         public_history_path=source_state / "public_history_4h.json",
+        publication_manifest_path=(source_state if canary is not None else state) / MANIFEST_DB_NAME,
         latest_cards=source.latest_cards,
         card_detail=source.card_detail,
         episode_history=source.episode_history,
@@ -176,6 +198,11 @@ def main(argv=None):
     capture_context = SimpleNamespace(facade=facade, market_context=source.market_context)
     captured = capture_latest(capture_context)
     view = captured.view
+    clock = SystemClock()
+    clock_ms = lambda: clock.sample().wall_ms
+    if canary is not None and not canary.ready(captured, clock_ms()):
+        print("SANDBOX_CANARY_SNAPSHOT_NOT_READY_OR_STALE")
+        return 2
     binder = bind_actions(
         "overview",
         overview_binding(view),
@@ -187,7 +214,8 @@ def main(argv=None):
         expected_chat_id=env["home_chat_id"],
     )
     rendered = render_overview(
-        view, action=binder, center=True, risk=True, notice="Sandbox · 交互验收 · 独立状态 · 行情快照只读"
+        view, action=binder, center=True, risk=True, notice="Sandbox · 交互验收 · 独立状态 · 行情快照只读",
+        sandbox_canary=canary is not None,
     )
     evidence = state / "outbox" / "sandbox-overview-preview.json"
     evidence.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -227,12 +255,12 @@ def main(argv=None):
                 == policy_sha
                 and hashlib.sha256(protected_file(feishu_path, root_owned=True)).hexdigest()
                 == feishu_sha
+                and (ingress_path is None or hashlib.sha256(
+                    protected_file(ingress_path, root_owned=True)).hexdigest() == ingress_sha)
             )
         except (OSError, ValueError):
             return False
 
-    clock = SystemClock()
-    clock_ms = lambda: clock.sample().wall_ms
     sender = SandboxFeishuSender(
         facade,
         config_path=feishu_path,
@@ -241,6 +269,7 @@ def main(argv=None):
         client05_signing_key=action_key,
     )
     sender.home_chat_id = env["home_chat_id"]
+    sender.canary = canary is not None
     outcome = sender.send_market_summary(
         view,
         config_identity_sha256=delivery_identity,
@@ -248,8 +277,13 @@ def main(argv=None):
         expected_config_sha256=feishu_sha,
         authorized=authorized,
         clock_ms=clock_ms,
-        deadline_ms=view.tick_ms + 4 * 60 * 60 * 1000,
+        deadline_ms=(view.as_of_ms + SUMMARY_MAX_AGE_MS if canary is not None
+                     else view.tick_ms + 4 * 60 * 60 * 1000),
     )
+    return print_outcome(outcome)
+
+
+def print_outcome(outcome):
     message_id = outcome.get("message_id")
     delivery_status = outcome.get("delivery_status")
     provider_ack = provider_acknowledged(outcome)

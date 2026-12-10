@@ -713,13 +713,15 @@ def hermes_market_review_backend(credentials_directory, provider, *, port=None, 
 
 
 def hermes_v3_backend(credentials_directory, provider, *, skill_directory, port=None,
-                      poll_interval_s=POLL_INTERVAL_S):
+                      poll_interval_s=POLL_INTERVAL_S, session_scope=None):
     """Shared native Runs backend for the three advisory scopes; no provider probe/spend at build."""
     from .advisory_v3 import REQUEST, SKILL_VERSION, TIER_LIMITS, load_skill
     from .event_advisory import estimate_tokens
 
     if not isinstance(provider, str) or not IDENTITY.fullmatch(provider):
         raise RunsError("RUNS_REQUEST_MODEL")
+    if session_scope is not None and (not isinstance(session_scope, str) or not SHA.fullmatch(session_scope)):
+        raise RunsError("ADVISORY_V3_NATIVE_BINDING")
     skill, skill_sha256 = load_skill(skill_directory)
     client = HermesRunsClient(credentials_directory, port=port)
 
@@ -743,7 +745,8 @@ def hermes_v3_backend(credentials_directory, provider, *, skill_directory, port=
                 "input": prompt.decode("utf-8")}
         # The Session Key binds the full request body (including the loaded Skill SHA).
         # Same body => same key/idempotent replay; any changed input/Skill => new physical session.
-        session_fingerprint = sha256(encode(body).encode("utf-8")).hexdigest()
+        identity = body if session_scope is None else [session_scope, body]
+        session_fingerprint = sha256(encode(identity).encode("utf-8")).hexdigest()
         session_key = "quant:advisory:v3:" + session_fingerprint
         request = _run_request(body, "advisory-v3", session_key)
         return run_advisory_request(client, request, provider=provider, model_requested=model_requested,

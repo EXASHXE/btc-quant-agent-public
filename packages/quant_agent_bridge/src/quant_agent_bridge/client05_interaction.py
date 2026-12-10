@@ -278,7 +278,8 @@ def capture_latest(interaction):
         manifest = None
         if observed["status"] == "READY":
             manifest = PublicationManifestStore(
-                interaction.facade.state / MANIFEST_DB_NAME).read_ready(observed["generation_id"])
+                getattr(interaction.facade, "publication_manifest_path",
+                        interaction.facade.state / MANIFEST_DB_NAME)).read_ready(observed["generation_id"])
         if manifest != observed:
             manifest = observed | {
                 "status": "INCOMPLETE", "manifest_sha256": None,
@@ -320,7 +321,8 @@ class Client05Interaction:
                  enable_v6_terminal=False, risk_provider=None, incident_ledger=None,
                  update_transport=None, update_config_path=None, update_config_sha256=None,
                  environment_id="production", home_chat_id=None, v3_backend=None, v3_limits=None,
-                 v3_auto_config=None, summary_max_age_ms=SUMMARY_MAX_AGE_MS, on_refresh_request=None):
+                 v3_auto_config=None, summary_max_age_ms=SUMMARY_MAX_AGE_MS, on_refresh_request=None,
+                 summary_patch_receipts=False):
         if environment_id not in {"sandbox", "production"}:
             raise BridgeError("FEISHU_ENVIRONMENT_INVALID")
         self.environment_id = environment_id
@@ -374,6 +376,7 @@ class Client05Interaction:
         self.update_transport = update_transport
         self.update_config_path = update_config_path
         self.update_config_sha256 = update_config_sha256
+        self.summary_patch_receipts = summary_patch_receipts
         self.workspace = ReviewLedger(ledger, clock_ms, policy) if enable_workspace else None
 
     def tick(self, *, signing_key):
@@ -659,6 +662,7 @@ class Client05Interaction:
 
         claimed = False
         state = "FALLBACK"
+        provider_receipt = None
         try:
             origin = FeishuOrigin(**json.loads(row["origin"]))
             value = json.loads(row["action"])
@@ -710,6 +714,14 @@ class Client05Interaction:
             code = outcome.get("code") if type(outcome) is dict else None
             if status == 200 and type(code) is int and code == 0:
                 state = "UPDATED"
+                if self.summary_patch_receipts:
+                    from .feishu_payload import patch_card_request, request_bytes
+
+                    provider_receipt = {
+                        "http_status": status, "provider_code": code,
+                        "request_sha256": sha256(request_bytes(patch_card_request(rendered))).hexdigest(),
+                        "response_sha256": digest(outcome),
+                    }
             elif status == 409 or (type(code) is str and code.upper() in {"REVISION_CONFLICT", "REVISION_CONFLICTED"}):
                 # A provider-confirmed revision conflict is a definite non-write, not an ambiguous timeout.
                 state = "FALLBACK"
@@ -722,7 +734,7 @@ class Client05Interaction:
             LOG.warning("ADVISORY_V3_PATCH_FAILURE exception_type=%s", type(exc).__name__)
         finally:
             if claimed:
-                self.workspace.summary_finish_patch(row, state)
+                self.workspace.summary_finish_patch(row, state, provider_receipt=provider_receipt)
             else:
                 self.workspace.delivery_result(row, "FALLBACK")
 
@@ -931,10 +943,14 @@ class Client05Interaction:
                     state = "EXPIRED" if historical and self.workspace is not None else "POLICY_SKIP"
                 else:
                     state, review = self._market_job(origin, value, view, facts, job=job, captured=captured)
+            if notice is None and self.summary_patch_receipts:
+                revision_number = value["revision"] + int(override_review is not None)
+                notice = f"Sandbox · AI 验收 · v{revision_number}"
             return finish(render_overview(
                 view, action=binder("overview", revision, selected=selected), selected=selected, ai_state=state,
-                review=review, notice=notice, center=self.workspace is not None and self._summary_anchor(origin),
-                risk=self.enable_v6_terminal,
+                review=review, notice=notice,
+                center=self.workspace is not None and self._summary_anchor(origin),
+                risk=self.enable_v6_terminal, sandbox_canary=self.summary_patch_receipts,
             ), state)
 
         row = next(row for row in view.rows if row.symbol == selected)
