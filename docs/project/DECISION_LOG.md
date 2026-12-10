@@ -334,3 +334,7 @@ Codex Sol delivered W2 78a567d; Sol technical review recommended proceeding with
 ## 2026-12-11 — R3 Core exact-head delivery with open gate
 
 W4 and W5 were committed before the T3 run stopped. Owner-directed Sol WEB closeout supplied the missing tests and sealed the candidate a7c6e66. The 61-file seal verified; the full-command Track C timing gate and Neon exact-head QA remain open. No code promotion, deployment or research change.
+
+## 2026-12-11 — R4 plan and interrupted attempt
+
+A sealed R4 staged plan was verified against the R3 candidate. A separate T3 attempt stopped at a quota error, with the run request differing from the planned executor and no verified implementation. No R3 gate waiver, research split, or deployment is implied.

@@ -1,6 +1,6 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-11 (UTC+08), 03:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
+**Status date:** 2026-12-11 (UTC+08), 05:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
 
 ## 1. Product and production baseline
 
@@ -146,6 +146,10 @@ Stage B Codex Sol committed W3 aebac6a, W4 7e5bdae and W5 a7c6e66 before the T3 
 The required Track C internal timing assertion passed, but the full-command 10-second gate did not. The baseline also exceeded the full-command threshold; this is not evidence of an introduced computation regression or a gate waiver. Final Neon independent exact-head QA remains open. Engineering main remains c53acbf; no merge, deployment, native production publication, or automatic production original-card PATCH is established by this delivery.
 
 The Owner's scope upgrade calls for retiring superseded generations, redesigning surviving non-strategy components and retaining TRADE-01 offline drafting, planning, confirmation cards and reconciliation. TRADE remains disabled. Preserve the V6.11 card contract, RuntimePaths, reinstallability, lineage, Radar freshness, Frozen B2 and research interfaces. The blueprint estimates non-research source and infrastructure at 84,712 to about 65,700 lines on its narrower counting scope; this is an estimate, not a quota or measured reduction. Independent exact-head QA remains required; native production G-H5 and automatic original-card writeback are not accepted by the plan.
+
+### Global Refactoring R4 planning and dispatch checkpoint
+
+The consolidated R4 S1–S3 plan verified against its one-file checksum seal. It is based on a7c6e66 and proposes closing R3 residuals, simplifying Hermes and Feishu integration while retaining offline trade support, and separating runtime and research branches. This has not been implemented. T3 has an idle record with no runs and a separate failed attempt whose trace reports a quota limit. The failed run requested Gemini Hydrogen despite the plan naming Codex Sol; actual execution identity was not recorded. Neither an R4 implementation branch nor the proposed research branch was found. The R3 exact-head gate and independent QA remain open.
 
 ### Operations and next phase
 

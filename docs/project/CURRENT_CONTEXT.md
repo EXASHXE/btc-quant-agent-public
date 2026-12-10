@@ -1,6 +1,6 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-11 (UTC+08), 03:00 scheduled reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot:** 2026-12-11 (UTC+08), 05:00 scheduled reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
@@ -41,7 +41,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - Sol accepted Runtime/Hermes Closure R3 656402d offline; integration 7762b169 matches its file tree. Phase 2 wiring 9a7a53bd was subsequently merged. The Linux runtime configuration is present, but full production caller adoption and the new release transaction remain unverified.
 - Hybrid ML remains independent on the pinned v2 feature store. Coordinate only shared interfaces; do not rebase research onto an unaccepted runtime candidate.
 
-- Runtime Finalization is Neon ACCEPTED_LIVE. R3 Core implementation and evidence are delivered at a7c6e66, with 1,778 reported offline passes. The Track C full-command timing gate and Neon independent exact-head QA remain open. No deployment or research change.
+- Runtime Finalization is Neon ACCEPTED_LIVE. R3 Core implementation and evidence are delivered at a7c6e66, with 1,778 reported offline passes. The Track C full-command timing gate and Neon independent exact-head QA remain open. No deployment or research change. R4 has a sealed staged plan on the R3 candidate, but the T3 attempt ended on quota before verified implementation.
 
 ## Non-negotiable invariants
 
