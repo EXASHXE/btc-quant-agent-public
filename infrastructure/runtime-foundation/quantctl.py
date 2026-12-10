@@ -158,7 +158,21 @@ def ready(config):
         raise ValueError("Ingress callback socket unavailable")
 
 
+def runtime_binding_check():
+    live = APP / "current"
+    subprocess.run(
+        [live / "venv/bin/python", "-I", "-B", "-c",
+         "from quant_runtime import RuntimePaths; from quant_core.cli import state_path; "
+         "from quant_core.radar_runtime import radar_state_path; p=RuntimePaths.configured(); "
+         "assert state_path()==p.operator and radar_state_path(state_path())==p.radar, "
+         "'installed CLI runtime binding mismatch'"],
+        env={**os.environ, "QUANT_RUNTIME_CONFIG": str(CONFIG.with_name("runtime.json"))},
+        check=True, timeout=15,
+    )
+
+
 def radar_preflight():
+    runtime_binding_check()
     live = APP / "current"
     report = subprocess.run(
         [live / "venv/bin/python", "-I", "-B", live / "radar/preflight_radar.py",
@@ -264,8 +278,9 @@ def main():
                 raise ValueError("QUANT is uninstalled")
             subprocess.run([target / "venv/bin/python", "-I", "-m", "pip", "check",
                             "--disable-pip-version-check"], check=True)
+            runtime_binding_check()
             ready(config)
-            print(f"QUANT {target.name}: bundle, units, dependencies and services healthy")
+            print(f"QUANT {target.name}: bundle, units, dependencies, runtime binding and services healthy")
         elif args.command == "restart":
             target = current()
             if target is None:
