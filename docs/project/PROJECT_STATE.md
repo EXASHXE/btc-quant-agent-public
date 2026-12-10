@@ -1,6 +1,6 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-10 (UTC+08), 11:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
+**Status date:** 2026-12-10 (UTC+08), 13:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
 
 ## 1. Product and production baseline
 
@@ -119,7 +119,7 @@ At the initial R3 integration checkpoint, the Owner reported production activati
 
 ### G-H5 production QA — 2026-12-10
 
-Sol QA-V15-GH5-AI-ADVISORY-V3-SOL-20261210 on a72cd7c returned PARTIAL_ACCEPTANCE / BLOCKED. The receipt verified deployed source and Skill assets, enabled production advisory and auto triggering, and 92 targeted test passes. Of 21 durable reviews, 9 failed and 12 became stale; 17 Hermes Runs backend responses returned with no confirmed executed-model identity, zero verified outputs and zero original-card ACKs. The recorded blockers are inconsistent session-versus-request budget accounting, missing executed-model provenance, disabled original-card delivery, and unverified output quality and runtime isolation. No full G-H5 acceptance. One scoped remediation is proposed; no automatic dispatch.
+Sol QA-V15-GH5-AI-ADVISORY-V3-SOL-20261210 on a72cd7c returned PARTIAL_ACCEPTANCE / BLOCKED. The receipt verified deployed source and Skill assets, enabled production advisory and auto triggering, and 92 targeted test passes. Of 21 durable reviews, 9 failed and 12 became stale; 17 Hermes Runs backend responses returned with no confirmed executed-model identity, zero verified outputs and zero original-card ACKs. The recorded blockers are inconsistent session-versus-request budget accounting, missing executed-model provenance, disabled original-card delivery, and unverified output quality and runtime isolation. No full G-H5 acceptance. The Owner subsequently authorized QUANT-only R1 on a72cd7c for direct WEB implementation, offline regression and historical replay, without T3, a push, merge, live calls or production changes. Direct WSL inspection showed an isolated worktree with in-progress changes at the base commit and preliminary replay artifacts. No final candidate commit, full evidence seal or independent QA was located. This does not qualify G-H5.
 
 ### Global Refactoring R2 planning checkpoint — 2026-12-10
 

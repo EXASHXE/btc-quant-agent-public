@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-10 (UTC+08), 11:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-10 (UTC+08), 13:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
@@ -9,7 +9,7 @@
 | V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE; frozen UI e7df491; pre-integration production UI pin c84ca11. | Observe normal delivery and retain exact compatibility-delta QA scope; no visual redesign. |
 | RADAR-PERF-01 | 07fdf0f LIVE_ROLLOUT_COMPLETE / LIVE_CANARY_PASS after Neon ACCEPTED_OFFLINE and Owner authorization. 09:45 full plan PUBLISHED 5/5; exact checkpoint hit; post-scan cross-process hit and DB SHA parity verified. | Observe recurring cadence, journal_prepare_ms, checkpoint mode, memory and service result. Keep rollback backup. No additional tuning absent measured regression. |
 | Hermes Olympus closeout | G-H3 cutover and G-H4 live Feishu accepted in scoped Neon QA. Post-start manifest ACTIVE_POST_CUTOVER and 47/47 package checksums verified. | Closed within this scope; observe service health and track G-H5 separately. |
-| AI Advisory V3 B02 / OPS-01 | Sol G-H5 PARTIAL_ACCEPTANCE / BLOCKED on a72cd7c. Production deployment and auto triggers verified; 0 VERIFIED outputs, no original-card ACK. | Close the scoped budget, actual model identity, delivery and isolation gaps. A targeted repair is proposed, not dispatched here. |
+| AI Advisory V3 B02 / OPS-01 | Sol G-H5 PARTIAL_ACCEPTANCE / BLOCKED on a72cd7c. Production deployment and auto triggers verified; 0 VERIFIED outputs, no original-card ACK. | QUANT-only R1 is Owner-authorized and in progress in an isolated worktree, with direct WEB execution and no T3 dispatch. Obtain exact-head independent QA after offline regression and historical replay; live provider/PATCH acceptance remains separate. |
 
 ## P1 — Hybrid ML data and research
 

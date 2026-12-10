@@ -302,3 +302,7 @@ The controlled offline benchmark (34.9619s baseline vs 0.8119s warm) measures th
 | M2 pre-empirical preparation | Sealed M2 handoff at 892ed3c and follow-up Git delta a60c408 | Preparatory delivery predating the separately authorized trials. |
 | G-H5 production QA | Sol QA-V15-GH5-AI-ADVISORY-V3-SOL-20261210 on a72cd7c | PARTIAL_ACCEPTANCE / BLOCKED. Auto triggering active; verified output and original-card ACK absent. |
 | Trials #33 and #34 | Sol QA-V15-ML-DUAL-EMPIRICAL-SOL-20261210 | Counted at M=34; both FAIL_NO_STRATEGY_CHANGE. Append #34 provenance clarification without rewriting or rerunning. |
+
+## 2026-12-10 — G-H5 QUANT-only R1 authorization
+
+The Owner authorized direct WEB implementation and offline replay of the four G-H5 findings in one isolated R1 worktree on a72cd7c, without T3, push, merge, live model calls or production mutations. Work in progress was directly observed. Candidate delivery and independent QA remain pending; no production acceptance is implied.
