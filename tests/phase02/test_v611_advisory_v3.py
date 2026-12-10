@@ -15,13 +15,13 @@ from test_w2_p0_daily_use_hardening import SENDER, SIGNING_KEY, interaction  # n
 from quant_agent_bridge import advisory_v3 as v3
 from quant_agent_bridge.advisory_types import BackendReply, EventAdvisoryPolicy, estimate_tokens
 from quant_agent_bridge.ai_workspace import AdvisorySystemPrincipal, ReviewBinding, ReviewLedger
-from quant_agent_bridge.client05_interaction import (
-    CapturedMarket,
-    Client05Interaction,
-    capture_latest,
-)
+from quant_agent_bridge.client05_interaction import Client05Interaction
 from quant_agent_bridge.feishu_environment import overview_binding
 from quant_agent_bridge.hermes_adapter import HOME_CHAT, FeishuOrigin
+from quant_agent_bridge.market_capture import (
+    CapturedMarket,
+    capture_latest,
+)
 from quant_agent_bridge.market_summary_view import (
     SUMMARY_CADENCE_MS,
     SUMMARY_MAX_AGE_MS,
@@ -678,7 +678,7 @@ def test_compatible_verified_result_reuse_does_not_consume_budget(tmp_path):
 
 
 def test_auto_publication_review_end_to_end_offline(summary_client, monkeypatch):
-    import quant_agent_bridge.client05_interaction as client_module
+    from quant_agent_bridge import market_capture as client_module
 
     class InlineThread:
         def __init__(self, target, **_kwargs):
@@ -724,7 +724,7 @@ def test_auto_publication_review_end_to_end_offline(summary_client, monkeypatch)
 
 
 def test_auto_publication_review_rejects_wall_clock_stale_capture(summary_client, monkeypatch):
-    import quant_agent_bridge.client05_interaction as client_module
+    from quant_agent_bridge import market_capture as client_module
 
     class InlineThread:
         def __init__(self, target, **_kwargs):
@@ -811,7 +811,7 @@ def test_system_market_current_requires_exact_ready_generation(summary_client):
 
 
 def test_capture_latest_reads_the_facade_injected_workspace_history(tmp_path, monkeypatch):
-    import quant_agent_bridge.client05_interaction as client_module
+    from quant_agent_bridge import market_capture as client_module
 
     card = _card("BTCUSDT", DAY_4H, status="NO_SETUP")
     workspace = tmp_path / "workspace"

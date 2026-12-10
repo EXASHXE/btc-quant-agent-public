@@ -473,7 +473,7 @@ def test_v63_semantic_navigation_brain_and_center_aligned_controls(callbacks, mo
 
 
 def test_v64_refresh_and_switch_share_public_capture(callbacks):
-    from quant_agent_bridge.client05_interaction import MarketSnapshotCache
+    from quant_agent_bridge.market_capture import MarketSnapshotCache
 
     router, gateway, doc, binder = callbacks
     client = gateway.client05

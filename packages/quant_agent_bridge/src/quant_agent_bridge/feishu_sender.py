@@ -482,23 +482,6 @@ class FeishuSender:
             lambda: require_deliverable(self.facade, card, radar_v2=radar_v2),
         ))
 
-    def send_event_advisory(self, event, advisory, *, expected_receive_id, expected_config_sha256, authorized,
-                            clock_ms, deadline_ms):
-        if type(advisory) is not EventAdvisoryV2 or event.source_lane != "PERSONAL_PUBLIC_MARKET_GENUINE":
-            raise BridgeError("FEISHU_ADVISORY_NOT_ELIGIBLE")
-        advisory = validate_advisory_result(advisory.to_json_object())
-        if advisory.verification_status != "VERIFIED" or not sha256_text(expected_config_sha256):
-            raise BridgeError("FEISHU_ADVISORY_NOT_ELIGIBLE")
-        card = self.facade.card_detail(event.source_card_id)
-        context = radar_card_context(self.facade, card)
-        result = self.send_unified_opportunity(
-            card=card, market_context=context, event=event, advisory=advisory,
-            expected_receive_id=expected_receive_id, expected_config_sha256=expected_config_sha256,
-            authorized=authorized, clock_ms=clock_ms, deadline_ms=deadline_ms,
-        )
-        return {"advisory_id": advisory.advisory_id, "status": result["status"],
-                "delivery_status": result["delivery_status"]}
-
     def _native_radar_enabled(self, config, *, include_trade_actions=False):
         return self.client05 or (config.native_radar_cards and not include_trade_actions)
 

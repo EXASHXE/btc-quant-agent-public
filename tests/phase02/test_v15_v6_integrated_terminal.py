@@ -27,10 +27,7 @@ from test_w2_p0_daily_use_hardening import SENDER, SIGNING_KEY, interaction  # n
 from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
 from quant_agent_bridge.ai_workspace import AI_STATE_VOCABULARY, workspace_ai_state_summary
-from quant_agent_bridge.client05_interaction import (
-    CapturedMarket,
-    Client05Interaction,
-)
+from quant_agent_bridge.client05_interaction import Client05Interaction
 from quant_agent_bridge.feishu_environment import (
     bind_actions,
     overview_binding,
@@ -53,6 +50,7 @@ from quant_agent_bridge.guardian_incidents import (
 from quant_agent_bridge.hermes_adapter import HOME_CHAT, FeishuOrigin
 from quant_agent_bridge.hermes_runs_client import FEISHU_ACTION_KEY
 from quant_agent_bridge.manual_journal import ManualTradeJournal
+from quant_agent_bridge.market_capture import CapturedMarket
 from quant_agent_bridge.mtf_regime_view import build_mtf_regime_view, render_mtf_regime_card
 from quant_agent_bridge.opportunity_center import (
     lifecycle,

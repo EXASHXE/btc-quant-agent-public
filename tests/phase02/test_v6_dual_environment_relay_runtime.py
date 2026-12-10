@@ -79,6 +79,15 @@ def test_readonly_market_facade_keeps_mutation_state_in_sandbox(tmp_path):
     sandbox_state.mkdir(mode=0o700)
     facade = RELAY.ReadOnlyMarketFacade(Source(), sandbox_state)
     assert facade.state == sandbox_state
+    assert facade.public_snapshot_revision() is None
+    assert facade.public_history_path is None
+    source = Source()
+    source.state = source_state
+    db = source_state / "decision.sqlite"
+    db.touch(mode=0o400)
+    bound = RELAY.ReadOnlyMarketFacade(source, sandbox_state)
+    assert bound.public_history_path == source_state / "public_history_4h.json"
+    assert bound.public_snapshot_revision() is not None
     assert facade.latest_cards("ETHUSDT") == ["ETHUSDT"]
     assert facade.card_detail("fixture") == {"card_id": "fixture"}
     assert facade.episode_history("episode", limit=3) == ["episode", 3, None, False]

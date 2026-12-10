@@ -23,6 +23,7 @@ def test_ingress_accepts_each_optional_session_cap_configuration(monkeypatch, op
     from run_feishu_production_gateway import _validate_advisory_config
     config = {
         "enabled": True,
+        "v3": {},
         "provider": "gemini",
         "fast_model": "gemini-4-hydrogen",
         "deep_model": "gemini-4-hydrogen",
@@ -37,6 +38,7 @@ def test_ingress_rejects_unknown_advisory_config_key(monkeypatch):
     with pytest.raises(ValueError, match="FEISHU_PRODUCTION_ADVISORY_CONFIG"):
         _validate_advisory_config({
             "enabled": True,
+        "v3": {},
             "provider": "gemini",
             "fast_model": "gemini-4-hydrogen",
             "deep_model": "gemini-4-hydrogen",

@@ -17,13 +17,13 @@ from sandbox_canary import SandboxCanary, inspection_delivery_identity
 from quant_agent_bridge import v6_ui as native_card_ui
 from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.cli import product_facade
-from quant_agent_bridge.client05_interaction import capture_latest
 from quant_agent_bridge.feishu_environment import (
     bind_actions,
     overview_binding,
 )
 from quant_agent_bridge.feishu_sender import FeishuSender
 from quant_agent_bridge.hermes_adapter import paired_senders
+from quant_agent_bridge.market_capture import capture_latest
 from quant_agent_bridge.market_summary_view import SUMMARY_MAX_AGE_MS
 from quant_agent_bridge.publication_manifest import MANIFEST_DB_NAME
 from quant_agent_bridge.v6_cards import render_overview

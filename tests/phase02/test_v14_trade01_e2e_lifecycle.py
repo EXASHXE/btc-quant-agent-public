@@ -22,11 +22,7 @@ from test_v14_trade01c_feishu_ux import (
 
 from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.feishu_interaction import FeishuGatewayIngress
-from quant_agent_bridge.hermes_adapter import (
-    HOME_CHAT,
-    draft_trade_intent,
-    link_execution_result_to_journal,
-)
+from quant_agent_bridge.hermes_adapter import HOME_CHAT
 from quant_agent_bridge.trade_contracts import (
     TradeConfirmationV1,
     TradeExecutionError,
@@ -36,6 +32,10 @@ from quant_agent_bridge.trade_contracts import (
     TradeTransport,
 )
 from quant_agent_bridge.trade_coordinator import TradeCoordinator
+from quant_agent_bridge.trade_drafting import (
+    draft_trade_intent,
+    link_execution_result_to_journal,
+)
 from quant_agent_bridge.trade_store import TradeExecutionStore
 from quant_agent_bridge.trade_transport_adapter import CoordinatorTradeTransportAdapter
 from quant_core.trade_planner import PositionContextV1, SymbolTradingRulesV1

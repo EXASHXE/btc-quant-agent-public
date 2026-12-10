@@ -4,19 +4,16 @@ import hmac
 import json
 import logging
 import sqlite3
-from dataclasses import dataclass, field
 from hashlib import sha256
-from threading import BoundedSemaphore, Lock, Thread
+from threading import BoundedSemaphore, Thread
 from time import monotonic
 
-from quant_core.admission import CausalAdapter
 from quant_core.model import digest
 from quant_core.monitoring_contracts import LockedAccountContextProvider, utc_milliseconds
-from quant_core.radar_runtime import radar_state_path
 from quant_core.review_storage import review_db
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
-from . import advisory_v3, market_summary_view
+from . import advisory_v3, market_capture, market_summary_view
 from ._primitives import (
     BridgeError,
     card_evidence,
@@ -42,14 +39,10 @@ from .feishu_environment import (
 )
 from .guardian_incidents import GUARDIAN_INCIDENTS_DB, GuardianIncidentLedger
 from .hermes_adapter import HOME_CHAT, FeishuOrigin, authorize
+from .market_capture import MarketSnapshotCache
 from .market_review import market_review_request, verify_market_review
 from .market_summary_view import (
-    SUMMARY_CADENCE_MS,
     SUMMARY_MAX_AGE_MS,
-    ClosedPriceHistory,
-    build_market_summary_view,
-    extract_causal_4h_change_from_bars,
-    project_closed_price_history,
 )
 from .mtf_regime_view import build_mtf_regime_view, render_mtf_regime_card
 from .opportunity_center import (
@@ -75,11 +68,9 @@ from .outbox import (
     CardUpdateOutbox,
     SummaryDeliveryOutbox,
 )
-from .public_history import read_projected_bars
 from .publication_manifest import (
-    MANIFEST_DB_NAME,
-    PublicationManifestError,
     PublicationManifestStore,
+    resolve_manifest_path,
 )
 from .review_privacy import stable_id
 from .risk_center import (
@@ -116,178 +107,6 @@ ACTIONS = {
 _V6_SURFACES = {"journal", "risk", "incident", "mtf"}
 _V6_CENTER_ACTIONS = {"filter_lifecycle", "filter_attention", "track", "skip", "undo", "journal", "risk", "mtf"}
 _AI_ACTIONS = {"market_ai", "inspection_ai", "fast", "deep"}
-@dataclass(frozen=True, slots=True)
-class CapturedMarket:
-    view: object
-    cards: dict
-    contexts: dict
-    history_by_symbol: dict[str, ClosedPriceHistory] = field(default_factory=dict)
-    history_frames_by_symbol: dict[str, dict[str, ClosedPriceHistory]] = field(default_factory=dict)
-    volume_by_symbol: dict = field(default_factory=dict)
-    publication_manifest: dict | None = None
-
-
-class MarketSnapshotCache:
-    """One publication per isolated, read-only Sandbox facade; no private state."""
-    def __init__(self, load, revision, *, clock=monotonic, ttl_seconds=300):
-        self._load = load
-        self._revision = revision
-        self._clock = clock
-        self._ttl = ttl_seconds
-        self._lock = Lock()
-        self._entry = None
-
-    def __call__(self, *, force=False):
-        with self._lock:
-            key = self._revision()
-            now = self._clock()
-            if (not force and key is not None and self._entry is not None
-                    and self._entry[0] == key and now - self._entry[1] < self._ttl):
-                return self._entry[2]
-            # A failed refresh must not fall back to the previous cached view.
-            self._entry = None
-            result = self._load()
-            if key is not None and key == self._revision():
-                self._entry = (key, self._clock(), result)
-            return result
-
-
-def capture_latest(interaction):
-    """Reopen the most recent local publication without issuing a market request."""
-    candidates = [card for card in interaction.facade.latest_cards()
-                  if card.get("symbol") in DAILY_USE_SYMBOLS
-                  and isinstance(card.get("evaluation_receipt"), dict)
-                  and positive_timestamp(card["evaluation_receipt"].get("source_published_venue_ms"))]
-    if not candidates:
-        raise BridgeError("CLIENT05_NO_CAPTURE")
-    source = max(candidates, key=lambda c: (c["evaluation_receipt"]["source_published_venue_ms"],
-                                            c["evaluation_receipt"].get("source_scan_id", 0)))
-    receipt = source["evaluation_receipt"]
-    matching_cards = [
-        card for card in candidates
-        if all(card["evaluation_receipt"].get(key) == receipt.get(key)
-               for key in ("source_publication_sha256", "source_scan_id", "bar_cutoff_venue_ms",
-                           "source_published_venue_ms"))
-    ]
-    duplicate_symbols = len(matching_cards) != len({card.get("symbol") for card in matching_cards})
-    rows = {card["symbol"]: card for card in matching_cards}
-    contexts = {}
-    changes = {}
-    histories = {}
-    frame_histories = {}
-    volume = {}
-    for symbol, card in rows.items():
-        try:
-            contexts[symbol] = interaction.market_context(card_id=card["card_id"])
-        except (ValueError, OSError):
-            continue
-    cutoff = receipt.get("bar_cutoff_venue_ms")
-    if not positive_timestamp(cutoff):
-        raise BridgeError("CLIENT05_NO_CAPTURE")
-    evidence = interaction.facade.state / "market_evidence.sqlite"
-    if not evidence.is_file():
-        evidence = radar_state_path(interaction.facade.state) / "market_evidence.sqlite"
-    if evidence.is_file() and not getattr(interaction.facade, "projection_only", False):
-        adapter = CausalAdapter(evidence)
-        for symbol, card in rows.items():
-            try:
-                market = adapter.read(symbol, scan=receipt["source_scan_id"])
-                if (market.source.get("source_publication_sha256") == receipt["source_publication_sha256"]
-                        and market.cutoff_ms == cutoff):
-                    bars = market.bars.get("4h", ())
-                    published = card["evaluation_receipt"]["source_published_venue_ms"]
-                    change = extract_causal_4h_change_from_bars(
-                        bars, bar_cutoff_ms=cutoff, as_of_ms=published,
-                        source_publication_sha256=receipt["source_publication_sha256"],
-                    )
-                    if change is not None:
-                        changes[symbol] = change
-                    if market.evaluated_ms == published:
-                        history = project_closed_price_history(bars, cutoff_ms=cutoff, published_ms=published)
-                        if history is not None:
-                            histories[symbol] = history
-                            volume[symbol] = advisory_v3.closed_bar_behavior(bars, history)
-                        frames = {}
-                        for frame in ("1h", "15m"):
-                            extra = project_closed_price_history(
-                                market.bars.get(frame, ()), cutoff_ms=cutoff,
-                                published_ms=published, max_bars=32, frame=frame)
-                            if extra is not None:
-                                frames[frame] = extra
-                        if frames:
-                            frame_histories[symbol] = frames
-            except (ValueError, OSError):
-                continue
-    projection_path = getattr(interaction.facade, "public_history_path", None)
-    if projection_path is not None:
-        for symbol, card in rows.items():
-            published = card["evaluation_receipt"]["source_published_venue_ms"]
-            frames = {}
-            for frame in ("1h", "15m"):
-                extra_bars = read_projected_bars(projection_path, card, frame=frame)
-                extra = project_closed_price_history(
-                    extra_bars, cutoff_ms=cutoff, published_ms=published, max_bars=32, frame=frame)
-                if extra is not None:
-                    frames[frame] = extra
-            if frames:
-                frame_histories[symbol] = frames
-            bars = read_projected_bars(projection_path, card)
-            if bars:
-                published = card["evaluation_receipt"]["source_published_venue_ms"]
-                histories[symbol] = project_closed_price_history(
-                    bars, cutoff_ms=cutoff, published_ms=published, max_bars=32)
-                volume[symbol] = advisory_v3.closed_bar_behavior(bars, histories[symbol])
-                change = extract_causal_4h_change_from_bars(
-                    bars, bar_cutoff_ms=cutoff, as_of_ms=published,
-                    source_publication_sha256=receipt["source_publication_sha256"])
-                if change is not None:
-                    changes[symbol] = change
-    tick = cutoff - cutoff % SUMMARY_CADENCE_MS
-    view = build_market_summary_view(
-        configured_symbols=DAILY_USE_SYMBOLS, tick_ms=tick, now_ms=max(c["evaluated_ms"] for c in rows.values()),
-        cards=list(rows.values()), contexts_by_symbol=contexts, causal_4h_change_by_symbol=changes,
-        latest_in_window=True,
-    )
-    view_rows = {row.symbol: row for row in view.rows}
-    publication_matches_view = (
-        view.evidence_lane == "GENUINE"
-        and view.source_publication_sha256 == receipt.get("source_publication_sha256")
-        and view.source_scan_id == receipt.get("source_scan_id")
-        and view.as_of_ms == receipt.get("source_published_venue_ms")
-    )
-    completed_symbols = []
-    if publication_matches_view and not duplicate_symbols:
-        for symbol in DAILY_USE_SYMBOLS:
-            card = rows.get(symbol)
-            row = view_rows.get(symbol)
-            if card is not None and row is not None and row.valid_fact and card_evidence(card) == "GENUINE":
-                completed_symbols.append(symbol)
-    try:
-        # The consumer never publishes READY; only a completed Radar scan may do so.
-        observed = PublicationManifestStore._manifest(
-            source_publication_sha256=receipt.get("source_publication_sha256"),
-            source_scan_id=receipt.get("source_scan_id"),
-            bar_cutoff_venue_ms=cutoff,
-            source_published_venue_ms=receipt.get("source_published_venue_ms"),
-            expected_symbols=DAILY_USE_SYMBOLS,
-            completed_symbols=completed_symbols,
-            card_ids={symbol: rows[symbol]["card_id"] for symbol in completed_symbols},
-        )
-        manifest = None
-        if observed["status"] == "READY":
-            manifest = PublicationManifestStore(
-                getattr(interaction.facade, "publication_manifest_path",
-                        interaction.facade.state / MANIFEST_DB_NAME)).read_ready(observed["generation_id"])
-        if manifest != observed:
-            manifest = observed | {
-                "status": "INCOMPLETE", "manifest_sha256": None,
-                "reason": "PRODUCER_MANIFEST_NOT_READY",
-            }
-    except PublicationManifestError:
-        raise BridgeError("PUBLICATION_INCOMPLETE") from None
-    return CapturedMarket(view, rows, contexts, histories, frame_histories, volume, manifest)
-
-
 class Client05Interaction:
     def __init__(self, interaction, *, clock_ms, policy, ledger, candidate_backend=None, market_backend=None,
                  authorized=lambda: False, capture=None, enable_workspace=False,
@@ -329,7 +148,7 @@ class Client05Interaction:
             raise BridgeError("ADVISORY_V3_WORKSPACE_REQUIRED")
         self._auto_last_check = 0.0
         self.authorized = authorized
-        self.capture = capture or (lambda: capture_latest(interaction))
+        self.capture = capture or (lambda: market_capture.capture_latest(interaction))
         revision = getattr(getattr(interaction, "facade", None), "public_snapshot_revision", None)
         if capture is None and environment_id == "sandbox" and callable(revision):
             self.capture = MarketSnapshotCache(self.capture, revision)
@@ -503,7 +322,7 @@ class Client05Interaction:
                 # During a newer partial scan the admitted READY generation is
                 # still current. Never substitute the partial cards into its prompt.
                 latest = PublicationManifestStore(
-                    self.interaction.facade.state / MANIFEST_DB_NAME).latest_ready()
+                    resolve_manifest_path(self.interaction.facade)).latest_ready()
                 return (latest is not None
                         and latest["generation_id"] == action.get("publication_generation")
                         and latest["manifest_sha256"] == action.get("publication_manifest_sha256")

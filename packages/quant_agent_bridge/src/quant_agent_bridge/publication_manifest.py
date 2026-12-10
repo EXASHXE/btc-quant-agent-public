@@ -9,12 +9,27 @@ from hashlib import sha256
 from pathlib import Path
 
 from quant_core.model import digest, encode
+from quant_transport.routes import DAILY_USE_SYMBOLS
 from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
 
 MANIFEST_DB_NAME = "advisory_v3_publications.sqlite"
 MANIFEST_APP_ID = 0x5141504D
 MANIFEST_SCHEMA_VERSION = 1
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def resolve_manifest_path(facade_or_state) -> Path:
+    configured = getattr(facade_or_state, "publication_manifest_path", None)
+    if configured is not None:
+        return Path(configured)
+    return Path(getattr(facade_or_state, "state", facade_or_state)) / MANIFEST_DB_NAME
+
+
+def canonical_expected_symbols(universe) -> tuple[str, ...]:
+    expected = tuple(universe)
+    if len(expected) == len(DAILY_USE_SYMBOLS) and set(expected) == set(DAILY_USE_SYMBOLS):
+        return DAILY_USE_SYMBOLS
+    return expected
 
 
 class PublicationManifestError(ValueError):

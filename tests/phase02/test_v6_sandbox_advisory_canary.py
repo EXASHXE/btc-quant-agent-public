@@ -13,7 +13,7 @@ from test_v15_client05_sol import GATEWAY_KEY, _buttons, _text
 from test_v611_advisory_v3 import NOW, SKILL, backend, capture
 from test_w2_p0_daily_use_hardening import OTHER, SENDER, SIGNING_KEY
 
-from quant_agent_bridge import client05_interaction, outbox
+from quant_agent_bridge import market_capture, outbox
 from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.feishu_environment import (
     bind_actions,
@@ -81,7 +81,7 @@ def canary_fixture(tmp_path, monkeypatch):
     protected(credentials / relay.SANDBOX_ACTION_CREDENTIAL, SIGNING_KEY, 0o400)
     monkeypatch.setattr(relay, "product_facade", lambda _: SimpleNamespace(
         state=source, market_context=lambda *a, **kw: None))
-    monkeypatch.setattr(client05_interaction, "capture_latest", lambda _: captured)
+    monkeypatch.setattr(market_capture, "capture_latest", lambda _: captured)
     now = [NOW]
     monkeypatch.setattr(outbox, "time", SimpleNamespace(time_ns=lambda: now[0] * 1_000_000))
     clock = SimpleNamespace(sample=lambda: SimpleNamespace(wall_ms=now[0]))
@@ -109,8 +109,10 @@ def canary_fixture(tmp_path, monkeypatch):
         patches.append(body)
         return 200, {"code": 0}
 
-    monkeypatch.setattr(relay, "hermes_v3_backend", fake_runs)
-    monkeypatch.setattr(relay, "build_feishu_patch_transport", lambda **kwargs:
+    import sandbox_canary
+
+    monkeypatch.setattr(sandbox_canary, "hermes_v3_backend", fake_runs)
+    monkeypatch.setattr(sandbox_canary, "build_feishu_patch_transport", lambda **kwargs:
                         build_feishu_patch_transport(http_request=http, token_provider=lambda _: "fixture-token",
                                                      **kwargs))
 

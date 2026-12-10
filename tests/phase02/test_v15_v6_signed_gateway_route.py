@@ -22,10 +22,7 @@ from test_w2_p0_daily_use_hardening import interaction as _interaction_fixture
 
 from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
-from quant_agent_bridge.client05_interaction import (
-    CapturedMarket,
-    Client05Interaction,
-)
+from quant_agent_bridge.client05_interaction import Client05Interaction
 from quant_agent_bridge.feishu_environment import (
     bind_actions,
     overview_binding,
@@ -40,6 +37,7 @@ from quant_agent_bridge.guardian_incidents import (
     sanitized_account_scope_digest,
 )
 from quant_agent_bridge.hermes_adapter import HOME_CHAT
+from quant_agent_bridge.market_capture import CapturedMarket
 from quant_agent_bridge.outbox import SummaryDeliveryKey, SummaryDeliveryOutbox
 from quant_core.account_context import OpenOrdersSnapshotV1
 from quant_core.monitoring_contracts import utc_timestamp

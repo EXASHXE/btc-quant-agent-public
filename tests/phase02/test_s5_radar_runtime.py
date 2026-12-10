@@ -23,7 +23,7 @@ def test_opt_in_admits_fixture_and_delivers_only_to_dry_run(private_state, capsy
     assert scan["attempts"] == 39 and scan["total_weight"] == 57 and scan["retry"] == 0
     assert scan["radar_v2"]["scan"] == "PUBLISHED"
     for item in scan["radar_v2"]["cards"]:
-        assert item["cache"] == "INGESTED"
+        assert item["cache"] == "INGESTED", item
         assert item["context"] in {"PARTIAL", "UNAVAILABLE"}
         assert item["generation"] > 0
     card_id = scan["card_ids"][0]
@@ -31,7 +31,7 @@ def test_opt_in_admits_fixture_and_delivers_only_to_dry_run(private_state, capsy
     delivery = json.loads(capsys.readouterr().out)
     assert delivery["status"] == "DRY_RUN"
     assert delivery["radar_v2"]["render"] == "V2"
-    assert "NOT_A_REAL_TRADE_SIGNAL" in json.dumps(delivery)
+    assert "模拟行情" in json.dumps(delivery, ensure_ascii=False)
     assert not (private_state / "bridge_outbox.sqlite").exists()
 
 
@@ -49,7 +49,9 @@ def test_mock_delivery_degraded_binding_and_format_independent_dedup(private_sta
         posts.append(args[3])
         if args[3] == feishu_sender.TOKEN_PATH:
             return 200, {"code": 0, "tenant_access_token": "fixture-token"}
-        assert "CONTEXT_ABSENT" in args[4]["content"] or "SOURCE_UNAVAILABLE" in args[4]["content"]
+        rendered = json.loads(args[4]["content"])
+        assert rendered["schema"] == "2.0"
+        assert rendered["header"]["title"]["content"] == card["symbol"]
         return None, {}
 
     monkeypatch.setattr(feishu_sender, "post_json", post)
@@ -61,6 +63,7 @@ def test_mock_delivery_degraded_binding_and_format_independent_dedup(private_sta
     result = sender.send(card["card_id"], live_feishu=True, radar_v2=True, expected_receive_id="qa-room")
     assert result["status"] == "UNKNOWN_DELIVERY"
     assert result["radar_v2"]["render"] == "V2_DEGRADED"
+    assert result["radar_v2"]["context"] in {"CONTEXT_ABSENT", "SOURCE_UNAVAILABLE"}
     assert sender.send(card["card_id"], live_feishu=True)["status"] == "UNKNOWN_DELIVERY"
     assert len(posts) == 2
 
@@ -120,7 +123,9 @@ def test_live_entrypoints_with_injected_transport_and_mock_provider(private_stat
         posts.append(route)
         if route == feishu_sender.TOKEN_PATH:
             return 200, {"code": 0, "tenant_access_token": "mock-token"}
-        assert "行情雷达 V2" in data["content"]
+        rendered = json.loads(data["content"])
+        assert rendered["schema"] == "2.0"
+        assert rendered["header"]["title"]["content"] == AgentFacade(private_state).card_detail(card_id)["symbol"]
         assert data["receive_id"] == "test-room"
         return 200, {"code": 0, "data": {"message_id": "mock-message"}}
 

@@ -485,7 +485,7 @@ def test_radar_runner_reads_only_authorized_cache_and_preserves_card_a(field_fix
     from quant_agent_bridge.account_context_provider import layer2_account_provider
 
     assert result["scan"] == "PUBLISHED" and result.get("layer2_status") == expected
-    assert result["event_advisory_dry_run"] == []
+    assert result["advisory_publication"]["status"] == "INCOMPLETE"
     assert result["delivery"] == []
     provider = layer2_account_provider(
         root / "account_context.sqlite", Layer2Policy.parse(config.get("layer2", {})), clock=Clock(),

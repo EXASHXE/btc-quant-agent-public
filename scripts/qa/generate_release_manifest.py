@@ -26,7 +26,7 @@ PACKAGES = {
 }
 RUNTIME_PACKAGES = PACKAGES | {"quant_runtime": ((), None)}
 DISTRIBUTION_SET_VERSION = 2
-RUNTIME_FOUNDATION_BASE = "678199d6b828a20ce3792975fbbecd40dc635bdb"
+V15_CORE_PROFILE = "V15_CORE_SINGLE_HEAD"
 SOURCE = {
     "g1c": "c484d3746fc6cb747e60bec014174207f576a22d",
     "g1": "fc8fb53a06f23cbb756c84f169d78f44166f8e84",
@@ -36,15 +36,16 @@ SOURCE = {
 }
 HERMES = "packages/quant_agent_bridge/hermes_assets/"
 RADAR = "infrastructure/s6-radar/"
+RADAR_SCRIPTS = ("run_radar", "radar_approval", "preflight_radar", "cadence_policy", "run_guardian", "bootstrap_daily_use")
+RADAR_ASSETS = tuple(RADAR + name + ".py" for name in RADAR_SCRIPTS)
 ASSETS = (
     *(HERMES + name for name in (
         "SOUL.md", "local_install.py", "local_upgrade.py", "memories/MEMORY.md", "memories/USER.md",
         "plugins/quant-s5/__init__.py", "plugins/quant-s5/plugin.yaml", "skills/quant/SKILL.md",
     )),
     *(RADAR + name for name in (
-        "cadence_policy.py", "check_hermes_rc2.py", "owner-approved.example.json", "preflight_radar.py",
-        "quant-s5-analysis.service.in", "quant-s5-analysis.timer.in", "quant-s6-radar.service.in",
-        "quant-s6-radar.timer.in", "run_analysis.py", "run_radar.py",
+        "cadence_policy.py", "owner-approved.example.json", "preflight_radar.py",
+        "quant-s6-radar.service.in", "quant-s6-radar.timer.in", "run_radar.py",
     )),
 )
 G2_BASE = "69bd108be79dfbf51566efb6211d85f09c5356f1"
@@ -64,8 +65,8 @@ G2_FROZEN_PATHS = (
     "packages/quant_transport/src/quant_transport/clock.py",
 )
 G2_ASSETS = ASSETS + tuple(RADAR + name for name in (
-    "run_guardian.py", "run_feishu_ingress.py", "quant-s6-guardian.service.in",
-    "quant-s6-guardian.timer.in", "quant-s6-feishu-ingress.service.in", "quant-s6-radar-hermes.conf.in",
+    "run_guardian.py", "quant-s6-guardian.service.in",
+    "quant-s6-guardian.timer.in", "quant-s6-radar-hermes.conf.in",
     "g2-market.example.json", "g2-guardian.example.json", "g2-feishu-ingress.example.json",
     "g2-layer2-readonly-approval.example.json",
 ))
@@ -76,7 +77,7 @@ FROZEN = {
 WRITE_SET = {
     *(f"packages/{package}/{name}" for package in PACKAGES
       for name in ("pyproject.toml", f"src/{package}/__init__.py")),
-    HERMES + "local_upgrade.py", HERMES + "plugins/quant-s5/plugin.yaml", RADAR + "check_hermes_rc2.py",
+    HERMES + "local_upgrade.py", HERMES + "plugins/quant-s5/plugin.yaml",
     "scripts/qa/generate_release_manifest.py",
     *("tests/phase02/" + name for name in (
         "test_s6_dependencies.py", "test_s5_release_upgrade.py", "test_s5_runtime_probe.py",
@@ -249,6 +250,27 @@ def wheel_sha256sums(wheels):
     return "".join(f"{wheels[name]['sha256']}  {name}\n" for name in sorted(wheels)).encode("ascii")
 
 
+def single_head_manifest(head, tree, assets, wheels, payloads):
+    _require(set(assets) == set(RADAR_ASSETS), "single-HEAD managed radar assets differ")
+    return {
+        "schema": SCHEMA,
+        "release_profile": V15_CORE_PROFILE,
+        "release_version": "1.3.0",
+        "distribution_set_version": DISTRIBUTION_SET_VERSION,
+        "head": head,
+        "tree": tree,
+        "provenance": {"mode": "SINGLE_HEAD", "engineering_head": head,
+                       "production_card_update": "disabled_by_default"},
+        "trade": "DISABLED",
+        "s9": "DEFAULT_OFF",
+        "holdout": "LOCKED",
+        "managed_assets": assets,
+        "python_payloads": payloads,
+        "wheels": wheels,
+        "wheel_sha256sums_sha256": _digest(wheel_sha256sums(wheels)),
+    }
+
+
 def generate(repo, commit, wheel_dir, venv):
     def git(*args):
         return subprocess.check_output(["git", "--no-replace-objects", "-C", repo, *args])
@@ -332,11 +354,11 @@ def generate_g2(repo, commit, wheel_dir, venv, *, g25=False, v13=False, runtime_
     _require(re.fullmatch(r"[0-9a-f]{40}", commit) and git("rev-parse", f"{commit}^{{commit}}").strip().decode() == commit,
              "full candidate commit required")
     if runtime_foundation:
-        git("merge-base", "--is-ancestor", RUNTIME_FOUNDATION_BASE, commit)
-        v13 = True
-    if v13:
+        _require(git("rev-parse", "HEAD").strip().decode() == commit, "single-HEAD release requires HEAD")
+        profile, assets = V15_CORE_PROFILE, RADAR_ASSETS
+    elif v13:
         base, profile = V13_BASE, V13_PROFILE
-        assets = G2_ASSETS + (RADAR + "bootstrap_daily_use.py", RADAR + "horizon_advisory.py")
+        assets = G2_ASSETS + (RADAR + "bootstrap_daily_use.py",)
         for reference in (base, *V13_INPUTS):
             git("merge-base", "--is-ancestor", reference, commit)
     else:
@@ -353,7 +375,7 @@ def generate_g2(repo, commit, wheel_dir, venv, *, g25=False, v13=False, runtime_
     }
     version = projects["quant_core"]["version"]
     _require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.dev[0-9]+|rc[0-9]+)?", version), "G2 version invalid")
-    if v13:
+    if v13 or runtime_foundation:
         _require(version == "1.3.0", "v1.3 version mismatch")
     names = {package: f"{package}-{version}-py3-none-any.whl" for package in packages}
     _require({entry.name for entry in wheel_dir.iterdir()} == set(names.values()),
@@ -373,10 +395,13 @@ def generate_g2(repo, commit, wheel_dir, venv, *, g25=False, v13=False, runtime_
             wheel_dir / name, package, sources, projects[package], sites[0], venv, version=version,
         )
         payloads.update(wheels[name]["payload_sha256"])
+    if runtime_foundation:
+        return single_head_manifest(
+            commit, git("rev-parse", "HEAD^{tree}").decode().strip(),
+            {path: _digest(blob(path)) for path in assets}, wheels, payloads,
+        ), receipts
     return {
         "schema": SCHEMA, "release_profile": profile, "release_version": version,
-        **({"distribution_set_version": DISTRIBUTION_SET_VERSION,
-            "wheel_sha256sums_sha256": _digest(wheel_sha256sums(wheels))} if runtime_foundation else {}),
         "head": commit,
         **({"source_baseline": base, "integrated_inputs": list(V13_INPUTS),
             "rollback_baseline": base, "rollback_release": "1.1.0.dev0",

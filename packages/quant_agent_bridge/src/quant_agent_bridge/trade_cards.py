@@ -1,25 +1,12 @@
-"""Feishu JSON 2.0 V4 trade cards and structural TRADE-01 contract adapters.
-
-Pure offline UX renderer and HMAC action-token binder for TRADE-01C.
-Never executes orders, never reads trading credentials, and keeps
-TRADE_MODE=DISABLED / TRADE_API_KEY=NOT_CONFIGURED as release defaults.
-
-Compatibility note:
-    `trade_contracts.py` is owned by TRADE-01B. This module imports it
-    opportunistically and falls back to exact structural StrEnum / frozen
-    dataclass equivalents matching TRADE_EXECUTION_CONTRACT.md §3 so TRADE-01C
-    runs standalone offline and merges with TRADE-01B with zero file conflicts.
-"""
+"""Feishu JSON 2.0 cards for offline TRADE-01 planning and confirmation."""
 
 from __future__ import annotations
 
 import hmac
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, fields, is_dataclass
 from decimal import Decimal, InvalidOperation
-from enum import StrEnum
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
 from quant_core.model import digest, encode
 
@@ -32,6 +19,75 @@ from ._primitives import (
 from .feishu_environment import TRADE_REVIEW_CARD_FORMAT as RENDER_MODE_UNIFIED_PREMIUM_V4
 from .hermes_adapter import HOME_CHAT, OPEN_ID
 from .review_privacy import stable_id
+from .trade_contracts import (
+    AUTONOMOUS_TRADING_ENABLED as AUTONOMOUS_TRADING_ENABLED,
+)
+from .trade_contracts import (
+    DEFAULT_TRADE_MODE as DEFAULT_TRADE_MODE,
+)
+from .trade_contracts import (
+    LIVE_TRADING_ENABLED as LIVE_TRADING_ENABLED,
+)
+from .trade_contracts import (
+    TRADE_API_KEY_STATUS as TRADE_API_KEY_STATUS,
+)
+from .trade_contracts import (
+    TRADE_INTENT_SOURCES as TRADE_INTENT_SOURCES,
+)
+from .trade_contracts import (
+    ExecutionResultLike as ExecutionResultLike,
+)
+from .trade_contracts import (
+    ExecutionResultV1 as ExecutionResultV1,
+)
+from .trade_contracts import (
+    OrderLegV1 as OrderLegV1,
+)
+from .trade_contracts import (
+    OrderPlanLike as OrderPlanLike,
+)
+from .trade_contracts import (
+    OrderPlanV1 as OrderPlanV1,
+)
+from .trade_contracts import (
+    OrderPlanValidationV1 as OrderPlanValidationV1,
+)
+from .trade_contracts import (
+    TradeAction as TradeAction,
+)
+from .trade_contracts import (
+    TradeConfirmationV1 as TradeConfirmationV1,
+)
+from .trade_contracts import (
+    TradeIntentLike as TradeIntentLike,
+)
+from .trade_contracts import (
+    TradeIntentV1 as TradeIntentV1,
+)
+from .trade_contracts import (
+    TradeMode as TradeMode,
+)
+from .trade_contracts import (
+    TradeOrderState as TradeOrderState,
+)
+from .trade_contracts import (
+    build_trade_confirmation as build_trade_confirmation,
+)
+from .trade_contracts import (
+    build_trade_intent as build_trade_intent,
+)
+from .trade_contracts import (
+    get_contract_field as get_contract_field,
+)
+from .trade_contracts import (
+    intent_to_dict as intent_to_dict,
+)
+from .trade_contracts import (
+    normalize_trade_mode as normalize_trade_mode,
+)
+from .trade_contracts import (
+    order_plan_to_dict as order_plan_to_dict,
+)
 from .v6_cards import render_opportunity
 from .v6_opportunity_view import UnifiedOpportunityViewV1, build_unified_opportunity_view
 from .v6_ui import (
@@ -47,182 +103,6 @@ from .v6_ui import (
     utc8_short,
 )
 
-# ---------------------------------------------------------------------------
-# Frozen Safety Invariants (Release Defaults)
-# ---------------------------------------------------------------------------
-
-TRADE_API_KEY_STATUS = "NOT_CONFIGURED"
-LIVE_TRADING_ENABLED = False
-AUTONOMOUS_TRADING_ENABLED = False
-
-# ---------------------------------------------------------------------------
-# Frozen Shared Interface Lock (TRADE_EXECUTION_CONTRACT.md §3)
-# ---------------------------------------------------------------------------
-
-try:  # pragma: no cover - active once TRADE-01B is merged
-    from .trade_contracts import (  # type: ignore[import-not-found]
-        ExecutionResultV1,
-        TradeAction,
-        TradeConfirmationV1,
-        TradeIntentV1,
-        TradeMode,
-        TradeOrderState,
-    )
-
-    TRADE_CONTRACTS_EXTERNAL = True
-except ImportError:
-    TRADE_CONTRACTS_EXTERNAL = False
-
-    class TradeMode(StrEnum):
-        DISABLED = "DISABLED"
-        SIMULATION = "SIMULATION"
-        LIVE_OWNER_CONFIRMED = "LIVE_OWNER_CONFIRMED"
-
-    class TradeAction(StrEnum):
-        OPEN_POSITION = "OPEN_POSITION"
-        ADD_POSITION = "ADD_POSITION"
-        REDUCE_POSITION = "REDUCE_POSITION"
-        CLOSE_POSITION = "CLOSE_POSITION"
-        AMEND_ORDER = "AMEND_ORDER"
-        CANCEL_ORDER = "CANCEL_ORDER"
-        SET_TP_SL = "SET_TP_SL"
-        REPLACE_TP_SL = "REPLACE_TP_SL"
-
-    class TradeOrderState(StrEnum):
-        DRAFT = "DRAFT"
-        PREVIEWED = "PREVIEWED"
-        CONFIRMED = "CONFIRMED"
-        SUBMITTING = "SUBMITTING"
-        ACKNOWLEDGED = "ACKNOWLEDGED"
-        PARTIALLY_FILLED = "PARTIALLY_FILLED"
-        FILLED = "FILLED"
-        CANCELED = "CANCELED"
-        EXPIRED = "EXPIRED"
-        UNKNOWN = "UNKNOWN"
-        REJECTED = "REJECTED"
-
-    @dataclass(frozen=True, slots=True)
-    class TradeIntentV1:
-        intent_id: str
-        revision: int
-        source: str
-        episode_id: str | None
-        symbol: str
-        action: str
-        side: str
-        order_type: str
-        quantity: str
-        price: str | None
-        tp_targets: tuple[Any, ...]
-        sl_price: str | None
-        account_scope: str
-        created_at_ms: int
-
-    @dataclass(frozen=True, slots=True)
-    class TradeConfirmationV1:
-        confirmation_id: str
-        intent_id: str
-        revision: int
-        plan_sha256: str
-        owner_principal: str
-        confirmed_at_ms: int
-        callback_token_id: str
-
-    @dataclass(frozen=True, slots=True)
-    class ExecutionResultV1:
-        intent_id: str
-        revision: int
-        state: str
-        mode: str
-        leg_results: tuple[Any, ...]
-        partial_failure: bool
-        reconcile_required: bool
-        journal_link_id: str | None
-        message: str
-
-
-# Preview-only shapes used by the deterministic Hermes fallback.
-@dataclass(frozen=True, slots=True)
-class OrderLegV1:
-    leg_role: str
-    client_order_id: str
-    symbol: str
-    side: str
-    position_side: str
-    order_type: str
-    quantity: str
-    price: str | None = None
-    stop_price: str | None = None
-    reduce_only: bool = False
-    time_in_force: str | None = None
-    is_algo: bool = False
-
-@dataclass(frozen=True, slots=True)
-class OrderPlanValidationV1:
-    valid: bool
-    rejection_reasons: tuple[str, ...] = ()
-
-@dataclass(frozen=True, slots=True)
-class OrderPlanV1:
-    legs: tuple[Any, ...]
-    risk_direction: str
-    estimated_fee: str
-    estimated_risk_r: str | None
-    account_mode: str
-    position_mode: str
-    plan_sha256: str
-    valid: bool = True
-    rejection_reasons: tuple[str, ...] = ()
-    reward_risk_ratio: str | None = None
-
-
-@runtime_checkable
-class TradeIntentLike(Protocol):
-    intent_id: str
-    revision: int
-    source: str
-    episode_id: str | None
-    symbol: str
-    action: str
-    side: str
-    order_type: str
-    quantity: Any
-    price: Any
-    tp_targets: Any
-    sl_price: Any
-    account_scope: str
-    created_at_ms: int
-
-
-@runtime_checkable
-class OrderPlanLike(Protocol):
-    legs: Any
-    risk_direction: str
-    estimated_fee: Any
-    estimated_risk_r: Any
-    account_mode: str
-    position_mode: str
-    plan_sha256: str
-    valid: bool
-    rejection_reasons: Any
-
-
-@runtime_checkable
-class ExecutionResultLike(Protocol):
-    intent_id: str
-    revision: int
-    state: str
-    mode: str
-    leg_results: Any
-    partial_failure: bool
-    reconcile_required: bool
-    journal_link_id: str | None
-    message: str
-
-
-DEFAULT_TRADE_MODE = TradeMode.DISABLED
-
-TRADE_INTENT_SOURCES = frozenset({"OPPORTUNITY_CARD", "POSITION_CARD", "ORDER_CARD", "NL_DRAFT"})
 RISK_DIRECTIONS = frozenset({"INCREASING", "REDUCING"})
 
 # Exact V4 trade card action sets required by TRADE_EXECUTION_CONTRACT.md §5
@@ -289,42 +169,6 @@ _TRADE_ACTION_LABELS: dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 
-def get_contract_field(obj: Any, name: str, default: Any = None) -> Any:
-    """Read a field from either a Mapping or a dataclass/protocol object."""
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
-
-
-def normalize_trade_mode(mode: Any) -> str:
-    """Validate and normalize TradeMode to one of the 3 frozen strings."""
-    if isinstance(mode, StrEnum):
-        value = str(mode)
-    elif isinstance(mode, str):
-        value = mode.strip().upper()
-    else:
-        raise BridgeError("TRADE_MODE_INVALID")
-    if value not in {TradeMode.DISABLED.value, TradeMode.SIMULATION.value, TradeMode.LIVE_OWNER_CONFIRMED.value}:
-        raise BridgeError("TRADE_MODE_INVALID")
-    return value
-
-
-def _str_or_none(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, Decimal):
-        if not value.is_finite():
-            raise BridgeError("TRADE_CARD_VALUE_INVALID")
-        return format(value, "f")
-    if isinstance(value, StrEnum):
-        return str(value)
-    if type(value) is int:
-        return str(value)
-    if type(value) is str:
-        return value
-    raise BridgeError("TRADE_CARD_VALUE_INVALID")
-
-
 def _positive_decimal_str(value: Any, *, allow_zero: bool = False) -> str:
     if value is None or type(value) is bool:
         raise BridgeError("TRADE_CARD_VALUE_INVALID")
@@ -335,77 +179,6 @@ def _positive_decimal_str(value: Any, *, allow_zero: bool = False) -> str:
     if not dec.is_finite() or (dec < 0 if allow_zero else dec <= 0):
         raise BridgeError("TRADE_CARD_VALUE_INVALID")
     return format(dec, "f")
-
-
-def _serialize_contract(obj: Any) -> Any:
-    if is_dataclass(obj) and not isinstance(obj, type):
-        return _serialize_contract(asdict(obj))
-    if isinstance(obj, Mapping):
-        return {str(k): _serialize_contract(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_serialize_contract(item) for item in obj]
-    if isinstance(obj, Decimal):
-        return format(obj, "f")
-    if isinstance(obj, StrEnum):
-        return str(obj)
-    return obj
-
-
-def build_trade_intent(**kwargs: Any) -> TradeIntentV1:
-    """Construct a TradeIntentV1 compatible with either local fallback or TRADE-01B."""
-    if is_dataclass(TradeIntentV1):
-        known = {f.name for f in fields(TradeIntentV1)}
-        filtered = {k: v for k, v in kwargs.items() if k in known}
-        return TradeIntentV1(**filtered)
-    return TradeIntentV1(**kwargs)
-
-
-def build_trade_confirmation(**kwargs: Any) -> TradeConfirmationV1:
-    """Construct a TradeConfirmationV1 compatible with either local fallback or TRADE-01B."""
-    if is_dataclass(TradeConfirmationV1):
-        known = {f.name for f in fields(TradeConfirmationV1)}
-        filtered = {k: v for k, v in kwargs.items() if k in known}
-        return TradeConfirmationV1(**filtered)
-    return TradeConfirmationV1(**kwargs)
-
-
-def intent_to_dict(intent: Any) -> dict[str, Any]:
-    """Extract the exact locked TradeIntentV1 fields into a plain dict."""
-    return {
-        "intent_id": str(get_contract_field(intent, "intent_id")),
-        "revision": int(get_contract_field(intent, "revision")),
-        "source": str(get_contract_field(intent, "source")),
-        "episode_id": get_contract_field(intent, "episode_id"),
-        "symbol": str(get_contract_field(intent, "symbol")),
-        "action": str(get_contract_field(intent, "action")),
-        "side": str(get_contract_field(intent, "side")),
-        "order_type": str(get_contract_field(intent, "order_type")),
-        "quantity": _str_or_none(get_contract_field(intent, "quantity")),
-        "price": _str_or_none(get_contract_field(intent, "price")),
-        "tp_targets": _serialize_contract(get_contract_field(intent, "tp_targets") or ()),
-        "sl_price": _str_or_none(get_contract_field(intent, "sl_price")),
-        "account_scope": str(get_contract_field(intent, "account_scope", "DEFAULT_OFFLINE")),
-        "created_at_ms": int(get_contract_field(intent, "created_at_ms")),
-    }
-
-
-def order_plan_to_dict(order_plan: Any) -> dict[str, Any]:
-    """Extract the exact locked OrderPlanV1 fields into a plain dict."""
-    out = {
-        "legs": _serialize_contract(get_contract_field(order_plan, "legs") or ()),
-        "risk_direction": str(get_contract_field(order_plan, "risk_direction", "INCREASING")),
-        "estimated_fee": _str_or_none(get_contract_field(order_plan, "estimated_fee")),
-        "estimated_risk_r": _str_or_none(get_contract_field(order_plan, "estimated_risk_r")),
-        "account_mode": str(get_contract_field(order_plan, "account_mode", "UNKNOWN")),
-        "position_mode": str(get_contract_field(order_plan, "position_mode", "UNKNOWN")),
-        "plan_sha256": str(get_contract_field(order_plan, "plan_sha256", "")),
-        "valid": bool(get_contract_field(order_plan, "valid", False)),
-        "rejection_reasons": list(get_contract_field(order_plan, "rejection_reasons") or ()),
-    }
-    reward_risk_ratio = _str_or_none(get_contract_field(order_plan, "reward_risk_ratio"))
-    if reward_risk_ratio is not None:
-        out["reward_risk_ratio"] = reward_risk_ratio
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -475,36 +248,30 @@ def _trade_mode_banner_elements(trade_mode: str, *, extra_note: str = "") -> dic
 
 def _button_rows(buttons: Sequence[tuple[str, str, str, dict[str, Any]]], *, per_row: int = 2) -> list[dict]:
     """Lay out JSON 2.0 V4 buttons into balanced column_set rows."""
-    rows: list[dict] = []
-    for idx in range(0, len(buttons), per_row):
-        chunk = buttons[idx : idx + per_row]
-        cols = []
-        for _action, label, btn_type, value in chunk:
-            cols.append(
-                {
-                    "tag": "column",
-                    "width": "weighted",
-                    "weight": 1,
-                    "vertical_align": "center",
-                    "elements": [
-                        {
-                            "tag": "button",
-                            "text": {"tag": "plain_text", "content": label},
-                            "type": btn_type,
-                            "width": "fill",
-                            "value": value,
-                        }
-                    ],
-                }
-            )
-        rows.append(
+    rows = []
+    for offset in range(0, len(buttons), per_row):
+        columns = [
             {
-                "tag": "column_set",
-                "flex_mode": "none",
-                "horizontal_spacing": "6px",
-                "columns": cols,
+                "tag": "column",
+                "width": "weighted",
+                "weight": 1,
+                "vertical_align": "center",
+                "elements": [{
+                    "tag": "button",
+                    "text": {"tag": "plain_text", "content": label},
+                    "type": button_type,
+                    "width": "fill",
+                    "value": value,
+                }],
             }
-        )
+            for _, label, button_type, value in buttons[offset:offset + per_row]
+        ]
+        rows.append({
+            "tag": "column_set",
+            "flex_mode": "none",
+            "horizontal_spacing": "6px",
+            "columns": columns,
+        })
     return rows
 
 

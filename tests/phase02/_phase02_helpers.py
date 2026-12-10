@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from hashlib import sha256
 import hmac
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import ssl
+from contextlib import contextmanager
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
 from loopback import running
@@ -197,7 +197,7 @@ def _v3_fixture_reply(prompt_bytes: bytes, **kwargs) -> BackendReply:
 
 
 def _capture_with_card(card: dict, context: dict):
-    from quant_agent_bridge.client05_interaction import CapturedMarket
+    from quant_agent_bridge.market_capture import CapturedMarket
     from quant_agent_bridge.market_summary_view import SUMMARY_CADENCE_MS, build_market_summary_view
     from quant_agent_bridge.publication_manifest import PublicationManifestStore
     from quant_transport.routes import DAILY_USE_SYMBOLS

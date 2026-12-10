@@ -22,6 +22,7 @@ from ._primitives import (
     validate_symbol,
 )
 from .facade import AgentFacade
+from .publication_manifest import MANIFEST_DB_NAME
 
 
 class ProductionPublicFacade(AgentFacade):
@@ -32,6 +33,7 @@ class ProductionPublicFacade(AgentFacade):
     def __init__(self, state, *, history_path=None):
         super().__init__(state)
         self.public_history_path = history_path
+        self.publication_manifest_path = self.state / MANIFEST_DB_NAME
 
     @contextmanager
     def _read(self):

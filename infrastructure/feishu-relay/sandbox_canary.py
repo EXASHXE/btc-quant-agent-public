@@ -10,8 +10,13 @@ from quant_agent_bridge._primitives import (
     BridgeError,
     sha256_text,
 )
-from quant_agent_bridge.feishu_sender import DEFAULT_BASE_URL, FeishuConfig
-from quant_agent_bridge.hermes_runs_client import IDENTITY
+from quant_agent_bridge.client05_interaction import Client05Interaction
+from quant_agent_bridge.feishu_sender import (
+    DEFAULT_BASE_URL,
+    FeishuConfig,
+    build_feishu_patch_transport,
+)
+from quant_agent_bridge.hermes_runs_client import IDENTITY, hermes_v3_backend
 from quant_agent_bridge.market_summary_view import SUMMARY_CADENCE_MS, SUMMARY_MAX_AGE_MS
 from quant_agent_bridge.outbox import SummaryDeliveryOutbox
 from quant_agent_bridge.publication_manifest import MANIFEST_DB_NAME
@@ -151,3 +156,56 @@ class SandboxCanary:
         anchor = self.anchor()
         return (anchor is not None and anchor["summary_id"] == capture.view.summary_id
                 and anchor["source_publication_sha256"] == capture.view.source_publication_sha256)
+
+
+class SandboxCanaryClient(Client05Interaction):
+    """Allow PATCH only on the canary card bound to a staged publication."""
+
+    def __init__(self, *args, canary, anchor_created, recipient_open_id, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._canary = canary
+        self._anchor_created = anchor_created
+        self._recipient_open_id = recipient_open_id
+
+    def _summary_anchor(self, origin):
+        return (origin.chat_id == self.home_chat_id and origin.sender_open_id == self._recipient_open_id
+                and self._anchor_created(origin.message_id) is not None)
+
+    def _market_snapshot_current(self, origin, value):
+        capture = self._capture_market()
+        return (self._canary.ready(capture, self.clock_ms()) and self._canary.matches_publication(capture)
+                and super()._market_snapshot_current(origin, value))
+
+
+def build_sandbox_canary_client_options(
+    canary, *, recipient_open_id, advisory, credentials_dir, clock_ms,
+    authorized, canary_worker,
+):
+    def anchor_created(message_id):
+        anchor = canary.anchor()
+        if (anchor is not None and anchor["message_id"] == message_id
+                and 0 <= clock_ms() - anchor["created_ms"] < SUMMARY_MAX_AGE_MS):
+            return anchor["created_ms"]
+        return None
+
+    patch = build_feishu_patch_transport(clock_ms=clock_ms, original_created_ms_lookup=anchor_created)
+
+    def transport(message_id, card, key, config):
+        if (not canary_worker or not authorized() or key.revision < 2
+                or anchor_created(message_id) is None or config != canary.load_feishu()):
+            raise BridgeError("SANDBOX_CANARY_PATCH_NOT_AUTHORIZED")
+        return patch(message_id, card, key, config)
+
+    return SandboxCanaryClient, {
+        "canary": canary,
+        "recipient_open_id": recipient_open_id,
+        "anchor_created": anchor_created,
+        "v3_backend": hermes_v3_backend(
+            credentials_dir, advisory["provider"], skill_directory=absolute_path(advisory["skill_directory"]),
+            session_scope=canary.delivery_identity,
+        ),
+        "update_transport": transport,
+        "update_config_path": canary.feishu_path,
+        "update_config_sha256": canary.feishu_sha,
+        "summary_patch_receipts": True,
+    }

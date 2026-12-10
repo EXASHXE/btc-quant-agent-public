@@ -1,12 +1,12 @@
 """Register the pinned S5 tools with Wave II-B2 review and opt-in TRADE-01C UX tools."""
 
+import os
+import sys
 from copy import deepcopy
 from functools import lru_cache
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
-import os
 from pathlib import Path
-import sys
 
 BASE_SHA256 = "74263e758920937277be7e3b69b7119024492948d58b27c6f830dbb9321f19ef"
 TRADE_TOOLS_ENABLED = False
@@ -131,7 +131,7 @@ def _review(base, args):
 
 
 def _trade_draft(base, args):
-    from quant_agent_bridge.hermes_adapter import draft_trade_intent
+    from quant_agent_bridge.trade_drafting import draft_trade_intent
 
     origin, text = base.verified_turn()
     base.authorize(origin, base.POLICY)
@@ -153,7 +153,7 @@ def _trade_draft(base, args):
 
 
 def _trade_status(base, args):
-    from quant_agent_bridge.hermes_adapter import query_trade_status
+    from quant_agent_bridge.trade_drafting import query_trade_status
 
     origin, _ = base.verified_turn()
     base.authorize(origin, base.POLICY)

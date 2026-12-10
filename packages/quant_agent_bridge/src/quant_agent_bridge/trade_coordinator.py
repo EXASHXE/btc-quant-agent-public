@@ -23,11 +23,11 @@ Release default is TradeMode.DISABLED (fail closed before signing or network I/O
 
 from __future__ import annotations
 
+import hmac
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
-import hmac
-import time
 from typing import Any
 
 from quant_core.model import digest
@@ -453,6 +453,23 @@ class TradeCoordinator:
         self.store.save_execution_result(result, now_ms=final_ms)
         return result
 
+    def _record_leg_ack(
+        self, client_order_id, ack, state, *, reason, fallback_order_id=None, detail=None,
+    ):
+        return self.store.update_leg_state(
+            client_order_id=client_order_id,
+            state=state,
+            exchange_order_id=(ack.exchange_order_id or fallback_order_id
+                               if fallback_order_id is not None else ack.exchange_order_id),
+            executed_qty=canonical_decimal_str(ack.executed_qty, "executed_qty") or "0",
+            avg_price=canonical_decimal_str(ack.avg_price, "avg_price", allow_none=True),
+            error_code=ack.error_code,
+            ambiguous=bool(ack.ambiguous) or state == TradeOrderState.UNKNOWN,
+            reason=reason,
+            detail={"status": str(ack.status)} if detail is None else detail,
+            now_ms=self._now_ms(),
+        )
+
     def _submit_and_reconcile_leg(
         self,
         *,
@@ -524,20 +541,9 @@ class TradeCoordinator:
             return self._reconcile_leg_row(transport, unknown_row)
 
         resolved_state = _resolve_ack_state(ack, leg.quantity)
-        exec_qty = canonical_decimal_str(ack.executed_qty, "executed_qty") or "0"
-        avg_price = canonical_decimal_str(ack.avg_price, "avg_price", allow_none=True)
-
-        updated_row = self.store.update_leg_state(
-            client_order_id=client_order_id,
-            state=resolved_state,
-            exchange_order_id=ack.exchange_order_id,
-            executed_qty=exec_qty,
-            avg_price=avg_price,
-            error_code=ack.error_code,
-            ambiguous=bool(ack.ambiguous) or resolved_state == TradeOrderState.UNKNOWN,
-            reason="TRANSPORT_SUBMIT_ACK",
+        updated_row = self._record_leg_ack(
+            client_order_id, ack, resolved_state, reason="TRANSPORT_SUBMIT_ACK",
             detail={"status": str(ack.status), "ambiguous": bool(ack.ambiguous)},
-            now_ms=self._now_ms(),
         )
 
         if resolved_state == TradeOrderState.UNKNOWN or bool(ack.ambiguous):
@@ -602,17 +608,9 @@ class TradeCoordinator:
             return self._reconcile_leg_row(transport, unknown_row)
 
         resolved_state = _resolve_ack_state(ack, ZERO)
-        updated_row = self.store.update_leg_state(
-            client_order_id=client_order_id,
-            state=resolved_state,
-            exchange_order_id=ack.exchange_order_id or leg.target_order_id,
-            executed_qty=canonical_decimal_str(ack.executed_qty, "executed_qty") or "0",
-            avg_price=canonical_decimal_str(ack.avg_price, "avg_price", allow_none=True),
-            error_code=ack.error_code,
-            ambiguous=bool(ack.ambiguous) or resolved_state == TradeOrderState.UNKNOWN,
-            reason="TRANSPORT_CANCEL_ACK",
-            detail={"status": str(ack.status)},
-            now_ms=self._now_ms(),
+        updated_row = self._record_leg_ack(
+            client_order_id, ack, resolved_state, reason="TRANSPORT_CANCEL_ACK",
+            fallback_order_id=leg.target_order_id,
         )
         if resolved_state == TradeOrderState.UNKNOWN or bool(ack.ambiguous):
             return self._reconcile_leg_row(transport, updated_row)
@@ -679,17 +677,9 @@ class TradeCoordinator:
             return self._reconcile_leg_row(transport, unknown_row)
 
         resolved_state = _resolve_ack_state(ack, leg.quantity)
-        updated_row = self.store.update_leg_state(
-            client_order_id=client_order_id,
-            state=resolved_state,
-            exchange_order_id=ack.exchange_order_id or leg.target_order_id,
-            executed_qty=canonical_decimal_str(ack.executed_qty, "executed_qty") or "0",
-            avg_price=canonical_decimal_str(ack.avg_price, "avg_price", allow_none=True),
-            error_code=ack.error_code,
-            ambiguous=bool(ack.ambiguous) or resolved_state == TradeOrderState.UNKNOWN,
-            reason="TRANSPORT_AMEND_ACK",
-            detail={"status": str(ack.status)},
-            now_ms=self._now_ms(),
+        updated_row = self._record_leg_ack(
+            client_order_id, ack, resolved_state, reason="TRANSPORT_AMEND_ACK",
+            fallback_order_id=leg.target_order_id,
         )
         if resolved_state == TradeOrderState.UNKNOWN or bool(ack.ambiguous):
             return self._reconcile_leg_row(transport, updated_row)
@@ -731,21 +721,10 @@ class TradeCoordinator:
 
         req_qty = _dec_or_zero(row["requested_qty"])
         resolved_state = _resolve_ack_state(ack, req_qty)
-        exec_qty = canonical_decimal_str(ack.executed_qty, "executed_qty") or "0"
-        avg_price = canonical_decimal_str(ack.avg_price, "avg_price", allow_none=True)
-        still_ambiguous = bool(ack.ambiguous) or resolved_state == TradeOrderState.UNKNOWN
-
-        updated = self.store.update_leg_state(
-            client_order_id=client_order_id,
-            state=resolved_state,
-            exchange_order_id=ack.exchange_order_id or row["exchange_order_id"],
-            executed_qty=exec_qty,
-            avg_price=avg_price,
-            error_code=ack.error_code,
-            ambiguous=still_ambiguous,
-            reason="RECONCILE_QUERY_RESOLVED",
-            detail={"status": str(ack.status), "ambiguous": still_ambiguous},
-            now_ms=self._now_ms(),
+        updated = self._record_leg_ack(
+            client_order_id, ack, resolved_state, reason="RECONCILE_QUERY_RESOLVED",
+            fallback_order_id=row["exchange_order_id"],
+            detail={"status": str(ack.status), "ambiguous": bool(ack.ambiguous) or resolved_state == TradeOrderState.UNKNOWN},
         )
         return _leg_row_to_result(updated, message=f"RECONCILED_{resolved_state.value}")
 

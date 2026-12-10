@@ -28,10 +28,7 @@ from test_w2_p0_daily_use_hardening import SENDER, SIGNING_KEY, interaction  # n
 
 from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
-from quant_agent_bridge.client05_interaction import (
-    Client05Interaction,
-    capture_latest,
-)
+from quant_agent_bridge.client05_interaction import Client05Interaction
 from quant_agent_bridge.exit_math_view import verify_exit_math
 from quant_agent_bridge.feishu_environment import (
     bind_actions,
@@ -44,6 +41,7 @@ from quant_agent_bridge.hermes_runs_client import (
     MARKET_REVIEW_SESSION,
     hermes_market_review_backend,
 )
+from quant_agent_bridge.market_capture import capture_latest
 from quant_agent_bridge.market_review import MARKET_REVIEW_REQUEST, MARKET_REVIEW_RESPONSE
 from quant_agent_bridge.market_summary_view import (
     build_market_summary_view,

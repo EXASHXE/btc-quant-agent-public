@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import hmac
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, fields, is_dataclass
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
@@ -72,6 +73,10 @@ class TradeIntentSource(StrEnum):
 
 
 VALID_INTENT_SOURCES = frozenset(source.value for source in TradeIntentSource)
+TRADE_INTENT_SOURCES = VALID_INTENT_SOURCES
+LIVE_TRADING_ENABLED = LIVE_TRADING_DEFAULT
+AUTONOMOUS_TRADING_ENABLED = AUTONOMOUS_TRADING_DEFAULT
+TRADE_API_KEY_STATUS = TRADE_API_KEY_DEFAULT
 
 TERMINAL_ORDER_STATES = frozenset(
     {
@@ -716,3 +721,183 @@ class ExecutionResultV1:
             unguarded_window=bool(payload.get("unguarded_window", False)),
             duplicate_confirmation=bool(payload.get("duplicate_confirmation", False)),
         )
+
+
+# Preview-only shapes used by the deterministic Hermes fallback.
+@dataclass(frozen=True, slots=True)
+class OrderLegV1:
+    leg_role: str
+    client_order_id: str
+    symbol: str
+    side: str
+    position_side: str
+    order_type: str
+    quantity: str
+    price: str | None = None
+    stop_price: str | None = None
+    reduce_only: bool = False
+    time_in_force: str | None = None
+    is_algo: bool = False
+
+@dataclass(frozen=True, slots=True)
+class OrderPlanValidationV1:
+    valid: bool
+    rejection_reasons: tuple[str, ...] = ()
+
+@dataclass(frozen=True, slots=True)
+class OrderPlanV1:
+    legs: tuple[Any, ...]
+    risk_direction: str
+    estimated_fee: str
+    estimated_risk_r: str | None
+    account_mode: str
+    position_mode: str
+    plan_sha256: str
+    valid: bool = True
+    rejection_reasons: tuple[str, ...] = ()
+    reward_risk_ratio: str | None = None
+
+
+@runtime_checkable
+class TradeIntentLike(Protocol):
+    intent_id: str
+    revision: int
+    source: str
+    episode_id: str | None
+    symbol: str
+    action: str
+    side: str
+    order_type: str
+    quantity: Any
+    price: Any
+    tp_targets: Any
+    sl_price: Any
+    account_scope: str
+    created_at_ms: int
+
+
+@runtime_checkable
+class OrderPlanLike(Protocol):
+    legs: Any
+    risk_direction: str
+    estimated_fee: Any
+    estimated_risk_r: Any
+    account_mode: str
+    position_mode: str
+    plan_sha256: str
+    valid: bool
+    rejection_reasons: Any
+
+
+@runtime_checkable
+class ExecutionResultLike(Protocol):
+    intent_id: str
+    revision: int
+    state: str
+    mode: str
+    leg_results: Any
+    partial_failure: bool
+    reconcile_required: bool
+    journal_link_id: str | None
+    message: str
+
+
+def get_contract_field(obj: Any, name: str, default: Any = None) -> Any:
+    """Read a field from either a Mapping or a dataclass/protocol object."""
+    if isinstance(obj, Mapping):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def normalize_trade_mode(mode: Any) -> str:
+    """Validate and normalize TradeMode to one of the 3 frozen strings."""
+    if isinstance(mode, StrEnum):
+        value = str(mode)
+    elif isinstance(mode, str):
+        value = mode.strip().upper()
+    else:
+        raise BridgeError("TRADE_MODE_INVALID")
+    if value not in {TradeMode.DISABLED.value, TradeMode.SIMULATION.value, TradeMode.LIVE_OWNER_CONFIRMED.value}:
+        raise BridgeError("TRADE_MODE_INVALID")
+    return value
+
+
+def _str_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise BridgeError("TRADE_CARD_VALUE_INVALID")
+        return format(value, "f")
+    if isinstance(value, StrEnum):
+        return str(value)
+    if type(value) is int:
+        return str(value)
+    if type(value) is str:
+        return value
+    raise BridgeError("TRADE_CARD_VALUE_INVALID")
+
+
+def _serialize_contract(obj: Any) -> Any:
+    if is_dataclass(obj) and not isinstance(obj, type):
+        return _serialize_contract(asdict(obj))
+    if isinstance(obj, Mapping):
+        return {str(k): _serialize_contract(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_serialize_contract(item) for item in obj]
+    if isinstance(obj, Decimal):
+        return format(obj, "f")
+    if isinstance(obj, StrEnum):
+        return str(obj)
+    return obj
+
+
+def build_trade_intent(**kwargs: Any) -> TradeIntentV1:
+    """Construct a TradeIntentV1 from the shared TRADE-01 fields."""
+    known = {field.name for field in fields(TradeIntentV1)}
+    return TradeIntentV1(**{key: value for key, value in kwargs.items() if key in known})
+
+
+def build_trade_confirmation(**kwargs: Any) -> TradeConfirmationV1:
+    """Construct a TradeConfirmationV1 from the shared TRADE-01 fields."""
+    known = {field.name for field in fields(TradeConfirmationV1)}
+    return TradeConfirmationV1(**{key: value for key, value in kwargs.items() if key in known})
+
+
+def intent_to_dict(intent: Any) -> dict[str, Any]:
+    """Extract the exact locked TradeIntentV1 fields into a plain dict."""
+    return {
+        "intent_id": str(get_contract_field(intent, "intent_id")),
+        "revision": int(get_contract_field(intent, "revision")),
+        "source": str(get_contract_field(intent, "source")),
+        "episode_id": get_contract_field(intent, "episode_id"),
+        "symbol": str(get_contract_field(intent, "symbol")),
+        "action": str(get_contract_field(intent, "action")),
+        "side": str(get_contract_field(intent, "side")),
+        "order_type": str(get_contract_field(intent, "order_type")),
+        "quantity": _str_or_none(get_contract_field(intent, "quantity")),
+        "price": _str_or_none(get_contract_field(intent, "price")),
+        "tp_targets": _serialize_contract(get_contract_field(intent, "tp_targets") or ()),
+        "sl_price": _str_or_none(get_contract_field(intent, "sl_price")),
+        "account_scope": str(get_contract_field(intent, "account_scope", "DEFAULT_OFFLINE")),
+        "created_at_ms": int(get_contract_field(intent, "created_at_ms")),
+    }
+
+
+def order_plan_to_dict(order_plan: Any) -> dict[str, Any]:
+    """Extract the exact locked OrderPlanV1 fields into a plain dict."""
+    out = {
+        "legs": _serialize_contract(get_contract_field(order_plan, "legs") or ()),
+        "risk_direction": str(get_contract_field(order_plan, "risk_direction", "INCREASING")),
+        "estimated_fee": _str_or_none(get_contract_field(order_plan, "estimated_fee")),
+        "estimated_risk_r": _str_or_none(get_contract_field(order_plan, "estimated_risk_r")),
+        "account_mode": str(get_contract_field(order_plan, "account_mode", "UNKNOWN")),
+        "position_mode": str(get_contract_field(order_plan, "position_mode", "UNKNOWN")),
+        "plan_sha256": str(get_contract_field(order_plan, "plan_sha256", "")),
+        "valid": bool(get_contract_field(order_plan, "valid", False)),
+        "rejection_reasons": list(get_contract_field(order_plan, "rejection_reasons") or ()),
+    }
+    reward_risk_ratio = _str_or_none(get_contract_field(order_plan, "reward_risk_ratio"))
+    if reward_risk_ratio is not None:
+        out["reward_risk_ratio"] = reward_risk_ratio
+    return out

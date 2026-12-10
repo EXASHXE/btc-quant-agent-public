@@ -50,10 +50,7 @@ from quant_agent_bridge.account_context_provider import (
     readonly_risk_center_provider,
 )
 from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
-from quant_agent_bridge.client05_interaction import (
-    CapturedMarket,
-    Client05Interaction,
-)
+from quant_agent_bridge.client05_interaction import Client05Interaction
 from quant_agent_bridge.feishu_environment import bind_actions
 from quant_agent_bridge.feishu_sender import (
     FEISHU_PATCH_MAX_AGE_MS,
@@ -71,6 +68,7 @@ from quant_agent_bridge.guardian_incidents import (
 )
 from quant_agent_bridge.hermes_adapter import HOME_CHAT, FeishuOrigin
 from quant_agent_bridge.hermes_runs_client import FEISHU_ACTION_KEY, FEISHU_GATEWAY_KEY
+from quant_agent_bridge.market_capture import CapturedMarket
 from quant_agent_bridge.mtf_regime_view import (
     DEFAULT_MAX_QUOTE_AGE_MS,
     TIMEFRAME_LAG_TOLERANCE_MS,

@@ -40,14 +40,12 @@ from quant_agent_bridge.advisory_types import (
     valid_provider_usage,
 )
 from quant_agent_bridge.advisory_v3 import _make_advisory_v2, _source_references
-from quant_agent_bridge.client05_interaction import (
-    CapturedMarket,
-    Client05Interaction,
-)
+from quant_agent_bridge.client05_interaction import Client05Interaction
 from quant_agent_bridge.feishu_environment import overview_binding
 from quant_agent_bridge.feishu_payload import interactive_request, request_bytes, tagged_objects
 from quant_agent_bridge.feishu_sender import FeishuConfig, FeishuSender
 from quant_agent_bridge.hermes_adapter import HOME_CHAT
+from quant_agent_bridge.market_capture import CapturedMarket
 from quant_agent_bridge.v6_cards import (
     render_inspection,
     render_opportunity,

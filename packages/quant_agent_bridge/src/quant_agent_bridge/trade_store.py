@@ -6,7 +6,6 @@ state transitions, and execution results in `bridge_trade_execution.sqlite` (mod
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 import stat
@@ -16,6 +15,7 @@ from typing import Any, Iterator
 
 from quant_core.model import encode
 from quant_core.trade_planner import OrderPlanV1
+from quant_transport.http_entity import strict_json_loads
 from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
 
 from .trade_contracts import (
@@ -142,14 +142,6 @@ _SCHEMA_DDL = (
         FOREIGN KEY (intent_id, revision) REFERENCES trade_intents(intent_id, revision)
     )""",
 )
-
-
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError(f"Forbidden JSON constant: {token}")
-
-
-def _strict_loads(raw: str) -> Any:
-    return json.loads(raw, parse_constant=_reject_json_constant)
 
 
 def _ensure_secure_0600_sqlite(path: Path) -> None:
@@ -289,7 +281,7 @@ class TradeExecutionStore:
             if row is None:
                 return None
             return (
-                TradeIntentV1.from_dict(_strict_loads(row["payload_json"])),
+                TradeIntentV1.from_dict(strict_json_loads(row["payload_json"])),
                 TradeOrderState(row["state"]),
                 TradeMode(row["mode"]),
             )
@@ -378,7 +370,7 @@ class TradeExecutionStore:
             ).fetchone()
             if row is None:
                 return None
-            plan = OrderPlanV1.from_dict(_strict_loads(row["plan_json"]))
+            plan = OrderPlanV1.from_dict(strict_json_loads(row["plan_json"]))
             canonical_legs_json = encode([leg.to_canonical_dict() for leg in plan.legs])
             if row["plan_sha256"] != plan.plan_sha256 or row["legs_json"] != canonical_legs_json:
                 raise TradeExecutionError("TRADE_PLAN_TAMPERED", f"{intent_id}:{revision}")
@@ -803,7 +795,7 @@ class TradeExecutionStore:
             ).fetchone()
             if row is None:
                 return None
-            return ExecutionResultV1.from_dict(_strict_loads(row["result_json"]))
+            return ExecutionResultV1.from_dict(strict_json_loads(row["result_json"]))
 
     def list_transitions(self, intent_id: str, revision: int) -> list[dict[str, Any]]:
         with self._connect(write=False) as db:

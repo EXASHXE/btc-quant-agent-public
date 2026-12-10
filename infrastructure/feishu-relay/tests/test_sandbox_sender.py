@@ -3,7 +3,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-from quant_agent_bridge import client05_interaction
+from quant_agent_bridge import feishu_environment
 from quant_agent_bridge import v6_cards as client05_cards
 from quant_agent_bridge.feishu_environment import review_action_id_for_environment
 from quant_agent_bridge.feishu_sender import FeishuSender
@@ -21,14 +21,14 @@ def test_sandbox_sender_binds_sandbox_marker_and_center_button(monkeypatch):
     key = b"s" * 32
     observed = {}
 
-    def fake_render(view, *, action, center=False, risk=False, notice=None, sandbox_canary=False):
+    def fake_render(view, *, action, center=False, risk=False, notice=None, compact_patch_receipts=False):
         observed["center"] = center
         observed["risk"] = risk
         observed["value"] = action("center")
         return {"center": center, "action": observed["value"]}
 
     def fake_send(self, view, **kwargs):
-        binder = client05_interaction.bind_actions(
+        binder = feishu_environment.bind_actions(
             "overview", "a" * 64, chat_id=chat_id,
             sender_open_id=owner, signing_key=key,
         )

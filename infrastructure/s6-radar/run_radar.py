@@ -4,28 +4,25 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import hmac
 import importlib.util
 import json
 import os
-import re
 import sqlite3
 import stat
 import subprocess
 import sys
-import sysconfig
 import time
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable
 
 
 def load_sibling(name):
     """Load a peer script from the pinned deployment directory under Python -I."""
     spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -54,10 +51,6 @@ APPROVAL, CONFIG, BIN, STATE = _resolve_runtime_defaults()
 STAGE = "S3_PLAN_A"
 
 EXPECTED_APPROVAL_UID = 0
-MAX_JSON_BYTES = 16_384
-APPROVAL_SCHEMA = "QUANT_S6_OWNER_APPROVAL_V1"
-MAX_RECURRENCE = timedelta(days=365)
-RECURRING_SCHEMA = "QUANT_S5_OWNER_RECURRENCE_V2"
 RECURRING_APPROVAL = APPROVAL.with_name("owner-recurrence-v2.json")
 RELEASE_MANIFEST = APPROVAL.with_name("RELEASE_MANIFEST.json")
 if os.environ.get("QUANT_RUNTIME_CONFIG"):
@@ -68,81 +61,50 @@ if os.environ.get("QUANT_RUNTIME_CONFIG"):
         _release = Path(__file__).resolve().parent
         RELEASE_MANIFEST = _release / "RELEASE_MANIFEST.json"
         RECURRING_APPROVAL = _paths.policies / "releases" / _release.parent.name / RECURRING_APPROVAL.name
-RECURRING_KEYS = {"policy", "normal_minutes", "active_minutes", "summary_hours", "daily_limits",
-                  "release_manifest_sha256", "feishu_config_sha256"}
-CADENCE_V2 = "15m-5m"
-RECURRING_CADENCES = {CADENCE_V2: (15, 5), "15m-15m": (15, 15), "30m-30m": (30, 30)}
-EXPECTED_SERVICE_UNIT = "quant-s6-radar.service"
-CADENCE_ONCALENDAR = {
-    "4h": "*-*-* 00/4:05:00 UTC",
-    "1h": "*-*-* *:05:00 UTC",
-    **{key: f"*-*-* *:00/{active}:15 UTC" for key, (_, active) in RECURRING_CADENCES.items()},
-}
-ONCALENDAR_TO_CADENCE = {schedule: key for key, schedule in CADENCE_ONCALENDAR.items()}
-ALLOWED_CADENCES = frozenset(CADENCE_ONCALENDAR)
-FORBIDDEN_TIMER_DIRECTIVES = frozenset({
-    "OnActiveSec",
-    "OnBootSec",
-    "OnStartupSec",
-    "OnUnitActiveSec",
-    "OnUnitInactiveSec",
-    "OnClockChange",
-    "OnTimezoneChange",
-})
-_FORBIDDEN_TIMER_DIRECTIVES_LOWER = frozenset(name.lower() for name in FORBIDDEN_TIMER_DIRECTIVES)
-INSTALLED_SYSTEMD_UNIT_DIRS = (
-    Path("/etc/systemd/system"),
-    Path("/run/systemd/system"),
-    Path("/usr/lib/systemd/system"),
-    Path("/lib/systemd/system"),
-)
-SYSTEMD_TIMER_PROPERTIES = (
-    "LoadState",
-    "FragmentPath",
-    "DropInPaths",
-    "NeedDaemonReload",
-    "TimersCalendar",
-    "TimersMonotonic",
-    "Unit",
-)
-TIMERS_CALENDAR_ENTRY_RE = re.compile(
-    r"^\{\s*OnCalendar=(?P<expr>[^;{}]+?)\s*;\s*next_elapse=(?P<next>[^{};]+?)\s*\}$"
-)
-REQUIRED_APPROVAL_KEYS = frozenset({
-    "cadence",
-    "approved_destination",
-    "config_sha256",
-    "valid_from_utc",
-    "valid_until_utc",
-    "revoked",
-})
-OPTIONAL_APPROVAL_KEYS = frozenset({"schema", "approved_by", "approved_at_utc", "note"})
-CONFIG_KEYS = frozenset({"transport_profile", "funding_weight_policy", "budget"})
-OPTIONAL_CONFIG_KEYS = frozenset({"symbols", "event_bus", "event_advisory", "layer2", "owner_advisory", "client05_callback"})
-
-
-CARD_ID = re.compile(r"[0-9a-f]{64}")
-SHA256_RE = re.compile(r"[0-9a-f]{64}")
-DESTINATION_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
-FORBIDDEN_ENV_KEYS = frozenset({
-    "QUANT_LIVE",
-    "B5_ENABLED",
-    "QUANT_YES",
-    "SSLKEYLOGFILE",
-    "BINANCE_API_KEY",
-    "BINANCE_API_SECRET",
-    "BINANCE_LIVE_API_KEY",
-    "BINANCE_LIVE_API_SECRET",
-    "BINANCE_MAINNET_API_KEY",
-    "BINANCE_MAINNET_API_SECRET",
-    "BINANCE_PRIVATE_KEY",
-})
-_SECRET_PREFIXES = ("cli_", "sk-", "t-")
-_SECRET_SUBSTRINGS = ("secret", "token", "bearer", "password", "apikey", "api_key")
-
-
-class ApprovalError(RuntimeError):
-    """Raised when the Stage 4B Owner approval record fails validation."""
+RADAR_SCRIPTS = ("run_radar", "radar_approval", "preflight_radar", "cadence_policy", "run_guardian", "bootstrap_daily_use")
+_approval = load_sibling("radar_approval")
+RECURRING_SCHEMA = _approval.RECURRING_SCHEMA
+MAX_RECURRENCE = _approval.MAX_RECURRENCE
+APPROVAL_SCHEMA = _approval.APPROVAL_SCHEMA
+MAX_JSON_BYTES = _approval.MAX_JSON_BYTES
+ALLOWED_CADENCES = _approval.ALLOWED_CADENCES
+ApprovalError = _approval.ApprovalError
+ApprovalRecord = _approval.ApprovalRecord
+CADENCE_ONCALENDAR = _approval.CADENCE_ONCALENDAR
+CADENCE_V2 = _approval.CADENCE_V2
+CARD_ID = _approval.CARD_ID
+CONFIG_KEYS = _approval.CONFIG_KEYS
+DESTINATION_RE = _approval.DESTINATION_RE
+EXPECTED_SERVICE_UNIT = _approval.EXPECTED_SERVICE_UNIT
+FIELD_UNITS = _approval.FIELD_UNITS
+FORBIDDEN_ENV_KEYS = _approval.FORBIDDEN_ENV_KEYS
+FORBIDDEN_TIMER_DIRECTIVES = _approval.FORBIDDEN_TIMER_DIRECTIVES
+FieldApproval = _approval.FieldApproval
+INSTALLED_SYSTEMD_UNIT_DIRS = _approval.INSTALLED_SYSTEMD_UNIT_DIRS
+ONCALENDAR_TO_CADENCE = _approval.ONCALENDAR_TO_CADENCE
+OPTIONAL_APPROVAL_KEYS = _approval.OPTIONAL_APPROVAL_KEYS
+OPTIONAL_CONFIG_KEYS = _approval.OPTIONAL_CONFIG_KEYS
+RECURRING_CADENCES = _approval.RECURRING_CADENCES
+RECURRING_KEYS = _approval.RECURRING_KEYS
+REQUIRED_APPROVAL_KEYS = _approval.REQUIRED_APPROVAL_KEYS
+SHA256_RE = _approval.SHA256_RE
+SYSTEMD_TIMER_PROPERTIES = _approval.SYSTEMD_TIMER_PROPERTIES
+TIMERS_CALENDAR_ENTRY_RE = _approval.TIMERS_CALENDAR_ENTRY_RE
+_FORBIDDEN_TIMER_DIRECTIVES_LOWER = _approval._FORBIDDEN_TIMER_DIRECTIVES_LOWER
+_SECRET_PREFIXES = _approval._SECRET_PREFIXES
+_SECRET_SUBSTRINGS = _approval._SECRET_SUBSTRINGS
+_check_timer_dropin_dirs = _approval._check_timer_dropin_dirs
+_default_systemd_runner = _approval._default_systemd_runner
+_open_parent_dir_nofollow = _approval._open_parent_dir_nofollow
+_parse_strict_json = _approval._parse_strict_json
+_parse_utc_iso8601 = _approval._parse_utc_iso8601
+_read_regular_file_bytes = _approval._read_regular_file_bytes
+check_environment = _approval.check_environment
+is_installed_systemd_timer_path = _approval.is_installed_systemd_timer_path
+resolve_timer_cadence = _approval.resolve_timer_cadence
+should_verify_systemd_timer = _approval.should_verify_systemd_timer
+valid_config_keys = _approval.valid_config_keys
+verify_loaded_systemd_timer = _approval.verify_loaded_systemd_timer
 
 
 class PartialDeliveryError(RuntimeError):
@@ -168,595 +130,20 @@ class PartialDeliveryError(RuntimeError):
         )
 
 
-@dataclass(frozen=True)
-class ApprovalRecord:
-    """Validated Stage 4B Owner authorization record."""
-
-    cadence: str
-    approved_destination: str
-    config_sha256: str
-    valid_from_utc: datetime
-    valid_until_utc: datetime
-    revoked: bool
-    daily_limits: tuple[int, int, int] | None = None
-    release_manifest_sha256: str | None = None
-    feishu_config_sha256: str | None = None
+def compute_config_sha256(config_path=None, *, expected_uid=None):
+    return _approval.compute_config_sha256(CONFIG if config_path is None else config_path, expected_uid=expected_uid)
 
 
-def _reject_constant(token: str) -> None:
-    raise ValueError(f"Non-standard JSON constant {token!r} is forbidden")
-
-
-def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    out: dict[str, object] = {}
-    for key, value in pairs:
-        if key in out:
-            raise ValueError(f"Duplicate JSON key {key!r}")
-        out[key] = value
-    return out
-
-
-def _parse_strict_json(raw: bytes, label: str) -> dict[str, object]:
-    try:
-        text = raw.decode("utf-8")
-        data = json.loads(
-            text,
-            parse_constant=_reject_constant,
-            object_pairs_hook=_reject_duplicate_keys,
-        )
-    except (UnicodeDecodeError, ValueError) as exc:
-        raise ValueError(f"{label} is not valid strict JSON: {exc}") from exc
-    if type(data) is not dict:
-        raise ValueError(f"{label} must be a JSON object")
-    return data
-
-
-def _open_parent_dir_nofollow(parent: Path) -> int:
-    abs_parent = Path(os.path.abspath(parent))
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    fd = os.open("/", flags)
-    try:
-        for part in abs_parent.parts[1:]:
-            next_fd = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = next_fd
-        return fd
-    except BaseException:
-        with suppress(OSError):
-            os.close(fd)
-        raise
-
-
-def _read_regular_file_bytes(
-    path: Path,
-    *,
-    label: str,
-    max_bytes: int = MAX_JSON_BYTES,
-    check_owner_uid: int | None = None,
-    forbid_group_world_write: bool = False,
-    require_owner_only_mode: bool = False,
-) -> bytes:
-    abs_path = Path(os.path.abspath(path))
-    parent_fd = _open_parent_dir_nofollow(abs_path.parent)
-    try:
-        parent_st = os.fstat(parent_fd)
-        if check_owner_uid is not None and parent_st.st_uid != check_owner_uid:
-            raise PermissionError(
-                f"{label} parent directory owner uid {parent_st.st_uid} != expected {check_owner_uid}"
-            )
-        if forbid_group_world_write and (stat.S_IMODE(parent_st.st_mode) & 0o022) != 0:
-            raise PermissionError(
-                f"{label} parent directory permissions {oct(stat.S_IMODE(parent_st.st_mode))} "
-                "must not be group- or world-writable"
-            )
-        fd = os.open(
-            abs_path.name,
-            os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
-            dir_fd=parent_fd,
-        )
-    finally:
-        with suppress(OSError):
-            os.close(parent_fd)
-
-    with os.fdopen(fd, "rb") as stream:
-        before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode):
-            raise PermissionError(f"{label} must be a regular file")
-        if before.st_nlink != 1:
-            raise PermissionError(f"{label} must have a single hard link")
-        if check_owner_uid is not None and before.st_uid != check_owner_uid:
-            raise PermissionError(
-                f"{label} owner uid {before.st_uid} != expected {check_owner_uid}"
-            )
-        mode = stat.S_IMODE(before.st_mode)
-        if forbid_group_world_write and ((mode & 0o022) != 0 or (mode & 0o111) != 0):
-            raise PermissionError(
-                f"{label} permissions {oct(mode)} must not be group/world-writable or executable"
-            )
-        if require_owner_only_mode and mode != 0o600:
-            raise PermissionError(f"{label} permissions {oct(mode)} must be 0o600")
-        data = stream.read(max_bytes + 1)
-        after = os.fstat(stream.fileno())
-        if len(data) == 0:
-            raise ValueError(f"{label} is empty")
-        if len(data) > max_bytes:
-            raise ValueError(f"{label} exceeds {max_bytes} bytes")
-        if (
-            len(data) != before.st_size
-            or before.st_ctime_ns != after.st_ctime_ns
-            or after.st_nlink != 1
-        ):
-            raise RuntimeError(f"{label} changed concurrently while reading")
-        return data
-
-
-def _parse_utc_iso8601(value: object, field: str) -> datetime:
-    if not isinstance(value, str) or not value or any(ch.isspace() for ch in value):
-        raise ApprovalError(f"Approval field {field} must be a non-empty UTC ISO-8601 string")
-    if not (value.endswith("Z") or value.endswith("+00:00")):
-        raise ApprovalError(f"Approval field {field} must specify UTC ('Z' or '+00:00')")
-    normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
-    try:
-        parsed = datetime.fromisoformat(normalized)
-    except ValueError as exc:
-        raise ApprovalError(f"Approval field {field} is not valid ISO-8601: {exc}") from exc
-    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
-        raise ApprovalError(f"Approval field {field} must resolve to UTC offset 0")
-    return parsed.astimezone(timezone.utc)
-
-
-def _default_systemd_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-
-
-def is_installed_systemd_timer_path(timer_unit_path: Path) -> bool:
-    """Return True when the timer path resides inside a live systemd unit directory."""
-    abs_parent = Path(os.path.abspath(timer_unit_path)).parent
-    real_parent = Path(os.path.realpath(timer_unit_path)).parent
-    return abs_parent in INSTALLED_SYSTEMD_UNIT_DIRS or real_parent in INSTALLED_SYSTEMD_UNIT_DIRS
-
-
-def should_verify_systemd_timer(timer_unit_path: Path, verify_systemd_timer: bool | None) -> bool:
-    """Decide whether loaded systemd timer verification must run for a timer path."""
-    if verify_systemd_timer is None:
-        return is_installed_systemd_timer_path(timer_unit_path)
-    return bool(verify_systemd_timer)
-
-
-def _check_timer_dropin_dirs(timer_unit_path: Path) -> None:
-    """Reject any adjacent or system-wide systemd drop-in directory for the timer unit."""
-    abs_path = Path(os.path.abspath(timer_unit_path))
-    dropin_name = f"{abs_path.name}.d"
-    candidates = [abs_path.parent / dropin_name]
-    if is_installed_systemd_timer_path(abs_path):
-        for unit_dir in INSTALLED_SYSTEMD_UNIT_DIRS:
-            candidate = unit_dir / dropin_name
-            if candidate not in candidates:
-                candidates.append(candidate)
-    for candidate in candidates:
-        if os.path.lexists(candidate):
-            raise ApprovalError(f"Timer unit drop-in directory/override is forbidden: {candidate}")
-
-
-def resolve_timer_cadence(
-    timer_unit_path: Path,
-    *,
-    expected_service_unit: str = EXPECTED_SERVICE_UNIT,
-) -> str:
-    """Validate a calendar-only systemd timer unit and map its single OnCalendar to '4h' or '1h'."""
-    try:
-        raw = _read_regular_file_bytes(
-            timer_unit_path,
-            label="Timer unit",
-            forbid_group_world_write=True,
-        )
-        text = raw.decode("utf-8")
-    except (FileNotFoundError, OSError, PermissionError, UnicodeDecodeError, ValueError) as exc:
-        raise ApprovalError(f"Timer unit invalid at {timer_unit_path}: {exc}") from exc
-
-    _check_timer_dropin_dirs(timer_unit_path)
-
-    section = None
-    schedules: list[str] = []
-    unit_targets: list[str] = []
-    timer_directives: dict[str, list[str]] = {}
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith(("#", ";")):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            section = line[1:-1].strip()
-            continue
-        if section == "Timer":
-            if line.endswith("\\"):
-                raise ApprovalError(
-                    f"Timer unit {timer_unit_path} uses unsupported line continuation in [Timer]"
-                )
-            if "=" not in line:
-                raise ApprovalError(
-                    f"Timer unit {timer_unit_path} contains malformed line in [Timer]: {line!r}"
-                )
-            key, val = line.split("=", 1)
-            key = key.strip()
-            val = val.strip()
-            key_lower = key.lower()
-            timer_directives.setdefault(key, []).append(val)
-            if key == "OnCalendar":
-                schedules.append(val)
-            elif (
-                key_lower == "oncalendar"
-                or key_lower in _FORBIDDEN_TIMER_DIRECTIVES_LOWER
-                or key_lower.startswith("on")
-            ):
-                raise ApprovalError(
-                    f"Timer unit {timer_unit_path} declares forbidden schedule directive {key!r}; "
-                    "only a single approved OnCalendar= is allowed"
-                )
-            elif key == "Unit":
-                unit_targets.append(val)
-            elif key_lower == "unit":
-                raise ApprovalError(
-                    f"Timer unit {timer_unit_path} declares non-canonical Unit directive {key!r}"
-                )
-
-    if unit_targets and (len(unit_targets) != 1 or unit_targets[0] != expected_service_unit):
-        raise ApprovalError(
-            f"Timer unit {timer_unit_path} Unit={unit_targets!r} must target {expected_service_unit!r}"
-        )
-
-    if len(schedules) != 1:
-        raise ApprovalError(
-            f"Timer unit {timer_unit_path} must declare exactly one OnCalendar line, found {len(schedules)}"
-        )
-    schedule = schedules[0]
-    if not schedule or "@" in schedule:
-        raise ApprovalError(f"Timer unit {timer_unit_path} contains unrendered OnCalendar={schedule!r}")
-    cadence = ONCALENDAR_TO_CADENCE.get(schedule)
-    if cadence is None:
-        raise ApprovalError(f"Timer unit {timer_unit_path} has unsupported OnCalendar={schedule!r}")
-    if cadence in RECURRING_CADENCES and timer_directives != {
-        "Unit": [expected_service_unit], "Persistent": ["false"], "AccuracySec": ["1s"],
-        "RandomizedDelaySec": ["0"], "OnCalendar": [schedule],
-    }:
-        raise ApprovalError("V2 timer directives drifted")
-    return cadence
-
-
-def verify_loaded_systemd_timer(
-    timer_unit_path: Path,
-    *,
-    expected_cadence: str,
-    expected_service_unit: str = EXPECTED_SERVICE_UNIT,
-    runner: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
-) -> str:
-    """Verify the live loaded systemd timer configuration matches the single approved calendar schedule."""
-    if not isinstance(expected_cadence, str) or expected_cadence not in ALLOWED_CADENCES:
-        raise ApprovalError(f"Expected cadence must be one of {sorted(ALLOWED_CADENCES)}")
-
-    abs_timer = Path(os.path.abspath(timer_unit_path))
-    unit_name = abs_timer.name
-    if not unit_name.endswith(".timer"):
-        raise ApprovalError(f"Systemd timer unit must end with '.timer': {timer_unit_path}")
-
-    exec_runner = _default_systemd_runner if runner is None else runner
-    properties = SYSTEMD_TIMER_PROPERTIES
-    if expected_cadence in RECURRING_CADENCES:
-        properties += ("Persistent", "AccuracyUSec", "RandomizedDelayUSec")
-    cmd = [
-        "systemctl",
-        "show",
-        unit_name,
-        f"--property={','.join(properties)}",
-    ]
-    try:
-        proc = exec_runner(cmd)
-    except OSError as exc:
-        raise ApprovalError(f"Failed to inspect systemd timer {unit_name}: {exc}") from exc
-    if proc.returncode != 0:
-        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
-        raise ApprovalError(f"systemctl show {unit_name} failed ({proc.returncode}): {detail}")
-
-    props: dict[str, list[str]] = {}
-    for raw_line in proc.stdout.splitlines():
-        if not raw_line.strip():
-            continue
-        if "=" not in raw_line:
-            raise ApprovalError(f"Malformed systemctl show output for {unit_name}: {raw_line!r}")
-        key, val = raw_line.split("=", 1)
-        props.setdefault(key.strip(), []).append(val.strip())
-
-    def _require_single(prop_name: str) -> str:
-        values = props.get(prop_name)
-        if not values or len(values) != 1:
-            raise ApprovalError(
-                f"Systemd timer {unit_name} property {prop_name} missing or ambiguous: {values!r}"
-            )
-        return values[0]
-
-    load_state = _require_single("LoadState")
-    if load_state != "loaded":
-        raise ApprovalError(f"Systemd timer {unit_name} LoadState={load_state!r} != 'loaded'")
-
-    need_reload = _require_single("NeedDaemonReload")
-    if need_reload != "no":
-        raise ApprovalError(
-            f"Systemd timer {unit_name} NeedDaemonReload={need_reload!r}; run systemctl daemon-reload"
-        )
-
-    dropins = props.get("DropInPaths")
-    if dropins is None or any(val != "" for val in dropins):
-        raise ApprovalError(f"Systemd timer {unit_name} has forbidden DropInPaths={dropins!r}")
-
-    mono_entries = [val for val in props.get("TimersMonotonic", []) if val]
-    if mono_entries:
-        raise ApprovalError(
-            f"Systemd timer {unit_name} has forbidden monotonic timer triggers: {mono_entries!r}"
-        )
-
-    fragment_path = _require_single("FragmentPath")
-    if (
-        not fragment_path
-        or not os.path.isabs(fragment_path)
-        or Path(os.path.abspath(fragment_path)) != abs_timer
-        or Path(os.path.realpath(fragment_path)) != Path(os.path.realpath(abs_timer))
-    ):
-        raise ApprovalError(
-            f"Systemd timer {unit_name} FragmentPath={fragment_path!r} != expected {str(abs_timer)!r}"
-        )
-
-    unit_target = _require_single("Unit")
-    if unit_target != expected_service_unit:
-        raise ApprovalError(
-            f"Systemd timer {unit_name} Unit={unit_target!r} != expected {expected_service_unit!r}"
-        )
-
-    cal_entries = [val for val in props.get("TimersCalendar", []) if val]
-    if len(cal_entries) != 1:
-        raise ApprovalError(
-            f"Systemd timer {unit_name} must expose exactly one TimersCalendar entry, got {cal_entries!r}"
-        )
-    match = TIMERS_CALENDAR_ENTRY_RE.fullmatch(cal_entries[0])
-    if match is None:
-        raise ApprovalError(
-            f"Systemd timer {unit_name} returned unparseable TimersCalendar={cal_entries[0]!r}"
-        )
-    expr = match.group("expr").strip()
-    loaded_cadence = ONCALENDAR_TO_CADENCE.get(expr)
-    if loaded_cadence is None:
-        raise ApprovalError(
-            f"Systemd timer {unit_name} has unsupported loaded OnCalendar={expr!r}"
-        )
-    if loaded_cadence != expected_cadence:
-        raise ApprovalError(
-            f"Systemd timer {unit_name} loaded cadence {loaded_cadence!r} ({expr!r}) "
-            f"disagrees with expected cadence {expected_cadence!r}"
-        )
-    if expected_cadence in RECURRING_CADENCES and (
-        _require_single("Persistent") != "no" or _require_single("AccuracyUSec") != "1s"
-        or _require_single("RandomizedDelayUSec") != "0"
-    ):
-        raise ApprovalError("Loaded V2 timer timing or persistence drifted")
-    return loaded_cadence
-
-
-def valid_config_keys(config):
-    return CONFIG_KEYS <= config.keys() <= CONFIG_KEYS | OPTIONAL_CONFIG_KEYS
-
-
-def compute_config_sha256(
-    config_path: Path | None = None,
-    *,
-    expected_uid: int | None = None,
-) -> str:
-    """Read the existing personal scan config read-only and return its SHA-256 hex digest."""
-    target = CONFIG if config_path is None else config_path
-    uid = os.geteuid() if expected_uid is None else expected_uid
-    try:
-        raw = _read_regular_file_bytes(
-            target,
-            label="Personal config",
-            check_owner_uid=uid,
-            forbid_group_world_write=True,
-        )
-    except FileNotFoundError as exc:
-        raise RuntimeError(f"Personal config missing at {target}") from exc
-    except (OSError, PermissionError, ValueError) as exc:
-        raise RuntimeError(f"Personal config invalid at {target}: {exc}") from exc
-    data = _parse_strict_json(raw, "Personal config")
-    if not valid_config_keys(data):
-        raise ValueError(
-            f"Personal config must contain exact keys {sorted(CONFIG_KEYS)}, got {sorted(data.keys())}"
-        )
-    return hashlib.sha256(raw).hexdigest()
-
-
-def check_environment() -> None:
-    """Reject hostile runtime switches and mainnet credential environment variables."""
-    for key, value in os.environ.items():
-        if not value:
-            continue
-        upper = key.upper()
-        if upper in FORBIDDEN_ENV_KEYS:
-            raise RuntimeError(f"Forbidden environment variable is set: {upper}")
-
-
-def validate_approval(
-    *,
-    approval_path: Path | None = None,
-    config_path: Path | None = None,
-    now: datetime | None = None,
-    expected_uid: int | None = None,
-    expected_cadence: str | None = None,
-    timer_unit_path: Path | None = None,
-    verify_systemd_timer: bool | None = None,
-    expected_service_unit: str = EXPECTED_SERVICE_UNIT,
-    release_manifest_path: Path = RELEASE_MANIFEST,
-    systemd_runner: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
-) -> ApprovalRecord:
-    """Strictly validate the structured Stage 4B Owner approval JSON file."""
-    if expected_cadence is not None and (
-        not isinstance(expected_cadence, str) or expected_cadence not in ALLOWED_CADENCES
-    ):
-        raise ApprovalError(f"Expected cadence must be one of {sorted(ALLOWED_CADENCES)}")
-
-    if verify_systemd_timer is True and timer_unit_path is None:
-        raise ApprovalError("--verify-systemd-timer requires --timer-unit")
-
-    timer_cadence = None
-    if timer_unit_path is not None:
-        timer_cadence = resolve_timer_cadence(
-            timer_unit_path, expected_service_unit=expected_service_unit
-        )
-        if expected_cadence is not None and timer_cadence != expected_cadence:
-            raise ApprovalError(
-                f"Timer OnCalendar cadence {timer_cadence!r} disagrees with expected cadence {expected_cadence!r}"
-            )
-        if should_verify_systemd_timer(timer_unit_path, verify_systemd_timer):
-            verify_loaded_systemd_timer(
-                timer_unit_path,
-                expected_cadence=expected_cadence or timer_cadence,
-                expected_service_unit=expected_service_unit,
-                runner=systemd_runner,
-            )
-
-    target = (RECURRING_APPROVAL if expected_cadence in RECURRING_CADENCES else APPROVAL) if approval_path is None else approval_path
+def validate_approval(*, approval_path=None, config_path=None, expected_uid=None, expected_cadence=None,
+                      release_manifest_path=None, **kwargs):
+    if approval_path is None:
+        approval_path = RECURRING_APPROVAL if expected_cadence in RECURRING_CADENCES else APPROVAL
     uid = EXPECTED_APPROVAL_UID if expected_uid is None else expected_uid
-    try:
-        raw = _read_regular_file_bytes(
-            target,
-            label="Stage 4B Owner approval",
-            check_owner_uid=uid,
-            forbid_group_world_write=True,
-        )
-    except FileNotFoundError as exc:
-        raise ApprovalError(f"Stage 4B Owner approval is required: {target} is missing") from exc
-    except (OSError, PermissionError, ValueError) as exc:
-        raise ApprovalError(f"Stage 4B Owner approval invalid: {exc}") from exc
-
-    try:
-        data = _parse_strict_json(raw, "Stage 4B Owner approval")
-    except ValueError as exc:
-        raise ApprovalError(str(exc)) from exc
-
-    recurring = expected_cadence in RECURRING_CADENCES
-    keys = data.keys()
-    required = REQUIRED_APPROVAL_KEYS | (RECURRING_KEYS | {"schema"} if recurring else set())
-    missing = sorted(required - keys)
-    unknown = sorted(keys - (required | OPTIONAL_APPROVAL_KEYS))
-    if missing or unknown:
-        raise ApprovalError(
-            f"Stage 4B Owner approval schema mismatch: missing={missing}, unknown={unknown}"
-        )
-
-    cadence = data["cadence"]
-    if isinstance(cadence, str) and cadence in RECURRING_CADENCES and not recurring:
-        raise ApprovalError("Explicit V2 recurrence mode required")
-    if not isinstance(cadence, str) or cadence not in ALLOWED_CADENCES:
-        raise ApprovalError(f"Approval cadence must be one of {sorted(ALLOWED_CADENCES)}")
-    if expected_cadence is not None and cadence != expected_cadence:
-        raise ApprovalError(
-            f"Approval cadence {cadence!r} does not match expected cadence {expected_cadence!r}"
-        )
-    if timer_cadence is not None and cadence != timer_cadence:
-        raise ApprovalError(
-            f"Approval cadence {cadence!r} does not match timer OnCalendar cadence {timer_cadence!r}"
-        )
-
-    destination = data["approved_destination"]
-    if not isinstance(destination, str) or not DESTINATION_RE.fullmatch(destination):
-        raise ApprovalError("Approval approved_destination must be a non-secret channel/chat identifier")
-    lowered_dest = destination.lower()
-    if lowered_dest.startswith(_SECRET_PREFIXES) or any(word in lowered_dest for word in _SECRET_SUBSTRINGS):
-        raise ApprovalError("Approval approved_destination must never contain credentials or secret-like tokens")
-
-    revoked = data["revoked"]
-    if type(revoked) is not bool:
-        raise ApprovalError("Approval field revoked must be a JSON boolean")
-    if revoked is True:
-        raise ApprovalError("Stage 4B Owner approval is revoked")
-
-    valid_from = _parse_utc_iso8601(data["valid_from_utc"], "valid_from_utc")
-    valid_until = _parse_utc_iso8601(data["valid_until_utc"], "valid_until_utc")
-    if valid_from >= valid_until:
-        raise ApprovalError("Approval valid_from_utc must be strictly earlier than valid_until_utc")
-
-    if recurring and valid_until - valid_from > MAX_RECURRENCE:
-        raise ApprovalError("V2 recurrence window exceeds 365 days")
-
-    now_utc = (datetime.now(timezone.utc) if now is None else now).astimezone(timezone.utc)
-    if now_utc < valid_from:
-        raise ApprovalError(
-            f"Stage 4B Owner approval is not yet active (valid_from_utc={valid_from.isoformat()})"
-        )
-    if now_utc >= valid_until:
-        raise ApprovalError(
-            f"Stage 4B Owner approval has expired (valid_until_utc={valid_until.isoformat()})"
-        )
-
-    schema = RECURRING_SCHEMA if recurring else APPROVAL_SCHEMA
-    if "schema" in data and data["schema"] != schema:
-        raise ApprovalError(f"Approval schema must equal {schema!r}")
-    daily_limits = None
-    if recurring:
-        policy = load_sibling("cadence_policy")
-        normal_minutes, active_minutes = RECURRING_CADENCES[cadence]
-        policy_id = policy.POLICY if cadence == CADENCE_V2 else "S6_UTC_GRID_CONFIGURED_FULL_PLAN_V1"
-        if data["policy"] != policy_id or any(
-            type(data[key]) is not int or data[key] != expected
-            for key, expected in (("normal_minutes", normal_minutes), ("active_minutes", active_minutes), ("summary_hours", 4))
-        ):
-            raise ApprovalError("V2 cadence policy identity mismatch")
-        limits = data["daily_limits"]
-        names = ("cycles", "requests", "weight")
-        if type(limits) is not dict or set(limits) != set(names) or any(
-            type(limits[key]) is not int or not 1 <= limits[key] <= cap
-            for key, cap in zip(names, policy.DAILY_MAX, strict=True)
-        ):
-            raise ApprovalError("V2 daily limits invalid")
-        daily_limits = tuple(limits[key] for key in names)
-        for key in ("release_manifest_sha256", "feishu_config_sha256"):
-            if not isinstance(data[key], str) or not SHA256_RE.fullmatch(data[key]):
-                raise ApprovalError(f"Invalid {key}")
-        try:
-            release = _read_regular_file_bytes(
-                release_manifest_path, label="Release manifest", check_owner_uid=uid,
-                forbid_group_world_write=True, max_bytes=1_048_576,
-            )
-        except (OSError, ValueError) as exc:
-            raise ApprovalError("V2 release manifest unavailable") from exc
-        if not hmac.compare_digest(hashlib.sha256(release).hexdigest(), data["release_manifest_sha256"]):
-            raise ApprovalError("V2 release manifest pin mismatch")
-    if "approved_at_utc" in data:
-        _parse_utc_iso8601(data["approved_at_utc"], "approved_at_utc")
-    for text_field in ("approved_by", "note"):
-        if text_field in data:
-            val = data[text_field]
-            if not isinstance(val, str) or not 0 < len(val.strip()) <= 256 or not val.isprintable():
-                raise ApprovalError(f"Approval optional field {text_field} must be a short printable string")
-
-    config_sha = data["config_sha256"]
-    if not isinstance(config_sha, str) or not SHA256_RE.fullmatch(config_sha):
-        raise ApprovalError("Approval config_sha256 must be a 64-character lowercase hex digest")
-
-    try:
-        actual_sha = compute_config_sha256(config_path, expected_uid=uid if config_path is not None else None)
-    except (RuntimeError, ValueError) as exc:
-        raise ApprovalError(f"Cannot verify personal config digest: {exc}") from exc
-
-    if not hmac.compare_digest(config_sha, actual_sha):
-        raise ApprovalError(
-            f"Approval config_sha256 mismatch: expected {actual_sha}, got {config_sha}"
-        )
-
-    return ApprovalRecord(
-        cadence=cadence,
-        approved_destination=destination,
-        config_sha256=config_sha,
-        valid_from_utc=valid_from,
-        valid_until_utc=valid_until,
-        revoked=revoked, daily_limits=daily_limits,
-        release_manifest_sha256=data.get("release_manifest_sha256"),
-        feishu_config_sha256=data.get("feishu_config_sha256"),
+    return _approval.validate_approval(
+        approval_path=approval_path, config_path=CONFIG if config_path is None else config_path,
+        config_uid=uid if config_path is not None else None, expected_uid=uid,
+        expected_cadence=expected_cadence, release_manifest_path=release_manifest_path or RELEASE_MANIFEST,
+        load_sibling=load_sibling, **kwargs,
     )
 
 
@@ -909,124 +296,14 @@ def run(
 
 
 def verify_runtime_release(manifest_path, manifest_pin):
-    """Check the installed wheel payload and the four scheduler scripts against the approved manifest."""
-    uid = EXPECTED_APPROVAL_UID
-    raw = _read_regular_file_bytes(
-        manifest_path, label="Release manifest", check_owner_uid=uid,
-        forbid_group_world_write=True, max_bytes=1_048_576,
+    return _approval.verify_runtime_release(
+        manifest_path, manifest_pin, expected_uid=EXPECTED_APPROVAL_UID,
+        script_dir=Path(__file__).resolve().parent, radar_scripts=RADAR_SCRIPTS,
     )
-    if hashlib.sha256(raw).hexdigest() != manifest_pin:
-        raise ApprovalError("V2 release manifest changed")
-    manifest = _parse_strict_json(raw, "Release manifest")
-    if manifest.get("schema") != "QUANT_S5_UNIFIED_RELEASE_V1":
-        raise ApprovalError("V2 release manifest schema")
-    site = Path(sysconfig.get_path("purelib")).resolve()
-    script_dir = Path(__file__).resolve().parent
-    scripts = ("run_radar.py", "cadence_policy.py", "preflight_radar.py", "run_analysis.py")
-    profile = manifest.get("release_profile")
-    if profile in ("G2_NATIVE_DAILY_USE", "G25_DAILY_USE_UX", "V13_MULTI_HORIZON_ADVISORY"):
-        scripts += ("run_guardian.py", "run_feishu_ingress.py")
-    if profile in ("G25_DAILY_USE_UX", "V13_MULTI_HORIZON_ADVISORY"):
-        scripts += ("bootstrap_daily_use.py",)
-    if profile == "V13_MULTI_HORIZON_ADVISORY":
-        scripts += ("horizon_advisory.py",)
-    pins = manifest["python_payloads"]
-    if not all(any(key.startswith(name + "/") for key in pins)
-               for name in ("quant_core", "quant_agent_bridge", "quant_research", "quant_transport")):
-        raise ApprovalError("V2 release package pins missing")
-    pinned = [(script_dir, name, manifest["managed_assets"]["infrastructure/s6-radar/" + name])
-              for name in scripts]
-    pinned.extend((site, relative, pin) for relative, pin in pins.items())
-    for root, relative, expected in pinned:
-        target = root / relative
-        if target == root or not target.is_relative_to(root) or ".." in target.parts or target.resolve() != target:
-            raise ApprovalError("V2 release asset path invalid")
-        data = _read_regular_file_bytes(target, label="Release asset", check_owner_uid=uid,
-                                        forbid_group_world_write=True, max_bytes=1_048_576)
-        if hashlib.sha256(data).hexdigest() != expected:
-            raise ApprovalError("V2 release asset bytes drifted")
 
 
-@dataclass(frozen=True)
-class FieldApproval:
-    approval_id: str
-    tick_ms: int
-    approved_destination: str
-    config_sha256: str
-    feishu_config_sha256: str
-    release_manifest_sha256: str
-    max_weight: int
-    demonstrate_no_setup: bool
-    enqueue_analysis: bool
-    document_sha256: str
-    daily_limits = None
-
-
-FIELD_UNITS = ("quant-s6-radar.service", "quant-s6-radar.timer",
-               "quant-s5-analysis.service", "quant-s5-analysis.timer")
-
-
-def validate_field_approval(path, *, state_dir, release_path, now, runner, expected_uid):
-    raw = _read_regular_file_bytes(path, label="V2 Field approval", check_owner_uid=expected_uid,
-                                  forbid_group_world_write=True, require_owner_only_mode=True)
-    approved = _parse_strict_json(raw, "V2 Field approval")
-    required = {"schema", "approval_id", "tick_utc", "valid_from_utc", "valid_until_utc", "approved_destination",
-                "config_sha256", "feishu_config_sha256", "release_manifest_sha256", "max_gets", "max_weight",
-                "retry", "demonstrate_no_setup", "enqueue_analysis", "unit_states", "revoked"}
-    if set(approved) != required or approved["schema"] != "QUANT_S5_V2_FIELD_ONE_SHOT_V1":
-        raise ApprovalError("FIELD_APPROVAL_SCHEMA")
-    for name in ("approval_id", "config_sha256", "feishu_config_sha256", "release_manifest_sha256"):
-        if not isinstance(approved[name], str) or not SHA256_RE.fullmatch(approved[name]):
-            raise ApprovalError("FIELD_APPROVAL_PIN")
-    destination = approved["approved_destination"]
-    if (not isinstance(destination, str) or not DESTINATION_RE.fullmatch(destination)
-            or destination.lower().startswith(_SECRET_PREFIXES)
-            or any(word in destination.lower() for word in _SECRET_SUBSTRINGS)):
-        raise ApprovalError("FIELD_DESTINATION_INVALID")
-    if (approved["revoked"] is not False or any(type(approved[key]) is not bool
-            for key in ("demonstrate_no_setup", "enqueue_analysis"))):
-        raise ApprovalError("FIELD_APPROVAL_REVOKED_OR_INVALID")
-    if (type(approved["max_gets"]) is not int or approved["max_gets"] != 39
-            or type(approved["retry"]) is not int or approved["retry"] != 0
-            or type(approved["max_weight"]) is not int or not 1 <= approved["max_weight"] <= 240):
-        raise ApprovalError("FIELD_APPROVAL_BUDGET")
-    start = _parse_utc_iso8601(approved["valid_from_utc"], "Field valid_from_utc")
-    expiry = _parse_utc_iso8601(approved["valid_until_utc"], "Field valid_until_utc")
-    tick_time = _parse_utc_iso8601(approved["tick_utc"], "Field tick_utc")
-    tick = int(tick_time.timestamp() * 1000)
-    if (tick <= 0 or tick % 900_000 or not start <= now < expiry
-            or not timedelta(0) < expiry - start <= timedelta(minutes=10)
-            or not start <= tick_time + timedelta(seconds=15) < expiry):
-        raise ApprovalError("FIELD_APPROVAL_TIME_INVALID")
-    units = approved["unit_states"]
-    if type(units) is not dict or set(units) != set(FIELD_UNITS) or any(
-        value not in ("ABSENT", "DISABLED") for value in units.values()
-    ):
-        raise ApprovalError("FIELD_SYSTEMD_APPROVAL_INVALID")
-    try:
-        load_sibling("preflight_radar").verify_field_units(units, runner)
-    except ValueError as exc:
-        raise ApprovalError(str(exc)) from exc
-    from quant_core.radar_runtime import radar_feishu_config
-
-    pins = {"config_sha256": state_dir / "config.json", "feishu_config_sha256": radar_feishu_config(state_dir),
-            "release_manifest_sha256": release_path}
-    for name, target in pins.items():
-        contents = _read_regular_file_bytes(target, label=name, check_owner_uid=expected_uid,
-                                           forbid_group_world_write=True, max_bytes=1_048_576,
-                                           require_owner_only_mode=name != "release_manifest_sha256")
-        if not hmac.compare_digest(hashlib.sha256(contents).hexdigest(), approved[name]):
-            raise ApprovalError("FIELD_APPROVAL_PIN_DRIFT")
-    from quant_agent_bridge.feishu_sender import FeishuConfig
-
-    recipient = FeishuConfig.load(radar_feishu_config(state_dir), expected_sha256=approved["feishu_config_sha256"])
-    if recipient.receive_id != destination:
-        raise ApprovalError("FIELD_DESTINATION_BINDING_CHANGED")
-    return FieldApproval(
-        approved["approval_id"], tick, destination, approved["config_sha256"], approved["feishu_config_sha256"],
-        approved["release_manifest_sha256"], approved["max_weight"], approved["demonstrate_no_setup"],
-        approved["enqueue_analysis"], hashlib.sha256(raw).hexdigest(),
-    )
+def validate_field_approval(path, **kwargs):
+    return _approval.validate_field_approval(path, load_sibling=load_sibling, **kwargs)
 
 
 def _outbox_status(state_dir, destination, card_id, card_digest):
@@ -1060,118 +337,12 @@ def _reconcile_alerts(ledger, state_dir, destination):
     return reconciled
 
 
-@dataclass(frozen=True)
-class S9BridgeBinding:
-    """Explicit opt-in local binding paths passed across the Radar -> quant-bridge boundary.
-
-    Passes ONLY canonical local file paths and cycle_id; never serializes caller approval
-    documents or publishability envelopes across the subprocess boundary.
-    """
-
-    cycle_id: str
-    shadow_root: Path
-    selection_path: Path
-    approval_path: Path
-    config_path: Path
-    release_manifest_path: Path
-    feishu_config_path: Path
-
-    def cli_args(self) -> tuple[str, ...]:
-        if not isinstance(self.cycle_id, str) or not CARD_ID.fullmatch(self.cycle_id):
-            raise ApprovalError("S9_INVALID_CYCLE_ID")
-        paths = (
-            ("--s9-shadow-root", self.shadow_root),
-            ("--s9-selection-path", self.selection_path),
-            ("--s9-approval-path", self.approval_path),
-            ("--s9-config-path", self.config_path),
-            ("--s9-release-manifest-path", self.release_manifest_path),
-            ("--s9-feishu-config-path", self.feishu_config_path),
-        )
-        args: list[str] = ["--s9-cycle-id", self.cycle_id]
-        for flag, target in paths:
-            if not isinstance(target, Path) or not target.is_absolute() or ".." in target.parts:
-                raise ApprovalError(f"S9_UNTRUSTED_PATH:{flag}")
-            args.extend((flag, target.as_posix()))
-        return tuple(args)
-
-
-def deliver_s9_cycle_cards(
-    *,
-    state_dir: Path,
-    card_ids: Sequence[str],
-    s9_binding: S9BridgeBinding,
-    expected_receive_id: str | None = None,
-    expected_feishu_config_sha256: str | None = None,
-    radar_v2: bool = False,
-    live_feishu: bool = True,
-    call=None,
-) -> list[dict[str, object]]:
-    """Deliver S9 cycle cards across the real quant-bridge subprocess boundary, fail-closed."""
-    check_environment()
-    if not isinstance(s9_binding, S9BridgeBinding):
-        raise ApprovalError("S9_GATE_BINDING_INCOMPLETE")
-    binding_args = s9_binding.cli_args()
-    caller = invoke if call is None else call
-    normalized_ids = list(card_ids)
-    if any(not isinstance(cid, str) or not CARD_ID.fullmatch(cid) for cid in normalized_ids):
-        raise ValueError("Invalid card_id in S9 delivery batch")
-    delivered: list[str] = []
-    outcomes: list[dict[str, object]] = []
-    for idx, card_id in enumerate(normalized_ids):
-        unattempted = tuple(normalized_ids[idx + 1 :])
-        cmd: list[str] = [
-            "quant-bridge",
-            "send",
-            "--state",
-            str(state_dir),
-            "--card-id",
-            card_id,
-            "--live-feishu" if live_feishu else "--dry-run",
-        ]
-        if radar_v2:
-            cmd.append("--radar-v2")
-        if live_feishu:
-            cmd.extend(["--config", s9_binding.feishu_config_path.as_posix()])
-            if expected_receive_id is not None:
-                cmd.extend(["--expected-receive-id", expected_receive_id])
-            if expected_feishu_config_sha256 is not None:
-                cmd.extend(["--expected-feishu-config-sha256", expected_feishu_config_sha256])
-        cmd.extend(binding_args)
-        try:
-            outcome = caller(*cmd)
-        except (OSError, TypeError, ValueError, subprocess.CalledProcessError) as exc:
-            stderr = getattr(exc, "stderr", None)
-            detail = f"{type(exc).__name__}: {exc}"
-            if isinstance(stderr, str) and stderr.strip():
-                detail = f"{detail}; stderr={stderr.strip()}"
-            raise PartialDeliveryError(
-                failed_card_id=card_id,
-                delivered_card_ids=tuple(delivered),
-                unattempted_card_ids=unattempted,
-                reason=detail,
-            ) from exc
-        status = outcome.get("status")
-        valid_statuses = ("SENT", "ALREADY_SENT") if live_feishu else ("DRY_RUN",)
-        if outcome.get("card_id") != card_id or status not in valid_statuses:
-            raise PartialDeliveryError(
-                failed_card_id=card_id,
-                delivered_card_ids=tuple(delivered),
-                unattempted_card_ids=unattempted,
-                reason=f"status={status!r}, response_card_id={outcome.get('card_id')!r}",
-            )
-        delivered.append(card_id)
-        outcomes.append(outcome)
-    return outcomes
-
-
-def _deliver_alerts(ledger, state_dir, selection, initial, approve, call, *,
-                    s9_binding: S9BridgeBinding | None = None, fallback_cards=()):
+def _deliver_alerts(ledger, state_dir, selection, initial, approve, call):
     from quant_core.model import digest
 
     deliveries = []
     stopped = False
     destination = initial.approved_destination
-    s9_args = s9_binding.cli_args() if s9_binding is not None else ()
     for card, events in selection:
         card_id = card["card_id"]
         entry = {"card_id": card_id, "events": [event["code"] for event in events],
@@ -1198,10 +369,6 @@ def _deliver_alerts(ledger, state_dir, selection, initial, approve, call, *,
                 "--live-feishu", "--radar-v2", "--expected-receive-id", destination,
                 "--expected-feishu-config-sha256", initial.feishu_config_sha256,
             ]
-            if card_id in fallback_cards:
-                cmd.append("--deterministic-fallback")
-            if s9_binding is not None:
-                cmd.extend(["--config", s9_binding.feishu_config_path.as_posix(), *s9_args])
             outcome = call(*cmd)
             render = (outcome.get("radar_v2") or {}).get("render")
             if outcome.get("card_id") == card_id and render in {"V2", "V2_DEGRADED"}:
@@ -1223,89 +390,6 @@ def run_field(**kwargs):
 
 def run_recurrence(*, timer_unit_path: Path, **kwargs):
     return _run_v2(timer_unit_path=timer_unit_path, **kwargs)
-
-
-def _run_event_advisory(bus, policy, root, reader, allowed_cards, universe, *,
-                        authorized, clock_ms, account_provider=None, events=(), tick=None,
-                        horizon_cards=None, horizon_contexts=None):
-    """Legacy proactive V1/V2 advisory gate retired; V3 reactive advisory runs via publication manifest."""
-    return []
-
-
-_V4_POLICY_SKIP_FALLBACK_REASONS = frozenset({
-    "SYMBOL_COOLDOWN",
-    "DAILY_CAP",
-})
-_V4_POLICY_SKIP_RECEIPT_REASONS = frozenset({
-    "ASSESSMENT_UNVERIFIED",
-    "ROUTED_ZERO_NO_LLM",
-    "ADVISORY_ELIGIBILITY_VETOED",
-    "ADVISORY_METADATA_REQUIRED_FOR_NEW_STRATEGY",
-    "EVENT_SEVERITY_OR_CLOCK",
-    "SYMBOL_COOLDOWN",
-    "DAILY_CAP",
-})
-_V4_POLICY_SKIP_BUS_STATUSES = frozenset({
-    "COOLDOWN",
-    "DUPLICATE",
-})
-
-
-def _resolve_v4_advisory_state(
-    *,
-    card,
-    ctx,
-    receipt,
-    raw_event,
-    by_event_id,
-    advisory_policy,
-    event_policy_enabled,
-    candidate_events,
-    advisory_error,
-    candidate_events_error,
-):
-    from quant_agent_bridge.advisory_v3 import validate_advisory_result
-
-    if (isinstance(receipt, dict) and receipt.get("card_a_delivery_ready")
-            and isinstance(receipt.get("advisory"), dict)):
-        raw_adv = receipt["advisory"]
-        reason = receipt.get("reason")
-        matched_event = by_event_id.get(raw_adv.get("event_id"))
-        if (raw_adv.get("verification_status") != "VERIFIED"
-                and reason in _V4_POLICY_SKIP_FALLBACK_REASONS):
-            if matched_event is not None and isinstance(ctx, dict) and ctx.get("context") is None:
-                matched_event = None
-            return None, matched_event, "DETERMINISTIC_CORE_ONLY", reason
-        advisory_obj = validate_advisory_result(raw_adv)
-        delivery_label = receipt.get("delivery_label")
-        advisory_note = reason if raw_adv.get("verification_status") != "VERIFIED" else None
-        return advisory_obj, matched_event, delivery_label, advisory_note
-
-    matched_event = raw_event
-    if matched_event is not None and isinstance(ctx, dict) and ctx.get("context") is None:
-        matched_event = None
-    if not advisory_policy.enabled:
-        return None, matched_event, "AI_DISABLED", None
-    if advisory_policy.native_provider is None or advisory_error or candidate_events_error:
-        note = receipt.get("reason") if isinstance(receipt, dict) else (advisory_error or candidate_events_error)
-        return None, matched_event, "AI_UNAVAILABLE", note
-    if isinstance(receipt, dict):
-        reason = receipt.get("reason")
-        if reason in _V4_POLICY_SKIP_RECEIPT_REASONS:
-            return None, matched_event, "DETERMINISTIC_CORE_ONLY", reason
-        return None, matched_event, "AI_UNAVAILABLE", reason
-    bus_status = (
-        candidate_events.get(raw_event.event_id)
-        if raw_event is not None and isinstance(candidate_events, dict)
-        else None
-    )
-    if bus_status in _V4_POLICY_SKIP_BUS_STATUSES:
-        return None, matched_event, "DETERMINISTIC_CORE_ONLY", bus_status
-    if bus_status is not None:
-        return None, matched_event, "AI_UNAVAILABLE", bus_status
-    if event_policy_enabled and card.get("market_status") not in ("WATCH", "EXECUTABLE"):
-        return None, matched_event, "DETERMINISTIC_CORE_ONLY", "POLICY_SKIPPED"
-    return None, matched_event, "AI_UNAVAILABLE", None
 
 
 def _radar_feishu_sender(
@@ -1350,35 +434,6 @@ def _radar_feishu_sender(
         client05_audience=audience,
         client05_signing_key=signing_key,
     )
-
-
-def _deliver_native_advisories(advisories, events, state, initial, approve, card_a_delivery, *, max_age_seconds, clock_ms):
-    from quant_agent_bridge.advisory_v3 import validate_advisory_result
-    from quant_agent_bridge.facade import AgentFacade
-    from quant_agent_bridge.feishu_sender import FeishuSender
-    from quant_core.monitoring_contracts import utc_milliseconds
-
-    acknowledged = {row["card_id"] for row in card_a_delivery if row["state"] in ("SENT", "ALREADY_SENT")}
-    by_id = {event.event_id: event for event in events}
-    sender = FeishuSender(AgentFacade(state))
-    results = []
-    for advisory in advisories:
-        event = by_id.get(advisory["event_id"])
-        if (advisory["verification_status"] != "VERIFIED" or event is None
-                or event.source_card_id not in acknowledged):
-            continue
-        try:
-            outcome = sender.send_event_advisory(
-                event, validate_advisory_result(advisory), expected_receive_id=initial.approved_destination,
-                expected_config_sha256=initial.feishu_config_sha256, authorized=lambda: approve() == initial,
-                clock_ms=clock_ms, deadline_ms=utc_milliseconds(event.tick_utc) + max_age_seconds * 1000,
-            )
-        except (OSError, RuntimeError, ValueError, sqlite3.Error):
-            outcome = {"advisory_id": advisory["advisory_id"], "status": "NOT_SENT", "delivery_status": "NOT_SENT"}
-        results.append(outcome)
-        if outcome["delivery_status"] != "SENT":
-            break
-    return results
 
 
 @contextmanager
@@ -1438,6 +493,248 @@ def _cycle_telemetry(root, state, tick, now, result):
 
 
 
+def _publish_advisory_manifest(state_dir, cards, universe):
+    """Expose a generation only after journal-bound collection has completed."""
+    from quant_agent_bridge.publication_manifest import (
+        PublicationManifestStore,
+        canonical_expected_symbols,
+        resolve_manifest_path,
+    )
+
+    try:
+        manifest = PublicationManifestStore(resolve_manifest_path(state_dir)).publish_cards(
+            cards, expected_symbols=canonical_expected_symbols(universe),
+        )
+        return {key: manifest[key] for key in ("generation_id", "status", "expected_symbols", "completed_symbols")}
+    except (OSError, ValueError, KeyError, sqlite3.Error):
+        return {"status": "PUBLICATION_INCOMPLETE"}
+
+
+def _capture_scorecard_and_telemetry(root, state_dir, journal, cards, scan, source, tick, now_fn, result):
+    from quant_core.admission import CausalAdapter
+    from quant_core.model import DecisionError
+    from quant_core.prospective_scorecard import ProspectiveScorecard
+
+    try:
+        if source is not None and any(card["evaluation_receipt"].get("source_publication_sha256")
+                                      != source["publication_sha256"] for card in cards):
+            raise ValueError("SCORECARD_PUBLICATION_BINDING")
+        scorecard = ProspectiveScorecard(root / "prospective_scorecard.sqlite")
+        result["prospective_samples_captured"] = scorecard.capture_cards(cards, tick_ms=tick)
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+    if journal.exists() and (state_dir / "market_evidence.sqlite").exists():
+        adapter = CausalAdapter(state_dir / "market_evidence.sqlite")
+        qualified = {card["symbol"] for card in cards}
+
+        def load_bars(symbol):
+            if symbol not in qualified:
+                return None
+            return adapter.read(symbol, scan=scan["scan"]).bars["5m"]
+
+        try:
+            observed_ms = scan.get("as_of_ms", int(now_fn().timestamp() * 1000))
+            result["prospective_outcomes_completed"] = scorecard.observe_expired(
+                observed_ms=observed_ms, load_bars=load_bars,
+            )
+        except (OSError, DecisionError, ValueError, sqlite3.Error):
+            result["prospective_outcomes_error"] = "SCORECARD_OBSERVATION_FAILED"
+    return True
+
+
+def _deliver_v2_outputs(
+    result, *, state_dir, root, ledger, selection, initial, approve_delivery, call, unified_mode,
+    now_fn, uid, tick, universe, events, advisory_policy, cards, field, summary, scan, source, reported_errors,
+):
+    from quant_agent_bridge._primitives import positive_timestamp, source_as_of
+    from quant_agent_bridge.context_reader import read_card_context
+    from quant_agent_bridge.feishu_environment import CARD_FORMAT
+    from quant_core.admission import CausalAdapter
+    from quant_core.model import DecisionError
+    from quant_core.monitoring_contracts import utc_milliseconds
+
+    if not unified_mode:
+        result["delivery"] = _deliver_alerts(ledger, state_dir, selection, initial, approve_delivery, call)
+        return
+
+    by_card_id_events = {}
+    for event in events:
+        by_card_id_events.setdefault(event.source_card_id, event)
+    if selection:
+        sender = _radar_feishu_sender(
+            state_dir,
+            expected_config_sha256=initial.config_sha256,
+            approved_destination=initial.approved_destination,
+            expected_uid=uid,
+        )
+        result["unified_opportunity_delivery"] = []
+        stopped = False
+        for card, sel_events in selection:
+            cid = card["card_id"]
+            if stopped:
+                result["unified_opportunity_delivery"].append({
+                    "card_id": cid,
+                    "render_mode": CARD_FORMAT,
+                    "status": "NOT_ATTEMPTED",
+                    "delivery_status": "NOT_ATTEMPTED",
+                })
+                continue
+            try:
+                if approve_delivery() != initial:
+                    raise ApprovalError("V2 delivery binding changed")
+            except (OSError, ValueError, RuntimeError):
+                result["unified_opportunity_delivery"].append({
+                    "card_id": cid,
+                    "render_mode": CARD_FORMAT,
+                    "status": "APPROVAL_CHANGED",
+                    "delivery_status": "APPROVAL_CHANGED",
+                })
+                stopped = True
+                continue
+            reserved_state = {"attempt": None, "card_digest": None}
+            try:
+                ctx = read_card_context(root, card, card_lane="GENUINE", symbols=universe)
+                matched_event = by_card_id_events.get(cid) if ctx["context"] is not None else None
+                delivery_label = "AI_UNAVAILABLE" if advisory_policy.enabled else "AI_DISABLED"
+                if matched_event is not None:
+                    deadline_ms = utc_milliseconds(matched_event.tick_utc) + advisory_policy.max_event_age_seconds * 1000
+                else:
+                    as_of = source_as_of(card)
+                    deadline_ms = (
+                        as_of + 240_000
+                        if positive_timestamp(as_of)
+                        else tick + advisory_policy.max_event_age_seconds * 1000
+                    )
+
+                def reserve_before_send(delivery_key):
+                    if not sel_events:
+                        return True
+                    attempt, _ = ledger.reserve_alert(
+                        delivery_key.receive_id,
+                        delivery_key.card_id,
+                        delivery_key.card_digest,
+                        sel_events,
+                    )
+                    if attempt is None:
+                        return False
+                    reserved_state["attempt"] = attempt
+                    reserved_state["card_digest"] = delivery_key.card_digest
+                    return True
+
+                sent = sender.send_unified_opportunity(
+                    card=card,
+                    market_context=ctx,
+                    event=matched_event,
+                    delivery_label=delivery_label,
+                    expected_receive_id=initial.approved_destination,
+                    expected_config_sha256=initial.feishu_config_sha256,
+                    authorized=lambda: approve_delivery() == initial,
+                    clock_ms=lambda: int(now_fn().timestamp() * 1000),
+                    deadline_ms=deadline_ms,
+                    before_send=reserve_before_send,
+                )
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError, sqlite3.Error):
+                sent = {
+                    "card_id": cid,
+                    "render_mode": CARD_FORMAT,
+                    "status": "NOT_SENT",
+                    "delivery_status": "NOT_SENT",
+                }
+            if reserved_state["attempt"] is not None:
+                finish_state = sent["status"]
+                if finish_state not in {"SENT", "ALREADY_SENT", "FAILED"}:
+                    finish_state = (
+                        _outbox_status(
+                            state_dir,
+                            initial.approved_destination,
+                            cid,
+                            reserved_state["card_digest"],
+                        )
+                        or "UNKNOWN_DELIVERY"
+                    )
+                    if sent["status"] == "NOT_SENT":
+                        sent = {
+                            "card_id": cid,
+                            "render_mode": CARD_FORMAT,
+                            "status": finish_state,
+                            "delivery_status": "SENT" if finish_state == "SENT" else "NOT_SENT",
+                        }
+                ledger.finish_alert(reserved_state["attempt"], finish_state, CARD_FORMAT)
+            result["unified_opportunity_delivery"].append(sent)
+            if sent["status"] not in {"SENT", "ALREADY_SENT", "SKIPPED"}:
+                stopped = True
+    if unified_mode and summary and not field:
+        # Isolated aggregate 4H ALL-SYMBOL summary: never suppresses independent candidate or critical alerts.
+        from quant_agent_bridge.context_reader import read_card_context
+        from quant_agent_bridge.market_summary_view import (
+            SUMMARY_MAX_AGE_MS,
+            build_market_summary_view,
+            extract_causal_4h_change_from_bars,
+        )
+
+        try:
+            contexts_by_symbol = {
+                card["symbol"]: read_card_context(root, card, card_lane="GENUINE", symbols=universe)
+                for card in cards
+            }
+            causal_4h_changes = {}
+            if (state_dir / "market_evidence.sqlite").exists():
+                summary_adapter = CausalAdapter(state_dir / "market_evidence.sqlite")
+                for card in cards:
+                    sym = card["symbol"]
+                    rcpt = card.get("evaluation_receipt") or {}
+                    try:
+                        market = summary_adapter.read(sym, scan=scan["scan"])
+                        if (market.source.get("source_publication_sha256") != rcpt.get("source_publication_sha256")
+                                or market.cutoff_ms != rcpt.get("bar_cutoff_venue_ms")):
+                            continue
+                        bars_4h = market.bars.get("4h", ())
+                        ch = extract_causal_4h_change_from_bars(
+                            bars_4h,
+                            bar_cutoff_ms=rcpt.get("bar_cutoff_venue_ms"),
+                            as_of_ms=rcpt.get("source_published_venue_ms"),
+                            source_publication_sha256=rcpt.get("source_publication_sha256"),
+                        )
+                        if ch is not None:
+                            causal_4h_changes[sym] = ch
+                    except (OSError, DecisionError, ValueError, sqlite3.Error):
+                        pass
+                summary_view = build_market_summary_view(
+                configured_symbols=universe,
+                tick_ms=tick,
+                now_ms=int(now_fn().timestamp() * 1000),
+                cards=cards,
+                contexts_by_symbol=contexts_by_symbol,
+                symbol_errors=reported_errors,
+                causal_4h_change_by_symbol=causal_4h_changes,
+                expected_publication_sha256=(source["publication_sha256"] if source is not None else None),
+                config_sha256=initial.config_sha256,
+            )
+            if not summary_view.deliverable_publication_ready:
+                result["market_summary_delivery"] = {
+                    "status": "SKIPPED_NO_VALID_PUBLICATION",
+                    "valid_fact_count": summary_view.valid_fact_count,
+                }
+            else:
+                summary_sender = _radar_feishu_sender(
+                    state_dir,
+                    expected_config_sha256=initial.config_sha256,
+                    approved_destination=initial.approved_destination,
+                    expected_uid=uid,
+                )
+                result["market_summary_delivery"] = summary_sender.send_market_summary(
+                    summary_view,
+                    config_identity_sha256=initial.config_sha256,
+                    expected_receive_id=initial.approved_destination,
+                    expected_config_sha256=initial.feishu_config_sha256,
+                    authorized=lambda: approve_delivery() == initial,
+                    clock_ms=lambda: int(now_fn().timestamp() * 1000),
+                    deadline_ms=tick + SUMMARY_MAX_AGE_MS,
+                )
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            result["market_summary_error"] = getattr(exc, "code", type(exc).__name__)
+
+
 def _run_v2(
     *,
     timer_unit_path=None,
@@ -1454,7 +751,6 @@ def _run_v2(
     release_verifier=verify_runtime_release,
 ):
     """Use the same immutable scan, transitions and exact-card sender for both modes."""
-    from quant_agent_bridge.account_context_provider import layer2_account_provider
     from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
     from quant_agent_bridge.candidate_events import (
         delivery_selection,
@@ -1472,14 +768,8 @@ def _run_v2(
     from quant_core.radar_runtime import active_symbols, radar_state_path
     from quant_core.radar_snapshot import prune_card_context
     from quant_core.reader import CoreJournalReader
-    from quant_core.strategy_journal_v2 import (
-        TERMINAL_COMPLETED_CYCLE_STATUSES,
-        CycleReceiptReaderV2,
-        cycle_receipt_store_path,
-    )
     from quant_transport.budget import boot_id
-    from quant_transport.clock import Sample, SystemClock
-    from quant_transport.layer2 import Layer2Policy
+    from quant_transport.clock import SystemClock
     from quant_transport.routes import SYMBOLS
 
     policy = load_sibling("cadence_policy")
@@ -1521,22 +811,21 @@ def _run_v2(
               "attempts": 0, "cards": [], "contexts": [], "delivery": []}
     if field:
         result.update(approval_id=initial.approval_id, purpose="BOUNDED_FIELD_EVIDENCE")
-    activation = read_s9_product_activation(state_dir)
-    if activation is not None:
+    if read_s9_product_activation(state_dir) is not None:
         raise ApprovalError("S9_DEFAULT_OFF_DISABLED")
     root = private_state(radar_state_path(state_dir))
 
     with scan_lock(root), _cycle_telemetry(root, state_dir, tick, now_fn, result) as telemetry:
         if approve() != initial:
             raise ApprovalError("V2 dispatch binding changed")
-        if read_s9_product_activation(state_dir) != activation:
+        if read_s9_product_activation(state_dir) is not None:
             raise ApprovalError("S9_ACTIVATION_CHANGED")
         ledger = policy.TickLedger(root / "recurrence.sqlite")
         result["reconciled_delivery"] = _reconcile_alerts(ledger, state_dir, initial.approved_destination)
         journal = state_dir / "decision.sqlite"
         from quant_core.radar_journal import radar_reader_from_env
 
-        fast_reader = radar_reader_from_env(state_dir) if activation is None and not field else None
+        fast_reader = radar_reader_from_env(state_dir) if not field else None
         reader = (fast_reader or CoreJournalReader(journal)) if journal.exists() else None
         prepare_started = time.monotonic()
         previous = (fast_reader.previous_cards() if fast_reader is not None else reader.cards()) if reader else []
@@ -1547,35 +836,6 @@ def _run_v2(
         current_ms = int(now_fn().timestamp() * 1000)
         if current_tick() != tick_info:
             return result | {"scan": "SKIPPED_OUTSIDE_TICK_WINDOW"}
-        if activation is not None:
-            result["analysis"] = "NOT_AUTHORIZED"
-            approved = _s9_radar_approval(activation, initial, release_manifest_path, now_fn())
-            receipt_path = cycle_receipt_store_path(activation.shadow_root)
-            cycle_reader = CycleReceiptReaderV2(receipt_path) if os.path.lexists(receipt_path) else None
-
-            def revalidate_s9():
-                if (approve() != initial or read_s9_product_activation(state_dir) != activation
-                        or _s9_radar_approval(activation, initial, release_manifest_path, now_fn()) != approved):
-                    raise ApprovalError("S9_RADAR_BINDING_CHANGED")
-                return approved
-
-            if cycle_reader is not None:
-                pending = cycle_reader.latest_unresolved_cycle()
-                if pending is not None:
-                    release_verifier(release_manifest_path, initial.release_manifest_sha256)
-                    recovered = _recover_s9(
-                        activation, cycle_reader, pending, revalidate=revalidate_s9, now=now_fn,
-                        normal_minutes=normal_minutes,
-                    )
-                    revalidate_s9()
-                    return result | {"scan": recovered.cycle_status, "s9_cycle_id": recovered.cycle_id,
-                                     "s9_cycle_receipt_id": recovered.cycle_receipt_id}
-                ids = {cid for receipt in cycle_reader.latest_by_cycle().values()
-                       if receipt["status"] in TERMINAL_COMPLETED_CYCLE_STATUSES
-                       for cid in receipt["production_card_ids_deduped"]}
-                previous = [card for card in previous if card["card_id"] in ids]
-            else:
-                previous = []
         preflight = load_sibling("preflight_radar")
         config = preflight._check_personal_config(state_dir, STAGE, expected_uid=uid, now_ms=current_ms)
         if config["status"] != "PASS" or config["config_sha256"] != initial.config_sha256:
@@ -1587,10 +847,6 @@ def _run_v2(
         if "layer2_status" in config:
             result["layer2_status"] = config["layer2_status"]
         active = active_symbols(previous, current_ms, symbols=universe) if kind == "ACTIVE" else None
-        if active and activation is not None:
-            planned = {sym for slot in (approved.selection.eligible, *approved.selection.drain)
-                       if slot.lane == "ELIGIBLE" for sym in slot.symbols}
-            active = tuple(sym for sym in active if sym in planned)
         if kind == "ACTIVE" and not active:
             state = ledger.reserve(tick, {}, initial.daily_limits, skip="SKIPPED_NO_ACTIVE")
             return result | {"scan": state}
@@ -1615,27 +871,12 @@ def _run_v2(
         if state != "RESERVED":
             return result | {"scan": state}
         result["reservation"] = {"requests": cost["requests"], "weight": cost["weight"], "retry": 0}
-        s9_binding = None
         telemetry.update(collecting=True, requests=None, weight=None)
         try:
-            if activation is None:
-                scan = call("quant", "scan", "--live", "--stage", STAGE, "--yes", "--radar-v2",
-                            "--radar-tick-ms", str(tick), "--radar-config-sha256", initial.config_sha256,
-                            *(("--radar-normal-minutes", str(normal_minutes)) if normal_minutes != 15 else ()))
-            else:
-                def check_collection():
-                    revalidate_s9()
-                    if os.path.lexists(receipt_path) and CycleReceiptReaderV2(receipt_path).latest_unresolved_cycle():
-                        raise ApprovalError("S9_UNRESOLVED_CYCLE")
-
-                scan, s9_binding = _produce_s9(
-                    activation, tick=tick, symbols=active, initial=initial, revalidate=check_collection, now=now_fn,
-                )
-                result.update(s9_cycle_id=s9_binding.cycle_id, s9_cycle_receipt_id=scan["s9_cycle_receipt_id"])
-        except (OSError, TypeError, ValueError, subprocess.CalledProcessError, ApprovalError) as exc:
-            if activation is not None:
-                return result | {"scan": "FAILED_RESERVED", "attempts": "UNKNOWN",
-                                 "s9_error": getattr(exc, "code", type(exc).__name__)}
+            scan = call("quant", "scan", "--live", "--stage", STAGE, "--yes", "--radar-v2",
+                        "--radar-tick-ms", str(tick), "--radar-config-sha256", initial.config_sha256,
+                        *(("--radar-normal-minutes", str(normal_minutes)) if normal_minutes != 15 else ()))
+        except (OSError, TypeError, ValueError, subprocess.CalledProcessError, ApprovalError):
             return result | {"scan": "FAILED_RESERVED", "attempts": "UNKNOWN"}
         radar = scan.get("radar_v2") or {}
         if isinstance(radar, dict) and radar.get("scan") == "SKIPPED_NO_ACTIVE":
@@ -1655,7 +896,7 @@ def _run_v2(
             except (ValueError, OSError, KeyError, sqlite3.Error):
                 return result | {"scan": "RESULT_BINDING_FAILED", "attempts": "UNVERIFIED"}
         reported_errors = scan.get("symbol_errors", {})
-        partial = kind == "ACTIVE" or activation is not None or bool(reported_errors)
+        partial = kind == "ACTIVE" or bool(reported_errors)
         if (
             scan.get("stage") != STAGE or scan.get("lane") != GENUINE or scan.get("retry") != 0
             or mode not in CACHE_MODES or type(requests) is not int or type(weight) is not int
@@ -1682,74 +923,17 @@ def _run_v2(
                ) or len({card["symbol"] for card in cards}) != len(cards):
             return result | {"scan": "JOURNAL_BINDING_FAILED"}
         result.update(scan="PUBLISHED", cards=card_ids, contexts=radar["cards"])
-        # Publish the generation only after the scan has returned its journal-bound
-        # cards. The V3 observer never creates READY from a partly updated journal.
-        if activation is None and not field and cards:
-            from quant_agent_bridge.publication_manifest import (
-                MANIFEST_DB_NAME,
-                PublicationManifestStore,
-            )
-            from quant_transport.routes import DAILY_USE_SYMBOLS
-
-            expected = tuple(universe)
-            if set(expected) == set(DAILY_USE_SYMBOLS):
-                expected = DAILY_USE_SYMBOLS
-            try:
-                manifest = PublicationManifestStore(state_dir / MANIFEST_DB_NAME).publish_cards(
-                    cards, expected_symbols=expected,
-                )
-                result["advisory_publication"] = {
-                    "generation_id": manifest["generation_id"], "status": manifest["status"],
-                    "expected_symbols": manifest["expected_symbols"],
-                    "completed_symbols": manifest["completed_symbols"],
-                }
-            except (OSError, ValueError, KeyError, sqlite3.Error):
-                result["advisory_publication"] = {"status": "PUBLICATION_INCOMPLETE"}
+        if not field and cards:
+            result["advisory_publication"] = _publish_advisory_manifest(state_dir, cards, universe)
         if reported_errors:
             result["symbol_errors"] = reported_errors
-        from quant_core.admission import CausalAdapter
-        from quant_core.model import DecisionError
-        from quant_core.prospective_scorecard import ProspectiveScorecard
-
-        try:
-            if source is not None and any(card["evaluation_receipt"].get("source_publication_sha256")
-                                          != source["publication_sha256"] for card in cards):
-                raise ValueError("SCORECARD_PUBLICATION_BINDING")
-            scorecard = ProspectiveScorecard(root / "prospective_scorecard.sqlite")
-            result["prospective_samples_captured"] = scorecard.capture_cards(cards, tick_ms=tick)
-        except (OSError, ValueError, sqlite3.Error):
+        if not _capture_scorecard_and_telemetry(root, state_dir, journal, cards, scan, source, tick, now_fn, result):
             return result | {"scan": "SCORECARD_CAPTURE_FAILED"}
-        if journal.exists() and (state_dir / "market_evidence.sqlite").exists():
-            adapter = CausalAdapter(state_dir / "market_evidence.sqlite")
-            qualified = {card["symbol"] for card in cards}
-
-            def load_bars(symbol):
-                if symbol not in qualified:
-                    return None
-                return adapter.read(symbol, scan=scan["scan"]).bars["5m"]
-
-            try:
-                observed_ms = scan.get("as_of_ms", int(now_fn().timestamp() * 1000))
-                result["prospective_outcomes_completed"] = scorecard.observe_expired(
-                    observed_ms=observed_ms, load_bars=load_bars,
-                )
-            except (OSError, DecisionError, ValueError, sqlite3.Error):
-                result["prospective_outcomes_error"] = "SCORECARD_OBSERVATION_FAILED"
         event_policy = EventBusPolicy.parse(config.get("event_bus", {}))
-        if event_policy.enabled:
-            telemetry["bus_metrics"] = (None, None, None)
         advisory_policy = EventAdvisoryPolicy.parse(config.get("event_advisory", {}))
         events = ()
-        horizon_cards, horizon_contexts = {}, {}
         if event_policy.enabled:
-            class AccountReadClock:
-                def sample(self):
-                    return Sample(int(now_fn().timestamp() * 1000), SystemClock().sample().mono_ms)
-
-            account_provider = layer2_account_provider(
-                root / "account_context.sqlite", Layer2Policy.parse(config.get("layer2", {})),
-                clock=AccountReadClock(), symbols=universe,
-            )
+            telemetry["bus_metrics"] = (None, None, None)
             try:
                 if approve() != initial:
                     raise ApprovalError("V2 event bus binding changed")
@@ -1766,26 +950,6 @@ def _run_v2(
                 result["candidate_events"] = bus.publish(events, now_ms=int(now_fn().timestamp() * 1000))
             except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
                 result["candidate_events_error"] = getattr(exc, "code", type(exc).__name__)
-            else:
-                native = advisory_policy.native_provider is not None
-                if advisory_policy.enabled and (not native or (not field and activation is None)):
-                    def authorize_advisory():
-                        if activation is not None:
-                            revalidate_s9()
-                        return approve() == initial
-
-                    try:
-                        allowed_cards = set(card_ids) | {card["card_id"] for card in previous}
-
-                        key = "event_advisory_native" if native else "event_advisory_dry_run"
-                        result[key] = _run_event_advisory(
-                            bus, advisory_policy, root, reader, allowed_cards, universe,
-                            authorized=authorize_advisory, clock_ms=lambda: int(now_fn().timestamp() * 1000),
-                            account_provider=account_provider, events=events, tick=tick,
-                            horizon_cards=horizon_cards, horizon_contexts=horizon_contexts,
-                        )
-                    except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
-                        result["event_advisory_error"] = getattr(exc, "code", type(exc).__name__)
         try:
             prune_card_context(root, now_ms=int(now_fn().timestamp() * 1000))
         except (OSError, ValueError) as exc:
@@ -1801,367 +965,16 @@ def _run_v2(
             plan, cards, field_id=demonstrate, include_summary=not field, aggregate_summary=unified_mode,
         )
         def approve_delivery():
-            if activation is not None:
-                revalidate_s9()
+            if read_s9_product_activation(state_dir) is not None:
+                raise ApprovalError("S9_ACTIVATION_CHANGED")
             return approve()
 
-        native_receipts = result.get("event_advisory_native", ())
-        native_advisories = [row["advisory"] for row in native_receipts if row.get("card_a_delivery_ready")
-                             and row.get("advisory") is not None]
-        if unified_mode and s9_binding is None:
-            from quant_agent_bridge._primitives import (
-                positive_timestamp,
-                source_as_of,
-            )
-            from quant_agent_bridge.context_reader import read_card_context
-            from quant_core.model import digest
-            from quant_core.monitoring_contracts import utc_milliseconds
-
-            result["delivery"] = []
-            by_event_id = {event.event_id: event for event in events}
-            by_card_id_events = {}
-            for event in events:
-                if event.source_card_id not in horizon_contexts and event.source_card_id not in by_card_id_events:
-                    by_card_id_events[event.source_card_id] = event
-            by_card_id = {card["card_id"]: card for card in cards}
-            receipt_by_card_id = {}
-            for row in native_receipts:
-                adv_obj = row.get("advisory")
-                cid = adv_obj.get("source_card_id") if isinstance(adv_obj, dict) else None
-                if cid is None:
-                    ev_obj = by_event_id.get(row.get("event_id"))
-                    cid = ev_obj.source_card_id if ev_obj is not None else None
-                if cid is not None and cid not in horizon_contexts:
-                    existing = receipt_by_card_id.get(cid)
-                    if existing is None or (row.get("card_a_delivery_ready") and not existing.get("card_a_delivery_ready")):
-                        receipt_by_card_id[cid] = row
-
-            unified_targets = []
-            seen_unified_ids = set()
-            for card, sel_events in selection:
-                cid = card["card_id"]
-                seen_unified_ids.add(cid)
-                unified_targets.append((card, sel_events, receipt_by_card_id.get(cid)))
-            for row in native_receipts:
-                adv_obj = row.get("advisory")
-                if (row.get("card_a_delivery_ready")
-                        and row.get("render_mode") == "UNIFIED_PREMIUM_V4"
-                        and isinstance(adv_obj, dict)):
-                    cid = adv_obj.get("source_card_id")
-                    ev_id = adv_obj.get("event_id") or row.get("event_id")
-                    if cid and cid not in horizon_contexts and cid not in seen_unified_ids and cid in by_card_id:
-                        seen_unified_ids.add(cid)
-                        receipt_events = (
-                            [{"id": digest(["UNIFIED_V4_RECEIPT", cid, ev_id]), "code": "UNIFIED_RECEIPT"}]
-                            if isinstance(ev_id, str) and ev_id else []
-                        )
-                        unified_targets.append((by_card_id[cid], receipt_events, row))
-
-            if unified_targets:
-                sender = _radar_feishu_sender(
-                    state_dir,
-                    expected_config_sha256=initial.config_sha256,
-                    approved_destination=initial.approved_destination,
-                    expected_uid=uid,
-                )
-                result["unified_opportunity_delivery"] = []
-                stopped = False
-                for card, sel_events, receipt in unified_targets:
-                    cid = card["card_id"]
-                    if stopped:
-                        result["unified_opportunity_delivery"].append({
-                            "card_id": cid,
-                            "render_mode": "UNIFIED_PREMIUM_V4",
-                            "status": "NOT_ATTEMPTED",
-                            "delivery_status": "NOT_ATTEMPTED",
-                        })
-                        continue
-                    try:
-                        if approve_delivery() != initial:
-                            raise ApprovalError("V2 delivery binding changed")
-                    except (OSError, ValueError, RuntimeError):
-                        result["unified_opportunity_delivery"].append({
-                            "card_id": cid,
-                            "render_mode": "UNIFIED_PREMIUM_V4",
-                            "status": "APPROVAL_CHANGED",
-                            "delivery_status": "APPROVAL_CHANGED",
-                        })
-                        stopped = True
-                        continue
-                    reserved_state = {"attempt": None, "card_digest": None}
-                    try:
-                        ctx = read_card_context(root, card, card_lane="GENUINE", symbols=universe)
-                        advisory_obj, matched_event, delivery_label, advisory_note = _resolve_v4_advisory_state(
-                            card=card,
-                            ctx=ctx,
-                            receipt=receipt,
-                            raw_event=by_card_id_events.get(cid),
-                            by_event_id=by_event_id,
-                            advisory_policy=advisory_policy,
-                            event_policy_enabled=event_policy.enabled,
-                            candidate_events=result.get("candidate_events"),
-                            advisory_error=result.get("event_advisory_error"),
-                            candidate_events_error=result.get("candidate_events_error"),
-                        )
-                        if matched_event is not None:
-                            deadline_ms = utc_milliseconds(matched_event.tick_utc) + advisory_policy.max_event_age_seconds * 1000
-                        else:
-                            as_of = source_as_of(card)
-                            deadline_ms = (
-                                as_of + 240_000
-                                if positive_timestamp(as_of)
-                                else tick + advisory_policy.max_event_age_seconds * 1000
-                            )
-
-                        def reserve_before_send(delivery_key):
-                            if not sel_events:
-                                return True
-                            attempt, _ = ledger.reserve_alert(
-                                delivery_key.receive_id,
-                                delivery_key.card_id,
-                                delivery_key.card_digest,
-                                sel_events,
-                            )
-                            if attempt is None:
-                                return False
-                            reserved_state["attempt"] = attempt
-                            reserved_state["card_digest"] = delivery_key.card_digest
-                            return True
-
-                        sent = sender.send_unified_opportunity(
-                            card=card,
-                            market_context=ctx,
-                            event=matched_event,
-                            advisory=advisory_obj,
-                            delivery_label=delivery_label,
-                            advisory_note=advisory_note,
-                            expected_receive_id=initial.approved_destination,
-                            expected_config_sha256=initial.feishu_config_sha256,
-                            authorized=lambda: approve_delivery() == initial,
-                            clock_ms=lambda: int(now_fn().timestamp() * 1000),
-                            deadline_ms=deadline_ms,
-                            before_send=reserve_before_send,
-                        )
-                    except (OSError, RuntimeError, ValueError, KeyError, TypeError, sqlite3.Error):
-                        sent = {
-                            "card_id": cid,
-                            "render_mode": "UNIFIED_PREMIUM_V4",
-                            "status": "NOT_SENT",
-                            "delivery_status": "NOT_SENT",
-                        }
-                    if reserved_state["attempt"] is not None:
-                        finish_state = sent["status"]
-                        if finish_state not in {"SENT", "ALREADY_SENT", "FAILED"}:
-                            finish_state = (
-                                _outbox_status(
-                                    state_dir,
-                                    initial.approved_destination,
-                                    cid,
-                                    reserved_state["card_digest"],
-                                )
-                                or "UNKNOWN_DELIVERY"
-                            )
-                            if sent["status"] == "NOT_SENT":
-                                sent = {
-                                    "card_id": cid,
-                                    "render_mode": "UNIFIED_PREMIUM_V4",
-                                    "status": finish_state,
-                                    "delivery_status": "SENT" if finish_state == "SENT" else "NOT_SENT",
-                                }
-                        ledger.finish_alert(reserved_state["attempt"], finish_state, "V4_UNIFIED")
-                    result["unified_opportunity_delivery"].append(sent)
-                    if sent["status"] not in {"SENT", "ALREADY_SENT", "SKIPPED"}:
-                        stopped = True
-        else:
-            fallback_cards = {
-                row["source_card_id"] for row in native_advisories
-                if row["verification_status"] == "REJECTED_FALLBACK"
-            }
-            result["delivery"] = _deliver_alerts(
-                ledger, state_dir, selection, initial, approve_delivery, call, s9_binding=s9_binding,
-                **({"fallback_cards": fallback_cards} if fallback_cards else {}),
-            )
-            if native_advisories and not unified_mode:
-                result["event_advisory_delivery"] = _deliver_native_advisories(
-                    native_advisories, events, state_dir, initial, approve_delivery,
-                    result["delivery"], max_age_seconds=advisory_policy.max_event_age_seconds,
-                    clock_ms=lambda: int(now_fn().timestamp() * 1000),
-                )
-        if horizon_contexts and (native_receipts or unified_mode):
-            from quant_agent_bridge.advisory_v3 import validate_advisory_result
-            from quant_core.monitoring_contracts import utc_milliseconds
-
-            by_event_id = {event.event_id: event for event in events}
-            by_horizon_card_event = {
-                event.source_card_id: event for event in events if event.source_card_id in horizon_contexts
-            }
-            sender = _radar_feishu_sender(
-                state_dir,
-                expected_config_sha256=initial.config_sha256,
-                approved_destination=initial.approved_destination,
-                expected_uid=uid,
-            )
-            result["multi_horizon_delivery"] = []
-            if not unified_mode:
-                for receipt in native_receipts:
-                    advisory = receipt.get("advisory")
-                    if (not receipt.get("card_a_delivery_ready") or advisory is None
-                            or advisory["source_card_id"] not in horizon_contexts):
-                        continue
-                    event = by_event_id[advisory["event_id"]]
-                    card, context = horizon_cards[event.source_card_id]
-                    binding = horizon_contexts[event.source_card_id]
-                    try:
-                        sent = sender.send_horizon_advisory(
-                            event, card, context, validate_advisory_result(advisory),
-                            metadata=binding["advisory_metadata"], owner_policy=binding["authoritative_policy"],
-                            sizing=binding["binding_sizing"], expected_receive_id=initial.approved_destination,
-                            expected_config_sha256=initial.feishu_config_sha256,
-                            authorized=lambda: approve_delivery() == initial and read_s9_product_activation(state_dir) is None,
-                            clock_ms=lambda: int(now_fn().timestamp() * 1000),
-                            deadline_ms=min(card["episode"]["expires_at_ms"],
-                                            utc_milliseconds(event.tick_utc) + advisory_policy.max_event_age_seconds * 1000),
-                            render_mode=advisory_policy.render_mode,
-                            risk_policy=binding.get("risk_policy"),
-                            instrument_leverage=binding.get("instrument_leverage"),
-                            router_state=binding.get("router_state"),
-                        )
-                    except (OSError, RuntimeError, ValueError, sqlite3.Error):
-                        sent = {"card_id": event.source_card_id, "status": "NOT_SENT"}
-                    result["multi_horizon_delivery"].append(sent)
-                    if sent["status"] not in {"SENT", "ALREADY_SENT"}:
-                        break
-            else:
-                hz_suppressed_reasons = {
-                    "ADVISORY_ELIGIBILITY_VETOED", "EVENT_STALE", "DELIVERY_AUTHORITY_CHANGED",
-                    "SOURCE_BINDING", "ASSESSMENT_UNVERIFIED",
-                }
-                hz_receipt_by_card = {}
-                for receipt in native_receipts:
-                    adv_obj = receipt.get("advisory")
-                    cid = adv_obj.get("source_card_id") if isinstance(adv_obj, dict) else None
-                    if cid is None:
-                        ev_obj = by_event_id.get(receipt.get("event_id"))
-                        cid = ev_obj.source_card_id if ev_obj is not None else None
-                    if cid in horizon_contexts:
-                        existing = hz_receipt_by_card.get(cid)
-                        if existing is None or (receipt.get("card_a_delivery_ready") and not existing.get("card_a_delivery_ready")):
-                            hz_receipt_by_card[cid] = receipt
-                for cid, binding in horizon_contexts.items():
-                    event = by_horizon_card_event.get(cid)
-                    if event is None or cid not in horizon_cards:
-                        continue
-                    receipt = hz_receipt_by_card.get(cid)
-                    if (isinstance(receipt, dict) and not receipt.get("card_a_delivery_ready")
-                            and receipt.get("reason") in hz_suppressed_reasons):
-                        continue
-                    card, context = horizon_cards[cid]
-                    advisory_obj, _, delivery_label, advisory_note = _resolve_v4_advisory_state(
-                        card=card,
-                        ctx=context,
-                        receipt=receipt,
-                        raw_event=event,
-                        by_event_id=by_event_id,
-                        advisory_policy=advisory_policy,
-                        event_policy_enabled=event_policy.enabled,
-                        candidate_events=result.get("candidate_events"),
-                        advisory_error=result.get("event_advisory_error"),
-                        candidate_events_error=result.get("candidate_events_error"),
-                    )
-                    try:
-                        sent = sender.send_horizon_advisory(
-                            event, card, context, advisory_obj,
-                            metadata=binding["advisory_metadata"], owner_policy=binding["authoritative_policy"],
-                            sizing=binding["binding_sizing"], expected_receive_id=initial.approved_destination,
-                            expected_config_sha256=initial.feishu_config_sha256,
-                            authorized=lambda: approve_delivery() == initial and read_s9_product_activation(state_dir) is None,
-                            clock_ms=lambda: int(now_fn().timestamp() * 1000),
-                            deadline_ms=min(card["episode"]["expires_at_ms"],
-                                            utc_milliseconds(event.tick_utc) + advisory_policy.max_event_age_seconds * 1000),
-                            render_mode=advisory_policy.render_mode,
-                            delivery_label=delivery_label,
-                            advisory_note=advisory_note,
-                            risk_policy=binding.get("risk_policy"),
-                            instrument_leverage=binding.get("instrument_leverage"),
-                            router_state=binding.get("router_state"),
-                        )
-                    except (OSError, RuntimeError, ValueError, sqlite3.Error):
-                        sent = {"card_id": event.source_card_id, "status": "NOT_SENT"}
-                    result["multi_horizon_delivery"].append(sent)
-                    if sent["status"] not in {"SENT", "ALREADY_SENT"}:
-                        break
-        if unified_mode and summary and not field:
-            # Isolated aggregate 4H ALL-SYMBOL summary: never suppresses independent candidate or critical alerts.
-            from quant_agent_bridge.context_reader import read_card_context
-            from quant_agent_bridge.market_summary_view import (
-                SUMMARY_MAX_AGE_MS,
-                build_market_summary_view,
-                extract_causal_4h_change_from_bars,
-            )
-
-            try:
-                contexts_by_symbol = {
-                    card["symbol"]: read_card_context(root, card, card_lane="GENUINE", symbols=universe)
-                    for card in cards
-                }
-                causal_4h_changes = {}
-                if (state_dir / "market_evidence.sqlite").exists():
-                    summary_adapter = CausalAdapter(state_dir / "market_evidence.sqlite")
-                    for card in cards:
-                        sym = card["symbol"]
-                        rcpt = card.get("evaluation_receipt") or {}
-                        try:
-                            market = summary_adapter.read(sym, scan=scan["scan"])
-                            if (market.source.get("source_publication_sha256") != rcpt.get("source_publication_sha256")
-                                    or market.cutoff_ms != rcpt.get("bar_cutoff_venue_ms")):
-                                continue
-                            bars_4h = market.bars.get("4h", ())
-                            ch = extract_causal_4h_change_from_bars(
-                                bars_4h,
-                                bar_cutoff_ms=rcpt.get("bar_cutoff_venue_ms"),
-                                as_of_ms=rcpt.get("source_published_venue_ms"),
-                                source_publication_sha256=rcpt.get("source_publication_sha256"),
-                            )
-                            if ch is not None:
-                                causal_4h_changes[sym] = ch
-                        except (OSError, DecisionError, ValueError, sqlite3.Error):
-                            pass
-                hz_assessment = (result.get("multi_horizon_advisory") or {}).get("horizon_assessment")
-                summary_view = build_market_summary_view(
-                    configured_symbols=universe,
-                    tick_ms=tick,
-                    now_ms=int(now_fn().timestamp() * 1000),
-                    cards=cards,
-                    contexts_by_symbol=contexts_by_symbol,
-                    symbol_errors=reported_errors,
-                    causal_4h_change_by_symbol=causal_4h_changes,
-                    horizon_assessment=hz_assessment,
-                    expected_publication_sha256=(source["publication_sha256"] if source is not None else None),
-                    config_sha256=initial.config_sha256,
-                )
-                if not summary_view.deliverable_publication_ready:
-                    result["market_summary_delivery"] = {
-                        "status": "SKIPPED_NO_VALID_PUBLICATION",
-                        "valid_fact_count": summary_view.valid_fact_count,
-                    }
-                else:
-                    summary_sender = _radar_feishu_sender(
-                        state_dir,
-                        expected_config_sha256=initial.config_sha256,
-                        approved_destination=initial.approved_destination,
-                        expected_uid=uid,
-                    )
-                    result["market_summary_delivery"] = summary_sender.send_market_summary(
-                        summary_view,
-                        config_identity_sha256=initial.config_sha256,
-                        expected_receive_id=initial.approved_destination,
-                        expected_config_sha256=initial.feishu_config_sha256,
-                        authorized=lambda: approve_delivery() == initial,
-                        clock_ms=lambda: int(now_fn().timestamp() * 1000),
-                        deadline_ms=tick + SUMMARY_MAX_AGE_MS,
-                    )
-            except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
-                result["market_summary_error"] = getattr(exc, "code", type(exc).__name__)
+        _deliver_v2_outputs(
+            result, state_dir=state_dir, root=root, ledger=ledger, selection=selection,
+            initial=initial, approve_delivery=approve_delivery, call=call, unified_mode=unified_mode,
+            now_fn=now_fn, uid=uid, tick=tick, universe=universe, events=events, advisory_policy=advisory_policy,
+            cards=cards, field=field, summary=summary, scan=scan, source=source, reported_errors=reported_errors,
+        )
         result["decision"] = ("SELECTED" if (selection or result.get("market_summary_delivery") or result.get("unified_opportunity_delivery")) else "SUPPRESSED_UNCHANGED" if plan["facts"]
                               else "SUPPRESSED_NO_QUALIFIED_DATA")
         return result
@@ -2185,14 +998,9 @@ def _build_parser() -> argparse.ArgumentParser:
 def _delivery_failed(result):
     summary = result.get("market_summary_delivery")
     delivered_or_skipped = {"SENT", "ALREADY_SENT", "SKIPPED"}
-    return ("event_advisory_error" in result or "multi_horizon_advisory_error" in result
-            or bool(result.get("market_summary_error"))
+    return (bool(result.get("market_summary_error"))
             or any(entry["state"] in {"UNKNOWN_DELIVERY", "FAILED", "APPROVAL_CHANGED"}
                    for entry in result.get("delivery", []))
-            or any(entry.get("delivery_status") != "SENT"
-                   for entry in result.get("event_advisory_delivery", []))
-            or any(entry.get("status") not in {"SENT", "ALREADY_SENT"}
-                   for entry in result.get("multi_horizon_delivery", []))
             or any(entry.get("status") not in delivered_or_skipped
                    for entry in result.get("unified_opportunity_delivery", []))
             or (summary is not None and summary.get("status") not in

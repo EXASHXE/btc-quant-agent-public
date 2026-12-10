@@ -108,7 +108,7 @@ def test_multiframe_projection_rejects_swapped_frame_and_unclosed_bar(tmp_path):
 def test_snapshot_cache_refresh_revision_ttl_and_failed_load():
     import pytest
 
-    from quant_agent_bridge.client05_interaction import MarketSnapshotCache
+    from quant_agent_bridge.market_capture import MarketSnapshotCache
 
     revision = [1]
     clock = [0]
@@ -138,7 +138,7 @@ def test_snapshot_cache_refresh_revision_ttl_and_failed_load():
 
 
 def test_snapshot_cache_never_reuses_unstable_revision():
-    from quant_agent_bridge.client05_interaction import MarketSnapshotCache
+    from quant_agent_bridge.market_capture import MarketSnapshotCache
 
     rev = [1]
     calls = []

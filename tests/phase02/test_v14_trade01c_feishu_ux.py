@@ -28,12 +28,6 @@ from quant_agent_bridge.feishu_sender import FeishuSender
 from quant_agent_bridge.hermes_adapter import (
     HOME_CHAT,
     FeishuOrigin,
-    build_offline_order_plan,
-    derive_trade_journal_link_id,
-    draft_trade_intent,
-    link_execution_result_to_journal,
-    parse_nl_trade_request,
-    query_trade_status,
 )
 from quant_agent_bridge.manual_journal import ManualTradeJournal
 from quant_agent_bridge.opportunity_watchlist import WATCHLIST_DB, OpportunityWatchlist
@@ -57,6 +51,14 @@ from quant_agent_bridge.trade_cards import (
     render_position_card,
     render_trade_confirmation_card,
     with_opportunity_trade_buttons,
+)
+from quant_agent_bridge.trade_drafting import (
+    build_offline_order_plan,
+    derive_trade_journal_link_id,
+    draft_trade_intent,
+    link_execution_result_to_journal,
+    parse_nl_trade_request,
+    query_trade_status,
 )
 from quant_agent_bridge.trade_memory import TRADE_MEMORY_DB, TradeMemory
 from quant_core.collector import GENUINE

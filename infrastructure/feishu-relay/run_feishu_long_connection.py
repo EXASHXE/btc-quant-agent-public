@@ -26,11 +26,8 @@ from quant_agent_bridge.feishu_interaction import (
     FeishuEnvironmentRouter,
     FeishuInteraction,
 )
-from quant_agent_bridge.feishu_sender import build_feishu_patch_transport
 from quant_agent_bridge.hermes_adapter import OPEN_ID, paired_senders
-from quant_agent_bridge.hermes_runs_client import hermes_v3_backend
 from quant_agent_bridge.manual_journal import JOURNAL_DB_NAME
-from quant_agent_bridge.market_summary_view import SUMMARY_MAX_AGE_MS
 from quant_agent_bridge.opportunity_watchlist import WATCHLIST_DB
 from quant_agent_bridge.publication_manifest import MANIFEST_DB_NAME
 from quant_agent_bridge.read_projection import PrivateReadProjectionV1
@@ -53,19 +50,21 @@ LOG = logging.getLogger("quant.feishu.relay")
 class ReadOnlyMarketFacade:
     """Expose only immutable market-card reads while keeping all sandbox writes local."""
 
-    __slots__ = ("_source", "public_history_path", "publication_manifest_path", "state")
+    __slots__ = ("_source", "_source_state", "public_history_path", "publication_manifest_path", "state")
 
     def __init__(self, source, sandbox_state: Path):
         self._source = source
         self.state = sandbox_state
-        self.public_history_path = source.state / "public_history_4h.json"
+        source_state = getattr(source, "state", None)
+        self._source_state = Path(source_state) if source_state is not None else None
+        self.public_history_path = self._source_state / "public_history_4h.json" if self._source_state else None
         self.publication_manifest_path = sandbox_state / MANIFEST_DB_NAME
 
     def public_snapshot_revision(self):
         """Cheap change detector for the staged, immutable public market source."""
-        if getattr(self._source, "s9_gate", None) is not None:
+        if self._source_state is None or getattr(self._source, "s9_gate", None) is not None:
             return None
-        root = self._source.state
+        root = self._source_state
         context = root / "radar-v2" / "card-context"
         try:
             # Writable SQLite journals imply this is not a sealed snapshot.
@@ -287,42 +286,13 @@ def _build_sandbox_gateway(env: dict[str, Any], *, credentials_dir: Path, clock:
             max_hermes_session_tokens=32_768,
         )
 
-        def anchor_created(message_id):
-            anchor = canary.anchor()
-            if (anchor is not None and anchor["message_id"] == message_id
-                    and 0 <= clock_ms() - anchor["created_ms"] < SUMMARY_MAX_AGE_MS):
-                return anchor["created_ms"]
-            return None
+        from sandbox_canary import build_sandbox_canary_client_options
 
-        class SandboxCanaryClient(Client05Interaction):
-            def _summary_anchor(self, origin):
-                return (origin.chat_id == env["home_chat_id"]
-                        and origin.sender_open_id == env["recipient_open_id"]
-                        and anchor_created(origin.message_id) is not None)
-
-            def _market_snapshot_current(self, origin, value):
-                capture = self._capture_market()
-                return (canary.ready(capture, clock_ms()) and canary.matches_publication(capture)
-                        and super()._market_snapshot_current(origin, value))
-
-        patch = build_feishu_patch_transport(clock_ms=clock_ms, original_created_ms_lookup=anchor_created)
-
-        def transport(message_id, card, key, config):
-            if (not canary_worker or not authorized() or key.revision < 2
-                    or anchor_created(message_id) is None or config != canary.load_feishu()):
-                raise BridgeError("SANDBOX_CANARY_PATCH_NOT_AUTHORIZED")
-            return patch(message_id, card, key, config)
-
-        client_type = SandboxCanaryClient
-        options = {
-            "v3_backend": hermes_v3_backend(
-                credentials_dir, advisory["provider"],
-                skill_directory=absolute_path(advisory["skill_directory"]), session_scope=canary.delivery_identity,
-            ),
-            "update_transport": transport, "update_config_path": canary.feishu_path,
-            "update_config_sha256": canary.feishu_sha,
-            "summary_patch_receipts": True,
-        }
+        client_type, options = build_sandbox_canary_client_options(
+            canary, recipient_open_id=env["recipient_open_id"],
+            advisory=advisory, credentials_dir=credentials_dir, clock_ms=clock_ms,
+            authorized=authorized, canary_worker=canary_worker,
+        )
 
     client05 = client_type(
         interaction,

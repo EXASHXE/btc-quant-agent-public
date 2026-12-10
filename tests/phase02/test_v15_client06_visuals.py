@@ -22,8 +22,8 @@ from test_v15_client05_sol import (
     _text,
 )
 
-from quant_agent_bridge.client05_interaction import capture_latest
 from quant_agent_bridge.client06_charts import price_levels, scenario_chart
+from quant_agent_bridge.market_capture import capture_latest
 from quant_agent_bridge.market_summary_view import SUMMARY_CADENCE_MS as FRAME
 from quant_agent_bridge.market_summary_view import project_closed_price_history
 from quant_agent_bridge.v6_cards import (
@@ -187,7 +187,7 @@ def test_capture_only_projects_bound_publication(tmp_path, monkeypatch):
             bars={"4h": _bars(receipt["bar_cutoff_venue_ms"]) if symbol not in ("SOLUSDT", "HYPEUSDT") else ()},
         )
 
-    monkeypatch.setattr("quant_agent_bridge.client05_interaction.CausalAdapter", lambda path: SimpleNamespace(read=read))
+    monkeypatch.setattr("quant_agent_bridge.market_capture.CausalAdapter", lambda path: SimpleNamespace(read=read))
     captured = capture_latest(interaction)
     assert set(captured.history_by_symbol) == {"BTCUSDT"}
     assert captured.history_by_symbol["BTCUSDT"].points[-1][1] == D("43092.80")

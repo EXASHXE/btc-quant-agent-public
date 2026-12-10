@@ -10,10 +10,10 @@ Implements the locked planner surface from TRADE_EXECUTION_CONTRACT.md (§3, §4
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_EVEN, localcontext
-import re
+from decimal import ROUND_DOWN, ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from typing import Any
 
 from .model import digest
@@ -140,14 +140,15 @@ class SymbolTradingRulesV1:
     def __post_init__(self) -> None:
         if not _SYMBOL_RE.fullmatch(self.symbol):
             raise ValueError(f"Invalid symbol: {self.symbol!r}")
-        for attr in ("tick_size", "step_size", "min_qty", "max_qty", "min_notional"):
-            val = parse_decimal(getattr(self, attr), attr)
-            assert val is not None and val > ZERO, f"{attr} must be positive"
-            object.__setattr__(self, attr, val)
-        for attr in ("min_price", "max_price", "taker_fee_rate", "maker_fee_rate"):
-            val = parse_decimal(getattr(self, attr), attr)
-            assert val is not None and val >= ZERO, f"{attr} must be non-negative"
-            object.__setattr__(self, attr, val)
+        positive = ("tick_size", "step_size", "min_qty", "max_qty", "min_notional")
+        nonnegative = ("min_price", "max_price", "taker_fee_rate", "maker_fee_rate")
+        for attrs, allow_zero, description in ((positive, False, "positive"), (nonnegative, True, "non-negative")):
+            for attr in attrs:
+                value = parse_decimal(getattr(self, attr), attr)
+                assert value is not None and (value > ZERO or (allow_zero and value == ZERO)), (
+                    f"{attr} must be {description}"
+                )
+                object.__setattr__(self, attr, value)
         if self.min_qty > self.max_qty:
             raise ValueError("min_qty cannot exceed max_qty")
         if self.max_price > ZERO and self.min_price > self.max_price:

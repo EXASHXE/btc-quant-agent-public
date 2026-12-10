@@ -1758,13 +1758,10 @@ def test_manual_v2_field_flag_refuses_legacy_or_timer_arguments(monkeypatch):
 
 
 @pytest.mark.parametrize(("delivery", "expected_exit"), [
-    ({"multi_horizon_advisory_error": "FAILED"}, 1),
-    ({"multi_horizon_delivery": [{"status": "FAILED"}]}, 1),
     ({"unified_opportunity_delivery": [{"status": "NOT_SENT"}]}, 1),
     ({"market_summary_delivery": {"status": "UNKNOWN_DELIVERY"}}, 1),
     ({"market_summary_error": "SUMMARY_MIXED_PUBLICATION"}, 1),
     ({
-        "multi_horizon_delivery": [{"status": "SENT"}],
         "unified_opportunity_delivery": [{"status": "ALREADY_SENT"}, {"status": "SKIPPED"}],
         "market_summary_delivery": {"status": "SKIPPED_NO_VALID_PUBLICATION"},
     }, 0),

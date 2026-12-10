@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
-from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
 import re
 import sqlite3
 import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable
+
+from quant_transport.http_entity import strict_json_loads
+from quant_transport.sqlite_util import open_readonly_sqlite
 
 MINUTE_MS = 60_000
 FIVE_MINUTES_MS = 5 * MINUTE_MS
@@ -115,12 +118,7 @@ def _default_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
 
 @contextmanager
 def _readonly_sqlite(path: Path, expected_app_id: int, label: str):
-    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
-    db.row_factory = sqlite3.Row
-    try:
-        db.execute("PRAGMA query_only=ON")
-        db.execute("PRAGMA trusted_schema=OFF")
-        db.execute("BEGIN")
+    with open_readonly_sqlite(path.resolve(), timeout=1, row_factory=sqlite3.Row, begin=True) as db:
         app_id = db.execute("PRAGMA application_id").fetchone()[0]
         user_ver = db.execute("PRAGMA user_version").fetchone()[0]
         if app_id != expected_app_id or user_ver != 1:
@@ -129,8 +127,6 @@ def _readonly_sqlite(path: Path, expected_app_id: int, label: str):
                 f"user_version={user_ver}"
             )
         yield db
-    finally:
-        db.close()
 
 
 def _check_sidecars(db_path: Path) -> list[str]:
@@ -345,7 +341,7 @@ def _check_personal_config(
 
 def _ledger_get(db: sqlite3.Connection, key: str, default=None):
     row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-    return json.loads(row[0]) if row else default
+    return strict_json_loads(row[0]) if row else default
 
 
 def _ledger_window(db: sqlite3.Connection, boot: str, wall_ms: int, mono_ms: int, window_ms: int, *, after: int = 0):
@@ -524,7 +520,7 @@ def _check_budget_and_headroom(
                 if recent is not None:
                     errors.append(f"ARCHIVED_RATE_WINDOW_ACTIVE in {archived.name}")
                 for key, value in adb.execute("SELECT key, value FROM settings WHERE key GLOB 'header_[0-9]*'"):
-                    _, _, h_boot, h_wall, h_mono = json.loads(value)
+                    _, _, h_boot, h_wall, h_mono = strict_json_loads(value)
                     age = mono_ms - h_mono if h_boot == boot else wall_ms - h_wall
                     if age < int(key.removeprefix("header_")):
                         errors.append(f"ARCHIVED_RATE_WINDOW_ACTIVE ({key}) in {archived.name}")
@@ -623,7 +619,7 @@ def _check_layer1_scope(
         errors.append(f"quant doctor exited {doctor_proc.returncode}: {doctor_proc.stderr.strip()}")
     else:
         try:
-            doctor_data = json.loads(doctor_proc.stdout)
+            doctor_data = strict_json_loads(doctor_proc.stdout)
             if doctor_data.get("mode") != "OFFLINE":
                 errors.append(f"quant doctor unexpected mode: {doctor_data.get('mode')!r}")
             if doctor_data.get("unsigned_get_routes") != len(LAYER1_UNSIGNED_GET_ROUTES):
@@ -646,7 +642,7 @@ def _check_layer1_scope(
         errors.append(f"quant scan rehearsal exited {rehearsal_proc.returncode}: {rehearsal_proc.stderr.strip()}")
     else:
         try:
-            rehearsal = json.loads(rehearsal_proc.stdout)
+            rehearsal = strict_json_loads(rehearsal_proc.stdout)
             rehearsal_routes = list(rehearsal.get("routes") or [])
             if rehearsal.get("mode") != "OFFLINE_REHEARSAL":
                 errors.append(f"Unexpected rehearsal mode: {rehearsal.get('mode')!r}")
@@ -703,7 +699,7 @@ def _runtime_manifest_pin(path: Path, expected_version: str, uid: int) -> str | 
     for name, stem in sorted(names.items()):
         wheel = wheels[name]
         if not isinstance(wheel, dict):
-            raise ValueError("invalid wheel record in release manifest")  # noqa: TRY004
+            raise ValueError("invalid wheel record in release manifest")
         wheel_hash = wheel.get("sha256")
         record_hash = wheel.get("zip_record_sha256")
         if not all(isinstance(pin, str) and SHA256_RE.fullmatch(pin) for pin in (wheel_hash, record_hash)):
@@ -764,9 +760,9 @@ def _check_cli_versions(
         errors.append(f"venv version probe failed ({proc.returncode}): {proc.stderr.strip()}")
     else:
         try:
-            payload = json.loads(proc.stdout)
+            payload = strict_json_loads(proc.stdout)
             if not isinstance(payload, dict) or not isinstance(payload.get("distributions"), dict):
-                raise ValueError("missing distribution version map")  # noqa: TRY004
+                raise ValueError("missing distribution version map")
             versions = payload.get("distributions") or {}
             bridge_ver = payload.get("bridge_version")
             runtime_ver = payload.get("runtime_version")
