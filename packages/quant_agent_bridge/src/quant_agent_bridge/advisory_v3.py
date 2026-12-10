@@ -411,11 +411,17 @@ def verify(reply, bundle, *, model, maximum, now_ms):
     summary, total = limits(body)
     texts = []
     used = set()
+    omitted_refs = set()
+    omitted_claims = []
+    # MARKET is a read-only interpretation. An unusable optional claim must
+    # not hide an otherwise valid review. Core claims and bindings stay strict.
+    optional_fields = {"contradictory_evidence", "conditional_scenarios", "watch_conditions"} if body["scope"] == "MARKET" else set()
     for field in CLAIMS:
         claims = [result[field]] if field == "thesis" else result[field]
         _require(type(claims) is list and len(claims) <= 4, "CLAIMS")
         if field in {"supporting_evidence", "limitations", "conditional_scenarios"}:
             _require(bool(claims), "CLAIMS_REQUIRED")
+        accepted = []
         for claim in claims:
             _require(type(claim) is dict and set(claim) == {"text", "refs"}, "CLAIM_SCHEMA")
             text, refs = claim["text"], claim["refs"]
@@ -429,22 +435,34 @@ def verify(reply, bundle, *, model, maximum, now_ms):
                 r"(?<!持续)(?<!等待)(?<!过去)(?<!未来)(?<!最近)(?<!连续)"
                 r"(?:四小时|一小时|十五分钟|五分钟)(?![后前内外之以]|左右|以上|以下|期间)",
                 "", nonnumeric)
-            _require(not re.search(r"[0-9]", nonnumeric) and not re.search(r"[%％]", norm)
+            safe_text = (not re.search(r"[0-9]", nonnumeric) and not re.search(r"[%％]", norm)
                      and not _NUMERIC_FACT_RE.search(nonnumeric)
                      and not any(regex.search(norm) for regex in (_COMMAND_RE, _OVERRIDE_VETO_RE,
                          _FABRICATED_PROB_RE, _QUALIFICATION_PROMOTION_RE, _SECRET_MARKER))
-                     and ((body["core_status"] == "EXECUTABLE" and body["scope"] != "MARKET") or not _positive_status_promotion(norm)), "UNSAFE_TEXT")
+                     and ((body["core_status"] == "EXECUTABLE" and body["scope"] != "MARKET") or not _positive_status_promotion(norm)))
             _require(type(refs) is list and 1 <= len(refs) <= 5
                      and all(type(r) is str and r in body["evidence"] for r in refs)
                      and len(set(refs)) == len(refs), "EVIDENCE_REF")
             classes = {body["evidence"][r][0] for r in refs}
+            if not safe_text and field in optional_fields:
+                omitted_claims.append({"field": field, "reason": "UNSAFE_TEXT"})
+                omitted_refs.update(refs)
+                continue
+            _require(safe_text, "UNSAFE_TEXT")
             if field in {"thesis", "supporting_evidence", "contradictory_evidence"}:
                 _require(bool(classes & {"DIRECT", "CERTIFIED_DERIVED", "PROXY"}), "NO_OBSERVATION")
+            accepted.append(claim)
             used.update(refs)
             texts.append(text)
+        if field in optional_fields:
+            result[field] = accepted
     refs = result["numeric_refs"]
-    _require(type(refs) is list and all(type(r) is str and r in body["numeric_dictionary"] and r in used for r in refs)
+    _require(type(refs) is list and all(type(r) is str and r in body["numeric_dictionary"] and r in used | omitted_refs for r in refs)
              and len(set(refs)) == len(refs), "NUMERIC_REF")
+    refs = [r for r in refs if r in used]
+    result["numeric_refs"] = refs
+    if omitted_claims:
+        result["omitted_claims"] = omitted_claims
     rendered_numbers = [body["numeric_dictionary"][r] for r in refs]
     _require(sum(map(len, texts)) + sum(map(len, rendered_numbers)) <= total, "VISIBLE_LIMIT")
     _require(type(now_ms) is int and now_ms >= body["as_of_ms"], "CLOCK")
@@ -468,6 +486,8 @@ def review_lines(result):
                                 ("watch_conditions", "观察条件"), ("limitations", "局限"))
              if result[key]]
     parts += [r + "=" + v for r, v in result["numbers"].items()]
+    if result.get("omitted_claims"):
+        parts.append("部分附加情景或观点未通过校验，已省略；当前状态以核心规则为准。")
     return result["thesis"]["text"], contrary, result["verified_ms"], "；".join(parts)
 
 def candidate_compat(result, event, account):

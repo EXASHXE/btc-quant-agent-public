@@ -842,3 +842,16 @@ def test_capture_latest_reads_the_facade_injected_workspace_history(tmp_path, mo
     assert {path for path, _frame in observed} == {history_path}
     assert {frame for _path, frame in observed} == {"4h", "1h", "15m"}
     assert captured.view.source_publication_sha256 == card["evaluation_receipt"]["source_publication_sha256"]
+
+def test_market_optional_claim_failure_does_not_discard_valid_review():
+    c = capture()
+    b = v3.build_bundle(c, scope="MARKET", snapshot_id=overview_binding(c.view), tier="FAST")
+    r = response(b.body)
+    r["conditional_scenarios"][0]["text"] = "若趋势对齐，方可能转为可执行。"
+    verified = v3.verify(reply_for(b.body, r, "fixture-v1"), b,
+                         model="fixture-v1", maximum=512, now_ms=NOW)
+    assert verified["thesis"] == r["thesis"]
+    assert verified["supporting_evidence"] == r["supporting_evidence"]
+    assert verified["conditional_scenarios"] == []
+    assert verified["omitted_claims"] == [{"field": "conditional_scenarios", "reason": "UNSAFE_TEXT"}]
+    assert "已省略" in v3.review_lines(verified)[3]
