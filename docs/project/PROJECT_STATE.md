@@ -1,6 +1,6 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-10 (UTC+08), 23:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
+**Status date:** 2026-12-11 (UTC+08), 01:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
 
 ## 1. Product and production baseline
 
@@ -137,7 +137,11 @@ The installed v1.3.0-runtime-c53acbf is the production-compatible composite (sou
 
 ### Global Refactoring R3 Core Edition planning checkpoint — 2026-12-10
 
-The Global Refactoring R3 Core Edition supersedes the R2.2 planning checkpoint. Local AGY Neon planning completed two runs with executed model gemini-4-neon-xhigh. The upgraded architecture blueprint and two execution prompts verified against 3/3 sealed checksums. Stage A covers W0–W2; Stage B resumes from Stage A for W3–W5. The dedicated worktree is clean at c53acbf, with no implementation commit or separate execution run verified. This is planning delivery, not code acceptance or deployment.
+The Global Refactoring R3 Core Edition supersedes R2.2. The Neon planning blueprint and two execution prompts verified against 3/3 sealed checksums on c53acbf.
+
+Stage A W1 5d575e6 and W2 78a567d are verified commits. T3 records Codex Sol completing W2; the Worker reported 628 offline passes, four pin/isolation checks and zero new package diagnostics. Sol Stage A technical review QA-R3-CORE-STAGE-A-REVIEW-20261211 independently checked Git, LOC and dependency SCCs, finding source reductions from 104,031 to 96,201 lines (including research) and SCCs from five to two. Its recommendation to proceed is not final cross-family QA. Open checks include stale release references, coverage after test retirement, golden card behavior on the final candidate, and reviewer assignment based on actual implementation family.
+
+Stage B is running in T3 with Codex Sol requested. W3 aebac6a is verified on the refactor branch; the Worker reported 473 passing offline tests, zero AST import cycles and 12 golden card variants matching, including callback payloads. The worktree has in-progress changes after W3. W4 release and trade boundaries, W5 integrated regression and independent exact-head QA are pending. Main remains c53acbf; no deployment or production G-H5 qualification.
 
 The Owner's scope upgrade calls for retiring superseded generations, redesigning surviving non-strategy components and retaining TRADE-01 offline drafting, planning, confirmation cards and reconciliation. TRADE remains disabled. Preserve the V6.11 card contract, RuntimePaths, reinstallability, lineage, Radar freshness, Frozen B2 and research interfaces. The blueprint estimates non-research source and infrastructure at 84,712 to about 65,700 lines on its narrower counting scope; this is an estimate, not a quota or measured reduction. Independent exact-head QA remains required; native production G-H5 and automatic original-card writeback are not accepted by the plan.
 
