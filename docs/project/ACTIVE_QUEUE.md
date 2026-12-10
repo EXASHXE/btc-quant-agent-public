@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-11 (UTC+08), 01:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-11 (UTC+08), 03:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
@@ -42,7 +42,7 @@ T3 list directly confirms original DATA-01/02 launches FAILED and replacement in
 | Lane | Current state | Next valid action |
 |---|---|---|
 | Runtime environment closeout | Neon ACCEPTED_LIVE on c53acbf scope: standard paths, data-preserving reinstall, lineage, natural Radar publication and scoped read-only Layer 2 rebinding. | Closed within receipt scope; retain rollback and provenance. Installed composite is not full main. |
-| Global Refactoring R3 Core Edition | Stage A delivered 78a567d; Stage B W3 aebac6a committed, W4 in progress. Sol Stage A audit recommends proceeding, not final QA. | Close release references and confirm retained business coverage, single-HEAD bundle and full offline regression. Route independent QA by actual executor family; qualify production G-H5 separately. |
+| Global Refactoring R3 Core Edition | W4 7e5bdae and W5 a7c6e66 committed; clean local candidate with 61/61 sealed evidence. Delivery is not independent acceptance. | Resolve the Track C timing-gate interpretation and obtain Neon exact-head QA of retained behavior, release/reinstall and TRADE-01 offline scope. Production G-H5 qualification remains separate. |
 | Existing trial evidence review | Read-only diagnosis and append-only clarification can proceed independently. | Keep Trial #33/#34 results intact. Defer new strategy code on shared interfaces and new trials until interfaces are stable and separately authorized. |
 
 ## P2 — Separately gated research progression

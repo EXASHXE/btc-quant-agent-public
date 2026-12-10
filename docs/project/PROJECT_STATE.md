@@ -1,6 +1,6 @@
 # QUANT — Project State
 
-**Status date:** 2026-12-11 (UTC+08), 01:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
+**Status date:** 2026-12-11 (UTC+08), 03:00 scheduled reconciliation. **Authority:** detailed evidence-backed project status. See CURRENT_CONTEXT and ACTIVE_QUEUE for the current snapshot and queue.
 
 ## 1. Product and production baseline
 
@@ -141,7 +141,9 @@ The Global Refactoring R3 Core Edition supersedes R2.2. The Neon planning bluepr
 
 Stage A W1 5d575e6 and W2 78a567d are verified commits. T3 records Codex Sol completing W2; the Worker reported 628 offline passes, four pin/isolation checks and zero new package diagnostics. Sol Stage A technical review QA-R3-CORE-STAGE-A-REVIEW-20261211 independently checked Git, LOC and dependency SCCs, finding source reductions from 104,031 to 96,201 lines (including research) and SCCs from five to two. Its recommendation to proceed is not final cross-family QA. Open checks include stale release references, coverage after test retirement, golden card behavior on the final candidate, and reviewer assignment based on actual implementation family.
 
-Stage B is running in T3 with Codex Sol requested. W3 aebac6a is verified on the refactor branch; the Worker reported 473 passing offline tests, zero AST import cycles and 12 golden card variants matching, including callback payloads. The worktree has in-progress changes after W3. W4 release and trade boundaries, W5 integrated regression and independent exact-head QA are pending. Main remains c53acbf; no deployment or production G-H5 qualification.
+Stage B Codex Sol committed W3 aebac6a, W4 7e5bdae and W5 a7c6e66 before the T3 run stopped during closeout. At the Owner's request Sol WEB finished the missing test supplements and evidence seal without changing source. The clean candidate and 61/61 checksums were directly verified. The handoff records 1,778 unique offline passes, zero functional failures, zero AST cycles, unchanged V6.11 golden payloads, 13/13 pinned files and no research source changes. Reported source LOC fell from 104,031 to 93,699, a 10,332-line reduction on the same counting scope.
+
+The required Track C internal timing assertion passed, but the full-command 10-second gate did not. The baseline also exceeded the full-command threshold; this is not evidence of an introduced computation regression or a gate waiver. Final Neon independent exact-head QA remains open. Engineering main remains c53acbf; no merge, deployment, native production publication, or automatic production original-card PATCH is established by this delivery.
 
 The Owner's scope upgrade calls for retiring superseded generations, redesigning surviving non-strategy components and retaining TRADE-01 offline drafting, planning, confirmation cards and reconciliation. TRADE remains disabled. Preserve the V6.11 card contract, RuntimePaths, reinstallability, lineage, Radar freshness, Frozen B2 and research interfaces. The blueprint estimates non-research source and infrastructure at 84,712 to about 65,700 lines on its narrower counting scope; this is an estimate, not a quota or measured reduction. Independent exact-head QA remains required; native production G-H5 and automatic original-card writeback are not accepted by the plan.
 

@@ -330,3 +330,7 @@ Owner scope direction retained the TRADE-01 offline scaffold and prioritized leg
 ## 2026-12-11 — R3 Stage A delivery and Stage B progress
 
 Codex Sol delivered W2 78a567d; Sol technical review recommended proceeding without claiming final independent QA. Stage B committed W3 aebac6a, with Worker-reported gate and golden parity. W4/W5 and cross-family acceptance remain open; no production or strategy change.
+
+## 2026-12-11 — R3 Core exact-head delivery with open gate
+
+W4 and W5 were committed before the T3 run stopped. Owner-directed Sol WEB closeout supplied the missing tests and sealed the candidate a7c6e66. The 61-file seal verified; the full-command Track C timing gate and Neon exact-head QA remain open. No code promotion, deployment or research change.
