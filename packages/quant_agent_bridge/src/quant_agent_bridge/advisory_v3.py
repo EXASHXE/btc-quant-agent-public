@@ -402,6 +402,10 @@ def verify(reply, bundle, *, model, maximum, now_ms):
     _require(measured["envelope_output_tokens"] <= JSON_ENVELOPE_LIMITS[body["tier"]],
              "JSON_ENVELOPE_TOKEN_LIMIT")
     result = parse_strict_json(reply.output)
+    # Scope is deterministic request metadata, not a model-authored claim.
+    # Recover only an omitted scope; mismatched scope or other bindings still fail.
+    if type(result) is dict and "scope" not in result:
+        result["scope"] = body["scope"]
     _require(type(result) is dict and set(result) == {"schema", *BINDINGS, *CLAIMS, "numeric_refs"}
              and result["schema"] == RESPONSE and all(result[k] == body[k] for k in BINDINGS), "BINDING")
     summary, total = limits(body)
@@ -420,8 +424,11 @@ def verify(reply, bundle, *, model, maximum, now_ms):
             norm = normalize("NFKC", text)
             nonnumeric = re.sub(r"(?i)(?<![A-Za-z0-9])(?:1D|4H|1H|15m|5m)(?![A-Za-z0-9])", "", norm)
             nonnumeric = _strip_cited_evidence_codes(nonnumeric, refs, body["evidence"])
+            # Chinese names of configured chart timeframes are labels, not numerical market facts.
+            nonnumeric = re.sub(r"(?:四小时|一小时|十五分钟|五分钟)(?=结构|趋势|周期|级别|线|均线)",
+                                "", nonnumeric)
             _require(not re.search(r"[0-9]", nonnumeric) and not re.search(r"[%％]", norm)
-                     and not _NUMERIC_FACT_RE.search(norm)
+                     and not _NUMERIC_FACT_RE.search(nonnumeric)
                      and not any(regex.search(norm) for regex in (_COMMAND_RE, _OVERRIDE_VETO_RE,
                          _FABRICATED_PROB_RE, _QUALIFICATION_PROMOTION_RE, _SECRET_MARKER))
                      and ((body["core_status"] == "EXECUTABLE" and body["scope"] != "MARKET") or not _positive_status_promotion(norm)), "UNSAFE_TEXT")

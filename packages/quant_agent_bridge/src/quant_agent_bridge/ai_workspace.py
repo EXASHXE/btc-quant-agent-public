@@ -443,7 +443,8 @@ class ReviewLedger:
                                  AND NOT EXISTS (SELECT 1 FROM workspace_reviews_v1 WHERE state='RUNNING')
                                  ORDER BY created_ms, request_id LIMIT 1""").fetchone()
 
-    def execute(self, row, *, model, tier, prompt, backend, verify, authorized, current, tier_limits=None):
+    def execute(self, row, *, model, tier, prompt, backend, verify, authorized, current, tier_limits=None,
+                deliver_failure=False):
         now = self.clock_ms()
         if not authorized() or not current():
             self.skip(row, "STALE")
@@ -539,7 +540,8 @@ class ReviewLedger:
         }
         system_job = json.loads(row["origin"]).get("principal_type") == "SYSTEM"
         delivery = "NOT_REQUIRED" if system_job and state == "VERIFIED" else (
-            "READY" if state == "VERIFIED" else "NOT_ATTEMPTED")
+            "READY" if state == "VERIFIED" or (deliver_failure and not system_job and state == "FAILED")
+            else "NOT_ATTEMPTED")
         with self._write() as db:
             db.execute("""UPDATE workspace_reviews_v1 SET state=?, invocation=?, reason=?, verified_ms=?,
                           result=?, metrics=?, delivery=? WHERE request_id=? AND state='RUNNING'""",

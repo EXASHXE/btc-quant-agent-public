@@ -44,7 +44,7 @@ STATES = {
 AI_LABELS = {
     "NO_EVENT": "无绑定研判事件", "UNKNOWN": "状态待核实 · 无已核验回执", "UNAVAILABLE": "暂不可用",
     "DISABLED": "未启用", "AVAILABLE": "通过前置检查", "INELIGIBLE": "当前条件不符",
-    "QUEUED": "排队中", "RUNNING": "研判中", "EXPIRED": "请求已到期 · 请刷新",
+    "READY": "待研判", "QUEUED": "排队中", "RUNNING": "研判中", "EXPIRED": "请求已到期 · 请刷新",
     "LEGACY": "历史请求缺少消息回执", "PENDING": "研判中", "POLICY_SKIP": "策略跳过", "FAILED": "研判失败 · 可刷新行情",
     "COMPLETE": "已完成 · 已核验", "VERIFIED": "已完成 · 已核验", "HISTORICAL": "历史研判", "STALE": "结果已过期",
     "INVOCATION_UNKNOWN": "调用结果未知", "DELIVERY_PENDING": "回写待发送", "DELIVERED": "原卡已更新",
@@ -395,6 +395,21 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
     deterministic = _t(view.deterministic_summary or "当前没有可用的确定性市场综述。")
     body.append(v6.caption(deterministic))
 
+    if sandbox_canary:
+        # Keep the AI result in the same visible location before and after PATCH.
+        state = "UNAVAILABLE" if simulation else ("READY" if ai_state == "UNKNOWN" else ai_state)
+        body.append(v6.section("AI 市场研判", "ai"))
+        body.append(_ai(state, thesis=review[0] if review else None,
+                        contrary=review[1] if review else None, title="市场速评",
+                        lines=_review_stamp(review)))
+        if state == "READY" and action:
+            body.append(ui.caption("点击速评后，结果自动回写至此处。"))
+            body.append(_actions(_button("AI 速评", action("market_ai"), primary=True, disabled=simulation)))
+        elif state == "FAILED":
+            body.append(ui.caption("本次研判未通过校验，请使用新的行情卡片重试。"))
+        if review and len(review) > 3 and review[3]:
+            body.append(v6.panel("完整AI研判", "market_ai_details", ui.caption(_t(review[3])), icon="ai"))
+
     extended = len(symbols) > 5
     if extended:
         body.append(ui.caption(ui.colored("币种 / 状态 · 现价 / 费率", "secondary")))
@@ -452,10 +467,7 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
             f"{_state(state)} · {_t('、'.join(names))}" for state, names in uncovered.items()
         )))
 
-    if action and sandbox_canary:
-        if ai_state != "COMPLETE":
-            body.append(_actions(_button("AI 速评", action("market_ai"), primary=True, disabled=simulation)))
-    elif action:
+    if action and not sandbox_canary:
         body.append(_actions(
             _select([(s, s.removesuffix("USDT")) for s in symbols], selected, action("select"),
                     disabled=simulation),
@@ -473,7 +485,7 @@ def render_overview(view, *, action=None, selected=None, ai_state="UNKNOWN", rev
             body.append(_actions(*modules, weights=tuple(1 for _ in modules)))
         body.append(_actions(*secondary_btns))
 
-    if action or review or ai_state != "UNKNOWN":
+    if not sandbox_canary and (action or review or ai_state != "UNKNOWN"):
         ai_state = "UNAVAILABLE" if simulation else ai_state
         body.append(_ai(ai_state, thesis=review[0] if review else None,
                         contrary=review[1] if review else None, title="手动 AI 速评",

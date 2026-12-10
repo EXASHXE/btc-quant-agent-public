@@ -666,8 +666,9 @@ class Client05Interaction:
         try:
             origin = FeishuOrigin(**json.loads(row["origin"]))
             value = json.loads(row["action"])
-            result = json.loads(row["result"])
-            if result.get("schema") != advisory_v3.RESPONSE:
+            failed_review = self.summary_patch_receipts and row["state"] == "FAILED"
+            result = json.loads(row["result"]) if row["result"] is not None else None
+            if not failed_review and (type(result) is not dict or result.get("schema") != advisory_v3.RESPONSE):
                 return
             expected = review_action_id_for_environment(
                 {k: v for k, v in value.items() if k != "action_id"},
@@ -684,19 +685,22 @@ class Client05Interaction:
                 return
             captured = self._capture_market(force=True)
             scope = "MARKET" if value["surface"] == "overview" else "INSPECTION"
-            bundle = advisory_v3.build_bundle(captured, scope=scope, snapshot_id=value["snapshot"],
-                                              tier=result["tier"], symbol=value.get("symbol"),
-                                              skill_sha256=getattr(self.v3_backend, "skill_sha256", None))
-            if (bundle.body["evidence_digest"] != result["evidence_digest"]
-                    or bundle.body["request_id"] != result["request_id"]):
-                return
+            if not failed_review:
+                bundle = advisory_v3.build_bundle(captured, scope=scope, snapshot_id=value["snapshot"],
+                                                  tier=result["tier"], symbol=value.get("symbol"),
+                                                  skill_sha256=getattr(self.v3_backend, "skill_sha256", None))
+                if (bundle.body["evidence_digest"] != result["evidence_digest"]
+                        or bundle.body["request_id"] != result["request_id"]):
+                    return
             def binder(kind, snapshot, *, selected=None, revision=None):
                 return bind_actions(kind, snapshot, chat_id=origin.chat_id, sender_open_id=origin.sender_open_id,
                                     signing_key=signing_key, symbol=selected, revision=value["revision"] + 1,
                                     environment_id=self.environment_id, expected_chat_id=self.home_chat_id)
 
             rendered = self._market(origin, value, value.get("symbol"), binder,
-                                    override_review=advisory_v3.review_lines(result), captured_override=captured)
+                                    override_review=None if failed_review else advisory_v3.review_lines(result),
+                                    override_state="FAILED" if failed_review else None,
+                                    captured_override=captured)
             config = FeishuConfig.load(self.update_config_path, expected_sha256=self.update_config_sha256)
             if (config.receive_id != origin.chat_id or config.receive_id_type != "chat_id"
                     or not config.enable_native_card_update):
@@ -897,7 +901,7 @@ class Client05Interaction:
         return {"card": {"type": "raw", "data": rendered}}
 
     def _market(self, origin, value, symbol, binder, *, job=None, with_state=False,
-                override_review=None, captured_override=None):
+                override_review=None, override_state=None, captured_override=None):
         surface, action, snapshot = value["surface"], value["action"], value["snapshot"]
         refresh_triggered = False
         if action == "refresh" and self._on_refresh_request is not None:
@@ -930,7 +934,9 @@ class Client05Interaction:
             elif action == "refresh" and not historical:
                 notice = "已核对最新发布 · 已触发后台更新" if refresh_triggered else "已核对最新发布"
             review = None
-            if action == "market_ai" and override_review is not None and state != "POLICY_SKIP" and not historical:
+            if action == "market_ai" and override_state == "FAILED" and state != "POLICY_SKIP" and not historical:
+                state = "FAILED"
+            elif action == "market_ai" and override_review is not None and state != "POLICY_SKIP" and not historical:
                 state, review = "COMPLETE", override_review
             elif action == "market_ai" and state != "POLICY_SKIP":
                 facts = [
@@ -944,7 +950,7 @@ class Client05Interaction:
                 else:
                     state, review = self._market_job(origin, value, view, facts, job=job, captured=captured)
             if notice is None and self.summary_patch_receipts:
-                revision_number = value["revision"] + int(override_review is not None)
+                revision_number = value["revision"] + int(override_review is not None or override_state is not None)
                 notice = f"Sandbox · AI 验收 · v{revision_number}"
             return finish(render_overview(
                 view, action=binder("overview", revision, selected=selected), selected=selected, ai_state=state,
@@ -1600,7 +1606,10 @@ class Client05Interaction:
                 return True
             # The callback response is irrelevant to the pump. A new click reads the durable result.
             self.workspace.execute(job, model=model, tier=tier, prompt=prompt, backend=backend,
-                                   verify=verify, authorized=authorized, current=current, tier_limits=tier_limits)
+                                   verify=verify, authorized=authorized, current=current, tier_limits=tier_limits,
+                                   deliver_failure=(self.summary_patch_receipts
+                                                    and binding.action.get("surface") == "overview"
+                                                    and binding.action.get("action") == "market_ai"))
             return "RUNNING", None
         return ("COMPLETE" if state == "VERIFIED" else state), result
 

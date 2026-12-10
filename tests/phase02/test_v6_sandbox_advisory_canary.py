@@ -273,3 +273,28 @@ def test_shared_service_keeps_production_config_and_worker_cannot_build_it(canar
     protected(cfg_path, shared)
     assert ingress.main(args) == 2
     assert len(seen) == 1
+
+def test_sandbox_failure_is_written_to_original_card(canary_fixture):
+    f = canary_fixture
+    ingress = f.gateway()
+    router = FeishuEnvironmentRouter(
+        gateways={"sandbox": ingress}, gateway_keys={"sandbox": GATEWAY_KEY},
+        enabled={"sandbox": True}, clock_ms=lambda: f.now[0],
+    )
+    f.send_receipt(f.canary.delivery_identity, MESSAGE)
+    assert "toast" in router.handle(f.callback(f.action()))
+    worker = f.gateway(worker=True)
+
+    def failed_backend(*args, **kwargs):
+        raise ValueError("ADVISORY_V3_BINDING")
+
+    worker.client05.v3_backend = failed_backend
+    worker.client05.tick(signing_key=SIGNING_KEY)
+    worker.client05.tick(signing_key=SIGNING_KEY)
+    assert len(f.patches) == 1
+    card = json.loads(json.loads(f.patches[0])["content"])
+    assert "研判失败" in _text(card)
+    assert "market_ai" not in _buttons(card)
+    with sqlite3.connect(f.canary.ledger) as db:
+        assert db.execute("SELECT state,delivery FROM workspace_reviews_v1").fetchone() == ("FAILED", "UPDATED")
+        assert db.execute("SELECT revision FROM summary_advisory_anchor_v3").fetchone() == (2,)
