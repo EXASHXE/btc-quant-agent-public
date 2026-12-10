@@ -12,13 +12,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from quant_agent_bridge.event_advisory import (
-    DELIVERY_LABEL_FALLBACK,
-    EvidenceReferenceV2,
-    FixtureAdvisoryV2Backend,
-    validate_event_advisory_v2,
-)
-from quant_agent_bridge.event_llm_gate import EventAdvisoryGate
 from quant_agent_bridge.facade import AgentFacade, BridgeError
 from quant_agent_bridge.feishu_card import render_card, with_review_buttons
 from quant_agent_bridge.feishu_interaction import FeishuInteraction
@@ -35,80 +28,11 @@ from quant_core.monitoring_contracts import utc_timestamp
 from quant_core.prospective_scorecard import CausalOutcome, ProspectiveScorecard, ProspectiveSignal
 from quant_transport import layer2
 
-from test_w2_fix_b1_integration import NOW, POLICY, TICK, _assessment, _candidate, _publish
-from test_w2b2_daily_use_mvp import START, SYMBOL, _wire_rows
+from _phase02_helpers import NOW, START, SYMBOL, TICK, _candidate, _wire_rows
 
 SENDER = "ou_paired_test"
 OTHER = "ou_other_test"
 SIGNING_KEY = b"synthetic-callback-test-key-only!"
-
-
-@pytest.mark.parametrize("case", ["verified", "unknown", "input", "output", "timeout", "uid", "canary", "binding"])
-def test_v2_provider_usage_and_evidence(private_state, case):
-    card, context = _candidate()
-    bus, event = _publish(private_state, "p0-advisory", card, context)
-    release = Event()
-
-    class Backend(FixtureAdvisoryV2Backend):
-        def generate(self, prompt, **limits):
-            assert b"fixture-private-canary" not in prompt and b"liquidity" in prompt
-            assert limits["max_input_tokens"] == POLICY.max_input_tokens
-            if case == "timeout":
-                release.wait(timeout=2)
-            reply = super().generate(prompt, **limits)
-            body = json.loads(reply.output)
-            body["grounded_thesis"] = "Market liquidity remains uncertain."
-            if case == "uid":
-                body["grounded_thesis"] += " ＵＩＤ is private."
-            if case == "canary":
-                body["grounded_thesis"] += " fixture-private-canary."
-            if case == "binding":
-                body["evidence_refs"][0]["source_id"] = "b" * 64
-            return replace(
-                reply, output=json.dumps(body).encode(),
-                input_tokens=None if case == "unknown" else limits["max_input_tokens"] + 1 if case == "input" else 382,
-                output_tokens=None if case == "unknown" else limits["max_output_tokens"] + 1 if case == "output" else 94,
-            )
-
-    policy = replace(POLICY, daily_call_cap=1, timeout_ms=25 if case == "timeout" else 5000)
-    gate = EventAdvisoryGate(bus, policy, Backend())
-    try:
-        outcome = gate.run_one_v2(
-            clock_ms=lambda: NOW, load_card=lambda _: (card, context),
-            load_context=lambda *_: _assessment(card, context) | {"journal_notes": ["Review liquidity and fixture-private-canary."]},
-        )
-    finally:
-        release.set()
-    usage = outcome["provider_usage"]
-    assert usage["calls"] == 1 and isinstance(usage["wall_ms"], int)
-    if case in ("verified", "unknown"):
-        verified = validate_event_advisory_v2(outcome["advisory"])
-        assert "liquidity" in verified.grounded_thesis
-        assert verified.evidence_refs == (EvidenceReferenceV2("CANDIDATE_EVENT", event.event_id),)
-        assert outcome["card_b"] is not None
-        assert usage["input_tokens"] == ("UNKNOWN" if case == "unknown" else 382)
-        assert usage["output_tokens"] == ("UNKNOWN" if case == "unknown" else 94)
-    else:
-        assert outcome["reason"] == {
-            "input": "PROVIDER_TOKEN_BUDGET", "output": "PROVIDER_TOKEN_BUDGET", "timeout": "BACKEND_TIMEOUT",
-            "uid": "VERIFIER_REJECTED", "canary": "VERIFIER_REJECTED", "binding": "VERIFIER_REJECTED",
-        }[case]
-        assert outcome["delivery_label"] == DELIVERY_LABEL_FALLBACK
-        assert outcome["card_a"] and outcome["card_b"] is None
-        assert "fixture-private-canary" not in json.dumps(outcome)
-        if case == "timeout":
-            assert usage["wall_ms"] >= policy.timeout_ms and usage["output_tokens"] == "UNKNOWN"
-
-    if case == "verified":
-        other, other_context = _candidate(symbol="ETHUSDT", scan=2)
-        _, other_event = _publish(private_state, "p0-advisory-other", other, other_context)
-        bus.publish([other_event], now_ms=NOW)
-        denied = gate.run_one_v2(
-            clock_ms=lambda: NOW, load_card=lambda _: (other, other_context),
-            load_context=lambda *_: _assessment(other, other_context),
-        )
-        assert denied["reason"] == "DAILY_CAP"
-        assert denied["provider_usage"]["calls"] == 0 and denied["card_b"] is None
 
 
 @pytest.fixture

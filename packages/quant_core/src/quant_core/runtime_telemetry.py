@@ -1,13 +1,13 @@
 """Bounded local cycle telemetry with no account, credential, or delivery payloads."""
 
 from collections import Counter
-from contextlib import closing, nullcontext
+from contextlib import nullcontext
 from dataclasses import asdict, astuple, dataclass, fields
 import json
 from pathlib import Path
-import sqlite3
 
 from quant_transport.budget import APP_ID as PUBLIC_LEDGER_ID, secure_database
+from quant_transport.sqlite_util import open_rw_sqlite
 
 from .collection_planner import CACHE_MODES
 from .monitoring_contracts import utc_milliseconds
@@ -187,12 +187,16 @@ class RuntimeTelemetry:
         secure_database(self.path)
 
     def record(self, cycle: CycleTelemetry):
-        with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db, db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("PRAGMA synchronous=FULL")
-            if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
-                raise ValueError("TELEMETRY_JOURNAL")
-            db.execute("BEGIN IMMEDIATE")
+        with open_rw_sqlite(
+            self.path,
+            mode="rw",
+            timeout=3,
+            synchronous="FULL",
+            require_delete_journal=True,
+            begin="IMMEDIATE",
+            error_cls=ValueError,
+            error_code="TELEMETRY_JOURNAL",
+        ) as db:
             identity = db.execute("PRAGMA application_id").fetchone()[0]
             if identity == 0 and db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is None:
                 db.execute("""CREATE TABLE runtime_cycles (

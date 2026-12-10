@@ -15,7 +15,7 @@ import re
 
 import pytest
 
-from quant_agent_bridge.event_advisory import DELIVERY_LABEL_FALLBACK
+from quant_agent_bridge.advisory_types import DELIVERY_LABEL_FALLBACK
 from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_card import (
     render_market_summary_card,
@@ -24,7 +24,7 @@ from quant_agent_bridge.feishu_card import (
     with_unified_review_buttons,
 )
 from quant_agent_bridge.market_summary_view import build_market_summary_view
-from quant_agent_bridge.proactive_analysis import delivery_selection, plan_scan
+from quant_agent_bridge.candidate_events import delivery_selection, plan_scan
 from quant_agent_bridge.unified_opportunity_view import (
     DELIVERY_LABEL_AI_DISABLED,
     DELIVERY_LABEL_AI_UNAVAILABLE,
@@ -36,7 +36,7 @@ from quant_core.model import digest
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
 from test_i1_monitoring import TICK, radar_response
-from test_v13_client01_unified_feishu import _verified_advisory
+from _phase02_helpers import _verified_advisory
 from test_v13_market_summary import DAY_4H, PUB_SHA, _card as _summary_card
 from test_v14_client02_v4_polish import _genuine_watch_card
 from test_v15_client03a_mobile_v5 import _layers, _walk

@@ -32,8 +32,7 @@ from quant_transport.routes import (
 )
 
 from . import admission, normalize, usd_m
-from .plan_manifest import WARM_BARS
-from .collector import (
+from .collection_primitives import (
     GENUINE,
     ORIGIN_FIXTURE,
     ORIGIN_GENUINE,
@@ -41,8 +40,9 @@ from .collector import (
     ORIGINS,
     PUBLICATION,
     QA,
-    completed_end,
 )
+from .plan_manifest import WARM_BARS, completed_end
+from .runtime_state import check_no_git_marker, open_dir_chain
 from .market_context import (
     ALGORITHM_VERSION,
     SCHEMA_VERSION,
@@ -826,11 +826,7 @@ def _check_owner_private_file(info: os.stat_result) -> None:
 
 
 def _check_no_git_marker(dir_fd: int) -> None:
-    try:
-        os.stat(".git", dir_fd=dir_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return
-    raise SnapshotError("FORBIDDEN_GIT_CHECKOUT")
+    check_no_git_marker(dir_fd, error_cls=SnapshotError)
 
 
 def _map_os_error(exc: OSError, dir_fd: int | None = None, name: str | None = None) -> SnapshotError:
@@ -848,23 +844,8 @@ def _map_os_error(exc: OSError, dir_fd: int | None = None, name: str | None = No
 
 @contextmanager
 def _open_dir_chain(target: Path) -> Iterator[int]:
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    fd = os.open("/", flags)
-    try:
-        for child in target.parts[1:]:
-            _check_no_git_marker(fd)
-            try:
-                next_fd = os.open(child, flags, dir_fd=fd)
-            except FileNotFoundError:
-                raise
-            except OSError as exc:
-                raise _map_os_error(exc, fd, child) from exc
-            os.close(fd)
-            fd = next_fd
-        _check_no_git_marker(fd)
+    with open_dir_chain(target, error_cls=SnapshotError, map_error=_map_os_error) as fd:
         yield fd
-    finally:
-        os.close(fd)
 
 
 def _open_or_create_private_subdir(parent_fd: int, name: str) -> int:

@@ -14,14 +14,19 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 
 import pytest
+from _phase02_helpers import (
+    NOW,
+    TICK,
+    _candidate,
+    _verified_advisory,
+    _watch_card_unestablished_tp1,
+)
 from test_i1_monitoring import radar_response
-from test_v13_client01_unified_feishu import _verified_advisory
 from test_v13_market_summary import _bar_4h, _card
-from test_v15_client03b_ai_fix import _watch_card_unestablished_tp1
-from test_w2_fix_b1_integration import NOW, TICK, _candidate, _publish
 from test_w2_g2_native_runtime_5sym import GATEWAY_KEY, running
 from test_w2_p0_daily_use_hardening import SENDER, SIGNING_KEY, interaction  # noqa: F401
 
+from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
 from quant_agent_bridge.client05_cards import render_inspection, render_opportunity, render_overview
 from quant_agent_bridge.client05_interaction import (
     Client05Interaction,
@@ -29,23 +34,14 @@ from quant_agent_bridge.client05_interaction import (
     capture_latest,
     overview_binding,
 )
-from quant_agent_bridge.event_advisory import (
-    BackendReply,
-    FixtureAdvisoryV2Backend,
-    advisory_prompt_v2,
-    verify_advisory_v2,
-)
-from quant_agent_bridge.event_llm_gate import EventAdvisoryGate, EventAdvisoryPolicy
 from quant_agent_bridge.exit_math_view import verify_exit_math
 from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_card import render_opportunity_candidate
 from quant_agent_bridge.feishu_interaction import FeishuGatewayIngress
 from quant_agent_bridge.hermes_adapter import HOME_CHAT
 from quant_agent_bridge.hermes_runs_client import (
-    ADVISORY_SESSION,
     CREDENTIAL_NAME,
     MARKET_REVIEW_SESSION,
-    hermes_loopback_advisory_backend,
     hermes_market_review_backend,
 )
 from quant_agent_bridge.market_review import MARKET_REVIEW_REQUEST, MARKET_REVIEW_RESPONSE
@@ -55,8 +51,7 @@ from quant_agent_bridge.market_summary_view import (
 )
 from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
 from quant_core.collector import ORIGIN_FIXTURE, QA
-from quant_core.model import DEFAULT_POLICY, encode
-from quant_core.monitoring_contracts import LockedAccountContextProvider
+from quant_core.model import DEFAULT_POLICY
 from quant_core.opportunity_triage import TriageCandidate, triage_opportunities
 from quant_core.risk_v1 import market_plan
 from quant_transport.routes import DAILY_USE_SYMBOLS
@@ -341,7 +336,7 @@ def _gateway_click(ingress, payload, *, index, stamp, option=None, sender=SENDER
     return result["card"]["data"]
 
 
-def _mock_runs(private_state, *, hold=None, failure=False, oversized=False, fail_inspection=False, usage=None):
+def _mock_runs(private_state, *, hold, fail_inspection=False):
     requests = []
     credentials = private_state / "mock-credentials"
     credentials.mkdir(mode=0o700)
@@ -375,32 +370,23 @@ def _mock_runs(private_state, *, hold=None, failure=False, oversized=False, fail
             assert self.path == f"/v1/runs/{ID}"
             session, request = requests[-1]
             common = {"object": "hermes.run", "run_id": ID}
-            if (hold and not hold.is_set()) or failure:
-                self.respond(200, common | {"status": "failed" if failure else "running"})
+            if not hold.is_set():
+                self.respond(200, common | {"status": "running"})
                 return
             prompt = json.loads(request["input"])
-            if session == MARKET_REVIEW_SESSION:
-                if fail_inspection and prompt.get("scope") == "inspection":
-                    self.respond(200, common | {"status": "failed"})
-                    return
-                assert prompt["schema"] == MARKET_REVIEW_REQUEST and "event" not in prompt
-                content = json.dumps({
-                    "schema": MARKET_REVIEW_RESPONSE, "snapshot_id": prompt["snapshot_id"],
-                    "request_id": prompt["request_id"], "thesis": "已覆盖行情暂无入场形态。",
-                    "limitation": "周期结构覆盖有限。", "evidence_symbols": [prompt["facts"][0]["symbol"]],
-                }, ensure_ascii=False)
-            else:
-                assert session == ADVISORY_SESSION
-                reply = FixtureAdvisoryV2Backend(model_executed=request["model"]).generate(
-                    encode(prompt).encode(), model_requested=request["model"],
-                    max_input_tokens=4096, max_output_tokens=512, timeout_ms=2000,
-                )
-                content = reply.output.decode()
-                if oversized:
-                    content = content + " " * 1600
+            assert session == MARKET_REVIEW_SESSION
+            if fail_inspection and prompt.get("scope") == "inspection":
+                self.respond(200, common | {"status": "failed"})
+                return
+            assert prompt["schema"] == MARKET_REVIEW_REQUEST and "event" not in prompt
+            content = json.dumps({
+                "schema": MARKET_REVIEW_RESPONSE, "snapshot_id": prompt["snapshot_id"],
+                "request_id": prompt["request_id"], "thesis": "已覆盖行情暂无入场形态。",
+                "limitation": "周期结构覆盖有限。", "evidence_symbols": [prompt["facts"][0]["symbol"]],
+            }, ensure_ascii=False)
             self.respond(200, common | {
                 "status": "completed", "output": content,
-                "usage": usage if usage is not None else {
+                "usage": {
                     "input_tokens": 500, "output_tokens": 1423, "reasoning_tokens": 1231,
                     "total_tokens": 1923, "cache_read_tokens": 40, "cache_write_tokens": 3,
                 },
@@ -437,9 +423,6 @@ def test_callback_native_result_routes_repeat_revision_and_notes(private_state, 
         policy = EventAdvisoryPolicy(enabled=True, advisory_version="v2", strong_model_requested="fixture-deep")
         client = Client05Interaction(
             interaction, clock_ms=lambda: clock[0], policy=policy, ledger=private_state / "reviews.sqlite",
-            candidate_backend=hermes_loopback_advisory_backend(
-                credentials, "fixture-provider", port=mock.server_port, poll_interval_s=0.01,
-            ),
             market_backend=hermes_market_review_backend(
                 credentials, "fixture-provider", port=mock.server_port, poll_interval_s=0.01,
             ), authorized=lambda: True,
@@ -513,19 +496,16 @@ def test_callback_native_result_routes_repeat_revision_and_notes(private_state, 
         interaction.watchlist.retain_details(candidate, assessment=assessment)
         tracked = click(cand("track"))
         assert "已关注" in _text(tracked)
-        assert "自动前置 · 结构符合 FAST" in _text(tracked) and "已完成" not in _text(tracked)
+        assert "暂不可用" in _text(tracked) and "已完成" not in _text(tracked)
         assert click(cand("track")) == tracked
         skip = click(cand("skip_menu"))
         skip_buttons = [el["value"] for el in _payloads(skip) if el.get("type") == "callback"]
         skipped = click(next(item for item in skip_buttons if item.get("reason") == "risk"))
         assert "已跳过 · 风险偏高" in _text(skipped)
         assert interaction.watchlist.history(candidate["episode_id"])[-1].note == "风险偏高"
-        denied = click(cand("deep"))
-        assert "策略跳过" in _text(denied) and len(requests) == 2
-        assert "研判中" in _text(click(cand("fast")))
-        advice = complete(cand("fast"))
-        assert "已完成" in _text(advice) and "候选观察" in _text(advice)
-        assert len(requests) == 3
+        advice = click(cand("fast"))
+        assert "暂不可用" in _text(advice) and "候选观察" in _text(advice)
+        assert len(requests) == 2
         lookup["SOLUSDT"] = old
         old_candidate = click(cand("track"))
         assert "历史快照" in _text(old_candidate) and not _buttons(old_candidate)
@@ -536,81 +516,18 @@ def test_callback_native_result_routes_repeat_revision_and_notes(private_state, 
         assert qualified_assessment.admitted is True
         interaction.watchlist.retain_details(qualified_card, assessment=qualified_assessment)
         deep = _bind("candidate", qualified_card["card_id"], qualified_card["symbol"])("deep")
-        assert "研判中" in _text(click(deep))
-        deep_done = complete(deep)
-        assert "已完成" in _text(deep_done) and "行情侧达标" in _text(deep_done)
-        assert requests[-1][1]["model"] == "fixture-deep"
-        assert json.loads(requests[-1][1]["input"])["routing_tier"] == "STRONG"
+        deep_unavailable = click(deep)
+        assert "暂不可用" in _text(deep_unavailable) and "行情侧达标" in _text(deep_unavailable)
+        assert len(requests) == 2
 
     # Native callback results come from the actual handler. Mark mock
     # genuine-schema cards as simulated for the visual comparison export.
     flow = {"market_pending": pending, "market_complete": completed, "market_stale": stale,
             "candidate_saved": tracked, "candidate_skip_reason": skip, "candidate_skipped": skipped,
-            "watch_fast_complete": advice, "candidate_stale": old_candidate,
-            "inspection_provider_failure": inspection_failed, "qualified_deep_complete": deep_done, **inspections}
+            "watch_fast_unavailable": advice, "candidate_stale": old_candidate,
+            "inspection_provider_failure": inspection_failed, "qualified_deep_unavailable": deep_unavailable,
+            **inspections}
     for card in flow.values():
         if "模拟行情" not in _text(card, expanded=False):
             card["body"]["elements"].insert(0, {"tag": "markdown", "content": "模拟行情", "text_size": "notation"})
     _export("callback_cases.json", flow)
-
-
-@pytest.mark.parametrize("mode", ["compact", "oversize", "failed", "missing-usage", "invalid-usage"])
-def test_native_gate_reasoning_and_visible_limits(private_state, mode):
-    card, context = _watch_card_unestablished_tp1("SOLUSDT")
-    assessment, = triage_opportunities((TriageCandidate(card, context),), tick_ms=TICK, now_ms=NOW)
-    bus, _ = _publish(private_state, "client05-usage", card, context)
-    counters = {"missing-usage": {}, "invalid-usage": {"input_tokens": 10, "cache_read_tokens": True}}
-    server, credentials, _ = _mock_runs(
-        private_state, failure=mode == "failed", oversized=mode == "oversize", usage=counters.get(mode),
-    )
-    with server as mock:
-        backend = hermes_loopback_advisory_backend(
-            credentials, "fixture-provider", port=mock.server_port, poll_interval_s=0.01,
-        )
-        gate = EventAdvisoryGate(bus, EventAdvisoryPolicy(enabled=True, advisory_version="v2"), backend)
-        result = gate.run_one_v2(clock_ms=lambda: NOW, load_card=lambda _: (card, context),
-                                 load_context=lambda *_: {"assessment": assessment})
-    if mode == "compact":
-        assert result["delivery_label"] == "LLM_VERIFIED"
-        usage = result["provider_usage"]
-        assert usage["output_tokens_scope"] == "HERMES_SESSION"
-        assert usage["reasoning_tokens"] == 1231 and usage["output_tokens"] == 1423
-        assert usage["total_tokens"] == 1923 and usage["cache_read_tokens"] == 40
-        assert usage["cache_write_tokens"] == 3 and usage["visible_output_tokens"] == "UNKNOWN"
-    elif mode == "missing-usage":
-        assert result["delivery_label"] == "LLM_VERIFIED"
-        assert result["provider_usage"]["input_tokens"] == result["provider_usage"]["output_tokens"] == "UNKNOWN"
-    else:
-        assert result["card_a_delivery_ready"]
-        assert "DETERMINISTIC_FALLBACK" in result["delivery_label"]
-        assert result["reason"] == {
-            "failed": "BACKEND_ERROR", "oversize": "PROVIDER_TOKEN_BUDGET", "invalid-usage": "INVALID_PROVIDER_USAGE",
-        }[mode]
-        if mode == "invalid-usage":
-            assert result["provider_usage"]["input_tokens"] == "UNKNOWN"
-            assert "output_tokens_scope" not in result["provider_usage"]
-
-
-def test_usage_unknown_schema_and_numeric_binding():
-    card, context = _watch_card_unestablished_tp1("SOLUSDT")
-    event, _ = _verified_advisory(card, context)
-    account = LockedAccountContextProvider().read()
-    prompt = advisory_prompt_v2(event, account, tier="FAST", card=card, market_context=context, public_only=True)
-    backend = FixtureAdvisoryV2Backend()
-    reply = backend.generate(prompt, model_requested="fixture-v1", max_input_tokens=4096,
-                             max_output_tokens=512, timeout_ms=2000)
-
-    def verify(candidate):
-        return verify_advisory_v2(candidate, event, account, tier="FAST", authoritative_numbers={"entry_fill": D(1)},
-                                  now_ms=NOW, model_requested="fixture-v1", max_output_tokens=512)
-
-    body = json.loads(reply.output)
-    body["referenced_numbers"] = []
-    clean = encode(body).encode()
-    assert verify(BackendReply(clean, output_tokens_scope="HERMES_SESSION")).verification_status == "VERIFIED"
-    with pytest.raises(ValueError, match="INVALID_ADVISORY_V2_REPLY"):
-        verify(BackendReply(clean, output_tokens_scope="HERMES_SESSION", visible_output_tokens=513))
-    with pytest.raises(ValueError, match="NUMBER_VALUE_TAMPERED"):
-        verify(BackendReply(encode(body | {"referenced_numbers": [{"field": "entry_fill", "value": "2"}]}).encode()))
-    with pytest.raises(ValueError, match="SCHEMA_MISMATCH"):
-        verify(BackendReply(encode(body | {"extra": None}).encode()))

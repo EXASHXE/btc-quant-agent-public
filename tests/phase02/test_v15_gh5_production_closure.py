@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from quant_agent_bridge.event_advisory import (
+from quant_agent_bridge.advisory_types import (
     BackendReply,
+    EventAdvisoryPolicy,
     NativeHermesAdvisoryBackend,
     estimate_tokens,
 )
-from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
 from quant_agent_bridge.hermes_runs_client import (
     RunsError,
     make_advisory_request,

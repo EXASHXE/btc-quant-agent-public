@@ -395,7 +395,7 @@ def test_analysis_followup_keeps_human_ingress_and_does_not_open_a_proactive_lea
     policy.chmod(0o600)
     monkeypatch.setattr(plugin, "STATE", private_state)
     monkeypatch.setattr(plugin, "POLICY", policy)
-    selector = {"kind": "analysis", "card_id": card["card_id"], "limit": 3}
+    selector = {"kind": "card", "card_id": card["card_id"]}
     bound.update({"HERMES_SESSION_PLATFORM": "api_server", "HERMES_SESSION_KEY": "run_" + "a"*32,
                   "HERMES_SESSION_CHAT_ID": HOME_CHAT, "HERMES_SESSION_ACTOR_ID": ACTOR})
     assert json.loads(plugin.response(plugin.query, selector)) == {"error": "HERMES_ORIGIN_UNAUTHORIZED"}
@@ -403,65 +403,10 @@ def test_analysis_followup_keeps_human_ingress_and_does_not_open_a_proactive_lea
     bound["HERMES_SESSION_KEY"] = "quant:proactive:v1"
     assert json.loads(plugin.response(plugin.query, selector)) == {"error": "HERMES_ORIGIN_UNAUTHORIZED"}
     admit_home_turn(plugin, turn, bound, msg_id="om_d1_analysis")
-    assert json.loads(plugin.response(plugin.query, selector)) == []
+    assert json.loads(plugin.response(plugin.query, selector))["card_id"] == card["card_id"]
+    assert json.loads(plugin.response(plugin.query, {"kind": "analysis", "card_id": card["card_id"], "limit": 3})) == {
+        "error": "INVALID_ARGUMENT"
+    }
     assert not radar_state_path(private_state).exists()
-    assert json.loads(plugin.response(plugin.query, selector | {"limit": 11})) == {"error": "INVALID_ARGUMENT"}
-    assert json.loads(plugin.response(plugin.query, selector | {"symbol": "ETHUSDT"})) == {"error": "INVALID_ARGUMENT"}
     monkeypatch.setattr(plugin, "monotonic", lambda: 10**12)
     assert json.loads(plugin.response(plugin.query, selector)) == {"error": "HERMES_ORIGIN_UNAUTHORIZED"}
-
-
-def test_g1c_verified_human_current_tools_share_protected_gate(s5_plugin, tmp_path, monkeypatch):
-    import time
-    from datetime import UTC, datetime
-
-    from test_s9_product_integration import _build_s9_product_env
-
-    from quant_core.strategy_selection import atomic_publish_json
-
-    env = _build_s9_product_env(tmp_path / "s9", product_activation=True,
-                                cycle_ms=time.time_ns() // 1_000_000 - 1000)
-    cycle = env["runtime"].run_cycle(env["cycle_ms"], now_utc=datetime.now(UTC))
-    card_id = cycle.production_card_ids[0]
-    plugin, turn, bound = s5_plugin
-    policy = tmp_path / "synthetic-approved.json"
-    policy.write_text(json.dumps({SENDER: {}}))
-    policy.chmod(0o600)
-    monkeypatch.setattr(plugin, "STATE", env["legacy_state"])
-    monkeypatch.setattr(plugin, "POLICY", policy)
-
-    def tool(fn, args):
-        return json.loads(plugin.response(fn, args))
-
-    selector = {"kind": "card", "card_id": card_id}
-    assert tool(plugin.query, selector) == {"error": "HERMES_ORIGIN_UNAUTHORIZED"}
-    admit_home_turn(plugin, turn, bound, text=f"记录 NOTE {card_id} scratch note", msg_id="om_s9_g1c",
-                    stamp=time.time_ns() // 1_000_000)
-    assert tool(plugin.query, selector)["card_id"] == card_id
-    assert tool(plugin.query, {"kind": "market_context", "card_id": card_id})["card_id"] == card_id
-    overview = tool(plugin.market_context, {"card_id": card_id})
-    assert overview["deterministic_facts"]["items"][0]["card_id"] == card_id
-    assert tool(plugin.query, {"kind": "analysis", "card_id": card_id, "limit": 1}) == []
-    shadow_id = next((outcome.card_id for outcome in cycle.shadow_outcomes if outcome.card_id), "e" * 64)
-    assert len(cycle.shadow_outcomes) == 3
-    assert tool(plugin.query, {"kind": "card", "card_id": shadow_id}) == {"error": "S9_CARD_NOT_IN_PRODUCTION_IDS"}
-    note = {"card_id": card_id, "action": "NOTE", "note": "scratch note"}
-    assert tool(plugin.feedback, note)["action"] == "NOTE"
-    events = tool(plugin.query, {"kind": "events"})
-    assert all(event["card_id"] in cycle.production_card_ids for event in events)
-    assert [event["detail"] for event in events if event["kind"] == "MANUAL"] == [
-        {"exchange_fill_status": "UNKNOWN"},
-    ]
-
-    arts = env["artifacts"]
-    atomic_publish_json(arts["approval_path"], arts["approval_doc"] | {"revoked": True}, mode=0o600)
-    for fn, args in (
-        (plugin.query, selector), (plugin.query, {"kind": "market_context", "card_id": card_id}),
-        (plugin.market_context, {"card_id": card_id}), (plugin.query, {"kind": "health"}),
-        (plugin.query, {"kind": "events"}), (plugin.query, {"kind": "analysis", "card_id": card_id, "limit": 1}),
-        (plugin.feedback, note),
-    ):
-        assert tool(fn, args) == {"error": "S9_APPROVAL_REVOKED"}
-    assert tool(plugin.query, selector | {"audit_history": True})["card_id"] == card_id
-    (env["legacy_state"] / "s9-product.json").unlink()
-    assert tool(plugin.query, selector) == {"error": "S9_ACTIVATION_MISSING"}

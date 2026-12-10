@@ -18,7 +18,7 @@ from quant_agent_bridge.market_summary_view import (
     extract_causal_4h_change_from_bars,
 )
 from quant_agent_bridge.outbox import SummaryDeliveryKey, SummaryDeliveryOutbox
-from quant_agent_bridge.proactive_analysis import SUMMARY_MS, delivery_selection, plan_scan
+from quant_agent_bridge.candidate_events import SUMMARY_MS, delivery_selection, plan_scan
 from quant_core.collector import GENUINE, ORIGIN_GENUINE
 from quant_core.model import CARD, digest
 from quant_core.rolling_cache import WriteBar

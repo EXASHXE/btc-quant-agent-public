@@ -140,7 +140,6 @@ def test_v2_timer_drift_and_legacy_approval_rejected(schedule):
 
 
 def test_active_follows_one_plan_and_deterministic_send_precedes_model_queue(schedule, monkeypatch):
-    from quant_agent_bridge import proactive_analysis
     from quant_core.cli import Journal
     from quant_core.engine_v1 import base_card
     from quant_core.model import DEFAULT_POLICY, digest
@@ -183,14 +182,9 @@ def test_active_follows_one_plan_and_deterministic_send_precedes_model_queue(sch
                     "card_ids": [current["card_id"]], "radar_v2": {"scan": "PUBLISHED", "cards": [{"card_id": current["card_id"]}]}}
         return {"card_id": argv[argv.index("--card-id") + 1], "status": "SENT", "radar_v2": {"render": "V2"}}
 
-    def enqueue(*_args, **_kwargs):
-        calls.append("queue")
-        raise ValueError("mock optional consumer failure")
-
-    monkeypatch.setattr(proactive_analysis, "enqueue_scan", enqueue)
     outcome = runner.run_recurrence(**args, now=now, call=call)
-    assert calls == ["quant", "quant-bridge", "queue"]
-    assert outcome["delivery"][0]["state"] == "SENT" and outcome["analysis"] == "QUEUE_FAILED"
+    assert calls == ["quant", "quant-bridge"]
+    assert outcome["delivery"][0]["state"] == "SENT"
 
 
 @pytest.mark.parametrize("effect", ["before_sender", "acked", "attempted", "failed"])

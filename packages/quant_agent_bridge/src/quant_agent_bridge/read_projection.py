@@ -1,10 +1,9 @@
 """Shared read projection helpers and a recipient-bound local private view."""
 
+import sqlite3
 from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
-import re
-import sqlite3
 
 from quant_core.account_context import AccountContextCache
 from quant_core.exchange_history import ExchangeHistoryStore
@@ -15,21 +14,15 @@ from quant_transport.layer2_store import Layer2Store
 from quant_transport.routes import SourceBlocked, is_symbol
 from quant_transport.scope import absolute_path
 
-HEX_DIGEST = re.compile(r"[0-9a-f]{64}")
+from ._primitives import (
+    HEX_DIGEST,  # noqa: F401 - public re-export
+    BridgeError,
+    positive_timestamp,  # noqa: F401 - public re-export
+    sha256_text,  # noqa: F401 - public re-export
+    source_as_of,  # noqa: F401 - public re-export
+)
+
 MAX_PRIVATE_ROWS = 50
-
-
-def positive_timestamp(value):
-    return type(value) is int and value > 0
-
-
-def source_as_of(card):
-    stamp = (card.get("evaluation_receipt") or {}).get("source_published_venue_ms")
-    return stamp if positive_timestamp(stamp) else None
-
-
-def sha256_text(value):
-    return isinstance(value, str) and HEX_DIGEST.fullmatch(value) is not None
 
 
 def market_lane(lanes):
@@ -46,7 +39,6 @@ class PrivateReadProjectionV1:
     def __init__(self, *, authorized_recipient, account_cache_path, exchange_history_path,
                  manual_journal_path, watchlist_path, scorecard_path, trade_memory_path,
                  layer2_policy=None, clock=None, boot=None):
-        from .facade import BridgeError
         from .manual_journal import ManualTradeJournal
         from .opportunity_watchlist import OpportunityWatchlist
         from .trade_memory import TradeMemory

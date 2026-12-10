@@ -2,36 +2,670 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, fields
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 from unicodedata import normalize
 
+from quant_core.account_context import (
+    AccountRiskSnapshotV1,
+    OpenOrderSnapshotV1,
+    PositionSnapshotV1,
+)
 from quant_core.model import digest, encode
+from quant_core.monitoring_contracts import (
+    ACCOUNT_STATUSES,
+    MARKET_STATUSES,
+    SHA256_PATTERN,
+    AccountContextV1,
+    AccountStatus,
+    CandidateEventV1,
+    MarketStatus,
+    utc_milliseconds,
+    utc_timestamp,
+)
+from quant_core.opportunity_triage import OpportunityAssessmentV1
+from quant_core.portfolio_risk import OwnerRiskPolicy, PositionSizingV1
+from quant_transport.routes import is_symbol
 
-from .context_reader import parse_strict_json
-from .event_advisory import (
+from ._primitives import card_evidence
+from .advisory_types import (
+    _BUSINESS_DECIMAL,
     _COMMAND_RE,
     _FABRICATED_PROB_RE,
+    _ORDER_REFERENCE_ID,
     _OVERRIDE_VETO_RE,
     _PROMOTION_RE,
     _QUALIFICATION_PROMOTION_RE,
     _SECRET_MARKER,
+    DELIVERY_LABEL_CRITICAL_BYPASS,
+    DELIVERY_LABEL_FALLBACK,
     DELIVERY_LABEL_VERIFIED,
+    DELIVERY_LABELS,
+    ROUTING_TIERS,
+    UNKNOWN_MODEL,
     BackendReply,
-    NumericReferenceV2,
-    _make_advisory_v2,
-    _source_references,
-    build_authoritative_numbers,
-    build_causal_advisory_context,
+    RoutingTier,
     estimate_tokens,
     valid_model,
     valid_provider_usage,
 )
-from .facade import card_evidence
-from .mtf_regime_view import build_mtf_regime_view
+from .context_reader import extract_verified_atr, parse_strict_json
 from .review_privacy import redact_untrusted_text
+
+ADVISORY_V2_SCHEMA = "QUANT_EVENT_ADVISORY_V2"
+VERIFICATION_STATUSES_V2 = ("VERIFIED", "REJECTED_FALLBACK", "BYPASSED_CRITICAL")
+
+
+def _safe_order_reference(value: str) -> bool:
+    return (
+        _ORDER_REFERENCE_ID.fullmatch(value) is not None
+        and (value.isdecimal() or (redact_untrusted_text(value) == value and _SECRET_MARKER.search(value) is None))
+    )
+
+
+def _dec_or_none(value: object) -> Decimal | None:
+    if value is None or type(value) is bool:
+        return None
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
+    if type(value) is int:
+        return Decimal(value)
+    if type(value) is str and _BUSINESS_DECIMAL.fullmatch(value):
+        try:
+            d = Decimal(value)
+            return d if d.is_finite() else None
+        except InvalidOperation:
+            return None
+    return None
+
+
+def _advisory_id(data: dict) -> str:
+    return digest({key: value for key, value in data.items() if key != "advisory_id"})
+
+
+@dataclass(frozen=True, slots=True)
+class NumericReferenceV2:
+    field: str
+    value: str
+
+    def __post_init__(self):
+        if (
+            type(self.field) is not str
+            or not 1 <= len(self.field) <= 96
+            or re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", self.field) is None
+        ):
+            raise ValueError("INVALID_NUMERIC_REF_FIELD")
+        if type(self.value) is not str or _dec_or_none(self.value) is None:
+            raise ValueError("INVALID_NUMERIC_REF_VALUE")
+
+    def to_json_object(self) -> dict[str, str]:
+        return {"field": self.field, "value": self.value}
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceReferenceV2:
+    kind: Literal["CANDIDATE_EVENT", "CORE_CARD", "SOURCE_PUBLICATION"]
+    source_id: str
+
+    def __post_init__(self):
+        if (
+            self.kind not in ("CANDIDATE_EVENT", "CORE_CARD", "SOURCE_PUBLICATION")
+            or type(self.source_id) is not str
+            or re.fullmatch(SHA256_PATTERN, self.source_id) is None
+        ):
+            raise ValueError("INVALID_ADVISORY_V2_EVIDENCE_REF")
+
+
+def _source_references(source) -> tuple[EvidenceReferenceV2, ...]:
+    return (
+        EvidenceReferenceV2("CANDIDATE_EVENT", source.event_id),
+        EvidenceReferenceV2("CORE_CARD", source.source_card_id),
+        EvidenceReferenceV2("SOURCE_PUBLICATION", source.source_publication_sha256),
+    )
+
+
+def _parse_evidence_refs(value: object) -> tuple[EvidenceReferenceV2, ...]:
+    if type(value) is not list or not 1 <= len(value) <= 3:
+        raise ValueError("INVALID_ADVISORY_V2_EVIDENCE_REFS")
+    if any(type(ref) is not dict or ref.keys() != {"kind", "source_id"} for ref in value):
+        raise ValueError("INVALID_ADVISORY_V2_EVIDENCE_REF")
+    return tuple(EvidenceReferenceV2(**ref) for ref in value)
+
+
+@dataclass(frozen=True, slots=True)
+class EventAdvisoryV2:
+    schema: Literal["QUANT_EVENT_ADVISORY_V2"]
+    advisory_id: str
+    event_id: str
+    symbol: str
+    tick_utc: str
+    source_card_id: str
+    source_publication_sha256: str
+    core_market_status: MarketStatus
+    account_context_status: AccountStatus
+    routing_tier: RoutingTier
+    delivery_label: Literal[
+        "LLM_VERIFIED", "LLM_UNAVAILABLE / DETERMINISTIC_FALLBACK", "DETERMINISTIC_ALERT_NO_LLM"
+    ]
+    grounded_thesis: str
+    contradictory_evidence: tuple[str, ...]
+    uncertainty_notes: tuple[str, ...]
+    failure_scenarios: tuple[str, ...]
+    conditional_playbook: str
+    referenced_numbers: tuple[NumericReferenceV2, ...]
+    model_requested: str
+    model_executed: str
+    generated_utc: str
+    verification_status: Literal["VERIFIED", "REJECTED_FALLBACK", "BYPASSED_CRITICAL"]
+    evidence_refs: tuple[EvidenceReferenceV2, ...] = ()
+
+    def __post_init__(self):
+        for field_name in ("advisory_id", "event_id", "source_card_id", "source_publication_sha256"):
+            val = getattr(self, field_name)
+            if type(val) is not str or re.fullmatch(SHA256_PATTERN, val) is None:
+                raise ValueError("INVALID_ADVISORY_V2_IDENTITY")
+        if (
+            self.schema != ADVISORY_V2_SCHEMA
+            or not is_symbol(self.symbol)
+            or self.core_market_status not in MARKET_STATUSES
+            or self.account_context_status not in ACCOUNT_STATUSES
+            or self.routing_tier not in ROUTING_TIERS
+            or self.delivery_label not in DELIVERY_LABELS
+            or self.verification_status not in VERIFICATION_STATUSES_V2
+            or not valid_model(self.model_requested)
+            or self.model_executed not in (self.model_requested, UNKNOWN_MODEL)
+            or utc_milliseconds(self.generated_utc) < utc_milliseconds(self.tick_utc)
+        ):
+            raise ValueError("INVALID_ADVISORY_V2_FIELDS")
+        if (
+            type(self.grounded_thesis) is not str
+            or not 1 <= len(self.grounded_thesis) <= 800
+            or type(self.conditional_playbook) is not str
+            or not 1 <= len(self.conditional_playbook) <= 600
+        ):
+            raise ValueError("INVALID_ADVISORY_V2_TEXT")
+        for seq_name in ("contradictory_evidence", "uncertainty_notes", "failure_scenarios"):
+            seq = getattr(self, seq_name)
+            if (
+                type(seq) is not tuple
+                or len(seq) > 8
+                or any(type(item) is not str or not 1 <= len(item) <= 300 for item in seq)
+            ):
+                raise ValueError("INVALID_ADVISORY_V2_LISTS")
+        if (
+            type(self.referenced_numbers) is not tuple
+            or len(self.referenced_numbers) > 32
+            or any(type(ref) is not NumericReferenceV2 for ref in self.referenced_numbers)
+        ):
+            raise ValueError("INVALID_ADVISORY_V2_NUMBERS")
+        if (
+            type(self.evidence_refs) is not tuple
+            or any(
+                type(ref) is not EvidenceReferenceV2 or ref not in _source_references(self)
+                for ref in self.evidence_refs
+            )
+            or len(set(self.evidence_refs)) != len(self.evidence_refs)
+        ):
+            raise ValueError("INVALID_ADVISORY_V2_EVIDENCE_REFS")
+        if self.verification_status == "VERIFIED":
+            if self.delivery_label != DELIVERY_LABEL_VERIFIED:
+                raise ValueError("INVALID_ADVISORY_V2_LABEL")
+            if self.routing_tier == "STRONG" and (not self.contradictory_evidence or not self.failure_scenarios):
+                raise ValueError("STRONG_ADVISORY_MISSING_CRITIQUE")
+        elif self.verification_status == "REJECTED_FALLBACK":
+            if self.delivery_label != DELIVERY_LABEL_FALLBACK:
+                raise ValueError("INVALID_ADVISORY_V2_LABEL")
+        elif self.verification_status == "BYPASSED_CRITICAL":
+            if self.delivery_label != DELIVERY_LABEL_CRITICAL_BYPASS or self.routing_tier != "ZERO":
+                raise ValueError("INVALID_ADVISORY_V2_LABEL")
+        all_texts = (
+            self.grounded_thesis,
+            self.conditional_playbook,
+            *self.contradictory_evidence,
+            *self.uncertainty_notes,
+            *self.failure_scenarios,
+        )
+        for text in all_texts:
+            text = normalize("NFKC", text)
+            if (
+                redact_untrusted_text(text) != text
+                or _SECRET_MARKER.search(re.sub(r"\bliquidity\b", "", text, flags=re.IGNORECASE))
+            ):
+                raise ValueError("ADVISORY_V2_SECRET_LEAK")
+            if _COMMAND_RE.search(text) is not None:
+                raise ValueError("ADVISORY_V2_TRADE_COMMAND")
+            if _OVERRIDE_VETO_RE.search(text) is not None:
+                raise ValueError("ADVISORY_V2_VETO_OVERRIDE")
+            if _FABRICATED_PROB_RE.search(text) is not None:
+                raise ValueError("ADVISORY_V2_FABRICATED_PROBABILITY")
+            if self.core_market_status != "EXECUTABLE" and _PROMOTION_RE.search(text) is not None:
+                raise ValueError("ADVISORY_V2_STATUS_PROMOTION")
+        data = self.to_json_object()
+        if self.advisory_id != _advisory_id(data):
+            raise ValueError("ADVISORY_V2_DIGEST_MISMATCH")
+
+    def to_json_object(self) -> dict:
+        data = asdict(self)
+        data["contradictory_evidence"] = list(self.contradictory_evidence)
+        data["uncertainty_notes"] = list(self.uncertainty_notes)
+        data["failure_scenarios"] = list(self.failure_scenarios)
+        data["referenced_numbers"] = [ref.to_json_object() for ref in self.referenced_numbers]
+        if self.evidence_refs:
+            data["evidence_refs"] = [asdict(ref) for ref in self.evidence_refs]
+        else:
+            del data["evidence_refs"]
+        return data
+
+
+def validate_advisory_result(value: object) -> EventAdvisoryV2:
+    """Validate a persisted or rendered candidate advisory payload."""
+    expected = {f.name for f in fields(EventAdvisoryV2)}
+    if type(value) is not dict or value.keys() | {"evidence_refs"} != expected:
+        raise ValueError("INVALID_ADVISORY_V2_FIELDS")
+    for key in ("contradictory_evidence", "uncertainty_notes", "failure_scenarios", "referenced_numbers"):
+        if type(value[key]) is not list:
+            raise ValueError("INVALID_ADVISORY_V2_LISTS")
+    refs = []
+    for item in value["referenced_numbers"]:
+        if type(item) is not dict or item.keys() != {"field", "value"}:
+            raise ValueError("INVALID_NUMERIC_REF_FIELDS")
+        refs.append(NumericReferenceV2(item["field"], item["value"]))
+    return EventAdvisoryV2(
+        **(
+            value
+            | {
+                "contradictory_evidence": tuple(value["contradictory_evidence"]),
+                "uncertainty_notes": tuple(value["uncertainty_notes"]),
+                "failure_scenarios": tuple(value["failure_scenarios"]),
+                "referenced_numbers": tuple(refs),
+                "evidence_refs": _parse_evidence_refs(value["evidence_refs"]) if "evidence_refs" in value else (),
+            }
+        )
+    )
+
+
+def _make_advisory_v2(
+    event: CandidateEventV1,
+    account: AccountContextV1,
+    *,
+    tier: RoutingTier,
+    delivery_label: str,
+    model_requested: str,
+    model_executed: str,
+    now_ms: int,
+    grounded_thesis: str,
+    contradictory_evidence: Sequence[str],
+    uncertainty_notes: Sequence[str],
+    failure_scenarios: Sequence[str],
+    conditional_playbook: str,
+    referenced_numbers: Sequence[NumericReferenceV2],
+    verification_status: str,
+    evidence_refs: Sequence[EvidenceReferenceV2] = (),
+) -> EventAdvisoryV2:
+    data = {
+        "schema": ADVISORY_V2_SCHEMA,
+        "event_id": event.event_id,
+        "symbol": event.symbol,
+        "tick_utc": event.tick_utc,
+        "source_card_id": event.source_card_id,
+        "source_publication_sha256": event.source_publication_sha256,
+        "core_market_status": event.market_status,
+        "account_context_status": account.status,
+        "routing_tier": tier,
+        "delivery_label": delivery_label,
+        "grounded_thesis": grounded_thesis,
+        "contradictory_evidence": list(contradictory_evidence),
+        "uncertainty_notes": list(uncertainty_notes),
+        "failure_scenarios": list(failure_scenarios),
+        "conditional_playbook": conditional_playbook,
+        "referenced_numbers": [ref.to_json_object() for ref in referenced_numbers],
+        "model_requested": model_requested,
+        "model_executed": model_executed,
+        "generated_utc": utc_timestamp(now_ms),
+        "verification_status": verification_status,
+    }
+    if evidence_refs:
+        data["evidence_refs"] = [asdict(ref) for ref in evidence_refs]
+    return validate_advisory_result(data | {"advisory_id": _advisory_id(data)})
+
+
+def build_authoritative_numbers(
+    event: CandidateEventV1,
+    *,
+    card: Mapping | None = None,
+    assessment: OpportunityAssessmentV1 | None = None,
+    account_risk: AccountRiskSnapshotV1 | None = None,
+    positions: Sequence[PositionSnapshotV1] = (),
+    open_orders: Sequence[OpenOrderSnapshotV1] = (),
+    sizing: PositionSizingV1 | None = None,
+    risk_policy: OwnerRiskPolicy | None = None,
+    atr_4h: Decimal | str | None = None,
+    market_context: Mapping | None = None,
+) -> dict[str, Decimal]:
+    """Build deterministic authoritative numeric registry bound to Core/Account/Sizing facts."""
+    registry: dict[str, Decimal] = {}
+
+    def put(name: str, raw: object) -> None:
+        d = _dec_or_none(raw)
+        if d is not None:
+            if name in registry:
+                raise ValueError("ADVISORY_V2_DUPLICATE_NUMBER_FIELD")
+            registry[name] = d
+
+    put("bid_price", event.market.bid_price)
+    put("ask_price", event.market.ask_price)
+    put("mark_price", event.market.mark_price)
+
+    if isinstance(card, Mapping):
+        plan = card.get("plan") if isinstance(card.get("plan"), Mapping) else {}
+        for key in (
+            "entry_low",
+            "entry_high",
+            "entry_fill",
+            "hard_stop",
+            "invalidation_price",
+            "unit_stop_loss_usdt",
+            "first_obstacle_after_cost_r",
+        ):
+            put(key, plan.get(key))
+        for target in plan.get("targets") or ():
+            if isinstance(target, Mapping) and target.get("label") in ("TP1", "TP2", "TP3"):
+                label = target["label"].lower()
+                put(label, target.get("price"))
+                put(f"{label}_net_r", target.get("net_r"))
+        card_ctx = card.get("card_context") if isinstance(card.get("card_context"), Mapping) else {}
+        mark_vals = (card_ctx.get("mark") or {}).get("values") if isinstance(card_ctx.get("mark"), Mapping) else {}
+        if isinstance(mark_vals, Mapping):
+            put("funding_rate", mark_vals.get("lastFundingRate"))
+
+    ext_atr_4h = extract_verified_atr(market_context, frame="4h")
+    ext_atr_1h = extract_verified_atr(market_context, frame="1h")
+    effective_atr_4h = atr_4h if atr_4h is not None else (ext_atr_4h["value"] if ext_atr_4h is not None else None)
+    if effective_atr_4h is not None:
+        atr_dec = _dec_or_none(effective_atr_4h)
+        if atr_dec is not None and atr_dec > 0:
+            put("atr_4h", atr_dec)
+    if ext_atr_1h is not None:
+        atr1_dec = _dec_or_none(ext_atr_1h["value"])
+        if atr1_dec is not None and atr1_dec > 0:
+            put("atr_1h", atr1_dec)
+
+    if type(risk_policy) is OwnerRiskPolicy:
+        put("policy.fee_bps", risk_policy.fee_bps)
+        put("policy.slippage_bps", risk_policy.slippage_bps)
+        put("policy.max_leverage_cap", risk_policy.max_leverage_cap)
+
+    if assessment is not None:
+        put("rr_net_of_cost", assessment.rr_net_of_cost)
+        put("soft_score", assessment.soft_score)
+        if assessment.rank is not None:
+            put("rank", assessment.rank)
+
+    if account_risk is not None and account_risk.freshness == "FRESH":
+        for key in (
+            "total_equity_usdt",
+            "available_margin_usdt",
+            "initial_margin_usdt",
+            "gross_exposure_usdt",
+            "net_exposure_usdt",
+            "effective_leverage",
+            "open_position_count",
+        ):
+            put(key, getattr(account_risk, key))
+
+    for pos in positions:
+        prefix = f"pos.{pos.symbol}.{pos.side}"
+        put(f"{prefix}.position_qty", pos.position_qty)
+        put(f"{prefix}.entry_price", pos.entry_price)
+        put(f"{prefix}.mark_price", pos.mark_price)
+        put(f"{prefix}.notional_usdt", pos.notional_usdt)
+        put(f"{prefix}.unrealized_pnl_usdt", pos.unrealized_pnl_usdt)
+        put(f"{prefix}.liquidation_price", pos.liquidation_price)
+
+    for order in open_orders:
+        if not _safe_order_reference(order.order_id):
+            continue
+        prefix = f"order.{order.category}.{order.order_id}"
+        put(f"{prefix}.price", order.price)
+        put(f"{prefix}.stop_price", order.stop_price)
+        put(f"{prefix}.orig_qty", order.orig_qty)
+        put(f"{prefix}.executed_qty", order.executed_qty)
+        put(f"{prefix}.remaining_qty", order.remaining_qty)
+
+    if type(sizing) is PositionSizingV1 and sizing.status == "OK":
+        for key in (
+            "quantity",
+            "notional_usdt",
+            "actual_risk_usdt",
+            "effective_risk_budget_usdt",
+            "per_trade_budget_usdt",
+            "existing_portfolio_risk_usdt",
+            "remaining_portfolio_risk_budget_usdt",
+            "correlated_cluster_budget_usdt",
+            "estimated_margin_usdt",
+            "post_trade_leverage",
+        ):
+            put(f"sizing.{key}", getattr(sizing, key))
+
+    return registry
+
+
+def _safe_age_ms(obs: object) -> int | None:
+    if isinstance(obs, Mapping):
+        ms = obs.get("age_ms")
+        if type(ms) is int and 0 <= ms < 2**63:
+            return ms
+    return None
+
+
+def _exact_num_str(raw: object) -> str | None:
+    d = _dec_or_none(raw)
+    if d is None:
+        return None
+    return raw if type(raw) is str else format(d, "f")
+
+
+def build_causal_advisory_context(
+    event: CandidateEventV1,
+    *,
+    card: Mapping | None = None,
+    market_context: Mapping | None = None,
+    risk_policy: OwnerRiskPolicy | None = None,
+    atr_4h: Decimal | str | None = None,
+) -> dict:
+    """Build allowlisted causal context (ATR, trigger geometry, fees/funding/quote provenance)."""
+    plan = card.get("plan") if isinstance(card, Mapping) and isinstance(card.get("plan"), Mapping) else {}
+    episode = card.get("episode") if isinstance(card, Mapping) and isinstance(card.get("episode"), Mapping) else {}
+    trigger = card.get("trigger") if isinstance(card, Mapping) and isinstance(card.get("trigger"), Mapping) else {}
+    card_ctx = card.get("card_context") if isinstance(card, Mapping) and isinstance(card.get("card_context"), Mapping) else {}
+    receipt = card.get("evaluation_receipt") if isinstance(card, Mapping) and isinstance(card.get("evaluation_receipt"), Mapping) else {}
+    features_view = card.get("features_view") if isinstance(card, Mapping) and isinstance(card.get("features_view"), Mapping) else {}
+
+    ctx = market_context.get("context") if isinstance(market_context, Mapping) and isinstance(market_context.get("context"), Mapping) else None
+    ctx_features = ctx.get("features") if isinstance(ctx, Mapping) and isinstance(ctx.get("features"), Mapping) else {}
+
+    direction = plan.get("direction") or episode.get("direction")
+    direction = direction if direction in ("LONG", "SHORT") else None
+
+    targets = []
+    for row in plan.get("targets") or ():
+        if not isinstance(row, Mapping):
+            continue
+        label = row.get("label")
+        if label not in ("TP1", "TP2", "TP3"):
+            continue
+        targets.append({
+            "label": label,
+            "price": _exact_num_str(row.get("price")),
+            "net_r": _exact_num_str(row.get("net_r")),
+            "exit_fraction": _exact_num_str(row.get("exit_fraction", row.get("weight"))),
+        })
+
+    obstacles_raw = plan.get("obstacles") if isinstance(plan.get("obstacles"), Mapping) else {}
+    first_obs = obstacles_raw.get("first") if isinstance(obstacles_raw.get("first"), Mapping) else {}
+    first_frame = first_obs.get("frame") if first_obs.get("frame") in ("5m", "15m", "1h", "4h", "1d") else None
+
+    trigger_end_ms = trigger.get("end_ms") if type(trigger.get("end_ms")) is int and trigger.get("end_ms") > 0 else None
+    trigger_geometry = {
+        "direction": direction,
+        "entry_low": _exact_num_str(plan.get("entry_low")),
+        "entry_high": _exact_num_str(plan.get("entry_high")),
+        "entry_fill": _exact_num_str(plan.get("entry_fill")),
+        "hard_stop": _exact_num_str(plan.get("hard_stop")),
+        "invalidation_price": _exact_num_str(plan.get("invalidation_price")),
+        "unit_stop_loss_usdt": _exact_num_str(plan.get("unit_stop_loss_usdt")),
+        "targets": targets,
+        "first_obstacle_price": _exact_num_str(first_obs.get("price")),
+        "first_obstacle_frame": first_frame,
+        "first_obstacle_after_cost_r": _exact_num_str(plan.get("first_obstacle_after_cost_r")),
+        "trigger_confirmed": bool(trigger),
+        "trigger_end_ms": trigger_end_ms,
+    }
+
+    ext_atr_4h = extract_verified_atr(market_context, frame="4h")
+    ext_atr_1h = extract_verified_atr(market_context, frame="1h")
+    atr_raw = atr_4h
+    atr_source = "EXPLICIT_VERIFIED_INPUT" if atr_raw is not None else "UNAVAILABLE"
+    atr_unit = "QUOTE_PRICE_USDT" if atr_raw is not None else None
+    atr_event_ms = None
+    atr_available_ms = None
+    atr_source_sha = None
+    atr_lane = None
+    if atr_raw is None and ext_atr_4h is not None:
+        atr_raw = ext_atr_4h["value"]
+        atr_source = "RADAR_V2_ATR_EXT_V1"
+        atr_unit = ext_atr_4h["unit"]
+        atr_event_ms = ext_atr_4h["event_ms"]
+        atr_available_ms = ext_atr_4h["available_ms"]
+        atr_source_sha = ext_atr_4h["source_sha"]
+        atr_lane = f"{ext_atr_4h['namespace']}/{ext_atr_4h['basis']}"
+    if atr_raw is None:
+        atr_blk = ctx_features.get("atr") if isinstance(ctx_features.get("atr"), Mapping) else None
+        if atr_blk and atr_blk.get("status") == "OK":
+            atr_raw = (atr_blk.get("values") or {}).get("atr_4h")
+            if atr_raw is not None:
+                atr_source = "RADAR_V2_FEATURE"
+                atr_unit = "QUOTE_PRICE_USDT"
+    if atr_raw is None and features_view.get("atr_4h") is not None:
+        atr_raw = features_view.get("atr_4h")
+        atr_source = "CARD_FEATURES_VIEW"
+        atr_unit = "QUOTE_PRICE_USDT"
+    if atr_raw is None and plan.get("atr_4h") is not None:
+        atr_raw = plan.get("atr_4h")
+        atr_source = "CARD_PLAN"
+        atr_unit = "QUOTE_PRICE_USDT"
+    atr_dec = _dec_or_none(atr_raw)
+    atr_valid = atr_dec is not None and atr_dec > 0
+    atr_1h_val = ext_atr_1h["value"] if ext_atr_1h is not None else None
+    has_atr_ext = (
+        isinstance(market_context, Mapping)
+        and isinstance(market_context.get("context_extensions"), Mapping)
+        and "atr_v1" in market_context["context_extensions"]
+    )
+    atr_context = {
+        "status": "AVAILABLE" if (atr_valid or atr_1h_val is not None) else "UNAVAILABLE",
+        "source": atr_source if atr_valid else ("RADAR_V2_ATR_EXT_V1" if atr_1h_val is not None else "UNAVAILABLE"),
+        "unit": atr_unit if atr_valid else (ext_atr_1h["unit"] if ext_atr_1h is not None else None),
+        "atr_4h": _exact_num_str(atr_raw) if atr_valid else None,
+        "atr_1h": atr_1h_val,
+        "event_ms": atr_event_ms if atr_valid else (ext_atr_1h["event_ms"] if ext_atr_1h is not None else None),
+        "available_ms": atr_available_ms if atr_valid else (ext_atr_1h["available_ms"] if ext_atr_1h is not None else None),
+        "source_sha": atr_source_sha if atr_valid else (ext_atr_1h["source_sha"] if ext_atr_1h is not None else None),
+        "lane": atr_lane if atr_valid else (f"{ext_atr_1h['namespace']}/{ext_atr_1h['basis']}" if ext_atr_1h is not None else None),
+        "core_interface_gap": (
+            None
+            if (atr_valid or atr_1h_val is not None)
+            else ("CORE_ATR_UNAVAILABLE" if has_atr_ext else "CORE_ATR_EXPORT_PROPOSED")
+        ),
+    }
+
+    fee_bps = None
+    slippage_bps = None
+    fee_source = "UNAVAILABLE"
+    if type(risk_policy) is OwnerRiskPolicy:
+        fee_bps = format(risk_policy.fee_bps, "f")
+        slippage_bps = format(risk_policy.slippage_bps, "f")
+        fee_source = f"OWNER_RISK_POLICY:{risk_policy.risk_profile}"
+    elif plan.get("fee_rate_each_side") is not None:
+        fee_dec = _dec_or_none(plan.get("fee_rate_each_side"))
+        if fee_dec is not None and fee_dec >= 0:
+            fee_bps = format((fee_dec * Decimal(10_000)).normalize(), "f")
+            fee_source = "CARD_PLAN"
+    fees_context = {
+        "source": fee_source,
+        "fee_bps": fee_bps,
+        "slippage_bps": slippage_bps,
+    }
+
+    funding_blk = ctx_features.get("funding") if isinstance(ctx_features.get("funding"), Mapping) else None
+    mark_obs = card_ctx.get("mark") if isinstance(card_ctx.get("mark"), Mapping) else {}
+    mark_vals = mark_obs.get("values") if isinstance(mark_obs.get("values"), Mapping) else {}
+    if funding_blk and funding_blk.get("status") == "OK":
+        funding_context = {
+            "status": "OK",
+            "provenance": "RADAR_V2_SETTLED",
+            "rate": _exact_num_str((funding_blk.get("values") or {}).get("rate")),
+            "event_ms": funding_blk.get("event_ms") if type(funding_blk.get("event_ms")) is int else None,
+            "age_ms": (funding_blk.get("values") or {}).get("age_ms")
+            if type((funding_blk.get("values") or {}).get("age_ms")) is int
+            else None,
+        }
+    elif _dec_or_none(mark_vals.get("lastFundingRate")) is not None:
+        funding_context = {
+            "status": "OK",
+            "provenance": "CARD_MARK_SNAPSHOT",
+            "rate": _exact_num_str(mark_vals.get("lastFundingRate")),
+            "event_ms": None,
+            "age_ms": _safe_age_ms(mark_obs),
+        }
+    else:
+        funding_context = {
+            "status": "UNAVAILABLE",
+            "provenance": "UNAVAILABLE",
+            "rate": None,
+            "event_ms": None,
+            "age_ms": None,
+        }
+
+    quote_obs = card_ctx.get("quote") if isinstance(card_ctx.get("quote"), Mapping) else {}
+    depth_obs = card_ctx.get("depth") if isinstance(card_ctx.get("depth"), Mapping) else {}
+    origin = (
+        receipt.get("source_origin")
+        if receipt.get("source_origin") in ("PERSONAL_TRANSPORT_V3", "FIXTURE", "LOOPBACK")
+        else None
+    )
+    quote_provenance = {
+        "source_origin": origin,
+        "source_lane": event.source_lane,
+        "source_publication_sha256": event.source_publication_sha256,
+        "bar_cutoff_utc": event.market.bar_cutoff_utc,
+        "source_published_utc": event.market.source_published_utc,
+        "quote_age_ms": _safe_age_ms(quote_obs),
+        "mark_age_ms": _safe_age_ms(mark_obs),
+        "depth_age_ms": _safe_age_ms(depth_obs),
+        "radar_context_status": (
+            ctx.get("context_status")
+            if isinstance(ctx, Mapping) and ctx.get("context_status") in ("OK", "PARTIAL", "UNAVAILABLE")
+            else None
+        ),
+        "radar_basis": (
+            ctx.get("basis")
+            if isinstance(ctx, Mapping) and ctx.get("basis") in ("DURABLE_PUBLICATION", "SYNTHETIC")
+            else None
+        ),
+    }
+
+    return {
+        "trigger_geometry": trigger_geometry,
+        "atr": atr_context,
+        "fees_and_costs": fees_context,
+        "funding_provenance": funding_context,
+        "quote_provenance": quote_provenance,
+    }
 
 REQUEST = "QUANT_AI_ADVISORY_V3_REQUEST"
 RESPONSE = "QUANT_AI_ADVISORY_V3"
@@ -269,6 +903,8 @@ def build_bundle(captured, *, scope, snapshot_id, tier, symbol=None, event=None,
         b.add(p+"oi_source", "DIRECT", _code(row.oi_provenance))
         b.add(p+"liquidity_source", "PROXY", _code(row.liquidity_source))
         if scope != "MARKET":
+            from .mtf_regime_view import build_mtf_regime_view
+
             mtf = build_mtf_regime_view(c, market_context=captured.contexts.get(row.symbol), now_ms=view.as_of_ms)
             b.add(p+"alignment", "CERTIFIED_DERIVED", mtf.alignment_state)
             for layer in mtf.layers:

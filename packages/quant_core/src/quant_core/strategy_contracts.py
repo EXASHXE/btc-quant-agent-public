@@ -14,10 +14,24 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
-if TYPE_CHECKING:
-    from .oi_publication import OiPublicationReference
+
+@runtime_checkable
+class OiPublicationReferenceProtocol(Protocol):
+    publication_sha256: str
+
+    def verify(
+        self,
+        *,
+        symbol: str,
+        origin: str,
+        lane: str,
+        trigger_ms: int,
+        cutoff_ms: int,
+        cycle_ms: int,
+        publication_sha256: str,
+    ) -> tuple[Any, ...]: ...
 
 STRATEGY_SPEC_SCHEMA = "QUANT_STRATEGY_SPEC_V1"
 DATA_REQUIREMENTS_SCHEMA = "QUANT_STRATEGY_DATA_REQUIREMENTS_V1"
@@ -661,7 +675,7 @@ class StrategyEvaluationInput:
     context: Mapping[str, Any]
     prior_card: Mapping[str, Any] | None = None
     drain_only: bool = False
-    certified_oi: OiPublicationReference | None = None
+    certified_oi: OiPublicationReferenceProtocol | None = None
 
     def __post_init__(self) -> None:
         require_sha256(self.generation_id, "generation_id")

@@ -46,6 +46,7 @@ AI_LABELS = {
     "DISABLED": "未启用", "AVAILABLE": "通过前置检查", "INELIGIBLE": "当前条件不符",
     "READY": "待研判", "QUEUED": "排队中", "RUNNING": "研判中", "EXPIRED": "请求已到期 · 请刷新",
     "LEGACY": "历史请求缺少消息回执", "PENDING": "研判中", "POLICY_SKIP": "策略跳过", "FAILED": "研判失败 · 可刷新行情",
+    "PUBLICATION_INCOMPLETE": "行情发布未完成 · 请刷新",
     "COMPLETE": "已完成 · 已核验", "VERIFIED": "已完成 · 已核验", "HISTORICAL": "历史研判", "STALE": "结果已过期",
     "INVOCATION_UNKNOWN": "调用结果未知", "DELIVERY_PENDING": "回写待发送", "DELIVERED": "原卡已更新",
     "DELIVERY_UNKNOWN": "回写回执未知", "CLICK_FALLBACK": "点击查看已核验结果",

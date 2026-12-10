@@ -1,7 +1,7 @@
 """Local deterministic samples, causal completion, and separate actual trades."""
 
 from collections.abc import Mapping
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import astuple, dataclass
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
@@ -10,6 +10,7 @@ import sqlite3
 
 from quant_transport.budget import secure_database
 from quant_transport.routes import INTERVALS, is_symbol
+from quant_transport.sqlite_util import open_rw_sqlite
 
 from .certified_oi import PROVENANCE, matched_oi
 from .collection_planner import completed_end
@@ -319,12 +320,17 @@ class ProspectiveScorecard:
 
     @contextmanager
     def _write(self):
-        with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db, db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA synchronous=FULL")
-            _check(db.execute("PRAGMA journal_mode").fetchone()[0] == "delete", "SCORECARD_JOURNAL")
-            db.execute("BEGIN IMMEDIATE")
+        with open_rw_sqlite(
+            self.path,
+            mode="rw",
+            timeout=3,
+            synchronous="FULL",
+            foreign_keys=True,
+            require_delete_journal=True,
+            begin="IMMEDIATE",
+            error_cls=ValueError,
+            error_code="SCORECARD_JOURNAL",
+        ) as db:
             identity = db.execute("PRAGMA application_id").fetchone()[0]
             if identity == 0 and db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is None:
                 for statement in _DDL:

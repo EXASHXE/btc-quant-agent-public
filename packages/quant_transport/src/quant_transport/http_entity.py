@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import io
 import json
@@ -15,6 +16,50 @@ from decimal import Decimal, InvalidOperation
 from .routes import SourceBlocked, require
 
 WEIGHT_HEADER = re.compile(r"x-mbx-used-weight-(\d{1,4}[smhd])")
+
+
+def strict_json_loads(raw: bytes | str, *, label: str = "JSON", reject_duplicates: bool = False) -> object:
+    """Parse JSON rejecting NaN/Infinity and optionally duplicate object keys."""
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{label}: invalid UTF-8") from exc
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        raise ValueError(f"{label}: expected bytes or str")  # noqa: TRY004 - uniform parse error
+
+    def _reject_constant(token: str) -> object:
+        raise ValueError(f"{label}: non-finite JSON constant {token!r}")
+
+    def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"{label}: duplicate JSON key {key!r}")
+            result[key] = value
+        return result
+
+    kwargs: dict[str, object] = {"parse_constant": _reject_constant}
+    if reject_duplicates:
+        kwargs["object_pairs_hook"] = _unique_pairs
+    try:
+        return json.loads(text, **kwargs)  # type: ignore[arg-type]
+    except ValueError as exc:
+        if str(exc).startswith(f"{label}:"):
+            raise
+        raise ValueError(f"{label}: malformed JSON") from exc
+
+
+def canonical_json_bytes(obj: object) -> bytes:
+    """Serialize obj to deterministic canonical UTF-8 JSON bytes (no NaN/Inf)."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def canonical_sha256(obj: object) -> str:
+    """Return hex SHA-256 digest of canonical_json_bytes(obj)."""
+    return hashlib.sha256(canonical_json_bytes(obj)).hexdigest()
 
 
 def json_body(raw: bytes) -> object:

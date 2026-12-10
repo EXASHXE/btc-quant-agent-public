@@ -1,17 +1,32 @@
-"""Classify bound deterministic market cards and Radar V2 observations."""
+"""Classify bound deterministic market cards, Radar V2 observations, and scan transitions."""
+
+from decimal import Decimal, InvalidOperation
+import re
 
 from quant_core.collector import GENUINE, ORIGIN_FIXTURE, ORIGIN_GENUINE, ORIGIN_LOOPBACK, QA, completed_end
 from quant_core.model import CARD, digest
 from quant_core.monitoring_contracts import (
     CANDIDATE_SCHEMA, MARKET_STATUSES, CandidateEventV1, MarketSnapshotV1, RadarSnapshotV1, utc_milliseconds, utc_timestamp,
 )
-from quant_transport.routes import SYMBOLS, is_symbol
+from quant_transport.routes import DAILY_USE_SYMBOLS, SYMBOLS, is_symbol
 
 from .context_reader import canonical_sha256, read_card_context, validate_query_response
 
 MAX_COMPARISON_AGE_MS = 30 * 60_000
 CARD_LANES = {ORIGIN_GENUINE: ("GENUINE", GENUINE),
               ORIGIN_FIXTURE: ("SYNTHETIC", QA), ORIGIN_LOOPBACK: ("SYNTHETIC", QA)}
+
+TRANSITION_POLICY = "S5_IMMUTABLE_B2_TRANSITIONS_V1"
+MATERIAL_INVALIDATIONS = frozenset({"STRUCTURAL_INVALIDATION", "MISSED_NO_CHASE", "OPPOSING_4H_REGIME"})
+ROUTINE_WATCH = frozenset({
+    "INDEPENDENT_15M_PENDING",
+    "WICK_ONLY_BREAKOUT",
+    "TRIGGER_BODY_NOT_CONFIRMED",
+    "OUTSIDE_ENTRY_ZONE",
+})
+SCAN_PLAN_MAX_AGE_MS = 240_000
+SUMMARY_MS = 14_400_000
+_DIGEST_RE = re.compile(r"[a-f0-9]{64}")
 
 
 def _bound_snapshot(card, response):
@@ -148,3 +163,191 @@ def scan_candidate_events(state_dir, cards, previous, *, tick_ms: int, symbols=S
             prior = (old, read_card_context(state_dir, old, card_lane="GENUINE", symbols=symbols))
         events.extend(classify_candidate_events(card, context, tick_ms=tick_ms, previous=prior))
     return tuple(events)
+
+
+def _fresh_scan_card(card, now_ms, *, symbols=SYMBOLS):
+    receipt = card.get("evaluation_receipt") or {}
+    visible = receipt.get("source_published_venue_ms")
+    cutoff = receipt.get("bar_cutoff_venue_ms")
+    stamp = card.get("evaluated_ms")
+    return (
+        card.get("symbol") in symbols
+        and card.get("evidence") == receipt.get("source_lane") == GENUINE
+        and receipt.get("source_origin") == ORIGIN_GENUINE
+        and type(cutoff) is int and type(visible) is int and type(stamp) is int
+        and 0 < cutoff <= visible <= stamp <= now_ms and now_ms - visible <= SCAN_PLAN_MAX_AGE_MS
+        and type(receipt.get("source_scan_id")) is int
+        and isinstance(receipt.get("source_publication_sha256"), str)
+        and _DIGEST_RE.fullmatch(receipt["source_publication_sha256"])
+        and card.get("market_status") in {"EXECUTABLE", "WATCH", "NO_SETUP", "INVALID"}
+        and card.get("strategy_evaluated") is True
+    )
+
+
+def _scan_entry(card):
+    plan = card.get("plan") or {}
+    return [plan.get("entry_low"), plan.get("entry_high")]
+
+
+def _scan_regime(card, context):
+    block = (context.get("features") or {}).get("regime") or {}
+    values = block.get("values") or {}
+    if block.get("status") == "OK":
+        return values.get("regime_1d_4h")
+    return (card.get("current_regime_4h") or {}).get("direction")
+
+
+def _decision_entry(card):
+    try:
+        low, high = (Decimal(value) for value in _scan_entry(card))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if not low.is_finite() or not high.is_finite() or not 0 < low <= high:
+        return None
+    return tuple(text.rstrip("0").rstrip(".") if "." in text else text
+                 for text in (format(low, "f"), format(high, "f")))
+
+
+def _decision_regime(card):
+    return (card.get("current_regime_4h") or {}).get("direction")
+
+
+def _decision_blockers(card):
+    if card["market_status"] != "WATCH":
+        return ()
+    return tuple(sorted(set(card.get("reasons") or ()) - ROUTINE_WATCH))
+
+
+def _transition_ordinal(history, extract, before, after):
+    count = 1
+    prior = None
+    for old in history:
+        value = extract(old)
+        if value is None:
+            continue
+        if prior != value and (prior, value) == (before, after):
+            count += 1
+        prior = value
+    return count
+
+
+def _transition_events(card, history):
+    episode = card.get("episode_id")
+    status = card["market_status"]
+    if not episode or status == "NO_SETUP":
+        return []
+    strategy = card.get("strategy")
+    prior = history[-1] if history else {}
+    events = []
+
+    def emit(code, meaning, important, ordinal=1):
+        events.append({
+            "id": digest([TRANSITION_POLICY, card["symbol"], strategy, episode, code, meaning, ordinal]),
+            "code": code, "symbol": card["symbol"], "episode_id": episode, "important": important,
+        })
+
+    first_watch = status == "WATCH" and not any(old["market_status"] == "WATCH" for old in history)
+    first_exec = status == "EXECUTABLE" and not any(old["market_status"] == "EXECUTABLE" for old in history)
+    if first_watch:
+        emit("NEW_WATCH", (), False)
+    if first_exec:
+        emit("FIRST_EXECUTABLE", (), True)
+    reasons = set(card.get("reasons") or ())
+    if (status == "INVALID" and prior.get("market_status") in {"WATCH", "EXECUTABLE"}
+            and reasons & MATERIAL_INVALIDATIONS):
+        emit("INVALIDATION", sorted(reasons & MATERIAL_INVALIDATIONS), True)
+    if prior and status in {"WATCH", "EXECUTABLE"}:
+        for code, extract, important in (
+            ("BLOCKER_CHANGE", _decision_blockers, card.get("episode_state") in {"TRIGGERED", "EXECUTABLE"}),
+            ("ENTRY_ZONE_CHANGE", _decision_entry, True),
+            ("REGIME_CHANGE", _decision_regime, status == "EXECUTABLE"),
+        ):
+            before, after = extract(prior), extract(card)
+            if before is not None and after is not None and before != after:
+                emit(code, (before, after), important, _transition_ordinal(history, extract, before, after))
+    return events
+
+
+def _summary_id(tick_ms, symbol=None):
+    return digest([TRANSITION_POLICY, "FOUR_HOUR_SUMMARY", tick_ms, symbol])
+
+
+def delivery_selection(plan, cards, *, field_id=None, include_summary=True, aggregate_summary=False):
+    """Coalesce one exact-card delivery per symbol, preserving semantic event IDs."""
+    by_symbol = {}
+    for event in plan["events"]:
+        if "symbol" in event:
+            by_symbol.setdefault(event["symbol"], []).append(event)
+    summary = (
+        include_summary
+        and not aggregate_summary
+        and any(event["code"] == "FOUR_HOUR_SUMMARY" for event in plan["events"])
+    )
+    facts = {fact["card_id"] for fact in plan["facts"]}
+    selected = []
+    for card in cards:
+        if card["card_id"] not in facts:
+            continue
+        symbol = card["symbol"]
+        events = list(by_symbol.get(symbol, ()))
+        if summary and (card["market_status"] != "INVALID" or events):
+            events.append({"id": _summary_id(plan["tick_ms"], symbol), "code": "FOUR_HOUR_SUMMARY", "important": False})
+        if field_id is not None and card["market_status"] == "NO_SETUP":
+            events.append({"id": digest([TRANSITION_POLICY, "FIELD_DEMONSTRATION", field_id, symbol]),
+                           "code": "FIELD_DEMONSTRATION", "important": False})
+        if events:
+            selected.append((card, events))
+    return sorted(selected, key=lambda item: (not any(event["important"] for event in item[1]), item[0]["symbol"]))
+
+
+def plan_scan(root, *, previous, cards, tick_ms, summary, now_ms, symbols=SYMBOLS):
+    """Plan one semantic batch for one scan. Missing observations remain explicit."""
+    if type(tick_ms) is not int or tick_ms <= 0 or tick_ms % 300_000 or summary != (tick_ms % SUMMARY_MS == 0):
+        raise ValueError("ANALYSIS_TICK_BINDING")
+    if type(now_ms) is not int or not tick_ms <= now_ms <= tick_ms + SCAN_PLAN_MAX_AGE_MS:
+        raise ValueError("ANALYSIS_SCAN_STALE")
+    if isinstance(symbols, (str, bytes)):
+        raise ValueError("ANALYSIS_SYMBOLS_INVALID")  # noqa: TRY004 - stable validation error
+    universe = tuple(symbols)
+    if (not universe or len(set(universe)) != len(universe)
+            or any(type(sym) is not str or sym not in DAILY_USE_SYMBOLS for sym in universe)):
+        raise ValueError("ANALYSIS_SYMBOLS_INVALID")
+    by_episode = {}
+    for card in previous:
+        if (card.get("episode_id") and card.get("strategy_evaluated") is True and card.get("evidence") == GENUINE
+                and card.get("market_status") in {"WATCH", "EXECUTABLE", "INVALID"}):
+            by_episode.setdefault((card["symbol"], card["episode_id"], card.get("strategy")), []).append(card)
+    facts, events = [], []
+    scans = set()
+    for card in cards:
+        if not _fresh_scan_card(card, now_ms, symbols=universe) or card["evaluation_receipt"]["bar_cutoff_venue_ms"] < tick_ms:
+            continue
+        symbol = card["symbol"]
+        resolved = read_card_context(root, card, card_lane="GENUINE", symbols=universe)
+        context = resolved["context"] or {}
+        card_events = _transition_events(card, by_episode.get((symbol, card.get("episode_id"), card.get("strategy")), ()))
+        receipt = card["evaluation_receipt"]
+        scans.add((receipt["source_scan_id"], receipt["source_publication_sha256"]))
+        quote = (card.get("card_context") or {}).get("quote") or {}
+        features = context.get("features") or {}
+        facts.append({
+            "symbol": symbol, "card_id": card["card_id"], "card_sha": digest(card), "episode_id": card.get("episode_id"),
+            "state": card["market_status"], "blockers": card.get("reasons") or [],
+            "as_of_ms": receipt["source_published_venue_ms"], "cutoff_ms": receipt["bar_cutoff_venue_ms"],
+            "publication_sha": receipt["source_publication_sha256"],
+            "context_sha": digest(context) if context else None, "source_sha": context.get("source_sha"),
+            "context_status": context.get("context_status", resolved["reason"]),
+            "generation": context.get("generation"),
+            "quote": {k: quote.get("values", {}).get(k) for k in ("bidPrice", "askPrice")},
+            "entry_zone": _scan_entry(card), "market_regime": _scan_regime(card, context),
+            "missing_features": {key: value["reason"] or value["status"] for key, value in features.items()
+                                 if value["status"] != "OK"} if features else {"all": resolved["reason"]},
+            "account": "UNAVAILABLE",
+        })
+        events.extend(card_events)
+    if len(scans) > 1 or len({item["symbol"] for item in facts}) != len(facts):
+        raise ValueError("ANALYSIS_MIXED_SCAN")
+    if summary and facts:
+        events.append({"id": _summary_id(tick_ms), "code": "FOUR_HOUR_SUMMARY", "important": False})
+    return {"tick_ms": tick_ms, "facts": facts, "events": events,
+            "missing_symbols": sorted(set(universe) - {item["symbol"] for item in facts}) if summary else []}

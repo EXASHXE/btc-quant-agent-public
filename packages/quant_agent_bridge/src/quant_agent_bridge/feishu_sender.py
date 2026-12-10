@@ -12,21 +12,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-from quant_core.cli import private_state
 from quant_core.model import digest
 from quant_core.monitoring_contracts import utc_milliseconds
 from quant_core.position_guardian import GuardianAlertV1
-from quant_core.radar_runtime import radar_feishu_config, radar_state_path
+from quant_core.runtime_state import radar_feishu_config, radar_state_path
 from quant_transport.http_entity import json_body
 from quant_transport.routes import SourceBlocked
 from quant_transport.scope import protected_file, reject_environment
 
-from .advisory_policy import require_advisory_metadata_binding
-from .analysis_card import freshness, read_analysis, render_analysis
+from ._primitives import BridgeError, card_evidence, positive_timestamp, sha256_text, source_as_of
+from .advisory_types import DELIVERY_LABEL_FALLBACK
+from .advisory_v3 import EventAdvisoryV2, validate_advisory_result
 from .candidate_events import require_event_card_binding
 from .context_reader import read_card_context
-from .event_advisory import DELIVERY_LABEL_FALLBACK, EventAdvisoryV2, validate_event_advisory_v2
-from .facade import BridgeError, card_evidence, positive_timestamp, sha256_text, source_as_of
 from .feishu_card import (
     label_deterministic_fallback,
     render_card,
@@ -40,7 +38,7 @@ from .feishu_card import (
 )
 from .feishu_payload import interactive_request, patch_card_request, request_bytes
 from .hermes_adapter import OPEN_ID, FeishuOrigin, authorize
-from .hermes_runs_client import FEISHU_ACTION_KEY, FEISHU_CREDENTIAL_NAME, scoped_credential
+from .hermes_runs_client import FEISHU_ACTION_KEY, scoped_credential
 from .market_summary_view import SUMMARY_CADENCE_MS, MarketSummaryViewV1
 from .outbox import (
     CardUpdateKey,
@@ -50,7 +48,6 @@ from .outbox import (
     SummaryDeliveryKey,
     SummaryDeliveryOutbox,
 )
-from .s9_publication import S9PublicationGate, build_dual_delivery_identity
 from .trade_cards import DEFAULT_TRADE_MODE, TRADE_CARD_TYPES, normalize_trade_mode
 from .unified_opportunity_view import (
     RENDER_MODE_DUAL_CARD,
@@ -414,32 +411,6 @@ class FeishuSender:
             raise BridgeError(code) from None
         return FeishuConfig.from_bytes(raw, expected_sha256=expected_sha256), hashlib.sha256(raw).hexdigest()
 
-    def _resolve_s9_binding(self, s9_gate, s9_cycle_id, s9_known_shadow_card_ids=None, *, require_cycle_id=True):
-        facade_gate = getattr(self.facade, "s9_gate", None) if self.facade is not None else None
-        facade_cycle = getattr(self.facade, "s9_cycle_id", None) if self.facade is not None else None
-        facade_shadows = getattr(self.facade, "s9_known_shadow_card_ids", None) if self.facade is not None else None
-
-        if facade_gate is not None and s9_gate is not None and s9_gate is not facade_gate:
-            raise BridgeError("S9_GATE_BINDING_CONFLICT")
-        if facade_cycle is not None and s9_cycle_id is not None and s9_cycle_id != facade_cycle:
-            raise BridgeError("S9_GATE_BINDING_CONFLICT")
-
-        gate = s9_gate if s9_gate is not None else facade_gate
-        cycle_id = s9_cycle_id if s9_cycle_id is not None else facade_cycle
-        shadows = s9_known_shadow_card_ids if s9_known_shadow_card_ids is not None else facade_shadows
-
-        if gate is None:
-            if cycle_id is not None or shadows is not None:
-                raise BridgeError("S9_GATE_BINDING_INCOMPLETE")
-            return None, None, None
-        if not isinstance(gate, S9PublicationGate):
-            raise BridgeError("S9_VERIFIER_INVALID")
-        if cycle_id is None:
-            if require_cycle_id:
-                raise BridgeError("S9_GATE_BINDING_INCOMPLETE")
-            cycle_id = gate.resolve_current_cycle_id()
-        return gate, cycle_id, shadows
-
     def send(
         self,
         card_id,
@@ -457,27 +428,9 @@ class FeishuSender:
     ):
         if live_feishu is not True and expected_receive_id is not None:
             raise BridgeError("FEISHU_DESTINATION_REQUIRES_LIVE_FLAG")
-        active_gate, active_cycle_id, active_shadows = self._resolve_s9_binding(
-            s9_gate, s9_cycle_id, s9_known_shadow_card_ids, require_cycle_id=True
-        )
-        intent = None
-        if active_gate is not None:
-            # Checkpoint 1a: fresh S9 verification BEFORE visibility/read/render.
-            intent = active_gate.prepare_publication_intent(
-                active_cycle_id,
-                card_id=card_id,
-                known_shadow_card_ids=active_shadows,
-            )
+        if s9_gate is not None or s9_cycle_id is not None or s9_known_shadow_card_ids is not None:
+            raise BridgeError("S9_DEFAULT_OFF_DISABLED")
         card = self.facade.card_detail(card_id)
-        if active_gate is not None:
-            # Checkpoint 1b: validate card payload & fresh recheck BEFORE render.
-            assert intent is not None
-            intent = active_gate.recheck_publication_intent(
-                intent,
-                expected_card_id=card_id,
-                known_shadow_card_ids=active_shadows,
-                card=card,
-            )
         context_read = None
         if radar_v2:
             if live_feishu and expected_receive_id is None:
@@ -500,35 +453,23 @@ class FeishuSender:
                                   "render": "V2" if context else "V2_DEGRADED",
                                   "source_sha": context["source_sha"] if context else None}}
 
-        def result(outcome, *, s9_meta=None):
+        def result(outcome):
             if radar_v2:
-                # A past delivery can be V1 or V2. The unchanged durable key
-                # identifies the logical card across formats.
                 radar["radar_v2"]["delivery"] = outcome["status"]
                 if outcome["status"] == "ALREADY_SENT":
                     radar["radar_v2"]["delivery_format"] = "PRIOR_FORMAT_UNKNOWN"
-            combined = outcome | radar
-            if s9_meta is not None:
-                combined["s9_publication"] = s9_meta
-            return combined
+            return outcome | radar
 
         if live_feishu is not True:
-            s9_dry_meta = {"intent": intent.to_dict()} if intent is not None else None
-            return result({"status": "DRY_RUN", "card_id": card_id, "card": rendered}, s9_meta=s9_dry_meta)
+            return result({"status": "DRY_RUN", "card_id": card_id, "card": rendered})
         if expected_config_sha256 is not None and (
-            (not radar_v2 and active_gate is None)
+            not radar_v2
             or not isinstance(expected_config_sha256, str)
             or not re.fullmatch(r"[a-f0-9]{64}", expected_config_sha256)
         ):
             raise BridgeError("FEISHU_CONFIG_BINDING_INVALID")
-        loaded_config_sha256 = None
-        if active_gate is not None:
-            config, loaded_config_sha256 = self._load_config_with_sha(
-                self.config_path, expected_sha256=expected_config_sha256
-            )
-        else:
-            config = (FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
-                      if expected_config_sha256 is not None else FeishuConfig.load(self.config_path))
+        config = (FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
+                  if expected_config_sha256 is not None else FeishuConfig.load(self.config_path))
         if expected_receive_id is not None and (
             not isinstance(expected_receive_id, str)
             or not IDENTIFIER.fullmatch(expected_receive_id)
@@ -537,56 +478,22 @@ class FeishuSender:
             raise BridgeError("FEISHU_DESTINATION_MISMATCH")
         if review_audience is not None and config.receive_id_type != "chat_id":
             raise BridgeError("REVIEW_CALLBACK_DESTINATION_REQUIRED")
-        if radar_v2 and active_gate is None and self._native_radar_enabled(config):
+        if radar_v2 and self._native_radar_enabled(config):
             rendered = render_opportunity_candidate(
                 card, client05=True, market_context=context_read,
                 delivery_label=DELIVERY_LABEL_FALLBACK if deterministic_fallback else None,
             )["card_unified"]
         key = DeliveryKey(card_id, config.receive_id, digest(card))
-        if active_gate is None:
-            return result(self._send_rendered(
-                Outbox(self.facade.state), key, config, rendered,
-                lambda: require_deliverable(self.facade, card, radar_v2=radar_v2),
-            ))
-
-        assert intent is not None
-        dual_identity = build_dual_delivery_identity(
-            intent,
-            card_id=card_id,
-            receive_id=config.receive_id,
-            card_digest=key.card_digest,
-        )
-
-        def revalidate_s9():
-            require_deliverable(self.facade, card, radar_v2=radar_v2)
-            fresh = active_gate.recheck_publication_intent(
-                intent,
-                expected_card_id=card_id,
-                known_shadow_card_ids=active_shadows,
-                card=card,
-            )
-            active_gate.verify_delivery_target(
-                receive_id=config.receive_id,
-                feishu_config_sha256=loaded_config_sha256,
-                intent=fresh,
-            )
-            return fresh
-
-        outcome = self._send_rendered(
-            Outbox(self.facade.state),
-            key,
-            config,
-            rendered,
-            revalidate_s9,
-            post_claim_revalidate=revalidate_s9,
-        )
-        return result(outcome, s9_meta={"dual_delivery_identity": dual_identity.to_dict()})
+        return result(self._send_rendered(
+            Outbox(self.facade.state), key, config, rendered,
+            lambda: require_deliverable(self.facade, card, radar_v2=radar_v2),
+        ))
 
     def send_event_advisory(self, event, advisory, *, expected_receive_id, expected_config_sha256, authorized,
                             clock_ms, deadline_ms):
         if type(advisory) is not EventAdvisoryV2 or event.source_lane != "PERSONAL_PUBLIC_MARKET_GENUINE":
             raise BridgeError("FEISHU_ADVISORY_NOT_ELIGIBLE")
-        advisory = validate_event_advisory_v2(advisory.to_json_object())
+        advisory = validate_advisory_result(advisory.to_json_object())
         if advisory.verification_status != "VERIFIED" or not sha256_text(expected_config_sha256):
             raise BridgeError("FEISHU_ADVISORY_NOT_ELIGIBLE")
         config = FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
@@ -710,7 +617,7 @@ class FeishuSender:
         else:
             if type(advisory) is not EventAdvisoryV2:
                 raise BridgeError("FEISHU_ADVISORY_NOT_ELIGIBLE")
-            advisory = validate_event_advisory_v2(advisory.to_json_object())
+            advisory = validate_advisory_result(advisory.to_json_object())
             generated_ms = utc_milliseconds(advisory.generated_utc)
 
         def revalidate():
@@ -718,10 +625,8 @@ class FeishuSender:
             if authorized() is not True or not generated_ms <= now_ms < deadline_ms:
                 raise BridgeError("FEISHU_ADVISORY_NOT_AUTHORIZED")
             require_event_card_binding(event, card, context)
-            require_advisory_metadata_binding(
-                metadata, card=card, event=event, now_ms=now_ms,
-                authoritative_policy=owner_policy, sizing=sizing,
-            )
+            if metadata is not None or owner_policy is not None:
+                raise BridgeError("ADVISORY_POLICY_RETIRED")
             current_config = FeishuConfig.load(self.config_path, expected_sha256=expected_config_sha256)
             if current_config.receive_id != expected_receive_id:
                 raise BridgeError("FEISHU_DESTINATION_MISMATCH")
@@ -884,14 +789,8 @@ class FeishuSender:
                 raise BridgeError("REVIEW_CALLBACK_DESTINATION_REQUIRED")
             if event is not None:
                 require_event_card_binding(event, card, market_context)
-            require_advisory_metadata_binding(
-                advisory_metadata,
-                card=card,
-                event=event,
-                now_ms=now_ms,
-                authoritative_policy=authoritative_policy,
-                sizing=sizing,
-            )
+            if advisory_metadata is not None or authoritative_policy is not None:
+                raise BridgeError("ADVISORY_POLICY_RETIRED")
             return current_config, now_ms
 
         config, now_ms = revalidate()
@@ -1043,7 +942,7 @@ class FeishuSender:
         if advisory is not None:
             if type(advisory) is not EventAdvisoryV2:
                 raise BridgeError("FEISHU_ADVISORY_NOT_ELIGIBLE")
-            advisory = validate_event_advisory_v2(advisory.to_json_object())
+            advisory = validate_advisory_result(advisory.to_json_object())
             generated_ms = utc_milliseconds(advisory.generated_utc)
         else:
             generated_ms = card.get("evaluated_ms")
@@ -1421,85 +1320,6 @@ class FeishuSender:
         if "message_id" in result:
             outcome["message_id"] = result["message_id"]
         return outcome
-
-    def send_analysis(self, analysis_id, *, analysis_root, approve, s9_gate=None, s9_cycle_id=None):
-        """Send only a persisted, still-authorized advisory with its own outbox."""
-        active_gate, active_cycle_id, active_shadows = self._resolve_s9_binding(
-            s9_gate, s9_cycle_id, require_cycle_id=False
-        )
-        root = Path(analysis_root)
-        stored = read_analysis(root, analysis_id)
-        if stored is None:
-            raise BridgeError("ANALYSIS_NOT_FOUND")
-        artifact, destination = stored
-        fact_card_ids = [
-            row["card_id"]
-            for row in artifact["observation"]["facts"]
-            if isinstance(row, dict) and isinstance(row.get("card_id"), str)
-        ]
-        s9_intents = {}
-        if active_gate is not None:
-            if not fact_card_ids:
-                raise BridgeError("S9_NO_PRODUCTION_CARDS")
-            for fact_cid in fact_card_ids:
-                s9_intents[fact_cid] = active_gate.prepare_publication_intent(
-                    active_cycle_id,
-                    card_id=fact_cid,
-                    known_shadow_card_ids=active_shadows,
-                )
-        initial = approve()
-        if not isinstance(initial.feishu_config_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", initial.feishu_config_sha):
-            raise BridgeError("ANALYSIS_FEISHU_CONFIG_PIN_REQUIRED")
-
-        def load_analysis_config(pin):
-            if self.credentials_directory is not None:
-                raw = scoped_credential(self.credentials_directory, FEISHU_CREDENTIAL_NAME)
-                return FeishuConfig.from_bytes(raw, expected_sha256=pin)
-            if self.config_path is None:
-                raise BridgeError("ANALYSIS_FEISHU_CONFIG_PIN_REQUIRED")
-            return FeishuConfig.load(self.config_path, expected_sha256=pin)
-
-        def revalidate():
-            current = approve()
-            now = time.time_ns() // 1_000_000
-            if (
-                current != initial or not current.active(now) or current.delivery_allowed is not True
-                or destination != current.destination or artifact["release_sha"] != current.release_sha
-                or (artifact["telemetry"]["provider"], artifact["telemetry"]["model"]) != (current.provider, current.model)
-            ):
-                raise BridgeError("ANALYSIS_DELIVERY_AUTHORIZATION")
-            if freshness(artifact, now) != "FRESH":
-                raise BridgeError("ANALYSIS_ARTIFACT_STALE")
-            if load_analysis_config(current.feishu_config_sha) != config:
-                raise BridgeError("ANALYSIS_FEISHU_CONFIG_CHANGED")
-            if active_gate is not None:
-                for fact_cid, fact_intent in s9_intents.items():
-                    fresh = active_gate.recheck_publication_intent(
-                        fact_intent,
-                        expected_card_id=fact_cid,
-                        known_shadow_card_ids=active_shadows,
-                    )
-                    active_gate.verify_delivery_target(
-                        receive_id=destination,
-                        feishu_config_sha256=current.feishu_config_sha,
-                        intent=fresh,
-                    )
-
-        config = load_analysis_config(initial.feishu_config_sha)
-        if config.base_url != DEFAULT_BASE_URL or not hmac.compare_digest(config.receive_id, destination):
-            raise BridgeError("ANALYSIS_FEISHU_DESTINATION_MISMATCH")
-        revalidate()
-        key = DeliveryKey("analysis:" + analysis_id, destination, digest(artifact))
-        outbox = Outbox(private_state(root / "analysis-outbox"))
-        result = self._send_rendered(
-            outbox,
-            key,
-            config,
-            render_analysis(artifact),
-            revalidate,
-            post_claim_revalidate=revalidate if active_gate is not None else None,
-        )
-        return {**{name: value for name, value in result.items() if name != "card_id"}, "analysis_id": analysis_id}
 
     @staticmethod
     def _send_rendered(outbox, key, config, rendered, revalidate, *, post_claim_revalidate=None):

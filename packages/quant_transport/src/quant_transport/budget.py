@@ -18,6 +18,7 @@ from .routes import (
     SourceBlocked, is_symbol_rejection, require,
 )
 from .scope import open_directory, secure_dir_stat
+from .sqlite_util import open_readonly_sqlite, open_rw_sqlite
 
 APP_ID = 0x51544D45
 MINUTE = 60_000
@@ -128,25 +129,36 @@ class BudgetLedger:
 
     @contextmanager
     def connection(self, *, write=False, initial=False):
-        uri = self.path.as_uri() + ("?mode=rw" if write else "?mode=ro")
-        db = sqlite3.connect(uri, uri=True, timeout=3)
-        db.row_factory = sqlite3.Row
-        try:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA trusted_schema=OFF")
-            if write:
-                db.execute("PRAGMA synchronous=FULL")
-                db.execute("BEGIN IMMEDIATE")
-            else:
-                db.execute("PRAGMA query_only=ON")
-                db.execute("BEGIN")
-            if not initial:
-                self._verify_identity(db)
+        app_id = None if initial else APP_ID
+        user_version = None if initial else 1
+        if write:
+            ctx = open_rw_sqlite(
+                self.path,
+                mode="rw",
+                app_id=app_id,
+                user_version=user_version,
+                timeout=3,
+                row_factory=sqlite3.Row,
+                synchronous="FULL",
+                foreign_keys=True,
+                begin="IMMEDIATE",
+                error_cls=SourceBlocked,
+                error_code="LEDGER_SCHEMA",
+            )
+        else:
+            ctx = open_readonly_sqlite(
+                self.path,
+                app_id=app_id,
+                user_version=user_version,
+                timeout=3,
+                row_factory=sqlite3.Row,
+                foreign_keys=True,
+                begin=True,
+                error_cls=SourceBlocked,
+                error_code="LEDGER_SCHEMA",
+            )
+        with ctx as db:
             yield db
-            if write:
-                db.commit()
-        finally:
-            db.close()
 
     @staticmethod
     def _get(db, key, default=None):

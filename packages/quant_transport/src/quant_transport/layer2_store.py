@@ -4,15 +4,15 @@ The wire guard stores terminal statuses and clocks. The snapshot table is
 written by the account normalizer and never receives HTTP bodies or headers.
 """
 
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 import os
 from pathlib import Path
-import sqlite3
 import stat
 
 from .budget import BudgetLedger, PERMANENT, secure_database
 from .routes import SourceBlocked, require
 from .scope import absolute_path, open_directory, secure_dir_stat
+from .sqlite_util import open_readonly_sqlite, open_rw_sqlite
 
 APP_ID = 0x51494533
 MAX_BYTES = 4 * 1024 * 1024
@@ -63,14 +63,29 @@ class Layer2Store:
             if write:
                 secure_database(self.path)
             self._check_files(parent)
-            uri = self.path.as_uri() + ("?mode=rw" if write else "?mode=ro")
-            with closing(sqlite3.connect(uri, timeout=3, uri=True)) as db, db:
-                db.execute("PRAGMA trusted_schema=OFF")
-                db.execute("PRAGMA temp_store=MEMORY")
-                require(db.execute("PRAGMA journal_mode").fetchone()[0] == "delete", "LAYER2_CACHE_JOURNAL")
-                if write:
-                    db.execute("PRAGMA synchronous=FULL")
-                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if write:
+                ctx = open_rw_sqlite(
+                    self.path,
+                    mode="rw",
+                    timeout=3,
+                    synchronous="FULL",
+                    temp_store_memory=True,
+                    require_delete_journal=True,
+                    begin="IMMEDIATE",
+                    error_cls=SourceBlocked,
+                    error_code="LAYER2_CACHE_JOURNAL",
+                )
+            else:
+                ctx = open_readonly_sqlite(
+                    self.path,
+                    timeout=3,
+                    temp_store_memory=True,
+                    require_delete_journal=True,
+                    begin=True,
+                    error_cls=SourceBlocked,
+                    error_code="LAYER2_CACHE_JOURNAL",
+                )
+            with ctx as db:
                 self._check_files(parent)
                 page_size = db.execute("PRAGMA page_size").fetchone()[0]
                 pages = MAX_BYTES // page_size

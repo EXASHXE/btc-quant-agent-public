@@ -26,7 +26,7 @@ from .hermes_runs_client import (
 
 def native_advisory_backend(credentials_directory, provider):
     """Adapt the one native Runs host to the public-only EventAdvisoryV2 lane."""
-    from .event_advisory import NativeHermesAdvisoryBackend
+    from .advisory_types import NativeHermesAdvisoryBackend
 
     client = HermesRunsClient(credentials_directory) if credentials_directory is not None else None
 

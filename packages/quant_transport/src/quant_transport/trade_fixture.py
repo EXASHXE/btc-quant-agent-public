@@ -7,8 +7,13 @@ from decimal import Context, Decimal, InvalidOperation, localcontext
 from threading import Lock
 
 from .routes import is_symbol
-from .trade_routes import order_route
-from .trade_transport import TradeMode, TradeOrderAckV1, TradeOrderRequestV1, TradeOrderState
+from .trade_routes import (
+    TradeMode,
+    TradeOrderAckV1,
+    TradeOrderRequestV1,
+    TradeOrderState,
+    order_route,
+)
 
 _CLIENT_ID = re.compile(r"[.A-Za-z0-9_:/-]{1,36}")
 _ACTIVE = frozenset({TradeOrderState.ACKNOWLEDGED, TradeOrderState.PARTIALLY_FILLED})

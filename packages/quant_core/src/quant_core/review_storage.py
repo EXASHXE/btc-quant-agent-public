@@ -1,14 +1,15 @@
 """Private SQLite files for the local review workflow."""
 
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import sqlite3
 import stat
 
 from quant_transport.budget import secure_database
-from quant_transport.routes import require
+from quant_transport.routes import SourceBlocked, require
 from quant_transport.scope import open_directory, secure_dir_stat
+from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
 
 
 @contextmanager
@@ -34,18 +35,33 @@ def review_db(path: Path, app_id: int, *, schema=()):
         if write:
             secure_database(path)
         check_files(parent)
-        uri = path.as_uri() + ("?mode=rw" if write else "?mode=ro")
-        with closing(sqlite3.connect(uri, uri=True, timeout=3)) as db, db:
-            db.row_factory = sqlite3.Row
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA temp_store=MEMORY")
-            if not write:
-                db.execute("PRAGMA query_only=ON")
-            require(db.execute("PRAGMA journal_mode").fetchone()[0] == "delete", "REVIEW_STORE_JOURNAL")
-            if write:
-                db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        if write:
+            ctx = open_rw_sqlite(
+                path,
+                mode="rw",
+                timeout=3,
+                row_factory=sqlite3.Row,
+                synchronous="FULL",
+                foreign_keys=True,
+                temp_store_memory=True,
+                require_delete_journal=True,
+                begin="IMMEDIATE",
+                error_cls=SourceBlocked,
+                error_code="REVIEW_STORE_JOURNAL",
+            )
+        else:
+            ctx = open_readonly_sqlite(
+                path,
+                timeout=3,
+                row_factory=sqlite3.Row,
+                foreign_keys=True,
+                temp_store_memory=True,
+                require_delete_journal=True,
+                begin=True,
+                error_cls=SourceBlocked,
+                error_code="REVIEW_STORE_JOURNAL",
+            )
+        with ctx as db:
             identity = db.execute("PRAGMA application_id").fetchone()[0]
             if write and identity == 0 and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
                 for statement in schema:

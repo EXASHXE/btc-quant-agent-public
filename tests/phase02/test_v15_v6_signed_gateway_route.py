@@ -26,7 +26,7 @@ from quant_agent_bridge.client05_interaction import (
     bind_actions,
     overview_binding,
 )
-from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
+from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
 from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_environment import (
     EnvironmentFeishuGatewayIngress,

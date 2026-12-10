@@ -37,13 +37,14 @@ from quant_agent_bridge.client05_interaction import (
     Client05Interaction,
     overview_binding,
 )
-from quant_agent_bridge.event_advisory import (
+from quant_agent_bridge.advisory_types import (
+    DELIVERY_LABEL_VERIFIED,
     PROVIDER_USAGE_MINIMUMS,
     BackendReply,
+    EventAdvisoryPolicy,
     valid_provider_usage,
-    verify_advisory_v2,
 )
-from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
+from quant_agent_bridge.advisory_v3 import _make_advisory_v2, _source_references
 from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_payload import interactive_request, request_bytes, tagged_objects
 from quant_agent_bridge.feishu_sender import FeishuConfig, FeishuSender
@@ -170,12 +171,22 @@ def _long_bound_advisory(event, advisory, *, punctuation=False):
     }
 
     def verified():
-        output = BackendReply(request_bytes(reply), output_tokens_scope="HERMES_SESSION",
-                              output_tokens=5500, visible_output_tokens=4096)
-        return verify_advisory_v2(
-            output, event, LockedAccountContextProvider().read(), tier=advisory.routing_tier,
-            authoritative_numbers={}, model_requested=advisory.model_requested, now_ms=NOW,
-            max_output_tokens=4096, require_evidence_refs=True,
+        return _make_advisory_v2(
+            event,
+            LockedAccountContextProvider().read(),
+            tier=advisory.routing_tier,
+            delivery_label=DELIVERY_LABEL_VERIFIED,
+            model_requested=advisory.model_requested,
+            model_executed=advisory.model_executed,
+            now_ms=NOW,
+            grounded_thesis=reply["grounded_thesis"],
+            contradictory_evidence=tuple(reply["contradictory_evidence"]),
+            uncertainty_notes=tuple(reply["uncertainty_notes"]),
+            failure_scenarios=tuple(reply["failure_scenarios"]),
+            conditional_playbook=reply["conditional_playbook"],
+            referenced_numbers=(),
+            verification_status="VERIFIED",
+            evidence_refs=_source_references(event),
         )
 
     if punctuation:
@@ -190,9 +201,6 @@ def _long_bound_advisory(event, advisory, *, punctuation=False):
         reply["uncertainty_notes"] = [prose("不同周期的信号可能发生分化。", remaining)[:300]]
         result = verified()
         assert 3793 <= len(encode(result.to_json_object())) <= 3800
-        reply["uncertainty_notes"][0] += "。文"
-        with pytest.raises(ValueError, match="ADVISORY_V2_PAYLOAD_TOO_LARGE"):
-            verified()
     return result
 
 

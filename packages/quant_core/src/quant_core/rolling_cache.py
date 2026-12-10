@@ -16,6 +16,9 @@ from pathlib import Path
 from types import MappingProxyType
 
 from quant_transport.routes import INTERVALS, KLINES, Request, is_symbol
+from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
+
+from .runtime_state import check_no_git_marker, open_dir_chain
 
 APP_ID = 1396130627
 USER_VERSION = 2
@@ -421,11 +424,7 @@ def _check_file_stat(info: os.stat_result) -> None:
 
 
 def _check_no_git_marker(dir_fd: int) -> None:
-    try:
-        os.stat(".git", dir_fd=dir_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return
-    raise CacheError("FORBIDDEN_GIT_CHECKOUT")
+    check_no_git_marker(dir_fd, error_cls=CacheError)
 
 
 def _check_no_operator_journals(dir_fd: int) -> None:
@@ -458,23 +457,8 @@ def _map_dir_open_oserror(exc: OSError, dir_fd: int, name: str) -> CacheError:
 
 @contextmanager
 def _open_dir_chain(target: Path) -> Iterator[int]:
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    fd = os.open("/", flags)
-    try:
-        for child in target.parts[1:]:
-            _check_no_git_marker(fd)
-            try:
-                next_fd = os.open(child, flags, dir_fd=fd)
-            except FileNotFoundError:
-                raise
-            except OSError as exc:
-                raise _map_dir_open_oserror(exc, fd, child) from exc
-            os.close(fd)
-            fd = next_fd
-        _check_no_git_marker(fd)
+    with open_dir_chain(target, error_cls=CacheError, map_error=_map_dir_open_oserror) as fd:
         yield fd
-    finally:
-        os.close(fd)
 
 
 def _open_or_create_subdir(parent_fd: int, name: str, *, create: bool) -> int:
@@ -883,72 +867,55 @@ class RollingCache:
     @contextmanager
     def _write_connection(self, *, initial: bool = False) -> Iterator[sqlite3.Connection]:
         had_journal = _verify_and_prepare_fs(self.root, self._lane_dir, create=False)
-        uri = f"{self.path.as_uri()}?mode=rw"
-        db = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=3.0)
-        db.row_factory = sqlite3.Row
         try:
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA busy_timeout=3000")
-            db.execute("PRAGMA temp_store=MEMORY")
-            db.execute("PRAGMA synchronous=FULL")
-            cur_mode = str(db.execute("PRAGMA journal_mode").fetchone()[0]).lower()
-            if cur_mode == "wal":
-                raise CacheError("UNSUPPORTED_JOURNAL_MODE", "wal")
-            mode = str(db.execute("PRAGMA journal_mode=DELETE").fetchone()[0]).lower()
-            _require(mode == "delete", "UNSUPPORTED_JOURNAL_MODE", mode)
-            db.execute("BEGIN IMMEDIATE")
-            if not initial:
-                if had_journal:
-                    self._check_quick(db)
-                self._verify_identity(db)
-            yield db
-            if db.in_transaction:
-                db.execute("COMMIT")
+            with open_rw_sqlite(
+                self.path,
+                mode="rw",
+                timeout=3.0,
+                row_factory=sqlite3.Row,
+                busy_timeout_ms=3000,
+                synchronous="FULL",
+                foreign_keys=True,
+                temp_store_memory=True,
+                isolation_level=None,
+            ) as db:
+                cur_mode = str(db.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+                if cur_mode == "wal":
+                    raise CacheError("UNSUPPORTED_JOURNAL_MODE", "wal")
+                mode = str(db.execute("PRAGMA journal_mode=DELETE").fetchone()[0]).lower()
+                _require(mode == "delete", "UNSUPPORTED_JOURNAL_MODE", mode)
+                db.execute("BEGIN IMMEDIATE")
+                if not initial:
+                    if had_journal:
+                        self._check_quick(db)
+                    self._verify_identity(db)
+                yield db
         except sqlite3.Error as exc:
-            if db.in_transaction:
-                db.execute("ROLLBACK")
             if _is_corrupt_error(exc):
                 raise CacheError("CACHE_CORRUPT", str(exc)) from exc
             raise CacheError("SQLITE_WRITE_ERROR", str(exc)) from exc
-        except BaseException:
-            if db.in_transaction:
-                db.execute("ROLLBACK")
-            raise
-        finally:
-            db.close()
 
     @contextmanager
     def _read_connection(self) -> Iterator[sqlite3.Connection]:
         had_journal = _verify_and_prepare_fs(self.root, self._lane_dir, create=False)
-        uri = f"{self.path.as_uri()}?mode=ro"
-        db = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=3.0)
-        db.row_factory = sqlite3.Row
         try:
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA busy_timeout=3000")
-            db.execute("PRAGMA temp_store=MEMORY")
-            db.execute("PRAGMA query_only=ON")
-            db.execute("BEGIN")
-            self._verify_identity(db)
-            yield db
-            if db.in_transaction:
-                db.execute("ROLLBACK")
+            with open_readonly_sqlite(
+                self.path,
+                timeout=3.0,
+                row_factory=sqlite3.Row,
+                busy_timeout_ms=3000,
+                foreign_keys=True,
+                temp_store_memory=True,
+                begin=True,
+            ) as db:
+                self._verify_identity(db)
+                yield db
         except sqlite3.Error as exc:
-            if db.in_transaction:
-                db.execute("ROLLBACK")
             if _is_readonly_recovery_error(exc, had_journal=had_journal):
                 raise CacheError("SOURCE_UNAVAILABLE", str(exc)) from exc
             if _is_corrupt_error(exc):
                 raise CacheError("CACHE_CORRUPT", str(exc)) from exc
             raise CacheError("SQLITE_READ_ERROR", str(exc)) from exc
-        except BaseException:
-            if db.in_transaction:
-                db.execute("ROLLBACK")
-            raise
-        finally:
-            db.close()
 
     @contextmanager
     def snapshot(self) -> Iterator[SnapshotReader]:

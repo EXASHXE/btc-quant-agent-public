@@ -19,8 +19,7 @@ if sys.flags.isolated:
 
 import cadence_policy
 import run_radar
-from quant_agent_bridge.event_advisory import FIXTURE_MODEL
-from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
+from quant_agent_bridge.advisory_types import FIXTURE_MODEL, EventAdvisoryPolicy
 from quant_agent_bridge.feishu_sender import FeishuConfig
 from quant_agent_bridge.hermes_adapter import OPEN_ID
 from quant_agent_bridge.hermes_runs_client import CREDENTIAL_NAME

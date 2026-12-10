@@ -23,7 +23,7 @@ from quant_agent_bridge.unified_opportunity_view import (
 )
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
-from test_v13_client01_unified_feishu import _verified_advisory
+from _phase02_helpers import _verified_advisory
 from test_v13_market_summary import PUB_SHA, _card
 from test_v14_client02_v4_polish import _genuine_watch_card
 from test_i1_monitoring import TICK, radar_response

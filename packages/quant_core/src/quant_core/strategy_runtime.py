@@ -37,7 +37,7 @@ from typing import Any, Protocol
 from quant_transport.routes import SourceBlocked
 
 from .admission import CausalAdapter
-from .cli import private_state, scan_lock
+from .runtime_state import private_state, scan_lock
 from .engine_v1 import MarketSnapshotAdapter
 from .certified_oi import OiCertificationPolicy
 from .oi_publication import OiPublicationReference

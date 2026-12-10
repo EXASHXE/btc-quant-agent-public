@@ -7,14 +7,14 @@ from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
+from _phase02_helpers import NOW, TICK, _capture_with_card, _v3_fixture_reply
 from test_v15_client05_sol import _bind, _buttons, _export, _qualified_candidate, _text
-from test_w2_fix_b1_integration import NOW, TICK
 from test_w2_p0_daily_use_hardening import SENDER, SIGNING_KEY, interaction  # noqa: F401
 
+from quant_agent_bridge import advisory_v3
+from quant_agent_bridge.advisory_types import BackendReply, EventAdvisoryPolicy
 from quant_agent_bridge.ai_workspace import APP_ID, LEGACY_SCHEMA, ReviewBinding, ReviewLedger
 from quant_agent_bridge.client05_interaction import Client05Interaction
-from quant_agent_bridge.event_advisory import BackendReply, FixtureAdvisoryV2Backend
-from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
 from quant_agent_bridge.hermes_adapter import HOME_CHAT, FeishuOrigin
 from quant_agent_bridge.outbox import CardUpdateKey, CardUpdateOutbox
 from quant_core.opportunity_triage import TriageCandidate, triage_opportunities
@@ -52,26 +52,29 @@ def workspace(private_state, interaction):  # noqa: F811
 
     def make(*, transport=None, hook=None, cap=None):
         def generate(prompt, **kwargs):
-            calls.append((json.loads(prompt)["routing_tier"], kwargs["model_requested"]))
+            payload = json.loads(prompt)
+            calls.append((payload["scope"], payload["tier"], kwargs["model_requested"]))
             if hook is not None:
                 hook()
-            reply = FixtureAdvisoryV2Backend().generate(prompt, **kwargs)
-            return replace(reply, output_tokens_scope="HERMES_SESSION",
-                           output_tokens=1400, visible_output_tokens=300, reasoning_tokens=1100, total_tokens=1923)
+            reply = _v3_fixture_reply(prompt, **kwargs)
+            return replace(reply, input_tokens=523, output_tokens=1400,
+                           reasoning_tokens=1400 - reply.visible_output_tokens, total_tokens=1923)
 
         return Client05Interaction(
             interaction, clock_ms=lambda: now[0], ledger=private_state / "reviews.sqlite",
             policy=EventAdvisoryPolicy(enabled=True, advisory_version="v2", max_hermes_session_tokens=cap),
-            candidate_backend=SimpleNamespace(generate=generate), authorized=lambda: True,
+            v3_backend=generate,
+            capture=lambda: _capture_with_card(card, context),
+            authorized=lambda: True,
             enable_workspace=True, update_transport=transport, update_config_path=config,
             update_config_sha256=sha256(raw).hexdigest(),
         )
 
     origin = FeishuOrigin(SENDER, HOME_CHAT, ORIGINAL, NOW)
     value = _bind("candidate", card["card_id"], card["symbol"])("fast")
-    binding = ReviewBinding(origin, value, None, NOW + 10_000)
+    binding = ReviewBinding(origin, value, None, NOW + 10_000, contract_version=advisory_v3.REQUEST)
     return SimpleNamespace(make=make, origin=origin, value=value, key=binding.request_id, now=now, calls=calls,
-                           card=card, anchor=anchor, outbox=outbox, cards=cards)
+                           card=card, context=context, anchor=anchor, outbox=outbox, cards=cards)
 
 
 def click(client, workspace):
@@ -96,7 +99,7 @@ def test_restart_duplicate_click_and_bound_card_ack(workspace):
     resumed = workspace.make(transport=patch, cap=1923)
     with ThreadPoolExecutor(2) as workers:
         list(workers.map(lambda client: client.tick(signing_key=SIGNING_KEY), (first, resumed)))
-    assert workspace.calls == [("FAST", "fixture-v1")]
+    assert workspace.calls == [("CANDIDATE", "FAST", "fixture-v1")]
     assert len(updates) == 1 and "已完成 · 已核验" in _text(updates[0])
     assert first.workspace.outcome(workspace.key)["delivery"] == "UPDATED"
     assert first.workspace.outcome(workspace.key)["metrics"]["total_tokens"] == 1923
@@ -159,7 +162,7 @@ def test_failures_are_terminal_without_provider_retry(workspace, failure):
         with pytest.raises(SystemExit):
             client.tick(signing_key=SIGNING_KEY)
         assert client.workspace.outcome(workspace.key)["state"] == "RUNNING"
-        workspace.now[0] += 5_001
+        workspace.now[0] += advisory_v3.TIER_LIMITS["FAST"][2] + 1
     restarted = workspace.make(hook=hook)
     if failure != "lost":
         client.tick(signing_key=SIGNING_KEY)
@@ -206,46 +209,35 @@ def test_hermes_total_is_distinct_from_visible(scope, total, visible, reason):
 
 
 def test_market_receipt_and_native_center_navigation(workspace):
-    from test_v15_client05_sol import _overview, _overview_cards
     from test_v15_client06c_release import _assert_budget
 
-    from quant_agent_bridge.client05_interaction import CapturedMarket, overview_binding
-    from quant_agent_bridge.market_review import MARKET_REVIEW_RESPONSE
+    from quant_agent_bridge.client05_interaction import overview_binding
     from quant_agent_bridge.outbox import SummaryDeliveryKey, SummaryDeliveryOutbox
 
     client = workspace.make()
-    tick = NOW - NOW % 14_400_000
-    rows = _overview_cards(synthetic=False, time=tick)
-    view = _overview(rows, time=tick, synthetic=False)
-    client.capture = lambda: CapturedMarket(view, rows, {})
+    captured = _capture_with_card(workspace.card, workspace.context)
+    view = captured.view
+    client.capture = lambda: captured
     outbox = SummaryDeliveryOutbox(client.interaction.facade.state)
-    key = SummaryDeliveryKey(HOME_CHAT, tick, "a" * 64, view.source_publication_sha256,
+    key = SummaryDeliveryKey(HOME_CHAT, view.tick_ms, "a" * 64, view.source_publication_sha256,
                              view.summary_id, view.universe_digest, "b" * 64)
     assert outbox.claim(key) is None
     outbox.finish(key, "PROVIDER_ACK", "om_client07_summary")
     origin = replace(workspace.origin, message_id="om_client07_summary")
     bind = _bind("overview", overview_binding(view), "BTCUSDT")
-    calls = []
-
-    def market(prompt, **kwargs):
-        payload = json.loads(prompt)
-        calls.append((payload["scope"], kwargs["model_requested"]))
-        result = {"schema": MARKET_REVIEW_RESPONSE, "request_id": payload["request_id"],
-                  "snapshot_id": payload["snapshot_id"], "thesis": "行情快照等待结构确认",
-                  "limitation": "公开快照仅覆盖已收盘指标", "evidence_symbols": ["BTCUSDT"]}
-        return BackendReply(json.dumps(result, ensure_ascii=False).encode())
-
-    client.market_backend = market
-
     def action(value, **kwargs):
         return client.handle(origin, value, signing_key=SIGNING_KEY, **kwargs)["card"]["data"]
 
+    client.capture = lambda: replace(captured, publication_manifest=None)
+    assert "行情发布未完成" in _text(action(bind("market_ai")))
+    assert workspace.calls == []
+    client.capture = lambda: captured
     queued = action(bind("market_ai"))
     assert "排队中" in _text(queued)
     client.tick(signing_key=SIGNING_KEY)
     verified = action(bind("market_ai"))
-    assert "行情快照等待结构确认" in _text(verified)
-    assert "更新" in _text(verified) and calls == [("overview", "fixture-v1")]
+    assert "趋势与触发条件需分开观察" in _text(verified)
+    assert "更新" in _text(verified) and workspace.calls == [("MARKET", "FAST", "fixture-v1")]
 
     click(client, workspace)
     client.tick(signing_key=SIGNING_KEY)

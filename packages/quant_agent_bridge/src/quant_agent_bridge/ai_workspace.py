@@ -9,14 +9,14 @@ from quant_core.model import digest
 from quant_core.review_storage import review_db
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
-from .event_advisory import (
+from .advisory_types import (
     PROVIDER_USAGE_MINIMUMS,
     BackendReply,
     backend_reply_metrics,
     estimate_tokens,
     valid_provider_usage,
-    validate_event_advisory_v2,
 )
+from .advisory_v3 import validate_advisory_result
 from .hermes_adapter import FeishuOrigin
 
 APP_ID = 0x51433541
@@ -745,7 +745,7 @@ class ReviewLedger:
                 bound = FeishuOrigin(**json.loads(row["origin"]))
                 if (bound.chat_id, bound.sender_open_id) == (origin.chat_id, origin.sender_open_id):
                     from .advisory_v3 import stored_candidate
-                    results.append(validate_event_advisory_v2(stored_candidate(json.loads(row["result"]))))
+                    results.append(validate_advisory_result(stored_candidate(json.loads(row["result"]))))
             return tuple(results)
 
     def reconciliation_origin(self, key):

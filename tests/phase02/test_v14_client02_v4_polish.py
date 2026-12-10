@@ -25,17 +25,10 @@ from subprocess import CompletedProcess
 
 import pytest
 
+from _phase02_helpers import _fallback_advisory, _verified_advisory_for_event
 from quant_agent_bridge import feishu_sender
-from quant_agent_bridge.candidate_events import classify_candidate_events
-from quant_agent_bridge.event_advisory import (
-    DELIVERY_LABEL_FALLBACK,
-    DELIVERY_LABEL_VERIFIED,
-    FixtureAdvisoryV2Backend,
-    advisory_prompt_v2,
-    build_authoritative_numbers,
-    fallback_advisory_v2,
-    verify_advisory_v2,
-)
+from quant_agent_bridge.advisory_types import DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED
+from quant_agent_bridge.candidate_events import TRANSITION_POLICY, classify_candidate_events
 from quant_agent_bridge.facade import AgentFacade
 from quant_agent_bridge.feishu_card import (
     render_market_summary_card,
@@ -406,14 +399,8 @@ def test_f01_f02_v4_opportunity_always_routes_to_unified_card_never_legacy(priva
             ctx = read_card_context(root, btc_card, card_lane="GENUINE", symbols=universe)
             acct = LockedAccountContextProvider().read()
             if scenario == "ai_verified":
-                prompt = advisory_prompt_v2(ev, acct, tier="FAST", card=btc_card, market_context=ctx, now_ms=clock_ms())
-                reply = FixtureAdvisoryV2Backend(model_executed="gpt-5-fast").generate(
-                    prompt, model_requested="gpt-5-fast", max_input_tokens=16_384, max_output_tokens=2048, timeout_ms=5000,
-                )
-                adv = verify_advisory_v2(
-                    reply, ev, acct, tier="FAST",
-                    authoritative_numbers=build_authoritative_numbers(ev, card=btc_card, market_context=ctx),
-                    model_requested="gpt-5-fast", now_ms=clock_ms(), max_output_tokens=2048,
+                adv = _verified_advisory_for_event(
+                    ev, btc_card, ctx, model_requested="gpt-5-fast", now_ms=clock_ms(),
                 )
                 return [{
                     "event_id": ev.event_id,
@@ -424,7 +411,7 @@ def test_f01_f02_v4_opportunity_always_routes_to_unified_card_never_legacy(priva
                     "delivery_label": DELIVERY_LABEL_VERIFIED,
                     "advisory": adv.to_json_object(),
                 }]
-            fb = fallback_advisory_v2(ev, acct, tier="FAST", model_requested="gpt-5-fast", now_ms=clock_ms())
+            fb = _fallback_advisory(ev, acct, tier="FAST", model_requested="gpt-5-fast", now_ms=clock_ms())
             return [{
                 "event_id": ev.event_id,
                 "status": "READY_FOR_DELIVERY",
@@ -1119,7 +1106,6 @@ def test_c02_block01_v4_repeated_receipt_and_ai_availability_change_dedup(privat
     # Run scan inside call("quant", ...) and pre-seed BTCUSDT's NEW_WATCH semantic event in TickLedger
     # as already SENT under AI_UNAVAILABLE (different rendered digest), while ETHUSDT is brand-new
     # and AI returns VERIFIED for BOTH. This simulates a repeated receipt / AI availability flip.
-    from quant_agent_bridge.proactive_analysis import TRANSITION_POLICY
 
     def scan_with_preseeded_btc():
         payload = env["execute_scan"]()
@@ -1148,14 +1134,8 @@ def test_c02_block01_v4_repeated_receipt_and_ai_availability_change_dedup(privat
         for target_card in (btc_card, eth_card):
             ev = next(e for e in events if e.source_card_id == target_card["card_id"])
             ctx = read_card_context(root_dir, target_card, card_lane="GENUINE", symbols=universe)
-            prompt = advisory_prompt_v2(ev, acct, tier="FAST", card=target_card, market_context=ctx, now_ms=clock_ms())
-            reply = FixtureAdvisoryV2Backend(model_executed="gpt-5-fast").generate(
-                prompt, model_requested="gpt-5-fast", max_input_tokens=16_384, max_output_tokens=2048, timeout_ms=5000,
-            )
-            adv = verify_advisory_v2(
-                reply, ev, acct, tier="FAST",
-                authoritative_numbers=build_authoritative_numbers(ev, card=target_card, market_context=ctx),
-                model_requested="gpt-5-fast", now_ms=clock_ms(), max_output_tokens=2048,
+            adv = _verified_advisory_for_event(
+                ev, target_card, ctx, model_requested="gpt-5-fast", now_ms=clock_ms(),
             )
             out.append({
                 "event_id": ev.event_id,

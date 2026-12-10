@@ -25,8 +25,7 @@ from test_v15_client05_sol import (
 
 from quant_agent_bridge.client05_cards import render_inspection, render_opportunity, render_overview
 from quant_agent_bridge.client05_interaction import Client05Interaction, overview_binding
-from quant_agent_bridge.event_advisory import DELIVERY_LABEL_FALLBACK
-from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
+from quant_agent_bridge.advisory_types import DELIVERY_LABEL_FALLBACK, EventAdvisoryPolicy
 from quant_agent_bridge.native_card_ui import semantic_icon
 from quant_agent_bridge.unified_opportunity_view import build_unified_opportunity_view
 from quant_core.opportunity_triage import TriageCandidate, triage_opportunities
@@ -109,11 +108,11 @@ def test_advisory_eligibility_and_bound_completion():
     source, context = _watch_card_unestablished_tp1("SOLUSDT")
     event, advisory = _verified_advisory(source, context)
     assessment, = triage_opportunities((TriageCandidate(source, context),), tick_ms=TICK, now_ms=NOW)
-    bridge = SimpleNamespace(candidate_backend=object(), policy=EventAdvisoryPolicy())
+    bridge = SimpleNamespace(v3_backend=lambda *args, **kwargs: None, policy=EventAdvisoryPolicy())
     assert Client05Interaction._candidate_eligibility(bridge, event, source, assessment, NOW) == "AVAILABLE"
-    assert Client05Interaction._candidate_eligibility(bridge, event, source, None, NOW) == "INELIGIBLE"
+    assert Client05Interaction._candidate_eligibility(bridge, None, source, assessment, NOW) == "NO_EVENT"
     assert Client05Interaction._candidate_eligibility(bridge, event, source, assessment, NOW + 600_000) == "INELIGIBLE"
-    bridge.candidate_backend = None
+    bridge.v3_backend = None
     assert Client05Interaction._candidate_eligibility(bridge, event, source, assessment, NOW) == "UNAVAILABLE"
 
     projection = build_unified_opportunity_view(source, market_context=context, now_ms=NOW)

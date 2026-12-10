@@ -1,17 +1,17 @@
 """Durable, bounded, local queue for immutable CandidateEventV1 payloads."""
 
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, fields
 import json
 import os
 import re
 import secrets
 from pathlib import Path
-import sqlite3
 import stat
 
 from quant_transport.budget import secure_database
 from quant_transport.scope import open_directory, secure_dir_stat
+from quant_transport.sqlite_util import open_rw_sqlite
 
 from .model import encode
 from .monitoring_contracts import CandidateEventV1, utc_milliseconds, utc_timestamp, validate_candidate_event_v1
@@ -154,14 +154,18 @@ class EventBus:
         with open_directory(self.path.parent) as parent:
             secure_dir_stat(os.fstat(parent))
             self._check_files(parent)
-            with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db, db:
-                db.execute("PRAGMA trusted_schema=OFF")
-                db.execute("PRAGMA foreign_keys=ON")
-                db.execute("PRAGMA temp_store=MEMORY")
-                if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
-                    raise ValueError("EVENT_BUS_JOURNAL_MODE")
-                db.execute("PRAGMA synchronous=FULL")
-                db.execute("BEGIN IMMEDIATE")
+            with open_rw_sqlite(
+                self.path,
+                mode="rw",
+                timeout=3,
+                synchronous="FULL",
+                foreign_keys=True,
+                temp_store_memory=True,
+                require_delete_journal=True,
+                begin="IMMEDIATE",
+                error_cls=ValueError,
+                error_code="EVENT_BUS_JOURNAL_MODE",
+            ) as db:
                 self._check_files(parent)
                 page_size = db.execute("PRAGMA page_size").fetchone()[0]
                 max_pages = MAX_DB_BYTES // page_size

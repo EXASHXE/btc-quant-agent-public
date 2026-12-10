@@ -19,7 +19,7 @@ from typing import Any
 from quant_agent_bridge.account_context_provider import readonly_risk_center_provider
 from quant_agent_bridge.cli import product_facade
 from quant_agent_bridge.client05_interaction import ACTIONS, Client05Interaction
-from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
+from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
 from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_environment import (
     EnvironmentFeishuGatewayIngress,

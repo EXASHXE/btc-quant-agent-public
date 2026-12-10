@@ -26,6 +26,8 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
+from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
+
 from .strategy_catalog import DEFAULT_STRATEGY_CATALOG, StrategyCatalog
 from .strategy_contracts import (
     ACCOUNT_UNAVAILABLE,
@@ -507,33 +509,32 @@ class StrategyJournalV2:
     def connect(
         self, *, write: bool = False, initializing: bool = False
     ) -> Iterator[sqlite3.Connection]:
-        uri = f"{self.path.as_uri()}?mode={'rw' if write else 'ro'}"
-        conn = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=3.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA trusted_schema=OFF")
+        if write:
+            ctx = open_rw_sqlite(
+                self.path,
+                mode="rw",
+                timeout=3.0,
+                row_factory=sqlite3.Row,
+                synchronous="FULL",
+                foreign_keys=True,
+                isolation_level=None,
+            )
+        else:
+            ctx = open_readonly_sqlite(
+                self.path,
+                timeout=3.0,
+                row_factory=sqlite3.Row,
+                foreign_keys=True,
+                begin=True,
+            )
+        with ctx as conn:
             if write:
-                conn.execute("PRAGMA synchronous=FULL")
                 mode = str(conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0]).lower()
                 _require_v2(mode == "delete", "JOURNAL_V2_UNSUPPORTED_JOURNAL_MODE", mode)
                 conn.execute("BEGIN IMMEDIATE")
                 if not initializing:
                     conn.set_authorizer(_v2_append_authorizer)
-            else:
-                conn.execute("PRAGMA query_only=ON")
-                conn.execute("BEGIN")
             yield conn
-            if write and conn.in_transaction:
-                conn.execute("COMMIT")
-            elif not write and conn.in_transaction:
-                conn.execute("ROLLBACK")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
-        finally:
-            conn.close()
 
     def active_card(self, symbol: str, *, before_ms: int | None = None) -> dict[str, Any] | None:
         """Return the latest card with a non-null episode_id for symbol (optionally strictly before before_ms)."""
@@ -890,12 +891,7 @@ class StrategyJournalV2Reader:
 
     def _refresh(self) -> dict[str, Any]:
         _validate_private_journal_path(self.path, create=False)
-        conn = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA query_only=ON")
-            conn.execute("PRAGMA trusted_schema=OFF")
-            conn.execute("BEGIN")
+        with open_readonly_sqlite(self.path, row_factory=sqlite3.Row, begin=True) as conn:
             ident = _verify_v2_schema_and_identity(conn)
 
             events: list[dict[str, Any]] = []
@@ -1000,8 +996,6 @@ class StrategyJournalV2Reader:
             self._episodes = episodes
             self._events = events
             return copy.deepcopy(ident)
-        finally:
-            conn.close()
 
     @staticmethod
     def _verify_card(
@@ -1570,33 +1564,32 @@ class CycleReceiptStoreV2:
     def connect(
         self, *, write: bool = False, initializing: bool = False
     ) -> Iterator[sqlite3.Connection]:
-        uri = f"{self.path.as_uri()}?mode={'rw' if write else 'ro'}"
-        conn = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=3.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA trusted_schema=OFF")
+        if write:
+            ctx = open_rw_sqlite(
+                self.path,
+                mode="rw",
+                timeout=3.0,
+                row_factory=sqlite3.Row,
+                synchronous="FULL",
+                foreign_keys=True,
+                isolation_level=None,
+            )
+        else:
+            ctx = open_readonly_sqlite(
+                self.path,
+                timeout=3.0,
+                row_factory=sqlite3.Row,
+                foreign_keys=True,
+                begin=True,
+            )
+        with ctx as conn:
             if write:
-                conn.execute("PRAGMA synchronous=FULL")
                 mode = str(conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0]).lower()
                 _require_v2(mode == "delete", "CYCLE_RECEIPT_UNSUPPORTED_JOURNAL_MODE", mode)
                 conn.execute("BEGIN IMMEDIATE")
                 if not initializing:
                     conn.set_authorizer(_cr_v2_append_authorizer)
-            else:
-                conn.execute("PRAGMA query_only=ON")
-                conn.execute("BEGIN")
             yield conn
-            if write and conn.in_transaction:
-                conn.execute("COMMIT")
-            elif not write and conn.in_transaction:
-                conn.execute("ROLLBACK")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
-        finally:
-            conn.close()
 
     def append_event(
         self,
@@ -1894,12 +1887,7 @@ class CycleReceiptReaderV2:
 
     def _refresh(self) -> list[dict[str, Any]]:
         _validate_private_journal_path(self.path, create=False)
-        conn = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA query_only=ON")
-            conn.execute("PRAGMA trusted_schema=OFF")
-            conn.execute("BEGIN")
+        with open_readonly_sqlite(self.path, row_factory=sqlite3.Row, begin=True) as conn:
             _verify_cycle_receipt_schema(conn)
             events: list[dict[str, Any]] = []
             prev_seq = 0
@@ -1975,8 +1963,6 @@ class CycleReceiptReaderV2:
                 events.append({**payload, "seq": seq, "sha256": prev_sha})
             self._events = events
             return copy.deepcopy(events)
-        finally:
-            conn.close()
 
     def events(self, *, cycle_id: str | None = None) -> list[dict[str, Any]]:
         self.refresh()

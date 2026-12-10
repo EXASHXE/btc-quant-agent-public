@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 import math
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from quant_core.monitoring_contracts import (
     ACCOUNT_STATUSES,
@@ -27,23 +27,23 @@ from quant_core.portfolio_risk import (
     PositionSizingV1,
 )
 
-from .advisory_policy import (
-    ADVISORY_ELIGIBILITY_LABELS,
-    ECONOMIC_STATUS_BADGE_LABELS,
-    AdvisoryEligibilityPolicyV1,
-    AdvisoryMetadataV1,
-    require_advisory_metadata_binding,
-)
+from ._primitives import BridgeError, card_evidence, positive_timestamp, source_as_of
+from .advisory_types import DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED
+from .advisory_v3 import EventAdvisoryV2, validate_advisory_result
 from .candidate_events import require_event_card_binding
 from .context_reader import SYMBOLS, ContextValidationError, extract_verified_atr, validate_query_response
-from .event_advisory import (
-    DELIVERY_LABEL_FALLBACK,
-    DELIVERY_LABEL_VERIFIED,
-    EventAdvisoryV2,
-    validate_event_advisory_v2,
-)
-from .facade import BridgeError, card_evidence, positive_timestamp, source_as_of
 from .review_privacy import redact_untrusted_text
+
+ADVISORY_ELIGIBILITY_LABELS: dict[str, str] = {
+    "ENGINEERING_QUALIFIED": "工程合格（仅影子观测，禁止个人辅助卡片）",
+    "ADVISORY_ELIGIBLE": "个人辅助合格（允许个人辅助卡片，非自动交易）",
+}
+
+ECONOMIC_STATUS_BADGE_LABELS: dict[str, str] = {
+    "UNVALIDATED": "未完成经济性验证的研究候选（UNVALIDATED）",
+    "FROZEN_CONTROL": "冻结对照组 B2（FROZEN_CONTROL）",
+    "ECONOMICALLY_QUALIFIED": "已通过经济性验证（ECONOMICALLY_QUALIFIED）",
+}
 
 UNIFIED_VIEW_SCHEMA = "QUANT_UNIFIED_OPPORTUNITY_VIEW_V1"
 RENDER_MODE_UNIFIED_PREMIUM_V4 = "UNIFIED_PREMIUM_V4"
@@ -769,7 +769,7 @@ def _extract_risk_summary(
     card: Mapping,
     base_asset: str,
     *,
-    advisory_metadata: AdvisoryMetadataV1 | None,
+    advisory_metadata: Any | None,
     sizing: PositionSizingV1 | None,
     risk_policy: OwnerRiskPolicy | None,
     instrument_leverage: Decimal | str | None,
@@ -983,7 +983,7 @@ def _bind_advisory_panel(
     if type(advisory) is not EventAdvisoryV2:
         raise BridgeError("UNIFIED_ADVISORY_INVALID")
     try:
-        verified = validate_event_advisory_v2(advisory.to_json_object())
+        verified = validate_advisory_result(advisory.to_json_object())
     except ValueError as exc:
         raise BridgeError("UNIFIED_ADVISORY_INVALID") from exc
 
@@ -1086,8 +1086,8 @@ def build_unified_opportunity_view(
     advisory: EventAdvisoryV2 | None = None,
     delivery_label: str | None = None,
     advisory_note: str | None = None,
-    advisory_metadata: AdvisoryMetadataV1 | None = None,
-    authoritative_policy: AdvisoryEligibilityPolicyV1 | None = None,
+    advisory_metadata: Any | None = None,
+    authoritative_policy: Any | None = None,
     sizing: PositionSizingV1 | None = None,
     assessment: OpportunityAssessmentV1 | None = None,
     risk_policy: OwnerRiskPolicy | None = None,
@@ -1122,19 +1122,8 @@ def build_unified_opportunity_view(
     if risk_policy is not None and type(risk_policy) is not OwnerRiskPolicy:
         raise BridgeError("INVALID_RISK_POLICY")
 
-    # Authoritative qualification & metadata binding check (never bypassed)
-    try:
-        require_advisory_metadata_binding(
-            advisory_metadata,
-            card=card,
-            event=event,
-            now_ms=now_ms,
-            expected_policy_version=expected_policy_version,
-            authoritative_policy=authoritative_policy,
-            sizing=sizing,
-        )
-    except ValueError as exc:
-        raise BridgeError(str(exc)) from exc
+    if advisory_metadata is not None or authoritative_policy is not None:
+        raise BridgeError("ADVISORY_POLICY_RETIRED")
 
     evidence = card_evidence(card)
     status = card.get("market_status")

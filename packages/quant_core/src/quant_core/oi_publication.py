@@ -14,6 +14,7 @@ from .certified_oi import (
     canonical_json_bytes, canonical_sha256, check, decimal_text, grid, normalized,
     route, verify_unit, wire_rows,
 )
+from .collection_primitives import ORIGINS, publication_row, read_store
 from .market_context.contracts import SYMBOL_BASE_ASSET
 from .plan_manifest import completed_end
 from .strategy_contracts import StrategyContractError
@@ -28,8 +29,6 @@ class PublishedOi:
     exposure_sha256: str | None = None
 
     def verify(self, policy, *, symbol, origin, lane, trigger_ms, cutoff_ms, cycle_ms, publication_sha256):
-        from .collector import ORIGINS
-
         check(self.publication_sha256 == publication_sha256 and ORIGINS.get(origin) == lane)
         check(self.series is not None, self.reason)
         return self.series.verify(
@@ -191,8 +190,6 @@ def project_publication(db, adapter, *, scan, origin, first, closing, receipts, 
 
 def read_published_oi(adapter, *, scan, publication_sha256, symbol, cycle_ms, trust):
     """Read the original publication and reconstruct the seal from archived raw receipts."""
-    from .admission import publication_row, read_store
-
     exposure_ms = 0
     try:
         with read_store(adapter.path) as db:

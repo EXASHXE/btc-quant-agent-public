@@ -431,8 +431,8 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
                          poll_interval_s=POLL_INTERVAL_S, skill_sha256=None,
                          state_db_path="/root/.hermes/state.db", require_execution_evidence=True):
     """Admit once; verify runtime identity, retained run events and read-only state.db evidence."""
+    from .advisory_types import BackendReply
     from .advisory_v3 import measure_visible_output
-    from .event_advisory import BackendReply
     from .hermes_state_evidence import HermesStateDBEvidenceReader, HermesStateEvidenceError
 
     if type(timeout_ms) is not int or timeout_ms <= 0:
@@ -466,7 +466,7 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
     if not require_execution_evidence:
         # Legacy V2/market-review contracts predate the V3 evidence gate.
         # Preserve their existing wire semantics, with explicit session counter scopes.
-        from .event_advisory import PROVIDER_USAGE_MINIMUMS
+        from .advisory_types import PROVIDER_USAGE_MINIMUMS
         if (telemetry["provider"] not in (None, provider)
                 or telemetry["model"] not in (None, model_requested)):
             raise RunsError("ADVISORY_NATIVE_OUTPUT_UNCONFIRMED")
@@ -645,7 +645,7 @@ def hermes_loopback_advisory_backend(
     never approves waiting_for_approval runs, and always enforces ZERO-tier block
     and strict provider/model echo validation.
     """
-    from .event_advisory import NativeHermesAdvisoryBackend
+    from .advisory_types import NativeHermesAdvisoryBackend
 
     if not isinstance(provider, str) or not IDENTITY.fullmatch(provider):
         raise RunsError("RUNS_REQUEST_MODEL")
@@ -676,7 +676,7 @@ def hermes_loopback_advisory_backend(
             require_execution_evidence=False,
         )
 
-    from .event_advisory import estimate_tokens
+    from .advisory_types import estimate_tokens
     invoke.input_overhead = estimate_tokens(ADVISORY_V2_INSTRUCTIONS)
     invoke.provider = provider
     return NativeHermesAdvisoryBackend(invoke, public_only=public_only)
@@ -689,7 +689,7 @@ def hermes_market_review_backend(credentials_directory, provider, *, port=None, 
     client = HermesRunsClient(credentials_directory, port=port)
 
     def invoke(prompt, *, model_requested, max_input_tokens, max_output_tokens, timeout_ms):
-        from .event_advisory import estimate_tokens
+        from .advisory_types import estimate_tokens
 
         if not isinstance(model_requested, str) or not IDENTITY.fullmatch(model_requested):
             raise RunsError("RUNS_REQUEST_MODEL")
@@ -706,7 +706,7 @@ def hermes_market_review_backend(credentials_directory, provider, *, port=None, 
             poll_interval_s=poll_interval_s, require_execution_evidence=False,
         )
 
-    from .event_advisory import estimate_tokens
+    from .advisory_types import estimate_tokens
     invoke.input_overhead = estimate_tokens(MARKET_REVIEW_INSTRUCTIONS)
     invoke.provider = provider
     return invoke
@@ -715,8 +715,8 @@ def hermes_market_review_backend(credentials_directory, provider, *, port=None, 
 def hermes_v3_backend(credentials_directory, provider, *, skill_directory, port=None,
                       poll_interval_s=POLL_INTERVAL_S, session_scope=None):
     """Shared native Runs backend for the three advisory scopes; no provider probe/spend at build."""
+    from .advisory_types import estimate_tokens
     from .advisory_v3 import REQUEST, SKILL_VERSION, TIER_LIMITS, load_skill
-    from .event_advisory import estimate_tokens
 
     if not isinstance(provider, str) or not IDENTITY.fullmatch(provider):
         raise RunsError("RUNS_REQUEST_MODEL")

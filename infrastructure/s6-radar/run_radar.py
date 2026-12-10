@@ -1216,12 +1216,8 @@ def _deliver_alerts(ledger, state_dir, selection, initial, approve, call, *,
     return deliveries
 
 
-def run_field(*, wave2_offline=None, **kwargs):
-    """Run one separately approved field scan or an explicitly supplied offline cycle."""
-    if wave2_offline is not None:
-        if kwargs:
-            raise ValueError("WAVE_II_OFFLINE_AND_FIELD_OPTIONS_CONFLICT")
-        return run_wave2_offline(**wave2_offline)
+def run_field(**kwargs):
+    """Run one separately approved field scan."""
     return _run_v2(field=True, **kwargs)
 
 
@@ -1229,198 +1225,11 @@ def run_recurrence(*, timer_unit_path: Path, **kwargs):
     return _run_v2(timer_unit_path=timer_unit_path, **kwargs)
 
 
-def _s9_radar_approval(activation, initial, release_path, now):
-    from quant_agent_bridge.feishu_sender import FeishuConfig
-
-    bundle = activation.validate_approval(now)
-    approval = bundle.approval
-    if (activation.release_manifest_path != release_path or approval is None
-            or approval.config_sha256 != initial.config_sha256
-            or approval.release_manifest_sha256 != initial.release_manifest_sha256
-            or approval.feishu_config_sha256 != initial.feishu_config_sha256
-            or approval.approved_destination != initial.approved_destination):
-        raise ApprovalError("S9_RADAR_APPROVAL_MISMATCH")
-    from quant_core.radar_runtime import radar_feishu_config
-
-    target = FeishuConfig.load(radar_feishu_config(activation.state), expected_sha256=approval.feishu_config_sha256)
-    if target.receive_id != approval.approved_destination:
-        raise ApprovalError("S9_RADAR_DESTINATION_MISMATCH")
-    return bundle
-
-
-def _s9_runtime(activation, source, *, revalidate, recovery_symbols=None):
-    from quant_core.collector import ORIGIN_GENUINE
-    from quant_core.strategy_runtime import CausalAdapterInputProvider, StrategyRuntime
-    from quant_core.strategy_selection import SelectionManager
-
-    class InputProvider(CausalAdapterInputProvider):
-        def acquire(self, *, cycle_ms, symbols):
-            revalidate()
-            generation = super().acquire(cycle_ms=cycle_ms, symbols=recovery_symbols or symbols)
-            if (generation.source_publication_sha256 != source["publication_sha256"]
-                    or generation.bar_cutoff_ms != source["bar_cutoff_ms"]
-                    or generation.cycle_ms != source["as_of_ms"]):
-                raise ApprovalError("S9_RUNTIME_SOURCE_MISMATCH")
-            return generation
-
-    return StrategyRuntime(
-        selection_manager=SelectionManager(**activation.approval_paths(), require_owner_only_mode=True),
-        input_provider=InputProvider(
-            evidence_db=activation.state / "market_evidence.sqlite", lineage_origin=ORIGIN_GENUINE,
-            scan_resolver=lambda _: source["scan"],
-        ),
-        shadow_root=activation.shadow_root, legacy_state_dir=activation.state,
-    )
-
-
-def _recover_s9(activation, reader, pending, *, revalidate, now, normal_minutes=15):
-    from quant_core.cli import s9_market_publication
-    from quant_core.collector import completed_end
-
-    cycle_id = pending["cycle_id"]
-    boundary = pending["boundary_identity"]
-    started = next((event for event in reader.events(cycle_id=cycle_id) if event["status"] == "CYCLE_STARTED"), {})
-    baseline = (started.get("reconciliation_detail") or {}).get("legacy_recovery_baseline") or {}
-    scan_ids = {row["expected_source_scan_id"] for row in baseline.get("per_step", {}).values()}
-    if len(scan_ids) != 1:
-        raise ApprovalError("S9_RECOVERY_SOURCE_AMBIGUOUS")
-    scan = next(iter(scan_ids))
-    source = s9_market_publication(activation.state, scan)
-    if (source["publication_sha256"] != boundary["source_publication_sha256"]
-            or source["as_of_ms"] != boundary["cycle_ms"]
-            or source["bar_cutoff_ms"] != boundary["bar_cutoff_ms"]):
-        raise ApprovalError("S9_RECOVERY_SOURCE_MISMATCH")
-    approved = revalidate()
-    if (approved.selection.canonical_sha256 != boundary["selection_canonical_sha256"]
-            or approved.approval.raw_sha256 != boundary["approval_raw_sha256"]):
-        raise ApprovalError("S9_RECOVERY_APPROVAL_MISMATCH")
-    slots = (boundary["eligible_identity"], *boundary["drain_identities"], *boundary["shadow_identities"])
-    symbols = (
-        tuple(sorted({step[3] for step in boundary["planned_steps"]}))
-        if completed_end("5m", boundary["bar_cutoff_ms"]) % (normal_minutes * 60_000)
-        else tuple(sorted({symbol for slot in slots for symbol in slot["symbols"]}))
-    )
-    if "symbols" in source or "symbol_errors" in source:
-        from quant_core.admission import CausalAdapter
-
-        qualified = CausalAdapter(activation.state / "market_evidence.sqlite").qualified_symbols(scan)
-        symbols = tuple(symbol for symbol in symbols if symbol in qualified)
-    runtime = _s9_runtime(activation, source, revalidate=revalidate, recovery_symbols=symbols)
-    # STARTED/STEP_COMMITTED may be followed by a durable unreceipted commit.
-    # The accepted runtime proves that case using the hashed pre-cycle baseline.
-    recovery_id = (pending["recovery_identity_id"] if pending["status"] not in
-                   {"CYCLE_STARTED", "STEP_COMMITTED"} else None)
-    return runtime.reconcile_cycle(
-        cycle_id, expected_recovery_identity_id=recovery_id,
-        expected_selection_digest=boundary["selection_canonical_sha256"],
-        expected_approval_digest=boundary["approval_raw_sha256"], now_utc=now(),
-    )
-
-
-def _produce_s9(activation, *, tick, symbols, initial, revalidate, now):
-    from quant_agent_bridge.cli import product_s9_gate
-    from quant_core.cli import collect_s9_radar, s9_market_publication
-    from quant_core.collector import ORIGIN_GENUINE
-    from quant_core.radar_runtime import assemble_contexts
-    from quant_core.reader import CoreJournalReader
-
-    collected = collect_s9_radar(activation, tick=tick, config_pin=initial.config_sha256, revalidate=revalidate)
-    source = s9_market_publication(activation.state, collected["scan"])
-    if any(source[key] != collected[key] for key in (
-        "scan", "run_id", "as_of_ms", "bar_cutoff_ms", "attempts", "total_weight", "retry",
-    )):
-        raise ApprovalError("S9_COLLECTED_PUBLICATION_MISMATCH")
-    revalidate()
-    runtime = _s9_runtime(activation, source, revalidate=revalidate)
-    if "symbols" in collected or "symbol_errors" in collected:
-        qualified = tuple(collected["fast_age_ms"])
-        symbols = tuple(symbol for symbol in qualified if symbols is None or symbol in symbols)
-    cycle = runtime.run_cycle(source["as_of_ms"], now_utc=now(), symbols=symbols)
-    revalidate()
-    gate = product_s9_gate(activation)
-    intent = gate.prepare_publication_intent(cycle.cycle_id, now_utc=now())
-    if (cycle.publication_suppressed or not cycle.final_publication_approved
-            or cycle.cycle_boundary_identity["source_publication_sha256"] != source["publication_sha256"]
-            or cycle.bar_cutoff_ms != source["bar_cutoff_ms"] or cycle.cycle_ms != source["as_of_ms"]
-            or cycle.cycle_receipt_id != intent.cycle_receipt_id
-            or cycle.logical_publication_id != intent.logical_publication_id
-            or cycle.recovery_identity_id != intent.recovery_identity_id
-            or cycle.production_card_ids != intent.production_card_ids):
-        raise ApprovalError("S9_TERMINAL_RECEIPT_MISMATCH")
-    reader = CoreJournalReader(activation.state / "decision.sqlite")
-    cards = [reader.card(cid) for cid in intent.production_card_ids]
-    for card in cards:
-        receipt = (card or {}).get("evaluation_receipt") or {}
-        if (receipt.get("source_scan_id") != source["scan"]
-                or receipt.get("source_publication_sha256") != source["publication_sha256"]):
-            raise ApprovalError("S9_CARD_SOURCE_MISMATCH")
-        gate.recheck_publication_intent(intent, expected_card_id=card["card_id"], card=card, now_utc=now())
-    binding = S9BridgeBinding(cycle_id=cycle.cycle_id, shadow_root=activation.shadow_root,
-                              **activation.approval_paths())
-    scan = collected | {
-        "card_ids": list(intent.production_card_ids),
-        "s9_cycle_receipt_id": intent.cycle_receipt_id,
-        "radar_v2": {"scan": "PUBLISHED",
-                     "cards": assemble_contexts(activation.state, source, cards, origin=ORIGIN_GENUINE)},
-    }
-    return scan, binding
-
-
 def _run_event_advisory(bus, policy, root, reader, allowed_cards, universe, *,
                         authorized, clock_ms, account_provider=None, events=(), tick=None,
                         horizon_cards=None, horizon_contexts=None):
-    from quant_agent_bridge.context_reader import read_card_context
-    from quant_agent_bridge.event_advisory import FixtureAdvisoryBackend, FixtureAdvisoryV2Backend
-    from quant_agent_bridge.event_llm_gate import EventAdvisoryGate
-    from quant_agent_bridge.hermes_runs_client import hermes_loopback_advisory_backend
-    from quant_core.collector import GENUINE
-    from quant_core.opportunity_triage import TriageCandidate, triage_opportunities
-
-    horizon_cards = horizon_cards or {}
-    horizon_contexts = horizon_contexts or {}
-
-    def load_card(event):
-        if event.source_card_id in horizon_contexts:
-            return horizon_cards[event.source_card_id]
-        if event.source_lane != GENUINE or event.source_card_id not in allowed_cards or event.symbol not in universe:
-            raise ValueError("EVENT_CARD_OUTSIDE_APPROVAL")
-        card = reader.card(event.source_card_id)
-        if card is None:
-            raise ValueError("EVENT_CARD_MISSING")
-        return card, read_card_context(root, card, card_lane="GENUINE", symbols=universe)
-
-    assessments = {}
-    if policy.advisory_version == "v1":
-        backend = FixtureAdvisoryBackend()
-    else:
-        backend = (hermes_loopback_advisory_backend(os.environ.get("CREDENTIALS_DIRECTORY"), policy.native_provider)
-                   if policy.native_provider is not None else FixtureAdvisoryV2Backend())
-        candidates = {}
-        for event in events:
-            if (event.market_status in ("WATCH", "EXECUTABLE")
-                    and event.source_card_id not in candidates and event.source_card_id not in horizon_contexts):
-                card, context = load_card(event)
-                candidates[event.source_card_id] = TriageCandidate(card, context)
-        if candidates:
-            assessments = {item.source_card_id: item for item in triage_opportunities(
-                tuple(candidates.values()), tick_ms=tick, now_ms=clock_ms(),
-            )}
-    gate = EventAdvisoryGate(bus, policy, backend, account_provider=account_provider)
-    results = []
-    for _ in range(policy.max_events_per_cycle):
-        if policy.advisory_version == "v2":
-            outcome = gate.run_one_v2(
-                clock_ms=clock_ms, load_card=load_card, authorized=authorized,
-                load_context=lambda event, *_: horizon_contexts.get(
-                    event.source_card_id, {"assessment": assessments.get(event.source_card_id)},
-                ),
-            )
-        else:
-            outcome = gate.run_one(clock_ms=clock_ms, load_card=load_card, authorized=authorized)
-        if outcome is None:
-            break
-        results.append(outcome)
-    return results
+    """Legacy proactive V1/V2 advisory gate retired; V3 reactive advisory runs via publication manifest."""
+    return []
 
 
 _V4_POLICY_SKIP_FALLBACK_REASONS = frozenset({
@@ -1455,7 +1264,7 @@ def _resolve_v4_advisory_state(
     advisory_error,
     candidate_events_error,
 ):
-    from quant_agent_bridge.event_advisory import validate_event_advisory_v2
+    from quant_agent_bridge.advisory_v3 import validate_advisory_result
 
     if (isinstance(receipt, dict) and receipt.get("card_a_delivery_ready")
             and isinstance(receipt.get("advisory"), dict)):
@@ -1467,7 +1276,7 @@ def _resolve_v4_advisory_state(
             if matched_event is not None and isinstance(ctx, dict) and ctx.get("context") is None:
                 matched_event = None
             return None, matched_event, "DETERMINISTIC_CORE_ONLY", reason
-        advisory_obj = validate_event_advisory_v2(raw_adv)
+        advisory_obj = validate_advisory_result(raw_adv)
         delivery_label = receipt.get("delivery_label")
         advisory_note = reason if raw_adv.get("verification_status") != "VERIFIED" else None
         return advisory_obj, matched_event, delivery_label, advisory_note
@@ -1544,7 +1353,7 @@ def _radar_feishu_sender(
 
 
 def _deliver_native_advisories(advisories, events, state, initial, approve, card_a_delivery, *, max_age_seconds, clock_ms):
-    from quant_agent_bridge.event_advisory import validate_event_advisory_v2
+    from quant_agent_bridge.advisory_v3 import validate_advisory_result
     from quant_agent_bridge.facade import AgentFacade
     from quant_agent_bridge.feishu_sender import FeishuSender
     from quant_core.monitoring_contracts import utc_milliseconds
@@ -1560,7 +1369,7 @@ def _deliver_native_advisories(advisories, events, state, initial, approve, card
             continue
         try:
             outcome = sender.send_event_advisory(
-                event, validate_event_advisory_v2(advisory), expected_receive_id=initial.approved_destination,
+                event, validate_advisory_result(advisory), expected_receive_id=initial.approved_destination,
                 expected_config_sha256=initial.feishu_config_sha256, authorized=lambda: approve() == initial,
                 clock_ms=clock_ms, deadline_ms=utc_milliseconds(event.tick_utc) + max_age_seconds * 1000,
             )
@@ -1570,155 +1379,6 @@ def _deliver_native_advisories(advisories, events, state, initial, approve, card
         if outcome["delivery_status"] != "SENT":
             break
     return results
-
-
-def run_wave2_offline(
-    *,
-    enabled=False,
-    root=None,
-    candidates=(),
-    tick_ms=None,
-    clock=None,
-    layer2_policy=None,
-    instrument_terms=None,
-    advisory_policy=None,
-    backend=None,
-    provider_authorized=False,
-    delivery_authorized=False,
-    retain_watchlist=False,
-    shadow_inputs=(),
-):
-    """Run one opt-in Wave II cycle using synthetic cards and a loopback Layer 2 policy."""
-    if enabled is not True:
-        return {"status": "WAVE_II_DEFAULT_OFF"}
-    from quant_agent_bridge.account_context_provider import ReadOnlyAccountContextProvider
-    from quant_agent_bridge.candidate_events import classify_candidate_events
-    from quant_agent_bridge.event_advisory import FixtureAdvisoryV2Backend
-    from quant_agent_bridge.event_llm_gate import EventAdvisoryGate, EventAdvisoryPolicy
-    from quant_core.account_context import fetch_open_orders
-    from quant_core.collector import ORIGIN_FIXTURE, QA
-    from quant_core.event_bus import EventBus, EventBusPolicy
-    from quant_core.monitoring_contracts import LockedAccountContextProvider
-    from quant_core.opportunity_triage import TriageCandidate, triage_opportunities
-    from quant_core.portfolio_risk import OwnerRiskPolicy, size_position_fixed_r
-    from quant_core.position_guardian import PositionGuardian
-    from quant_core.prospective_scorecard import ProspectiveScorecard
-    from quant_core.regime_router import RegimeRouter
-    from quant_core.strategy_contracts import FRAME_WIDTH_MS, StrategyEvaluationInput
-    from quant_transport.layer2 import Layer2Policy
-    from quant_transport.routes import SourceBlocked
-
-    if type(layer2_policy) is not Layer2Policy or clock is None:
-        raise ValueError("WAVE_II_OFFLINE_LAYER2_REQUIRED")
-    if type(advisory_policy) is not EventAdvisoryPolicy or advisory_policy.advisory_version != "v2":
-        raise ValueError("WAVE_II_V2_POLICY_REQUIRED")
-    root = Path(root)
-    candidates = tuple(candidates)
-    if any(type(item) is not TriageCandidate or item.card.get("evidence") != QA for item in candidates):
-        raise ValueError("WAVE_II_SYNTHETIC_CANDIDATES_REQUIRED")
-
-    def clock_ms():
-        return clock.sample().wall_ms
-
-    started_ms = clock_ms()
-    shadow_routes = {}
-    router = RegimeRouter()
-    step = FRAME_WIDTH_MS["5m"]
-    for item in shadow_inputs:
-        if (type(item) is not StrategyEvaluationInput or item.evidence_lane != QA
-                or item.source_origin != ORIGIN_FIXTURE or item.drain_only
-                or item.bar_cutoff_ms // step * step != tick_ms
-                or not 0 <= started_ms - item.cycle_ms < step
-                or item.symbol in shadow_routes):
-            raise ValueError("WAVE_II_INVALID_SHADOW_INPUT")
-        shadow_routes[item.symbol] = asdict(router.route(item))
-
-    approval = layer2_policy.require_approval(started_ms)
-    if approval.fixture_port is None:
-        raise ValueError("WAVE_II_LOOPBACK_APPROVAL_REQUIRED")
-    provider = ReadOnlyAccountContextProvider(root / "wave2_account.sqlite", layer2_policy, clock=clock)
-    provider.refresh()
-    snapshot = provider.read_snapshot()
-    account = snapshot.risk if snapshot is not None else None
-    positions = snapshot.position_snapshots if snapshot is not None else ()
-    try:
-        orders = fetch_open_orders(layer2_policy, provider.store, clock=clock)
-    except SourceBlocked:
-        orders = None
-    if layer2_policy.require_approval(clock_ms()) != approval:
-        raise ValueError("WAVE_II_LAYER2_APPROVAL_CHANGED")
-
-    def delivery_check():
-        return (layer2_policy.require_approval(clock_ms()) == approval
-                and (delivery_authorized() if callable(delivery_authorized) else delivery_authorized) is True)
-
-    now_ms = clock_ms()
-    scorecard = ProspectiveScorecard(root / "prospective_scorecard.sqlite")
-    assessments = triage_opportunities(
-        candidates, tick_ms=tick_ms, now_ms=now_ms, positions=positions, scorecard=scorecard,
-    )
-    by_id = {item.card["card_id"]: item for item in candidates}
-    if len(by_id) != len(candidates):
-        raise ValueError("WAVE_II_DUPLICATE_CANDIDATE")
-    account_context = snapshot.context if snapshot is not None else LockedAccountContextProvider().read()
-    contexts, events, sizing = {}, [], {}
-    for assessment in assessments:
-        if not assessment.admitted:
-            continue
-        item = by_id[assessment.source_card_id]
-        card, radar = item.card, item.market_context
-        bound = classify_candidate_events(card, radar, tick_ms=tick_ms)
-        if not bound or any(event.source_lane != QA for event in bound):
-            raise ValueError("WAVE_II_SOURCE_BINDING")
-        plan = card["plan"]
-        instrument, leverage, mmr = (instrument_terms or {}).get(card["symbol"], (None, None, None))
-        sized = size_position_fixed_r(
-            account=account, positions=positions, open_orders=orders, now_ms=clock_ms(),
-            symbol=card["symbol"], direction=plan.get("direction") or card["episode"]["direction"],
-            entry_price=plan.get("entry_fill") or plan.get("entry_high"), stop_price=plan.get("hard_stop"),
-            instrument=instrument, policy=OwnerRiskPolicy(), instrument_leverage=leverage,
-            maintenance_margin_rate=mmr,
-        )
-        sizing[assessment.source_card_id] = sized.to_json_object()
-        contexts[assessment.source_card_id] = {
-            "assessment": assessment, "sizing": sized, "account_context": account_context,
-            "account_risk": account, "positions": positions, "open_orders": orders.orders if orders else (),
-        }
-        events.extend(bound)
-
-    bus = EventBus(root / "wave2_candidate_events.sqlite", EventBusPolicy(enabled=True))
-    published = bus.publish(events, now_ms=clock_ms())
-    gate = EventAdvisoryGate(bus, advisory_policy, backend if backend is not None else FixtureAdvisoryV2Backend())
-
-    def load_card(event):
-        item = by_id[event.source_card_id]
-        return item.card, item.market_context
-
-    advisories = []
-    for _ in range(advisory_policy.max_events_per_cycle):
-        result = gate.run_one_v2(
-            clock_ms=clock_ms, load_card=load_card,
-            load_context=lambda event, *_: contexts[event.source_card_id],
-            authorized=provider_authorized, delivery_authorized=delivery_check, retain_watchlist=retain_watchlist,
-        )
-        if result is None:
-            break
-        advisories.append(result)
-    guardian = PositionGuardian().evaluate(now_ms=clock_ms(), account=account, positions=positions, open_orders=orders)
-    critical = [
-        gate.emit_critical_alert(alert, clock_ms=clock_ms, delivery_authorized=delivery_check)
-        for alert in guardian.alerts if alert.severity == "CRITICAL"
-    ]
-    return {
-        "status": "WAVE_II_OFFLINE_COMPLETE",
-        "assessments": [item.to_json_object() for item in assessments],
-        "sizing": sizing,
-        "events": published,
-        "advisories": advisories,
-        "guardian": guardian.to_json_object(),
-        "critical_delivery": critical,
-        **({"shadow_routes": shadow_routes} if shadow_routes else {}),
-    }
 
 
 @contextmanager
@@ -1795,9 +1455,8 @@ def _run_v2(
 ):
     """Use the same immutable scan, transitions and exact-card sender for both modes."""
     from quant_agent_bridge.account_context_provider import layer2_account_provider
-    from quant_agent_bridge.candidate_events import scan_candidate_events
-    from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
-    from quant_agent_bridge.proactive_analysis import delivery_selection, enqueue_scan, plan_scan
+    from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
+    from quant_agent_bridge.candidate_events import delivery_selection, plan_scan, scan_candidate_events
     from quant_core.cli import (
         private_state,
         read_s9_product_activation,
@@ -1859,6 +1518,8 @@ def _run_v2(
     if field:
         result.update(approval_id=initial.approval_id, purpose="BOUNDED_FIELD_EVIDENCE")
     activation = read_s9_product_activation(state_dir)
+    if activation is not None:
+        raise ApprovalError("S9_DEFAULT_OFF_DISABLED")
     root = private_state(radar_state_path(state_dir))
 
     with scan_lock(root), _cycle_telemetry(root, state_dir, tick, now_fn, result) as telemetry:
@@ -2145,7 +1806,6 @@ def _run_v2(
                              and row.get("advisory") is not None]
         if unified_mode and s9_binding is None:
             from quant_agent_bridge.context_reader import read_card_context
-            from quant_agent_bridge.event_advisory import validate_event_advisory_v2
             from quant_agent_bridge.facade import positive_timestamp, source_as_of
             from quant_core.model import digest
             from quant_core.monitoring_contracts import utc_milliseconds
@@ -2321,7 +1981,7 @@ def _run_v2(
                     clock_ms=lambda: int(now_fn().timestamp() * 1000),
                 )
         if horizon_contexts and (native_receipts or unified_mode):
-            from quant_agent_bridge.event_advisory import validate_event_advisory_v2
+            from quant_agent_bridge.advisory_v3 import validate_advisory_result
             from quant_core.monitoring_contracts import utc_milliseconds
 
             by_event_id = {event.event_id: event for event in events}
@@ -2346,7 +2006,7 @@ def _run_v2(
                     binding = horizon_contexts[event.source_card_id]
                     try:
                         sent = sender.send_horizon_advisory(
-                            event, card, context, validate_event_advisory_v2(advisory),
+                            event, card, context, validate_advisory_result(advisory),
                             metadata=binding["advisory_metadata"], owner_policy=binding["authoritative_policy"],
                             sizing=binding["binding_sizing"], expected_receive_id=initial.approved_destination,
                             expected_config_sha256=initial.feishu_config_sha256,
@@ -2497,16 +2157,6 @@ def _run_v2(
                 result["market_summary_error"] = getattr(exc, "code", type(exc).__name__)
         result["decision"] = ("SELECTED" if (selection or result.get("market_summary_delivery") or result.get("unified_opportunity_delivery")) else "SUPPRESSED_UNCHANGED" if plan["facts"]
                               else "SUPPRESSED_NO_QUALIFIED_DATA")
-        if activation is None and (not field or initial.enqueue_analysis):
-            try:
-                if approve() != initial:
-                    raise ApprovalError("V2 analysis queue binding changed")
-                result["analysis"] = enqueue_scan(
-                    root, plan=plan, release_sha=initial.release_manifest_sha256,
-                    destination=initial.approved_destination, now_ms=int(now_fn().timestamp() * 1000),
-                )
-            except (OSError, ValueError, RuntimeError, sqlite3.Error):
-                result["analysis"] = "QUEUE_FAILED"
         return result
 
 

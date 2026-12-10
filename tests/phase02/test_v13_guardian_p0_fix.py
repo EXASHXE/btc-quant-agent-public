@@ -17,7 +17,7 @@ from test_i3_layer2_readonly_account import (
 )
 from test_runtime import pki  # noqa: F401
 from test_w2_g2_native_runtime_5sym import load_infra
-from test_w2b1_triage_sizing_llm_guardian import _open_orders_venue
+from _phase02_helpers import _open_orders_venue
 
 from quant_agent_bridge.account_context_provider import ReadOnlyAccountContextProvider
 from quant_agent_bridge.facade import BridgeError

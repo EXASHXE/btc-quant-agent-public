@@ -17,7 +17,6 @@ from __future__ import annotations
 import errno
 import hashlib
 import hmac
-import json
 import os
 import re
 import secrets
@@ -29,6 +28,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from quant_transport.http_entity import strict_json_loads
+
+from .runtime_state import parse_utc_iso8601
 from .strategy_b2_adapter import B2_STRATEGY_SPEC, B2_VERSION
 from .strategy_catalog import DEFAULT_STRATEGY_CATALOG, StrategyCatalog
 from .strategy_contracts import (
@@ -171,19 +173,6 @@ def _fail(code: str, detail: str = "") -> SelectionError:
     return SelectionError(code, detail)
 
 
-def _reject_constant(token: str) -> None:
-    raise SelectionError("INVALID_JSON_CONSTANT", repr(token))
-
-
-def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in out:
-            raise SelectionError("DUPLICATE_JSON_KEY", repr(key))
-        out[key] = value
-    return out
-
-
 def _reject_floats(value: object, path: str = "$") -> None:
     if isinstance(value, float):
         raise SelectionError("BINARY_FLOAT_FORBIDDEN", path)
@@ -200,16 +189,14 @@ def _reject_floats(value: object, path: str = "$") -> None:
 def parse_strict_json(raw: bytes, label: str) -> dict[str, Any]:
     """Decode UTF-8 strict JSON rejecting duplicate keys, NaN/Inf, floats, and non-objects."""
     try:
-        text = raw.decode("utf-8")
-        data = json.loads(
-            text,
-            parse_constant=_reject_constant,
-            object_pairs_hook=_reject_duplicate_keys,
-        )
-    except SelectionError:
-        raise
-    except (UnicodeDecodeError, ValueError) as exc:
-        raise SelectionError("MALFORMED_JSON", f"{label}: {exc}") from exc
+        data = strict_json_loads(raw, label=label, reject_duplicates=True)
+    except ValueError as exc:
+        msg = str(exc)
+        if "duplicate JSON key" in msg:
+            raise SelectionError("DUPLICATE_JSON_KEY", msg) from exc
+        if "non-finite JSON constant" in msg:
+            raise SelectionError("INVALID_JSON_CONSTANT", msg) from exc
+        raise SelectionError("MALFORMED_JSON", msg) from exc
     if type(data) is not dict:
         raise SelectionError("JSON_OBJECT_REQUIRED", label)
     _reject_floats(data)
@@ -372,18 +359,7 @@ def atomic_publish_json(
 
 
 def _parse_utc_iso8601(value: object, field_name: str) -> datetime:
-    if type(value) is not str or not value or any(ch.isspace() for ch in value):
-        raise SelectionError("INVALID_UTC_TIMESTAMP", field_name)
-    if not value.endswith(("Z", "+00:00")):
-        raise SelectionError("INVALID_UTC_TIMESTAMP", f"{field_name} must end with Z or +00:00")
-    normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
-    try:
-        parsed = datetime.fromisoformat(normalized)
-    except ValueError as exc:
-        raise SelectionError("INVALID_UTC_TIMESTAMP", f"{field_name}: {exc}") from exc
-    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
-        raise SelectionError("INVALID_UTC_TIMESTAMP", f"{field_name} offset != 0")
-    return parsed.astimezone(UTC)
+    return parse_utc_iso8601(value, field_name, error_cls=SelectionError)
 
 
 @dataclass(frozen=True, slots=True)

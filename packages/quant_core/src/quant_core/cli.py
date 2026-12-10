@@ -1,28 +1,44 @@
 """Unified local operator commands."""
 
 import argparse
-import fcntl
 import hashlib
 import json
 import os
-import pwd
 import sqlite3
 import stat
 import sys
 import uuid
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timezone
 from pathlib import Path
 
 from quant_transport.budget import FIVE_MINUTES, MINUTE, BudgetLedger, boot_id
-from quant_transport.clock import SystemClock, TIMING_MODEL
+from quant_transport.clock import TIMING_MODEL, SystemClock
 from quant_transport.routes import (
-    ROUTES, SYMBOLS, SourceBlocked, is_symbol, parse_symbols, require, scan_request_limit,
+    ROUTES,
+    SYMBOLS,
+    SourceBlocked,
+    is_symbol,
+    parse_symbols,
+    require,
+    scan_request_limit,
 )
 from quant_transport.scope import (
-    STAGES, Budget, FundingPolicy, Scope, TransportProfile, absolute_path, confirm_foreground,
-    confirm_personal, load_personal_config, open_directory, personal_scope, protected_file, reject_environment, require_foreground, secure_dir_stat,
+    STAGES,
+    Budget,
+    FundingPolicy,
+    Scope,
+    TransportProfile,
+    absolute_path,
+    confirm_foreground,
+    confirm_personal,
+    load_personal_config,
+    open_directory,
+    personal_scope,
+    protected_file,
+    reject_environment,
+    require_foreground,
+    secure_dir_stat,
 )
 from quant_transport.transport_v3 import TransportV3
 
@@ -30,33 +46,20 @@ from . import __version__
 from .admission import CausalAdapter, publication_row, read_store
 from .collector import CANARY, ORIGIN_FIXTURE, ORIGIN_GENUINE, collect, completed_end, plan_a
 from .engine_v1 import Engine
-from .fixtures import FixtureClock, FixtureTransport, VENUE_START_MS
-from .journal import Journal, SCHEMA
-from .model import DEFAULT_POLICY, DecisionError, check, digest, encode
+from .fixtures import VENUE_START_MS, FixtureClock, FixtureTransport
+from .journal import Journal
+from .model import DEFAULT_POLICY, DecisionError, check, digest
 from .reader import CoreJournalReader
-
-
-
-def state_path(state=None):
-    if state is not None:
-        return absolute_path(state)
-    if os.environ.get("QUANT_RUNTIME_CONFIG"):
-        from quant_runtime import RuntimePaths
-
-        return RuntimePaths.configured().operator
-    return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".quant-v080"
-
-
-def private_state(path):
-    with open_directory(path.parent) as parent:
-        try:
-            os.mkdir(path.name, 0o700, dir_fd=parent)
-        except FileExistsError:
-            pass
-    with open_directory(path) as fd:
-        secure_dir_stat(os.fstat(fd))
-    return path
-
+from .replay_engine import (
+    ReplayJournal,  # noqa: F401 - public re-export
+    replay,
+)
+from .runtime_state import (
+    private_state,
+    radar_state_path,
+    scan_lock,
+    state_path,
+)
 
 S9_ACTIVATION_FILE = "s9-product.json"
 S9_ACTIVATION_SCHEMA = "QUANT_S9_PRODUCT_ACTIVATION_V1"
@@ -98,8 +101,6 @@ def _entry_exists(fd, name):
 
 def read_s9_product_activation(state):
     """Read the fixed protected dispatch record, with no fallback on partial state."""
-    from .radar_runtime import radar_state_path
-
     state = absolute_path(os.fspath(state))
     radar_root = radar_state_path(state)
     shadow_root = radar_root / "s9"
@@ -152,30 +153,6 @@ def read_s9_product_activation(state):
 
 def require_b2_writer(state):
     require(read_s9_product_activation(state) is None, "S9_B2_WRITER_DISABLED")
-
-
-@contextmanager
-def scan_lock(path):
-    with open_directory(path) as parent:
-        secure_dir_stat(os.fstat(parent))
-        fd = os.open(".operator.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC,
-                     0o600, dir_fd=parent)
-        try:
-            info = os.fstat(fd)
-            require(
-                stat.S_ISREG(info.st_mode)
-                and info.st_uid == os.getuid()
-                and info.st_nlink == 1
-                and stat.S_IMODE(info.st_mode) == 0o600,
-                "OPERATOR_LOCK_PERMISSIONS",
-            )
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise SourceBlocked("ACTIVE_SCAN_LOCKED") from exc
-            yield
-        finally:
-            os.close(fd)
 
 
 def offline_scope(stage, clock, symbols=SYMBOLS, budget=None):
@@ -462,49 +439,6 @@ def scan_result(payload, cards=()):
     )
 
 
-class ReplayJournal(Journal):
-    def __init__(self):
-        self.db = sqlite3.connect(":memory:")
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA foreign_keys=ON")
-        for statement in SCHEMA:
-            self.db.execute(statement)
-        self.policy_json = encode(DEFAULT_POLICY.data())
-        self.db.execute("INSERT INTO identity VALUES (?)", (self.policy_json,))
-        self.db.commit()
-
-    @contextmanager
-    def connect(self, *, write=False):
-        with self.db:
-            if write:
-                self.db.execute("BEGIN IMMEDIATE")
-            yield self.db
-
-
-def replay(state, reader, card_id, symbol):
-    history = reader.cards(symbol=symbol)
-    target = reader.card(card_id) if card_id else (history[-1] if history else None)
-    check(target is not None, "CARD_UNKNOWN")
-    journal = ReplayJournal()
-    engine = Engine(CausalAdapter(state / "market_evidence.sqlite"), journal)
-    expected_time = target["evaluated_ms"]
-    try:
-        for expected in reader.cards(symbol=target["symbol"], as_of_ms=expected_time):
-            receipt = expected["evaluation_receipt"] or {}
-            reprice = expected["reprice"] or {}
-            rebuilt = engine.evaluate(
-                expected["symbol"], scan=receipt.get("source_scan_id"), as_of_ms=expected["evaluated_ms"],
-                reprice_minutes=reprice.get("requested_delay_minutes"),
-                episode_id=expected["episode_id"] if reprice else None,
-            )
-            ignore_recorded = ("journal_recorded_wall_ms",)
-            check({k: v for k, v in rebuilt.items() if k not in ignore_recorded} ==
-                  {k: v for k, v in expected.items() if k not in ignore_recorded}, "REPLAY_DIVERGENCE")
-    finally:
-        journal.db.close()
-    return {"card_id": target["card_id"], "symbol": target["symbol"], "status": "REPLAY_MATCH"}
-
-
 def _symbol_arg(value):
     if not is_symbol(value):
         raise argparse.ArgumentTypeError("expected an uppercase USD-M USDT symbol")
@@ -512,9 +446,10 @@ def _symbol_arg(value):
 
 
 def account_refresh(args):
-    from .account_context import refresh_account_cache
     from quant_transport.layer2 import LiveLayer2Policy
     from quant_transport.layer2_store import Layer2Store
+
+    from .account_context import refresh_account_cache
 
     require(args.live_readonly and args.approval is not None and args.state is not None, "LAYER2_NOT_AUTHORIZED")
     policy = LiveLayer2Policy.from_path(args.approval)
@@ -538,9 +473,16 @@ def account_refresh(args):
 def account_history_sync(args):
     from dataclasses import asdict
 
-    from .exchange_history import EXCHANGE_HISTORY_DB, ExchangeHistoryStore
-    from quant_transport.layer2 import ALL_ORDERS, INCOME, USER_TRADES, Layer2Transport, LiveLayer2Policy
+    from quant_transport.layer2 import (
+        ALL_ORDERS,
+        INCOME,
+        USER_TRADES,
+        Layer2Transport,
+        LiveLayer2Policy,
+    )
     from quant_transport.layer2_store import Layer2Store
+
+    from .exchange_history import EXCHANGE_HISTORY_DB, ExchangeHistoryStore
 
     require(args.live_readonly, "LAYER2_NOT_AUTHORIZED")
     require_foreground()

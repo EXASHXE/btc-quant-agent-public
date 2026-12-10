@@ -8,19 +8,11 @@ from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localco
 from quant_core.model import encode
 from quant_core.position_guardian import DELIVERY_LABEL_NO_LLM, GUARDIAN_DISCLAIMER, GuardianAlertV1
 
-from .advisory_policy import (
-    ADVISORY_ELIGIBILITY_LABELS,
-    ECONOMIC_STATUS_BADGE_LABELS,
-    AdvisoryMetadataV1,
-    require_advisory_metadata_binding,
-)
+from ._primitives import BridgeError, card_evidence, positive_timestamp, source_as_of
+from .advisory_types import DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED
+from .advisory_v3 import EventAdvisoryV2
 from .candidate_events import require_event_card_binding
 from .context_reader import SYMBOLS, ContextValidationError, validate_query_response
-from .event_advisory import (
-    DELIVERY_LABEL_FALLBACK, DELIVERY_LABEL_VERIFIED, SUMMARIES, EventAdvisoryV1, EventAdvisoryV2,
-)
-from .review_privacy import redact_untrusted_text
-from .facade import BridgeError, card_evidence, positive_timestamp, source_as_of
 from .hermes_adapter import HOME_CHAT, OPEN_ID
 from .market_summary_view import (
     SUMMARY_REASON_LABELS,
@@ -28,12 +20,14 @@ from .market_summary_view import (
     format_display_price,
     translate_summary_reason,
 )
-from .review_privacy import stable_id
+from .review_privacy import redact_untrusted_text, stable_id
 from .unified_opportunity_view import (
+    ADVISORY_ELIGIBILITY_LABELS,
     DEFAULT_CANDIDATE_RENDER_MODE,
     DEFAULT_MAX_ADVISORY_AGE_MS,
     DELIVERY_LABEL_AI_DISABLED,
     DELIVERY_LABEL_DETERMINISTIC_CORE_ONLY,
+    ECONOMIC_STATUS_BADGE_LABELS,
     EXCHANGE_OI_PROVENANCE,
     HORIZON_LABELS,
     OBSERVED_QUOTE_SOURCE,
@@ -542,7 +536,7 @@ def structure_lines(card):
     yield f"5m 可执行性：{' · '.join(act_parts)}"
 
 
-def _advisory_metadata_lines(meta: AdvisoryMetadataV1):
+def _advisory_metadata_lines(meta):
     badge = ECONOMIC_STATUS_BADGE_LABELS[meta.economic_status]
     eligibility_label = ADVISORY_ELIGIBILITY_LABELS[meta.advisory_eligibility]
     yield (
@@ -575,7 +569,7 @@ def _advisory_metadata_lines(meta: AdvisoryMetadataV1):
         yield "条件交易几何：UNAVAILABLE（未形成完整条件几何）"
 
 
-def _advisory_metadata_card_b_lines(meta: AdvisoryMetadataV1):
+def _advisory_metadata_card_b_lines(meta):
     yield (
         f"Strategy: {_safe_text(meta.strategy_id)}@{_safe_text(meta.strategy_version)} · "
         f"Horizon: {_safe_text(meta.horizon_lane)} · Risk profile: {_safe_text(meta.risk_profile)} · "
@@ -604,21 +598,14 @@ def render_card(
     *,
     market_context=None,
     symbols=SYMBOLS,
-    advisory_metadata: AdvisoryMetadataV1 | None = None,
+    advisory_metadata=None,
     now_ms: int | None = None,
     expected_policy_version: str | None = None,
 ):
     if type(card) is not dict:
         raise BridgeError("INVALID_CARD_SCHEMA")
-    try:
-        require_advisory_metadata_binding(
-            advisory_metadata,
-            card=card,
-            now_ms=now_ms,
-            expected_policy_version=expected_policy_version,
-        )
-    except ValueError as exc:
-        raise BridgeError(str(exc)) from exc
+    if advisory_metadata is not None:
+        raise BridgeError("ADVISORY_POLICY_RETIRED")
     evidence = card_evidence(card)
     status = card.get("market_status")
     if not isinstance(status, str) or status not in STYLES:
@@ -714,56 +701,17 @@ def render_card(
         title = f"演练 · {title}"
     return {"header": {"template": color, "title": {"tag": "plain_text", "content": title}}, "elements": elements}
 
-def render_event_advisory(event, advisory: EventAdvisoryV1 | None):
-    """Render a separate, non-actionable Card B only for an exactly bound advisory."""
-    if advisory is None:
-        return None
-    if (type(advisory) is not EventAdvisoryV1
-            or (advisory.event_id, advisory.symbol, advisory.tick_utc, advisory.source_card_id,
-                advisory.source_publication_sha256, advisory.core_market_status)
-            != (event.event_id, event.symbol, event.tick_utc, event.source_card_id,
-                event.source_publication_sha256, event.market_status)):
-        raise ValueError("ADVISORY_CARD_BINDING")
-    if advisory.verification_status != "VERIFIED":
-        return None
-    if advisory.grounded_summary != SUMMARIES[event.event_type]:
-        raise ValueError("ADVISORY_SUMMARY_BINDING")
-    return {
-        "header": {"template": "grey", "title": {"tag": "plain_text", "content": f"{event.symbol} · Card B · Advisory"}},
-        "elements": [
-            *block("Grounded advisory", advisory.grounded_summary),
-            *block("Risks and review conditions", *advisory.key_risks, *advisory.invalidation_notes),
-            {"tag": "note", "elements": [{"tag": "plain_text", "content": (
-                f"Core authority · {event.source_card_id} · {event.market_status} · {event.source_lane}"
-            )}]},
-        ],
-    }
-
-
-def render_event_cards(card, market_context, event, *, advisory: EventAdvisoryV1 | None = None) -> dict:
-    """Compose the RC3 Card A payload and a separate optional Card B."""
-    require_event_card_binding(event, card, market_context)
-    return {
-        "card_a": render_card(card, market_context=market_context, symbols=(event.symbol,)),
-        "card_b": render_event_advisory(event, advisory),
-    }
-
-
 def render_event_advisory_v2(
     event,
     advisory: EventAdvisoryV2 | None,
     *,
-    advisory_metadata: AdvisoryMetadataV1 | None = None,
+    advisory_metadata=None,
     now_ms: int | None = None,
     expected_policy_version: str | None = None,
 ):
     """Render a separate, non-actionable Card B for a verified open-language EventAdvisoryV2."""
-    require_advisory_metadata_binding(
-        advisory_metadata,
-        event=event,
-        now_ms=now_ms,
-        expected_policy_version=expected_policy_version,
-    )
+    if advisory_metadata is not None:
+        raise BridgeError("ADVISORY_POLICY_RETIRED")
     if advisory is None:
         return None
     if (type(advisory) is not EventAdvisoryV2
@@ -861,19 +809,14 @@ def render_event_cards_v2(
     advisory: EventAdvisoryV2 | None = None,
     delivery_label: str | None = None,
     advisory_note: str | None = None,
-    advisory_metadata: AdvisoryMetadataV1 | None = None,
+    advisory_metadata=None,
     now_ms: int | None = None,
     expected_policy_version: str | None = None,
 ) -> dict:
     """Compose deterministic Card A (labeled on LLM fallback) and optional EventAdvisoryV2 Card B."""
     require_event_card_binding(event, card, market_context)
-    require_advisory_metadata_binding(
-        advisory_metadata,
-        card=card,
-        event=event,
-        now_ms=now_ms,
-        expected_policy_version=expected_policy_version,
-    )
+    if advisory_metadata is not None:
+        raise BridgeError("ADVISORY_POLICY_RETIRED")
     card_a = render_card(
         card,
         market_context=market_context,
@@ -1926,7 +1869,7 @@ def render_opportunity_candidate(
     advisory: EventAdvisoryV2 | None = None,
     delivery_label: str | None = None,
     advisory_note: str | None = None,
-    advisory_metadata: AdvisoryMetadataV1 | None = None,
+    advisory_metadata=None,
     authoritative_policy=None,
     sizing=None,
     assessment=None,

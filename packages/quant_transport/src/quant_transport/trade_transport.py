@@ -1,60 +1,18 @@
 """Locked Layer 3 order types and offline transport mode gate."""
 
 from dataclasses import dataclass, field
-from decimal import Decimal
-from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
 from .routes import SourceBlocked, require
+from .trade_routes import (
+    TradeMode,
+    TradeOrderAckV1,
+    TradeOrderRequestV1,
+    TradeOrderState,  # noqa: F401 - public transport type
+)
 
 if TYPE_CHECKING:
     from .trade_fixture import FixtureExchange
-
-
-class TradeMode(StrEnum):
-    DISABLED = "DISABLED"
-    SIMULATION = "SIMULATION"
-    LIVE_OWNER_CONFIRMED = "LIVE_OWNER_CONFIRMED"
-
-
-class TradeOrderState(StrEnum):
-    DRAFT = "DRAFT"
-    PREVIEWED = "PREVIEWED"
-    CONFIRMED = "CONFIRMED"
-    SUBMITTING = "SUBMITTING"
-    ACKNOWLEDGED = "ACKNOWLEDGED"
-    PARTIALLY_FILLED = "PARTIALLY_FILLED"
-    FILLED = "FILLED"
-    CANCELED = "CANCELED"
-    EXPIRED = "EXPIRED"
-    UNKNOWN = "UNKNOWN"
-    REJECTED = "REJECTED"
-
-
-@dataclass(frozen=True, slots=True)
-class TradeOrderRequestV1:
-    client_order_id: str
-    symbol: str
-    side: str
-    position_side: str
-    order_type: str
-    quantity: Decimal | str | int
-    price: Decimal | str | int | None = None
-    stop_price: Decimal | str | int | None = None
-    reduce_only: bool = False
-    time_in_force: str | None = None
-    is_algo: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class TradeOrderAckV1:
-    status: TradeOrderState
-    exchange_order_id: str | None
-    client_order_id: str
-    executed_qty: Decimal = Decimal(0)
-    avg_price: Decimal | None = None
-    error_code: str | None = None
-    ambiguous: bool = False
 
 
 class TradeTransport(Protocol):
@@ -108,10 +66,10 @@ class TradeTransportAdapter:
             raise SourceBlocked("TRADE_LIVE_UNAVAILABLE")
 
         if self._mode is TradeMode.SIMULATION:
-            from .trade_fixture import FixtureExchange
+            from .trade_fixture import FixtureExchange as _FixtureExchange
 
-            require(fixture is None or type(fixture) is FixtureExchange, "TRADE_FIXTURE_REQUIRED")
-            self._fixture = fixture if fixture is not None else FixtureExchange()
+            require(fixture is None or type(fixture) is _FixtureExchange, "TRADE_FIXTURE_REQUIRED")
+            self._fixture = fixture if fixture is not None else _FixtureExchange()
 
     @property
     def mode(self) -> TradeMode:

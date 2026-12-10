@@ -20,7 +20,7 @@ import pytest
 
 from loopback import running, serve_proxy
 from test_i1_monitoring import MS, TICK, genuine_card, radar_response
-from test_i2_event_llm_gate import NOW
+from _phase02_helpers import NOW
 from test_runtime import pki
 from test_s5_radar_runtime import field_fixture
 from test_s6_bridge import make_envelope, write_sidecar
@@ -473,13 +473,15 @@ def test_radar_runner_reads_only_authorized_cache_and_preserves_card_a(field_fix
         timer_unit_path=params["approval_path"], state_dir=state, expected_uid=os.geteuid(),
         now=datetime.fromtimestamp(NOW / 1000, UTC), call=call, release_verifier=lambda *args: None,
     )
+    from quant_agent_bridge.account_context_provider import layer2_account_provider
+
     assert result["scan"] == "PUBLISHED" and result.get("layer2_status") == expected
-    receipt, = result["event_advisory_dry_run"]
-    assert receipt["status"] == "READY_FOR_DELIVERY" and receipt["card_a"] == rendered_a
-    assert (receipt["advisory_status"], receipt["delivery_status"]) == ("VERIFIED", "READY_FOR_DELIVERY")
+    assert result["event_advisory_dry_run"] == []
     assert result["delivery"] == []
-    assert receipt["advisory"]["core_market_status"] == "NO_SETUP" and receipt["card_b"] is not None
-    assert receipt["advisory"]["account_context_status"] == ("FRESH" if setting == "authorized" else "UNAVAILABLE_LOCKED")
+    provider = layer2_account_provider(
+        root / "account_context.sqlite", Layer2Policy.parse(config.get("layer2", {})), clock=Clock(),
+    )
+    assert provider.read().status == ("FRESH" if setting == "authorized" else "UNAVAILABLE_LOCKED")
     assert_no_secrets(result, secret_signatures)
     assert_no_secrets((root / "candidate_events.sqlite").read_bytes(), secret_signatures)
 
@@ -494,7 +496,7 @@ def test_runtime_dependency_and_frozen_kernel_pins():
                     assert (node.module or "").split(".")[0] != "quant_research"
     kernels = REPO / "packages/quant_core/src/quant_core"
     for filename, pin in (FROZEN_B2_KERNEL_SHA256 | {
-        "strategy_b2_adapter.py": "5e81e4ed144aca7b5eb052615fd44dbe5fb232f66eeb78c331e855660b53193a",
+        "strategy_b2_adapter.py": "d5cbcea63044c119bcf98b70596167caaa5299c5075c15b5438a2cbba9aeaf8d",
     }).items():
         assert sha256((kernels / filename).read_bytes()).hexdigest() == pin
     assert sha256((REPO / "packages/quant_transport/src/quant_transport/clock.py").read_bytes()).hexdigest() == FROZEN_CLOCK_SHA256

@@ -8,7 +8,7 @@ from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 
-from quant_transport.budget import APP_ID, BudgetLedger, bind_source_lineage, source_lineage
+from quant_transport.budget import BudgetLedger, bind_source_lineage, source_lineage
 from quant_transport.clock import Sample, TIMING_MODEL, check_elapsed
 from quant_transport.http_entity import json_body
 from quant_transport.routes import (
@@ -19,35 +19,31 @@ from quant_transport.scope import SYSTEM_CA
 from quant_transport.transport_v3 import PROFILE, public_ipv4
 
 from . import normalize
-from .collector import (
-    CANARY, ORIGIN_FIXTURE, ORIGINS, PUBLICATION, QA,
-    Receipt, bracket, build_markets, frame_candles, initial_limits, kline_receipts,
-    observation_plan, plan_a, receipt_body,
+from .collection_primitives import (
+    ORIGIN_FIXTURE,
+    ORIGINS,
+    PUBLICATION,
+    QA,
+    Receipt,
+    bracket,
+    build_markets,
+    frame_candles,
+    initial_limits,
+    kline_receipts,
+    publication_row,
+    read_store,
+    receipt_body,
 )
 from .collection_planner import (
     CACHE_MODES, FULL_FALLBACK, WARM_BARS, CollectionPlanner, completed_end, plan_missing, windows,
 )
-from .plan_manifest import publication_warmup_frames, warmup_bars
+from .plan_manifest import CANARY, observation_plan, plan_a, publication_warmup_frames, warmup_bars
 from .rolling_cache import RETENTION_OPENS, CacheError
 from .model import RECEIPT, Bar, DecisionError, Market, digest
 from .usd_m import Candle
 
 ADAPTER = "PERSONAL_PUBLIC_TO_B2_CAUSAL_V1"
 SHA = re.compile(r"[0-9a-f]{64}")
-
-
-@contextmanager
-def read_store(path):
-    db = sqlite3.connect(Path(path).absolute().as_uri() + "?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
-    try:
-        db.execute("PRAGMA query_only=ON")
-        db.execute("PRAGMA trusted_schema=OFF")
-        db.execute("BEGIN")
-        require(db.execute("PRAGMA application_id").fetchone()[0] == APP_ID, "LEDGER_SCHEMA")
-        yield db
-    finally:
-        db.close()
 
 
 def proof_valid(proof, binding, origin):
@@ -71,22 +67,6 @@ def proof_valid(proof, binding, origin):
                 and profile["proxy_uri"] == f"http://127.0.0.1:{proof.get('peer_port')}"
                 and type(proof.get("peer_port")) is int and 1024 <= proof["peer_port"] <= 65535
                 and proof.get("connect_target") == f"{HOST}:443", "PROXY_TUNNEL_PROOF_INVALID")
-
-
-def publication_row(db, scan, as_of_ms):
-    where = ["r.state='COMPLETE'"]
-    args = []
-    if scan is not None:
-        where.append("p.scan=?")
-        args.append(scan)
-    if as_of_ms is not None:
-        where.append("p.visible_ms<=?")
-        args.append(as_of_ms)
-    return db.execute(
-        "SELECT p.*,r.run_id,r.scope_sha,r.scope,r.origin,r.stage,r.started_ms FROM publications p "
-        "JOIN runs r ON r.id=p.scan WHERE " + " AND ".join(where) + " ORDER BY p.visible_ms DESC,p.scan DESC LIMIT 1",
-        args,
-    ).fetchone()
 
 
 def read_receipts(db, row, publication, binding, *, warmup_frames):

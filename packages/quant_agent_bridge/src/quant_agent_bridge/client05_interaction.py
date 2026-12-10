@@ -17,6 +17,8 @@ from quant_core.review_storage import review_db
 from quant_transport.routes import DAILY_USE_SYMBOLS
 
 from . import advisory_v3, market_summary_view
+from .advisory_types import DELIVERY_LABEL_VERIFIED, BackendReply, estimate_tokens
+from .advisory_v3 import validate_advisory_result
 from .ai_workspace import APP_ID as _APP_ID
 from .ai_workspace import (
     DAY_MS,
@@ -35,18 +37,6 @@ from .client05_cards import (
     render_skip_confirmation,
     render_unavailable_inspection,
 )
-from .event_advisory import (
-    DELIVERY_LABEL_VERIFIED,
-    BackendReply,
-    advisory_prompt_v2,
-    build_authoritative_numbers,
-    estimate_tokens,
-    is_watch_advisory_eligible_assessment,
-    route_advisory_tier,
-    validate_event_advisory_v2,
-    verify_advisory_v2,
-)
-from .event_llm_gate import _assessment_identity_bound, _bound_assessment
 from .facade import BridgeError, card_evidence, positive_timestamp
 from .feishu_environment import CLIENT05_CARD_FORMAT, review_action_id_for_environment
 from .guardian_incidents import GUARDIAN_INCIDENTS_DB, GuardianIncidentLedger
@@ -603,7 +593,7 @@ class Client05Interaction:
             card = self.interaction.facade.card_detail(value["snapshot"])
             context = self.interaction.market_context(card_id=card["card_id"])
             event = self._event(card, context)
-            result = validate_event_advisory_v2(advisory_v3.stored_candidate(json.loads(row["result"])))
+            result = validate_advisory_result(advisory_v3.stored_candidate(json.loads(row["result"])))
             expected = review_action_id_for_environment(
                 {name: field for name, field in value.items() if name != "action_id"}, chat_id=origin.chat_id,
                 sender_open_id=origin.sender_open_id, signing_key=signing_key,
@@ -1329,14 +1319,14 @@ class Client05Interaction:
             )
             if state == "POLICY_SKIP" and eligibility == "UNAVAILABLE":
                 state = "UNAVAILABLE"
-            advisory = validate_event_advisory_v2(advisory_v3.stored_candidate(result)) if state == "COMPLETE" else None
+            advisory = validate_advisory_result(advisory_v3.stored_candidate(result)) if state == "COMPLETE" else None
             public = state == "COMPLETE"
         elif (binding is not None and self.authorized() is True
               and self._candidate_anchor_current(origin, value, card=card)):
             result = self.workspace.candidate_result(binding)
             if result is not None:
                 state, public = "COMPLETE", True
-                advisory = validate_event_advisory_v2(advisory_v3.stored_candidate(result))
+                advisory = validate_advisory_result(advisory_v3.stored_candidate(result))
         if public and advisory is not None and event is not None and advisory.verification_status == "VERIFIED":
             view = build_unified_opportunity_view(
                 card, market_context=context, event=event, advisory=advisory, now_ms=now,
@@ -1348,11 +1338,7 @@ class Client05Interaction:
             state = "FAILED" if state == "COMPLETE" else state
         watch_eligibility = None
         if event is not None and event.market_status == "WATCH":
-            bound = _assessment_identity_bound(assessment, event)
-            if bound is not None:
-                watch_eligibility = ("AVAILABLE" if is_watch_advisory_eligible_assessment(
-                    bound, event=event, card=card,
-                ) else "INELIGIBLE")
+            watch_eligibility = "AVAILABLE" if eligibility == "AVAILABLE" else "INELIGIBLE"
         history = None
         history_frames = None
         try:
@@ -1477,54 +1463,26 @@ class Client05Interaction:
         return state, (result["thesis"], result["limitation"], result.get("verified_ms")) if result else None
 
     def _candidate_eligibility(self, event, card, assessment, now):
-        if self.v3_backend is not None:
-            if event is None:
-                return "NO_EVENT"
-            if (event.market_status not in {"WATCH", "EXECUTABLE"}
-                    or now >= utc_milliseconds(event.tick_utc) + self.policy.max_event_age_seconds * 1000):
-                return "INELIGIBLE"
-            return "AVAILABLE"
-        if self.candidate_backend is None:
+        if self.v3_backend is None:
             return "UNAVAILABLE"
         if event is None:
             return "NO_EVENT"
-        if (not _bound_assessment(assessment, event, card=card)
-                or now >= utc_milliseconds(event.tick_utc) + self.policy.max_event_age_seconds * 1000):
+        if (
+            event.market_status not in {"WATCH", "EXECUTABLE"}
+            or now >= utc_milliseconds(event.tick_utc) + self.policy.max_event_age_seconds * 1000
+        ):
             return "INELIGIBLE"
-        routed_tier, _ = route_advisory_tier(event, card=card, assessment=assessment, now_ms=now)
-        return "INELIGIBLE" if routed_tier == "ZERO" else "AVAILABLE"
+        return "AVAILABLE"
 
     def _candidate_job(self, action_id, action, event, card, context, assessment, *, binding=None, job=None):
         if event is None:
             return "NO_EVENT", None
         eligibility = self._candidate_eligibility(event, card, assessment, self.clock_ms())
-        tier = "FAST" if action == "fast" else "STRONG"
-        if self.v3_backend is not None:
-            if eligibility != "AVAILABLE" or binding is None:
-                return "POLICY_SKIP", None
-            return self._candidate_v3(event, card, context, binding, job=job, deep=action == "deep")
-        if eligibility != "AVAILABLE" or (event.market_status == "WATCH" and tier != "FAST"):
+        if self.v3_backend is None:
+            return "UNAVAILABLE", None
+        if eligibility != "AVAILABLE" or binding is None:
             return "POLICY_SKIP", None
-        model = self.policy.model_for_tier(tier)
-        account = LockedAccountContextProvider().read()
-        prompt = advisory_prompt_v2(event, account, tier=tier, card=card, market_context=context, public_only=True)
-        numbers = build_authoritative_numbers(event, card=card, market_context=context)
-
-        def verify(reply):
-            stamp = self.clock_ms()
-            if stamp >= min(card["episode"]["expires_at_ms"],
-                            utc_milliseconds(event.tick_utc) + self.policy.max_event_age_seconds * 1000):
-                raise ValueError("EVENT_STALE")
-            return verify_advisory_v2(
-                reply, event, account, tier=tier, authoritative_numbers=numbers,
-                model_requested=model, now_ms=stamp, max_output_tokens=self.policy.max_output_tokens,
-                require_evidence_refs=True,
-            ).to_json_object()
-
-        return self._review_job(
-            action_id, prompt, model, self.candidate_backend.generate, verify, binding=binding, job=job,
-            tier=tier, current=lambda: self._candidate_anchor_current(binding.origin, binding.action, card=card),
-        )
+        return self._candidate_v3(event, card, context, binding, job=job, deep=action == "deep")
 
     def _market_v3(self, origin, value, captured, *, job):
         if captured is None or not self._summary_anchor(origin):

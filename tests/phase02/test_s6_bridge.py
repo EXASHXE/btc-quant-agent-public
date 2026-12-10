@@ -700,3 +700,18 @@ def test_cli_render_radar_v2_is_explicit_opt_in(private_state, write_card):
     assert eth["market_status"] in by_sym["ETHUSDT"]["header"]["title"]["content"]
     assert isinstance(bridge_cli.parser(), bridge_cli.JSONParser)
     assert isinstance(sqlite3.sqlite_version, str)
+
+
+def test_s9_default_off_fail_closed(private_state, monkeypatch):
+    from quant_agent_bridge.feishu_sender import FeishuSender
+
+    with pytest.raises(BridgeError, match="^S9_DEFAULT_OFF_DISABLED$"):
+        AgentFacade(private_state, s9_cycle_id="a" * 64)
+
+    facade = AgentFacade(private_state)
+    with pytest.raises(BridgeError, match="^S9_DEFAULT_OFF_DISABLED$"):
+        FeishuSender(facade).send("a" * 64, s9_cycle_id="a" * 64)
+
+    monkeypatch.setattr(bridge_cli, "read_s9_product_activation", lambda _: object())
+    with pytest.raises(BridgeError, match="^S9_DEFAULT_OFF_DISABLED$"):
+        bridge_cli.product_facade(private_state)

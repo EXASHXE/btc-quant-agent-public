@@ -13,9 +13,9 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from quant_transport.sqlite_util import open_readonly_sqlite
+
 from .admission import CausalAdapter
-from .cli import ReplayJournal
-from .cli import replay as legacy_cli_replay
 from .engine_v1 import Engine, MarketSnapshotAdapter
 from .engine_v1 import active as legacy_active_card
 from .journal import APP_ID as B2_APP_ID
@@ -36,6 +36,8 @@ from .model import (
     encode as b2_encode,
 )
 from .reader import CoreJournalReader
+from .replay_engine import ReplayJournal
+from .replay_engine import replay as legacy_cli_replay
 from .strategy_contracts import (
     ACTIVE_EPISODE_STATES,
     DataRequirements,
@@ -161,9 +163,7 @@ class LegacyB2Adapter:
         """Verify an existing decision.sqlite matches frozen B2_APP_ID, user_version=1, and byte-exact DDL."""
         reader = CoreJournalReader(journal_path)
         reader.refresh()
-        conn = sqlite3.connect(journal_path.resolve().as_uri() + "?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        try:
+        with open_readonly_sqlite(journal_path.resolve(), row_factory=sqlite3.Row) as conn:
             app_id = int(conn.execute("PRAGMA application_id").fetchone()[0])
             user_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             policy_json = CoreJournalReader.schema(conn)
@@ -173,8 +173,6 @@ class LegacyB2Adapter:
                     "SELECT name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name"
                 ).fetchall()
             }
-        finally:
-            conn.close()
         require_contract(app_id == B2_APP_ID and user_version == 1, "B2_SCHEMA_IDENTITY_MISMATCH")
         return {
             "application_id": app_id,

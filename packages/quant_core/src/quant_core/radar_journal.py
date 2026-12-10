@@ -20,10 +20,12 @@ from pathlib import Path
 
 from quant_transport.http_entity import json_body
 from quant_transport.scope import open_directory, secure_dir_stat
+from quant_transport.sqlite_util import open_readonly_sqlite
 
 from .journal import file_generation
 from .model import check, encode
 from .reader import CoreJournalReader
+from .runtime_state import radar_state_path
 
 CHECKPOINT = "decision-verified-v1.json"
 CREDENTIAL = "quant-radar-journal-verifier"
@@ -185,20 +187,18 @@ class RadarJournalReader:
         self.refresh()
         check(self._canonical is None and self._verified_stamp is not None,
               "RADAR_CHECKPOINT_SNAPSHOT_REQUIRED")
-        db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=2)
-        db.row_factory = sqlite3.Row
-        try:
-            db.execute("PRAGMA query_only=ON")
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("BEGIN")
+        with open_readonly_sqlite(
+            self.path,
+            timeout=2,
+            row_factory=sqlite3.Row,
+            begin=True,
+        ) as db:
             policy = CoreJournalReader.schema(db)
             check(file_generation(self.path) == (self._verified_stamp, None) and _sidecars_absent(self.path),
                   "RADAR_CHECKPOINT_JOURNAL_CHANGED")
             yield db, policy
             check(file_generation(self.path) == (self._verified_stamp, None) and _sidecars_absent(self.path),
                   "RADAR_CHECKPOINT_JOURNAL_CHANGED")
-        finally:
-            db.close()
 
     def card(self, card_id):
         self.refresh()
@@ -275,5 +275,4 @@ def radar_reader_from_env(state):
             return None
     except (OSError, ValueError, RuntimeError):
         return None
-    from .radar_runtime import radar_state_path
     return RadarJournalReader(state, radar_state_path(Path(state)), key=key)

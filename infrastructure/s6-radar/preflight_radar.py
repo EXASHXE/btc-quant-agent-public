@@ -186,8 +186,7 @@ def _check_personal_config(
         errors.append(f"Unexpected config keys: {sorted(data.keys())}")
         return {"status": "FAIL", "errors": errors, "config_sha256": config_sha256}
 
-    from quant_agent_bridge.event_advisory import FIXTURE_MODEL
-    from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
+    from quant_agent_bridge.advisory_types import FIXTURE_MODEL, EventAdvisoryPolicy
     from quant_core.event_bus import EventBusPolicy
     from quant_transport.layer2 import Layer2Policy
     from quant_transport.routes import SYMBOLS, parse_symbols, scan_request_limit

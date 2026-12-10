@@ -10,7 +10,7 @@ from quant_core.opportunity_triage import validate_opportunity_assessment_v1
 from quant_core.review_storage import review_db
 from quant_transport.routes import is_symbol
 
-from .event_advisory import validate_event_advisory_v2
+from .advisory_v3 import validate_advisory_result
 from .facade import BridgeError
 from .review_privacy import private_text, stable_id
 
@@ -177,7 +177,7 @@ class OpportunityWatchlist:
         if assessment is not None:
             validate_opportunity_assessment_v1(json.loads(payloads[0]))
         if advisory is not None:
-            validate_event_advisory_v2(json.loads(payloads[1]))
+            validate_advisory_result(json.loads(payloads[1]))
         with review_db(self.path, _APP_ID, schema=_SCHEMA) as db:
             db.execute(
                 """INSERT INTO opportunity_details VALUES (?,?,?,?) ON CONFLICT(source_card_id) DO UPDATE SET
@@ -197,7 +197,7 @@ class OpportunityWatchlist:
         if row is None:
             return None, None, False
         assessment = validate_opportunity_assessment_v1(json.loads(row["assessment"])) if row["assessment"] else None
-        advisory = validate_event_advisory_v2(json.loads(row["advisory"])) if row["advisory"] else None
+        advisory = validate_advisory_result(json.loads(row["advisory"])) if row["advisory"] else None
         for artifact in (assessment, advisory):
             if artifact is not None and (artifact.source_card_id != card["card_id"] or artifact.symbol != card["symbol"]):
                 raise BridgeError("OPPORTUNITY_DETAILS_BINDING")

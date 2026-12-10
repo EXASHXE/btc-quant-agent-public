@@ -37,25 +37,23 @@ from test_v15_client05_sol import (
     _qualified_candidate,
     _text,
 )
+from _phase02_helpers import NOW, TICK, _capture_with_card, _open_orders_venue, _v3_fixture_reply
 from test_v15_client06c_release import _assert_budget, config_file, offline_feishu  # noqa: F401
 from test_v15_v6_integrated_terminal import _fresh_account, _make_feishu_config, _pos, _stop_order
-from test_w2_fix_b1_integration import NOW, TICK
 from test_w2_g2_native_runtime_5sym import load_infra
 from test_w2_p0_daily_use_hardening import SENDER, SIGNING_KEY, interaction  # noqa: F401
-from test_w2b1_triage_sizing_llm_guardian import _open_orders_venue
 
 from quant_agent_bridge import feishu_sender
 from quant_agent_bridge.account_context_provider import (
     ReadOnlyAccountContextProvider,
     readonly_risk_center_provider,
 )
+from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
 from quant_agent_bridge.client05_interaction import (
     CapturedMarket,
     Client05Interaction,
     bind_actions,
 )
-from quant_agent_bridge.event_advisory import FixtureAdvisoryV2Backend
-from quant_agent_bridge.event_llm_gate import EventAdvisoryPolicy
 from quant_agent_bridge.facade import BridgeError
 from quant_agent_bridge.feishu_sender import (
     FEISHU_PATCH_MAX_AGE_MS,
@@ -529,31 +527,31 @@ def _seed_layer2_cache(
     return policy, snapshot
 
 
-def test_feishu_ingress_real_wiring_risk_provider_and_no_network(
-    private_state, pki, monkeypatch, feishu_test_certs,  # noqa: F811
-):
-    receiver = load_infra(monkeypatch, "run_feishu_ingress")
+def test_feishu_ingress_real_wiring_risk_provider_and_no_network(private_state, pki, monkeypatch):  # noqa: F811
+    relay = Path(__file__).resolve().parents[2] / "infrastructure/feishu-relay"
+    monkeypatch.syspath_prepend(str(relay))
+    import run_feishu_unified_ingress as receiver
+
+    monkeypatch.delenv("QUANT_RUNTIME_CONFIG", raising=False)
     ca, leaves = pki
     clock = Clock()
     boot = "ingress-risk-boot"
 
     state_dir = private_state / "state"
-    radar_dir = private_state / "radar"
+    radar_dir = private_state / "state-radar-v2"
+    workspace_dir = private_state / "workspace"
     creds_dir = private_state / "creds"
     state_dir.mkdir(mode=0o700)
+    (state_dir / "decision.sqlite").touch(mode=0o600)
     radar_dir.mkdir(mode=0o700)
+    workspace_dir.mkdir(mode=0o700)
     creds_dir.mkdir(mode=0o700)
     (creds_dir / FEISHU_GATEWAY_KEY).write_bytes(b"g" * 32)
     (creds_dir / FEISHU_GATEWAY_KEY).chmod(0o400)
     (creds_dir / FEISHU_ACTION_KEY).write_bytes(SIGNING_KEY)
     (creds_dir / FEISHU_ACTION_KEY).chmod(0o400)
-    cert, key = feishu_test_certs
-    (creds_dir / "quant-feishu-ingress-tls-key").write_bytes(Path(key).read_bytes())
-    (creds_dir / "quant-feishu-ingress-tls-key").chmod(0o400)
-
     pairing_path = private_state / "pairing.json"
     private_json(pairing_path, {SENDER: {"paired": True}})
-    feishu_cfg_path, feishu_cfg_sha, _ = _make_feishu_config(private_state, enable_patch=True)
 
     # Seed an authorized fresh ACTIVE Layer2 cache with a protected BTCUSDT position.
     active_account = {
@@ -571,7 +569,7 @@ def test_feishu_ingress_real_wiring_risk_provider_and_no_network(
         "executedQty": "0", "status": "NEW", "positionSide": "BOTH", "updateTime": clock.wall,
     }
     policy, _ = _seed_layer2_cache(
-        radar_dir, ca, leaves, clock,
+        workspace_dir, ca, leaves, clock,
         account_responses=active_account,
         normal_orders=[stop_row],
         algo_orders=[],
@@ -580,44 +578,32 @@ def test_feishu_ingress_real_wiring_risk_provider_and_no_network(
 
     ingress_cfg = private_state / "ingress.json"
     private_json(ingress_cfg, {
+        "schema": receiver.SCHEMA,
         "enabled": True,
-        "port": 18443,
-        "state": str(state_dir),
-        "radar_state": str(radar_dir),
-        "pairing_policy": str(pairing_path),
-        "recipient_open_id": SENDER,
-        "tls_certificate": str(cert),
-        "layer2": asdict(policy),
-        "enable_client05": True,
-        "enable_client07_workspace": True,
-        "enable_v6_terminal": True,
-        "feishu_card_update": {
-            "enabled": True,
-            "feishu_config_path": str(feishu_cfg_path),
-            "feishu_config_sha256": feishu_cfg_sha,
+        "app_id": "cli_risk_fixture",
+        "environments": {
+            "sandbox": {"enabled": False},
+            "production": {
+                "enabled": True,
+                "state": str(state_dir),
+                "workspace_state": str(workspace_dir),
+                "pairing_policy": str(pairing_path),
+                "home_chat_id": HOME_CHAT,
+                "recipient_open_id": SENDER,
+                "layer2": {"enabled": False},
+                "card_update": {"enabled": False},
+            },
         },
     })
 
-    captured_server = {}
+    captured_gateways = {}
 
-    class DummyServer:
-        def __init__(self, port, *, ingress, tls, authorized, workspace_tick=None):
-            captured_server["ingress"] = ingress
-            captured_server["authorized"] = authorized
+    def capture_gateway(socket_path, router, *, workspace_tick):
+        captured_gateways.update(router._gateways)
+        assert callable(workspace_tick)
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def serve_forever(self):
-            return None
-
-    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(creds_dir))
-    monkeypatch.setattr(receiver, "IngressServer", DummyServer)
+    monkeypatch.setattr(receiver, "serve", capture_gateway)
     monkeypatch.setattr(receiver, "SystemClock", lambda: clock)
-    monkeypatch.setattr("quant_agent_bridge.account_context_provider.boot_id", lambda: boot)
 
     # Forbid ANY refresh(), Layer2Transport, or outbound network during ingress startup AND Risk Center callbacks!
     monkeypatch.setattr(
@@ -636,12 +622,14 @@ def test_feishu_ingress_real_wiring_risk_provider_and_no_network(
         lambda *a, **kw: pytest.fail("Risk Center callback must NEVER invoke HTTPSConnection"),
     )
 
-    assert receiver.main(["--config", str(ingress_cfg)]) == 0
-    real_ingress = captured_server["ingress"]
-    client05 = real_ingress.client05
+    assert receiver.main([
+        "--config", str(ingress_cfg), "--socket", str(private_state / "ingress.sock"),
+        "--credentials-dir", str(creds_dir),
+    ]) == 0
+    client05 = captured_gateways["production"].client05
     assert client05 is not None
     assert callable(client05.risk_provider)
-    assert callable(client05.update_transport)
+    assert client05.update_transport is None
 
     # Wire minimal local summary anchor + overview capture so signed Risk Center callback renders through real client05!
     tick = clock.wall - clock.wall % 14_400_000
@@ -657,8 +645,15 @@ def test_feishu_ingress_real_wiring_risk_provider_and_no_network(
     origin = FeishuOrigin(SENDER, HOME_CHAT, "om_real_ingress_anchor", clock.wall)
     risk_btn = bind_actions("risk", "a" * 64, chat_id=HOME_CHAT, sender_open_id=SENDER, signing_key=SIGNING_KEY)("refresh")
 
-    # 1. Real ingress renders FRESH_ACTIVE with EXCHANGE_PROTECTED from local Layer2 cache!
-    card_active = client05.handle(origin, risk_btn, signing_key=SIGNING_KEY)["card"]["data"]
+    # Production keeps the seeded private cache locked. Exercise the authorized
+    # provider separately with the same data and no network.
+    locked = client05.handle(origin, risk_btn, signing_key=SIGNING_KEY)["card"]["data"]
+    _assert_budget(locked)
+    assert "账户数据不可用" in _text(locked) and "10,000" not in _text(locked)
+    provider = readonly_risk_center_provider(workspace_dir / "account_context.sqlite", policy, clock=clock, boot=boot)
+    active = build_risk_center_view(now_ms=clock.wall, **provider())
+    assert active.account_state == "FRESH_ACTIVE"
+    card_active = render_risk_center(active)
     _assert_budget(card_active)
     txt_active = _text(card_active)
     assert "实时 · 持仓监控中" in txt_active
@@ -669,14 +664,14 @@ def test_feishu_ingress_real_wiring_risk_provider_and_no_network(
     # 2. Advance past cache TTL -> STALE!
     approval = policy.require_approval(clock.wall)
     clock.advance(approval.cache_ttl_seconds * 1000 + 1_000)
-    card_stale = client05.handle(origin, risk_btn, signing_key=SIGNING_KEY)["card"]["data"]
+    card_stale = render_risk_center(build_risk_center_view(now_ms=clock.wall, **provider()))
     assert "快照过期" in _text(card_stale)
 
     # 3. Revoke approval file -> REVOKED (zero portfolio metrics exposed)!
     approval_file = Path(policy.approval_path)
     orig_approval = approval_file.read_bytes()
     private_json(approval_file, json.loads(orig_approval) | {"revoked": True})
-    card_revoked = client05.handle(origin, risk_btn, signing_key=SIGNING_KEY)["card"]["data"]
+    card_revoked = render_risk_center(build_risk_center_view(now_ms=clock.wall, **provider()))
     assert "授权已撤销" in _text(card_revoked)
     assert "10,000" not in _text(card_revoked) and "10000" not in _text(card_revoked)
 
@@ -1108,17 +1103,18 @@ def test_feishu_patch_14d_anchor_age_guard_all_cases_and_fallback(private_state,
     )
 
     def generate(prompt, **kwargs):
-        reply = FixtureAdvisoryV2Backend().generate(prompt, **kwargs)
+        reply = _v3_fixture_reply(prompt, **kwargs)
         return replace(
-            reply, output_tokens_scope="HERMES_SESSION",
-            output_tokens=400, visible_output_tokens=150, reasoning_tokens=250, total_tokens=700,
+            reply, input_tokens=300, output_tokens=400,
+            reasoning_tokens=400 - reply.visible_output_tokens, total_tokens=700,
         )
 
     client = Client05Interaction(
         interaction, clock_ms=lambda: NOW,
         policy=EventAdvisoryPolicy(enabled=True, advisory_version="v2", max_hermes_session_tokens=2000),
         ledger=private_state / "reviews_fb.sqlite",
-        candidate_backend=SimpleNamespace(generate=generate),
+        v3_backend=generate,
+        capture=lambda: _capture_with_card(card, context),
         authorized=lambda: True,
         enable_workspace=True,
         update_transport=expired_transport,

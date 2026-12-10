@@ -15,15 +15,10 @@ from threading import Event
 import pytest
 
 from quant_agent_bridge.context_reader import read_card_context
-from quant_agent_bridge.event_advisory import (
-    DELIVERY_LABEL_FALLBACK, EvidenceReferenceV2, FixtureAdvisoryV2Backend, validate_event_advisory_v2,
-)
-from quant_agent_bridge.event_llm_gate import EventAdvisoryGate
 from quant_agent_bridge.facade import AgentFacade
 from quant_agent_bridge.feishu_card import render_card, with_review_buttons
 from quant_agent_bridge.feishu_interaction import FeishuGatewayIngress
-from quant_agent_bridge.hermes_adapter import HOME_CHAT, native_advisory_backend
-from quant_agent_bridge.hermes_runs_client import ADVISORY_SESSION, CREDENTIAL_NAME
+from quant_agent_bridge.hermes_adapter import HOME_CHAT
 from quant_agent_bridge.outbox import DeliveryKey, Outbox
 from quant_agent_bridge.read_projection import PrivateReadProjectionV1
 from quant_core import cli
@@ -40,12 +35,11 @@ from quant_transport.routes import DAILY_USE_SYMBOLS, MAX_SYMBOLS, PLAN_REQUEST_
 from quant_transport.scope import default_personal_config
 from quant_transport.transport_v3 import pinned_context
 
+from _phase02_helpers import NOW, _open_orders_venue
 from loopback import running
 from test_i3_layer2_readonly_account import Clock, approval_policy, private_json
 from test_runtime import pki  # noqa: F401
-from test_w2_fix_b1_integration import NOW, POLICY, _assessment, _candidate, _publish
 from test_w2_p0_daily_use_hardening import OTHER, SENDER, SIGNING_KEY, interaction  # noqa: F401
-from test_w2b1_triage_sizing_llm_guardian import _open_orders_venue
 from test_w2c_multi_strategy_shadow import _trend_inputs
 
 INFRA = Path(__file__).resolve().parents[2] / "infrastructure/s6-radar"
@@ -99,97 +93,6 @@ def test_five_symbol_plan_a_context_and_frozen_b2_replay(private_state, monkeypa
         strategy = DEFAULT_STRATEGY_CATALOG.get(route.strategy_id, "1").instantiate()
         assert symbol in strategy.spec.data_requirements.symbols
         assert strategy.evaluate_cycle(shadow).market_status == "WATCH"
-
-
-@pytest.mark.parametrize("case", ["verified", "failure", "budget", "timeout", "critical"])
-def test_native_hermes_v2_single_loopback_path(private_state, monkeypatch, case):
-    calls = []
-    stopped = Event()
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
-        def reply(self, status, document, headers=()):
-            raw = json.dumps(document).encode()
-            self.send_response(status)
-            for key, value in headers:
-                self.send_header(key, value)
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def do_POST(self):
-            assert self.headers["Authorization"] == "Bearer synthetic-native-token"
-            if self.path.endswith("/stop"):
-                stopped.set()
-                return self.reply(200, {"run_id": RUN_ID})
-            assert self.path == "/v1/runs"
-            assert self.headers["X-Hermes-Session-Key"] == ADVISORY_SESSION
-            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            assert (data["provider"], data["model"]) == ("local-test", "gpt-fixture")
-            calls.append(data)
-            self.reply(202, {"run_id": RUN_ID, "status": "started", "replayed": False},
-                       (("X-Hermes-Session-Key", ADVISORY_SESSION),))
-
-        def do_GET(self):
-            assert self.path == "/v1/runs/" + RUN_ID
-            state = {"failure": "failed", "timeout": "running"}.get(case, "completed")
-            response = {"run_id": RUN_ID, "object": "hermes.run", "status": state}
-            if state == "completed":
-                prompt = calls[-1]["input"].encode()
-                output = FixtureAdvisoryV2Backend().generate(
-                    prompt, model_requested="gpt-fixture", max_input_tokens=8192,
-                    max_output_tokens=2048, timeout_ms=500,
-                ).output.decode()
-                response["output"] = output
-            self.reply(200, response)
-
-    card, context = _candidate(symbol="HYPEUSDT")
-    bus, event = _publish(private_state, "native-g2", card, context)
-    key = private_state / CREDENTIAL_NAME
-    key.write_text("synthetic-native-token")
-    key.chmod(0o600)
-    policy = replace(POLICY, model_requested="gpt-fixture", native_provider="local-test",
-                     max_input_tokens=128 if case == "budget" else POLICY.max_input_tokens,
-                     timeout_ms=300 if case == "timeout" else POLICY.timeout_ms)
-    with running(HTTPServer(("127.0.0.1", 0), Handler)) as server:
-        monkeypatch.setattr("quant_agent_bridge.hermes_runs_client.PORT", server.server_port)
-        gate = EventAdvisoryGate(bus, policy, native_advisory_backend(private_state, policy.native_provider))
-        if case == "critical":
-            report = PositionGuardian().evaluate(now_ms=NOW, account=None, positions=())
-            alert = next(alert for alert in report.alerts if alert.severity == "CRITICAL")
-            outcome = gate.run_one_v2(
-                clock_ms=lambda: NOW, load_card=lambda _: pytest.fail("Unexpected advisory work"),
-                delivery_authorized=True, critical_alert=alert,
-            )
-            assert outcome["bypass_llm"] and not calls
-            return
-        outcome = gate.run_one_v2(
-            clock_ms=lambda: NOW, load_card=lambda _: (card, context),
-            load_context=lambda *_: _assessment(card, context) | {
-                "journal_notes": ["uid=private-owner api_secret=synthetic-only hmac=hidden-value"],
-            },
-        )
-        if case == "timeout":
-            assert stopped.wait(1)
-    assert len(calls) == (0 if case == "budget" else 1)
-    if calls:
-        prompt = calls[0]["input"]
-        for marker in ("private-owner", "synthetic-only", "hidden-value", "available_margin_usdt"):
-            assert marker not in prompt
-        assert json.loads(prompt)["positions"] == []
-    if case == "verified":
-        advisory = validate_event_advisory_v2(outcome["advisory"])
-        assert advisory.evidence_refs == (EvidenceReferenceV2("CANDIDATE_EVENT", event.event_id),)
-        assert advisory.model_executed == "UNKNOWN" and outcome["card_b"]
-        assert outcome["provider_usage"]["input_tokens"] == outcome["provider_usage"]["physical_calls"] == "UNKNOWN"
-    else:
-        assert outcome["reason"] == {
-            "failure": "BACKEND_ERROR", "budget": "INPUT_BUDGET", "timeout": "BACKEND_TIMEOUT",
-        }[case]
-        assert outcome["delivery_label"] == DELIVERY_LABEL_FALLBACK
-        assert outcome["card_a"] and outcome["card_b"] is None
 
 
 def test_signed_feishu_gateway_over_https_and_outbox_recovery(

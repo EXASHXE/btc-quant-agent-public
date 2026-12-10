@@ -2,44 +2,26 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
 import sqlite3
+from pathlib import Path
 
-from .admission import read_store
 from quant_transport.routes import SYMBOLS
 
-from .collector import ORIGIN_GENUINE
+from .collection_primitives import ORIGIN_GENUINE, read_store
 from .radar_snapshot import SnapshotError, admit_publication_bars, build_snapshot, publish_snapshot
 from .rolling_cache import DB_FILENAME, NAMESPACE_DIRS, ROOT_SUBDIR, CacheError, RollingCache
+from .runtime_state import (
+    _configured_paths,
+    private_state,
+    radar_feishu_config,  # noqa: F401 - public re-export
+    radar_state_path,
+)
 
 # This is a bounded bootstrap from the existing evidence store. Missing
 # windows are reported by build_snapshot and never filled with inferred rows.
 BOOTSTRAP_PUBLICATIONS = 8
 FIVE_MINUTE_MS = 300_000
 BOOTSTRAP_SPACING_MS = 32 * FIVE_MINUTE_MS
-
-
-def radar_state_path(operator_state: Path) -> Path:
-    """Resolve the production journal separately from explicit offline state."""
-    paths = _configured_paths()
-    if paths is not None and operator_state == paths.operator:
-        return paths.radar
-    return operator_state.with_name(operator_state.name + "-radar-v2")
-
-
-def _configured_paths():
-    if os.environ.get("QUANT_RUNTIME_CONFIG"):
-        from quant_runtime import RuntimePaths
-        return RuntimePaths.configured()
-    return None
-
-
-def radar_feishu_config(state: Path) -> Path:
-    paths = _configured_paths()
-    if paths is not None and paths.profile != "legacy" and state == paths.operator:
-        return paths.config / "credentials" / "radar-feishu.json"
-    return state / "feishu.json"
 
 
 def _cache_root(state: Path, namespace: str) -> Path:
@@ -78,8 +60,6 @@ def _prior_publications(evidence: Path, scan: int, visible: int, origin: str) ->
 
 def assemble_contexts(state: Path, payload: dict, cards: list[dict], *, origin: str) -> list[dict]:
     """Build each card once. Keep the B2 card and the scan receipt independently usable."""
-    from .cli import private_state
-
     namespace = "LIVE_PUBLIC" if origin == ORIGIN_GENUINE else "RESEARCH_OFFLINE"
     evidence = state / "market_evidence.sqlite"
     root = radar_state_path(state)
