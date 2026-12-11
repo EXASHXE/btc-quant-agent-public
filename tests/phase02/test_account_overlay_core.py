@@ -7,6 +7,7 @@ import sqlite3
 import stat
 
 import pytest
+from test_s6_hermes import authorized_s5_plugin, s5_plugin
 
 from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.account_model import (
@@ -29,6 +30,8 @@ from quant_agent_bridge.account_store import (
     load_account_risk_policy,
 )
 from quant_core.model import CARD, DEFAULT_POLICY, SYNTHETIC, digest
+
+__all__ = ["authorized_s5_plugin", "s5_plugin"]
 
 BASE_QUERY_MS = 1_760_000_000_000
 
@@ -346,16 +349,16 @@ def test_multisymbol_gross_notional_limit_blocks_overlay():
     assert "GROSS_NOTIONAL_EXCEEDS_LIMIT:observed=12200.00,limit=10000.00" in overlay["blocking_reasons"]
 
 
-def test_layer2_snapshot_stays_blocked_at_stage8_boundary(private_state, monkeypatch):
-    from quant_agent_bridge.stage8_facade import Stage8Facade
-
+def test_layer2_snapshot_stays_blocked_at_hermes_boundary(private_state, monkeypatch, authorized_s5_plugin):
     snapshot = _snapshot()
     snapshot["provenance"]["source_lane"] = "LAYER2_READONLY_SNAPSHOT"
     store = AccountSnapshotStore(private_state)
     with pytest.raises(BridgeError, match="^ACCOUNT_LAYER2_NOT_AUTHORIZED$"):
         store.append(snapshot)
 
-    facade = Stage8Facade(private_state, clock_ms=lambda: BASE_QUERY_MS)
-    monkeypatch.setattr(facade.account_store, "latest", lambda: snapshot)
+    plugin = authorized_s5_plugin
+    monkeypatch.setattr(plugin, "STATE", private_state)
+    monkeypatch.setattr(plugin, "CLOCK_MS", lambda: BASE_QUERY_MS)
+    monkeypatch.setattr(AccountSnapshotStore, "latest", lambda _: snapshot)
     with pytest.raises(BridgeError, match="^ACCOUNT_LAYER2_NOT_AUTHORIZED$"):
-        facade.account_overlay({"mode": "portfolio_summary"})
+        plugin.account_overlay({"mode": "portfolio_summary"})

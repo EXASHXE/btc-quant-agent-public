@@ -11,7 +11,7 @@
 - `HOLDOUT=LOCKED`, `B2=FROZEN`, `S9=DEFAULT_OFF`, `F2-B=CLOSED`.
 - `TRADE_MODE=DISABLED`, `TRADE_API_KEY=NOT_CONFIGURED`, `production.card_update=false`.
 - Layer 1 is public GET only; Layer 2 is local read-only signed GET allowlist only; Layer 3 trade execution is disabled.
-- Never edit the 10 SHA-256 frozen files (`quant_core/{model,engine_v1,strategy_v1,risk_v1,normalize,usd_m,journal,reader}.py`, `quant_transport/clock.py`, `quant-s5/__init__.py`) or the 3 `test_v13_w1_core_source_pins` files (`multi_horizon_strategies.py`, `plan_manifest.py`, `regime_router_v2.py`).
+- Never edit the 9 SHA-256 frozen files (`quant_core/{model,engine_v1,strategy_v1,risk_v1,normalize,usd_m,journal,reader}.py`, `quant_transport/clock.py`) or the 3 `test_v13_w1_core_source_pins` files (`multi_horizon_strategies.py`, `plan_manifest.py`, `regime_router_v2.py`).
 - Preserve `quant_core.market_context` pure stdlib/zero-IO, `context_reader.py` stdlib-only, and `radar_snapshot.py` isolated.
 
 ## Data, Privacy & Causality Invariants

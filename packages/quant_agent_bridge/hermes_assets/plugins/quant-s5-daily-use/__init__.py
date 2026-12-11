@@ -9,7 +9,7 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
-BASE_SHA256 = "74263e758920937277be7e3b69b7119024492948d58b27c6f830dbb9321f19ef"
+BASE_SHA256 = "eaee1ab09a0c0ed0eaa7e01393e82e6db61441ca2f81dd2e38a483fee42e4907"
 TRADE_TOOLS_ENABLED = False
 TRADE_MODE = "DISABLED"
 TRADE_PLANNER = None
@@ -135,8 +135,8 @@ def _review(base, args):
         watchlist=OpportunityWatchlist(root / WATCHLIST_DB),
         journal=ManualTradeJournal(base.STATE, decision_db_path=facade.reader.path),
         memory=TradeMemory(root / TRADE_MEMORY_DB),
-        market_context=lambda **selectors: base._stage8_facade(facade=facade).market_context(
-            {key: value for key, value in selectors.items() if value is not None},
+        market_context=lambda **selectors: base._market_context(
+            {key: value for key, value in selectors.items() if value is not None}, facade,
         ),
     )
     return interaction.handle(origin, args["review"], human_text=text)

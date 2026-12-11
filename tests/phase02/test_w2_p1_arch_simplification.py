@@ -12,6 +12,7 @@ from _phase02_helpers import ACTOR_REF, NOW, START, SYMBOL, THROUGH, _triage_car
 from test_i3_layer2_readonly_account import Clock
 from test_s5_cadence import policy as cadence_policy
 from test_s5_cadence import runner as radar
+from test_s6_hermes import authorized_s5_plugin, s5_plugin
 from test_s9_strategy_runtime import _make_generation_for_cycle, _private_dir
 from test_w2a_incremental_and_telemetry import _fixture_budget
 
@@ -20,7 +21,6 @@ from quant_agent_bridge.facade import AgentFacade
 from quant_agent_bridge.manual_journal import ManualTradeJournal
 from quant_agent_bridge.opportunity_watchlist import OpportunityWatchlist
 from quant_agent_bridge.read_projection import PrivateReadProjectionV1
-from quant_agent_bridge.stage8_facade import Stage8Facade
 from quant_agent_bridge.trade_memory import TradeMemory
 from quant_core import cli
 from quant_core.account_context import AccountContextCache, AccountSnapshot, PositionExposureV1
@@ -48,6 +48,8 @@ from quant_transport.budget import BudgetLedger
 from quant_transport.layer2_store import ACCOUNT_CAPTURE, Layer2Store
 from quant_transport.routes import DAILY_USE_SYMBOLS, FAMILIES, KLINES, SYMBOLS, SourceBlocked
 from quant_transport.scope import TransportProfile
+
+__all__ = ["authorized_s5_plugin", "s5_plugin"]
 
 TICK = 1_735_689_600_000
 PUBLICATION = "a" * 64
@@ -285,13 +287,16 @@ def test_private_read_projection_exact_recipient_separate_stores_and_stable_link
         view.read(**query)
 
 
-def test_legacy_facades_keep_native_market_result_and_card_id(core_state):
+def test_hermes_keeps_native_market_result_and_card_id(core_state, monkeypatch, authorized_s5_plugin):
     state, _, cards = core_state
     facade = AgentFacade(state)
     card_id = cards[0]["card_id"]
     legacy = facade.query("market_context", card_id=card_id)
     assert legacy["card_id"] == card_id
-    report = Stage8Facade(state, facade=facade, clock_ms=lambda: TICK).market_context({"card_id": card_id})
+    plugin = authorized_s5_plugin
+    monkeypatch.setattr(plugin, "STATE", state)
+    monkeypatch.setattr(plugin, "CLOCK_MS", lambda: TICK)
+    report = plugin.market_context({"card_id": card_id})
     assert report["tool"] == "quant_market_context"
     assert report["deterministic_facts"] == {
         "items": [legacy], "canonical_reader": "quant_agent_bridge.context_reader",

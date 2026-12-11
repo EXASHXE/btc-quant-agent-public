@@ -25,32 +25,6 @@ def git(*args):
     return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=REPO)
 
 
-def hermes_bindings(bundle, source):
-    plugin = (source / PLUGIN).read_text(encoding="utf-8")
-    bindings = {
-        'Path("/etc/quant-s6-radar/RELEASE_MANIFEST.json")': 'Path(os.environ["QUANT_HERMES_MANIFEST"])',
-        'Path("/root/.quant-v080-venv/lib/python3.12/site-packages")': 'Path(os.environ["QUANT_HERMES_SITE"]).resolve()',
-        'Path("/root/.quant-v080")': 'Path(os.environ["QUANT_HERMES_OPERATOR"])',
-    }
-    for original, binding in bindings.items():
-        if original not in plugin:
-            raise ValueError("The frozen Hermes plugin's runtime binding changed")
-        plugin = plugin.replace(original, binding)
-    integration = bundle / "hermes"
-    integration.mkdir()
-    (integration / "quant-s5.py").write_text(plugin, encoding="utf-8")
-    (integration / "radar_runtime.py").write_text(
-        '"""Local radar path binding for the Hermes plugin interpreter."""\n\n'
-        'import os\nfrom pathlib import Path\n\n\n'
-        'def radar_state_path(operator_state):\n'
-        '    operator_state = Path(operator_state)\n'
-        '    if operator_state == Path(os.environ["QUANT_HERMES_OPERATOR"]):\n'
-        '        return Path(os.environ["QUANT_HERMES_RADAR"])\n'
-        '    return operator_state.with_name(operator_state.name + "-radar-v2")\n',
-        encoding="utf-8",
-    )
-
-
 def build(bundle, engineering, builder):
     head = git("rev-parse", "HEAD").decode().strip()
     if engineering != head:
@@ -118,7 +92,9 @@ def build(bundle, engineering, builder):
         manifest = single_head_manifest(head, tree, assets, info, payload)
         (installed_radar / "RELEASE_MANIFEST.json").write_bytes(canonical_json(manifest))
         (bundle / "WHEEL_SHA256SUMS").write_bytes(sums)
-        hermes_bindings(bundle, source)
+        hermes = bundle / "hermes"
+        hermes.mkdir()
+        shutil.copyfile(source / PLUGIN, hermes / "quant-s5.py")
         shutil.copytree(source / APP / "systemd/standard", bundle / "units")
     (bundle / "SHA256SUMS").write_text("".join(
         f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(bundle).as_posix()}\n"

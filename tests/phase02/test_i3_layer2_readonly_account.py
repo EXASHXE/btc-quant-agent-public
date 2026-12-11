@@ -520,8 +520,6 @@ def test_runtime_dependency_and_frozen_kernel_pins():
     }).items():
         assert sha256((kernels / filename).read_bytes()).hexdigest() == pin
     assert sha256((REPO / "packages/quant_transport/src/quant_transport/clock.py").read_bytes()).hexdigest() == FROZEN_CLOCK_SHA256
-    plugin = REPO / "packages/quant_agent_bridge/hermes_assets/plugins/quant-s5/__init__.py"
-    assert sha256(plugin.read_bytes()).hexdigest() == "74263e758920937277be7e3b69b7119024492948d58b27c6f830dbb9321f19ef"
 
 
 def test_non_approval_filename_is_denied_before_read(private_state, monkeypatch):

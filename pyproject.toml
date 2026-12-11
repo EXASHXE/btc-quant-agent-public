@@ -45,7 +45,6 @@ extend-exclude = [
   "packages/quant_core/src/quant_core/plan_manifest.py",
   "packages/quant_core/src/quant_core/regime_router_v2.py",
   "packages/quant_transport/src/quant_transport/clock.py",
-  "packages/quant_agent_bridge/hermes_assets/plugins/quant-s5/__init__.py",
   "packages/quant_research",
 ]
 
@@ -54,4 +53,4 @@ ignore = ["FURB157"]
 
 [tool.ruff.lint.per-file-ignores]
 # Hermes discovers the plugin by this installed directory name.
-"packages/quant_agent_bridge/hermes_assets/plugins/quant-s5-daily-use/__init__.py" = ["N999"]
+"packages/quant_agent_bridge/hermes_assets/plugins/quant-s5*/__init__.py" = ["N999"]

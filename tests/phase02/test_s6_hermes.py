@@ -238,6 +238,41 @@ def admit_home_turn(plugin, turn, bound, *, text="查看 ETH 市场结构", msg_
     return event
 
 
+@pytest.fixture
+def authorized_s5_plugin(s5_plugin, tmp_path, monkeypatch):
+    plugin, turn, bound = s5_plugin
+    policy = tmp_path / "synthetic-approved.json"
+    policy.write_text(json.dumps({SENDER: {}}))
+    policy.chmod(0o600)
+    monkeypatch.setattr(plugin, "POLICY", policy)
+    admit_home_turn(plugin, turn, bound)
+    return plugin
+
+
+def test_hermes_runtime_paths_use_explicit_bindings(s5_plugin, monkeypatch, tmp_path):
+    plugin, _, _ = s5_plugin
+    operator, radar = tmp_path / "operator", tmp_path / "radar"
+    monkeypatch.setenv("QUANT_HERMES_OPERATOR", str(operator))
+    monkeypatch.setenv("QUANT_HERMES_RADAR", str(radar))
+    assert plugin._operator_path() == operator
+    assert plugin.radar_state_path(operator) == radar
+    assert plugin.radar_state_path(tmp_path / "other") == tmp_path / "other-radar-v2"
+
+    monkeypatch.delenv("QUANT_HERMES_OPERATOR")
+    monkeypatch.delenv("QUANT_HERMES_RADAR")
+    runtime_config = tmp_path / "runtime.json"
+    runtime_config.write_text(json.dumps({
+        "schema": "QUANT_RUNTIME_CONFIG_V1",
+        "profile": "linux_standard",
+        "environment": "production",
+        "credentials_mode": "systemd_load_credential",
+        "paths": {"root": str(tmp_path)},
+    }))
+    monkeypatch.setenv("QUANT_RUNTIME_CONFIG", str(runtime_config))
+    assert plugin._operator_path() == tmp_path / "var/lib/quant/operator"
+    assert plugin.radar_state_path(plugin._operator_path()) == tmp_path / "var/lib/quant/radar"
+
+
 def test_hermes_register_exposes_market_context_enum_and_only_s5_tools(s5_plugin):
     plugin, _, _ = s5_plugin
     hooks = {}
@@ -269,7 +304,7 @@ def test_hermes_register_exposes_market_context_enum_and_only_s5_tools(s5_plugin
         "skills_list",
     }
     assert "market_context" in tools["quant_query"]["schema"]["parameters"]["properties"]["kind"]["enum"]
-    assert list(plugin.KINDS) == ["latest", "card", "episode", "events", "health", "replay", "market_context", "analysis"]
+    assert list(plugin.KINDS) == ["latest", "card", "episode", "events", "health", "replay", "market_context"]
 
 
 def test_hermes_quant_query_market_context_roundtrip_and_absent(

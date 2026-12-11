@@ -223,7 +223,6 @@ Line numbers refer to committed source at the base. The index preserves candidat
 - `packages/quant_agent_bridge/src/quant_agent_bridge/read_projection.py` lines 56, 60.
 - `packages/quant_agent_bridge/src/quant_agent_bridge/review_reconciliation.py` lines 212.
 - `packages/quant_agent_bridge/src/quant_agent_bridge/s9_publication.py` lines 941, 1100, 1134–1135, 1158, 1188.
-- `packages/quant_agent_bridge/src/quant_agent_bridge/stage8_facade.py` lines 64, 74.
 - `packages/quant_agent_bridge/src/quant_agent_bridge/synthetic_fixtures.py` lines 125.
 - `packages/quant_agent_bridge/src/quant_agent_bridge/trade_cards.py` lines 40.
 - `packages/quant_agent_bridge/src/quant_agent_bridge/trade_coordinator.py` lines 167.

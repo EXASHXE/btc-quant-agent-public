@@ -188,8 +188,12 @@ def test_i01_frozen_b2_kernels_and_transport_clock_unchanged():
 
     for filename, expected_sha in FROZEN_CORE_NON_S6_SHA256.items():
         assert _sha256_file(core_src / filename) == expected_sha, f"Frozen RC2 core file modified: {filename}"
+
+
+def test_quant_s5_uses_canonical_runtime_and_readers():
     plugin = PACKAGES_DIR / "quant_agent_bridge/hermes_assets/plugins/quant-s5/__init__.py"
-    assert _sha256_file(plugin) == "74263e758920937277be7e3b69b7119024492948d58b27c6f830dbb9321f19ef"
+    source = plugin.read_text(encoding="utf-8")
+    assert all(name not in source for name in ("stage8_facade", "s9_gate", "/root/.quant-v080"))
 
 
 def test_v13_w1_core_source_pins():

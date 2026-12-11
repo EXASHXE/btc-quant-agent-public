@@ -142,11 +142,9 @@ def test_core_and_bridge_cli_default_to_configured_operator(tmp_path, monkeypatc
 
 
 def test_single_head_bundle_build_and_verification(tmp_path, monkeypatch):
-    import ast
     import hashlib
     import io
     import os
-    import runpy
     import tarfile
 
     repo = Path(__file__).resolve().parents[3]
@@ -212,18 +210,6 @@ def test_single_head_bundle_build_and_verification(tmp_path, monkeypatch):
     ).hexdigest()
     quantctl.verify_bundle(bundle)
 
-    generated_plugin = (bundle / "hermes/quant-s5.py").read_text()
-    assert all(key in generated_plugin for key in ("QUANT_HERMES_MANIFEST", "QUANT_HERMES_SITE", "QUANT_HERMES_OPERATOR"))
-    shim_path = bundle / "hermes/radar_runtime.py"
-    shim = ast.parse(shim_path.read_text())
-    imports = {
-        name for node in ast.walk(shim)
-        for name in ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                     else [node.module] if isinstance(node, ast.ImportFrom) else [])
-    }
-    assert imports == {"os", "pathlib"}
-    monkeypatch.setenv("QUANT_HERMES_OPERATOR", str(tmp_path / "operator"))
-    monkeypatch.setenv("QUANT_HERMES_RADAR", str(tmp_path / "radar"))
-    radar_path = runpy.run_path(str(shim_path))["radar_state_path"]
-    assert radar_path(tmp_path / "operator") == tmp_path / "radar"
-    assert radar_path(tmp_path / "other") == tmp_path / "other-radar-v2"
+    plugin_path = bundle / "hermes/quant-s5.py"
+    assert plugin_path.read_bytes() == (repo / builder.PLUGIN).read_bytes()
+    assert {path.name for path in plugin_path.parent.iterdir()} == {"quant-s5.py"}

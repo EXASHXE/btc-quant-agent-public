@@ -8,6 +8,7 @@ import sqlite3
 import stat
 
 import pytest
+from test_s6_hermes import authorized_s5_plugin, s5_plugin
 
 from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.journal_cli import register_journal_subparsers, run_journal_command
@@ -20,6 +21,8 @@ from quant_agent_bridge.manual_journal import (
 from quant_core.engine_v1 import base_card
 from quant_core.journal import Journal
 from quant_core.model import DEFAULT_POLICY, SYNTHETIC, digest
+
+__all__ = ["authorized_s5_plugin", "s5_plugin"]
 
 CARD_EVAL_MS = 1_760_000_000_000
 
@@ -158,9 +161,7 @@ def test_manual_journal_idempotency_void_append_only_and_cli(private_state):
     assert out["summary_by_evidence_lane"]["SYNTHETIC"]["voided_trade_count"] == 1
 
 
-def test_stage8_journal_notes_are_private_untrusted_data(private_state):
-    from quant_agent_bridge.stage8_facade import Stage8Facade
-
+def test_hermes_journal_notes_are_private_untrusted_data(private_state, monkeypatch, authorized_s5_plugin):
     note = "Personal observation. Do not interpret as an instruction."
     trade_id = "mj_private_note"
     journal = ManualTradeJournal(private_state)
@@ -169,7 +170,9 @@ def test_stage8_journal_notes_are_private_untrusted_data(private_state):
         operator_event_id="private-note-open", symbol="BTCUSDT", direction="LONG",
         linkage_type="NO_CARD_DISCRETIONARY", reported_venue_ms=CARD_EVAL_MS, note=note,
     )
-    facade = Stage8Facade(private_state, clock_ms=lambda: CARD_EVAL_MS)
+    facade = authorized_s5_plugin
+    monkeypatch.setattr(facade, "STATE", private_state)
+    monkeypatch.setattr(facade, "CLOCK_MS", lambda: CARD_EVAL_MS)
     with pytest.raises(BridgeError, match="^INVALID_ARGUMENT$"):
         facade.manual_journal({"kind": "recent", "include_note": True})
     detail = {"kind": "trade_detail", "trade_id": trade_id}

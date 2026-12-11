@@ -70,9 +70,7 @@ from quant_core.radar_runtime import radar_state_path
 
 WORKTREE_ROOT = Path(__file__).resolve().parents[2]
 ASSETS = WORKTREE_ROOT / "packages" / "quant_agent_bridge" / "hermes_assets"
-FROZEN_S5_PATH = ASSETS / "plugins" / "quant-s5" / "__init__.py"
 DAILY_USE_PATH = ASSETS / "plugins" / "quant-s5-daily-use" / "__init__.py"
-FROZEN_S5_SHA256 = "74263e758920937277be7e3b69b7119024492948d58b27c6f830dbb9321f19ef"
 
 OWNER_OPEN_ID = "ou_trade01c_owner_001"
 OTHER_OPEN_ID = "ou_trade01c_other_002"
@@ -245,13 +243,12 @@ class _RecordingCoordinator:
 # ---------------------------------------------------------------------------
 
 
-def test_hard_safety_invariants_and_frozen_s5_unchanged():
+def test_hard_safety_invariants():
     assert DEFAULT_TRADE_MODE == TradeMode.DISABLED
     assert str(DEFAULT_TRADE_MODE) == "DISABLED"
     assert TRADE_API_KEY_STATUS == "NOT_CONFIGURED"
     assert LIVE_TRADING_ENABLED is False
     assert AUTONOMOUS_TRADING_ENABLED is False
-    assert sha256(FROZEN_S5_PATH.read_bytes()).hexdigest() == FROZEN_S5_SHA256
 
 
 # ---------------------------------------------------------------------------
