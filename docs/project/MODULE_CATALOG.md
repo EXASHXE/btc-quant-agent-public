@@ -12,7 +12,7 @@ Directly counted Python source files under `packages/*/src` at `main` & `origin/
 | `quant_agent_bridge` | 54 | 30,433 | V6.11 Feishu cards, Hermes bridge, consolidated outbox/workspace delivery |
 | **Total** | **114** | **52,255** | **Minimal four-package production Core Base (`-15,172` lines vs R4 `be3d120`)** |
 
-Offline `quant_research` is isolated on local branch `research/foundation` (`2c370ae`, archived at immutable tag `archive/research-1.0-v1.5-final`); Option B slimming candidate `refactor/research-v2-slim` (`ceb4b9d`, Worker-reported `40` Python source files / `17,558` lines, `-80.9%`) awaits independent Neon QA. See [Research 2.0 Charter](STRATEGY_RESEARCH_2_0_CHARTER.md). The RC3 catalog below is retained as dated historical evidence, not a current inventory.
+Offline `quant_research` is isolated on local branch `research/foundation` (**`ceb4b9d`**, independently verified `40` Python source files / `17,558` physical lines `-80.9%`, including byte-identical `ml_data/` at `14` Python files / `9,794` lines, plus `12` Python test files / `3,638` lines; `QA-NEON-R20-PRE0-SLIM-RESEARCH-20261212-R2` `ACCEPTED_OFFLINE` and locally fast-forwarded from `2c370ae`), with Research 1.0 permanently archived at immutable tag `archive/research-1.0-v1.5-final` and branch `archive/research-1.0` (`2c370ae`). See [Research 2.0 Charter](STRATEGY_RESEARCH_2_0_CHARTER.md). The RC3 catalog below is retained as dated historical evidence, not a current inventory.
 
 ## Historical RC3 inventory
 
