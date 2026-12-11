@@ -24,13 +24,16 @@ from .v6_cards import render_opportunity
 from .v6_opportunity_view import UnifiedOpportunityViewV1, build_unified_opportunity_view
 from .v6_ui import (
     V4_STYLE_COLORS,
+    _actions,
     _escape_v4_text,
     _safe_text,
     _v4_collapsible,
     _v4_kpi_column,
     _v4_kv_row,
     _v4_md,
+    _v5_card,
     format_tick_decimal,
+    metric_tiles,
     utc8_compact,
     utc8_short,
 )
@@ -126,16 +129,8 @@ _TRADE_ACTION_LABELS: dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 
-def _positive_decimal_str(value: Any, *, allow_zero: bool = False) -> str:
-    if value is None or type(value) is bool:
-        raise BridgeError("TRADE_CARD_VALUE_INVALID")
-    try:
-        dec = value if isinstance(value, Decimal) else Decimal(str(value))
-    except (InvalidOperation, ValueError, TypeError) as exc:
-        raise BridgeError("TRADE_CARD_VALUE_INVALID") from exc
-    if not dec.is_finite() or (dec < 0 if allow_zero else dec <= 0):
-        raise BridgeError("TRADE_CARD_VALUE_INVALID")
-    return format(dec, "f")
+def _positive_decimal_str(value: Any) -> str:
+    return format(trade_contracts.positive_decimal(value, error_code="TRADE_CARD_VALUE_INVALID"), "f")
 
 
 # ---------------------------------------------------------------------------
@@ -207,29 +202,29 @@ def _button_rows(buttons: Sequence[tuple[str, str, str, dict[str, Any]]], *, per
     """Lay out JSON 2.0 V4 buttons into balanced column_set rows."""
     rows = []
     for offset in range(0, len(buttons), per_row):
-        columns = [
+        elements = [
             {
-                "tag": "column",
-                "width": "weighted",
-                "weight": 1,
-                "vertical_align": "center",
-                "elements": [{
-                    "tag": "button",
-                    "text": {"tag": "plain_text", "content": label},
-                    "type": button_type,
-                    "width": "fill",
-                    "value": value,
-                }],
+                "tag": "button",
+                "text": {"tag": "plain_text", "content": label},
+                "type": button_type,
+                "width": "fill",
+                "value": value,
             }
             for _, label, button_type, value in buttons[offset:offset + per_row]
         ]
-        rows.append({
-            "tag": "column_set",
-            "flex_mode": "none",
-            "horizontal_spacing": "6px",
-            "columns": columns,
-        })
+        rows.append(_actions(*elements))
     return rows
+
+
+def _trade_card(template: str, title: str, subtitle: str, elements: list[dict]) -> dict:
+    header = {
+        "template": template,
+        "title": {"tag": "plain_text", "content": title},
+        "subtitle": {"tag": "plain_text", "content": subtitle},
+    }
+    rendered = _v5_card(header, elements, padding="12px 12px 12px 12px", spacing="8px")
+    rendered["config"]["style"] = {"color": {key: dict(value) for key, value in V4_STYLE_COLORS.items()}}
+    return rendered
 
 
 def _insert_before_footer(rendered_v4: dict, extra_elements: Sequence[dict]) -> dict:
@@ -454,8 +449,8 @@ def render_position_card(
     if side not in {"LONG", "SHORT"}:
         raise BridgeError("TRADE_POSITION_CARD_INVALID")
     position_side = str(get_contract_field(position, "position_side") or side).upper()
-    qty = _positive_decimal_str(get_contract_field(position, "quantity"), allow_zero=False)
-    entry_price = _positive_decimal_str(get_contract_field(position, "entry_price"), allow_zero=False)
+    qty = _positive_decimal_str(get_contract_field(position, "quantity"))
+    entry_price = _positive_decimal_str(get_contract_field(position, "entry_price"))
     mark_price = get_contract_field(position, "mark_price")
     liq_price = get_contract_field(position, "liquidation_price")
     unrealized_pnl = get_contract_field(position, "unrealized_pnl")
@@ -478,16 +473,12 @@ def render_position_card(
         except InvalidOperation:
             pass
 
-    kpi_row = {
-        "tag": "column_set",
-        "flex_mode": "none",
-        "horizontal_spacing": "6px",
-        "columns": [
-            _v4_kpi_column("持仓数量", format_tick_decimal(qty, grouping=False), f"{_safe_text(side)} · {leverage or '未标注'}x", bg="cus-0"),
-            _v4_kpi_column("开仓均价", format_tick_decimal(entry_price), f"标记 {format_tick_decimal(mark_price)}", bg="cus-0"),
-            _v4_kpi_column("未实现盈亏", pnl_str, f"强平 {format_tick_decimal(liq_price)}", bg="cus-2" if pnl_color == "green" else ("cus-1" if pnl_color == "red" else "cus-0"), value_color=pnl_color),
-        ],
-    }
+    kpi_row = metric_tiles(
+        _v4_kpi_column("持仓数量", format_tick_decimal(qty, grouping=False), f"{_safe_text(side)} · {leverage or '未标注'}x", bg="cus-0"),
+        _v4_kpi_column("开仓均价", format_tick_decimal(entry_price), f"标记 {format_tick_decimal(mark_price)}", bg="cus-0"),
+        _v4_kpi_column("未实现盈亏", pnl_str, f"强平 {format_tick_decimal(liq_price)}", bg="cus-2" if pnl_color == "green" else ("cus-1" if pnl_color == "red" else "cus-0"), value_color=pnl_color),
+        spacing="6px",
+    )
 
     details = _v4_collapsible(
         "保护单与持仓详情",
@@ -507,29 +498,17 @@ def render_position_card(
         text_align="center",
     )
 
-    rendered = {
-        "schema": "2.0",
-        "config": {
-            "update_multi": True,
-            "style": {"color": {k: dict(v) for k, v in V4_STYLE_COLORS.items()}},
-        },
-        "header": {
-            "template": template,
-            "title": {"tag": "plain_text", "content": f"{symbol}  ·  持仓  ·  {side}"},
-            "subtitle": {"tag": "plain_text", "content": f"V4 Position Card · 保护状态：{_safe_text(protection_status)}"},
-        },
-        "body": {
-            "direction": "vertical",
-            "padding": "12px 12px 12px 12px",
-            "vertical_spacing": "8px",
-            "elements": [
-                _trade_mode_banner_elements(mode),
-                kpi_row,
-                details,
-                footer,
-            ],
-        },
-    }
+    rendered = _trade_card(
+        template,
+        f"{symbol}  ·  持仓  ·  {side}",
+        f"V4 Position Card · 保护状态：{_safe_text(protection_status)}",
+        [
+            _trade_mode_banner_elements(mode),
+            kpi_row,
+            details,
+            footer,
+        ],
+    )
 
     if any(param is not None for param in (chat_id, sender_open_id, signing_key)):
         rendered = with_position_card_buttons(
@@ -633,7 +612,7 @@ def render_order_card(
     raw_state = str(get_contract_field(order, "state") or get_contract_field(order, "status") or "UNKNOWN").upper()
     tag_color, state_label = _ORDER_STATE_LABELS.get(raw_state, ("red", f"状态 {_safe_text(raw_state)}"))
 
-    qty = _positive_decimal_str(get_contract_field(order, "quantity"), allow_zero=False)
+    qty = _positive_decimal_str(get_contract_field(order, "quantity"))
     exec_qty = get_contract_field(order, "executed_qty")
     price = get_contract_field(order, "price")
     stop_price = get_contract_field(order, "stop_price")
@@ -647,15 +626,11 @@ def render_order_card(
     template = "green" if raw_state == "FILLED" else ("red" if raw_state in {"REJECTED", "UNKNOWN"} else "blue")
     price_display = format_tick_decimal(price) if price is not None else ("市价 MARKET" if order_type == "MARKET" else "未指定")
 
-    kpi_row = {
-        "tag": "column_set",
-        "flex_mode": "none",
-        "horizontal_spacing": "6px",
-        "columns": [
-            _v4_kpi_column("委托数量 / 已成交", format_tick_decimal(qty, grouping=False), f"已成交 {format_tick_decimal(exec_qty, grouping=False) if exec_qty is not None else '0'}", bg="cus-0"),
-            _v4_kpi_column("委托价 / 触发价", price_display, f"触发 {format_tick_decimal(stop_price)}" if stop_price is not None else f"{order_type} · {'ALGO' if is_algo else 'NORMAL'}", bg="cus-0"),
-        ],
-    }
+    kpi_row = metric_tiles(
+        _v4_kpi_column("委托数量 / 已成交", format_tick_decimal(qty, grouping=False), f"已成交 {format_tick_decimal(exec_qty, grouping=False) if exec_qty is not None else '0'}", bg="cus-0"),
+        _v4_kpi_column("委托价 / 触发价", price_display, f"触发 {format_tick_decimal(stop_price)}" if stop_price is not None else f"{order_type} · {'ALGO' if is_algo else 'NORMAL'}", bg="cus-0"),
+        spacing="6px",
+    )
 
     state_tag = _v4_md(
         f'<text_tag color="{tag_color}">{state_label}</text_tag> '
@@ -683,30 +658,18 @@ def render_order_card(
         text_align="center",
     )
 
-    rendered = {
-        "schema": "2.0",
-        "config": {
-            "update_multi": True,
-            "style": {"color": {k: dict(v) for k, v in V4_STYLE_COLORS.items()}},
-        },
-        "header": {
-            "template": template,
-            "title": {"tag": "plain_text", "content": f"{symbol}  ·  委托  ·  {side} {order_type}"},
-            "subtitle": {"tag": "plain_text", "content": f"V4 Order Card · {raw_state}"},
-        },
-        "body": {
-            "direction": "vertical",
-            "padding": "12px 12px 12px 12px",
-            "vertical_spacing": "8px",
-            "elements": [
-                _trade_mode_banner_elements(mode),
-                state_tag,
-                kpi_row,
-                audit_panel,
-                footer,
-            ],
-        },
-    }
+    rendered = _trade_card(
+        template,
+        f"{symbol}  ·  委托  ·  {side} {order_type}",
+        f"V4 Order Card · {raw_state}",
+        [
+            _trade_mode_banner_elements(mode),
+            state_tag,
+            kpi_row,
+            audit_panel,
+            footer,
+        ],
+    )
 
     if any(param is not None for param in (chat_id, sender_open_id, signing_key)):
         rendered = with_order_card_buttons(
@@ -883,7 +846,7 @@ def render_trade_confirmation_card(
     order_type = str(get_contract_field(intent, "order_type") or "").upper()
     if not order_type:
         raise BridgeError("TRADE_INTENT_ORDER_TYPE_INVALID")
-    quantity = _positive_decimal_str(get_contract_field(intent, "quantity"), allow_zero=False)
+    quantity = _positive_decimal_str(get_contract_field(intent, "quantity"))
     price = get_contract_field(intent, "price")
     sl_price = get_contract_field(intent, "sl_price")
     tp_targets = get_contract_field(intent, "tp_targets") or ()
@@ -941,16 +904,12 @@ def render_trade_confirmation_card(
         kpi_risk_sub += f" · 盈亏比 {rr_text}"
     kpi_risk_sub += f" · {risk_direction}"
 
-    kpi_row = {
-        "tag": "column_set",
-        "flex_mode": "none",
-        "horizontal_spacing": "6px",
-        "columns": [
-            _v4_kpi_column("标的 / 动作", f"{symbol}", f"{side} · {action}", bg="cus-0", value_size="heading-3"),
-            _v4_kpi_column("数量 / 入场价", format_tick_decimal(quantity, grouping=False), f"{order_type} · {entry_price_text}", bg="cus-0", value_size="heading-3"),
-            _v4_kpi_column("预计费用 / 风险", fee_text, kpi_risk_sub, bg="cus-3" if plan_valid else "cus-1", value_size="heading-3"),
-        ],
-    }
+    kpi_row = metric_tiles(
+        _v4_kpi_column("标的 / 动作", f"{symbol}", f"{side} · {action}", bg="cus-0", value_size="heading-3"),
+        _v4_kpi_column("数量 / 入场价", format_tick_decimal(quantity, grouping=False), f"{order_type} · {entry_price_text}", bg="cus-0", value_size="heading-3"),
+        _v4_kpi_column("预计费用 / 风险", fee_text, kpi_risk_sub, bg="cus-3" if plan_valid else "cus-1", value_size="heading-3"),
+        spacing="6px",
+    )
 
     binding_section = [
         _v4_md("**确认绑定标识（不可篡改）**", text_size="heading-4"),
@@ -1016,24 +975,12 @@ def render_trade_confirmation_card(
         footer,
     ]
 
-    rendered = {
-        "schema": "2.0",
-        "config": {
-            "update_multi": True,
-            "style": {"color": {k: dict(v) for k, v in V4_STYLE_COLORS.items()}},
-        },
-        "header": {
-            "template": template,
-            "title": {"tag": "plain_text", "content": f"交易确认预演  ·  {symbol}  ·  {action_label}"},
-            "subtitle": {"tag": "plain_text", "content": f"TradeMode={mode} · intent={intent_id} · rev {revision}"},
-        },
-        "body": {
-            "direction": "vertical",
-            "padding": "12px 12px 12px 12px",
-            "vertical_spacing": "8px",
-            "elements": body_elements,
-        },
-    }
+    rendered = _trade_card(
+        template,
+        f"交易确认预演  ·  {symbol}  ·  {action_label}",
+        f"TradeMode={mode} · intent={intent_id} · rev {revision}",
+        body_elements,
+    )
 
     if any(param is not None for param in (chat_id, sender_open_id, signing_key)):
         rendered = with_trade_confirmation_buttons(

@@ -15,6 +15,7 @@ from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 from quant_core.model import digest
+from quant_core.trade_planner import format_decimal, parse_decimal
 
 from ._primitives import BridgeError
 
@@ -26,7 +27,6 @@ AUTONOMOUS_TRADING_DEFAULT = False
 _SAFE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _SYMBOL_RE = re.compile(r"[A-Z0-9]{2,20}USDT")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
-_DECIMAL_RE = re.compile(r"[+-]?[0-9]{1,30}(?:\.[0-9]{1,30})?")
 _VALID_SIDES = frozenset({"BUY", "SELL"})
 _VALID_POSITION_SIDES = frozenset({"BOTH", "LONG", "SHORT"})
 
@@ -185,25 +185,23 @@ def canonical_decimal_str(value: str | Decimal | int | None, field_name: str, *,
     if value is None:
         _require(allow_none, "TRADE_CONTRACT_DECIMAL_REQUIRED", field_name)
         return None
-    if isinstance(value, bool):
-        raise TradeExecutionError("TRADE_CONTRACT_INVALID_DECIMAL", field_name)
-    if isinstance(value, Decimal):
-        dec = value
-    elif isinstance(value, int):
-        dec = Decimal(value)
-    elif isinstance(value, str):
-        _require(bool(_DECIMAL_RE.fullmatch(value)), "TRADE_CONTRACT_INVALID_DECIMAL", field_name)
-        try:
-            dec = Decimal(value)
-        except InvalidOperation as exc:
-            raise TradeExecutionError("TRADE_CONTRACT_INVALID_DECIMAL", field_name) from exc
-    else:
-        raise TradeExecutionError("TRADE_CONTRACT_INVALID_DECIMAL", field_name)
-    _require(dec.is_finite(), "TRADE_CONTRACT_INVALID_DECIMAL", field_name)
-    if dec == 0:
-        return "0"
-    rendered = format(dec, "f")
-    return rendered.rstrip("0").rstrip(".") if "." in rendered else rendered
+    try:
+        return format_decimal(parse_decimal(value, field_name))
+    except ValueError as exc:
+        raise TradeExecutionError("TRADE_CONTRACT_INVALID_DECIMAL", field_name) from exc
+
+
+def positive_decimal(value: Any, *, error_code: str) -> Decimal:
+    """Read a positive finite amount for cards and draft input."""
+    if value is None or type(value) is bool:
+        raise BridgeError(error_code)
+    try:
+        amount = value if isinstance(value, Decimal) else Decimal(str(value).strip())
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise BridgeError(error_code) from exc
+    if not amount.is_finite() or amount <= 0:
+        raise BridgeError(error_code)
+    return amount
 
 
 def _check_safe_id(value: object, field_name: str) -> str:

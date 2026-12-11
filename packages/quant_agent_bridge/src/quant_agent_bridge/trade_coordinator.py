@@ -86,8 +86,6 @@ def _now_ms_default() -> int:
 
 
 def _dec_or_zero(value: str | Decimal | None) -> Decimal:
-    if value is None:
-        return ZERO
     parsed = parse_decimal(value, "qty")
     return parsed if parsed is not None else ZERO
 
@@ -536,16 +534,9 @@ class TradeCoordinator:
             ack = transport.submit_order(request)
         except Exception as exc:
             LOG.exception("TRADE_SUBMIT_FAILURE type=%s", type(exc).__name__, exc_info=False)
-            unknown_row = self.store.update_leg_state(
-                client_order_id=client_order_id,
-                state=TradeOrderState.UNKNOWN,
-                error_code=type(exc).__name__,
-                ambiguous=True,
-                reason="TRANSPORT_SUBMIT_EXCEPTION",
-                detail={"exception": type(exc).__name__, "message": str(exc)},
-                now_ms=self._now_ms(),
+            return self._reconcile_transport_exception(
+                transport, client_order_id, exc, operation="SUBMIT",
             )
-            return self._reconcile_leg_row(transport, unknown_row)
 
         resolved_state = _resolve_ack_state(ack, leg.quantity)
         updated_row = self._record_leg_ack(
@@ -603,17 +594,9 @@ class TradeCoordinator:
             )
         except Exception as exc:
             LOG.exception("TRADE_CANCEL_FAILURE type=%s", type(exc).__name__, exc_info=False)
-            unknown_row = self.store.update_leg_state(
-                client_order_id=client_order_id,
-                state=TradeOrderState.UNKNOWN,
-                exchange_order_id=leg.target_order_id,
-                error_code=type(exc).__name__,
-                ambiguous=True,
-                reason="TRANSPORT_CANCEL_EXCEPTION",
-                detail={"exception": type(exc).__name__, "message": str(exc)},
-                now_ms=self._now_ms(),
+            return self._reconcile_transport_exception(
+                transport, client_order_id, exc, operation="CANCEL", target_order_id=leg.target_order_id,
             )
-            return self._reconcile_leg_row(transport, unknown_row)
 
         resolved_state = _resolve_ack_state(ack, ZERO)
         updated_row = self._record_leg_ack(
@@ -673,17 +656,9 @@ class TradeCoordinator:
             )
         except Exception as exc:
             LOG.exception("TRADE_AMEND_FAILURE type=%s", type(exc).__name__, exc_info=False)
-            unknown_row = self.store.update_leg_state(
-                client_order_id=client_order_id,
-                state=TradeOrderState.UNKNOWN,
-                exchange_order_id=leg.target_order_id,
-                error_code=type(exc).__name__,
-                ambiguous=True,
-                reason="TRANSPORT_AMEND_EXCEPTION",
-                detail={"exception": type(exc).__name__, "message": str(exc)},
-                now_ms=self._now_ms(),
+            return self._reconcile_transport_exception(
+                transport, client_order_id, exc, operation="AMEND", target_order_id=leg.target_order_id,
             )
-            return self._reconcile_leg_row(transport, unknown_row)
 
         resolved_state = _resolve_ack_state(ack, leg.quantity)
         updated_row = self._record_leg_ack(
@@ -693,6 +668,22 @@ class TradeCoordinator:
         if resolved_state == TradeOrderState.UNKNOWN or bool(ack.ambiguous):
             return self._reconcile_leg_row(transport, updated_row)
         return _leg_row_to_result(updated_row, message=f"AMEND_{resolved_state.value}")
+
+    def _reconcile_transport_exception(
+        self, transport, client_order_id, exc, *, operation, target_order_id=None,
+    ) -> LegExecutionResultV1:
+        exception_type = type(exc).__name__
+        row = self.store.update_leg_state(
+            client_order_id=client_order_id,
+            state=TradeOrderState.UNKNOWN,
+            exchange_order_id=target_order_id,
+            error_code=exception_type,
+            ambiguous=True,
+            reason=f"TRANSPORT_{operation}_EXCEPTION",
+            detail={"exception": exception_type, "message": str(exc)},
+            now_ms=self._now_ms(),
+        )
+        return self._reconcile_leg_row(transport, row)
 
     def _reconcile_leg_row(
         self,

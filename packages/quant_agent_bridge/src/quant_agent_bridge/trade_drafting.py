@@ -10,11 +10,13 @@ from typing import Any
 
 from quant_core.model import digest
 from quant_core.review_storage import review_db
+from quant_core.trade_planner import format_decimal
 
 from ._primitives import (
     BridgeError,
 )
 from .hermes_adapter import FeishuOrigin, authorize
+from .trade_contracts import positive_decimal
 
 # ---------------------------------------------------------------------------
 # TRADE-01C: Native Hermes NL Trade Drafting, Status & Reconciled Fill Linkage
@@ -109,20 +111,11 @@ _TAKER_FEE_RATE = Decimal("0.0005")
 
 
 def _parse_positive_decimal(value: Any, *, field_error: str = "TRADE_DRAFT_INVALID") -> Decimal:
-    if value is None or type(value) is bool:
-        raise BridgeError(field_error)
-    try:
-        dec = value if isinstance(value, Decimal) else Decimal(str(value).strip())
-    except (InvalidOperation, ValueError, TypeError) as exc:
-        raise BridgeError(field_error) from exc
-    if not dec.is_finite() or dec <= 0:
-        raise BridgeError(field_error)
-    return dec
+    return positive_decimal(value, error_code=field_error)
 
 
 def _format_decimal(value: Decimal) -> str:
-    text = format(value.normalize(), "f")
-    return text.removesuffix(".0")
+    return format_decimal(value.normalize())
 
 
 def _normalize_tp_targets(raw: Any) -> tuple[str, ...]:

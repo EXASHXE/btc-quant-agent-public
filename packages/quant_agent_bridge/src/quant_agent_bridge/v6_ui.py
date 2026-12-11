@@ -285,15 +285,17 @@ def _v4_collapsible(title: str, elements: list[dict], *, element_id: str | None 
     return panel
 
 
-def _v5_card(header: dict, elements: list[dict]) -> dict:
+def _v5_card(
+    header: dict, elements: list[dict], *, padding: str = "8px 12px", spacing: str = "4px",
+) -> dict:
     return {
         "schema": "2.0",
         "config": {"update_multi": True},
         "header": header,
         "body": {
             "direction": "vertical",
-            "padding": "8px 12px",
-            "vertical_spacing": "4px",
+            "padding": padding,
+            "vertical_spacing": spacing,
             "elements": elements,
         },
     }
@@ -776,8 +778,8 @@ def metric_tile(label, value, role="primary", *, icon=None, value_size="heading-
     return column
 
 
-def metric_tiles(*columns):
-    return {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "4px", "columns": list(columns)}
+def metric_tiles(*columns, spacing="4px"):
+    return {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": spacing, "columns": list(columns)}
 
 
 def guardian_callout(text, role, *, icon=None):
