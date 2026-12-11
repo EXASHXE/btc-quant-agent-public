@@ -8,7 +8,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 
-from quant_core.cli import read_s9_product_activation
+from quant_core.cli import s9_activation_present
 from quant_core.model import check, digest
 from quant_core.reader import CoreJournalReader
 from quant_transport.routes import DAILY_USE_SYMBOLS
@@ -37,7 +37,7 @@ class ProductionPublicFacade(AgentFacade):
 
     @contextmanager
     def _read(self):
-        if read_s9_product_activation(self.state) is not None:
+        if s9_activation_present(self.state):
             raise BridgeError("FEISHU_PRODUCTION_S9_NOT_SUPPORTED")
         try:
             with open_readonly_sqlite(self.state / "decision.sqlite", timeout=0.25,

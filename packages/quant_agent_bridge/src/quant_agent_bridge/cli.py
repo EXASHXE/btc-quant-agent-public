@@ -7,7 +7,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from quant_core.cli import read_s9_product_activation
+from quant_core.cli import s9_activation_present
 from quant_core.journal import MANUAL_ACTIONS
 from quant_core.model import DecisionError
 from quant_core.runtime_state import state_path
@@ -32,7 +32,7 @@ MAX_OUTPUT_BYTES = 8_000_000
 
 def product_facade(state):
     """Fail closed if an S9 product activation exists while S9=DEFAULT_OFF."""
-    if read_s9_product_activation(state) is not None:
+    if s9_activation_present(state):
         raise BridgeError("S9_DEFAULT_OFF_DISABLED")
     return AgentFacade(state)
 

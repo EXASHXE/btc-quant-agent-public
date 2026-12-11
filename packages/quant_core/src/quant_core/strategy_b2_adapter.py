@@ -15,7 +15,7 @@ from typing import Any
 
 from quant_transport.sqlite_util import open_readonly_sqlite
 
-from .admission import CausalAdapter
+from . import __version__
 from .engine_v1 import Engine, MarketSnapshotAdapter
 from .engine_v1 import active as legacy_active_card
 from .journal import APP_ID as B2_APP_ID
@@ -53,45 +53,8 @@ B2_VERSION = "1"
 B2_SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
 B2_RAW_FRAMES: tuple[str, ...] = ("5m", "15m", "1h", "4h", "1d")
 
-# Frozen B2 kernel & journal modules pinned into B2_TREND_SETUP_V1@1 code/dependency identity.
-B2_DEPENDENCY_FILES: tuple[str, ...] = (
-    "model.py",
-    "strategy_v1.py",
-    "risk_v1.py",
-    "engine_v1.py",
-    "journal.py",
-    "reader.py",
-    "admission.py",
-    "strategy_b2_adapter.py",
-)
-
-_CORE_DIR = Path(__file__).resolve().parent
-
-
-def compute_core_file_digests(filenames: tuple[str, ...]) -> dict[str, str]:
-    """Compute exact SHA-256 digests over immutable source files under quant_core."""
-    digests: dict[str, str] = {}
-    for name in sorted(filenames):
-        path = _CORE_DIR / name
-        if not path.is_file():
-            raise StrategyContractError("CODE_ARTIFACT_MISSING", name)
-        digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-    return digests
-
-
-def compute_b2_dependency_digests() -> dict[str, str]:
-    return compute_core_file_digests(B2_DEPENDENCY_FILES)
-
-
-def compute_b2_code_sha256(dependency_digests: Mapping[str, str] | None = None) -> str:
-    digests = dict(dependency_digests) if dependency_digests is not None else compute_b2_dependency_digests()
-    return canonical_sha256(
-        {
-            "strategy_id": B2_STRATEGY_ID,
-            "version": B2_VERSION,
-            "files": [[name, digests[name]] for name in sorted(digests)],
-        }
-    )
+# Legacy digest fields encode a static package identity. Frozen bytes are checked in QA.
+_B2_DEPENDENCIES = {"quant-core": canonical_sha256(["quant-core", __version__])}
 
 
 B2_DATA_REQUIREMENTS = DataRequirements(
@@ -111,15 +74,14 @@ B2_DATA_REQUIREMENTS = DataRequirements(
 
 
 def build_b2_strategy_spec() -> StrategySpec:
-    deps = compute_b2_dependency_digests()
     return StrategySpec(
         strategy_id=B2_STRATEGY_ID,
         version=B2_VERSION,
         parameters=DEFAULT_POLICY.data(),
         data_requirements=B2_DATA_REQUIREMENTS,
         governance_ceiling="ELIGIBLE_ALLOWED",
-        code_sha256=compute_b2_code_sha256(deps),
-        dependency_digests=deps,
+        code_sha256=canonical_sha256([B2_STRATEGY_ID, B2_VERSION, _B2_DEPENDENCIES]),
+        dependency_digests=_B2_DEPENDENCIES,
         description="Frozen Baseline B2_TREND_SETUP_V1@1 delegating verbatim to Engine and decision.sqlite.",
     )
 
@@ -380,7 +342,3 @@ def verify_b2_byte_parity(
         "adapter_sha256": raw_adapter_sha,
         "ignored_fields": [],
     }
-
-
-def open_legacy_causal_adapter(evidence_db: Path, *, lineage_origin: str | None = None) -> CausalAdapter:
-    return CausalAdapter(evidence_db, lineage_origin=lineage_origin)

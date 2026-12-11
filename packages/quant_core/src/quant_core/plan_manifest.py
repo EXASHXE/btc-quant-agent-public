@@ -4,8 +4,21 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from quant_transport.routes import (
-    DEPTH, FUNDING, FUNDING_LIMIT, FUNDING_WINDOW_MS, INSTRUMENTS, INTERVALS, KLINES,
-    OI_HISTORY, OI_LIMIT, OI_PERIOD_MS, Request, SYMBOLS, TIME, parse_symbols, require,
+    DEPTH,
+    FUNDING,
+    FUNDING_LIMIT,
+    FUNDING_WINDOW_MS,
+    INSTRUMENTS,
+    INTERVALS,
+    KLINES,
+    OI_HISTORY,
+    OI_LIMIT,
+    OI_PERIOD_MS,
+    SYMBOLS,
+    TIME,
+    Request,
+    parse_symbols,
+    require,
 )
 
 from .normalize import FAST, OBSERVATIONS

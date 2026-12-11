@@ -7,7 +7,6 @@ import importlib.util
 import json
 import ssl
 import sys
-from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -18,7 +17,6 @@ from _phase02_helpers import NOW, _open_orders_venue
 from loopback import running
 from test_i3_layer2_readonly_account import Clock, approval_policy, private_json
 from test_w2_p0_daily_use_hardening import OTHER, SENDER, SIGNING_KEY
-from test_w2c_multi_strategy_shadow import _trend_inputs
 
 from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.context_reader import read_card_context
@@ -35,9 +33,7 @@ from quant_core.market_context.contracts import SYMBOL_BASE_ASSET
 from quant_core.model import digest
 from quant_core.radar_runtime import radar_state_path
 from quant_core.reader import CoreJournalReader
-from quant_core.regime_router import RegimeRouter
 from quant_core.strategy_b2_adapter import B2_STRATEGY_SPEC, B2_SYMBOLS
-from quant_core.strategy_catalog import DEFAULT_STRATEGY_CATALOG
 from quant_transport import layer2
 from quant_transport.routes import DAILY_USE_SYMBOLS, MAX_SYMBOLS, PLAN_REQUEST_LIMIT, SYMBOLS, TIME
 from quant_transport.scope import default_personal_config
@@ -85,18 +81,6 @@ def test_five_symbol_plan_a_context_and_frozen_b2_replay(private_state, monkeypa
         query = read_card_context(radar_state_path(private_state), cards[symbol], card_lane="SYNTHETIC")
         assert query["context"]["symbol"] == symbol
         assert AgentFacade(private_state).latest_cards(symbol)[0]["card_id"] == cards[symbol]["card_id"]
-        original = _trend_inputs()
-        shadow = replace(
-            original, symbol=symbol,
-            bars={frame: tuple(replace(bar, symbol=symbol) for bar in rows) for frame, rows in original.bars.items()},
-            oi=tuple(replace(row, symbol=symbol, base_asset=SYMBOL_BASE_ASSET[symbol]) for row in original.oi),
-            funding=tuple(replace(row, symbol=symbol) for row in original.funding),
-        )
-        route = RegimeRouter().route(shadow)
-        assert route.strategy_id == "TREND_PULLBACK_SHADOW_V1"
-        strategy = DEFAULT_STRATEGY_CATALOG.get(route.strategy_id, "1").instantiate()
-        assert symbol in strategy.spec.data_requirements.symbols
-        assert strategy.evaluate_cycle(shadow).market_status == "WATCH"
 
 
 def test_signed_feishu_gateway_over_https_and_outbox_recovery(

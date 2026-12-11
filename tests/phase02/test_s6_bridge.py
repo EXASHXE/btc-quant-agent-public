@@ -723,6 +723,25 @@ def test_s9_default_off_fail_closed(private_state, monkeypatch):
     with pytest.raises(BridgeError, match="^S9_DEFAULT_OFF_DISABLED$"):
         FeishuSender(facade).send("a" * 64, s9_cycle_id="a" * 64)
 
-    monkeypatch.setattr(bridge_cli, "read_s9_product_activation", lambda _: object())
+    monkeypatch.setattr(bridge_cli, "s9_activation_present", lambda _: True)
     with pytest.raises(BridgeError, match="^S9_DEFAULT_OFF_DISABLED$"):
         bridge_cli.product_facade(private_state)
+
+
+@pytest.mark.parametrize("marker", ("activation", "leftover_shadow", "dangling_activation"))
+def test_core_b2_writer_blocks_any_s9_activation_marker(private_state, marker):
+    from quant_core.cli import require_b2_writer
+    from quant_core.runtime_state import radar_state_path
+    from quant_transport.routes import SourceBlocked
+
+    require_b2_writer(private_state)
+    if marker == "leftover_shadow":
+        (radar_state_path(private_state) / "s9").mkdir(parents=True)
+    else:
+        record = private_state / "s9-product.json"
+        if marker == "activation":
+            record.write_text("{}")
+        else:
+            record.symlink_to(private_state / "missing.json")
+    with pytest.raises(SourceBlocked, match="S9_B2_WRITER_DISABLED"):
+        require_b2_writer(private_state)

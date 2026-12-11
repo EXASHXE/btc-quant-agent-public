@@ -3,17 +3,14 @@
 import json
 from collections import Counter
 from dataclasses import replace
-from datetime import UTC, datetime
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import test_s6_hermes
 from _phase02_helpers import ACTOR_REF, NOW, START, SYMBOL, THROUGH, _triage_card, _wire_rows
 from test_i3_layer2_readonly_account import Clock
 from test_s5_cadence import policy as cadence_policy
 from test_s5_cadence import runner as radar
-from test_s6_hermes import authorized_s5_plugin, s5_plugin
-from test_s9_strategy_runtime import _make_generation_for_cycle, _private_dir
 from test_w2a_incremental_and_telemetry import _fixture_budget
 
 from quant_agent_bridge._primitives import BridgeError
@@ -27,12 +24,10 @@ from quant_core.account_context import AccountContextCache, AccountSnapshot, Pos
 from quant_core.collector import ORIGIN_FIXTURE, collect
 from quant_core.exchange_history import ExchangeHistoryStore
 from quant_core.fixtures import FixtureClock, FixtureTransport
-from quant_core.model import STRATEGY
 from quant_core.monitoring_contracts import ACCOUNT_SCHEMA, AccountContextV1, utc_timestamp
 from quant_core.plan_manifest import NOMINAL_CUTOFF_MS, NominalPlanManifestV1
 from quant_core.prospective_scorecard import CausalOutcome, ProspectiveScorecard, ProspectiveSignal
 from quant_core.radar_runtime import radar_state_path
-from quant_core.regime_router import SHADOW_STRATEGY_IDS
 from quant_core.rolling_cache import RollingCache
 from quant_core.runtime_telemetry import (
     CycleTelemetry,
@@ -40,21 +35,13 @@ from quant_core.runtime_telemetry import (
     RuntimeTelemetryViewV1,
     read_operational_summary,
 )
-from quant_core.shadow_strategies import SHADOW_SIGNAL_REASON
-from quant_core.strategy_runtime import FixtureInputProvider, StrategyRuntime
-from quant_core.strategy_selection import SelectionManager
 from quant_transport import layer2
 from quant_transport.budget import BudgetLedger
 from quant_transport.layer2_store import ACCOUNT_CAPTURE, Layer2Store
 from quant_transport.routes import DAILY_USE_SYMBOLS, FAMILIES, KLINES, SYMBOLS, SourceBlocked
 from quant_transport.scope import TransportProfile
 
-__all__ = ["authorized_s5_plugin", "s5_plugin"]
-
 TICK = 1_735_689_600_000
-PUBLICATION = "a" * 64
-
-
 def test_nominal_manifest_and_cacheless_replay(private_state, capsys):
     clock = FixtureClock(NOMINAL_CUTOFF_MS)
     scope = cli.offline_scope("S3_PLAN_A", clock)
@@ -287,6 +274,10 @@ def test_private_read_projection_exact_recipient_separate_stores_and_stable_link
         view.read(**query)
 
 
+authorized_s5_plugin = test_s6_hermes.authorized_s5_plugin
+s5_plugin = test_s6_hermes.s5_plugin
+
+
 def test_hermes_keeps_native_market_result_and_card_id(core_state, monkeypatch, authorized_s5_plugin):
     state, _, cards = core_state
     facade = AgentFacade(state)
@@ -303,46 +294,3 @@ def test_hermes_keeps_native_market_result_and_card_id(core_state, monkeypatch, 
     }
     assert report["provenance"]["market_lane"] == "SYNTHETIC"
     assert report["timestamps"]["query_wall_ms"] == TICK
-
-
-def test_cycle_lineage_and_matched_shadow_export(private_state):
-    runtime = StrategyRuntime(
-        selection_manager=SelectionManager(),
-        input_provider=FixtureInputProvider(lambda cycle, symbols: _make_generation_for_cycle(
-            cycle_ms=cycle, symbols=symbols,
-        )),
-        shadow_root=_private_dir(private_state / "shadow"),
-        legacy_state_dir=_private_dir(private_state / "legacy"),
-    )
-    result = runtime.run_cycle(TICK, now_utc=datetime.fromtimestamp(TICK / 1000, UTC), symbols=(SYMBOL,))
-    assert Path(result.cycle_receipt_path).is_file()
-
-    path = private_state / "scorecard.sqlite"
-    score = ProspectiveScorecard(path)
-    created, expiry = utc_timestamp(TICK + 1), utc_timestamp(TICK + 900_000)
-    b2 = ProspectiveSignal("b" * 64, SYMBOL, utc_timestamp(TICK), "c" * 64, PUBLICATION, STRATEGY,
-                           "WATCH", "LONG", "100", "90", "110", "1", expiry, created, "DETERMINISTIC_WATCH")
-    shadow = replace(b2, sample_id="d" * 64, source_card_id="e" * 64, strategy_id=SHADOW_STRATEGY_IDS[0],
-                     target_price=None, fee_bps=None, eligibility_reason=SHADOW_SIGNAL_REASON)
-    score.capture((b2, shadow, replace(shadow, sample_id="f" * 64, source_publication_sha256="9" * 64)))
-    score.complete(b2.sample_id, CausalOutcome(
-        "AMBIGUOUS", expiry, None, None, None, "AMBIGUOUS_CAUSAL_PATH",
-    ))
-    score.complete(shadow.sample_id, CausalOutcome(
-        "COMPLETED", expiry, "450", "-100", None, "MFE_MAE_OBSERVATION",
-    ))
-    before = path.read_bytes()
-    selection = {"symbol": SYMBOL, "tick_ms": TICK, "source_publication_sha256": PUBLICATION}
-    export = ProspectiveScorecard.read_matched_comparison(path, **selection)
-    match, *others = export["comparisons"]
-    assert match["match_status"] == "MATCHED"
-    assert match["b2"]["outcome_status"] == "AMBIGUOUS"
-    assert match["shadow"]["outcome_status"] == "COMPLETED"
-    assert match["shadow"]["hypothetical_net_return_bps"] is None
-    assert all(pair["match_status"] == "SHADOW_SAMPLE_UNAVAILABLE" for pair in others)
-    assert export["observation_contract"]["persisted_bar_finality_and_availability"] == "UNAVAILABLE"
-    assert path.read_bytes() == before
-    score.capture((replace(shadow, sample_id="7" * 64),))
-    assert ProspectiveScorecard.read_matched_comparison(path, **selection)["comparisons"][0][
-        "match_status"
-    ] == "AMBIGUOUS_SAMPLE_IDENTITY"

@@ -8,7 +8,6 @@ import sqlite3
 import stat
 import sys
 import uuid
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -62,33 +61,6 @@ from .runtime_state import (
 )
 
 S9_ACTIVATION_FILE = "s9-product.json"
-S9_ACTIVATION_SCHEMA = "QUANT_S9_PRODUCT_ACTIVATION_V1"
-
-
-@dataclass(frozen=True)
-class S9ProductActivation:
-    state: Path
-    shadow_root: Path
-    selection_path: Path
-    approval_path: Path
-    release_manifest_path: Path
-    record_sha256: str
-
-    def approval_paths(self):
-        return {
-            "selection_path": self.selection_path,
-            "approval_path": self.approval_path,
-            "config_path": self.state / "config.json",
-            "release_manifest_path": self.release_manifest_path,
-            "feishu_config_path": self.state / "feishu.json",
-        }
-
-    def validate_approval(self, now_utc):
-        from .strategy_selection import validate_selection_and_approval
-
-        return validate_selection_and_approval(
-            **self.approval_paths(), now_utc=now_utc, require_owner_only_mode=True,
-        )
 
 
 def _entry_exists(fd, name):
@@ -99,60 +71,30 @@ def _entry_exists(fd, name):
     return True
 
 
-def read_s9_product_activation(state):
-    """Read the fixed protected dispatch record, with no fallback on partial state."""
+def s9_activation_present(state):
+    """Treat an activation record or leftover S9 state as a production block."""
     state = absolute_path(os.fspath(state))
     radar_root = radar_state_path(state)
-    shadow_root = radar_root / "s9"
-    record = state / S9_ACTIVATION_FILE
     try:
         with open_directory(state.parent) as parent:
             state_present = _entry_exists(parent, state.name)
             radar_present = _entry_exists(parent, radar_root.name)
     except SourceBlocked as exc:
         if isinstance(exc.__cause__, FileNotFoundError):
-            return None
+            return False
         raise
-    present = False
     if state_present:
         with open_directory(state) as fd:
-            present = _entry_exists(fd, record.name)
-            if present:
-                secure_dir_stat(os.fstat(fd))
-    initialized = False
+            if _entry_exists(fd, S9_ACTIVATION_FILE):
+                return True
     if radar_present:
         with open_directory(radar_root) as fd:
-            initialized = _entry_exists(fd, shadow_root.name)
-    if not present:
-        require(not initialized, "S9_ACTIVATION_MISSING")
-        return None
-    from .strategy_journal_v2 import FORBIDDEN_PATH_COMPONENTS
-    from .strategy_selection import parse_strict_json
-
-    require(initialized, "S9_SHADOW_ROOT_MISSING")
-    require(not FORBIDDEN_PATH_COMPONENTS.intersection(shadow_root.parts), "S9_ACTIVATION_INVALID")
-    with open_directory(radar_root) as fd:
-        secure_dir_stat(os.fstat(fd))
-    with open_directory(shadow_root) as fd:
-        secure_dir_stat(os.fstat(fd))
-    raw = protected_file(record)
-    try:
-        data = parse_strict_json(raw, S9_ACTIVATION_FILE)
-    except ValueError as exc:
-        raise SourceBlocked("S9_ACTIVATION_INVALID") from exc
-    require(data.keys() == {"schema", "selection_path", "approval_path", "release_manifest_path"}
-            and data["schema"] == S9_ACTIVATION_SCHEMA, "S9_ACTIVATION_INVALID")
-    activation = S9ProductActivation(
-        state, shadow_root, absolute_path(data["selection_path"]), absolute_path(data["approval_path"]),
-        absolute_path(data["release_manifest_path"]), hashlib.sha256(raw).hexdigest(),
-    )
-    paths = set(activation.approval_paths().values())
-    require(len(paths) == 5 and record not in paths, "S9_ACTIVATION_PATH_ALIAS")
-    return activation
+            return _entry_exists(fd, "s9")
+    return False
 
 
 def require_b2_writer(state):
-    require(read_s9_product_activation(state) is None, "S9_B2_WRITER_DISABLED")
+    require(not s9_activation_present(state), "S9_B2_WRITER_DISABLED")
 
 
 def offline_scope(stage, clock, symbols=SYMBOLS, budget=None):
@@ -321,24 +263,6 @@ def _collect_live(state, scope, wire, scheduler_tick, *, incremental=False):
         require(completed_end("5m", payload["bar_cutoff_ms"]) == scheduler_tick,
                 "RADAR_TICK_VENUE_ALIGNMENT_FAILED")
     return payload
-
-
-def collect_s9_radar(activation, *, tick, config_pin, revalidate):
-    """Internal Radar producer, with no ordinary CLI collection-only selector."""
-    state = activation.state
-    with scan_lock(state):
-        require(read_s9_product_activation(state) == activation, "S9_ACTIVATION_CHANGED")
-        now = SystemClock().sample().wall_ms
-        require(tick % 300_000 == 0 and 15_000 <= now - tick <= 45_000, "RADAR_TICK_WINDOW_CLOSED")
-        revalidate()
-        approval = activation.validate_approval(datetime.now(UTC)).approval
-        require(approval is not None and config_pin == approval.config_sha256, "S9_RADAR_APPROVAL_MISMATCH")
-        scope = _personal_scan_scope(state, "S3_PLAN_A", config_pin)
-        wire = TransportV3(confirm_personal(scope, yes=True))
-        try:
-            return _collect_live(state, scope, wire, tick)
-        finally:
-            wire.close()
 
 
 def s9_market_publication(state, scan):

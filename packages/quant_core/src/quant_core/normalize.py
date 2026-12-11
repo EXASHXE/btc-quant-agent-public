@@ -1,12 +1,21 @@
 """USD-M parser composition and non-atomic market coherence rules."""
 
+import json
 from decimal import Decimal, localcontext
 from itertools import pairwise
-import json
 
 from quant_transport.clock import TIMING_MODEL
 from quant_transport.routes import (
-    DEPTH, FUNDING, INSTRUMENTS, MARK, OI, OI_HISTORY, OI_PERIOD_MS, QUOTE, TICKER, require,
+    DEPTH,
+    FUNDING,
+    INSTRUMENTS,
+    MARK,
+    OI,
+    OI_HISTORY,
+    OI_PERIOD_MS,
+    QUOTE,
+    TICKER,
+    require,
 )
 
 from . import usd_m as usd

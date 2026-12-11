@@ -17,7 +17,7 @@ from quant_agent_bridge.publication_manifest import (
     PublicationManifestError,
     PublicationManifestStore,
 )
-from quant_core.cli import read_s9_product_activation
+from quant_core.cli import s9_activation_present
 from quant_core.journal import APP_ID, SCHEMA, Journal
 from quant_core.model import digest
 from quant_core.radar_runtime import radar_state_path
@@ -41,7 +41,7 @@ def stage(source, target, *, manifest_source=None):
     )
     if target.exists() or target.is_relative_to(source) or source.is_relative_to(target):
         raise ValueError("SNAPSHOT_PATH_INVALID")
-    if read_s9_product_activation(source) is not None:
+    if s9_activation_present(source):
         raise ValueError("S9_SOURCE_NOT_DEFAULT_OFF")
     target.mkdir(mode=0o700)
     try:
