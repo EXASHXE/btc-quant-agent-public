@@ -32,9 +32,9 @@ LEGACY_RELEASE_VERSION = "1.0.0rc2"
 V13_RELEASE_VERSION = "1.3.0"
 V2_DEVELOPMENT_VERSION = "1.1.0.dev0"
 LEGACY_DISTRIBUTIONS = ("quant-transport", "quant-core", "quant-agent-bridge", "quant-research")
-RUNTIME_DISTRIBUTIONS = (*LEGACY_DISTRIBUTIONS, "quant-runtime")
+RUNTIME_DISTRIBUTIONS = ("quant-transport", "quant-core", "quant-agent-bridge", "quant-runtime")
 RELEASE_SCHEMA = "QUANT_S5_UNIFIED_RELEASE_V1"
-DISTRIBUTION_SET_VERSION = 2
+DISTRIBUTION_SET_VERSION = 3
 
 LAYER1_UNSIGNED_GET_ROUTES = frozenset({
     "/fapi/v1/time",
@@ -688,17 +688,19 @@ def _runtime_manifest_pin(path: Path, expected_version: str, uid: int) -> str | 
         if ("wheel_sha256sums_sha256" in manifest
                 or isinstance(wheels, dict) and any(name.startswith("quant_runtime-") for name in wheels)
                 or isinstance(pins, dict) and any(name.startswith(("quant_runtime/", "quant_runtime-")) for name in pins)):
-            raise ValueError("five-wheel release requires a distribution set version")
+            raise ValueError("runtime release requires a distribution set version")
         return None
     version = manifest["distribution_set_version"]
     if type(version) is not int or version != DISTRIBUTION_SET_VERSION:
         raise ValueError("unsupported release distribution set version")
+    if manifest.get("release_profile") != "V15_CORE_4PKG_SINGLE_HEAD":
+        raise ValueError("unsupported runtime release profile")
     if manifest.get("release_version") != expected_version:
         raise ValueError("release manifest version does not match expected version")
     stems = [name.replace("-", "_") for name in RUNTIME_DISTRIBUTIONS]
     names = {f"{stem}-{expected_version}-py3-none-any.whl": stem for stem in stems}
     if not isinstance(wheels, dict) or wheels.keys() != names.keys():
-        raise ValueError("release manifest must pin exactly five wheel names and versions")
+        raise ValueError("release manifest must pin exactly four wheel names and versions")
     combined = {}
     sums = []
     for name, stem in sorted(names.items()):

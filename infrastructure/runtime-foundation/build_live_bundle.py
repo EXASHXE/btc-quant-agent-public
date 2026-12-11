@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 APP = "infrastructure/runtime-foundation"
 S6 = "infrastructure/s6-radar"
 RELAY = "infrastructure/feishu-relay"
-PACKAGES = ("quant_transport", "quant_core", "quant_agent_bridge", "quant_research", "quant_runtime")
+PACKAGES = ("quant_transport", "quant_core", "quant_agent_bridge", "quant_runtime")
 RADAR_SCRIPTS = ("run_radar", "radar_approval", "preflight_radar", "cadence_policy", "run_guardian", "bootstrap_daily_use")
 PLUGIN = "packages/quant_agent_bridge/hermes_assets/plugins/quant-s5/__init__.py"
 VERSION = "1.3.0"
@@ -84,8 +84,7 @@ def build(bundle, engineering, builder):
             raise ValueError("Incomplete Feishu gateway source assets")
         shutil.copytree(relay, app / "ingress")
         for name, root in package_roots.items():
-            if name != "quant_research":
-                shutil.copytree(root / "src" / name, app / "ingress" / name)
+            shutil.copytree(root / "src" / name, app / "ingress" / name)
         assets = {}
         for name in RADAR_SCRIPTS:
             relative = f"{S6}/{name}.py"

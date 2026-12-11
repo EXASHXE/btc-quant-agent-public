@@ -1,11 +1,16 @@
 # QUANT v1.5 Core — Agent Instructions
 
-## Architecture (5 Packages, Layered Acyclic DAG)
+## Architecture (4 Packages, Layered Acyclic DAG)
 - `quant_runtime`: Runtime config, paths, and `quantctl` operator entrypoint (stdlib-only).
 - `quant_transport`: Allowlisted Layer 1 public GETs, Layer 2 read-only account transport, TLS/clock/budget guards, shared SQLite/JSON plumbing.
 - `quant_core`: Causal market admission, frozen B2 V1 kernel, multi-horizon regime/strategy runtime, portfolio risk, position guardian, and local journals (`quant` CLI).
 - `quant_agent_bridge`: Read-only journal/context facade, V6.11 interactive Feishu cards, advisory V3/market review, outbox, and Hermes integration (`quant-bridge` CLI).
-- `quant_research`: Offline point-in-time research, B2 diagnostics, and replay harness (`quant-research` CLI; strictly isolated from runtime/bridge).
+
+## Branch topology
+
+- `main` carries the four-package Core Base.
+- `research/foundation` stacks offline point-in-time research and the replay harness on the Base ABI.
+- `docs/engineering` carries engineering and governance documentation.
 
 ## Hard Locks (Non-Negotiable)
 - `HOLDOUT=LOCKED`, `B2=FROZEN`, `S9=DEFAULT_OFF`, `F2-B=CLOSED`.

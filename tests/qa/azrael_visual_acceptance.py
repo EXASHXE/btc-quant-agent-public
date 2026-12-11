@@ -15,7 +15,8 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 
-from build_v6_visual_sandbox import CASES, ROOT, _card_sets, validate_preview, walk
+from build_v6_gallery import ROOT
+from build_v6_visual_sandbox import CASES, _card_sets, validate_preview, walk
 
 from quant_agent_bridge import v6_ui as ui
 from quant_agent_bridge.feishu_payload import interactive_request

@@ -9,11 +9,10 @@ import re
 import sys
 import tomllib
 from importlib import import_module
+from inspect import signature
 from pathlib import Path
 
 import pytest
-
-from quant_research.baseline_b2 import BaselineB2
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGES_DIR = REPO_ROOT / "packages"
@@ -86,12 +85,11 @@ def _iter_pkg_files(pkg_name: str) -> list[Path]:
 
 
 def test_i01_ast_dependency_allowlist_all_packages():
-    """Enforce the dependency allowlist across all five distributions."""
+    """Enforce the dependency allowlist across the four runtime distributions."""
     allowlists = {
         "quant_transport": STDLIB_TOP_LEVEL | {"quant_transport"},
         "quant_core": STDLIB_TOP_LEVEL | {"quant_core", "quant_transport", "quant_runtime"},
         "quant_agent_bridge": STDLIB_TOP_LEVEL | {"quant_agent_bridge", "quant_core", "quant_transport", "quant_runtime"},
-        "quant_research": STDLIB_TOP_LEVEL | {"quant_research", "quant_core"},
         "quant_runtime": STDLIB_TOP_LEVEL | {"quant_runtime"},
     }
     for pkg_name, allowed in allowlists.items():
@@ -156,12 +154,11 @@ def test_i01_context_reader_and_radar_snapshot_isolation():
 
 
 def test_i01_pyproject_distributions_and_no_extra_runtime_deps():
-    """Verify the five distribution identities and their runtime dependencies."""
+    """Verify the four distribution identities and their runtime dependencies."""
     expected = {
         "quant_transport": ("quant-transport", []),
         "quant_core": ("quant-core", ["quant-transport==1.3.0"]),
         "quant_agent_bridge": ("quant-agent-bridge", ["quant-core==1.3.0", "quant-transport==1.3.0"]),
-        "quant_research": ("quant-research", ["quant-core==1.3.0"]),
         "quant_runtime": ("quant-runtime", []),
     }
     for folder, (dist_name, deps) in expected.items():
@@ -170,16 +167,54 @@ def test_i01_pyproject_distributions_and_no_extra_runtime_deps():
         assert data["project"]["version"] == "1.3.0"
         assert data["project"].get("dependencies", []) == deps
         assert import_module(folder).__version__ == "1.3.0"
-        command = {"quant_core": "quant", "quant_agent_bridge": "quant-bridge",
-                   "quant_research": "quant-research"}.get(folder)
+        command = {"quant_core": "quant", "quant_agent_bridge": "quant-bridge"}.get(folder)
         assert data["project"].get("scripts", {}) == ({command: f"{folder}.cli:main"} if command else {})
+
+
+def test_i01_quant_core_research_abi_contract():
+    """Pin the Base signatures Research consumes without importing Research."""
+    from quant_core import (
+        collector,
+        engine_v1,
+        market_context,
+        model,
+        opportunity_triage,
+        portfolio_risk,
+        risk_v1,
+        strategy_contracts,
+        strategy_v1,
+    )
+
+    assert collector.WARM_BARS == 32
+    assert model.STRATEGY == "B2_TREND_SETUP_V1"
+    surfaces = {
+        collector.collect: "ledger scope transport origin cache oi_policy warmup_frames",
+        model.Bar: "open_ms end_ms open high low close volume source",
+        model.Market: "symbol evaluated_ms cutoff_ms source bars context warm",
+        engine_v1.base_card: "symbol now receipt extra",
+        strategy_v1.setup_candidates: "market tick policy",
+        strategy_v1.trigger: "episode market",
+        risk_v1.market_plan: "market episode policy frozen_targets",
+        market_context.FundingPoint: "symbol event_ms available_ms receipt_ms rate",
+        strategy_contracts.StrategyEvaluationInput: (
+            "generation_id cycle_ms bar_cutoff_ms symbol evidence_lane source_origin "
+            "source_publication_sha256 bars funding oi context prior_card drain_only certified_oi"
+        ),
+        portfolio_risk.reserve_portfolio_risk_batch: (
+            "requests account positions policy open_orders now_ms cluster_map active_reservations reservation_ttl_ms"
+        ),
+        opportunity_triage.triage_opportunities: "candidates tick_ms now_ms policy positions cluster_map scorecard",
+        opportunity_triage.select_cross_horizon_opportunities: (
+            "candidates tick_ms now_ms policy positions cluster_map scorecard"
+        ),
+    }
+    for function, parameters in surfaces.items():
+        assert tuple(signature(function).parameters) == tuple(parameters.split()), function.__qualname__
 
 
 def test_i01_frozen_b2_kernels_and_transport_clock_unchanged():
     """Assert frozen B2 kernels, the clock guard, and unaffected source pins."""
     core_src = PACKAGES_DIR / "quant_core/src/quant_core"
-    baseline_hashes = dict(BaselineB2().spec.parameters["frozen_kernel_sha256"])
-    assert baseline_hashes == FROZEN_B2_KERNEL_SHA256
     for filename, expected_sha in FROZEN_B2_KERNEL_SHA256.items():
         assert _sha256_file(core_src / filename) == expected_sha, f"Frozen B2 kernel modified: {filename}"
 
@@ -283,7 +318,7 @@ def test_single_head_release_scripts_and_profile():
             assert not any(node.args and isinstance(node.args[0], ast.Constant)
                            and node.args[0].value in {"init", "commit"} for node in calls)
         elif path == paths[2]:
-            assert ast.literal_eval(assignments["V15_CORE_PROFILE"]) == "V15_CORE_SINGLE_HEAD"
+            assert ast.literal_eval(assignments["V15_CORE_PROFILE"]) == "V15_CORE_4PKG_SINGLE_HEAD"
 
 
 def test_advisory_hard_safety_checks_precede_optional_claim_omission():

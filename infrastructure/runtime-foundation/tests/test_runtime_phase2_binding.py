@@ -198,7 +198,9 @@ def test_single_head_bundle_build_and_verification(tmp_path, monkeypatch):
     manifest_path = bundle / "app/radar/RELEASE_MANIFEST.json"
     manifest = json.loads(manifest_path.read_text())
     assert (manifest["head"], manifest["tree"]) == (head, tree)
-    assert manifest["release_profile"] == "V15_CORE_SINGLE_HEAD"
+    assert manifest["release_profile"] == "V15_CORE_4PKG_SINGLE_HEAD"
+    assert manifest["distribution_set_version"] == 3
+    assert set(manifest["wheels"]) == {f"{name}-1.3.0-py3-none-any.whl" for name in builder.PACKAGES}
     assert manifest["provenance"] == {
         "mode": "SINGLE_HEAD", "engineering_head": head, "production_card_update": "disabled_by_default",
     }

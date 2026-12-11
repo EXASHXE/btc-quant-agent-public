@@ -24,9 +24,14 @@ PACKAGES = {
     "quant_agent_bridge": (("quant-core", "quant-transport"), "quant-bridge"),
     "quant_research": (("quant-core",), "quant-research"),
 }
-RUNTIME_PACKAGES = PACKAGES | {"quant_runtime": ((), None)}
-DISTRIBUTION_SET_VERSION = 2
-V15_CORE_PROFILE = "V15_CORE_SINGLE_HEAD"
+RUNTIME_PACKAGES = {
+    "quant_transport": PACKAGES["quant_transport"],
+    "quant_core": PACKAGES["quant_core"],
+    "quant_agent_bridge": PACKAGES["quant_agent_bridge"],
+    "quant_runtime": ((), None),
+}
+DISTRIBUTION_SET_VERSION = 3
+V15_CORE_PROFILE = "V15_CORE_4PKG_SINGLE_HEAD"
 SOURCE = {
     "g1c": "c484d3746fc6cb747e60bec014174207f576a22d",
     "g1": "fc8fb53a06f23cbb756c84f169d78f44166f8e84",
@@ -134,7 +139,7 @@ def _distributions(site):
 
 
 def _metadata(package, project, contents, version):
-    deps, command = RUNTIME_PACKAGES[package]
+    deps, command = (PACKAGES | RUNTIME_PACKAGES)[package]
     name = package.replace("_", "-")
     dist = f"{package}-{version}.dist-info/"
     requires = [f"{dep}=={version}" for dep in deps]
@@ -179,7 +184,7 @@ def _installed_inventory(root):
 
 def verify_wheel(wheel_path, package, sources, project, site, venv, *, version=VERSION):
     """Return stable wheel pins and separate path-specific installed RECORD evidence."""
-    _, command = RUNTIME_PACKAGES[package]
+    _, command = (PACKAGES | RUNTIME_PACKAGES)[package]
     root = f"{package}-{version}.dist-info"
     record = root + "/RECORD"
     generated = {root + "/" + filename for filename in INSTALLER_FILES}
@@ -428,7 +433,7 @@ def main(argv=None):
     profile.add_argument("--g2", action="store_true")
     profile.add_argument("--g25", action="store_true")
     profile.add_argument("--v13", action="store_true")
-    profile.add_argument("--runtime-foundation", action="store_true", help="Generate a five-wheel V1 manifest")
+    profile.add_argument("--runtime-foundation", action="store_true", help="Generate a four-package Core Base manifest")
     args = parser.parse_args(argv)
     inputs = (args.repo.resolve(), args.commit, args.wheel_dir.absolute(), args.venv.absolute())
     if args.g2 or args.g25 or args.v13 or args.runtime_foundation:

@@ -122,14 +122,14 @@ def production_shape(tmp_path, monkeypatch):
     approval = tmp_path / "owner-only" / "approval.json"
     approval.parent.mkdir(mode=0o700)
     monkeypatch.setattr(upgrade, "PRODUCTION_APPROVAL", approval)
-    for package in (*upgrade.PACKAGES, "quant_research"):
+    for package in upgrade.RELEASE_PACKAGES:
         (site / package).mkdir(mode=0o700)
         if package in upgrade.PACKAGES:
             (links / package).symlink_to(site / package, target_is_directory=True)
 
     def payload(side, version="1.0.0rc2", installed_site=site):
         pins = {}
-        for package in (*upgrade.PACKAGES, "quant_research"):
+        for package in upgrade.RELEASE_PACKAGES:
             for name, data in (
                 (package + "/__init__.py", f"# mock {side}\n".encode()),
                 (f"{package}-{version}.dist-info/METADATA",

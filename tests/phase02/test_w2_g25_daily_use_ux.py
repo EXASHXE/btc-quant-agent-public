@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 import test_runtime
+from test_runtime_foundation_release import manifest as runtime_manifest_fixture
 from test_w2_g2_native_runtime_5sym import load_infra
 
 from quant_transport.layer2 import MAX_APPROVAL_MS, Layer2Policy
@@ -51,7 +52,8 @@ def host(tmp_path, pki, monkeypatch):
     _document(operator / "feishu.json", feishu)
     _document(config / "guardian-feishu.json", feishu | {"receive_id": "oc_fixture_guardian"})
     release = tmp_path / "fixture-release.json"
-    release.write_text('{"schema":"QUANT_S5_UNIFIED_RELEASE_V1"}\n')
+    preflight = load_infra(monkeypatch, "preflight_radar")
+    release.write_text(json.dumps(runtime_manifest_fixture(preflight)))
     args = ["--config-dir", str(config), "--state-dir", str(radar), "--ca-source", str(source),
             "--credential-path", str(credential), "--release-manifest", str(release)]
     monkeypatch.setattr(bootstrap, "datetime", FixedClock)

@@ -684,15 +684,17 @@ def verify_runtime_release(manifest_path, manifest_pin, *, expected_uid, script_
     manifest = _parse_strict_json(raw, "Release manifest")
     if manifest.get("schema") != "QUANT_S5_UNIFIED_RELEASE_V1":
         raise ApprovalError("V2 release manifest schema")
-    if manifest.get("release_profile") != "V15_CORE_SINGLE_HEAD":
+    if manifest.get("release_profile") != "V15_CORE_4PKG_SINGLE_HEAD" or manifest.get("distribution_set_version") != 3:
         raise ApprovalError("V2 release profile")
     site = Path(sysconfig.get_path("purelib")).resolve()
     pins = manifest.get("python_payloads")
-    if not isinstance(pins, dict) or not all(
-        name + "/__init__.py" in pins
-        for name in ("quant_core", "quant_agent_bridge", "quant_research", "quant_runtime", "quant_transport")
-    ):
+    packages = {"quant_core", "quant_agent_bridge", "quant_runtime", "quant_transport"}
+    if not isinstance(pins, dict) or not {f"{name}/__init__.py" for name in packages} <= pins.keys():
         raise ApprovalError("V2 release package pins missing")
+    version = manifest.get("release_version")
+    payload_roots = packages | {f"{name}-{version}.dist-info" for name in packages}
+    if {name.split("/", 1)[0] for name in pins} != payload_roots:
+        raise ApprovalError("V2 release package set mismatch")
     assets = manifest.get("managed_assets")
     scripts = tuple(f"{name}.py" for name in radar_scripts)
     if not isinstance(assets, dict) or not all("infrastructure/s6-radar/" + name in assets for name in scripts):

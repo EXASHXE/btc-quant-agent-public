@@ -49,8 +49,9 @@ in Phase 2. Legacy lock/socket subpaths are not fabricated.
 
 Existing RC3/G2/G25/V13 generation modes are unchanged. New
 `generate_release_manifest.py --runtime-foundation` uses the existing V1
-envelope plus integer distribution_set_version=2. It requires exactly five
-wheels and five installed distribution identities, verifies source and RECORD
+envelope with release profile `V15_CORE_4PKG_SINGLE_HEAD` and integer
+`distribution_set_version=3`. It requires the four Core Base wheels and
+installed distribution identities, verifies source and RECORD
 provenance, and emits a sibling WHEEL_SHA256SUMS with a digest in the manifest.
 The existing Radar verifier checks the supplied installed payload pins.
 New preflight additionally validates the versioned package set and probes

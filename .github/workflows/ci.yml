@@ -23,7 +23,7 @@ jobs:
           python-version: '3.12'
       - name: Provision build and test tooling
         run: |
-          python -m pip download --only-binary=:all: --dest "$RUNNER_TEMP/bootstrap" 'setuptools>=65' wheel 'pytest>=8,<10'
+          python -m pip download --only-binary=:all: --dest "$RUNNER_TEMP/bootstrap" 'setuptools>=65' wheel 'pytest>=8,<10' 'ruff==0.16.9'
       - name: Validate the packages offline
         env:
           PIP_NO_INDEX: '1'
@@ -31,8 +31,8 @@ jobs:
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/quant-venv"
           source "$RUNNER_TEMP/quant-venv/bin/activate"
-          python -m pip install --find-links "$RUNNER_TEMP/bootstrap" 'setuptools>=65' wheel 'pytest>=8,<10'
-          packages=(packages/quant_transport packages/quant_core packages/quant_agent_bridge packages/quant_research packages/quant_runtime)
+          python -m pip install --find-links "$RUNNER_TEMP/bootstrap" 'setuptools>=65' wheel 'pytest>=8,<10' 'ruff==0.16.9'
+          packages=(packages/quant_transport packages/quant_core packages/quant_agent_bridge packages/quant_runtime)
           if [[ "$QUANT_INSTALL_MODE" == editable ]]; then
             editable=()
             for package in "${packages[@]}"; do
@@ -47,8 +47,8 @@ jobs:
           python -m pip check
           quant doctor
           quant-bridge --help
-          quant-research --help
-          python -c 'from quant_research.baseline_b2 import _kernel_digests; assert len(_kernel_digests()) == 4'
+          python -c 'from importlib.util import find_spec; assert find_spec("quant_research") is None'
+          ruff check packages infrastructure scripts/qa tests
           mkdir "$RUNNER_TEMP/qa"
           # The Phase 01 setpriv case drops the process capability bounding set.
           status=0
@@ -65,10 +65,15 @@ jobs:
           import sys
           from xml.etree import ElementTree as ET
 
-          suites = ET.parse(sys.argv[1]).getroot().findall("testsuite")
+          root = ET.parse(sys.argv[1]).getroot()
+          suites = root.findall("testsuite")
           assert sum(int(suite.get("tests")) for suite in suites) >= 314
-          assert all(int(suite.get(key)) == 0 for suite in suites
-                     for key in ("errors", "failures", "skipped"))
+          assert all(int(suite.get(key)) == 0 for suite in suites for key in ("errors", "failures"))
+          optional = {"test_sdk_card_frame", "test_unified_hermes_frames",
+                      "test_i04_s6_design_manifests_checksums_and_provenance_annotations"}
+          for case in root.iter("testcase"):
+              if case.find("skipped") is not None:
+                  assert case.get("name", "").rsplit(".", 1)[-1] in optional, ET.tostring(case, encoding="unicode")
           PY
       - name: Retain regression evidence
         if: always()

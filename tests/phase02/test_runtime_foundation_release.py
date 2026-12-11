@@ -37,7 +37,8 @@ def manifest(preflight):
         pins.update(payload)
     sums = "".join(f"{wheels[name]['sha256']}  {name}\n" for name in sorted(wheels))
     return {"schema": preflight.RELEASE_SCHEMA, "release_version": VERSION,
-            "distribution_set_version": 2, "wheels": wheels, "python_payloads": pins,
+            "release_profile": "V15_CORE_4PKG_SINGLE_HEAD",
+            "distribution_set_version": 3, "wheels": wheels, "python_payloads": pins,
             "wheel_sha256sums_sha256": hashlib.sha256(sums.encode()).hexdigest()}
 
 
@@ -48,7 +49,7 @@ def write(tmp_path, doc):
     return p
 
 
-def test_legacy_envelope_and_five_wheel_pin(preflight, tmp_path):
+def test_legacy_envelope_and_four_wheel_pin(preflight, tmp_path):
     import os
 
     doc = manifest(preflight)
@@ -61,10 +62,10 @@ def test_legacy_envelope_and_five_wheel_pin(preflight, tmp_path):
 
 
 @pytest.mark.parametrize("case", [
-    "missing_wheel", "missing_marker", "unknown_marker", "bool_marker", "wrong_version",
+    "missing_wheel", "extra_wheel", "wrong_profile", "missing_marker", "unknown_marker", "bool_marker", "wrong_version",
     "wrong_hash", "wrong_index", "missing_pin", "missing_runtime_module", "traversal",
 ])
-def test_invalid_five_wheel_contract(preflight, tmp_path, case):
+def test_invalid_four_wheel_contract(preflight, tmp_path, case):
     import os
 
     doc = manifest(preflight)
@@ -72,6 +73,10 @@ def test_invalid_five_wheel_contract(preflight, tmp_path, case):
     runtime = doc["wheels"][runtime_name]
     if case == "missing_wheel":
         del doc["wheels"][runtime_name]
+    elif case == "extra_wheel":
+        doc["wheels"][f"quant_research-{VERSION}-py3-none-any.whl"] = runtime
+    elif case == "wrong_profile":
+        doc["release_profile"] = "V15_CORE_SINGLE_HEAD"
     elif case == "missing_marker":
         del doc["distribution_set_version"]
     elif case == "unknown_marker":
@@ -98,16 +103,20 @@ def test_invalid_five_wheel_contract(preflight, tmp_path, case):
         preflight._runtime_manifest_pin(write(tmp_path, doc), VERSION, os.getuid())
 
 
-@pytest.mark.parametrize("mode", ["legacy", "five", "missing", "wrong", "import_drift"])
+@pytest.mark.parametrize("mode", ["legacy", "four", "missing", "wrong", "import_drift"])
 def test_distribution_probe(preflight, tmp_path, mode):
     executable = tmp_path / "bin/python"
     executable.parent.mkdir()
     executable.touch()
     executable.chmod(0o700)
-    dists = dict.fromkeys(preflight.LEGACY_DISTRIBUTIONS, VERSION)
+    dists = dict.fromkeys(
+        preflight.RUNTIME_DISTRIBUTIONS if mode != "legacy" else preflight.LEGACY_DISTRIBUTIONS, VERSION
+    )
     runtime = mode != "legacy"
-    if runtime and mode != "missing":
-        dists["quant-runtime"] = VERSION if mode != "wrong" else "1.2.0"
+    if mode == "missing":
+        del dists["quant-runtime"]
+    elif mode == "wrong":
+        dists["quant-runtime"] = "1.2.0"
 
     def runner(args):
         assert ("import quant_runtime" in args[-1]) == runtime
@@ -119,4 +128,4 @@ def test_distribution_probe(preflight, tmp_path, mode):
     result = preflight._check_cli_versions(
         tmp_path, VERSION, runner=runner, runtime_foundation=runtime
     )
-    assert (result["status"] == "PASS") == (mode in ("legacy", "five"))
+    assert (result["status"] == "PASS") == (mode in ("legacy", "four"))

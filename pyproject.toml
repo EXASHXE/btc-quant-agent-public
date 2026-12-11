@@ -3,7 +3,6 @@ minversion = "8.0"
 testpaths = [
   "tests/phase01",
   "tests/phase02",
-  "packages/quant_research/tests",
   "packages/quant_runtime/tests",
   "infrastructure/runtime-foundation/tests",
   "infrastructure/feishu-relay/tests",
@@ -14,7 +13,6 @@ pythonpath = [
   "tests/phase01/qa_hook",
   "tests/qa",
   "tests/fixtures/v080_oracle",
-  "packages/quant_research/tests",
   "infrastructure/feishu-relay",
 ]
 addopts = "-q -ra -p no:cacheprovider"
@@ -26,7 +24,6 @@ src = [
   "packages/quant_transport/src",
   "packages/quant_core/src",
   "packages/quant_agent_bridge/src",
-  "packages/quant_research/src",
   "packages/quant_runtime/src",
   "tests",
 ]
@@ -45,7 +42,6 @@ extend-exclude = [
   "packages/quant_core/src/quant_core/plan_manifest.py",
   "packages/quant_core/src/quant_core/regime_router_v2.py",
   "packages/quant_transport/src/quant_transport/clock.py",
-  "packages/quant_research",
 ]
 
 [tool.ruff.lint]

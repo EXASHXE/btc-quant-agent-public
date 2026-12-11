@@ -17,7 +17,8 @@ for name in tests pytest.xml pytest.log non-loopback-attempt.log; do
 done
 export PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 export PHASE01_AUDIT_MARKER="$attempt/non-loopback-attempt.log"
-unset PYTHONPATH
+export PYTHONPATH="$repo/tests/phase01/qa_hook"
+export QUANT_QA_SYNTHETIC_ROOT="$attempt/tests"
 (
     # The config permission regression deliberately creates a mode-0644 fixture.
     umask 022
