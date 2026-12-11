@@ -71,22 +71,7 @@ For historical Stage 4A/4B checks, run [preflight_radar.py](preflight_radar.py) 
 
 ## S6-F04 & S6-F07: Read-only Hermes RC2 runtime check & gateway restart window
 
-After a separately authorized RC2 venv refresh, inspect the running gateway read-only to check for stale module risk. The check can run without a restart.
-
-```bash
-/root/.quant-v080-venv/bin/python -I -B infrastructure/s6-radar/check_hermes_rc2.py
-```
-
-`check_hermes_rc2.py` inspects `systemctl show hermes-gateway.service`, `/proc/<MainPID>/stat` start time vs `/root/.quant-v080-venv` package mtimes, `/root/.hermes/plugins/quant-s5/quant_lib/*` symlinks, `plugin.yaml`, and PEP 552 `.cpython-*.pyc` header metadata. Read-only filesystem and process heuristics **never** infer in-process module proof:
-
-| `status` | `rc2_runtime_confirmed` | `restart_required` | Exit | Meaning |
-| --- | --- | --- | --- | --- |
-| `NON_RC2_ON_DISK` | `false` | `false` | `2` | On-disk venv distributions do not match `1.0.0rc2` |
-| `SYMLINK_MISMATCH` | `false` | `false` | `2` | `quant_lib/*` symlinks are missing or point outside the target venv |
-| `SERVICE_INACTIVE` | `false` | `false` | `2` | `hermes-gateway.service` is not active with a running `MainPID` |
-| `STALE_PRE_RC2_RISK` | `false` | `true` | `2` | Process started before venv upgrade or pre-upgrade `.pyc` mismatch detected; Owner-approved restart required |
-| `RUNTIME_UNVERIFIED` | `false` | `false` | `2` | No stale risk observed (or timestamps missing), but read-only heuristics do not prove in-process Python imports |
-| `RC2_RUNTIME_CONFIRMED` | `true` | `false` | `0` | Reserved strictly for explicit verified in-process probe evidence for `MainPID` |
+`check_hermes_rc2.py` was a read-only RC2-era diagnostic retired during R4 simplification. Its historical status codes (`STALE_PRE_RC2_RISK`, `RUNTIME_UNVERIFIED`, and `RC2_RUNTIME_CONFIRMED`) are recorded here for audit history. Confirming the running gateway's Python imports requires evidence from a verified in-process probe.
 
 - **Historical RC1 observation (2026-11-26)**: `hermes-gateway.service` started at `2026-11-25 01:33:50 HKT` (`MainPID=1270815`), prior to the `2026-11-26 00:06:36 HKT` RC1 venv upgrade (`quant_lib/*` symlinks resolve to the `1.0.0rc1` venv, while `plugin.yaml` declares `"0.8.0"` and `.cpython-314.pyc` headers match the pre-upgrade `0.8.0` files). `check_hermes_rc1.py` reports `STALE_PRE_RC1_RISK` (`restart_required=true`, `rc1_runtime_confirmed=false`, exit `2`).
 - **Owner-approved gateway restart window procedure**:
@@ -97,8 +82,7 @@ After a separately authorized RC2 venv refresh, inspect the running gateway read
      sudo systemctl restart hermes-gateway.service
      systemctl is-active hermes-gateway.service
      ```
-  4. Re-run `check_hermes_rc2.py`: confirm `status` clears from `STALE_PRE_RC2_RISK` to `RUNTIME_UNVERIFIED` (`restart_required=false`, `rc2_runtime_confirmed=false`, exit `2`) — on-disk heuristics alone cannot prove in-process Python imports unless an explicit verified in-process probe confirms `RC2_RUNTIME_CONFIRMED`.
-  5. If the Feishu group continues an old conversation context, send `/new` in Feishu and verify live tool behavior in the Owner's test message before resuming normal operation (note: updating `plugin.yaml` from `"0.8.0"` to `"1.0.0rc2"` is cosmetic metadata unless a separate `local_install.py` reinstall is scheduled).
+  4. If the Feishu group continues an old conversation context, send `/new` in Feishu and verify live tool behavior in the Owner's test message before resuming normal operation (note: updating `plugin.yaml` from `"0.8.0"` to `"1.0.0rc2"` is cosmetic metadata unless a separate `local_install.py` reinstall is scheduled).
 
 ## Historical S6-F05 Stage 4B path
 

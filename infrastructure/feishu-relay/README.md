@@ -43,7 +43,7 @@ The shared Azrael app_id/app_secret is a transport identity, not an environment 
 
 The pinned sandbox runtime uses lark-oapi==1.7.5. That release returns early for WebSocket CARD frames, so card.action.trigger callbacks are dropped. Upstream PR #177 proposes routing CARD through the same dispatcher/response path as EVENT; it was open and unmerged at the time of this review.
 
-apply_sdk_patch.py applies only that one-line dispatch fix inside the isolated sandbox virtual environment. It refuses other SDK versions or unexpected source shapes. tests/test_sdk_card_frame.py verifies both EVENT and CARD frame dispatch plus response serialization. Do not patch the production venv.
+The standalone `apply_sdk_patch.py` patcher was retired during R4 simplification. `tests/test_sdk_card_frame.py` continues to cover EVENT and CARD frame dispatch and response serialization. Do not patch the production venv.
 
 ## Environment paths
 

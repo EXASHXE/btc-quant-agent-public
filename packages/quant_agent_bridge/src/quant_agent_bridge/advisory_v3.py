@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
+from importlib.resources import as_file, files
 from pathlib import Path
 from typing import Literal
 from unicodedata import normalize
@@ -858,7 +859,7 @@ def build_bundle(captured, *, scope, snapshot_id, tier, symbol=None, event=None,
              and manifest.get("source_scan_id") == view.source_scan_id
              and manifest.get("source_published_venue_ms") == view.as_of_ms, "PUBLICATION_INCOMPLETE")
     if skill_sha256 is None:
-        skill_sha256 = load_skill(Path(__file__).resolve().parents[2] / "hermes_assets/skills/quant-advisory")[1]
+        skill_sha256 = _load_default_skill_sha256()
     _require(type(skill_sha256) is str and _SHA.fullmatch(skill_sha256), "SKILL_SHA256")
     rows = list(view.rows) if scope == "MARKET" else [r for r in view.rows if r.symbol == symbol]
     _require(bool(rows) and (scope == "MARKET" or len(rows) == 1), "SYMBOL")
@@ -1161,6 +1162,12 @@ def load_skill(directory):
     references = [(p.name, p.read_text(encoding="utf-8")) for p in sorted((path / "references").glob("*.md"))]
     _require(references and any(name == "output-contract.md" for name, _ in references), "SKILL_REFERENCES")
     return skill, sha256(skill_bytes).hexdigest()
+
+
+def _load_default_skill_sha256():
+    skill = files("quant_agent_bridge").joinpath("resources", "quant-advisory")
+    with as_file(skill) as directory:
+        return load_skill(directory)[1]
 
 
 @dataclass(frozen=True)

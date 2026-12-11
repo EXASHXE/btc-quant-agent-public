@@ -16,4 +16,10 @@ quant-bridge = "quant_agent_bridge.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-quant_agent_bridge = ["resources/financial_trend/*.png", "resources/financial_trend/*.svg"]
+quant_agent_bridge = [
+  "resources/financial_trend/*.png",
+  "resources/financial_trend/*.svg",
+  "resources/quant-advisory/SKILL.md",
+  "resources/quant-advisory/references/*.json",
+  "resources/quant-advisory/references/*.md",
+]

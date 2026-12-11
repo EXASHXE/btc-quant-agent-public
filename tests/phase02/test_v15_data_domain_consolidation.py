@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import sqlite3
+import stat
 import sys
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -390,3 +393,87 @@ def test_consolidation_script_apply_verify_rollback_and_delta_guard(tmp_path):
     assert not (root / "radar/radar_ops.sqlite").exists()
     assert not (root / "workspace/workspace_state.sqlite").exists()
     assert (root / "operator/bridge_card_updates.sqlite").is_file()
+
+
+@pytest.fixture
+def rollback_case(tmp_path):
+    tool = _load_module("infrastructure/runtime-foundation/consolidate_runtime_data.py", "consolidate_mod")
+    root = tmp_path / "live"
+    for rel in ("operator/bridge_outbox.sqlite", "radar/recurrence.sqlite", "workspace/feishu_ingress.sqlite"):
+        db_path = root / rel
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("CREATE TABLE events (id INTEGER PRIMARY KEY)")
+            db.execute("INSERT INTO events VALUES (1)")
+    backup_dir = tmp_path / "backup"
+    tool.run_apply(root=root, backup_dir=backup_dir, archive_stamp="test")
+    return tool, root, backup_dir
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        ("tampered", "ROLLBACK_SHA256_MISMATCH"),
+        ("missing", "ROLLBACK_BACKUP_MISSING"),
+        ("invalid_sqlite", "ROLLBACK_BACKUP_INTEGRITY_FAILED"),
+        ("sidecar", "ROLLBACK_ACTIVE_SIDECARS_PRESENT"),
+        ("empty_manifest", "ROLLBACK_MANIFEST_EMPTY"),
+        ("malformed_entry", "ROLLBACK_MANIFEST_EMPTY"),
+        ("staging_io", "injected staging failure"),
+    ],
+)
+def test_rollback_failure_preserves_consolidated_dbs(rollback_case, monkeypatch, failure, error):
+    tool, root, backup_dir = rollback_case
+    before = {root / d.target_rel_path: tool.sha256_file(root / d.target_rel_path) for d in tool.DOMAINS}
+    manifest_path = backup_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    last_rel = max(manifest["backups"])
+    last_backup = backup_dir / last_rel
+
+    if failure == "tampered":
+        with last_backup.open("r+b") as backup:
+            first_byte = backup.read(1)
+            backup.seek(0)
+            backup.write(bytes([first_byte[0] ^ 1]))
+    elif failure == "missing":
+        last_backup.unlink()
+    elif failure == "invalid_sqlite":
+        last_backup.write_bytes(b"non-SQLite fixture" * 32)
+        manifest["backups"][last_rel]["sha256"] = tool.sha256_file(last_backup)
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    elif failure == "sidecar":
+        (root / "radar/radar_ops.sqlite-wal").touch()
+    elif failure == "empty_manifest":
+        manifest_path.write_text('{"backups": {}}', encoding="utf-8")
+    elif failure == "malformed_entry":
+        manifest["backups"][last_rel] = []
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    else:
+        copyfile = tool.shutil.copyfile
+
+        def fail_last_copy(src, dst):
+            if src == last_backup:
+                dst.write_bytes(b"incomplete copy")
+                raise OSError(error)
+            return copyfile(src, dst)
+
+        monkeypatch.setattr(tool.shutil, "copyfile", fail_last_copy)
+
+    error_type = OSError if failure == "staging_io" else tool.ConsolidationError
+    with pytest.raises(error_type, match=error):
+        tool.run_rollback(root=root, backup_dir=backup_dir)
+
+    for path, expected_sha in before.items():
+        assert path.is_file()
+        assert tool.sha256_file(path) == expected_sha
+    assert list(root.rglob("*.rollback.tmp")) == []
+
+
+def test_infrastructure_python_shebangs_are_executable():
+    non_executable = []
+    for path in (REPO / "infrastructure").rglob("*.py"):
+        with path.open("rb") as script:
+            has_shebang = script.read(2) == b"#!"
+        if has_shebang and not (stat.S_IMODE(path.stat().st_mode) & 0o111):
+            non_executable.append(str(path.relative_to(REPO)))
+    assert not sorted(non_executable)

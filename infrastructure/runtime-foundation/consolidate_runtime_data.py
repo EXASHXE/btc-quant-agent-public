@@ -683,7 +683,52 @@ def run_rollback(
     manifest_path = backup_dir / "manifest.json"
     if not manifest_path.is_file():
         raise ConsolidationError(f"ROLLBACK_MANIFEST_MISSING:{manifest_path}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ConsolidationError("ROLLBACK_MANIFEST_EMPTY") from exc
+    backups = manifest.get("backups") if isinstance(manifest, dict) else None
+    if not isinstance(backups, dict) or not backups:
+        raise ConsolidationError("ROLLBACK_MANIFEST_EMPTY")
+    resolved_root = root.resolve()
+    for rel, meta in backups.items():
+        path = Path(rel)
+        if (
+            not isinstance(meta, dict)
+            or not path.parts
+            or path.anchor
+            or ".." in path.parts
+            or path.as_posix() != rel
+            or "\\" in rel
+            or "\0" in rel
+            or not (root / path).parent.resolve().is_relative_to(resolved_root)
+        ):
+            raise ConsolidationError("ROLLBACK_MANIFEST_EMPTY")
+
+    # Preflight every target and backup before opening the live DBs for delta detection.
+    backed_up_rels = set(backups)
+    domain_rels = {domain.target_rel_path for domain in DOMAINS}
+    for rel in sorted(backed_up_rels | domain_rels):
+        p = root / rel
+        sc = check_no_sidecars(p)
+        if sc:
+            raise ConsolidationError(f"ROLLBACK_ACTIVE_SIDECARS_PRESENT:{p}:{sc}")
+
+    backup_entries = sorted(backups.items())
+    for rel, meta in backup_entries:
+        bak_file = backup_dir / rel
+        if not bak_file.is_file():
+            raise ConsolidationError(f"ROLLBACK_BACKUP_MISSING:{rel}")
+        expected_sha = meta.get("sha256")
+        if not isinstance(expected_sha, str) or not expected_sha or sha256_file(bak_file) != expected_sha:
+            raise ConsolidationError(f"ROLLBACK_SHA256_MISMATCH:{rel}")
+        try:
+            with closing(open_ro(bak_file)) as con:
+                integrity = con.execute("PRAGMA integrity_check").fetchall()
+        except sqlite3.DatabaseError as exc:
+            raise ConsolidationError(f"ROLLBACK_BACKUP_INTEGRITY_FAILED:{rel}:{exc}") from exc
+        if integrity != [("ok",)]:
+            raise ConsolidationError(f"ROLLBACK_BACKUP_INTEGRITY_FAILED:{rel}:{integrity}")
 
     deltas = detect_post_cutover_deltas(root, backup_dir)
     delta_report_path = None
@@ -698,31 +743,37 @@ def run_rollback(
                 f"(exported to {delta_report_path}; re-run with --allow-post-cutover-delta to proceed)"
             )
 
+    # Stage and verify every copy before committing any replacements.
+    staged: list[tuple[Path, Path, str]] = []
     restored: list[str] = []
-    removed_new_domains: list[str] = []
-    backed_up_rels = set(manifest["backups"].keys())
+    try:
+        for rel, meta in backup_entries:
+            bak_file = backup_dir / rel
+            dst_file = root / rel
+            dst_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            tmp = dst_file.with_name(dst_file.name + ".rollback.tmp")
+            tmp.touch(mode=0o600, exist_ok=False)
+            staged.append((tmp, dst_file, rel))
+            shutil.copyfile(bak_file, tmp)
+            os.chmod(tmp, 0o600)
+            if sha256_file(tmp) != meta["sha256"]:
+                raise ConsolidationError(f"ROLLBACK_SHA256_MISMATCH:{rel}")
 
-    # Remove newly introduced consolidated DBs that didn't exist pre-cutover (radar_ops, workspace_state).
+        for tmp, dst_file, rel in staged:
+            os.replace(tmp, dst_file)
+            restored.append(rel)
+    finally:
+        for tmp, _, _ in staged:
+            tmp.unlink(missing_ok=True)
+
+    # Remove newly introduced consolidated DBs only after all replacements succeed.
+    removed_new_domains: list[str] = []
     for domain in DOMAINS:
         if domain.target_rel_path not in backed_up_rels:
             p = root / domain.target_rel_path
             if p.is_file():
                 p.unlink()
                 removed_new_domains.append(domain.target_rel_path)
-
-    # Restore every backed-up DB atomically and verify exact SHA-256 match.
-    for rel, meta in manifest["backups"].items():
-        bak_file = backup_dir / rel
-        dst_file = root / rel
-        dst_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        tmp = dst_file.with_name(dst_file.name + ".rollback.tmp")
-        shutil.copy2(bak_file, tmp)
-        os.chmod(tmp, 0o600)
-        if sha256_file(tmp) != meta["sha256"]:
-            tmp.unlink()
-            raise ConsolidationError(f"ROLLBACK_SHA256_MISMATCH:{rel}")
-        os.replace(tmp, dst_file)
-        restored.append(rel)
 
     return {
         "mode": "rollback",
@@ -731,7 +782,8 @@ def run_rollback(
         "post_cutover_deltas": deltas,
         "delta_report_path": str(delta_report_path) if delta_report_path else None,
         "removed_new_domains": removed_new_domains,
-        "restored_files": sorted(restored),
+        "restored_files": restored,
+        "preflight_verified_backups": sorted(backed_up_rels),
     }
 
 

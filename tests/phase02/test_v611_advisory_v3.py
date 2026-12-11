@@ -3,6 +3,7 @@ import json
 from dataclasses import replace
 from decimal import Decimal as D
 from hashlib import sha256
+from importlib.resources import as_file, files
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,6 +35,26 @@ from quant_transport.routes import DAILY_USE_SYMBOLS
 
 SKILL = Path(__file__).resolve().parents[2] / "packages/quant_agent_bridge/hermes_assets/skills/quant-advisory"
 NOW = DAY_4H + 16_000
+
+
+def test_packaged_advisory_skill_matches_hermes_digest():
+    skill = files("quant_agent_bridge").joinpath("resources", "quant-advisory")
+    with as_file(skill) as directory:
+        assert v3.load_skill(directory)[1] == v3.load_skill(SKILL)[1]
+
+
+def test_bundled_advisory_skill_matches_hermes_inventory_and_bytes():
+    bundled = SKILL.parents[2] / "src/quant_agent_bridge/resources/quant-advisory"
+    assert {
+        path.relative_to(bundled): path.read_bytes()
+        for path in bundled.rglob("*")
+        if path.is_file()
+    } == {
+        path.relative_to(SKILL): path.read_bytes()
+        for path in SKILL.rglob("*")
+        if path.is_file()
+    }
+
 
 def capture(*, status="NO_SETUP", divergence=False, missing=False, tick=DAY_4H, now=NOW,
             pub_sha="a"*64, scan_id=42):
