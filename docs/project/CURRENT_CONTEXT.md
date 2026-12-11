@@ -1,6 +1,6 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-11 (UTC+08), 05:00 scheduled reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot:** 2026-12-11 (UTC+08), 11:00 scheduled reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
@@ -15,6 +15,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - Owner accepted V6.11 real-card UI and directed UI freeze, main integration and formal Hermes route. Frozen UI e7df491; release assembly 6dbb830; scanner compatibility delta c84ca11. Base independent ACCEPTED_OFFLINE is cited by release receipt; exact hotfix QA not established.
 - Production V6.11 deterministic UI is OWNER_ACCEPTED_LIVE on c84ca11 after a production send with provider ACK. Preserve frozen UI e7df491. This does not qualify AI, app-initiated original-card PATCH, routine delivery or the compatibility delta for independent QA.
 - RADAR-PERF-01 07fdf0f is LIVE in the production Radar runtime after Neon ACCEPTED_OFFLINE and Owner authorization. The 09:45 full plan published five latest cards; journal checkpoint exact-hit, preparation 955ms, 48 attempts, 63 requests / 93 weight, zero retries, 59.566s CPU and 1.4 GiB peak RSS. A fresh systemd process confirmed post-scan exact checkpoint hit in 558ms and DB SHA parity. Timer active; rollback backup retained. No strategy, UI, trade or AI V3 change.
+- Sol WEB reported production AI cost containment on Dec 11: V3 background advisory and legacy Radar event advisory off; manual V3 entry retained. Radar configuration preflight passed on a no-active-symbol run; post-change Feishu delivery remains unverified.
 - Olympus cutover and G-H4 remain accepted within scope. NB-03 d150377 proved real AI and same-card PATCH after a Sandbox click; Neon accepted the tested behavior with production and live idempotency explicitly deferred. B02 and OPS-01 stay open for production proof.
 - Original DATA launches failed during the ACP/T3 transport incident; replacement tasks subsequently completed. T3 MCP thread list works at this checkpoint. Prior network rule reload correlated with intermittent T3 Connect failure; specific causality and durable fix remain unverified. TUN stays off; preserve current working network absent recurrence.
 
@@ -41,7 +42,7 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - Sol accepted Runtime/Hermes Closure R3 656402d offline; integration 7762b169 matches its file tree. Phase 2 wiring 9a7a53bd was subsequently merged. The Linux runtime configuration is present, but full production caller adoption and the new release transaction remain unverified.
 - Hybrid ML remains independent on the pinned v2 feature store. Coordinate only shared interfaces; do not rebase research onto an unaccepted runtime candidate.
 
-- Runtime Finalization is Neon ACCEPTED_LIVE. R3 Core implementation and evidence are delivered at a7c6e66, with 1,778 reported offline passes. The Track C full-command timing gate and Neon independent exact-head QA remain open. No deployment or research change. R4 has a sealed staged plan on the R3 candidate, but the T3 attempt ended on quota before verified implementation.
+- Runtime Finalization is Neon ACCEPTED_LIVE. Codex Sol delivered R4 Core be3d120 and Research 15b4414 on the stacked R3 base a7c6e66. Neon accepted the Codex-authored scope offline; Sol is reviewing surviving AGY-authored R3 W1/W2 changes. Track C wall-clock reconciliation and joint sign-off remain open. Main remains c53acbf.
 
 ## Non-negotiable invariants
 

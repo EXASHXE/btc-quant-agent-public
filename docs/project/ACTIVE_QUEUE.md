@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-11 (UTC+08), 05:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-11 (UTC+08), 11:00 scheduled reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
@@ -9,6 +9,7 @@
 | V6.11 production follow-through | Deterministic UI OWNER_ACCEPTED_LIVE; frozen UI e7df491; pre-integration production UI pin c84ca11. | Observe normal delivery and retain exact compatibility-delta QA scope; no visual redesign. |
 | RADAR-PERF-01 | 07fdf0f LIVE_ROLLOUT_COMPLETE / LIVE_CANARY_PASS after Neon ACCEPTED_OFFLINE and Owner authorization. 09:45 full plan PUBLISHED 5/5; exact checkpoint hit; post-scan cross-process hit and DB SHA parity verified. | Observe recurring cadence, journal_prepare_ms, checkpoint mode, memory and service result. Keep rollback backup. No additional tuning absent measured regression. |
 | Hermes Olympus closeout | G-H3 cutover and G-H4 live Feishu accepted in scoped Neon QA. Post-start manifest ACTIVE_POST_CUTOVER and 47/47 package checksums verified. | Closed within this scope; observe service health and track G-H5 separately. |
+| Production AI cost containment | Sol reported background V3 and legacy V2 automatic advisory off; manual V3 entry retained. Radar post-change preflight passed, but the sampled run sent no card. | Verify the next eligible Radar card and scheduled four-hour summary with provider ACK. No new live activation or Hermes profile change inferred. |
 | AI Advisory V3 B02 / OPS-01 | R1.1 accepted offline; NB-03 d150377 Sandbox click, verified AI, same-card PATCH ACK and reconciliation passed in scoped Neon QA (PARTIAL_ACCEPTANCE overall). Integrated in main c53acbf without redeploy. | Carry native production Manifest generation and consumption, verified automatic pre-click original-card writeback, and live idempotency into separately authorized integration/qualification. Production writeback remains off. |
 
 ## P1 — Hybrid ML data and research
@@ -42,8 +43,8 @@ T3 list directly confirms original DATA-01/02 launches FAILED and replacement in
 | Lane | Current state | Next valid action |
 |---|---|---|
 | Runtime environment closeout | Neon ACCEPTED_LIVE on c53acbf scope: standard paths, data-preserving reinstall, lineage, natural Radar publication and scoped read-only Layer 2 rebinding. | Closed within receipt scope; retain rollback and provenance. Installed composite is not full main. |
-| Global Refactoring R3 Core Edition | W4 7e5bdae and W5 a7c6e66 committed; clean local candidate with 61/61 sealed evidence. Delivery is not independent acceptance. | Resolve the Track C timing-gate interpretation and obtain Neon exact-head QA of retained behavior, release/reinstall and TRADE-01 offline scope. Production G-H5 qualification remains separate. |
-| Global Refactoring R4 | Staged plan sealed on a7c6e66. T3 attempt failed on quota, with no verified implementation branch or commit. | Confirm the intended executor and an authorized continuation before implementation; preserve R3 evidence and frozen research contracts. |
+| Global Refactoring R3 Core Edition | Candidate a7c6e66 sealed 61/61. Neon accepted Codex-authored scope through the R4 comparison; Sol review of surviving AGY-authored W1/W2 changes is underway. | Complete scoped Sol QA and reconcile the historical Track C full-command threshold; 10-second internal assertion is a separate result. Production G-H5 remains separate. |
+| Global Refactoring R4 | Codex Sol completed S1–S3-C: Core be3d120, Research 15b4414; Neon ACCEPTED_OFFLINE for Codex scope. Main unchanged; no prune performed. | Complete joint R3/R4 sign-off after the outstanding Sol review and Track C disposition. Any merge or deployment requires separate Owner authorization. |
 | Existing trial evidence review | Read-only diagnosis and append-only clarification can proceed independently. | Keep Trial #33/#34 results intact. Defer new strategy code on shared interfaces and new trials until interfaces are stable and separately authorized. |
 
 ## P2 — Separately gated research progression

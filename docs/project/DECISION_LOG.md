@@ -338,3 +338,7 @@ W4 and W5 were committed before the T3 run stopped. Owner-directed Sol WEB close
 ## 2026-12-11 — R4 plan and interrupted attempt
 
 A sealed R4 staged plan was verified against the R3 candidate. A separate T3 attempt stopped at a quota error, with the run request differing from the planned executor and no verified implementation. No R3 gate waiver, research split, or deployment is implied.
+
+## 2026-12-11 — R4 offline delivery and scoped Neon QA
+
+T3 confirms Codex Sol completed R4. Core be3d120 and Research 15b4414 were verified locally with 24/24 seals. Owner supplied Neon receipt QA-NEON-R4-20261211-01 accepting Codex scope offline and requesting a distinct Sol review of surviving R3 AGY W1/W2 work. Joint Track C reconciliation and sign-off are not established; engineering main remains c53acbf. No merge or deployment grant is inferred.
