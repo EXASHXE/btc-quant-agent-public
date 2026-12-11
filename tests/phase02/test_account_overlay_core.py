@@ -284,6 +284,26 @@ def test_hedge_conflict_sign_validation_and_stop_protection_fail_closed():
     assert overlay_no_stop["unprotected_positions"][0]["coverage_status"] == "NO_PROTECTIVE_STOP"
 
 
+@pytest.mark.parametrize(
+    ("second_order", "coverage", "warning"),
+    [
+        ({}, "PARTIAL_STOP_COVERAGE", "DUPLICATE_STOP_ORDER_ID_DEDUPLICATED"),
+        ({"orig_qty": "0.06"}, "CANDIDATE_QTY_UNKNOWN", "CONFLICTING_DUPLICATE_ORDER_ID"),
+        ({"stop_price": "87000"}, "CANDIDATE_QTY_UNKNOWN", "CONFLICTING_DUPLICATE_ORDER_ID"),
+    ],
+)
+def test_duplicate_protective_orders_cannot_make_partial_coverage_full(second_order, coverage, warning):
+    order = _order(orig_qty="0.05")
+    snapshot = _snapshot(positions=[_pos_leg()], open_orders=[order, order | second_order])
+    policy = _policy(require_existing_positions_stop_protected=True)
+    card = _card()
+    overlay = compute_account_overlay(card, snapshot, policy, BASE_QUERY_MS)
+    assert overlay["suitability_status"] == "BLOCKED_BY_ACCOUNT_POLICY"
+    assert overlay["unprotected_positions"][0]["coverage_status"] == coverage
+    assert warning in overlay["warnings"]
+    validate_overlay_semantics(overlay, snapshot, card=card, policy=policy)
+
+
 def test_stale_missing_timestamp_and_store_round_trip(private_state):
     card = _card("BTCUSDT", market_status="EXECUTABLE")
     policy = _policy(max_snapshot_age_ms=300_000)
