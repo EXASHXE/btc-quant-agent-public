@@ -1,13 +1,13 @@
 """Frozen Package 2 B2 runs over the locked development calendar only."""
 
-from ._common import SYMBOLS, ResearchError, digest, jsonable
-from .baseline_b2 import BaselineB2
-from .data_store import DEV_ONLY, ResearchStore
-from .metrics import run_comparisons, run_cost_sensitivity
-from .partitions import DEV_NAME, MANIFEST_NAME, read_manifest
-from .report import build_report, render_markdown, verify_report
-from .simulator import SimulationConfig, Simulator
-from .validation import PACKAGE2_PARTITIONS, package2_plan
+from .._common import SYMBOLS, ResearchError, digest, jsonable
+from ..baseline_b2 import BaselineB2
+from ..data_store import DEV_ONLY, ResearchStore
+from ..evaluation.metrics import run_comparisons, run_cost_sensitivity
+from ..partitions import DEV_NAME, MANIFEST_NAME, read_manifest
+from ..report import build_report, render_markdown, verify_report
+from ..simulator import SimulationConfig, Simulator
+from ..validation import PACKAGE2_PARTITIONS, package2_plan
 
 HISTORICAL_SCHEMA = "QUANT_RESEARCH_PACKAGE2_DIAGNOSTIC_V2"
 

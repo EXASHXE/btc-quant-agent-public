@@ -6,7 +6,14 @@ build-backend = "setuptools.build_meta"
 name = "quant-research"
 version = "1.3.0"
 requires-python = ">=3.11"
-dependencies = ["quant-core==1.3.0"]
+dependencies = [
+  "quant-core==1.3.0",
+  "numpy>=2.4,<3",
+  "pandas>=3.0,<4",
+  "pyarrow>=25.0.1,<26",
+  "scipy>=1.16,<2",
+  "scikit-learn>=1.7,<2",
+]
 description = "Offline point-in-time research and frozen QUANT B2 diagnostics"
 
 [project.optional-dependencies]
