@@ -9,20 +9,43 @@ from hashlib import sha256
 from pathlib import Path
 
 from quant_core.model import digest, encode
+from quant_transport.budget import secure_database
 from quant_transport.routes import DAILY_USE_SYMBOLS
-from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
+from quant_transport.sqlite_util import (
+    DELIVERY_DOMAIN_APP_ID,
+    DELIVERY_DOMAIN_DB,
+    DELIVERY_DOMAIN_USER_VERSION,
+    open_readonly_sqlite,
+    open_rw_sqlite,
+    sqlite_table_exists,
+)
+
+from .outbox import ensure_delivery_domain_core
 
 MANIFEST_DB_NAME = "advisory_v3_publications.sqlite"
 MANIFEST_APP_ID = 0x5141504D
 MANIFEST_SCHEMA_VERSION = 1
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+MANIFEST_TABLE_DDL = """CREATE TABLE IF NOT EXISTS publication_manifests_v1 (
+    generation_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK(status IN ('INCOMPLETE','READY')),
+    source_publication_sha256 TEXT NOT NULL,
+    source_scan_id INTEGER NOT NULL,
+    bar_cutoff_venue_ms INTEGER NOT NULL,
+    source_published_venue_ms INTEGER NOT NULL,
+    expected_symbols TEXT NOT NULL,
+    completed_symbols TEXT NOT NULL,
+    card_ids TEXT NOT NULL,
+    manifest_sha256 TEXT NOT NULL,
+    created_ms INTEGER NOT NULL
+) WITHOUT ROWID"""
 
 
 def resolve_manifest_path(facade_or_state) -> Path:
     configured = getattr(facade_or_state, "publication_manifest_path", None)
     if configured is not None:
         return Path(configured)
-    return Path(getattr(facade_or_state, "state", facade_or_state)) / MANIFEST_DB_NAME
+    return Path(getattr(facade_or_state, "state", facade_or_state)) / DELIVERY_DOMAIN_DB
 
 
 def canonical_expected_symbols(universe) -> tuple[str, ...]:
@@ -41,6 +64,16 @@ class PublicationManifestStore:
 
     def __init__(self, path: str | Path):
         self.path = Path(path).absolute()
+        self._is_domain_db = self.path.name == DELIVERY_DOMAIN_DB
+        self._legacy_path = self.path.with_name(MANIFEST_DB_NAME)
+
+    def _read_candidates(self) -> tuple[tuple[Path, int, int], ...]:
+        if self._is_domain_db:
+            return (
+                (self.path, DELIVERY_DOMAIN_APP_ID, DELIVERY_DOMAIN_USER_VERSION),
+                (self._legacy_path, MANIFEST_APP_ID, MANIFEST_SCHEMA_VERSION),
+            )
+        return ((self.path, MANIFEST_APP_ID, MANIFEST_SCHEMA_VERSION),)
 
     @staticmethod
     def _manifest(*, source_publication_sha256, source_scan_id, bar_cutoff_venue_ms,
@@ -91,29 +124,32 @@ class PublicationManifestStore:
         )
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with open_rw_sqlite(self.path, mode="rwc", timeout=1.0, begin=True) as db:
-                identity = db.execute("PRAGMA application_id").fetchone()[0]
-                version = db.execute("PRAGMA user_version").fetchone()[0]
-                if identity == 0:
-                    if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
-                        raise PublicationManifestError("PUBLICATION_MANIFEST_SCHEMA_CONFLICT")
-                    db.execute("PRAGMA application_id=0x5141504D")
-                    db.execute(f"PRAGMA user_version={MANIFEST_SCHEMA_VERSION}")
-                elif identity != MANIFEST_APP_ID or version != MANIFEST_SCHEMA_VERSION:
-                    raise PublicationManifestError("PUBLICATION_MANIFEST_SCHEMA_UNSUPPORTED")
-                db.execute("""CREATE TABLE IF NOT EXISTS publication_manifests_v1 (
-                    generation_id TEXT PRIMARY KEY,
-                    status TEXT NOT NULL CHECK(status IN ('INCOMPLETE','READY')),
-                    source_publication_sha256 TEXT NOT NULL,
-                    source_scan_id INTEGER NOT NULL,
-                    bar_cutoff_venue_ms INTEGER NOT NULL,
-                    source_published_venue_ms INTEGER NOT NULL,
-                    expected_symbols TEXT NOT NULL,
-                    completed_symbols TEXT NOT NULL,
-                    card_ids TEXT NOT NULL,
-                    manifest_sha256 TEXT NOT NULL,
-                    created_ms INTEGER NOT NULL
-                ) WITHOUT ROWID""")
+            if self._is_domain_db:
+                secure_database(self.path)
+            with open_rw_sqlite(
+                self.path,
+                mode="rw" if self._is_domain_db else "rwc",
+                timeout=1.0,
+                begin=True,
+            ) as db:
+                if self._is_domain_db:
+                    ensure_delivery_domain_core(
+                        db,
+                        extra_ddl=(MANIFEST_TABLE_DDL,),
+                        error_cls=PublicationManifestError,
+                        error_code="PUBLICATION_MANIFEST_SCHEMA_UNSUPPORTED",
+                    )
+                else:
+                    identity = db.execute("PRAGMA application_id").fetchone()[0]
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
+                    if identity == 0:
+                        if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+                            raise PublicationManifestError("PUBLICATION_MANIFEST_SCHEMA_CONFLICT")
+                        db.execute(f"PRAGMA application_id={MANIFEST_APP_ID}")
+                        db.execute(f"PRAGMA user_version={MANIFEST_SCHEMA_VERSION}")
+                    elif identity != MANIFEST_APP_ID or version != MANIFEST_SCHEMA_VERSION:
+                        raise PublicationManifestError("PUBLICATION_MANIFEST_SCHEMA_UNSUPPORTED")
+                    db.execute(MANIFEST_TABLE_DDL)
                 db.execute("""INSERT INTO publication_manifests_v1(
                     generation_id,status,source_publication_sha256,source_scan_id,
                     bar_cutoff_venue_ms,source_published_venue_ms,expected_symbols,
@@ -160,49 +196,59 @@ class PublicationManifestStore:
                             card_ids={card["symbol"]: card["card_id"] for card in cards})
 
     def read_ready(self, generation_id: str):
-        if type(generation_id) is not str or not _SHA256.fullmatch(generation_id) or not self.path.is_file():
+        if type(generation_id) is not str or not _SHA256.fullmatch(generation_id):
             return None
-        try:
-            with open_readonly_sqlite(self.path, timeout=0.25, row_factory=sqlite3.Row,
-                                      app_id=MANIFEST_APP_ID, user_version=MANIFEST_SCHEMA_VERSION) as db:
-                row = db.execute("SELECT * FROM publication_manifests_v1 WHERE generation_id=? AND status='READY'",
-                                 (generation_id,)).fetchone()
-                if row is None:
-                    return None
-                expected = json.loads(row["expected_symbols"])
-                completed = json.loads(row["completed_symbols"])
-                body = {
-                    "schema": "QUANT_RADAR_PUBLICATION_MANIFEST_V1",
-                    "generation_id": row["generation_id"], "status": row["status"],
-                    "source_publication_sha256": row["source_publication_sha256"],
-                    "source_scan_id": row["source_scan_id"],
-                    "bar_cutoff_venue_ms": row["bar_cutoff_venue_ms"],
-                    "source_published_venue_ms": row["source_published_venue_ms"],
-                    "expected_symbols": expected, "completed_symbols": completed,
-                    "card_ids": json.loads(row["card_ids"]),
-                }
-                if (expected != completed or set(body["card_ids"]) != set(expected)
-                        or any(type(cid) is not str or not _SHA256.fullmatch(cid) for cid in body["card_ids"].values())
-                        or sha256(encode(body).encode("utf-8")).hexdigest() != row["manifest_sha256"]):
-                    return None
-                return body | {"manifest_sha256": row["manifest_sha256"]}
-        except (OSError, sqlite3.Error, ValueError, TypeError):
-            return None
+        for db_path, expected_app, expected_ver in self._read_candidates():
+            if not db_path.is_file():
+                continue
+            try:
+                with open_readonly_sqlite(db_path, timeout=0.25, row_factory=sqlite3.Row,
+                                          app_id=expected_app, user_version=expected_ver) as db:
+                    if not sqlite_table_exists(db, "publication_manifests_v1"):
+                        continue
+                    row = db.execute("SELECT * FROM publication_manifests_v1 WHERE generation_id=? AND status='READY'",
+                                     (generation_id,)).fetchone()
+                    if row is None:
+                        return None
+                    expected = json.loads(row["expected_symbols"])
+                    completed = json.loads(row["completed_symbols"])
+                    body = {
+                        "schema": "QUANT_RADAR_PUBLICATION_MANIFEST_V1",
+                        "generation_id": row["generation_id"], "status": row["status"],
+                        "source_publication_sha256": row["source_publication_sha256"],
+                        "source_scan_id": row["source_scan_id"],
+                        "bar_cutoff_venue_ms": row["bar_cutoff_venue_ms"],
+                        "source_published_venue_ms": row["source_published_venue_ms"],
+                        "expected_symbols": expected, "completed_symbols": completed,
+                        "card_ids": json.loads(row["card_ids"]),
+                    }
+                    if (expected != completed or set(body["card_ids"]) != set(expected)
+                            or any(type(cid) is not str or not _SHA256.fullmatch(cid) for cid in body["card_ids"].values())
+                            or sha256(encode(body).encode("utf-8")).hexdigest() != row["manifest_sha256"]):
+                        return None
+                    return body | {"manifest_sha256": row["manifest_sha256"]}
+            except (OSError, sqlite3.Error, ValueError, TypeError):
+                return None
+        return None
 
     def latest_ready(self):
         """Read the newest committed complete generation, never an in-progress one."""
-        if not self.path.is_file():
-            return None
-        try:
-            with open_readonly_sqlite(self.path, timeout=0.25, app_id=MANIFEST_APP_ID,
-                                      user_version=MANIFEST_SCHEMA_VERSION) as db:
-                rows = db.execute(
-                    "SELECT generation_id,source_published_venue_ms,source_scan_id "
-                    "FROM publication_manifests_v1 WHERE status='READY' "
-                    "ORDER BY source_published_venue_ms DESC,source_scan_id DESC LIMIT 2"
-                ).fetchall()
-            if not rows or (len(rows) > 1 and rows[0][1:] == rows[1][1:]):
+        for db_path, expected_app, expected_ver in self._read_candidates():
+            if not db_path.is_file():
+                continue
+            try:
+                with open_readonly_sqlite(db_path, timeout=0.25, app_id=expected_app,
+                                          user_version=expected_ver) as db:
+                    if not sqlite_table_exists(db, "publication_manifests_v1"):
+                        continue
+                    rows = db.execute(
+                        "SELECT generation_id,source_published_venue_ms,source_scan_id "
+                        "FROM publication_manifests_v1 WHERE status='READY' "
+                        "ORDER BY source_published_venue_ms DESC,source_scan_id DESC LIMIT 2"
+                    ).fetchall()
+                if not rows or (len(rows) > 1 and rows[0][1:] == rows[1][1:]):
+                    return None
+                return self.read_ready(rows[0][0])
+            except (OSError, sqlite3.Error, ValueError):
                 return None
-            return self.read_ready(rows[0][0])
-        except (OSError, sqlite3.Error, ValueError):
-            return None
+        return None

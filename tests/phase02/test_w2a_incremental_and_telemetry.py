@@ -192,7 +192,7 @@ def test_scorecard_pre_filter_capture_and_completion(field_fixture, monkeypatch)
     monkeypatch.setattr(dispatch, "validate_approval", lambda **_: approved)
     monkeypatch.setattr(dispatch, "_deliver_alerts", lambda *_args, **_kwargs: [])
     root = cli.private_state(path.parent)
-    bus = EventBus(root / "candidate_events.sqlite", EventBusPolicy.parse({"enabled": True}))
+    bus = EventBus(root / "radar_ops.sqlite", EventBusPolicy.parse({"enabled": True}))
     previous = setup_event(TICK - 300_000)
     assert bus.publish((previous,), now_ms=TICK - 270_000) == {previous.event_id: "ENQUEUED"}
     current = setup_event(TICK)
@@ -240,7 +240,7 @@ def test_scorecard_pre_filter_capture_and_completion(field_fixture, monkeypatch)
         assert db.execute(f"SELECT realized_net_pnl_usdt FROM {TRADES}").fetchone() == ("-5",)
         with pytest.raises(sqlite3.IntegrityError, match="IMMUTABLE_SIGNAL"):
             db.execute(f"UPDATE {SIGNALS} SET entry_price='200'")
-    telemetry_path = path.with_name("runtime_telemetry.sqlite")
+    telemetry_path = path.with_name("radar_ops.sqlite")
     with sqlite3.connect(telemetry_path) as db:
         assert db.execute("SELECT requests_used,weight_used,event_bus_depth,llm_calls_used FROM runtime_cycles"
                           ).fetchone() == (39, 57, 1, 0)

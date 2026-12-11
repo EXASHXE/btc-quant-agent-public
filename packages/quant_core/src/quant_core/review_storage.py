@@ -13,10 +13,31 @@ from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
 
 
 @contextmanager
-def review_db(path: Path, app_id: int, *, schema=()):
-    """An empty schema opens an existing store read-only."""
+def review_db(
+    path: Path,
+    app_id: int,
+    *,
+    schema=(),
+    accepted_app_ids=None,
+    user_version: int | None = None,
+    db: sqlite3.Connection | None = None,
+):
+    """An empty schema opens an existing store read-only.
+
+    When ``db`` is supplied, executes inside the caller's active transaction on the
+    same consolidated domain database without opening a nested connection.
+    """
+    if db is not None:
+        for statement in schema:
+            db.execute(statement)
+        yield db
+        return
+
     path = Path(path).absolute()
     write = bool(schema)
+    allowed_ids = {int(app_id)}
+    if accepted_app_ids is not None:
+        allowed_ids.update(int(item) for item in accepted_app_ids)
 
     def check_files(parent):
         for suffix in ("", "-journal", "-wal", "-shm"):
@@ -61,13 +82,18 @@ def review_db(path: Path, app_id: int, *, schema=()):
                 error_cls=SourceBlocked,
                 error_code="REVIEW_STORE_JOURNAL",
             )
-        with ctx as db:
-            identity = db.execute("PRAGMA application_id").fetchone()[0]
-            if write and identity == 0 and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+        with ctx as conn:
+            identity = conn.execute("PRAGMA application_id").fetchone()[0]
+            if write and identity == 0 and not conn.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
                 for statement in schema:
-                    db.execute(statement)
-                db.execute(f"PRAGMA application_id={app_id}")
+                    conn.execute(statement)
+                conn.execute(f"PRAGMA application_id={int(app_id)}")
+                if user_version is not None:
+                    conn.execute(f"PRAGMA user_version={int(user_version)}")
             else:
-                require(identity == app_id, "REVIEW_STORE_IDENTITY")
-            yield db
+                require(identity in allowed_ids, "REVIEW_STORE_IDENTITY")
+                if write and accepted_app_ids is not None:
+                    for statement in schema:
+                        conn.execute(statement)
+            yield conn
             check_files(parent)

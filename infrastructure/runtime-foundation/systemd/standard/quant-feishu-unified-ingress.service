@@ -27,4 +27,4 @@ IPAddressAllow=127.0.0.1/32
 BindReadOnlyPaths=/root/.hermes/state.db /root/.hermes/state.db-wal /root/.hermes/state.db-shm
 ReadWritePaths=/var/lib/quant/workspace
 ReadOnlyPaths=/var/lib/quant/operator /var/lib/quant/radar
-InaccessiblePaths=/etc/quant/credentials /var/lib/quant/operator/config.json /var/lib/quant/operator/manual_trade_journal.sqlite /var/lib/quant/radar/account_context.sqlite /var/lib/quant/radar/opportunity_watchlist.sqlite /var/lib/quant/radar/analysis.sqlite
+InaccessiblePaths=/etc/quant/credentials /var/lib/quant/operator/config.json /var/lib/quant/operator/manual_trade_journal.sqlite /var/lib/quant/radar/account_context.sqlite -/var/lib/quant/radar/opportunity_watchlist.sqlite -/var/lib/quant/radar/analysis.sqlite

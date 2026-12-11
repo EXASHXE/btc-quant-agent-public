@@ -8,6 +8,12 @@ from time import monotonic
 from quant_core.model import digest
 from quant_core.review_storage import review_db
 from quant_transport.routes import DAILY_USE_SYMBOLS
+from quant_transport.sqlite_util import (
+    WORKSPACE_DOMAIN_APP_ID,
+    WORKSPACE_DOMAIN_DB,
+    WORKSPACE_DOMAIN_USER_VERSION,
+    sqlite_table_exists,
+)
 
 from .advisory_types import (
     PROVIDER_USAGE_MINIMUMS,
@@ -20,12 +26,13 @@ from .advisory_v3 import validate_advisory_result
 from .hermes_adapter import FeishuOrigin
 
 APP_ID = 0x51433541
+_ACCEPTED_APP_IDS = (APP_ID, WORKSPACE_DOMAIN_APP_ID)
 LEGACY_SCHEMA = (
-    """CREATE TABLE reviews (
+    """CREATE TABLE IF NOT EXISTS reviews (
         request_id TEXT PRIMARY KEY, started_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL,
         state TEXT NOT NULL, result TEXT
     ) WITHOUT ROWID""",
-    "CREATE INDEX reviews_time ON reviews(started_ms)",
+    "CREATE INDEX IF NOT EXISTS reviews_time ON reviews(started_ms)",
 )
 WORKSPACE_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS workspace_reviews_v1 (
@@ -183,8 +190,20 @@ class ReviewLedger:
     def __init__(self, path, clock_ms, policy):
         self.path, self.clock_ms, self.policy = path, clock_ms, policy
 
+    def _is_domain(self) -> bool:
+        return self.path.name == WORKSPACE_DOMAIN_DB
+
     def _write(self):
-        return review_db(self.path, APP_ID, schema=LEGACY_SCHEMA + WORKSPACE_SCHEMA)
+        return review_db(
+            self.path,
+            WORKSPACE_DOMAIN_APP_ID if self._is_domain() else APP_ID,
+            schema=LEGACY_SCHEMA + WORKSPACE_SCHEMA,
+            accepted_app_ids=_ACCEPTED_APP_IDS,
+            user_version=WORKSPACE_DOMAIN_USER_VERSION if self._is_domain() else None,
+        )
+
+    def _read_db(self):
+        return review_db(self.path, APP_ID, accepted_app_ids=_ACCEPTED_APP_IDS)
 
     @staticmethod
     def _read(db, request_id):
@@ -203,7 +222,7 @@ class ReviewLedger:
     def auto_watermark(self):
         if not self.path.exists():
             return None
-        with review_db(self.path, APP_ID) as db:
+        with self._read_db() as db:
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='advisory_v3_auto_watermark_v1'").fetchone():
                 return None
             row = db.execute("SELECT * FROM advisory_v3_auto_watermark_v1 WHERE singleton=1").fetchone()
@@ -385,7 +404,7 @@ class ReviewLedger:
         if not self.path.exists():
             return None
         now = self.clock_ms()
-        with review_db(self.path, APP_ID) as db:
+        with self._read_db() as db:
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='workspace_reviews_v1'").fetchone():
                 return None
             candidates = []
@@ -556,7 +575,7 @@ class ReviewLedger:
                        (state, state, row["request_id"]))
 
     def has_work(self):
-        with review_db(self.path, APP_ID) as db:
+        with self._read_db() as db:
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='workspace_reviews_v1'").fetchone():
                 return False
             now = self.clock_ms()
@@ -636,7 +655,7 @@ class ReviewLedger:
         initial = callback and value["revision"] == 1
         if not self.path.exists():
             return initial
-        with review_db(self.path, APP_ID) as db:
+        with self._read_db() as db:
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='summary_advisory_anchor_v3'").fetchone():
                 return initial
             row = self._summary_row(db, origin)
@@ -716,7 +735,9 @@ class ReviewLedger:
 
     def outcome(self, request_id):
         """Local non-sensitive projection of independently recorded phases."""
-        with review_db(self.path, APP_ID) as db:
+        with self._read_db() as db:
+            if not sqlite_table_exists(db, "workspace_reviews_v1"):
+                return None
             row = self._read(db, request_id)
             if row is None:
                 return None
@@ -732,7 +753,7 @@ class ReviewLedger:
     def verified_candidates(self, card_ids, *, origin):
         if not self.path.exists():
             return ()
-        with review_db(self.path, APP_ID) as db:
+        with self._read_db() as db:
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='workspace_reviews_v1'").fetchone():
                 return ()
             rows = db.execute("""SELECT origin, action, result FROM workspace_reviews_v1
@@ -749,7 +770,9 @@ class ReviewLedger:
             return tuple(results)
 
     def reconciliation_origin(self, key):
-        with review_db(self.path, APP_ID) as db:
+        with self._read_db() as db:
+            if not sqlite_table_exists(db, "workspace_reviews_v1"):
+                return None
             row = db.execute("SELECT origin FROM workspace_reviews_v1 WHERE update_key=?",
                              (json.dumps(asdict(key)),)).fetchone()
         return decode_review_origin(json.loads(row["origin"])) if row else None

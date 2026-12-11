@@ -26,7 +26,15 @@ from quant_core.position_guardian import (
     PositionStatusV1,
 )
 from quant_transport.budget import secure_database
-from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
+from quant_transport.sqlite_util import (
+    WORKSPACE_DOMAIN_APP_ID,
+    WORKSPACE_DOMAIN_DB,
+    WORKSPACE_DOMAIN_USER_VERSION,
+    ensure_domain_schema,
+    open_readonly_sqlite,
+    open_rw_sqlite,
+    sqlite_table_exists,
+)
 
 from ._primitives import (
     BridgeError,
@@ -76,7 +84,7 @@ _FORBIDDEN_PII_PATTERNS = (
 )
 
 INCIDENTS_SCHEMA_V1 = (
-    """CREATE TABLE guardian_incidents (
+    """CREATE TABLE IF NOT EXISTS guardian_incidents (
         incident_id TEXT PRIMARY KEY,
         fingerprint TEXT NOT NULL,
         episode_seq INTEGER NOT NULL CHECK(episode_seq >= 1),
@@ -106,9 +114,9 @@ INCIDENTS_SCHEMA_V1 = (
         reopened_from_incident_id TEXT,
         UNIQUE(fingerprint, episode_seq)
     ) WITHOUT ROWID""",
-    "CREATE INDEX guardian_incidents_fp_seq ON guardian_incidents(fingerprint, episode_seq DESC)",
-    "CREATE INDEX guardian_incidents_state ON guardian_incidents(state, last_seen_ms DESC)",
-    """CREATE TABLE guardian_incident_notifications (
+    "CREATE INDEX IF NOT EXISTS guardian_incidents_fp_seq ON guardian_incidents(fingerprint, episode_seq DESC)",
+    "CREATE INDEX IF NOT EXISTS guardian_incidents_state ON guardian_incidents(state, last_seen_ms DESC)",
+    """CREATE TABLE IF NOT EXISTS guardian_incident_notifications (
         seq INTEGER PRIMARY KEY,
         notification_key TEXT NOT NULL,
         incident_id TEXT NOT NULL REFERENCES guardian_incidents(incident_id),
@@ -123,7 +131,13 @@ INCIDENTS_SCHEMA_V1 = (
         UNIQUE(notification_key, state),
         CHECK ((state = 'PROVIDER_ACK') = (message_id IS NOT NULL))
     )""",
-    "CREATE INDEX guardian_notifications_incident ON guardian_incident_notifications(incident_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS guardian_notifications_incident ON guardian_incident_notifications(incident_id, seq DESC)",
+)
+INCIDENTS_TRIGGERS_V1 = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS no_{op.lower()}_guardian_notifications "
+    f"BEFORE {op} ON guardian_incident_notifications "
+    "BEGIN SELECT RAISE(ABORT,'GUARDIAN_NOTIFICATIONS_APPEND_ONLY'); END"
+    for op in ("UPDATE", "DELETE")
 )
 
 
@@ -392,25 +406,31 @@ class GuardianIncidentLedger:
         target = Path(state_or_path).absolute()
         self.path = target if target.suffix == ".sqlite" else target / GUARDIAN_INCIDENTS_DB
         self.policy = GuardianIncidentPolicy() if policy is None else policy
+        self._is_domain = self.path.name == WORKSPACE_DOMAIN_DB
         secure_database(self.path)
         with self._connect(write=True) as db:
-            app_id = db.execute("PRAGMA application_id").fetchone()[0]
-            if app_id == 0:
-                if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
-                    raise BridgeError("GUARDIAN_LEDGER_WRONG_SCHEMA")
-                for stmt in INCIDENTS_SCHEMA_V1:
-                    db.execute(stmt)
-                for op in ("UPDATE", "DELETE"):
-                    db.execute(
-                        f"CREATE TRIGGER no_{op.lower()}_guardian_notifications "
-                        f"BEFORE {op} ON guardian_incident_notifications "
-                        "BEGIN SELECT RAISE(ABORT,'GUARDIAN_NOTIFICATIONS_APPEND_ONLY'); END"
-                    )
-                db.execute(f"PRAGMA application_id={GUARDIAN_INCIDENTS_APP_ID}")
-                db.execute(f"PRAGMA user_version={GUARDIAN_INCIDENTS_USER_VERSION}")
-            elif (app_id != GUARDIAN_INCIDENTS_APP_ID
-                  or db.execute("PRAGMA user_version").fetchone()[0] != GUARDIAN_INCIDENTS_USER_VERSION):
-                raise BridgeError("GUARDIAN_LEDGER_WRONG_SCHEMA")
+            if self._is_domain:
+                ensure_domain_schema(
+                    db,
+                    primary_app_id=WORKSPACE_DOMAIN_APP_ID,
+                    accepted_app_ids=(WORKSPACE_DOMAIN_APP_ID,),
+                    primary_user_version=WORKSPACE_DOMAIN_USER_VERSION,
+                    accepted_user_versions=(WORKSPACE_DOMAIN_USER_VERSION,),
+                    ddl=INCIDENTS_SCHEMA_V1 + INCIDENTS_TRIGGERS_V1,
+                    error_cls=BridgeError,
+                    error_code="GUARDIAN_LEDGER_WRONG_SCHEMA",
+                )
+            else:
+                ensure_domain_schema(
+                    db,
+                    primary_app_id=GUARDIAN_INCIDENTS_APP_ID,
+                    accepted_app_ids=(GUARDIAN_INCIDENTS_APP_ID, WORKSPACE_DOMAIN_APP_ID),
+                    primary_user_version=GUARDIAN_INCIDENTS_USER_VERSION,
+                    accepted_user_versions=(GUARDIAN_INCIDENTS_USER_VERSION,),
+                    ddl=INCIDENTS_SCHEMA_V1 + INCIDENTS_TRIGGERS_V1,
+                    error_cls=BridgeError,
+                    error_code="GUARDIAN_LEDGER_WRONG_SCHEMA",
+                )
 
     @contextmanager
     def _connect(self, *, write: bool = False):
@@ -418,7 +438,15 @@ class GuardianIncidentLedger:
             with open_rw_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True, begin=True) as db:
                 yield db
         else:
-            with open_readonly_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True) as db:
+            with open_readonly_sqlite(
+                self.path,
+                row_factory=sqlite3.Row,
+                foreign_keys=True,
+                app_id=(GUARDIAN_INCIDENTS_APP_ID, WORKSPACE_DOMAIN_APP_ID),
+                user_version=GUARDIAN_INCIDENTS_USER_VERSION,
+                error_cls=BridgeError,
+                error_code="GUARDIAN_LEDGER_WRONG_SCHEMA",
+            ) as db:
                 yield db
 
     def _is_materially_worse(self, prior: sqlite3.Row, obs: IncidentObservation) -> bool:
@@ -670,6 +698,8 @@ class GuardianIncidentLedger:
 
     def notification_state(self, notification_key: str) -> str:
         with self._connect() as db:
+            if not sqlite_table_exists(db, "guardian_incident_notifications"):
+                return "NOT_SENT"
             row = db.execute(
                 "SELECT state FROM guardian_incident_notifications WHERE notification_key=? ORDER BY seq DESC LIMIT 1",
                 (notification_key,),
@@ -832,6 +862,8 @@ class GuardianIncidentLedger:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(limit)
         with self._connect() as db:
+            if not sqlite_table_exists(db, "guardian_incidents"):
+                return ()
             rows = db.execute(
                 f"SELECT * FROM guardian_incidents {where} ORDER BY last_seen_ms DESC, incident_id LIMIT ?",
                 tuple(params),
@@ -840,11 +872,15 @@ class GuardianIncidentLedger:
 
     def get_incident(self, incident_id: str) -> GuardianIncidentRecord | None:
         with self._connect() as db:
+            if not sqlite_table_exists(db, "guardian_incidents"):
+                return None
             row = db.execute("SELECT * FROM guardian_incidents WHERE incident_id=?", (incident_id,)).fetchone()
             return _row_to_record(row) if row is not None else None
 
     def incident_notifications(self, incident_id: str, *, limit: int = 10) -> tuple[dict, ...]:
         with self._connect() as db:
+            if not sqlite_table_exists(db, "guardian_incident_notifications"):
+                return ()
             rows = db.execute(
                 """SELECT notification_key, trigger_reason, delivery_label, bypass_llm, state, time_ms, message_id
                    FROM guardian_incident_notifications WHERE incident_id=? ORDER BY seq DESC LIMIT ?""",

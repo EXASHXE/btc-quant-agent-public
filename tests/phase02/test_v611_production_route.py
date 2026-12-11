@@ -212,7 +212,7 @@ def test_v3_enabled_route_assembles_without_provider_call(private_state, interac
     def serve(socket, router, *, workspace_tick):
         cl = router._gateways["production"].client05
         assert cl.v3_backend is not None and cl.candidate_backend is None and cl.market_backend is None
-        assert cl.ledger == workspace / "client05_reviews_v3.sqlite"
+        assert cl.ledger == workspace / "workspace_state.sqlite"
         assert cl.policy.daily_call_cap == 4
         assert cl.policy.symbol_cooldown_seconds == 900
         assert cl.v3_auto_config["enabled"] is auto_enabled

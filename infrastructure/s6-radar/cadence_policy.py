@@ -3,11 +3,18 @@
 from collections import Counter
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 
 from quant_core.plan_manifest import CANARY, NominalPlanManifestV1, plan_a
 from quant_transport.budget import secure_database
 from quant_transport.routes import DAILY_REQUEST_LIMIT, DAILY_WEIGHT_LIMIT, FAMILIES, SYMBOLS
-from quant_transport.sqlite_util import open_rw_sqlite
+from quant_transport.sqlite_util import (
+    RADAR_OPS_DOMAIN_APP_ID,
+    RADAR_OPS_DOMAIN_DB,
+    RADAR_OPS_DOMAIN_USER_VERSION,
+    ensure_domain_schema,
+    open_rw_sqlite,
+)
 
 __all__ = ['CANARY', 'plan_a']
 
@@ -57,36 +64,55 @@ def plan_cost(cutoff_ms: int, assumed_funding: int, symbols=SYMBOLS) -> dict:
             "families": dict(families)}
 
 
+_TICK_LEDGER_DDL = (
+    (
+        "CREATE TABLE IF NOT EXISTS ticks (tick INTEGER PRIMARY KEY, day TEXT NOT NULL, "
+        "state TEXT NOT NULL, cycles INTEGER NOT NULL, requests INTEGER NOT NULL, weight INTEGER NOT NULL)"
+    ),
+    "CREATE INDEX IF NOT EXISTS ticks_day ON ticks (day)",
+    "CREATE TABLE IF NOT EXISTS field_claims (approval_id TEXT PRIMARY KEY, tick INTEGER NOT NULL)",
+    (
+        "CREATE TABLE IF NOT EXISTS alert_attempts (id INTEGER PRIMARY KEY, destination TEXT NOT NULL,"
+        "card_id TEXT NOT NULL, card_digest TEXT NOT NULL, state TEXT NOT NULL, render TEXT,"
+        "UNIQUE(destination,card_id,card_digest))"
+    ),
+    (
+        "CREATE TABLE IF NOT EXISTS alert_events (destination TEXT NOT NULL, event_id TEXT NOT NULL,"
+        "attempt INTEGER NOT NULL, PRIMARY KEY(destination,event_id))"
+    ),
+)
+
+
 class TickLedger:
     """Reserve before invoking the scanner. Interrupted/unknown effects consume the slot."""
 
     def __init__(self, path):
-        secure_database(path)
-        self.path = path
+        self.path = Path(path).absolute()
+        secure_database(self.path)
 
     @contextmanager
     def transaction(self):
         with open_rw_sqlite(self.path, begin=True) as db:
-            app = db.execute("PRAGMA application_id").fetchone()[0]
-            if app == 0 and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
-                db.execute(f"PRAGMA application_id={APP_ID}")
-                db.execute(
-                    "CREATE TABLE ticks (tick INTEGER PRIMARY KEY, day TEXT NOT NULL, "
-                    "state TEXT NOT NULL, cycles INTEGER NOT NULL, requests INTEGER NOT NULL, weight INTEGER NOT NULL)"
+            if self.path.name == RADAR_OPS_DOMAIN_DB:
+                ensure_domain_schema(
+                    db,
+                    primary_app_id=RADAR_OPS_DOMAIN_APP_ID,
+                    accepted_app_ids=(RADAR_OPS_DOMAIN_APP_ID,),
+                    primary_user_version=RADAR_OPS_DOMAIN_USER_VERSION,
+                    accepted_user_versions=(RADAR_OPS_DOMAIN_USER_VERSION,),
+                    ddl=_TICK_LEDGER_DDL,
+                    error_cls=ValueError,
+                    error_code="RADAR_TICK_LEDGER_IDENTITY",
                 )
-                db.execute("CREATE INDEX ticks_day ON ticks (day)")
-            elif app != APP_ID:
-                raise ValueError("RADAR_TICK_LEDGER_IDENTITY")
-            db.execute("CREATE TABLE IF NOT EXISTS field_claims (approval_id TEXT PRIMARY KEY, tick INTEGER NOT NULL)")
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS alert_attempts (id INTEGER PRIMARY KEY, destination TEXT NOT NULL,"
-                "card_id TEXT NOT NULL, card_digest TEXT NOT NULL, state TEXT NOT NULL, render TEXT,"
-                "UNIQUE(destination,card_id,card_digest))"
-            )
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS alert_events (destination TEXT NOT NULL, event_id TEXT NOT NULL,"
-                "attempt INTEGER NOT NULL, PRIMARY KEY(destination,event_id))"
-            )
+            else:
+                ensure_domain_schema(
+                    db,
+                    primary_app_id=APP_ID,
+                    accepted_app_ids=(APP_ID,),
+                    ddl=_TICK_LEDGER_DDL,
+                    error_cls=ValueError,
+                    error_code="RADAR_TICK_LEDGER_IDENTITY",
+                )
             yield db
 
     def reserve(self, tick, cost, limits, *, skip=None, field_id=None):

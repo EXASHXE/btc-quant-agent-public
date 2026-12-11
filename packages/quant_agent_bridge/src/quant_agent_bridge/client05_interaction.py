@@ -62,7 +62,6 @@ from .opportunity_center import (
 )
 from .opportunity_watchlist import ATTENTION_STATES
 from .outbox import (
-    SUMMARY_DELIVERY_NAME,
     CardUpdateKey,
     CardUpdateOutbox,
     SummaryDeliveryOutbox,
@@ -969,10 +968,13 @@ class Client05Interaction:
     def _active_incident_ledger(self):
         if self.incident_ledger is not None:
             return self.incident_ledger
+        from quant_transport.sqlite_util import WORKSPACE_DOMAIN_DB
+
         for base in (self.interaction.facade.state, self.ledger.parent):
-            path = base / GUARDIAN_INCIDENTS_DB
-            if path.exists():
-                return GuardianIncidentLedger(path)
+            for name in (WORKSPACE_DOMAIN_DB, GUARDIAN_INCIDENTS_DB):
+                path = base / name
+                if path.exists():
+                    return GuardianIncidentLedger(path)
         return None
 
     def _risk(self, origin, value, binder):
@@ -1179,7 +1181,7 @@ class Client05Interaction:
 
     def _summary_anchor(self, origin):
         state = self.interaction.facade.state
-        return ((state / SUMMARY_DELIVERY_NAME).exists()
+        return (SummaryDeliveryOutbox.has_storage(state)
                 and SummaryDeliveryOutbox(state, read_only=True).has_acknowledged_message(
                     receive_id=origin.chat_id, message_id=origin.message_id,
                 ))
