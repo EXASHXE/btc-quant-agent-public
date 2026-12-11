@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "infrastructure" / "feishu-relay" / "run_feishu_long_connection.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "infrastructure" / "feishu-relay" / "run_feishu_gateway.py"
 SPEC = importlib.util.spec_from_file_location("quant_feishu_dual_env_relay", SCRIPT)
 RELAY = importlib.util.module_from_spec(SPEC)
 assert SPEC and SPEC.loader
@@ -32,14 +32,14 @@ def _write_config(path: Path, *, enabled: bool, production_enabled: bool = False
 def test_disabled_runtime_exits_without_loading_credentials(tmp_path):
     config = _write_config(tmp_path / "relay.json", enabled=False)
     missing_credentials = tmp_path / "credentials-do-not-exist"
-    assert RELAY.main(["--config", str(config), "--credentials-dir", str(missing_credentials)]) == 0
+    assert RELAY.main(["--profile", "sandbox", "--transport", "ws", "--config", str(config), "--credentials-dir", str(missing_credentials)]) == 0
     assert not missing_credentials.exists()
 
 
 def test_production_environment_cannot_be_activated_by_sandbox_package(tmp_path):
     config = _write_config(tmp_path / "relay.json", enabled=True, production_enabled=True)
     missing_credentials = tmp_path / "credentials-do-not-exist"
-    assert RELAY.main(["--config", str(config), "--credentials-dir", str(missing_credentials)]) == 2
+    assert RELAY.main(["--profile", "sandbox", "--transport", "ws", "--config", str(config), "--credentials-dir", str(missing_credentials)]) == 2
     assert not missing_credentials.exists()
 
 

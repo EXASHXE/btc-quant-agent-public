@@ -1,6 +1,6 @@
 [Unit]
 Description=QUANT Feishu single-consumer long-connection callback relay (sandbox gated)
-Documentation=file:/opt/quant/current/relay/README.md
+Documentation=file:/opt/quant/current/ingress/README.md
 Wants=network-online.target
 After=network-online.target
 StartLimitIntervalSec=300
@@ -19,7 +19,7 @@ RuntimeDirectoryMode=0700
 LoadCredential=quant-feishu-app-identity:/etc/quant/feishu/feishu.json
 LoadCredential=quant-feishu-sandbox-gateway-key:/etc/quant/credentials/feishu-gateway-key
 LoadCredential=quant-feishu-sandbox-action-key:/etc/quant/credentials/feishu-action-key
-ExecStart=/opt/quant/current/venv/bin/python -I -B /opt/quant/current/relay/run_feishu_long_connection.py --config /etc/quant/feishu/sandbox/relay.json --lock /run/quant-feishu-relay/azrael.lock
+ExecStart=/opt/quant/current/venv/bin/python -B /opt/quant/current/ingress/run_feishu_gateway.py --profile sandbox --transport ws --config /etc/quant/feishu/sandbox/relay.json --lock /run/quant-feishu-relay/azrael.lock
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=20
@@ -34,7 +34,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-ReadOnlyPaths=/var/lib/quant/operator /etc/quant/feishu/sandbox /etc/quant/credentials /opt/quant/current/relay
+ReadOnlyPaths=/var/lib/quant/operator /etc/quant/feishu/sandbox /etc/quant/credentials /opt/quant/current/ingress
 ReadWritePaths=/var/lib/quant/sandbox /run/quant-feishu-relay
 MemoryMax=384M
 TasksMax=64

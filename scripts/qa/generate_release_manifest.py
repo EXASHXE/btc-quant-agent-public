@@ -38,6 +38,7 @@ HERMES = "packages/quant_agent_bridge/hermes_assets/"
 RADAR = "infrastructure/s6-radar/"
 RADAR_SCRIPTS = ("run_radar", "radar_approval", "preflight_radar", "cadence_policy", "run_guardian", "bootstrap_daily_use")
 RADAR_ASSETS = tuple(RADAR + name + ".py" for name in RADAR_SCRIPTS)
+RELAY_GATEWAY_FILES = ("run_feishu_gateway.py", "relay_common.py", "sandbox_canary.py")
 ASSETS = (
     *(HERMES + name for name in (
         "SOUL.md", "local_install.py", "local_upgrade.py", "memories/MEMORY.md", "memories/USER.md",

@@ -754,7 +754,7 @@ def _run_v2(
     release_verifier=verify_runtime_release,
 ):
     """Use the same immutable scan, transitions and exact-card sender for both modes."""
-    from quant_agent_bridge.advisory_types import EventAdvisoryPolicy
+    from quant_agent_bridge.advisory_types import EventAdvisoryPolicy, advisory_config
     from quant_agent_bridge.candidate_events import (
         delivery_selection,
         plan_scan,
@@ -933,7 +933,7 @@ def _run_v2(
         if not _capture_scorecard_and_telemetry(root, state_dir, journal, cards, scan, source, tick, now_fn, result):
             return result | {"scan": "SCORECARD_CAPTURE_FAILED"}
         event_policy = EventBusPolicy.parse(config.get("event_bus", {}))
-        advisory_policy = EventAdvisoryPolicy.parse(config.get("event_advisory", {}))
+        advisory_policy = EventAdvisoryPolicy.parse(advisory_config(config))
         events = ()
         if event_policy.enabled:
             telemetry["bus_metrics"] = (None, None, None)

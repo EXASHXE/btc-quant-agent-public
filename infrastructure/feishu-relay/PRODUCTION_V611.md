@@ -27,23 +27,17 @@ Full historical audit remains the canonical CoreJournalReader.
   enable_v6_terminal=true. The producer and production gateway must load the
   same production action credential. Use separate production gateway key.
   The producer writes the existing ACK ledgers; the gateway verifies them.
-- The production ingress requires access to live state, public context/evidence,
-  ACK ledgers and its separate workspace; the current Sandbox unit has
-  ProtectHome and AF_UNIX-only restrictions. Stage and review a scoped unit
-  migration before enabling production; keep Sandbox isolated and keep only
-  one Hermes consumer. Never expose unrelated private data or trade credentials.
+- The standard production unit runs `run_feishu_gateway.py --profile production --transport ipc`.
+  It reads the live public state and ACK ledgers and uses a separate writable workspace.
+  Keep Sandbox on its own endpoint and keep only one consumer of the production Feishu connection.
 - HistoryRefresher verifies a single genuine publication outside the callback
   deadline and atomically writes the display projection; sender and callbacks
   use only exact publication/card matches. Missing or stale data is not replaced
   by a different publication. No new venue data acquisition is performed.
-- Optional advisory config uses the existing public-only Hermes Runs adapter;
-  optional card_update binds the enabled Feishu PATCH config and its SHA-256.
-  The existing candidate workspace worker can process and PATCH a verified
-  candidate result. Market overview/inspection results are retrieved on a
-  subsequent click; app-initiated market-result PATCH is not established.
-  The optional live provider and update transports require their real runtime
-  dependencies, egress and joined ACK verification. Never treat an inline
-  callback as an application PATCH or a model success.
+- The optional `advisory_v3` config uses the public-only Hermes Runs adapter.
+  Existing `event_advisory` and `advisory` keys remain readable.
+  The production profile requires `card_update.enabled=false`.
+  Verified market overview and inspection results are retrieved on a subsequent click.
 
 ## Acceptance
 

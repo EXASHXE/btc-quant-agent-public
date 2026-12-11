@@ -20,7 +20,7 @@ if sys.flags.isolated:
 import cadence_policy
 import run_radar
 
-from quant_agent_bridge.advisory_types import FIXTURE_MODEL, EventAdvisoryPolicy
+from quant_agent_bridge.advisory_types import FIXTURE_MODEL, EventAdvisoryPolicy, advisory_config
 from quant_agent_bridge.feishu_sender import FeishuConfig
 from quant_agent_bridge.hermes_adapter import OPEN_ID
 from quant_agent_bridge.hermes_runs_client import CREDENTIAL_NAME
@@ -225,10 +225,11 @@ def bootstrap(args, *, now):
         market["budget"]["max_requests"] = requests
         rolling = market["budget"]["rolling_60s"]
         rolling["requests"] = max(rolling["requests"], requests)
-        market["event_advisory"] = market.get("event_advisory", {"enabled": False}) | {"advisory_version": "v2"}
+        market["advisory_v3"] = advisory_config(market, default={"enabled": False}) | {"advisory_version": "v2"}
+        market.pop("event_advisory", None)
         if getattr(args, "advisory_render_mode", None) is not None:
             require(args.advisory_render_mode == "UNIFIED_PREMIUM_V4", "BOOTSTRAP_ADVISORY_RENDER_MODE_INVALID")
-            market["event_advisory"]["render_mode"] = args.advisory_render_mode
+            market["advisory_v3"]["render_mode"] = args.advisory_render_mode
         requested_provider = getattr(args, "advisory_native_provider", None)
         requested_model = getattr(args, "advisory_model_requested", None)
         hermes_creds = getattr(args, "hermes_credentials_dir", None)
@@ -250,7 +251,7 @@ def bootstrap(args, *, now):
                     "BOOTSTRAP_HERMES_CREDENTIAL_PERMISSIONS",
                 )
         if hermes_creds is not None or requested_provider is not None:
-            existing_adv = market["event_advisory"]
+            existing_adv = market["advisory_v3"]
             native_provider = (
                 requested_provider
                 if requested_provider is not None
@@ -263,12 +264,12 @@ def bootstrap(args, *, now):
                 model_requested = existing_model
             else:
                 model_requested = DEFAULT_HERMES_MODEL_REQUESTED
-            market["event_advisory"]["native_provider"] = native_provider
-            market["event_advisory"]["model_requested"] = model_requested
+            market["advisory_v3"]["native_provider"] = native_provider
+            market["advisory_v3"]["model_requested"] = model_requested
         elif requested_model is not None:
-            market["event_advisory"]["model_requested"] = requested_model
+            market["advisory_v3"]["model_requested"] = requested_model
         try:
-            parsed_advisory = EventAdvisoryPolicy.parse(market["event_advisory"])
+            parsed_advisory = EventAdvisoryPolicy.parse(market["advisory_v3"])
         except ValueError:
             require(False, "BOOTSTRAP_EVENT_ADVISORY_INVALID")
         if parsed_advisory.native_provider is None and any(
@@ -412,7 +413,7 @@ def main(argv=None):
     parser.add_argument(
         "--advisory-native-provider",
         default=None,
-        help="native Hermes provider for event_advisory (defaults to gemini when --hermes-credentials-dir is set)",
+        help="native Hermes provider for advisory_v3 (defaults to gemini when --hermes-credentials-dir is set)",
     )
     parser.add_argument(
         "--advisory-model-requested",

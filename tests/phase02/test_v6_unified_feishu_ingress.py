@@ -162,7 +162,7 @@ def test_runtime_default_off_or_no_production_credentials(
     monkeypatch, tmp_path, enabled, sandbox, production, expected
 ):
     monkeypatch.syspath_prepend(str(RELAY))
-    from run_feishu_unified_ingress import main
+    from run_feishu_gateway import main
 
     envs = {"sandbox": {"enabled": sandbox}}
     if production is not None:
@@ -174,14 +174,13 @@ def test_runtime_default_off_or_no_production_credentials(
     }))
     config.chmod(0o600)
     sock = tmp_path / "no-socket"
-    assert main(["--config", str(config), "--socket", str(sock)]) == expected
+    assert main(["--profile", "production", "--transport", "ipc", "--config", str(config), "--socket", str(sock)]) == expected
     assert not sock.exists()
 
 
 def test_sandbox_wiring_signed_keys_state_and_revocation(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(RELAY))
-    import run_feishu_long_connection
-    import run_feishu_unified_ingress
+    import run_feishu_gateway
 
     config = json.loads((RELAY / "unified.example.json").read_bytes())
     config.update(enabled=True, app_id=APP)
@@ -200,16 +199,16 @@ def test_sandbox_wiring_signed_keys_state_and_revocation(tmp_path, monkeypatch):
     key_dir = tmp_path / "credentials"
     key_dir.mkdir(mode=0o700)
     calls = []
-    real_read = run_feishu_long_connection._read_credential
+    real_read = run_feishu_gateway._read_credential
 
     def read_key(directory, name):
         calls.append(name)
         return real_read(directory, name)
 
-    monkeypatch.setattr(run_feishu_long_connection, "_read_credential", read_key)
-    real_product_facade = run_feishu_long_connection.product_facade
+    monkeypatch.setattr(run_feishu_gateway, "_read_credential", read_key)
+    real_product_facade = run_feishu_gateway.product_facade
     product_facade_spy = Mock(wraps=real_product_facade)
-    monkeypatch.setattr(run_feishu_long_connection, "product_facade", product_facade_spy)
+    monkeypatch.setattr(run_feishu_gateway, "product_facade", product_facade_spy)
     for name, key in (("gateway", GATEWAY_KEY), ("action", SIGNING_KEY)):
         path = key_dir / f"quant-feishu-sandbox-{name}-key"
         path.write_bytes(key)
@@ -227,9 +226,9 @@ def test_sandbox_wiring_signed_keys_state_and_revocation(tmp_path, monkeypatch):
         config_path.write_bytes(json_bytes(config | {"enabled": False}))
         assert not gateway.client05.authorized()
 
-    monkeypatch.setattr(run_feishu_unified_ingress, "serve", serve)
-    assert run_feishu_unified_ingress.main([
-        "--config", str(config_path), "--socket", str(tmp_path / "sandbox.sock"),
+    monkeypatch.setattr(run_feishu_gateway, "serve", serve)
+    assert run_feishu_gateway.main([
+        "--profile", "sandbox", "--transport", "ipc", "--config", str(config_path), "--socket", str(tmp_path / "sandbox.sock"),
         "--credentials-dir", str(key_dir),
     ]) == 0
     assert calls == ["quant-feishu-sandbox-gateway-key", "quant-feishu-sandbox-action-key"]
@@ -239,8 +238,8 @@ def test_sandbox_wiring_signed_keys_state_and_revocation(tmp_path, monkeypatch):
     alias.symlink_to(source, target_is_directory=True)
     config["environments"]["sandbox"]["state"] = str(alias / "nested")
     config_path.write_bytes(json_bytes(config))
-    assert run_feishu_unified_ingress.main([
-        "--config", str(config_path), "--socket", str(tmp_path / "sandbox.sock"),
+    assert run_feishu_gateway.main([
+        "--profile", "sandbox", "--transport", "ipc", "--config", str(config_path), "--socket", str(tmp_path / "sandbox.sock"),
         "--credentials-dir", str(key_dir),
     ]) == 2
     assert not (source / "nested").exists()

@@ -28,8 +28,7 @@ from quant_transport.routes import DAILY_USE_SYMBOLS
 
 def production_fixture(private_state, interaction, monkeypatch):  # noqa: F811
     monkeypatch.syspath_prepend(str(RELAY))
-    import run_feishu_production_gateway as prod
-    import run_feishu_unified_ingress as runner
+    import run_feishu_gateway as runner
     view, _, _, reference, _, clock = _setup(private_state, interaction)
     (private_state / "decision.sqlite").touch()
     radar_state_path(private_state).mkdir(mode=0o700)
@@ -55,7 +54,7 @@ def production_fixture(private_state, interaction, monkeypatch):  # noqa: F811
         interaction.facade.public_history_path = kwargs["history_path"]
         return interaction.facade
 
-    monkeypatch.setattr(prod, "ProductionPublicFacade", facade_factory)
+    monkeypatch.setattr(runner, "ProductionPublicFacade", facade_factory)
     monkeypatch.setattr(interaction.facade, "market_context", interaction.market_context, raising=False)
     monkeypatch.setattr(runner, "SystemClock",
                         lambda: SimpleNamespace(sample=lambda: SimpleNamespace(wall_ms=clock[0])))
@@ -101,7 +100,7 @@ def test_production_real_route_assembly_and_ack(private_state, interaction, monk
         assert not gateway.client05.authorized()
 
     monkeypatch.setattr(runner, "serve", serve)
-    assert runner.main(["--config", str(config_path), "--socket", str(workspace / "socket"),
+    assert runner.main(["--profile", "production", "--transport", "ipc", "--config", str(config_path), "--socket", str(workspace / "socket"),
                         "--credentials-dir", str(credentials)]) == 0
 
 
@@ -124,7 +123,7 @@ def test_production_rejects_invalid_wiring(private_state, interaction, monkeypat
         env["card_update"] = {"enabled": True}
     path.write_bytes(json_bytes(cfg))
     monkeypatch.setattr(runner, "serve", lambda *a, **k: pytest.fail("invalid config admitted"))
-    assert runner.main(["--config", str(path), "--socket", str(workspace / "socket"),
+    assert runner.main(["--profile", "production", "--transport", "ipc", "--config", str(path), "--socket", str(workspace / "socket"),
                         "--credentials-dir", str(creds)]) == 2
 
 
@@ -188,16 +187,17 @@ def test_bounded_reader_rejects_synthetic(private_state, write_card):
         ProductionPublicFacade(private_state).latest_cards()
 
 
+@pytest.mark.parametrize("config_key", ["advisory", "event_advisory", "advisory_v3"])
 @pytest.mark.parametrize("auto_enabled", [False, True])
-def test_v3_enabled_route_assembles_without_provider_call(private_state, interaction, monkeypatch, auto_enabled):  # noqa: F811
+def test_v3_enabled_route_assembles_without_provider_call(private_state, interaction, monkeypatch, auto_enabled, config_key):  # noqa: F811
     from pathlib import Path
 
     from quant_agent_bridge.advisory_v3 import TIER_LIMITS
     runner, _, _, cfg, path, creds, workspace = production_fixture(private_state, interaction, monkeypatch)
-    import run_feishu_production_gateway as prod
+    import run_feishu_gateway as prod
     env = cfg["environments"]["production"]
     skill = Path(__file__).resolve().parents[2] / "packages/quant_agent_bridge/hermes_assets/skills/quant-advisory"
-    env["advisory"] = {"enabled":True,"provider":"fixture","fast_model":"local-test-fast",
+    env[config_key] = {"enabled":True,"provider":"fixture","fast_model":"local-test-fast",
                        "deep_model":"local-test-strong","v3":{"skill_directory":str(skill),"daily_call_cap":4,
                        "cooldown_seconds":900,
                        "auto":{"enabled":auto_enabled,"poll_interval_seconds":15,"periodic_enabled":True,"material_enabled":True},
@@ -219,7 +219,7 @@ def test_v3_enabled_route_assembles_without_provider_call(private_state, interac
         assert cl.v3_limits == TIER_LIMITS
         assert cl.update_transport is None
     monkeypatch.setattr(runner,"serve",serve)
-    assert runner.main(["--config",str(path),"--socket",str(workspace/"socket"),
+    assert runner.main(["--profile", "production", "--transport", "ipc", "--config",str(path),"--socket",str(workspace/"socket"),
                         "--credentials-dir",str(creds)]) == 0
     assert constructed == [("fixture",skill)]
     assert interaction.facade.public_history_path == workspace / "public_history_4h.json"

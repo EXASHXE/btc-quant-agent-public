@@ -1,7 +1,7 @@
 {
   "activation": "EXAMPLE_ONLY_NOT_A_DEPLOYABLE_CONFIG",
   "default": {
-    "advisory": {"enabled": false},
+    "advisory_v3": {"enabled": false},
     "card_update": {"enabled": false}
   },
   "owner_authorized_candidate_advisory": {

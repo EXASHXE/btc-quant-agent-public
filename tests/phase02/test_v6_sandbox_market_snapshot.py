@@ -89,7 +89,7 @@ def test_sealed_snapshot_revision_tracks_file_changes(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     monkeypatch.syspath_prepend(str(RELAY))
-    from run_feishu_long_connection import ReadOnlyMarketFacade
+    from run_feishu_gateway import ReadOnlyMarketFacade
 
     root = tmp_path / "market"
     ctx = root / "radar-v2" / "card-context"

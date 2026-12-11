@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -105,6 +106,15 @@ def verify_bundle(root):
                 raise ValueError(f"Bundle checksum drift for {name}")
     if {p.name for p in (root / "units").iterdir()} != set(UNITS):
         raise ValueError("Unexpected bundle systemd units")
+    ingress_unit = root / "units/quant-feishu-unified-ingress.service"
+    commands = [shlex.split(line.removeprefix("ExecStart=")) for line in ingress_unit.read_text().splitlines()
+                if line.startswith("ExecStart=")]
+    if len(commands) != 1:
+        raise ValueError("Unexpected Feishu gateway command")
+    _, _, script, *_ = commands[0]
+    entrypoint = Path(script).relative_to(APP / "current")
+    if ("app" / entrypoint).as_posix() not in files:
+        raise ValueError("Feishu gateway command has no matching bundle asset")
 
 
 def prepare(name):

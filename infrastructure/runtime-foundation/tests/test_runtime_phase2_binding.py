@@ -57,7 +57,7 @@ def test_production_gateway_resolves_paths_from_runtime_paths(tmp_path: Path) ->
     relay_dir = str(repo_root / "infrastructure/feishu-relay")
     if relay_dir not in sys.path:
         sys.path.insert(0, relay_dir)
-    from run_feishu_production_gateway import build_production_gateway
+    from run_feishu_gateway import build_production_gateway
 
     from quant_transport.clock import SystemClock
 
@@ -159,7 +159,7 @@ def test_single_head_bundle_build_and_verification(tmp_path, monkeypatch):
         paths = [builder.PLUGIN, "scripts/qa/generate_release_manifest.py"]
         paths.extend(f"{builder.S6}/{name}.py" for name in builder.RADAR_SCRIPTS)
         paths.extend(f"{builder.APP}/systemd/standard/{name}" for name in quantctl.UNITS)
-        paths.extend(f"{builder.RELAY}/{name}" for name in ("run_feishu_unified_ingress.py", "sandbox_canary.py"))
+        paths.extend(f"{builder.RELAY}/{name}" for name in ("run_feishu_gateway.py", "relay_common.py", "sandbox_canary.py"))
         for name in builder.PACKAGES:
             root = repo / "packages" / name
             paths.append((root / "pyproject.toml").relative_to(repo).as_posix())

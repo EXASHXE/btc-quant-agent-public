@@ -98,7 +98,7 @@ def test_bootstrap_generates_both_universes_and_passes_preflight(host, monkeypat
         ca = Path(approval["ca_path"])
 
         assert market["symbols"] == list(symbols) and market["budget"]["max_requests"] == count
-        assert market["event_advisory"]["advisory_version"] == "v2"
+        assert market["advisory_v3"]["advisory_version"] == "v2"
         assert "s9" not in market
         assert guardian["layer2"] == ingress["layer2"] == market["layer2"]
         assert guardian["state"] == ingress["radar_state"] == str(radar)
@@ -175,7 +175,7 @@ def test_bootstrap_opt_in_advisory_render_mode_and_hermes_cred_perms(host, tmp_p
     # Default omits render_mode (DUAL_CARD default preserved).
     assert bootstrap.main(args) == 0
     default_market = json.loads((operator / "config.json").read_bytes())
-    assert "render_mode" not in default_market["event_advisory"]
+    assert "render_mode" not in default_market["advisory_v3"]
 
     cred_dir = tmp_path / "hermes-creds"
     cred_dir.mkdir(mode=0o700)
@@ -188,8 +188,8 @@ def test_bootstrap_opt_in_advisory_render_mode_and_hermes_cred_perms(host, tmp_p
         "--hermes-credentials-dir", str(cred_dir),
     ]) == 0
     unified_market = json.loads((operator / "config.json").read_bytes())
-    assert unified_market["event_advisory"]["render_mode"] == "UNIFIED_PREMIUM_V4"
-    assert unified_market["event_advisory"]["advisory_version"] == "v2"
+    assert unified_market["advisory_v3"]["render_mode"] == "UNIFIED_PREMIUM_V4"
+    assert unified_market["advisory_v3"]["advisory_version"] == "v2"
     preflight = load_infra(monkeypatch, "preflight_radar")
     report = preflight._check_personal_config(operator, "S3_PLAN_A", expected_uid=0)
     assert report["status"] == "PASS", report["errors"]

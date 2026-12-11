@@ -43,6 +43,7 @@ def build(bundle, engineering, builder):
         sys.path.insert(0, str(source / "scripts/qa"))
         try:
             from generate_release_manifest import (
+                RELAY_GATEWAY_FILES,
                 canonical_json,
                 single_head_manifest,
                 verify_wheel,
@@ -78,7 +79,10 @@ def build(bundle, engineering, builder):
         app = bundle / "app"
         installed_radar = app / "radar"
         installed_radar.mkdir(parents=True)
-        shutil.copytree(source / RELAY, app / "ingress")
+        relay = source / RELAY
+        if any(not (relay / name).is_file() for name in RELAY_GATEWAY_FILES):
+            raise ValueError("Incomplete Feishu gateway source assets")
+        shutil.copytree(relay, app / "ingress")
         for name, root in package_roots.items():
             if name != "quant_research":
                 shutil.copytree(root / "src" / name, app / "ingress" / name)

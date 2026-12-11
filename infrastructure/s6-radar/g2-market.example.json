@@ -9,6 +9,6 @@
   },
   "budget": {"max_requests": 63, "max_weight": 240, "rolling_60s": {"requests": 80, "weight": 600}, "headroom_weight": 20},
   "event_bus": {"enabled": false},
-  "event_advisory": {"enabled": false, "advisory_version": "v2"},
+  "advisory_v3": {"enabled": false, "advisory_version": "v2"},
   "layer2": {"enabled": false}
 }

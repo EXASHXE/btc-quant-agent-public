@@ -528,7 +528,7 @@ def _seed_layer2_cache(
 def test_feishu_ingress_real_wiring_risk_provider_and_no_network(private_state, pki, monkeypatch):  # noqa: F811
     relay = Path(__file__).resolve().parents[2] / "infrastructure/feishu-relay"
     monkeypatch.syspath_prepend(str(relay))
-    import run_feishu_unified_ingress as receiver
+    import run_feishu_gateway as receiver
 
     monkeypatch.delenv("QUANT_RUNTIME_CONFIG", raising=False)
     ca, leaves = pki
@@ -621,7 +621,7 @@ def test_feishu_ingress_real_wiring_risk_provider_and_no_network(private_state, 
     )
 
     assert receiver.main([
-        "--config", str(ingress_cfg), "--socket", str(private_state / "ingress.sock"),
+        "--profile", "production", "--transport", "ipc", "--config", str(ingress_cfg), "--socket", str(private_state / "ingress.sock"),
         "--credentials-dir", str(creds_dir),
     ]) == 0
     client05 = captured_gateways["production"].client05

@@ -15,6 +15,7 @@
       "enable_client07_workspace": true,
       "enable_v6_terminal": true,
       "enable_unified_callbacks": false,
+      "advisory_v3": {"enabled": false},
       "layer2": {
         "enabled": false
       }

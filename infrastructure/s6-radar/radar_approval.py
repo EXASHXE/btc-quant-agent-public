@@ -71,7 +71,7 @@ REQUIRED_APPROVAL_KEYS = frozenset({
 })
 OPTIONAL_APPROVAL_KEYS = frozenset({"schema", "approved_by", "approved_at_utc", "note"})
 CONFIG_KEYS = frozenset({"transport_profile", "funding_weight_policy", "budget"})
-OPTIONAL_CONFIG_KEYS = frozenset({"symbols", "event_bus", "event_advisory", "layer2", "owner_advisory", "client05_callback"})
+OPTIONAL_CONFIG_KEYS = frozenset({"symbols", "event_bus", "advisory_v3", "event_advisory", "layer2", "owner_advisory", "client05_callback"})
 
 
 CARD_ID = re.compile(r"[0-9a-f]{64}")

@@ -182,7 +182,12 @@ def _check_personal_config(
         errors.append(f"Unexpected config keys: {sorted(data.keys())}")
         return {"status": "FAIL", "errors": errors, "config_sha256": config_sha256}
 
-    from quant_agent_bridge.advisory_types import FIXTURE_MODEL, EventAdvisoryPolicy
+    from quant_agent_bridge.advisory_types import (
+        ADVISORY_CONFIG_KEYS,
+        FIXTURE_MODEL,
+        EventAdvisoryPolicy,
+        advisory_config,
+    )
     from quant_core.event_bus import EventBusPolicy
     from quant_transport.layer2 import Layer2Policy
     from quant_transport.routes import SYMBOLS, parse_symbols, scan_request_limit
@@ -190,7 +195,7 @@ def _check_personal_config(
     try:
         symbols = parse_symbols(data.get("symbols", SYMBOLS))
         event_bus = EventBusPolicy.parse(data.get("event_bus", {}))
-        advisory = EventAdvisoryPolicy.parse(data.get("event_advisory", {}))
+        advisory = EventAdvisoryPolicy.parse(advisory_config(data))
         layer2 = Layer2Policy.parse(data.get("layer2", {}))
         if advisory.enabled and (not event_bus.enabled or (
             advisory.native_provider is None and any(
@@ -329,7 +334,7 @@ def _check_personal_config(
         "planned_weight": planned_weight,
         "symbols": symbols,
         "event_bus": data.get("event_bus", {}),
-        **({"event_advisory": data["event_advisory"]} if "event_advisory" in data else {}),
+        **{key: data[key] for key in ADVISORY_CONFIG_KEYS if key in data},
         **({"owner_advisory": data["owner_advisory"]} if "owner_advisory" in data else {}),
         **({"layer2": data["layer2"], "layer2_status": layer2.status(
             time.time_ns() // 1_000_000 if now_ms is None else now_ms, symbols=symbols,

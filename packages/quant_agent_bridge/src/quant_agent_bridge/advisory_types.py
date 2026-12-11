@@ -66,6 +66,16 @@ _BUSINESS_DECIMAL = re.compile(r"-?[0-9]{1,30}(?:\.[0-9]{1,30})?")
 _ORDER_REFERENCE_ID = re.compile(r"(?:[0-9]{1,24}|[A-Za-z0-9_-]{1,31})")
 
 
+ADVISORY_CONFIG_KEYS = ("advisory_v3", "event_advisory")
+
+
+def advisory_config(config, *, default=None):
+    for key in ADVISORY_CONFIG_KEYS:
+        if key in config:
+            return config[key]
+    return {} if default is None else default
+
+
 def valid_model(value: object) -> bool:
     return (
         type(value) is str
@@ -343,6 +353,8 @@ class EventAdvisoryPolicy:
 
     @classmethod
     def parse(cls, obj):
+        if type(obj) is dict and obj and obj.keys() <= set(ADVISORY_CONFIG_KEYS):
+            obj = advisory_config(obj)
         if type(obj) is not dict or obj.keys() - {f.name for f in fields(cls)}:
             raise ValueError("INVALID_EVENT_ADVISORY_POLICY_FIELDS")
         return cls(**obj)

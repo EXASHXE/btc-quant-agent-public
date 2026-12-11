@@ -12,12 +12,10 @@ RuntimeDirectoryMode=0700
 Environment=TRADE_MODE=DISABLED
 Environment=QUANT_RUNTIME_CONFIG=/etc/quant/runtime.json
 Environment=QUANT_FEISHU_ICON_REGISTRY_PATH=/etc/quant/feishu/icons.json
-LoadCredential=quant-feishu-sandbox-gateway-key:/etc/quant/credentials/sandbox-gateway
-LoadCredential=quant-feishu-sandbox-action-key:/etc/quant/credentials/sandbox-action
 LoadCredential=quant-feishu-gateway-key:/etc/quant/credentials/production-gateway
 LoadCredential=quant-feishu-action-key:/etc/quant/credentials/production-action
 LoadCredential=quant-hermes-runs:/etc/quant/credentials/ingress-hermes-runs
-ExecStart=/opt/quant/current/venv/bin/python -B /opt/quant/current/ingress/run_feishu_unified_ingress.py --config /etc/quant/feishu/ingress.json
+ExecStart=/opt/quant/current/venv/bin/python -B /opt/quant/current/ingress/run_feishu_gateway.py --profile production --transport ipc --config /etc/quant/feishu/ingress.json
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=tmpfs
@@ -27,6 +25,6 @@ RestrictAddressFamilies=AF_UNIX AF_INET
 IPAddressDeny=any
 IPAddressAllow=127.0.0.1/32
 BindReadOnlyPaths=/root/.hermes/state.db /root/.hermes/state.db-wal /root/.hermes/state.db-shm
-ReadWritePaths=/var/lib/quant/operator /var/lib/quant/workspace /var/lib/quant/delivery/sandbox
-ReadOnlyPaths=/var/lib/quant/operator/decision.sqlite /var/lib/quant/operator/market_evidence.sqlite /var/lib/quant/radar /var/lib/quant/delivery/sandbox-market
+ReadWritePaths=/var/lib/quant/workspace
+ReadOnlyPaths=/var/lib/quant/operator /var/lib/quant/radar
 InaccessiblePaths=/etc/quant/credentials /var/lib/quant/operator/config.json /var/lib/quant/operator/manual_trade_journal.sqlite /var/lib/quant/radar/account_context.sqlite /var/lib/quant/radar/opportunity_watchlist.sqlite /var/lib/quant/radar/analysis.sqlite

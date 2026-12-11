@@ -20,7 +20,7 @@ from quant_agent_bridge import hermes_runs_client
 ])
 def test_ingress_accepts_each_optional_session_cap_configuration(monkeypatch, optional):
     monkeypatch.syspath_prepend(str(RELAY))
-    from run_feishu_production_gateway import _validate_advisory_config
+    from run_feishu_gateway import _validate_advisory_config
     config = {
         "enabled": True,
         "v3": {},
@@ -34,7 +34,7 @@ def test_ingress_accepts_each_optional_session_cap_configuration(monkeypatch, op
 
 def test_ingress_rejects_unknown_advisory_config_key(monkeypatch):
     monkeypatch.syspath_prepend(str(RELAY))
-    from run_feishu_production_gateway import _validate_advisory_config
+    from run_feishu_gateway import _validate_advisory_config
     with pytest.raises(ValueError, match="FEISHU_PRODUCTION_ADVISORY_CONFIG"):
         _validate_advisory_config({
             "enabled": True,

@@ -43,7 +43,7 @@ def protected(path, data, mode=0o600):
 @pytest.fixture
 def canary_fixture(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(RELAY))
-    import run_feishu_long_connection as relay
+    import run_feishu_gateway as relay
     from sandbox_canary import SandboxCanary
 
     captured = capture(status="WATCH")
@@ -238,8 +238,8 @@ def test_sandbox_canary_configuration_rejects_cross_environment(canary_fixture):
         f.canary.load_feishu()
 
 
-def test_shared_service_keeps_production_config_and_worker_cannot_build_it(canary_fixture, monkeypatch):
-    import run_feishu_unified_ingress as ingress
+def test_profile_selects_isolated_gateway_and_worker_cannot_build_production(canary_fixture, monkeypatch):
+    import run_feishu_gateway as ingress
 
     f = canary_fixture
     folder = f.canary.path.parent
@@ -264,20 +264,29 @@ def test_shared_service_keeps_production_config_and_worker_cannot_build_it(canar
                                   service_workspace=lambda: None)
         return gateway, gateway._gateway_key
 
-    def serve(_socket, router, *, workspace_tick):
-        assert router._gateways["production"].service_workspace == workspace_tick
-        assert router._gateways["sandbox"].client05.v3_auto_config["enabled"] is False
+    def serve(_socket, router, *, workspace_tick=None):
+        if workspace_tick is None:
+            assert set(router._gateways) == {"sandbox"}
+            assert router._gateways["sandbox"].client05.v3_auto_config["enabled"] is False
+        else:
+            assert set(router._gateways) == {"production"}
+            assert router._gateways["production"].service_workspace == workspace_tick
 
     monkeypatch.setattr(ingress, "build_production_gateway", build)
     monkeypatch.setattr(ingress, "serve", serve)
-    args = ["--config", str(cfg_path), "--sandbox-canary-config", str(f.canary.path),
-            "--socket", str(folder / "sock"), "--credentials-dir", str(f.credentials)]
-    assert ingress.main(args) == 0
-    assert ingress.main([*args, "--sandbox-canary-worker"]) == 2
+    args = ["--transport", "ipc", "--config", str(cfg_path), "--credentials-dir", str(f.credentials)]
+    canary_args = ["--sandbox-canary-config", str(f.canary.path)]
+    sandbox_args = [*args, "--profile", "sandbox", "--socket", str(folder / "sandbox.sock"), *canary_args]
+    production_args = [*args, "--profile", "production", "--socket", str(folder / "production.sock")]
+    assert ingress.main(sandbox_args) == 0
+    assert ingress.main([*sandbox_args, "--sandbox-canary-worker"]) == 2
+    assert not seen
+    assert ingress.main([*production_args, *canary_args]) == 2
+    assert ingress.main(production_args) == 0
     assert seen == [production] and cfg_path.read_bytes() == raw
     production["workspace_state"] = f.canary.env["state"]
     protected(cfg_path, shared)
-    assert ingress.main(args) == 2
+    assert ingress.main(sandbox_args) == 2
     assert len(seen) == 1
 
 def test_sandbox_failure_is_written_to_original_card(canary_fixture):
