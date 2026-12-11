@@ -30,14 +30,14 @@ from types import MappingProxyType
 from typing import Any
 
 from quant_core.market_context.structure import evaluate_pool_map, raw_sfp
-from quant_core.regime_router_v3 import (
+from quant_research.strategy_lab.regime_router_v3 import (
     WARMUP_V3,
     LiquidityModeV3,
     RegimeRouterV3,
     RegimeSnapshotV3,
     RegimeStateV3,
 )
-from quant_core.strategy_candidates_v2 import PURE_RANGE_SWEEP_12H_24H_V1
+from quant_research.strategy_lab.strategy_candidates_v2 import PURE_RANGE_SWEEP_12H_24H_V1
 from quant_core.strategy_contracts import StrategyEvaluationInput
 
 from ._common import (

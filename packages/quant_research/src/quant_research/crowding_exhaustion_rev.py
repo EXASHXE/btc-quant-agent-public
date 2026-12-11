@@ -54,7 +54,7 @@ from random import Random
 from types import MappingProxyType
 from typing import Any
 
-from quant_core.regime_router_v3 import WARMUP_V3, RegimeStateV3
+from quant_research.strategy_lab.regime_router_v3 import WARMUP_V3, RegimeStateV3
 
 from ._common import DAY, FRAMES, HOUR, ZERO, D, ResearchError, decimal, exact, timestamp
 from .baseline_b2 import InstrumentModel

@@ -45,7 +45,7 @@ from pathlib import Path
 from statistics import NormalDist
 from typing import Any, Self
 
-from quant_core.regime_router_v3 import WARMUP_V3, RegimeStateV3
+from quant_research.strategy_lab.regime_router_v3 import WARMUP_V3, RegimeStateV3
 
 from ._common import DAY, HOUR, ZERO, D, ResearchError, decimal, exact
 from .baseline_b2 import InstrumentModel

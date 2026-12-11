@@ -8,7 +8,7 @@ from enum import StrEnum
 from itertools import pairwise
 from types import MappingProxyType
 
-from quant_core.factor_registry import (
+from quant_research.strategy_lab.factor_registry import (
     _CROWDED_FUNDING,
     _compression,
     _finalized_window,
@@ -16,8 +16,8 @@ from quant_core.factor_registry import (
 )
 from quant_core.market_context.contracts import SYMBOL_BASE_ASSET, OiPoint
 from quant_core.market_context.primitives import atr14_series, axis, ema
-from quant_core.multi_horizon_strategies import SWING_MEDIUM_SPEC, SWING_SHORT_SPEC
-from quant_core.regime_router_v2 import (
+from quant_research.strategy_lab.multi_horizon_strategies import SWING_MEDIUM_SPEC, SWING_SHORT_SPEC
+from quant_research.strategy_lab.regime_router_v2 import (
     ADMISSION_RULES,
     SQUEEZE_OI_SHADOW_V1,
     SWEEP_RECLAIM_SHADOW_V1,

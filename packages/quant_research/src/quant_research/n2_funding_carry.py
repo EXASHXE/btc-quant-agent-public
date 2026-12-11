@@ -38,7 +38,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from quant_core.regime_router_v3 import (
+from quant_research.strategy_lab.regime_router_v3 import (
     WARMUP_V3,
     LiquidityModeV3,
     RegimeRouterV3,

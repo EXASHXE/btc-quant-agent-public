@@ -48,7 +48,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Literal
 
-from quant_core.regime_router_v3 import RegimeStateV3
+from quant_research.strategy_lab.regime_router_v3 import RegimeStateV3
 
 from ._common import DAY, HOUR, SYMBOLS, ZERO, D, ResearchError, digest, exact, timestamp
 from .costs import CostModel

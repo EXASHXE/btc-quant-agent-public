@@ -38,8 +38,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from quant_core.regime_router_v2 import Direction
-from quant_core.regime_router_v3 import WARMUP_V3, RegimeStateV3
+from quant_research.strategy_lab.regime_router_v2 import Direction
+from quant_research.strategy_lab.regime_router_v3 import WARMUP_V3, RegimeStateV3
 
 from ._common import HOUR, ZERO, D, ResearchError, decimal, exact
 from .baseline_b2 import InstrumentModel

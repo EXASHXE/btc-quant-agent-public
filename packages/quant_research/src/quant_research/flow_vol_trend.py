@@ -60,7 +60,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from quant_core.regime_router_v3 import (
+from quant_research.strategy_lab.regime_router_v3 import (
     WARMUP_V3,
     LiquidityModeV3,
     RegimeRouterV3,
@@ -496,7 +496,7 @@ def evaluate_router_v3_state(
     bars_1d: Sequence[Kline],
     bars_4h: Sequence[Kline],
 ) -> RegimeSnapshotV3:
-    """Evaluate exact ``quant_core.regime_router_v3.RegimeRouterV3`` causally at ``decision_ms``."""
+    """Evaluate exact ``quant_research.strategy_lab.regime_router_v3.RegimeRouterV3`` causally at ``decision_ms``."""
     _check_causal_visibility(bars_1d, decision_ms)
     _check_causal_visibility(bars_4h, decision_ms)
     d1_tail = tuple(bars_1d[-WARMUP_V3:]) if len(bars_1d) >= WARMUP_V3 else tuple(bars_1d)

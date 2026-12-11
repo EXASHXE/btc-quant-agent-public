@@ -9,7 +9,7 @@ from types import MappingProxyType
 import pytest
 
 from quant_core.market_context.contracts import OiPoint
-from quant_core.regime_router_v2 import SQUEEZE_OI_SHADOW_V1, TREND_PULLBACK_SHADOW_V1
+from quant_research.strategy_lab.regime_router_v2 import SQUEEZE_OI_SHADOW_V1, TREND_PULLBACK_SHADOW_V1
 from quant_core.strategy_contracts import StrategyEvaluationInput
 from quant_research._common import DAY, FRAMES, HOUR, ResearchError
 from quant_research.attribution_diagnostics import (

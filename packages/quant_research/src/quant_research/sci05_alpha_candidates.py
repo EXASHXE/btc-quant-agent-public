@@ -42,9 +42,9 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from quant_core.multi_horizon_strategies import SWING_SHORT_SPEC, swing_candidate
-from quant_core.regime_router_v2 import Direction
-from quant_core.regime_router_v3 import WARMUP_V3, RegimeStateV3
+from quant_research.strategy_lab.multi_horizon_strategies import SWING_SHORT_SPEC, swing_candidate
+from quant_research.strategy_lab.regime_router_v2 import Direction
+from quant_research.strategy_lab.regime_router_v3 import WARMUP_V3, RegimeStateV3
 from quant_core.strategy_contracts import StrategyEvaluationInput
 
 from ._common import FRAMES, HOUR, ZERO, D, ResearchError, exact

@@ -32,9 +32,9 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Any
 
-from quant_core.regime_router import SQUEEZE_OI_SHADOW_V1
-from quant_core.regime_router_v2 import Direction
-from quant_core.regime_router_v3 import (
+from quant_research.strategy_lab.regime_router import SQUEEZE_OI_SHADOW_V1
+from quant_research.strategy_lab.regime_router_v2 import Direction
+from quant_research.strategy_lab.regime_router_v3 import (
     COMPRESSION_SEMANTICS,
     COMPRESSION_VOL_RATIO_MAX,
     V2_VOLATILITY_LOW_MAX,
@@ -45,7 +45,7 @@ from quant_core.regime_router_v3 import (
     RegimeStateV3,
     VolStateV3,
 )
-from quant_core.strategy_candidates_v2 import (
+from quant_research.strategy_lab.strategy_candidates_v2 import (
     PRICE_ONLY_SQUEEZE_48H_V1,
     V2_VOLATILITY_LOW_THRESHOLD as _CANDIDATE_V2_LOW_THRESHOLD,
     V3_COMPRESSION_THRESHOLD as _CANDIDATE_V3_COMPRESSION_THRESHOLD,
