@@ -36,6 +36,7 @@ from .v6_ui import (
     _observed_open_interest,
     _observed_quote_spread,
     _parse_decimal,
+    context_features,
 )
 
 SUMMARY_VIEW_SCHEMA = "QUANT_MARKET_SUMMARY_VIEW_V1"
@@ -402,7 +403,7 @@ def extract_causal_4h_change_from_bars(
 
 
 def _structure_from_context_and_card(card: Mapping, ctx: Mapping | None) -> tuple[Literal["UP", "DOWN", "RANGE", "TRANSITION", "UNAVAILABLE"], str]:
-    ctx_features = ctx.get("features") if isinstance(ctx, Mapping) and isinstance(ctx.get("features"), Mapping) else {}
+    ctx_features = context_features(ctx)
     regime_blk = ctx_features.get("regime") if isinstance(ctx_features.get("regime"), Mapping) else None
     if regime_blk and regime_blk.get("status") == "OK":
         raw_reg = (regime_blk.get("values") or {}).get("regime_1d_4h", "")
@@ -812,7 +813,7 @@ def build_market_summary_view(
                     change_4h_avail = True
 
         # Funding & OI & verified ATR
-        ctx_features = ctx_obj.get("features") if isinstance(ctx_obj, Mapping) and isinstance(ctx_obj.get("features"), Mapping) else {}
+        ctx_features = context_features(ctx_obj)
         funding_rate = None
         funding_prov = "UNAVAILABLE"
         fund_blk = ctx_features.get("funding") if isinstance(ctx_features.get("funding"), Mapping) else None

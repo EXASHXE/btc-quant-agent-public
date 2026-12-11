@@ -762,7 +762,7 @@ def _run_v2(
     )
     from quant_core.cli import (
         private_state,
-        read_s9_product_activation,
+        s9_activation_present,
         s9_market_publication,
         scan_lock,
     )
@@ -814,14 +814,14 @@ def _run_v2(
               "attempts": 0, "cards": [], "contexts": [], "delivery": []}
     if field:
         result.update(approval_id=initial.approval_id, purpose="BOUNDED_FIELD_EVIDENCE")
-    if read_s9_product_activation(state_dir) is not None:
+    if s9_activation_present(state_dir):
         raise ApprovalError("S9_DEFAULT_OFF_DISABLED")
     root = private_state(radar_state_path(state_dir))
 
     with scan_lock(root), _cycle_telemetry(root, state_dir, tick, now_fn, result) as telemetry:
         if approve() != initial:
             raise ApprovalError("V2 dispatch binding changed")
-        if read_s9_product_activation(state_dir) is not None:
+        if s9_activation_present(state_dir):
             raise ApprovalError("S9_ACTIVATION_CHANGED")
         ledger = policy.TickLedger(root / "recurrence.sqlite")
         result["reconciled_delivery"] = _reconcile_alerts(ledger, state_dir, initial.approved_destination)
@@ -968,7 +968,7 @@ def _run_v2(
             plan, cards, field_id=demonstrate, include_summary=not field, aggregate_summary=unified_mode,
         )
         def approve_delivery():
-            if read_s9_product_activation(state_dir) is not None:
+            if s9_activation_present(state_dir):
                 raise ApprovalError("S9_ACTIVATION_CHANGED")
             return approve()
 

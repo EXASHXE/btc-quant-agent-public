@@ -48,6 +48,7 @@ from .v6_ui import (
     _observed_quote_spread,
     _parse_decimal,
     _trim_decimal_str,
+    context_features,
     format_analytical_decimal,
     format_tick_decimal,
 )
@@ -318,7 +319,7 @@ def _extract_market_state(
     )
     four = four_raw if isinstance(four_raw, Mapping) else {}
     ctx = validated_context.get("context") if isinstance(validated_context, Mapping) else None
-    ctx_features = ctx.get("features") if isinstance(ctx, Mapping) and isinstance(ctx.get("features"), Mapping) else {}
+    ctx_features = context_features(ctx)
     router = router_state if isinstance(router_state, Mapping) else {}
 
     # 1. Market structure label & semantic color
@@ -589,15 +590,12 @@ def _extract_risk_summary(
     card: Mapping,
     base_asset: str,
     *,
-    advisory_metadata: Any | None,
     sizing: PositionSizingV1 | None,
     risk_policy: OwnerRiskPolicy | None,
     instrument_leverage: Decimal | str | None,
 ) -> RiskSummaryView:
     profile = None
-    if advisory_metadata is not None:
-        profile = advisory_metadata.risk_profile
-    elif sizing is not None and sizing.risk_profile is not None:
+    if sizing is not None and sizing.risk_profile is not None:
         profile = sizing.risk_profile
     elif risk_policy is not None:
         profile = risk_policy.risk_profile
@@ -670,16 +668,14 @@ def _extract_risk_summary(
             slippage_bps=slippage_bps,
         )
 
-    meta_sizing_status = advisory_metadata.sizing_status if advisory_metadata is not None else None
-    meta_sizing_reason = advisory_metadata.sizing_reason_code if advisory_metadata is not None else None
     return RiskSummaryView(
         risk_profile=profile,
         risk_profile_label=profile_label,
         configured_risk_range=configured_risk_range,
         configured_portfolio_range=configured_portfolio_range,
         leverage_cap=leverage_cap,
-        sizing_status=meta_sizing_status or "UNAVAILABLE",
-        sizing_reason_code=meta_sizing_reason,
+        sizing_status="UNAVAILABLE",
+        sizing_reason_code=None,
         quantity=None,
         base_asset=base_asset,
         notional_usdt=None,
@@ -995,11 +991,7 @@ def build_unified_opportunity_view(
     ep_id = ep_id if isinstance(ep_id, str) and ep_id else None
     pub_sha = receipt.get("source_publication_sha256")
     pub_sha = pub_sha if isinstance(pub_sha, str) and _SHA256_RE.fullmatch(pub_sha) else None
-    candidate_id = (
-        advisory_metadata.candidate_id
-        if advisory_metadata is not None and advisory_metadata.candidate_id is not None
-        else card.get("opportunity_id") or card_id
-    )
+    candidate_id = card.get("opportunity_id") or card_id
 
     direction = plan.get("direction") or episode.get("direction")
     if direction not in ("LONG", "SHORT"):
@@ -1202,7 +1194,6 @@ def build_unified_opportunity_view(
     risk = _extract_risk_summary(
         card,
         base_asset,
-        advisory_metadata=advisory_metadata,
         sizing=sizing,
         risk_policy=risk_policy,
         instrument_leverage=instrument_leverage,
@@ -1220,25 +1211,12 @@ def build_unified_opportunity_view(
         stale_advisory_policy=stale_advisory_policy,
     )
 
-    strategy_id = (
-        advisory_metadata.strategy_id
-        if advisory_metadata is not None
-        else str(card.get("strategy_id") or card.get("strategy") or "UNAVAILABLE")
-    )
-    strategy_version = (
-        advisory_metadata.strategy_version
-        if advisory_metadata is not None
-        else (str(card["strategy_version"]) if card.get("strategy_version") is not None else None)
-    )
-    horizon_lane = (
-        advisory_metadata.horizon_lane
-        if advisory_metadata is not None
-        else (
-            card.get("horizon_lane")
-            if isinstance(card.get("horizon_lane"), str)
-            else (episode.get("horizon_lane") if isinstance(episode.get("horizon_lane"), str) else None)
-        )
-    )
+    strategy_id = str(card.get("strategy_id") or card.get("strategy") or "UNAVAILABLE")
+    strategy_version = str(card["strategy_version"]) if card.get("strategy_version") is not None else None
+    horizon_lane = card.get("horizon_lane")
+    if not isinstance(horizon_lane, str):
+        horizon_lane = episode.get("horizon_lane")
+        horizon_lane = horizon_lane if isinstance(horizon_lane, str) else None
 
     # Assemble visible critical notices (top banner — never hidden inside collapsed panels!)
     notices: list[str] = []
@@ -1250,16 +1228,6 @@ def build_unified_opportunity_view(
         notices.append("信号已失效（INVALID · 终态）")
     elif is_expired and not is_historical_demo:
         notices.append("候选已过到期时间（EXPIRED · 终态）")
-    if advisory_metadata is not None:
-        if advisory_metadata.economic_status == "UNVALIDATED":
-            notices.append(ECONOMIC_STATUS_BADGE_LABELS["UNVALIDATED"])
-        elif advisory_metadata.economic_status == "FROZEN_CONTROL":
-            notices.append(ECONOMIC_STATUS_BADGE_LABELS["FROZEN_CONTROL"])
-        elif advisory_metadata.economic_status == "ECONOMICALLY_QUALIFIED":
-            notices.append(ECONOMIC_STATUS_BADGE_LABELS["ECONOMICALLY_QUALIFIED"])
-        notices.append(ADVISORY_ELIGIBILITY_LABELS[advisory_metadata.advisory_eligibility])
-        for tag in advisory_metadata.conflict_tags:
-            notices.append(f"跨周期冲突：{tag}")
     if risk.sizing_status != "OK":
         reason_frag = f"（{risk.sizing_reason_code}）" if risk.sizing_reason_code else ""
         notices.append(f"仓位未分配{reason_frag}")
@@ -1309,13 +1277,11 @@ def build_unified_opportunity_view(
         strategy_id=strategy_id,
         strategy_version=strategy_version,
         horizon_lane=horizon_lane,
-        policy_version=advisory_metadata.policy_version if advisory_metadata is not None else None,
-        advisory_eligibility=advisory_metadata.advisory_eligibility if advisory_metadata is not None else None,
-        economic_status=advisory_metadata.economic_status if advisory_metadata is not None else None,
-        conflict_tags=advisory_metadata.conflict_tags if advisory_metadata is not None else (),
-        conflicting_opportunity_ids=(
-            advisory_metadata.conflicting_opportunity_ids if advisory_metadata is not None else ()
-        ),
+        policy_version=None,
+        advisory_eligibility=None,
+        economic_status=None,
+        conflict_tags=(),
+        conflicting_opportunity_ids=(),
         critical_notices=tuple(notices),
         reasons=reasons,
         evaluated_ms=evaluated_ms,

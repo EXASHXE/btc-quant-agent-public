@@ -62,7 +62,6 @@ from .opportunity_center import (
 )
 from .opportunity_watchlist import ATTENTION_STATES
 from .outbox import (
-    CARD_UPDATES_NAME,
     SUMMARY_DELIVERY_NAME,
     CardUpdateKey,
     CardUpdateOutbox,
@@ -537,11 +536,14 @@ class Client05Interaction:
     def reconcile_summary_update(self, key, *, independently_confirmed):
         if self.v3_backend is None or self.authorized() is not True or independently_confirmed is not True:
             raise BridgeError("SUMMARY_PATCH_RECONCILIATION_NOT_AUTHORIZED")
+        self._authorize_reconciliation(key, "SUMMARY_PATCH_RECONCILIATION_NOT_AUTHORIZED")
+        self.workspace.summary_reconcile(key, independently_confirmed=True)
+
+    def _authorize_reconciliation(self, key, denied_code):
         origin = self.workspace.reconciliation_origin(key)
         if origin is None:
-            raise BridgeError("SUMMARY_PATCH_RECONCILIATION_NOT_AUTHORIZED")
+            raise BridgeError(denied_code)
         authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
-        self.workspace.summary_reconcile(key, independently_confirmed=True)
 
     def _update_state(self, key):
         return CardUpdateOutbox(self.interaction.facade.state).update_state(key)
@@ -550,10 +552,7 @@ class Client05Interaction:
         """Record an independently verified ACK. Never re-send the patch."""
         if self.workspace is None or independently_confirmed is not True or self.authorized() is not True:
             raise BridgeError("CLIENT07_RECONCILIATION_NOT_AUTHORIZED")
-        origin = self.workspace.reconciliation_origin(key)
-        if origin is None:
-            raise BridgeError("CLIENT07_RECONCILIATION_NOT_AUTHORIZED")
-        authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
+        self._authorize_reconciliation(key, "CLIENT07_RECONCILIATION_NOT_AUTHORIZED")
         outcome = CardUpdateOutbox(self.interaction.facade.state).acknowledge_reconciled(key)
         self.workspace.reconcile_delivery(key)
         return outcome
@@ -824,7 +823,7 @@ class Client05Interaction:
             raise BridgeError("CLIENT07_CENTER_ARGUMENT")
         facade, watchlist = self.interaction.facade, self.interaction.watchlist
         state = facade.state
-        outbox = CardUpdateOutbox(state) if (state / CARD_UPDATES_NAME).exists() else None
+        outbox = CardUpdateOutbox.existing(state)
 
         def delivered_status(episode_id):
             current = outbox.episode_latest_status(receive_id=origin.chat_id, episode_id=episode_id)
@@ -1020,11 +1019,14 @@ class Client05Interaction:
         key = risk_center_binding(risk_view)
         return render_risk_center(risk_view, action=binder("risk", key))
 
-    def _mtf_for_card(self, card, binder):
+    def _optional_card_context(self, card):
         try:
-            context = self.interaction.market_context(card_id=card["card_id"])
+            return self.interaction.market_context(card_id=card["card_id"])
         except (ValueError, OSError):
-            context = None
+            return None
+
+    def _mtf_for_card(self, card, binder):
+        context = self._optional_card_context(card)
         mtf_view = build_mtf_regime_view(card, market_context=context, now_ms=self.clock_ms())
         return render_mtf_regime_card(mtf_view, action=binder("mtf", card["card_id"], selected=card["symbol"]))
 
@@ -1054,25 +1056,19 @@ class Client05Interaction:
         if value.get("symbol") != symbol or not episode_id or episode_id != episode.get("episode_id"):
             raise BridgeError("CLIENT05_CANDIDATE_BINDING")
         latest = self.interaction.facade.latest_cards(symbol)
-        updates_path = self.interaction.facade.state / CARD_UPDATES_NAME
-        latest_status = (CardUpdateOutbox(self.interaction.facade.state).episode_latest_status(
-            receive_id=origin.chat_id, episode_id=episode_id,
-        ) if updates_path.exists() else None)
+        outbox = CardUpdateOutbox.existing(self.interaction.facade.state)
+        latest_status = (outbox.episode_latest_status(receive_id=origin.chat_id, episode_id=episode_id)
+                         if outbox is not None else None)
         now = self.clock_ms()
         if self.workspace is not None and latest_status and latest_status["state"] == "FAILED":
-            latest_status = CardUpdateOutbox(self.interaction.facade.state).current_status(
-                latest_status["original_message_id"], acknowledged_only=True,
-            )
+            latest_status = outbox.current_status(latest_status["original_message_id"], acknowledged_only=True)
         current = (
             any(row["card_id"] == card["card_id"] for row in latest)
             and (latest_status is None or (not latest_status["is_terminal"]
                                            and value["revision"] == latest_status["current_revision"]))
             and not card.get("historical_demo") and not episode.get("historical_demo")
         )
-        try:
-            context = self.interaction.market_context(card_id=card["card_id"])
-        except (ValueError, OSError):
-            context = None
+        context = self._optional_card_context(card)
         view, context = self._projection(card, context, now_ms=now, revision=value["revision"])
         action = value["action"]
         buttons = binder("candidate", card["card_id"], selected=symbol, revision=value["revision"])
@@ -1184,26 +1180,18 @@ class Client05Interaction:
                 ))
 
     def _callback_revision_safe(self, origin, value):
-        state = self.interaction.facade.state
-        if not (state / CARD_UPDATES_NAME).exists():
-            return value["action"] not in _AI_ACTIONS
-        outbox = CardUpdateOutbox(state)
-        latest = outbox.current_status(origin.message_id)
+        outbox = CardUpdateOutbox.existing(self.interaction.facade.state)
+        latest = outbox.callback_status(origin.message_id) if outbox is not None else None
         if latest is None:
             return value["action"] not in _AI_ACTIONS
-        if latest["state"] == "FAILED":
-            latest = outbox.current_status(origin.message_id, acknowledged_only=True)
         return (latest["receive_id"] == origin.chat_id and latest["state"] == "PROVIDER_ACK"
                 and latest["current_revision"] == value["revision"] and not latest["is_terminal"])
 
     def _candidate_anchor_current(self, origin, value, *, card):
-        state = self.interaction.facade.state
-        if not (state / CARD_UPDATES_NAME).exists():
+        outbox = CardUpdateOutbox.existing(self.interaction.facade.state)
+        if outbox is None:
             return False
-        outbox = CardUpdateOutbox(state)
-        status = outbox.current_status(origin.message_id)
-        if status is not None and status["state"] == "FAILED":
-            status = outbox.current_status(origin.message_id, acknowledged_only=True)
+        status = outbox.callback_status(origin.message_id)
         receipt = card.get("evaluation_receipt") or {}
         latest = outbox.episode_latest_status(receive_id=origin.chat_id, episode_id=card["episode_id"])
         return (

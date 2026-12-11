@@ -185,7 +185,7 @@ class MtfRegimeViewV1:
 
 
 def _extract_context_dict(market_context) -> dict | None:
-    if market_context is None or type(market_context) is not dict:
+    if type(market_context) is not dict:
         return None
     if market_context.get("schema") == "S6_CONTEXT_QUERY_V1":
         ctx = market_context.get("context")
@@ -227,11 +227,13 @@ def build_mtf_regime_view(
     market_status = card.get("market_status") or "NOT_EVALUATED"
     evidence_lane = card_evidence(card)
     receipt = card.get("evaluation_receipt") or {}
-    bar_cutoff_ms = receipt.get("bar_cutoff_venue_ms") if positive_timestamp(receipt.get("bar_cutoff_venue_ms")) else None
+    cutoff = receipt.get("bar_cutoff_venue_ms")
+    bar_cutoff_ms = cutoff if positive_timestamp(cutoff) else None
     as_of_ms = source_as_of(card)
     age_ms = (now_ms - as_of_ms) if as_of_ms is not None else None
     is_stale = age_ms is None or age_ms < 0 or age_ms > max_snapshot_age_ms
-    pub_sha = receipt.get("source_publication_sha256") if isinstance(receipt.get("source_publication_sha256"), str) else None
+    publication = receipt.get("source_publication_sha256")
+    pub_sha = publication if isinstance(publication, str) else None
 
     ctx = _extract_context_dict(market_context)
     ctx_source_sha = ctx.get("source_sha") if ctx else None

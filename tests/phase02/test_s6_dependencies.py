@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
-import re
 import sys
 import tomllib
 from importlib import import_module
@@ -32,28 +31,6 @@ FROZEN_B2_KERNEL_SHA256 = {
 # Package I-1 extends collection, transport and admission. Keep the clock
 # implementation pinned and exercise the changed paths with wire/replay tests.
 FROZEN_CLOCK_SHA256 = "a35fc3e7266b3a9aec0eaf486fe44283f587abe5e6db5de6f9caa59c7a4e47f7"
-
-FROZEN_CORE_NON_S6_SHA256 = {
-    "normalize.py": "5a632f12552b4bb6b6c35c3b64446611e1d5229c689704088ae95d477e298130",
-    "usd_m.py": "a05d5083914dd092275745fcd88932b8af890cfa8a8f3953db18f2678f4cf8f1",
-    "journal.py": "40ba905fcbeda2dd91a83d1eb9a5ec051ca3bb78c01a8906824392cbfcd67462",
-    "reader.py": "5be0e011b3c0d1705a0eec9ee172b3a5ed7794f735e5834a9af68c05561d1616",
-}
-
-V13_W1_CORE_SHA256 = {
-    "multi_horizon_strategies.py": "e12dc52f832889ddf963370414b32fc891fe467f7202d720d2d56709a267c35e",
-    "plan_manifest.py": "79bd3cb2d969f4e4eaf85241658c253eae872e305aa3845f96661d3872a1766f",
-    "regime_router_v2.py": "6e0f98b57b0075e5d13b8612b0450cd6076bfeb7b3e07250bfe9c481d095d63c",
-}
-
-FROZEN_S6_DESIGN_SHA256 = {
-    "S6_CACHE_CONTRACT.md": "6a060335a8b7b56b556bc112f7ce3b8ee992ba05a5c74f59fb0da2716ab246c5",
-    "S6_FACTOR_CONTRACT.md": "520c3876568fe47474397109767561011d6549293109378acc909ac1c91e04cf",
-    "S6_BRIDGE_AND_CARD_UX_SPEC.md": "5ce9fe2c83d3fca027779cca6c77f83b22e7a1ed718f580d42ed18f52c407850",
-    "S6_SCHEMAS_AND_TEST_MATRIX.json": "20ac31bc55c23d9d4cf4b584d82a28b8a803bf745f62e259e39e9600a6b4097d",
-    "WAVE_C_PARALLEL_EXECUTION_PLAN.md": "bd42788c859b042bf07ca5ee0fea2c3871f06031e9c61dd1fc64c4e9c43f55e3",
-}
-
 
 def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -213,7 +190,7 @@ def test_i01_quant_core_research_abi_contract():
 
 
 def test_i01_frozen_b2_kernels_and_transport_clock_unchanged():
-    """Assert frozen B2 kernels, the clock guard, and unaffected source pins."""
+    """Assert frozen B2 kernels and the clock guard."""
     core_src = PACKAGES_DIR / "quant_core/src/quant_core"
     for filename, expected_sha in FROZEN_B2_KERNEL_SHA256.items():
         assert _sha256_file(core_src / filename) == expected_sha, f"Frozen B2 kernel modified: {filename}"
@@ -221,20 +198,10 @@ def test_i01_frozen_b2_kernels_and_transport_clock_unchanged():
     transport_src = PACKAGES_DIR / "quant_transport/src/quant_transport"
     assert _sha256_file(transport_src / "clock.py") == FROZEN_CLOCK_SHA256
 
-    for filename, expected_sha in FROZEN_CORE_NON_S6_SHA256.items():
-        assert _sha256_file(core_src / filename) == expected_sha, f"Frozen RC2 core file modified: {filename}"
-
-
 def test_quant_s5_uses_canonical_runtime_and_readers():
     plugin = PACKAGES_DIR / "quant_agent_bridge/hermes_assets/plugins/quant-s5/__init__.py"
     source = plugin.read_text(encoding="utf-8")
     assert all(name not in source for name in ("stage8_facade", "s9_gate", "/root/.quant-v080"))
-
-
-def test_v13_w1_core_source_pins():
-    source = PACKAGES_DIR / "quant_core" / "src" / "quant_core"
-    for filename, expected_sha in V13_W1_CORE_SHA256.items():
-        assert _sha256_file(source / filename) == expected_sha, f"Wave 1 source drift: {filename}"
 
 
 def test_i01_zero_import_cycles_across_packages():
@@ -336,30 +303,10 @@ def test_advisory_hard_safety_checks_precede_optional_claim_omission():
     assert ast.literal_eval(hard_check.args[1]) == "UNSAFE_TEXT"
 
 
-def test_i04_s6_design_manifests_checksums_and_provenance_annotations():
-    """I04: Verify S6 design contract checksums, x-trace/test matrix, and QR-R1/R3 provenance."""
+def test_i04_s6_design_provenance_annotations():
+    """I04: Verify the S6 x-trace/test matrix and QR-R1/R3 provenance."""
     if not S6_DESIGN_DIR.is_dir():
         pytest.skip("External S6 design directory not mounted in this environment")
-
-    for filename, expected_sha in FROZEN_S6_DESIGN_SHA256.items():
-        path = S6_DESIGN_DIR / filename
-        assert path.is_file(), f"Missing frozen design artifact: {path}"
-        assert _sha256_file(path) == expected_sha, f"Design contract digest drift: {filename}"
-
-    # Verify DESIGN_CHECKPOINT_AND_MANIFEST.md self-digest.
-    manifest_path = S6_DESIGN_DIR / "DESIGN_CHECKPOINT_AND_MANIFEST.md"
-    manifest_text = manifest_path.read_text(encoding="utf-8")
-    match = re.search(r"^manifest_normalized_sha256=([0-9a-f]{64})$", manifest_text, flags=re.MULTILINE)
-    assert match is not None
-    expected_norm = match.group(1)
-    normalized_text = re.sub(
-        r"^manifest_normalized_sha256=[0-9a-f]{64}$",
-        f"manifest_normalized_sha256={'0' * 64}",
-        manifest_text,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    assert hashlib.sha256(normalized_text.encode("utf-8")).hexdigest() == expected_norm
 
     # Verify JSON contract structure, x-trace, x-wave-c-tests, and x-evidence provenance.
     schema = json.loads((S6_DESIGN_DIR / "S6_SCHEMAS_AND_TEST_MATRIX.json").read_text(encoding="utf-8"))

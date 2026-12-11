@@ -30,7 +30,7 @@ from .feishu_environment import (
 from .hermes_adapter import FeishuOrigin, authorize
 from .manual_journal import PROVENANCE
 from .opportunity_watchlist import INTENTION_NOTICE
-from .outbox import CARD_UPDATES_NAME, CardUpdateOutbox
+from .outbox import CardUpdateOutbox
 from .review_privacy import private_text, public_review_payload, redact_query, stable_id
 from .trade_cards import (
     CONFIRMATION_CARD_BUTTONS,
@@ -262,6 +262,32 @@ class FeishuInteraction:
             refs["market"] = [stable_id(card["card_id"], hashed=True) for card in self.facade.latest_cards(symbol)]
         return contexts, refs
 
+    def _review_callback_card(
+        self, origin, card_id, episode_id, *, check_updates=False, revision=None, allow_synthetic=True,
+    ):
+        card = self.facade.card_detail(card_id)
+        episode = card.get("episode") or {}
+        if card.get("historical_demo") is True or episode.get("historical_demo") is True:
+            raise BridgeError("REVIEW_CALLBACK_HISTORICAL_FORBIDDEN")
+        if not allow_synthetic and card_evidence(card) != "GENUINE":
+            raise BridgeError("REVIEW_CALLBACK_SYNTHETIC_FORBIDDEN")
+
+        outbox = CardUpdateOutbox.existing(self.facade.state) if check_updates else None
+        latest = outbox.episode_latest_status(receive_id=origin.chat_id, episode_id=episode_id) if outbox else None
+        if latest is not None:
+            if latest["is_terminal"]:
+                raise BridgeError("REVIEW_CALLBACK_TERMINAL_FORBIDDEN")
+            if revision is not None and revision < latest["current_revision"]:
+                raise BridgeError("REVIEW_CALLBACK_STALE_REVISION")
+
+        expiry, evaluated = episode.get("expires_at_ms"), card.get("evaluated_ms")
+        if (card.get("card_id") != card_id or card.get("episode_id") != episode_id
+                or episode.get("episode_id") != episode_id or card.get("market_status") not in ("WATCH", "EXECUTABLE")
+                or type(expiry) is not int or type(evaluated) is not int
+                or not evaluated <= origin.time_ms < expiry):
+            raise BridgeError("REVIEW_CALLBACK_CARD_INVALID")
+        return card
+
     def handle_callback(self, origin, payload, *, signing_key):
         """Consume a card action from the gateway's verified callback origin."""
         authorize(origin, self.policy)
@@ -276,16 +302,7 @@ class FeishuInteraction:
                                     signing_key=signing_key)
         if not hmac.compare_digest(action_id, expected):
             raise BridgeError("REVIEW_CALLBACK_AUDIENCE_INVALID")
-        card = self.facade.card_detail(card_id)
-        episode = card.get("episode") or {}
-        if card.get("historical_demo") is True or episode.get("historical_demo") is True:
-            raise BridgeError("REVIEW_CALLBACK_HISTORICAL_FORBIDDEN")
-        expiry, evaluated = episode.get("expires_at_ms"), card.get("evaluated_ms")
-        if (card.get("card_id") != card_id or card.get("episode_id") != episode_id
-                or episode.get("episode_id") != episode_id or card.get("market_status") not in ("WATCH", "EXECUTABLE")
-                or type(expiry) is not int or type(evaluated) is not int
-                or not evaluated <= origin.time_ms < expiry):
-            raise BridgeError("REVIEW_CALLBACK_CARD_INVALID")
+        card = self._review_callback_card(origin, card_id, episode_id)
         return self._handle(origin, {"action": payload["action"], "episode_id": episode_id},
                             request_id=action_id, bound_card=card)
 
@@ -336,36 +353,9 @@ class FeishuInteraction:
         )
         if not hmac.compare_digest(action_id, expected):
             raise BridgeError("REVIEW_CALLBACK_AUDIENCE_INVALID")
-        card = self.facade.card_detail(card_id)
-        episode = card.get("episode") or {}
-        if card.get("historical_demo") is True or episode.get("historical_demo") is True:
-            raise BridgeError("REVIEW_CALLBACK_HISTORICAL_FORBIDDEN")
-        if not allow_synthetic and card_evidence(card) != "GENUINE":
-            raise BridgeError("REVIEW_CALLBACK_SYNTHETIC_FORBIDDEN")
-
-        # Verify against durable CardUpdateOutbox revision/terminal status when recorded.
-        updates_path = self.facade.state / CARD_UPDATES_NAME
-        if updates_path.exists():
-            latest = CardUpdateOutbox(self.facade.state).episode_latest_status(
-                receive_id=origin.chat_id, episode_id=episode_id,
-            )
-            if latest is not None:
-                if latest["is_terminal"]:
-                    raise BridgeError("REVIEW_CALLBACK_TERMINAL_FORBIDDEN")
-                if revision is not None and revision < latest["current_revision"]:
-                    raise BridgeError("REVIEW_CALLBACK_STALE_REVISION")
-
-        expiry, evaluated = episode.get("expires_at_ms"), card.get("evaluated_ms")
-        if (
-            card.get("card_id") != card_id
-            or card.get("episode_id") != episode_id
-            or episode.get("episode_id") != episode_id
-            or card.get("market_status") not in ("WATCH", "EXECUTABLE")
-            or type(expiry) is not int
-            or type(evaluated) is not int
-            or not evaluated <= origin.time_ms < expiry
-        ):
-            raise BridgeError("REVIEW_CALLBACK_CARD_INVALID")
+        card = self._review_callback_card(
+            origin, card_id, episode_id, check_updates=True, revision=revision, allow_synthetic=allow_synthetic,
+        )
 
         was_duplicate = False
         if payload["action"] in _WATCH_ACTIONS:
@@ -440,33 +430,9 @@ class FeishuInteraction:
             revision = payload.get("revision")
             if type(revision) is not int or revision < 1:
                 raise BridgeError("TRADE_CALLBACK_INVALID")
-            card = self.facade.card_detail(card_id)
-            episode = card.get("episode") or {}
-            if card.get("historical_demo") is True or episode.get("historical_demo") is True:
-                raise BridgeError("REVIEW_CALLBACK_HISTORICAL_FORBIDDEN")
-            if not allow_synthetic and card_evidence(card) != "GENUINE":
-                raise BridgeError("REVIEW_CALLBACK_SYNTHETIC_FORBIDDEN")
-            updates_path = self.facade.state / CARD_UPDATES_NAME
-            if updates_path.exists():
-                latest = CardUpdateOutbox(self.facade.state).episode_latest_status(
-                    receive_id=origin.chat_id, episode_id=episode_id,
-                )
-                if latest is not None:
-                    if latest["is_terminal"]:
-                        raise BridgeError("REVIEW_CALLBACK_TERMINAL_FORBIDDEN")
-                    if revision < latest["current_revision"]:
-                        raise BridgeError("REVIEW_CALLBACK_STALE_REVISION")
-            expiry, evaluated = episode.get("expires_at_ms"), card.get("evaluated_ms")
-            if (
-                card.get("card_id") != card_id
-                or card.get("episode_id") != episode_id
-                or episode.get("episode_id") != episode_id
-                or card.get("market_status") not in ("WATCH", "EXECUTABLE")
-                or type(expiry) is not int
-                or type(evaluated) is not int
-                or not evaluated <= origin.time_ms < expiry
-            ):
-                raise BridgeError("REVIEW_CALLBACK_CARD_INVALID")
+            card = self._review_callback_card(
+                origin, card_id, episode_id, check_updates=True, revision=revision, allow_synthetic=allow_synthetic,
+            )
 
             if action in _OPPORTUNITY_WATCH_MAP:
                 result = self._handle(

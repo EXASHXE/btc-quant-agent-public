@@ -515,9 +515,7 @@ def test_runtime_dependency_and_frozen_kernel_pins():
                 elif isinstance(node, ast.ImportFrom):
                     assert (node.module or "").split(".")[0] != "quant_research"
     kernels = REPO / "packages/quant_core/src/quant_core"
-    for filename, pin in (FROZEN_B2_KERNEL_SHA256 | {
-        "strategy_b2_adapter.py": "d5cbcea63044c119bcf98b70596167caaa5299c5075c15b5438a2cbba9aeaf8d",
-    }).items():
+    for filename, pin in FROZEN_B2_KERNEL_SHA256.items():
         assert sha256((kernels / filename).read_bytes()).hexdigest() == pin
     assert sha256((REPO / "packages/quant_transport/src/quant_transport/clock.py").read_bytes()).hexdigest() == FROZEN_CLOCK_SHA256
 

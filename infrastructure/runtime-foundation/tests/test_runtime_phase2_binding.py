@@ -159,7 +159,7 @@ def test_single_head_bundle_build_and_verification(tmp_path, monkeypatch):
         paths = [builder.PLUGIN, "scripts/qa/generate_release_manifest.py"]
         paths.extend(f"{builder.S6}/{name}.py" for name in builder.RADAR_SCRIPTS)
         paths.extend(f"{builder.APP}/systemd/standard/{name}" for name in quantctl.UNITS)
-        paths.extend(f"{builder.RELAY}/{name}" for name in ("run_feishu_gateway.py", "relay_common.py", "sandbox_canary.py"))
+        paths.extend(f"{builder.RELAY}/{name}" for name in ("run_feishu_gateway.py", "relay_common.py", "README.md", *builder.RELAY_ACCEPTANCE_FILES))
         for name in builder.PACKAGES:
             root = repo / "packages" / name
             paths.append((root / "pyproject.toml").relative_to(repo).as_posix())
@@ -211,6 +211,8 @@ def test_single_head_bundle_build_and_verification(tmp_path, monkeypatch):
         manifest_path.read_bytes(),
     ).hexdigest()
     quantctl.verify_bundle(bundle)
+    assert {p.name for p in (bundle / "acceptance").iterdir()} == set(builder.RELAY_ACCEPTANCE_FILES)
+    assert not any((bundle / "app/ingress" / name).exists() for name in builder.RELAY_ACCEPTANCE_FILES)
 
     plugin_path = bundle / "hermes/quant-s5.py"
     assert plugin_path.read_bytes() == (repo / builder.PLUGIN).read_bytes()

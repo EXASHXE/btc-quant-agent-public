@@ -12,10 +12,9 @@ pythonpath = [
   "tests/phase01",
   "tests/phase01/oracle",
   "tests/phase01/qa_hook",
+  "tests/phase02",
   "tests/qa",
   "tests/fixtures/v080_oracle",
-  "packages/quant_research/tests",
-  "tests/phase02",
   "infrastructure/feishu-relay",
 ]
 addopts = "-q -ra -p no:cacheprovider"
@@ -33,19 +32,10 @@ src = [
 extend-exclude = [
   "workspaces",
   "tests/fixtures/v080_oracle",
-  "packages/quant_research/tests",
-  "tests/phase02",
   "packages/quant_core/src/quant_core/model.py",
   "packages/quant_core/src/quant_core/engine_v1.py",
   "packages/quant_core/src/quant_core/strategy_v1.py",
   "packages/quant_core/src/quant_core/risk_v1.py",
-  "packages/quant_core/src/quant_core/normalize.py",
-  "packages/quant_core/src/quant_core/usd_m.py",
-  "packages/quant_core/src/quant_core/journal.py",
-  "packages/quant_core/src/quant_core/reader.py",
-  "packages/quant_core/src/quant_core/multi_horizon_strategies.py",
-  "packages/quant_core/src/quant_core/plan_manifest.py",
-  "packages/quant_core/src/quant_core/regime_router_v2.py",
   "packages/quant_transport/src/quant_transport/clock.py",
 ]
 

@@ -18,6 +18,10 @@ RELAY = "infrastructure/feishu-relay"
 PACKAGES = ("quant_transport", "quant_core", "quant_agent_bridge", "quant_runtime")
 RADAR_SCRIPTS = ("run_radar", "radar_approval", "preflight_radar", "cadence_policy", "run_guardian", "bootstrap_daily_use")
 PLUGIN = "packages/quant_agent_bridge/hermes_assets/plugins/quant-s5/__init__.py"
+RELAY_ACCEPTANCE_FILES = (
+    "sandbox_canary.py", "send_sandbox_overview.py", "stage_sandbox_market_snapshot.py",
+    "UNIFIED_INGRESS.md",
+)
 VERSION = "1.3.0"
 
 
@@ -80,9 +84,14 @@ def build(bundle, engineering, builder):
         installed_radar = app / "radar"
         installed_radar.mkdir(parents=True)
         relay = source / RELAY
-        if any(not (relay / name).is_file() for name in RELAY_GATEWAY_FILES):
-            raise ValueError("Incomplete Feishu gateway source assets")
-        shutil.copytree(relay, app / "ingress")
+        ingress = app / "ingress"
+        ingress.mkdir()
+        for name in RELAY_GATEWAY_FILES:
+            shutil.copyfile(relay / name, ingress / name)
+        acceptance = bundle / "acceptance"
+        acceptance.mkdir()
+        for name in RELAY_ACCEPTANCE_FILES:
+            shutil.copyfile(relay / name, acceptance / name)
         for name, root in package_roots.items():
             shutil.copytree(root / "src" / name, app / "ingress" / name)
         assets = {}

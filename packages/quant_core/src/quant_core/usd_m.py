@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from decimal import Decimal, localcontext
 
-from quant_transport.routes import INTERVALS, SourceBlocked, WINDOW_MS, require
+from quant_transport.routes import INTERVALS, WINDOW_MS, SourceBlocked, require
 
 # Bound magnitude and precision before doing financial arithmetic, including extreme exponents.
 NUMERIC = re.compile(r"[+-]?[0-9]{1,30}(?:\.[0-9]{1,30})?")
