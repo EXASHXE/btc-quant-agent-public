@@ -24,7 +24,6 @@ from relay_common import (
     load_config,
     read_app_identity,
 )
-from sandbox_canary import SandboxCanary
 
 from quant_agent_bridge._primitives import BridgeError
 from quant_agent_bridge.account_context_provider import readonly_risk_center_provider
@@ -560,6 +559,8 @@ def _sandbox_canary(args, config_path, app_id, sandbox):
     path = absolute_path(args.sandbox_canary_config)
     if config_path != path.with_name("ingress.json"):
         raise BridgeError("SANDBOX_CANARY_INGRESS_BINDING")
+    from sandbox_canary import SandboxCanary
+
     canary = SandboxCanary.parse(path, _read_private_file(path))
     canary.match_ingress(app_id, sandbox)
     return canary

@@ -47,20 +47,29 @@ in Phase 2. Legacy lock/socket subpaths are not fabricated.
 
 ## Release contract
 
-Existing RC3/G2/G25/V13 generation modes are unchanged. New
-`generate_release_manifest.py --runtime-foundation` uses the existing V1
-envelope with release profile `V15_CORE_4PKG_SINGLE_HEAD` and integer
-`distribution_set_version=3`. It requires the four Core Base wheels and
-installed distribution identities, verifies source and RECORD
-provenance, and emits a sibling WHEEL_SHA256SUMS with a digest in the manifest.
-The existing Radar verifier checks the supplied installed payload pins.
-New preflight additionally validates the versioned package set and probes
-quant-runtime distribution/import version. Legacy manifests remain on the
-four-wheel path. An installed release still requires matching scripts and its
-original approval pin: an old manifest cannot attest modified preflight bytes.
+The release generator emits the `V15_CORE_4PKG_SINGLE_HEAD` profile in the
+existing V1 envelope with `distribution_set_version=3`. It verifies the four
+runtime wheels and installed distributions against the exact committed HEAD.
+The sibling `WHEEL_SHA256SUMS` is included in the manifest by digest. Radar
+preflight checks the installed payload and the versioned package set.
 
-No production manifest has been replaced. Runtime callers, service access
-policies, data/schema registries and migration tooling remain later work.
+RC3, G2, G2.5, and V1.3 manifest generation was retired in R5. To reproduce
+one of those profiles, use the generator from the corresponding Git revision.
+Each deployed manifest remains bound to its original release, assets and
+approval pin.
+
+The release bundle keeps manual snapshot staging, the Sandbox sender and
+canary helpers under `acceptance/`. The production installer uses `app/`
+and the resident gateway starts from `app/ingress/`. Use the source checkout
+for Sandbox acceptance, or run the bundle's tools with both `acceptance/` and
+`app/ingress/` on the Python import path in a Sandbox environment.
+
+The legacy Hermes installers remain available for their scoped migration
+and restore workflows. Runtime Foundation validates and switches Hermes
+release trees and protects shared state during rollback. Its offline tests
+do not establish parity for the older managed SOUL and memory merges,
+comment-preserving YAML edits, exact plugin inventory, or manifest-backed
+restoration of a partially applied legacy install.
 
 ## Hermes v1.0.0 Olympus Extension & Unified Release CLI
 

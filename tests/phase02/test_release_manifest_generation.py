@@ -31,18 +31,18 @@ def test_wheel_and_install_verification(tmp_path, case):
     wheel_path = tmp_path / f"{package}-{generator.VERSION}-py3-none-any.whl"
     venv = tmp_path / "venv"
     site = venv / "lib/python3.12/site-packages"
-    source = {package + "/__init__.py": b'__version__ = "1.0.0rc3"\n'}
-    project = {"name": "quant-transport", "version": "1.0.0rc3", "requires-python": ">=3.11"}
+    source = {package + "/__init__.py": b'__version__ = "1.3.0"\n'}
+    project = {"name": "quant-transport", "version": "1.3.0", "requires-python": ">=3.11"}
     record = root + "/RECORD"
     packed = source | {
-        root + "/METADATA": b"Metadata-Version: 2.1\nName: quant-transport\nVersion: 1.0.0rc3\nRequires-Python: >=3.11\n",
+        root + "/METADATA": b"Metadata-Version: 2.1\nName: quant-transport\nVersion: 1.3.0\nRequires-Python: >=3.11\n",
         root + "/top_level.txt": b"quant_transport\n",
         root + "/WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
     }
     if case == "wrong_source":
         packed[next(iter(source))] = b"# changed"
     elif case == "version":
-        packed[root + "/METADATA"] += b"Version: 1.0.0rc2\n"
+        packed[root + "/METADATA"] += b"Version: 1.2.0\n"
     elif case == "name":
         packed[root + "/METADATA"] = packed[root + "/METADATA"].replace(b"quant-transport", b"quant-core")
     elif case == "missing_zip":
