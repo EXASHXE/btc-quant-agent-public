@@ -490,13 +490,10 @@ def _format_signed_pct(ratio: Decimal) -> str:
         return f"{sign}{body}%"
 
 
-def _format_r(value: Decimal, *, signed: bool = True) -> str:
-    with localcontext(Context(prec=40, rounding=ROUND_HALF_EVEN)):
-        q = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
-        if signed:
-            sign = "+" if q > 0 else ("−" if q < 0 else "")
-            return f"{sign}{format(q.copy_abs(), 'f')}R"
-        return f"{format(q, 'f')}R"
+def context_features(context: Mapping | None) -> Mapping:
+    """Read the feature mapping from an already selected market context."""
+    features = context.get("features") if isinstance(context, Mapping) else None
+    return features if isinstance(features, Mapping) else {}
 
 
 # Feishu card color enumeration: custom colors live under config.style.color.

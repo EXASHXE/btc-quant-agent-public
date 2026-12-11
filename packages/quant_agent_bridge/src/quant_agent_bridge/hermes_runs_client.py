@@ -617,57 +617,6 @@ def run_advisory_request(client, request, *, provider, model_requested, timeout_
     )
 
 
-def hermes_loopback_advisory_backend(
-    credentials_directory,
-    provider: str,
-    *,
-    port: int | None = None,
-    poll_interval_s: float = POLL_INTERVAL_S,
-    public_only: bool = True,
-):
-    """Build a bounded loopback-only Hermes Runs advisory backend (default 127.0.0.1:8642).
-
-    Never reads credentials until invocation, never probes a listening socket,
-    never approves waiting_for_approval runs, and always enforces ZERO-tier block
-    and strict provider/model echo validation.
-    """
-    from .advisory_types import NativeHermesAdvisoryBackend
-
-    if not isinstance(provider, str) or not IDENTITY.fullmatch(provider):
-        raise RunsError("RUNS_REQUEST_MODEL")
-    if port is not None and (type(port) is not int or not 1 <= port <= 65535):
-        raise RunsError("RUNS_PORT_INVALID")
-    if not isinstance(poll_interval_s, (int, float)) or not 0 < poll_interval_s <= 1.0:
-        raise RunsError("RUNS_POLL_INTERVAL_INVALID")
-    if type(public_only) is not bool:
-        raise RunsError("RUNS_PUBLIC_ONLY_INVALID")
-
-    client = HermesRunsClient(credentials_directory, port=port) if credentials_directory is not None else None
-
-    def invoke(prompt, *, model_requested, max_input_tokens, max_output_tokens, timeout_ms):
-        if client is None or type(prompt) is not bytes or estimate_tokens(prompt) + estimate_tokens(ADVISORY_V2_INSTRUCTIONS) > max_input_tokens:
-            raise RunsError("ADVISORY_NATIVE_HOST_UNAVAILABLE")
-        if type(timeout_ms) is not int or timeout_ms <= 0:
-            raise RunsError("RUNS_WIRE_DEADLINE")
-        parsed = json_body(prompt)
-        if type(parsed) is not dict:
-            raise RunsError("RUNS_REQUEST_INPUT")
-        tier = parsed.get("routing_tier")
-        request = make_tiered_advisory_request(
-            prompt, provider=provider, model=model_requested, routing_tier=tier,
-        )
-        return run_advisory_request(
-            client, request, provider=provider, model_requested=model_requested,
-            timeout_ms=timeout_ms, poll_interval_s=poll_interval_s,
-            require_execution_evidence=False,
-        )
-
-    from .advisory_types import estimate_tokens
-    invoke.input_overhead = estimate_tokens(ADVISORY_V2_INSTRUCTIONS)
-    invoke.provider = provider
-    return NativeHermesAdvisoryBackend(invoke, public_only=public_only)
-
-
 def hermes_market_review_backend(credentials_directory, provider, *, port=None, poll_interval_s=POLL_INTERVAL_S):
     """The market-only contract uses its own Runs session and never creates a candidate."""
     if not isinstance(provider, str) or not IDENTITY.fullmatch(provider):

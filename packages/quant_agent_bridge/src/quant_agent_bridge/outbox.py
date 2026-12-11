@@ -396,6 +396,18 @@ class CardUpdateOutbox:
                 "UNKNOWN_UPDATE": "AMBIGUOUS",
             }[latest["state"]]
 
+    @classmethod
+    def existing(cls, state):
+        """Open an outbox only when callback state already exists."""
+        return cls(state) if (Path(state) / CARD_UPDATES_NAME).exists() else None
+
+    def callback_status(self, message_id):
+        """A definite failed update leaves the last acknowledged revision current."""
+        status = self.current_status(message_id)
+        if status is not None and status["state"] == "FAILED":
+            return self.current_status(message_id, acknowledged_only=True)
+        return status
+
     def current_status(self, original_message_id: str, *, acknowledged_only=False) -> dict | None:
         if type(original_message_id) is not str or MESSAGE_ID.fullmatch(original_message_id) is None:
             raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")

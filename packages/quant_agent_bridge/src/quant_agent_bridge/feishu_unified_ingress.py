@@ -10,6 +10,7 @@ import time
 from contextlib import contextmanager, suppress
 
 from quant_transport.http_entity import json_body
+from quant_transport.routes import SourceBlocked
 
 from ._primitives import BridgeError
 from .feishu_unified_ipc import (
@@ -28,6 +29,7 @@ from .feishu_unified_ipc import (
 APP_ID = re.compile(r"cli_[A-Za-z0-9_-]{1,64}")
 CHAT_ID = re.compile(r"oc_[A-Za-z0-9_-]{1,100}")
 EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+SOURCE_BLOCKED_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,95}")
 LOG = logging.getLogger("quant.feishu.unified")
 OPTIONAL_ACTION_FIELDS = {
     "symbol",
@@ -162,6 +164,12 @@ def serve_connection(connection, router):
                 (time.monotonic_ns() - started_ns) / 1_000_000,
                 _event_age_ms(doc["header"]["create_time"], received_ms),
             )
+    except SourceBlocked as exc:
+        code = exc.code
+        if type(code) is not str or SOURCE_BLOCKED_CODE.fullmatch(code) is None:
+            code = "INVALID_CODE"
+        LOG.warning("callback_rejected reason=SourceBlocked code=%s", code)
+        response = response_bytes(failure_response())
     except (BridgeError, ValueError) as exc:
         reason = exc.code if isinstance(exc, BridgeError) else type(exc).__name__
         LOG.warning("callback_rejected reason=%s", reason)

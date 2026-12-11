@@ -505,7 +505,7 @@ def _reason(view):
     return "、".join(dict.fromkeys(translate_summary_reason(reason) for reason in view.reasons[:3]))
 
 
-def _market_grid(view, *, card, structure, compact=False):
+def _market_grid(view, *, card):
     market = view.market_state
     obs = card.get("card_context") or {}
     quote = (obs.get("quote") or {}).get("values") or {}
@@ -521,19 +521,14 @@ def _market_grid(view, *, card, structure, compact=False):
         ("时点 OI", _compact_oi(oi, view.base_asset)),
         ("报价价差", _metric(spread) if spread is not None else None),
     ]
-    if not compact:
-        data.insert(0, ("4H 方向", _regime_label(structure)))
     missing = [name for name, value in data if not value]
-    if compact:
-        data = [(name, value) for name, value in data if value]
-    rows = [
-        ui.row(*(_fact(name, value or "缺失") for name, value in data[start:start + 2]))
-        for start in range(0, len(data), 2) if any(value for _, value in data[start:start + 2])
-    ]
-    if compact and missing:
+    data = [(name, value) for name, value in data if value]
+    rows = [ui.row(*(_fact(name, value) for name, value in data[start:start + 2]))
+            for start in range(0, len(data), 2)]
+    if missing:
         gap = "、".join(missing) if data else "ATR、费率、止损比、OI 与价差"
         rows.append(ui.caption(ui.colored(f"指标待补 · {gap}", "secondary")))
-    return [ui.highlight_group(*rows)] if compact and rows else rows
+    return [ui.highlight_group(*rows)] if rows else []
 
 
 def _audit(view, card, *, additional=(), details=(), title="数据与审计"):
@@ -749,7 +744,7 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
     if view.market_status == "WATCH" and (not targets or len(targets) != len(view.targets)):
         body.append(ui.caption("未建立的止盈位待触发后确认"))
 
-    grid = _market_grid(view, card=card, structure=h4, compact=True)
+    grid = _market_grid(view, card=card)
     if grid:
         plan_detail_elements.extend([ui.divider(), ui.section("风控与行情", "guard"), *grid])
     if view.reasons:
@@ -974,7 +969,7 @@ def render_inspection(view, card, *, action=None, summary_row=None, history=None
             body.append(ui.metrics(chip))
     else:
         body.append(ui.callout("周期结构待补 · 1D / 4H / 1H", "warn", icon="watch"))
-    grid = _market_grid(view, card=card, structure=h4, compact=True)
+    grid = _market_grid(view, card=card)
     if grid:
         frame_details.extend([ui.section("行情指标", "activity"), *grid])
     b2 = "基础趋势评估缺失"

@@ -511,3 +511,31 @@ def test_v66_event_age_telemetry_normalizes_units():
         assert _event_age_ms(stamp, NOW + 123) == NOW % 1000 + 123
     assert _event_age_ms("invalid", NOW) is None
     assert _event_age_ms(True, NOW) is None
+
+
+@pytest.mark.parametrize(("code", "logged_code"), [
+    ("SCOPE_INSIDE_GIT_CHECKOUT", "SCOPE_INSIDE_GIT_CHECKOUT"),
+    ("unsafe\ncredential=fixture-secret", "INVALID_CODE"),
+])
+def test_ingress_logs_only_sanitized_source_blocked_code(monkeypatch, caplog, code, logged_code):
+    from quant_agent_bridge import feishu_unified_ingress as ingress
+    from quant_agent_bridge.feishu_unified_ipc import EXPIRY, failure_response, response_bytes
+    from quant_transport.routes import SourceBlocked
+
+    connection = object()
+    body = b"fixture-payload-that-must-stay-out-of-logs"
+    packet = EXPIRY.pack((1 << 63) - 1) + body
+    router = Mock()
+    router.handle.side_effect = SourceBlocked(code, "fixture-detail-that-must-stay-out-of-logs")
+    monkeypatch.setattr(ingress, "receive_packet", Mock(return_value=packet))
+    monkeypatch.setattr(ingress, "validate_callback", Mock())
+    monkeypatch.setattr(ingress, "check_peer", Mock())
+    monkeypatch.setattr(ingress, "set_deadline", Mock())
+    send = Mock()
+    monkeypatch.setattr(ingress, "send_packet", send)
+
+    ingress.serve_connection(connection, router)
+
+    assert caplog.messages == [f"callback_rejected reason=SourceBlocked code={logged_code}"]
+    router.handle.assert_called_once_with(body)
+    send.assert_called_once_with(connection, response_bytes(failure_response()))
