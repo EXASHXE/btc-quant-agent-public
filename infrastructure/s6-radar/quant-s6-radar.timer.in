@@ -1,8 +1,8 @@
-# Default 15m normal / 5m active. Render paired cadence per docs/s6-radar-runbook.md.
+# Default 15m normal / 5m active. Render paired cadence per infrastructure/s6-radar/RUNBOOK.md.
 # Inactive until separately authorized.
 [Unit]
 Description=QUANT S6 Market Structure Radar UTC grid
-ConditionPathExists=/etc/quant-s6-radar/owner-recurrence-v2.json
+ConditionPathExists=/etc/quant/runtime.json
 
 [Timer]
 OnCalendar=*-*-* *:00/5:15 UTC

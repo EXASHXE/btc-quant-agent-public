@@ -1674,21 +1674,21 @@ def test_systemd_templates_and_example_approval_hardening():
     example = json.loads((radar_dir / "owner-approved.example.json").read_text(encoding="utf-8"))
 
     for required in (
-        "ConditionPathExists=/etc/quant-s6-radar/owner-recurrence-v2.json",
-        "ExecStart=/root/.quant-v080-venv/bin/python -I -B /etc/quant-s6-radar/run_radar.py "
+        "ConditionPathExists=/etc/quant/runtime.json",
+        "ExecStart=/opt/quant/current/venv/bin/python -I -B /opt/quant/current/radar/run_radar.py "
         "--expected-cadence 15m-5m --timer-unit /etc/systemd/system/quant-s6-radar.timer --verify-systemd-timer",
         "Restart=no",
         "NoNewPrivileges=yes",
         "ProtectSystem=strict",
-        "ReadOnlyPaths=/etc/quant-s6-radar /root/.quant-v080-venv",
-        "ReadWritePaths=/root/.quant-v080",
+        "ReadOnlyPaths=/opt/quant/current/radar /opt/quant/current/venv",
+        "ReadWritePaths=/var/lib/quant/operator /var/lib/quant/radar /var/cache/quant/rolling",
         "InaccessiblePaths=/root/.hermes /root/workspace",
         "CapabilityBoundingSet=",
     ):
         assert required in service
     assert "ProtectHome=yes" not in service
 
-    assert "ConditionPathExists=/etc/quant-s6-radar/owner-recurrence-v2.json" in timer
+    assert "ConditionPathExists=/etc/quant/runtime.json" in timer
     assert "OnCalendar=*-*-* *:00/5:15 UTC" in timer
     assert "Persistent=false" in timer
     assert "RandomizedDelaySec=0" in timer
@@ -1699,7 +1699,7 @@ def test_systemd_templates_and_example_approval_hardening():
 
 
 def test_runbook_documents_required_s6_f01_to_f08_sections():
-    runbook = (Path(__file__).resolve().parents[2] / "docs/s6-radar-runbook.md").read_text(encoding="utf-8")
+    runbook = (Path(__file__).resolve().parents[2] / "infrastructure/s6-radar/RUNBOOK.md").read_text(encoding="utf-8")
     for marker in (
         "S6-F01",
         "S6-F02",

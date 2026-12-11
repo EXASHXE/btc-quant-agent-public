@@ -89,18 +89,16 @@ Related configuration includes `O/config.json`, protected `O/feishu.json`, optio
 
 ## systemd filesystem matrix
 
-All six service templates use `ProtectSystem=strict` and `PrivateTmp=yes`. RO below lists explicit RO paths and source-required RO paths available under the template's declared restrictions. RW lists explicit exceptions and systemd-managed writable directories. Denials list explicit namespace fences. A missing `InaccessiblePaths` entry is not evidence of denial. Root services, effective unit overrides, DAC, and mount policy were not examined.
+All four service templates use `ProtectSystem=strict` and `PrivateTmp=yes`. RO below lists explicit RO paths and source-required RO paths available under the template's declared restrictions. RW lists explicit exceptions and systemd-managed writable directories. Denials list explicit namespace fences. A missing `InaccessiblePaths` entry is not evidence of denial. Root services, effective unit overrides, DAC, and mount policy were not examined.
 
 | Service template | Declared RW | Declared RO and observed read consumers | Denied by checked-in template |
 |---|---|---|---|
-| `s6-radar/quant-s6-radar.service.in:15–30,42–43` | `O`, `R` (28); private temp | `C`, `/root/.quant-v080-venv` (27), timer file (18); application reads operator config/decision/evidence and Radar caches, and writes the operator/Radar paths above | `/root/.hermes`, `/root/workspace` (29) |
-| `s6-radar/quant-s5-analysis.service.in:10–24` | `R` (20); private temp | Python venv, scripts, approval and release manifest under `C`; Injected Feishu analysis and Hermes Runs credentials (13–14) | `/root/.hermes`, `/root/workspace`, `O` (21) |
+| `s6-radar/quant-s6-radar.service.in:15–30,42–43` | `/var/lib/quant/operator`, `/var/lib/quant/radar`, `/var/cache/quant/rolling`; private temp | `/opt/quant/current/radar`, `/opt/quant/current/venv`, timer file (18); application reads operator config/decision/evidence and Radar caches, and writes the operator/Radar paths above | `/root/.hermes`, `/root/workspace` (29) |
 | `s6-radar/quant-s6-guardian.service.in:8–18` | `R` (16); private temp | venv, script and owner config (10), Guardian account cache and incident/tick files in `R`. Source can load an approved Feishu config if configured. | `/root/.hermes`, `/root/workspace`, `O` (17) |
-| `s6-radar/quant-s6-feishu-ingress.service.in:7–18` | `R` (16); private temp | venv, script/owner config (9); source reads Operator decision/ACK data, configured TLS certificate and issued credentials (10–12); projected callback/review data in Radar root | `/root/.hermes`, `/root/workspace` (17); Operator remains under strict RO |
-| `feishu-relay/quant-feishu-long-connection-relay.service.in:11–22,28–43` | Sandbox `S`, `/run/quant-feishu-relay` (17–18,38); private temp | `O`, sandbox config and credential source directory, `/opt/quant-feishu-relay` (37), Sandbox venv under `ProtectHome=read-only` (22,31). Sandbox facade reads its sourced decisions/history. | No explicit inaccessible subtree. `ProtectHome=read-only` (31); do not infer research denial. |
+| `feishu-relay/quant-feishu-long-connection-relay.service.in:11–22,28–43` | Sandbox `S`, `/run/quant-feishu-relay` (17–18,38); private temp | `O`, sandbox config and credential source directory, `/opt/quant/current/relay` (37), and the standard venv (22). Sandbox facade reads its sourced decisions/history. | No explicit inaccessible subtree. `ProtectHome=read-only` (31); do not infer research denial. |
 | `feishu-relay/quant-feishu-unified-ingress.service.in:7–20` | `/run/quant-feishu-unified`, `U` (10–13); private temp | `/opt/quant-feishu-unified` and config under `/etc/quant-feishu-unified` (16); configured Sandbox source snapshot is a separate root in the example | `ProtectHome=yes` (19); AF_UNIX sandbox path. Production gateway needs separate scoped coordination (`PRODUCTION_V611.md:29–34`). |
 
-The timers have no filesystem grants. `s6-radar/quant-s5-analysis.timer.in:4`, `quant-s6-guardian.timer.in:4` and `quant-s6-radar.timer.in:5` condition dispatch on their respective approval/config paths. `quant-s6-radar-hermes.conf.in:1–3` adds the scoped Hermes credential without new state grants. An external Hermes gateway service has no tracked template in this tree. Its complete filesystem policy is UNKNOWN.
+The timers have no filesystem grants. `quant-s6-guardian.timer.in:4` and `quant-s6-radar.timer.in:5` condition dispatch on their respective approval/config paths. `quant-s6-radar-hermes.conf.in:1–3` adds the scoped Hermes credential without new state grants. An external Hermes gateway service has no tracked template in this tree. Its complete filesystem policy is UNKNOWN.
 
 ## Credential declarations
 
@@ -170,9 +168,6 @@ Line numbers refer to committed source at the base. The index preserves candidat
 - `infrastructure/s6-radar/g2-layer2-readonly-approval.example.json` lines 11, 13.
 - `infrastructure/s6-radar/horizon_advisory.py` lines 12, 78, 145, 153.
 - `infrastructure/s6-radar/preflight_radar.py` lines 63, 105, 141, 144, 146, 149, 153, 163, 167, 331, 381, 402, 407, 409, 503, 513, 538, 543, 545, 565, 568, 570, 574, 576, 579, 600–601, 617, 687, 725, 880, 915–916, 944, 947, 949, 969, 992, 996–997, 1011, 1046–1047, 1068.
-- `infrastructure/s6-radar/quant-s5-analysis.service.in` lines 5–6, 12–14, 20–21.
-- `infrastructure/s6-radar/quant-s5-analysis.timer.in` lines 4.
-- `infrastructure/s6-radar/quant-s6-feishu-ingress.service.in` lines 4, 9–12, 16–17.
 - `infrastructure/s6-radar/quant-s6-guardian.service.in` lines 3–4, 10, 16–17.
 - `infrastructure/s6-radar/quant-s6-guardian.timer.in` lines 4.
 - `infrastructure/s6-radar/quant-s6-radar-hermes.conf.in` lines 3.

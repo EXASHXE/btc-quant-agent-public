@@ -5,10 +5,10 @@
   "environments": {
     "sandbox": {
       "enabled": false,
-      "state": "/root/.quant-v6-sandbox/state",
-      "source_market_state": "/root/.quant-v080",
-      "radar_state": "/root/.quant-v6-sandbox/state",
-      "pairing_policy": "/root/.quant-v6-sandbox/config/owner-paired-senders.json",
+      "state": "/var/lib/quant/sandbox",
+      "source_market_state": "/var/lib/quant/operator",
+      "radar_state": "/var/lib/quant/sandbox",
+      "pairing_policy": "/etc/quant/feishu/sandbox/owner-paired-senders.json",
       "home_chat_id": "oc_REPLACE_WITH_AZRAEL_CHAT_ID",
       "recipient_open_id": "ou_REPLACE_WITH_OWNER_OPEN_ID",
       "enable_client05": true,

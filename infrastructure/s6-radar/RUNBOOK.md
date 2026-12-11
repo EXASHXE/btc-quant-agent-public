@@ -4,11 +4,11 @@ S6 provides personal market-structure observations for manual review. Its cards 
 
 ## Historical Stage 4A staging
 
-Keep [the service and timer templates](../infrastructure/s6-radar/) in the checkout. Installing either unit, creating `/etc/quant-s6-radar/owner-approved`, and running a live scan or delivery require explicit Stage 4B authorization. Leave `/etc/quant-s6-radar/owner-approved` absent during Stage 4A.
+Keep [the service and timer templates](./) in the checkout. Installing either unit, creating `/etc/quant-s6-radar/owner-approved`, and running a live scan or delivery require explicit Stage 4B authorization. Leave `/etc/quant-s6-radar/owner-approved` absent during Stage 4A.
 
 ## Historical S6-F01 & S6-F06 Owner authorization and execution binding
 
-Stage 4B replaces any bare marker file with a strict, schema-validated JSON authorization record at `/etc/quant-s6-radar/owner-approved` inside a root-owned mode-`0700` `/etc/quant-s6-radar/` directory. The file itself MUST be a root-owned regular file with no group/world write or execute bits (recommended `chown root:root` and `chmod 0600`). See [owner-approved.example.json](../infrastructure/s6-radar/owner-approved.example.json).
+Stage 4B replaces any bare marker file with a strict, schema-validated JSON authorization record at `/etc/quant-s6-radar/owner-approved` inside a root-owned mode-`0700` `/etc/quant-s6-radar/` directory. The file itself MUST be a root-owned regular file with no group/world write or execute bits (recommended `chown root:root` and `chmod 0600`). See [owner-approved.example.json](owner-approved.example.json).
 
 Required fields (all validated fail-closed by `run_radar.py` before scanning AND re-validated right before each card delivery attempt):
 
@@ -42,7 +42,7 @@ To revoke immediately without removing the units, set `"revoked": true` in `/etc
 
 ## S6-F02: Offline read-only preflight validator
 
-For historical Stage 4A/4B checks, run [preflight_radar.py](../infrastructure/s6-radar/preflight_radar.py) in isolated read-only mode:
+For historical Stage 4A/4B checks, run [preflight_radar.py](preflight_radar.py) in isolated read-only mode:
 
 ```bash
 # Historical Stage 4A config and release check:
@@ -924,14 +924,14 @@ minutes preceding execution. Otherwise the fill's slippage is `UNKNOWN`.
 
 ## Wave II-C strategy research
 
-The [static factor registry](../packages/quant_core/src/quant_core/factor_registry.py)
+The [static factor registry](../../packages/quant_core/src/quant_core/factor_registry.py)
 declares each evaluator, its timeframe and warmup, and its causal alignment rules.
 Factor inputs must be contiguous finalized UTC bars closed by the venue cutoff
 and available by the evaluation cycle. A cutoff lag of 15 minutes or more, stale
 frame tails, and insufficient history fail closed. The registry accepts only
 compiled-in factor IDs.
 
-The [regime router](../packages/quant_core/src/quant_core/regime_router.py)
+The [regime router](../../packages/quant_core/src/quant_core/regime_router.py)
 classifies the daily background and four-hour local regime using finalized
 bars. A new label needs two consecutive closes on its own timeframe. Repeated
 evaluations between closes do not advance confirmation. The latest confirmed pair

@@ -8,9 +8,9 @@
   "port": 443,
   "allowed_get_routes": ["/fapi/v2/account", "/fapi/v2/balance", "/fapi/v2/positionRisk", "/fapi/v1/openOrders", "/fapi/v1/openAlgoOrders"],
   "profile": {"mode": "DIRECT", "proxy_uri": null},
-  "ca_path": "/etc/quant-s6-radar/static-layer2-ca.pem",
+  "ca_path": "/etc/quant/policies/static-layer2-ca.pem",
   "ca_sha256": "REPLACE_WITH_SHA256_OF_DEDICATED_0600_CA_BUNDLE",
-  "credential_path": "/etc/quant-s6-radar/credentials/layer2-read-only.json",
+  "credential_path": "/etc/quant/credentials/layer2-read-only.json",
   "credential_sha256": "REPLACE_WITH_LOCAL_CREDENTIAL_SHA256",
   "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "HYPEUSDT", "LINKUSDT"],
   "cache_ttl_seconds": 90

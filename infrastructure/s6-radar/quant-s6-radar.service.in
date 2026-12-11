@@ -3,10 +3,10 @@
 Description=QUANT S6 Market Structure Radar
 Wants=network-online.target
 After=network-online.target
-ConditionPathExists=/etc/quant-s6-radar/owner-recurrence-v2.json
-ConditionPathExists=/etc/quant-s6-radar/RELEASE_MANIFEST.json
-ConditionPathIsDirectory=/root/.quant-v080-radar-v2
-ConditionPathExists=/etc/quant-s6-radar/run_radar.py
+ConditionPathExists=/etc/quant/runtime.json
+ConditionPathExists=/opt/quant/current/radar/RELEASE_MANIFEST.json
+ConditionPathIsDirectory=/var/lib/quant/radar
+ConditionPathExists=/opt/quant/current/radar/run_radar.py
 
 [Service]
 # run_radar.py holds the private Radar scan lock for the entire recurrence.
@@ -14,9 +14,10 @@ ConditionPathExists=/etc/quant-s6-radar/run_radar.py
 Type=oneshot
 User=root
 Group=root
-WorkingDirectory=/etc/quant-s6-radar
-ExecStart=/root/.quant-v080-venv/bin/python -I -B /etc/quant-s6-radar/run_radar.py --expected-cadence 15m-5m --timer-unit /etc/systemd/system/quant-s6-radar.timer --verify-systemd-timer
+WorkingDirectory=/opt/quant/current/radar
+ExecStart=/opt/quant/current/venv/bin/python -I -B /opt/quant/current/radar/run_radar.py --expected-cadence 15m-5m --timer-unit /etc/systemd/system/quant-s6-radar.timer --verify-systemd-timer
 Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=QUANT_RUNTIME_CONFIG=/etc/quant/runtime.json
 TimeoutStartSec=240s
 TimeoutStopSec=10s
 Restart=no
@@ -24,8 +25,8 @@ SuccessExitStatus=75
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadOnlyPaths=/etc/quant-s6-radar /root/.quant-v080-venv
-ReadWritePaths=/root/.quant-v080 /root/.quant-v080-radar-v2
+ReadOnlyPaths=/opt/quant/current/radar /opt/quant/current/venv
+ReadWritePaths=/var/lib/quant/operator /var/lib/quant/radar /var/cache/quant/rolling
 InaccessiblePaths=/root/.hermes /root/workspace
 PrivateTmp=yes
 PrivateDevices=yes

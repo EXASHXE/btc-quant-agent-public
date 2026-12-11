@@ -1,3 +1,3 @@
 # Optional drop-in for an Owner-approved native EventAdvisoryV2 binding.
 [Service]
-LoadCredential=quant-hermes-runs:/etc/quant-s6-radar/credentials/hermes-runs
+LoadCredential=quant-hermes-runs:/etc/quant/credentials/radar-hermes-runs

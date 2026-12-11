@@ -1,20 +1,21 @@
 [Unit]
 Description=QUANT Layer 2 Position Guardian
-ConditionPathExists=/etc/quant-s6-radar/owner-guardian.json
-ConditionPathIsDirectory=/root/.quant-v080-radar-v2
+ConditionPathExists=/etc/quant/policies/owner-guardian.json
+ConditionPathIsDirectory=/var/lib/quant/radar
 
 [Service]
 Type=oneshot
 User=root
 Group=root
-ExecStart=/root/.quant-v080-venv/bin/python -E -s -B /etc/quant-s6-radar/run_guardian.py --config /etc/quant-s6-radar/owner-guardian.json
+ExecStart=/opt/quant/current/venv/bin/python -E -s -B /opt/quant/current/radar/run_guardian.py --config /etc/quant/policies/owner-guardian.json
+Environment=QUANT_RUNTIME_CONFIG=/etc/quant/runtime.json
 TimeoutStartSec=55s
 Restart=no
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/root/.quant-v080-radar-v2
-InaccessiblePaths=/root/.hermes /root/workspace /root/.quant-v080
+ReadWritePaths=/var/lib/quant/radar
+InaccessiblePaths=/root/.hermes /root/workspace /var/lib/quant/operator
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
