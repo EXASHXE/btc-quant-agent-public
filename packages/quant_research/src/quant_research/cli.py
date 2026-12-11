@@ -10,12 +10,8 @@ from ._common import SYMBOLS, ResearchError, digest, local_path
 from .baseline_b2 import BaselineB2
 from .costs import CostModel
 from .data_store import ResearchStore
-from .downloader import DEFAULT_ROOT, download, external_root
-from .historical import historical_markdown, run_historical_diagnostic
 from .ingestion import LOCAL_ARCHIVE, SYNTHETIC_FIXTURE, ArchiveInput
 from .metrics import calculate_metrics, run_comparisons, run_cost_sensitivity
-from .partitions import build_partitioned_stores
-from .profiler import profile_archives, profile_download, write_profile
 from .registry import ExperimentRegistry
 from .report import build_report, load_report, pretty_json, render_markdown, write_output
 from .simulator import SimulationConfig, Simulator
@@ -46,21 +42,6 @@ def parser():
     ingest.add_argument("archives", nargs="+")
     manifest = commands.add_parser("manifest", allow_abbrev=False)
     manifest.add_argument("--db", required=True)
-    acquire = commands.add_parser("download", allow_abbrev=False)
-    acquire.add_argument("--opt-in", action="store_true")
-    acquire.add_argument("--authorization")
-    acquire.add_argument("--root", default=DEFAULT_ROOT)
-    _output_args(acquire)
-    profile = commands.add_parser("profile-archives", allow_abbrev=False)
-    profile.add_argument("--root")
-    profile.add_argument("archives", nargs="*")
-    _output_args(profile)
-    build = commands.add_parser("build-partitions", allow_abbrev=False)
-    build.add_argument("--root", default=DEFAULT_ROOT)
-    build.add_argument("--profile-json", required=True)
-    historical = commands.add_parser("diagnose-package2", allow_abbrev=False)
-    historical.add_argument("--root", default=DEFAULT_ROOT)
-    _output_args(historical)
     backtest = commands.add_parser("backtest-b2", aliases=("sensitivity",), allow_abbrev=False)
     backtest.add_argument("--db", required=True)
     backtest.add_argument("--symbol", action="append", choices=SYMBOLS)
@@ -81,10 +62,6 @@ def parser():
     backtest.add_argument("--no-sensitivity", action="store_true")
     backtest.add_argument("--comparisons", action="store_true")
     _output_args(backtest)
-    track_a = commands.add_parser("evaluate-track-a", allow_abbrev=False)
-    track_a.add_argument("--offline-test-results", required=True)
-    track_b = commands.add_parser("evaluate-track-b", allow_abbrev=False)
-    track_b.add_argument("--offline-evidence-dir", required=True)
     report = commands.add_parser("report", allow_abbrev=False)
     report.add_argument("--input-json", required=True)
     _output_args(report)
@@ -216,14 +193,6 @@ def _emit_report(args, report):
 
 
 def run(args):
-    if args.command == "evaluate-track-b":
-        from .track_b.evaluation import run_track_b
-
-        return run_track_b(args.offline_evidence_dir)
-    if args.command == "evaluate-track-a":
-        from .track_a.evaluation import offline_integrity, run_track_a
-
-        return run_track_a(offline_integrity(local_path(args.offline_test_results)))
     if args.command == "ingest-local":
         source_kind = SYNTHETIC_FIXTURE if args.synthetic else LOCAL_ARCHIVE
         sources = [
@@ -239,53 +208,6 @@ def run(args):
         return ResearchStore(args.db).ingest(sources).as_dict()
     if args.command == "manifest":
         return ResearchStore(args.db).manifest().as_dict()
-    if args.command == "download":
-        root = external_root(args.root)
-        args.output_json = args.output_json or root / "archive_profile.json"
-        args.output_markdown = args.output_markdown or root / "archive_profile.md"
-        _check_destinations(args)
-        acquisition = download(opt_in=args.opt_in, authorization=args.authorization, root=root)
-        profile = profile_download(root, acquisitions=acquisition)
-        write_profile(profile, args.output_json, args.output_markdown)
-        if profile["status"] == "BLOCKED":
-            error = acquisition["blocking_error"] or profile["errors"][0]
-            raise ResearchError(error["message"])
-        return {
-            "status": profile["status"],
-            "profile_hash": profile["profile_hash"],
-            "archive_files_verified": acquisition["archive_files_verified"],
-        }
-    if args.command == "profile-archives":
-        if bool(args.root) == bool(args.archives):
-            raise ResearchError("Supply --root for the locked download or local archive paths")
-        _check_destinations(args, args.archives)
-        if args.root:
-            profile = profile_download(args.root)
-        else:
-            sources = ((path, ArchiveInput.infer(path), None, None) for path in args.archives)
-            profile = profile_archives(sources)
-        write_profile(profile, args.output_json, args.output_markdown)
-        if profile["status"] == "BLOCKED":
-            raise ResearchError(profile["errors"][0]["message"])
-        return profile
-    if args.command == "build-partitions":
-        profile = json.loads(local_path(args.profile_json).read_text(encoding="utf-8"))
-        manifest = build_partitioned_stores(args.root, profile)
-        return {
-            "status": "BUILT",
-            "manifest_sha256": manifest["manifest_sha256"],
-            "split_id": manifest["split_id"],
-        }
-    if args.command == "diagnose-package2":
-        root = external_root(args.root)
-        args.output_json = args.output_json or root / "b2_diagnostic.json"
-        args.output_markdown = args.output_markdown or root / "b2_diagnostic.md"
-        _check_destinations(args)
-        report = run_historical_diagnostic(root)
-        markdown = historical_markdown(report)
-        write_output(args.output_json, pretty_json(report))
-        write_output(args.output_markdown, markdown)
-        return {"status": "DIAGNOSTIC_COMPLETE", "report_hash": report["report_hash"]}
     if args.command in {"backtest-b2", "sensitivity"}:
         return _emit_report(args, _backtest(args))
     _check_destinations(args, (args.input_json,))

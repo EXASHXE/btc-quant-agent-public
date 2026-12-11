@@ -4,7 +4,7 @@ import csv
 import re
 import zipfile
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
 from io import BytesIO, TextIOWrapper
@@ -25,7 +25,7 @@ from .records import (
 LOCAL_ARCHIVE = "LOCAL_PUBLIC_ARCHIVE"
 SYNTHETIC_FIXTURE = "SYNTHETIC_FIXTURE"
 NAME = re.compile(r"([A-Z]+USDT)-(1d|4h|1h|15m|5m|fundingRate|metrics)(?:-.+)?\.(?:csv|zip)\Z")
-UTC_EPOCH = datetime(1970, 1, 1)
+UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 SCIENTIFIC_NUMBER = re.compile(r"[+-]?[0-9]{1,40}(?:\.[0-9]{1,40})?[eE]([+-]?[0-9]{1,3})\Z")
 SERIES = {"klines": set(FRAMES), "funding": {"settlement", "8h"}, "oi": {"5m"}}
 COLUMNS = {
@@ -124,8 +124,8 @@ def oi_time(value):
         return epoch_ms(value)
     if not re.fullmatch(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|\+00:00)?", value):
         raise ResearchError("Invalid Data Vision metrics UTC timestamp")
-    # The format check accepts only UTC. Strip its notation and use exact timedelta arithmetic.
-    stamp = datetime.fromisoformat(value.removesuffix("Z").removesuffix("+00:00"))
+    # The format check accepts only UTC, including timestamps without an explicit suffix.
+    stamp = datetime.fromisoformat(value).replace(tzinfo=UTC)
     delta = stamp - UTC_EPOCH
     return timestamp((delta.days * 86_400 + delta.seconds) * 1000 + delta.microseconds // 1000)
 

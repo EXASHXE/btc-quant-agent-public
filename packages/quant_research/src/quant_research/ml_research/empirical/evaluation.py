@@ -13,10 +13,7 @@ import pandas as pd
 
 from ..._common import DAY
 from .contracts import (
-    CROSS_BLOCK_72H_DISCLOSURE,
     K_DIAGNOSTIC_VARIANTS,
-    ML02B_EVIDENCE_LABEL,
-    ML02B_REPLAY_CLASS,
     PRIMARY_SYMBOLS,
     PilotDecisionThresholds,
 )
@@ -565,10 +562,8 @@ def evaluate_canonical_pilot_decision(
         disposition = "FAIL_NO_STRATEGY_CHANGE"
 
     return {
-        "evidence_label": ML02B_EVIDENCE_LABEL,
-        "replay_class": ML02B_REPLAY_CLASS,
+        "replay_class": "BAR_MODELED_REPLAY",
         "fresh_oos_claimed": False,
-        "cross_block_72h_disclosure": dict(CROSS_BLOCK_72H_DISCLOSURE),
         "layer_1_validity_invariants": layer_1,
         "layer_1_all_pass": layer_1_all_pass,
         "layer_2_economic_gates": layer_2_gates,

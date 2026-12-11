@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import math
-import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -22,32 +20,16 @@ from .contracts import (
     EXIT_A_TAKE_PROFIT_R,
     EXIT_B_MAX_HOLD_BARS_5M,
     HOLDOUT_CUTOFF_MS,
-    ML02B_PRIMARY_EXIT_ID,
-    ML02B_SECONDARY_DIAG_EXIT_ID,
     MTM_CONSERVATION_TOL,
+    PRIMARY_EXIT_ID,
     RISK_ATR_MULT,
     RISK_FLOOR_PCT,
     SCENARIO_BY_ID,
+    SECONDARY_EXIT_ID,
     ExecutionScenarioSpec,
-    PilotIdentityDigests,
 )
-from .ledger import LedgerAccessCapability, verify_access_capability
 
 SYNTHETIC_EVENT_ID_PREFIX: str = "SYNTH:"
-_SYNTHETIC_ORIGIN_TOKEN: object = object()
-_ISSUED_SYNTHETIC_SERIES: weakref.WeakSet[Any] = weakref.WeakSet()
-_REAL_SOURCE_CLASS_NAMES: frozenset[str] = frozenset(
-    {
-        "DataCatalog",
-        "FeatureStoreReader",
-        "ReadResult",
-        "CandidateScanResult",
-        "PartitionKey",
-        "IndexedMarketSeries",
-        "DataFrame",
-        "Series",
-    }
-)
 
 
 def round_tick_adverse_stop(raw_price: float, tick: Decimal, direction: int) -> float:
@@ -180,6 +162,7 @@ class IndexedMarketSeries:
         holdout_cutoff_ms: int = HOLDOUT_CUTOFF_MS,
     ) -> IndexedMarketSeries:
         """Build verified, strictly pre-cutoff numpy arrays from normalized 5m klines/mark/funding."""
+        holdout_cutoff_ms = min(holdout_cutoff_ms, HOLDOUT_CUTOFF_MS)
         if klines_5m.empty:
             raise ResearchError(f"Empty 5m klines frame for {symbol}")
         k = klines_5m.sort_values("open_ms", kind="mergesort").reset_index(drop=True)
@@ -187,7 +170,7 @@ class IndexedMarketSeries:
         c_ms = k["close_ms"].to_numpy(dtype="int64", copy=False)
         if (o_ms >= c_ms).any():
             raise LookaheadError(f"{symbol} 5m klines contain open_ms >= close_ms")
-        if (c_ms > holdout_cutoff_ms).any():
+        if (c_ms >= holdout_cutoff_ms).any():
             raise ResearchError(
                 f"{symbol} 5m klines cross sealed holdout boundary ({holdout_cutoff_ms})"
             )
@@ -195,15 +178,15 @@ class IndexedMarketSeries:
             avail = k["available_ms"].to_numpy(dtype="int64", copy=False)
             if (avail < c_ms).any():
                 raise LookaheadError(f"{symbol} 5m klines contain available_ms < close_ms")
-            if (avail > holdout_cutoff_ms).any():
+            if (avail >= holdout_cutoff_ms).any():
                 raise ResearchError(
-                    f"{symbol} 5m klines available_ms exceeds holdout boundary ({holdout_cutoff_ms})"
+                    f"{symbol} 5m klines available_ms reaches or exceeds holdout boundary ({holdout_cutoff_ms})"
                 )
 
         if mark_klines_5m is not None and not mark_klines_5m.empty:
             m = mark_klines_5m.sort_values("close_ms", kind="mergesort").reset_index(drop=True)
             mc_ms = m["close_ms"].to_numpy(dtype="int64", copy=False)
-            if (mc_ms > holdout_cutoff_ms).any():
+            if (mc_ms >= holdout_cutoff_ms).any():
                 raise ResearchError(f"{symbol} mark_klines cross sealed holdout boundary")
             mc_px = pd.to_numeric(m["close"], errors="coerce").to_numpy(dtype="float64", copy=True)
         else:
@@ -215,7 +198,7 @@ class IndexedMarketSeries:
             r_col = "funding_rate" if "funding_rate" in funding_df.columns else "rate"
             f = funding_df.sort_values(t_col, kind="mergesort").reset_index(drop=True)
             f_ms = f[t_col].to_numpy(dtype="int64", copy=False)
-            if (f_ms > holdout_cutoff_ms).any():
+            if (f_ms >= holdout_cutoff_ms).any():
                 raise ResearchError(f"{symbol} funding crosses sealed holdout boundary")
             f_rate = pd.to_numeric(f[r_col], errors="coerce").to_numpy(dtype="float64", copy=True)
         else:
@@ -229,7 +212,9 @@ class IndexedMarketSeries:
             open_px=pd.to_numeric(k["open"], errors="coerce").to_numpy(dtype="float64", copy=True),
             high_px=pd.to_numeric(k["high"], errors="coerce").to_numpy(dtype="float64", copy=True),
             low_px=pd.to_numeric(k["low"], errors="coerce").to_numpy(dtype="float64", copy=True),
-            close_px=pd.to_numeric(k["close"], errors="coerce").to_numpy(dtype="float64", copy=True),
+            close_px=pd.to_numeric(k["close"], errors="coerce").to_numpy(
+                dtype="float64", copy=True
+            ),
             mark_close_ms=mc_ms.copy(),
             mark_close_px=mc_px,
             funding_time_ms=f_ms.copy(),
@@ -251,133 +236,15 @@ class IndexedMarketSeries:
         """Return last closed 5m close price with close_ms <= ts_ms for daily MTM valuation."""
         idx = int(np.searchsorted(self.close_ms, ts_ms, side="right")) - 1
         if idx < 0:
-            raise ResearchError(f"No closed 5m bar available for {self.symbol} at or before {ts_ms}")
+            raise ResearchError(
+                f"No closed 5m bar available for {self.symbol} at or before {ts_ms}"
+            )
         return float(self.close_px[idx])
 
 
-def _reject_real_source_object(obj: Any, *, field_name: str) -> None:
-    """Fail closed if a caller attempts to pass real-source / file / DataFrame objects into synthetic APIs."""
-    if obj is None:
-        return
-    if isinstance(obj, (Path, str, bytes, pd.DataFrame, pd.Series, IndexedMarketSeries)):
-        raise ResearchError(
-            f"Synthetic path rejects real/unverified source object for {field_name!r}: "
-            f"{type(obj).__name__}"
-        )
-    cls_name = type(obj).__name__
-    if cls_name in _REAL_SOURCE_CLASS_NAMES:
-        raise ResearchError(
-            f"Synthetic path rejects real-source type {cls_name!r} for {field_name!r}"
-        )
-    for forbidden_attr in ("store_root", "manifest_path", "inventory_path", "partition_key"):
-        if hasattr(obj, forbidden_attr):
-            raise ResearchError(
-                f"Synthetic path rejects object with real-source attribute {forbidden_attr!r} "
-                f"for {field_name!r}"
-            )
-
-
-class SyntheticMarketSeries:
-    """Sealed synthetic-only 5m series for isolated tests; cannot wrap or accept real-source objects."""
-
-    __slots__ = (
-        "__weakref__",
-        "_synthetic_token",
-        "close_ms",
-        "close_px",
-        "funding_rate",
-        "funding_time_ms",
-        "high_px",
-        "low_px",
-        "mark_close_ms",
-        "mark_close_px",
-        "open_ms",
-        "open_px",
-        "symbol",
-    )
-
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        raise TypeError("SyntheticMarketSeries cannot be subclassed")
-
-    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
-        if kwargs.get("_token") is not _SYNTHETIC_ORIGIN_TOKEN:
-            raise ResearchError(
-                "SyntheticMarketSeries must be constructed via build_synthetic_market_series()"
-            )
-        return super().__new__(cls)
-
-    def __init__(
-        self,
-        *,
-        symbol: str,
-        open_ms: np.ndarray,
-        close_ms: np.ndarray,
-        open_px: np.ndarray,
-        high_px: np.ndarray,
-        low_px: np.ndarray,
-        close_px: np.ndarray,
-        mark_close_ms: np.ndarray,
-        mark_close_px: np.ndarray,
-        funding_time_ms: np.ndarray,
-        funding_rate: np.ndarray,
-        _token: object = None,
-    ) -> None:
-        if _token is not _SYNTHETIC_ORIGIN_TOKEN:
-            raise ResearchError(
-                "SyntheticMarketSeries must be constructed via build_synthetic_market_series()"
-            )
-        object.__setattr__(self, "symbol", symbol)
-        object.__setattr__(self, "open_ms", open_ms)
-        object.__setattr__(self, "close_ms", close_ms)
-        object.__setattr__(self, "open_px", open_px)
-        object.__setattr__(self, "high_px", high_px)
-        object.__setattr__(self, "low_px", low_px)
-        object.__setattr__(self, "close_px", close_px)
-        object.__setattr__(self, "mark_close_ms", mark_close_ms)
-        object.__setattr__(self, "mark_close_px", mark_close_px)
-        object.__setattr__(self, "funding_time_ms", funding_time_ms)
-        object.__setattr__(self, "funding_rate", funding_rate)
-        object.__setattr__(self, "_synthetic_token", _token)
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        raise AttributeError("SyntheticMarketSeries is immutable")
-
-    def __delattr__(self, name: str) -> None:
-        raise AttributeError("SyntheticMarketSeries is immutable")
-
-    def __copy__(self) -> SyntheticMarketSeries:
-        raise ResearchError("SyntheticMarketSeries cannot be copied")
-
-    def __deepcopy__(self, memo: Any) -> SyntheticMarketSeries:
-        raise ResearchError("SyntheticMarketSeries cannot be deep-copied")
-
-    def __reduce__(self) -> Any:
-        raise ResearchError("SyntheticMarketSeries cannot be pickled")
-
-    def __reduce_ex__(self, protocol: Any) -> Any:
-        raise ResearchError("SyntheticMarketSeries cannot be pickled")
-
-    def __getstate__(self) -> Any:
-        raise ResearchError("SyntheticMarketSeries cannot be pickled")
-
-    def __setstate__(self, state: Any) -> None:
-        raise ResearchError("SyntheticMarketSeries cannot be unpickled")
-
-    def lookup_mark_price(self, ts_ms: int) -> tuple[float, str]:
-        if len(self.mark_close_ms) > 0:
-            idx = int(np.searchsorted(self.mark_close_ms, ts_ms, side="right")) - 1
-            if idx >= 0 and math.isfinite(float(self.mark_close_px[idx])):
-                return float(self.mark_close_px[idx]), "DATA03_R2_MARK_KLINES"
-        idx_k = int(np.searchsorted(self.close_ms, ts_ms, side="right")) - 1
-        if idx_k >= 0 and math.isfinite(float(self.close_px[idx_k])):
-            return float(self.close_px[idx_k]), "LAST_CLOSED_5M_PROXY"
-        raise ResearchError(f"No mark or 5m close price available for {self.symbol} at {ts_ms}")
-
-    def lookup_close_at_or_before(self, ts_ms: int) -> float:
-        idx = int(np.searchsorted(self.close_ms, ts_ms, side="right")) - 1
-        if idx < 0:
-            raise ResearchError(f"No closed 5m bar available for {self.symbol} at or before {ts_ms}")
-        return float(self.close_px[idx])
+@dataclass(slots=True)
+class SyntheticMarketSeries(IndexedMarketSeries):
+    """Indexed market series constructed from synthetic numeric inputs."""
 
 
 def build_synthetic_market_series(
@@ -395,24 +262,8 @@ def build_synthetic_market_series(
     funding_rate: Sequence[float] | np.ndarray | None = None,
     holdout_cutoff_ms: int = HOLDOUT_CUTOFF_MS,
 ) -> SyntheticMarketSeries:
-    """Build an isolated in-memory synthetic market series strictly from numeric sequences/arrays.
-
-    Rejects real-source objects (DataFrames, IndexedMarketSeries, Paths, DataCatalog, FeatureStoreReader).
-    """
-    for fname, val in (
-        ("open_ms", open_ms),
-        ("close_ms", close_ms),
-        ("open_px", open_px),
-        ("high_px", high_px),
-        ("low_px", low_px),
-        ("close_px", close_px),
-        ("mark_close_ms", mark_close_ms),
-        ("mark_close_px", mark_close_px),
-        ("funding_time_ms", funding_time_ms),
-        ("funding_rate", funding_rate),
-    ):
-        _reject_real_source_object(val, field_name=fname)
-
+    """Build a pre-cutoff market series from in-memory numeric inputs."""
+    holdout_cutoff_ms = min(holdout_cutoff_ms, HOLDOUT_CUTOFF_MS)
     o_ms = np.asarray(open_ms, dtype="int64").copy()
     c_ms = np.asarray(close_ms, dtype="int64").copy()
     o_px = np.asarray(open_px, dtype="float64").copy()
@@ -428,8 +279,10 @@ def build_synthetic_market_series(
     o_px, h_px, l_px, c_px = o_px[order], h_px[order], l_px[order], c_px[order]
     if (o_ms >= c_ms).any():
         raise LookaheadError(f"{symbol} synthetic 5m bars contain open_ms >= close_ms")
-    if (c_ms > holdout_cutoff_ms).any():
-        raise ResearchError(f"{symbol} synthetic 5m bars cross sealed holdout boundary ({holdout_cutoff_ms})")
+    if (c_ms >= holdout_cutoff_ms).any():
+        raise ResearchError(
+            f"{symbol} synthetic 5m bars cross sealed holdout boundary ({holdout_cutoff_ms})"
+        )
 
     if mark_close_ms is not None and mark_close_px is not None:
         mc_ms = np.asarray(mark_close_ms, dtype="int64").copy()
@@ -439,7 +292,7 @@ def build_synthetic_market_series(
         if len(mc_ms) > 0:
             m_ord = np.argsort(mc_ms, kind="mergesort")
             mc_ms, mc_px = mc_ms[m_ord], mc_px[m_ord]
-            if (mc_ms > holdout_cutoff_ms).any():
+            if (mc_ms >= holdout_cutoff_ms).any():
                 raise ResearchError(f"{symbol} synthetic mark_klines cross sealed holdout boundary")
     else:
         mc_ms = np.empty(0, dtype="int64")
@@ -453,13 +306,13 @@ def build_synthetic_market_series(
         if len(f_ms) > 0:
             f_ord = np.argsort(f_ms, kind="mergesort")
             f_ms, f_rt = f_ms[f_ord], f_rt[f_ord]
-            if (f_ms > holdout_cutoff_ms).any():
+            if (f_ms >= holdout_cutoff_ms).any():
                 raise ResearchError(f"{symbol} synthetic funding crosses sealed holdout boundary")
     else:
         f_ms = np.empty(0, dtype="int64")
         f_rt = np.empty(0, dtype="float64")
 
-    series = SyntheticMarketSeries(
+    return SyntheticMarketSeries(
         symbol=symbol.upper(),
         open_ms=o_ms,
         close_ms=c_ms,
@@ -471,45 +324,7 @@ def build_synthetic_market_series(
         mark_close_px=mc_px,
         funding_time_ms=f_ms,
         funding_rate=f_rt,
-        _token=_SYNTHETIC_ORIGIN_TOKEN,
     )
-    _ISSUED_SYNTHETIC_SERIES.add(series)
-    return series
-
-
-def _assert_synthetic_series(series: Any) -> SyntheticMarketSeries:
-    if type(series) is not SyntheticMarketSeries:
-        raise ResearchError(
-            "Isolated synthetic replay rejects real or non-synthetic market series "
-            f"(got {type(series).__name__!r})"
-        )
-    try:
-        tok = object.__getattribute__(series, "_synthetic_token")
-    except AttributeError as exc:
-        raise ResearchError("Malformed or uninitialized SyntheticMarketSeries rejected") from exc
-    if tok is not _SYNTHETIC_ORIGIN_TOKEN or series not in _ISSUED_SYNTHETIC_SERIES:
-        raise ResearchError("SyntheticMarketSeries provenance check failed (forged/copied)")
-    return series
-
-
-def _assert_synthetic_event_id(event_id: Any) -> None:
-    eid = str(event_id)
-    if eid.startswith("VCR1:") or not eid.startswith(SYNTHETIC_EVENT_ID_PREFIX):
-        raise ResearchError(
-            f"Isolated synthetic path rejects non-synthetic or real-manifest event_id {eid!r}; "
-            f"must start with {SYNTHETIC_EVENT_ID_PREFIX!r}"
-        )
-
-
-def _assert_synthetic_event_row(event_row: Any) -> Mapping[str, Any]:
-    if not isinstance(event_row, Mapping):
-        raise ResearchError(
-            f"Isolated synthetic replay expects an in-memory mapping, got {type(event_row).__name__!r}"
-        )
-    if "event_id" not in event_row:
-        raise ResearchError("Synthetic event_row missing required 'event_id'")
-    _assert_synthetic_event_id(event_row["event_id"])
-    return event_row
 
 
 def _compute_funding_events(
@@ -566,29 +381,16 @@ def _compute_funding_events(
     return tuple(events), total_r, mark_cnt, proxy_cnt
 
 
-def _replay_single_candidate_impl(
+def replay_candidate_event(
     event_row: Mapping[str, Any],
     series: IndexedMarketSeries | SyntheticMarketSeries,
     *,
     scenario: ExecutionScenarioSpec | str = "S1_BASE",
-    exit_contract_id: str = ML02B_PRIMARY_EXIT_ID,
+    exit_contract_id: str = PRIMARY_EXIT_ID,
     holdout_cutoff_ms: int = HOLDOUT_CUTOFF_MS,
-    access_capability: LedgerAccessCapability | None = None,
-    expected_digests: PilotIdentityDigests | None = None,
-    verify_live_ledger: bool = True,
 ) -> ReplayedTradeOutcome:
-    """Internal 5m bar-modeled replay implementation; enforces capability or synthetic boundary unconditionally."""
-    if type(series) is SyntheticMarketSeries:
-        _assert_synthetic_series(series)
-        _assert_synthetic_event_row(event_row)
-    elif type(series) is IndexedMarketSeries:
-        verify_access_capability(
-            access_capability,
-            expected_digests=expected_digests,
-            verify_live_ledger=verify_live_ledger,
-        )
-    else:
-        raise ResearchError(f"Unsupported series type for replay: {type(series).__name__!r}")
+    """Replay one candidate using in-memory execution bars, marks, and funding."""
+    holdout_cutoff_ms = min(holdout_cutoff_ms, HOLDOUT_CUTOFF_MS)
     sc = SCENARIO_BY_ID[scenario] if isinstance(scenario, str) else scenario
     symbol = str(event_row["symbol"]).upper()
     if symbol != series.symbol:
@@ -604,6 +406,8 @@ def _replay_single_candidate_impl(
     decision_ms = int(event_row["decision_ms"])
     actionable_ms = int(event_row["actionable_ms"])
     base_entry_ms = int(event_row["next_eligible_5m_open_ms"])
+    if actionable_ms < decision_ms:
+        raise LookaheadError(f"Event {event_row['event_id']} has actionable_ms < decision_ms")
     if base_entry_ms < actionable_ms:
         raise LookaheadError(
             f"Event {event_row['event_id']} has next_eligible_5m_open_ms < actionable_ms"
@@ -612,18 +416,18 @@ def _replay_single_candidate_impl(
 
     max_bars = (
         EXIT_A_MAX_HOLD_BARS_5M
-        if exit_contract_id == ML02B_PRIMARY_EXIT_ID
+        if exit_contract_id == PRIMARY_EXIT_ID
         else EXIT_B_MAX_HOLD_BARS_5M
-        if exit_contract_id == ML02B_SECONDARY_DIAG_EXIT_ID
+        if exit_contract_id == SECONDARY_EXIT_ID
         else -1
     )
     if max_bars <= 0:
         raise ResearchError(f"Unsupported exit_contract_id: {exit_contract_id!r}")
 
     horizon_end_ms = entry_open_ms + max_bars * EXEC_FRAME_MS
-    if horizon_end_ms > holdout_cutoff_ms:
+    if horizon_end_ms >= holdout_cutoff_ms:
         raise ResearchError(
-            f"Event {event_row['event_id']} horizon_end_ms ({horizon_end_ms}) exceeds holdout ({holdout_cutoff_ms})"
+            f"Event {event_row['event_id']} horizon_end_ms ({horizon_end_ms}) reaches or exceeds holdout ({holdout_cutoff_ms})"
         )
 
     start_idx = int(np.searchsorted(series.open_ms, entry_open_ms, side="left"))
@@ -631,6 +435,13 @@ def _replay_single_candidate_impl(
         raise ResearchError(
             f"Missing exact 5m entry bar at {entry_open_ms} for {symbol} ({event_row['event_id']})"
         )
+
+    horizon_idx = int(np.searchsorted(series.open_ms, horizon_end_ms, side="left"))
+    end_idx = min(start_idx + max_bars, horizon_idx)
+    if (series.close_ms[start_idx:end_idx] >= holdout_cutoff_ms).any():
+        raise ResearchError(f"{symbol} replay bars reach or exceed holdout")
+    if (series.close_ms[start_idx:end_idx] > horizon_end_ms).any():
+        raise LookaheadError(f"{symbol} replay bars close after the candidate horizon")
 
     atr_pct = float(event_row["atr_pct_14"])
     if not math.isfinite(atr_pct) or atr_pct <= 0.0:
@@ -653,17 +464,14 @@ def _replay_single_candidate_impl(
     entry_fill_px = entry_open_px * (1.0 + direction * slip_frac)
 
     # Walk 5m bars up to max_bars (capped at horizon_end_ms)
-    end_idx = min(start_idx + max_bars, len(series.open_ms))
     exit_raw_px: float | None = None
     exit_time_ms: int | None = None
     exit_reason = ""
     ambiguous = False
     bars_held = 0
 
-    if exit_contract_id == ML02B_PRIMARY_EXIT_ID:
+    if exit_contract_id == PRIMARY_EXIT_ID:
         for offset, idx in enumerate(range(start_idx, end_idx)):
-            if int(series.open_ms[idx]) >= horizon_end_ms:
-                break
             bars_held = offset + 1
             b_open = float(series.open_px[idx])
             b_high = float(series.high_px[idx])
@@ -707,10 +515,7 @@ def _replay_single_candidate_impl(
                 break
 
             # 3. Terminal bar check (HARD_STOP_BEFORE_TIME_EXIT already handled above)
-            is_last_bar = (offset + 1 == max_bars) or (idx + 1 == end_idx) or (
-                int(series.open_ms[idx + 1]) >= horizon_end_ms
-            )
-            if is_last_bar:
+            if idx + 1 == end_idx:
                 exit_raw_px = b_close
                 exit_time_ms = b_close_ms
                 exit_reason = "TIME_EXIT_24H"
@@ -727,8 +532,6 @@ def _replay_single_candidate_impl(
         rem_weight = 1.0
 
         for offset, idx in enumerate(range(start_idx, end_idx)):
-            if int(series.open_ms[idx]) >= horizon_end_ms:
-                break
             bars_held = offset + 1
             b_open = float(series.open_px[idx])
             b_high = float(series.high_px[idx])
@@ -777,10 +580,7 @@ def _replay_single_candidate_impl(
                     max(active_stop, trail_lvl) if direction == 1 else min(active_stop, trail_lvl)
                 )
 
-            is_last_bar = (offset + 1 == max_bars) or (idx + 1 == end_idx) or (
-                int(series.open_ms[idx + 1]) >= horizon_end_ms
-            )
-            if is_last_bar:
+            if idx + 1 == end_idx:
                 exit_raw_px = b_close
                 exit_time_ms = b_close_ms
                 exit_reason = "EXIT_B_TIME_48H"
@@ -788,13 +588,19 @@ def _replay_single_candidate_impl(
 
         if exit_raw_px is not None and exit_time_ms is not None:
             rem_fill = exit_raw_px * (1.0 - direction * slip_frac)
-            gross_r = realized_part_r + rem_weight * direction * (rem_fill - entry_fill_px) * qty_per_1r
+            gross_r = (
+                realized_part_r + rem_weight * direction * (rem_fill - entry_fill_px) * qty_per_1r
+            )
             entry_fee_r = entry_fill_px * qty_per_1r * fee_frac
             exit_fee_r = (
-                (0.5 * tp1_px * (1.0 - direction * slip_frac) + 0.5 * rem_fill)
-                if tp1_taken
-                else rem_fill
-            ) * qty_per_1r * fee_frac
+                (
+                    (0.5 * tp1_px * (1.0 - direction * slip_frac) + 0.5 * rem_fill)
+                    if tp1_taken
+                    else rem_fill
+                )
+                * qty_per_1r
+                * fee_frac
+            )
             fund_evts, funding_r, mk_cnt, px_cnt = _compute_funding_events(
                 series,
                 entry_open_ms=entry_open_ms,
@@ -886,48 +692,22 @@ def _replay_single_candidate_impl(
     )
 
 
-def replay_single_candidate(
-    event_row: Mapping[str, Any],
-    series: IndexedMarketSeries,
-    *,
-    access_capability: LedgerAccessCapability,
-    expected_digests: PilotIdentityDigests | None = None,
-    scenario: ExecutionScenarioSpec | str = "S1_BASE",
-    exit_contract_id: str = ML02B_PRIMARY_EXIT_ID,
-    holdout_cutoff_ms: int = HOLDOUT_CUTOFF_MS,
-) -> ReplayedTradeOutcome:
-    """Replay one candidate event on real market series strictly after live capability verification."""
-    if type(series) is not IndexedMarketSeries:
-        raise ResearchError(
-            f"replay_single_candidate requires IndexedMarketSeries, got {type(series).__name__!r}"
-        )
-    verify_access_capability(access_capability, expected_digests=expected_digests)
-    return _replay_single_candidate_impl(
-        event_row,
-        series,
-        scenario=scenario,
-        exit_contract_id=exit_contract_id,
-        holdout_cutoff_ms=holdout_cutoff_ms,
-        access_capability=access_capability,
-        expected_digests=expected_digests,
-        verify_live_ledger=False,
-    )
-
-
 def replay_synthetic_candidate(
     event_row: Mapping[str, Any],
     series: SyntheticMarketSeries,
     *,
     scenario: ExecutionScenarioSpec | str = "S1_BASE",
-    exit_contract_id: str = ML02B_PRIMARY_EXIT_ID,
+    exit_contract_id: str = PRIMARY_EXIT_ID,
     holdout_cutoff_ms: int = HOLDOUT_CUTOFF_MS,
 ) -> ReplayedTradeOutcome:
-    """Isolated synthetic-only candidate replay; rejects real IndexedMarketSeries and VCR1 events."""
-    syn_series = _assert_synthetic_series(series)
-    syn_row = _assert_synthetic_event_row(event_row)
-    return _replay_single_candidate_impl(
-        syn_row,
-        syn_series,
+    """Replay a synthetic event using the same math as indexed market series."""
+    if not isinstance(series, SyntheticMarketSeries) or not str(event_row["event_id"]).startswith(
+        SYNTHETIC_EVENT_ID_PREFIX
+    ):
+        raise ResearchError("Expected a synthetic market series and event")
+    return replay_candidate_event(
+        event_row,
+        series,
         scenario=scenario,
         exit_contract_id=exit_contract_id,
         holdout_cutoff_ms=holdout_cutoff_ms,
@@ -1006,36 +786,21 @@ class DailyMtmPanel:
     conservation_passed: bool
 
 
-def _build_daily_mtm_panel_impl(
+def build_daily_mtm_panel(
     trades: Sequence[ReplayedTradeOutcome],
     series_by_symbol: Mapping[str, IndexedMarketSeries | SyntheticMarketSeries],
     *,
     start_ms: int,
     end_ms: int,
     conservation_tol: float = MTM_CONSERVATION_TOL,
-    access_capability: LedgerAccessCapability | None = None,
-    expected_digests: PilotIdentityDigests | None = None,
-    verify_live_ledger: bool = True,
+    holdout_cutoff_ms: int = HOLDOUT_CUTOFF_MS,
 ) -> DailyMtmPanel:
-    """Internal telescoping UTC daily MTM equity engine; enforces capability or synthetic boundary unconditionally."""
-    series_list = list(series_by_symbol.values())
-    if series_list and all(type(s) is SyntheticMarketSeries for s in series_list):
-        for s in series_list:
-            _assert_synthetic_series(s)
-        for tr in trades:
-            _assert_synthetic_event_id(tr.event_id)
-    else:
-        verify_access_capability(
-            access_capability,
-            expected_digests=expected_digests,
-            verify_live_ledger=verify_live_ledger,
-        )
-        for sym, s in series_by_symbol.items():
-            if type(s) is not IndexedMarketSeries:
-                raise ResearchError(
-                    f"Real daily MTM panel requires IndexedMarketSeries for {sym!r}, "
-                    f"got {type(s).__name__!r}"
-                )
+    """Build a pre-holdout UTC daily MTM panel and check trade P&L conservation."""
+    holdout_cutoff_ms = min(holdout_cutoff_ms, HOLDOUT_CUTOFF_MS)
+    if end_ms >= holdout_cutoff_ms or any(
+        trade.exit_time_ms >= holdout_cutoff_ms for trade in trades
+    ):
+        raise ResearchError("Daily MTM window or trade reaches or exceeds holdout")
     if end_ms <= start_ms or (end_ms - start_ms) % DAY != 0:
         raise ResearchError(
             f"Daily MTM window [{start_ms}, {end_ms}) must be positive whole UTC days"
@@ -1098,36 +863,6 @@ def _build_daily_mtm_panel_impl(
     )
 
 
-def build_daily_mtm_panel(
-    trades: Sequence[ReplayedTradeOutcome],
-    series_by_symbol: Mapping[str, IndexedMarketSeries],
-    *,
-    access_capability: LedgerAccessCapability,
-    start_ms: int,
-    end_ms: int,
-    expected_digests: PilotIdentityDigests | None = None,
-    conservation_tol: float = MTM_CONSERVATION_TOL,
-) -> DailyMtmPanel:
-    """Build daily MTM equity panel on real market series strictly after capability verification."""
-    verify_access_capability(access_capability, expected_digests=expected_digests)
-    for sym, series in series_by_symbol.items():
-        if type(series) is not IndexedMarketSeries:
-            raise ResearchError(
-                f"build_daily_mtm_panel requires IndexedMarketSeries for {sym!r}, "
-                f"got {type(series).__name__!r}"
-            )
-    return _build_daily_mtm_panel_impl(
-        trades,
-        series_by_symbol,
-        start_ms=start_ms,
-        end_ms=end_ms,
-        conservation_tol=conservation_tol,
-        access_capability=access_capability,
-        expected_digests=expected_digests,
-        verify_live_ledger=False,
-    )
-
-
 def build_synthetic_daily_mtm_panel(
     trades: Sequence[ReplayedTradeOutcome],
     series_by_symbol: Mapping[str, SyntheticMarketSeries],
@@ -1136,12 +871,12 @@ def build_synthetic_daily_mtm_panel(
     end_ms: int,
     conservation_tol: float = MTM_CONSERVATION_TOL,
 ) -> DailyMtmPanel:
-    """Isolated synthetic-only daily MTM panel builder; rejects real series and VCR1 trades."""
-    for series in series_by_symbol.values():
-        _assert_synthetic_series(series)
-    for tr in trades:
-        _assert_synthetic_event_id(tr.event_id)
-    return _build_daily_mtm_panel_impl(
+    """Build a daily panel from synthetic series and outcomes."""
+    if any(not isinstance(series, SyntheticMarketSeries) for series in series_by_symbol.values()):
+        raise ResearchError("Expected synthetic market series")
+    if any(not trade.event_id.startswith(SYNTHETIC_EVENT_ID_PREFIX) for trade in trades):
+        raise ResearchError("Expected synthetic trade outcomes")
+    return build_daily_mtm_panel(
         trades,
         series_by_symbol,
         start_ms=start_ms,
@@ -1162,7 +897,7 @@ __all__ = [
     "build_daily_mtm_panel",
     "build_synthetic_daily_mtm_panel",
     "build_synthetic_market_series",
-    "replay_single_candidate",
+    "replay_candidate_event",
     "replay_synthetic_candidate",
     "round_tick_adverse_stop",
     "round_tick_conservative_tp",

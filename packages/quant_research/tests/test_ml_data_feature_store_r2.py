@@ -9,7 +9,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
-
 from quant_research._common import DAY, HOUR, MINUTE, ResearchError
 from quant_research.ml_data import (
     DataCatalog,

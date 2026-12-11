@@ -11,13 +11,15 @@ import numpy as np
 import pandas as pd
 
 from ..._common import ResearchError
-from ..feasibility.contracts import MAX_HOLD_MS, PRIMARY_SYMBOLS, PURGE_ENTRY_MS
 from .contracts import (
     COLLINEARITY_PRUNE_ABS_CORR,
     ENET_C_GRID,
     ENET_L1_RATIO_GRID,
     FROZEN_ADMITTED_MISSINGNESS_FLAGS,
+    MAX_HOLD_MS,
     MIN_TRAIN_SELECTION_RATE,
+    PRIMARY_SYMBOLS,
+    PURGE_ENTRY_MS,
     RIDGE_ALPHA_GRID,
     SWITCH_MINORITY_CLASS_MIN,
     T1B_ASSET_DEVIATION_GAMMA,

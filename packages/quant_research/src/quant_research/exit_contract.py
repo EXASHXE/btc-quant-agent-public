@@ -4,10 +4,9 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from types import MappingProxyType
 
-from ._common import FRAMES, HOUR, D, ResearchError, decimal, exact
+from ._common import FRAMES, HOUR, D, ResearchError, decimal, domain_digest, exact
 from .causal import atr_series, round_grid
 from .costs import BPS, CostModel
-from .exp0_admission import domain_digest
 from .interfaces import ExitPlan, Target, TradeIntent, TrailingRule
 from .simple_baseline import _conservative_unit_risk, _validate_contiguous_frame
 

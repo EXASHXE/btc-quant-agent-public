@@ -11,7 +11,6 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
-
 from quant_research._common import HOUR, MINUTE, ResearchError
 from quant_research.ml_data import (
     FEATURE_CATEGORIES,

@@ -1,5 +1,3 @@
-"""Hybrid ML research modules (outcome-blind feasibility and protocol helpers)."""
+"""Research models, empirical evaluation, and causal market replay."""
 
-from __future__ import annotations
-
-__all__ = ["feasibility"]
+__all__ = ["empirical"]

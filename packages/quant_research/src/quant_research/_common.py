@@ -85,14 +85,52 @@ def jsonable(value):
     raise ResearchError(f"Unsupported canonical value: {type(value).__name__}")
 
 
-def encode(value):
+def _domain_jsonable(value):
+    if isinstance(value, Decimal) and value.is_finite():
+        if not value:
+            return "0"
+        text = format(value, "f")
+        return text.rstrip("0").rstrip(".") if "." in text else text
+    if is_dataclass(value) and not isinstance(value, type):
+        return {field.name: _domain_jsonable(getattr(value, field.name)) for field in fields(value)}
+    if isinstance(value, Mapping):
+        if any(type(key) is not str for key in value):
+            raise ResearchError("Canonical JSON keys must be strings")
+        return {
+            key: _domain_jsonable(value[key])
+            for key in sorted(value, key=lambda s: s.encode("utf-16-be"))
+        }
+    if isinstance(value, (tuple, list)):
+        return [_domain_jsonable(item) for item in value]
+    if value is None or type(value) in (str, bool):
+        return value
+    if type(value) is int and abs(value) < 1 << 53:
+        return value
+    raise ResearchError("Canonical JSON requires safe integers and exact decimal strings")
+
+
+def encode(value, *, domain_canonical=False):
     return json.dumps(
-        jsonable(value), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+        _domain_jsonable(value) if domain_canonical else jsonable(value),
+        ensure_ascii=False,
+        sort_keys=not domain_canonical,
+        separators=(",", ":"),
+        allow_nan=False,
     )
 
 
 def digest(value):
     return sha256(encode(value).encode()).hexdigest()
+
+
+def domain_digest(domain: str, value: object) -> str:
+    """Hash the archived domain encoding, including dataclass field order."""
+    prefix = domain.encode("ascii") + b"\0"
+    try:
+        payload = encode(value, domain_canonical=True).encode("utf-8")
+    except (UnicodeError, RecursionError) as exc:
+        raise ResearchError("Invalid canonical JSON encoding") from exc
+    return sha256(prefix + payload).hexdigest()
 
 
 def local_path(path):

@@ -270,18 +270,8 @@ def test_cli_runs_only_named_diagnostic_partition_in_a_split(tmp_path):
     )
 
 
-@pytest.mark.parametrize(
-    ("args", "error"),
-    [
-        ((), "explicit --opt-in"),
-        (("--opt-in",), "AUTHORIZE_DATA_VISION_DOWNLOAD"),
-        (
-            ("--opt-in", "--authorization", "AUTHORIZE_DATA_VISION_DOWNLOAD"),
-            "disabled during pytest",
-        ),
-    ],
-)
-def test_downloader_requires_authorization_and_disables_network_during_pytest(
-    args, error, tmp_path
-):
-    assert error in command("download", "--root", tmp_path, *args, ok=False)["error"]
+def test_cli_exposes_only_surviving_commands():
+    cli = Path(sys.executable).with_name("quant-research")
+    result = subprocess.run([str(cli), "--help"], check=True, capture_output=True, text=True)
+    commands = "{ingest-local,manifest,backtest-b2,sensitivity,report}"
+    assert commands in result.stdout

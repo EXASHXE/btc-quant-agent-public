@@ -12,7 +12,6 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-
 from quant_research._common import HOUR, MINUTE, ResearchError
 from quant_research.data_store import DATA_VERSION, SCHEMA, SEALED_APP_ID, SEALED_FINAL_HOLDOUT
 from quant_research.ml_data import (
@@ -57,7 +56,6 @@ from quant_research.records import (
     RECORDED_EVENT_TIME,
     LookaheadError,
 )
-from quant_research.s02_v2_atr_floor_simulator import run_s02_v2_atr_floor_outcome_blind_audit
 
 # ---------------------------------------------------------------------------
 # 1. Partition Keys & UTC Timestamp / Unit Normalization
@@ -491,28 +489,6 @@ def test_multiframe_panel_and_feature_registry_all_six_categories(tmp_path: Path
     )
     with pytest.raises(LookaheadError, match="Causal invariance failed"):
         verify_feature_causality(leaky_reg, panel.data, features=["deliberate_lookahead"], probe_indices=[50])
-
-
-# ---------------------------------------------------------------------------
-# 5. Broken Reader Caller Fix Verification (s02_v2_atr_floor_simulator.py)
-# ---------------------------------------------------------------------------
-
-
-def test_fixed_s02_outcome_blind_audit_reader_caller(tmp_path: Path) -> None:
-    """Verify s02_v2_atr_floor_simulator uses OutcomeBlindSQLiteGuard's self-owned connection."""
-    db_path = write_synthetic_dev_sqlite(
-        tmp_path / "dev_research.sqlite",
-        symbols=("BTCUSDT", "ETHUSDT", "SOLUSDT"),
-        n_1h_bars=96,
-    )
-    result = run_s02_v2_atr_floor_outcome_blind_audit(sqlite_path=db_path)
-    prov = result["sql_query_provenance"]
-    assert prov["self_owned_readonly_connection"] is True
-    assert prov["authorizer_installed"] is True
-    assert prov["m5_bars_read"] == 0
-    assert prov["oi_rows_read"] == 0
-    assert prov["post_cut_rows_read"] == 0
-    assert prov["blocked_attempts"] == 0
 
 
 # ---------------------------------------------------------------------------

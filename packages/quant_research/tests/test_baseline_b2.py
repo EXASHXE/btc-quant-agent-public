@@ -3,15 +3,16 @@ from pathlib import Path
 
 import pytest
 from fixtures.generate import END_MS, SIGNAL_END, START_MS
-from quant_core import engine_v1, risk_v1, strategy_v1
-from quant_core.collector import WARM_BARS
-from quant_core.model import DEFAULT_POLICY
 from quant_research._common import MINUTE, ResearchError, digest, encode, exact
 from quant_research.baseline_b2 import BASELINE_FUNNEL, BaselineB2, to_core_market
 from quant_research.data_store import WARMUP_BARS
 from quant_research.metrics import calculate_metrics
 from quant_research.report import build_report
 from quant_research.simulator import SimulationConfig, Simulator
+
+from quant_core import engine_v1, risk_v1, strategy_v1
+from quant_core.collector import WARM_BARS
+from quant_core.model import DEFAULT_POLICY
 
 
 def simulate(store, symbol="BTCUSDT"):
