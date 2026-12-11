@@ -448,7 +448,7 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
         if not authorized():
             return False
         if value["surface"] == "candidate":
-            return client._candidate_anchor_current(origin, value, card=facade.card_detail(value["snapshot"]))
+            return client._candidate_anchor_acknowledged(origin, value, card=facade.card_detail(value["snapshot"]))
         return client._summary_anchor(origin)
 
     refresher = HistoryRefresher(facade, authorized=authorized)

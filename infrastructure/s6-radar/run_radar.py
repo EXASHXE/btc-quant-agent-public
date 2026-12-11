@@ -496,7 +496,7 @@ def _cycle_telemetry(root, state, tick, now, result):
 
 
 
-def _publish_advisory_manifest(state_dir, cards, universe):
+def _publish_advisory_manifest(state_dir, cards, universe, *, kind="NORMAL", reported_errors=None):
     """Expose a generation only after journal-bound collection has completed."""
     from quant_agent_bridge.publication_manifest import (
         PublicationManifestStore,
@@ -505,8 +505,18 @@ def _publish_advisory_manifest(state_dir, cards, universe):
     )
 
     try:
-        manifest = PublicationManifestStore(resolve_manifest_path(state_dir)).publish_cards(
-            cards, expected_symbols=canonical_expected_symbols(universe),
+        store = PublicationManifestStore(resolve_manifest_path(state_dir))
+        expected = canonical_expected_symbols(universe)
+        if kind == "ACTIVE" and not reported_errors and len(cards) < len(expected):
+            latest_ready = store.latest_ready()
+            return {
+                "status": "INCREMENTAL_RETAINED_READY" if latest_ready is not None else "INCREMENTAL_SKIPPED",
+                "expected_symbols": list(expected),
+                "active_symbols": [card["symbol"] for card in cards],
+                "latest_ready_generation_id": latest_ready["generation_id"] if latest_ready is not None else None,
+            }
+        manifest = store.publish_cards(
+            cards, expected_symbols=expected,
         )
         return {key: manifest[key] for key in ("generation_id", "status", "expected_symbols", "completed_symbols")}
     except (OSError, ValueError, KeyError, sqlite3.Error):
@@ -927,7 +937,9 @@ def _run_v2(
             return result | {"scan": "JOURNAL_BINDING_FAILED"}
         result.update(scan="PUBLISHED", cards=card_ids, contexts=radar["cards"])
         if not field and cards:
-            result["advisory_publication"] = _publish_advisory_manifest(state_dir, cards, universe)
+            result["advisory_publication"] = _publish_advisory_manifest(
+                state_dir, cards, universe, kind=kind, reported_errors=reported_errors,
+            )
         if reported_errors:
             result["symbol_errors"] = reported_errors
         if not _capture_scorecard_and_telemetry(root, state_dir, journal, cards, scan, source, tick, now_fn, result):
