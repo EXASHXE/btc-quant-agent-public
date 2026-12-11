@@ -44,7 +44,7 @@ CREATE TABLE delivery_events (
     CHECK ((state = 'PROVIDER_ACK') = (message_id IS NOT NULL))
 )
 """
-READY_SCHEMA = """CREATE TABLE IF NOT EXISTS ready.delivery_ready (
+READY_SCHEMA = """CREATE TABLE IF NOT EXISTS delivery_ready (
     card_id TEXT NOT NULL,
     receive_id TEXT NOT NULL,
     card_digest TEXT NOT NULL,
@@ -74,6 +74,7 @@ class Outbox:
                 if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
                     raise BridgeError("OUTBOX_WRONG_SCHEMA")
                 db.execute(SCHEMA)
+                db.execute(READY_SCHEMA)
                 for op in ("UPDATE", "DELETE"):
                     db.execute(f"CREATE TRIGGER no_{op.lower()} BEFORE {op} ON delivery_events "
                                "BEGIN SELECT RAISE(ABORT,'OUTBOX_APPEND_ONLY'); END")
@@ -81,6 +82,9 @@ class Outbox:
                 db.execute("PRAGMA user_version=1")
             elif identity != APP_ID or db.execute("PRAGMA user_version").fetchone()[0] != 1:
                 raise BridgeError("OUTBOX_WRONG_SCHEMA")
+            else:
+                db.execute(READY_SCHEMA)
+            self._migrate_legacy_ready(db)
 
     @contextmanager
     def _connection(self, *, write=False):
@@ -117,25 +121,33 @@ class Outbox:
         with self._connection() as db:
             return self._result(key, self._last(db, key))
 
-    def _attach_ready(self, db, *, create=False, read_only=False):
-        if not create and not os.path.lexists(self.ready_path):
-            return False
-        secure_database(self.ready_path)
-        mode = "ro" if read_only else "rw"
-        db.execute("ATTACH DATABASE ? AS ready", (self.ready_path.as_uri() + f"?mode={mode}",))
-        if read_only:
-            return db.execute(
-                "SELECT 1 FROM ready.sqlite_schema WHERE type='table' AND name='delivery_ready'",
-            ).fetchone() is not None
-        db.execute(READY_SCHEMA)
-        return True
+    def _migrate_legacy_ready(self, db):
+        """Copy rows from any pre-consolidation bridge_outbox_ready.sqlite into main.delivery_ready."""
+        if not os.path.lexists(self.ready_path):
+            return
+        try:
+            with open_readonly_sqlite(self.ready_path, timeout=0.25) as legacy:
+                exists = legacy.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delivery_ready'",
+                ).fetchone()
+                if exists is None:
+                    return
+                rows = legacy.execute(
+                    "SELECT card_id, receive_id, card_digest FROM delivery_ready",
+                ).fetchall()
+        except (OSError, sqlite3.Error):
+            return
+        if rows:
+            db.executemany(
+                "INSERT OR IGNORE INTO delivery_ready(card_id, receive_id, card_digest) VALUES (?,?,?)",
+                rows,
+            )
 
     def mark_ready(self, key):
         with self._connection(write=True) as db:
             prior = self._result(key, self._last(db, key))
             if prior is None:
-                self._attach_ready(db, create=True)
-                db.execute("INSERT OR IGNORE INTO ready.delivery_ready VALUES (?,?,?)", key)
+                db.execute("INSERT OR IGNORE INTO delivery_ready VALUES (?,?,?)", key)
             return prior
 
     def delivery_state(self, key):
@@ -145,8 +157,8 @@ class Outbox:
             if last is not None:
                 return {"PROVIDER_ACK": "SENT", "FAILED": "NOT_SENT", "ATTEMPTED": "AMBIGUOUS",
                         "UNKNOWN_DELIVERY": "AMBIGUOUS"}[last[0]]
-            if self._attach_ready(db, read_only=True) and db.execute(
-                f"SELECT 1 FROM ready.delivery_ready WHERE {KEY_WHERE}", key,
+            if db.execute(
+                f"SELECT 1 FROM delivery_ready WHERE {KEY_WHERE}", key,
             ).fetchone():
                 return "READY"
             return "NOT_SENT"
@@ -156,8 +168,7 @@ class Outbox:
             prior = self._result(key, self._last(db, key))
             if prior is None:
                 self._append(db, key, "ATTEMPTED")
-                if self._attach_ready(db):
-                    db.execute(f"DELETE FROM ready.delivery_ready WHERE {KEY_WHERE}", key)
+                db.execute(f"DELETE FROM delivery_ready WHERE {KEY_WHERE}", key)
             return prior
 
     def finish(self, key, state, message_id=None):
@@ -291,8 +302,11 @@ class CardUpdateOutbox:
       with zero uncontrolled automatic resends.
     """
 
-    def __init__(self, state):
+    def __init__(self, state, *, read_only: bool = False):
         self.path = Path(state).absolute() / CARD_UPDATES_NAME
+        self.read_only = bool(read_only)
+        if self.read_only:
+            return
         secure_database(self.path)
         with self._connection(write=True) as db:
             identity = db.execute("PRAGMA application_id").fetchone()[0]
@@ -315,10 +329,21 @@ class CardUpdateOutbox:
     @contextmanager
     def _connection(self, *, write=False):
         if write:
+            if self.read_only:
+                raise BridgeError("OUTBOX_READ_ONLY")
             with open_rw_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True, begin=True) as db:
                 yield db
         else:
-            with open_readonly_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True) as db:
+            with open_readonly_sqlite(
+                self.path,
+                timeout=0.25,
+                row_factory=sqlite3.Row,
+                foreign_keys=True,
+                app_id=CARD_UPDATES_APP_ID,
+                user_version=1,
+                error_cls=BridgeError,
+                error_code="OUTBOX_WRONG_SCHEMA",
+            ) as db:
                 yield db
 
     @staticmethod
@@ -382,6 +407,8 @@ class CardUpdateOutbox:
     def update_state(self, key: CardUpdateKey) -> str:
         if type(key) is not CardUpdateKey:
             raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        if self.read_only and not self.path.is_file():
+            return "NOT_UPDATED"
         with self._connection() as db:
             rows = self._exact_rows(db, key)
             if not rows:
@@ -397,9 +424,9 @@ class CardUpdateOutbox:
             }[latest["state"]]
 
     @classmethod
-    def existing(cls, state):
-        """Open an outbox only when callback state already exists."""
-        return cls(state) if (Path(state) / CARD_UPDATES_NAME).exists() else None
+    def existing(cls, state, *, read_only: bool = True):
+        """Open an outbox read-only by default when callback state already exists."""
+        return cls(state, read_only=read_only) if (Path(state) / CARD_UPDATES_NAME).exists() else None
 
     def callback_status(self, message_id):
         """A definite failed update leaves the last acknowledged revision current."""
@@ -411,6 +438,8 @@ class CardUpdateOutbox:
     def current_status(self, original_message_id: str, *, acknowledged_only=False) -> dict | None:
         if type(original_message_id) is not str or MESSAGE_ID.fullmatch(original_message_id) is None:
             raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        if self.read_only and not self.path.is_file():
+            return None
         with self._connection() as db:
             anchor = db.execute(
                 "SELECT * FROM card_message_anchors WHERE original_message_id=?",
@@ -481,6 +510,8 @@ class CardUpdateOutbox:
             or _ENTITY_ID.fullmatch(episode_id) is None
         ):
             raise BridgeError("CARD_UPDATE_IDENTITY_INVALID")
+        if self.read_only and not self.path.is_file():
+            return None
         with self._connection() as db:
             row = db.execute(
                 "SELECT * FROM card_update_events WHERE receive_id=? AND episode_id=? "
@@ -798,8 +829,11 @@ class SummaryDeliveryKey:
 class SummaryDeliveryOutbox:
     """Isolated append-only ledger enforcing at-most-one 4H summary delivery per (destination, tick, config)."""
 
-    def __init__(self, state):
+    def __init__(self, state, *, read_only: bool = False):
         self.path = Path(state).absolute() / SUMMARY_DELIVERY_NAME
+        self.read_only = bool(read_only)
+        if self.read_only:
+            return
         secure_database(self.path)
         with self._connection(write=True) as db:
             identity = db.execute("PRAGMA application_id").fetchone()[0]
@@ -822,13 +856,26 @@ class SummaryDeliveryOutbox:
     @contextmanager
     def _connection(self, *, write=False):
         if write:
+            if self.read_only:
+                raise BridgeError("OUTBOX_READ_ONLY")
             with open_rw_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True, begin=True) as db:
                 yield db
         else:
-            with open_readonly_sqlite(self.path, row_factory=sqlite3.Row, foreign_keys=True) as db:
+            with open_readonly_sqlite(
+                self.path,
+                timeout=0.25,
+                row_factory=sqlite3.Row,
+                foreign_keys=True,
+                app_id=SUMMARY_DELIVERY_APP_ID,
+                user_version=1,
+                error_cls=BridgeError,
+                error_code="OUTBOX_WRONG_SCHEMA",
+            ) as db:
                 yield db
 
     def has_acknowledged_message(self, *, receive_id, message_id):
+        if self.read_only and not self.path.is_file():
+            return False
         with self._connection() as db:
             return db.execute(
                 """SELECT 1 FROM summary_delivery_events

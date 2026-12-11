@@ -546,7 +546,7 @@ class Client05Interaction:
         authorize(origin, self.interaction.policy, home_chat_id=self.home_chat_id)
 
     def _update_state(self, key):
-        return CardUpdateOutbox(self.interaction.facade.state).update_state(key)
+        return CardUpdateOutbox(self.interaction.facade.state, read_only=True).update_state(key)
 
     def reconcile_update(self, key, *, independently_confirmed):
         """Record an independently verified ACK. Never re-send the patch."""
@@ -1069,14 +1069,19 @@ class Client05Interaction:
             and not card.get("historical_demo") and not episode.get("historical_demo")
         )
         context = self._optional_card_context(card)
-        view, context = self._projection(card, context, now_ms=now, revision=value["revision"])
+        effective_now = max(now, origin.time_ms)
+        view, context = self._projection(card, context, now_ms=effective_now, revision=value["revision"])
         action = value["action"]
         buttons = binder("candidate", card["card_id"], selected=symbol, revision=value["revision"])
+        if view.is_expired:
+            return render_opportunity(view, card, notice="历史快照 · 行情已过期，操作已关闭")
+        if view.is_terminal or (latest_status is not None and latest_status["is_terminal"]):
+            return render_opportunity(view, card, notice="历史快照 · 机会已终态关闭，无可执行操作")
         if (self.workspace is not None and action in _AI_ACTIONS
                 and not self._candidate_anchor_current(origin, value, card=card)):
             return render_opportunity(view, card, notice="原消息已更新或未确认 · 请打开最新卡片")
-        if not current or view.is_terminal:
-            return render_opportunity(view, card, notice="历史快照 · 机会已更新或失效")
+        if not current:
+            return render_opportunity(view, card, notice="历史快照 · 机会已更新，请查看最新卡片")
         if card_evidence(card) != "GENUINE":
             raise BridgeError("CLIENT05_SYNTHETIC_WRITE_FORBIDDEN")
         if (not view.allow_state_writing_actions or not card["evaluated_ms"] <= origin.time_ms < view.expires_at_ms
@@ -1175,7 +1180,7 @@ class Client05Interaction:
     def _summary_anchor(self, origin):
         state = self.interaction.facade.state
         return ((state / SUMMARY_DELIVERY_NAME).exists()
-                and SummaryDeliveryOutbox(state).has_acknowledged_message(
+                and SummaryDeliveryOutbox(state, read_only=True).has_acknowledged_message(
                     receive_id=origin.chat_id, message_id=origin.message_id,
                 ))
 
@@ -1186,6 +1191,21 @@ class Client05Interaction:
             return value["action"] not in _AI_ACTIONS
         return (latest["receive_id"] == origin.chat_id and latest["state"] == "PROVIDER_ACK"
                 and latest["current_revision"] == value["revision"] and not latest["is_terminal"])
+
+    def _candidate_anchor_acknowledged(self, origin, value, *, card):
+        """True if origin.message_id is a genuine acknowledged anchor for this candidate card."""
+        outbox = CardUpdateOutbox.existing(self.interaction.facade.state)
+        if outbox is None:
+            return False
+        status = outbox.callback_status(origin.message_id)
+        receipt = card.get("evaluation_receipt") or {}
+        return (
+            status is not None and status["receive_id"] == origin.chat_id
+            and status["episode_id"] == card["episode_id"]
+            and status["candidate_id"] == (card.get("opportunity_id") or card["card_id"])
+            and status["source_publication_sha256"] == receipt.get("source_publication_sha256")
+            and status["state"] == "PROVIDER_ACK"
+        )
 
     def _candidate_anchor_current(self, origin, value, *, card):
         outbox = CardUpdateOutbox.existing(self.interaction.facade.state)

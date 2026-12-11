@@ -795,7 +795,7 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
     }
     body.append(_ai(result_state, **ai))
 
-    if action and status in ("WATCH", "EXECUTABLE"):
+    if action and status in ("WATCH", "EXECUTABLE") and not view.is_terminal and not view.is_expired:
         body.append(_actions(
             _button("关注", action("track"), icon="track", disabled=simulation),
             _button("查看结果" if pending_action else "AI研判",
@@ -838,7 +838,8 @@ def render_opportunity(view, card, *, action=None, ai_state=None, notice=None, p
     receipt = card.get("evaluation_receipt") or {}
     cutoff = receipt.get("bar_cutoff_venue_ms")
     history_details = []
-    if history_frames is not None and action is not None:
+    if (history_frames is not None and action is not None
+            and not view.is_terminal and not view.is_expired and status in ("WATCH", "EXECUTABLE")):
         history_details.append(_actions(*(_button(
             _history_frame_label(frame), action("history_tf", history_tf=frame),
             primary=frame == history_tf, size="tiny", disabled=simulation,

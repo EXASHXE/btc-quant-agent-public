@@ -81,6 +81,41 @@ def capture_latest(interaction):
     ]
     duplicate_symbols = len(matching_cards) != len({card.get("symbol") for card in matching_cards})
     rows = {card["symbol"]: card for card in matching_cards}
+    if len(rows) < len(DAILY_USE_SYMBOLS) or duplicate_symbols:
+        latest_ready = PublicationManifestStore(resolve_manifest_path(interaction.facade)).latest_ready()
+        card_detail = getattr(interaction.facade, "card_detail", None)
+        if (latest_ready is not None and callable(card_detail)
+                and tuple(latest_ready.get("expected_symbols") or ()) == DAILY_USE_SYMBOLS):
+            ready_cards = []
+            for sym in DAILY_USE_SYMBOLS:
+                cid = (latest_ready.get("card_ids") or {}).get(sym)
+                if not cid:
+                    ready_cards = []
+                    break
+                try:
+                    detail = card_detail(cid)
+                except (ValueError, KeyError, OSError):
+                    ready_cards = []
+                    break
+                if (not isinstance(detail, dict) or detail.get("symbol") != sym
+                        or not isinstance(detail.get("evaluation_receipt"), dict)
+                        or detail["evaluation_receipt"].get("source_publication_sha256")
+                        != latest_ready["source_publication_sha256"]
+                        or detail["evaluation_receipt"].get("source_scan_id")
+                        != latest_ready["source_scan_id"]
+                        or detail["evaluation_receipt"].get("bar_cutoff_venue_ms")
+                        != latest_ready["bar_cutoff_venue_ms"]
+                        or detail["evaluation_receipt"].get("source_published_venue_ms")
+                        != latest_ready["source_published_venue_ms"]):
+                    ready_cards = []
+                    break
+                ready_cards.append(detail)
+            if len(ready_cards) == len(DAILY_USE_SYMBOLS):
+                source = ready_cards[0]
+                receipt = source["evaluation_receipt"]
+                matching_cards = ready_cards
+                duplicate_symbols = False
+                rows = {card["symbol"]: card for card in matching_cards}
     contexts = {}
     changes = {}
     histories = {}
