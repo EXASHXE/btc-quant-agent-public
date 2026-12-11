@@ -10,7 +10,7 @@ import ssl
 import stat
 import sys
 from contextlib import ExitStack, contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 
@@ -160,7 +160,7 @@ def _window(previous_start, previous_end, now, duration):
 
 def _layer2_window(previous, now, duration):
     try:
-        start, end = (datetime.fromtimestamp(previous[key] / 1000, timezone.utc)
+        start, end = (datetime.fromtimestamp(previous[key] / 1000, UTC)
                       for key in ("not_before_ms", "expires_ms"))
     except (KeyError, ValueError, TypeError, OverflowError, OSError):
         start = end = None
@@ -428,7 +428,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not 1 <= args.ttl_days <= 365:
         parser.error("--ttl-days must be between 1 and 365")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     now = now.replace(microsecond=now.microsecond // 1000 * 1000)
     try:
         summary = bootstrap(args, now=now)

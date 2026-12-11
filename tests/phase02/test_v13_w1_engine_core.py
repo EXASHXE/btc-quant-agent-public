@@ -8,17 +8,22 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from test_w2a_incremental_and_telemetry import _fixture_budget
+from test_w2c_multi_strategy_shadow import HOUR, LOCAL, STEP, TICK, _bar, _inputs, _trend_inputs
 
-from quant_core.admission import CausalAdapter
 from quant_core import admission, cli
+from quant_core.admission import CausalAdapter
 from quant_core.cli import offline_scope
 from quant_core.collector import ORIGIN_FIXTURE, collect
 from quant_core.engine_v1 import Engine
-from quant_core.fixtures import FixtureClock, FixtureTransport, PRICES, fixture_reply
+from quant_core.fixtures import PRICES, FixtureClock, FixtureTransport, fixture_reply
 from quant_core.journal import Journal
 from quant_core.model import DEFAULT_POLICY, DecisionError, encode
 from quant_core.plan_manifest import (
-    NOMINAL_CUTOFF_MS, NominalPlanManifestV1, RESEARCH_WARMUP_FRAMES, publication_warmup_frames,
+    NOMINAL_CUTOFF_MS,
+    RESEARCH_WARMUP_FRAMES,
+    NominalPlanManifestV1,
+    publication_warmup_frames,
 )
 from quant_core.radar_runtime import radar_state_path
 from quant_core.regime_router import (
@@ -57,10 +62,6 @@ from quant_core.strategy_runtime import (
 )
 from quant_transport.budget import BudgetLedger
 from quant_transport.routes import KLINES, SYMBOLS, SourceBlocked
-
-from test_w2a_incremental_and_telemetry import _fixture_budget
-from test_w2c_multi_strategy_shadow import HOUR, LOCAL, STEP, TICK, _bar, _inputs, _trend_inputs
-
 
 EXPECTED_WARMUP = {"1d": 64, "4h": 96, "1h": 168, "15m": 64, "5m": 64}
 
@@ -424,7 +425,7 @@ def test_batch_provider_checks_every_projected_lane_and_evaluation_time(five_sym
     cycle = publication["as_of_ms"]
     with pytest.raises(StrategyContractError, match="FUTURE_MARKET_PUBLICATION"):
         provider.acquire(cycle_ms=cycle - 1, symbols=KNOWN_SYMBOLS)
-    market, _ = pairs[sorted(KNOWN_SYMBOLS)[-1]]
+    market, _ = pairs[max(KNOWN_SYMBOLS)]
     market.source["source_lane"] = "PERSONAL_PUBLIC_MARKET_GENUINE"
     with pytest.raises(StrategyContractError, match="MIXED_PUBLICATION_GENERATION"):
         provider.acquire(cycle_ms=cycle, symbols=KNOWN_SYMBOLS)

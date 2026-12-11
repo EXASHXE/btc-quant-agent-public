@@ -3,17 +3,16 @@
 import argparse
 import json
 import os
-from pathlib import Path
-import socket
 import sys
+from pathlib import Path
 
 from quant_core.cli import evaluate, scan_result
 from quant_core.collector import ORIGIN_LOOPBACK, collect
+from quant_transport import transport_v3
 from quant_transport.budget import BudgetLedger
 from quant_transport.clock import SystemClock
 from quant_transport.routes import SourceBlocked
 from quant_transport.scope import Scope, confirm_foreground, reject_environment
-from quant_transport import transport_v3
 
 
 def main():

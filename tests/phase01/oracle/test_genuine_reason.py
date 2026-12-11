@@ -3,9 +3,9 @@
 from dataclasses import replace
 
 import pytest
+from test_strategy import SYMBOL, after, system
 
 from quant_core.collector import GENUINE, QA
-from test_strategy import SYMBOL, after, system
 
 
 @pytest.mark.parametrize(("lane", "reason"), [

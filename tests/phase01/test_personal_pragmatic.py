@@ -1,27 +1,26 @@
 """Personal CLI consent, time budgets, trust configuration, and ledger archiving."""
 
-from io import StringIO
-from pathlib import Path
-from types import SimpleNamespace
 import json
-import os
 import sqlite3
 import ssl
 import stat
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from loopback import serve_proxy, serve_venue
+from support import fresh_dir, write_scope
+from test_runtime import pki
 
 from quant_core import cli
 from quant_core.collector import ORIGIN_LOOPBACK
 from quant_transport import scope, transport_v3
 from quant_transport.budget import BudgetLedger, boot_id
-from quant_transport.clock import SystemClock, TIMING_MODEL
+from quant_transport.clock import TIMING_MODEL, SystemClock
 from quant_transport.routes import HOST, TIME, Request, SourceBlocked
 
-from loopback import serve_proxy, serve_venue
-from support import fresh_dir, scope_document, write_scope
-from test_runtime import pki
-
+__all__ = ['pki']
 
 DEFAULT_BUDGET = {"max_requests": 39, "max_weight": 240, "rolling_60s": {"requests": 39, "weight": 600},
                   "headroom_weight": 20}

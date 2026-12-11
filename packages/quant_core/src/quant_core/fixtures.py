@@ -4,7 +4,19 @@ import json
 
 from quant_transport.clock import Sample
 from quant_transport.routes import (
-    DEPTH, FUNDING, INSTRUMENTS, INTERVALS, KLINES, MARK, OI, OI_HISTORY, QUOTE, SYMBOLS, TICKER, TIME, Params,
+    DEPTH,
+    FUNDING,
+    INSTRUMENTS,
+    INTERVALS,
+    KLINES,
+    MARK,
+    OI,
+    OI_HISTORY,
+    QUOTE,
+    SYMBOLS,
+    TICKER,
+    TIME,
+    Params,
 )
 from quant_transport.transport_v3 import Reply
 

@@ -280,11 +280,11 @@ def test_purity_zero_third_party_zero_io_and_no_allow_high_vol_swing():
         if isinstance(node, ast.Import):
             for alias in node.names:
                 imported_top.add(alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom):
-            if node.level == 0 and node.module:
-                imported_top.add(node.module.split(".")[0])
-        elif isinstance(node, ast.Constant) and isinstance(node.value, float):
-            raise AssertionError(f"Binary float literal forbidden in regime_router_v3.py: {node.value!r}")
+        elif isinstance(node, ast.ImportFrom) and (node.level == 0 and node.module):
+            imported_top.add(node.module.split(".")[0])
+        assert not (isinstance(node, ast.Constant) and isinstance(node.value, float)), (
+            f"Binary float literal forbidden in regime_router_v3.py: {node.value!r}"
+        )
 
     assert imported_top <= STDLIB_TOP_LEVEL, f"Non-stdlib top-level imports: {imported_top - STDLIB_TOP_LEVEL}"
     assert not (imported_top & forbidden_stdlib), f"Forbidden I/O/clock imports: {imported_top & forbidden_stdlib}"

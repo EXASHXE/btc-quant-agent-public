@@ -9,9 +9,10 @@ from __future__ import annotations
 import os
 import sqlite3
 import stat
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from quant_core.model import encode
 from quant_core.trade_planner import OrderPlanV1

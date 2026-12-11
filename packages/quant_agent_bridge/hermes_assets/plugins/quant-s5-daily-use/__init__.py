@@ -5,6 +5,7 @@ import sys
 from copy import deepcopy
 from functools import lru_cache
 from hashlib import sha256
+from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -88,17 +89,28 @@ TRADE_STATUS_SCHEMA = {
 }
 
 
+class _VerifiedPluginLoader(SourceFileLoader):
+    def __init__(self, name, path, source):
+        super().__init__(name, path)
+        self.code = self.source_to_code(source, path)
+
+    def get_code(self, fullname):
+        return self.code
+
+
 @lru_cache(maxsize=1)
 def base_plugin():
     path = Path(__file__).resolve().parents[1] / "quant-s5" / "__init__.py"
     raw = path.read_bytes()
     if sha256(raw).hexdigest() != BASE_SHA256:
         raise ValueError("QUANT_S5_PIN_MISMATCH")
-    spec = spec_from_file_location("_quant_s5_daily_use_base", path)
+    name = "_quant_s5_daily_use_base"
+    loader = _VerifiedPluginLoader(name, str(path), raw)
+    spec = spec_from_file_location(name, path, loader=loader)
     module = module_from_spec(spec)
     sys.modules[spec.name] = module
     try:
-        exec(compile(raw, str(path), "exec"), module.__dict__)
+        loader.exec_module(module)
     except BaseException:
         del sys.modules[spec.name]
         raise

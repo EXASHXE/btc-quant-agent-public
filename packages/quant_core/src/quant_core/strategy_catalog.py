@@ -14,6 +14,20 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from .multi_horizon_strategies import (
+    SWING_MEDIUM_SPEC,
+    SWING_SHORT_SPEC,
+    build_swing_medium_trend,
+    build_swing_short_trend,
+)
+from .shadow_strategies import (
+    SQUEEZE_OI_SPEC,
+    SWEEP_RECLAIM_SPEC,
+    TREND_PULLBACK_SPEC,
+    build_squeeze_oi,
+    build_sweep_reclaim,
+    build_trend_pullback,
+)
 from .strategy_b2_adapter import (
     B2_STRATEGY_SPEC,
     B2_VERSION,
@@ -37,21 +51,6 @@ from .strategy_contracts import (
     require_sha256,
     require_strategy_id,
     require_version,
-)
-
-from .shadow_strategies import (
-    SQUEEZE_OI_SPEC,
-    SWEEP_RECLAIM_SPEC,
-    TREND_PULLBACK_SPEC,
-    build_squeeze_oi,
-    build_sweep_reclaim,
-    build_trend_pullback,
-)
-from .multi_horizon_strategies import (
-    SWING_MEDIUM_SPEC,
-    SWING_SHORT_SPEC,
-    build_swing_medium_trend,
-    build_swing_short_trend,
 )
 
 _SHADOW_ENTRIES = (

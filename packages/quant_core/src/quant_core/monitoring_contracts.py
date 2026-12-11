@@ -1,10 +1,10 @@
 """Versioned JSON contracts shared by the local event bus and its consumers."""
 
+import re
 from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal, Protocol
-import re
 
 from quant_transport.routes import is_symbol
 

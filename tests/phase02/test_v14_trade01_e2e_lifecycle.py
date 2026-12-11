@@ -221,7 +221,7 @@ def test_simulation_owner_callback_fills_protection_restart_and_journal(tmp_path
 
     result = restarted.reconcile_intent(*key)
     assert not result.reconcile_required and result.journal_link_id
-    link = dict(intent=intent, journal=journal, operator_id=OWNER_OPEN_ID, reported_venue_ms=NOW_MS, order_plan=plan)
+    link = {"intent": intent, "journal": journal, "operator_id": OWNER_OPEN_ID, "reported_venue_ms": NOW_MS, "order_plan": plan}
     too_much = replace(result, leg_results=(*result.leg_results[:2], replace(result.leg_results[2], executed_qty="0.6")))
     with pytest.raises(BridgeError, match="TRADE_JOURNAL_OVER_CLOSE"):
         link_execution_result_to_journal(too_much, **link)

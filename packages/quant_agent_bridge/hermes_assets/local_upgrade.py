@@ -1,19 +1,19 @@
 """Plan and authorize transactions over the five managed Hermes assets."""
 
 import argparse
-from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
-from email.parser import BytesHeaderParser
 import fcntl
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import re
-from secrets import token_hex
 import stat
 import subprocess
 import tempfile
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from email.parser import BytesHeaderParser
+from hashlib import sha256
+from pathlib import Path
+from secrets import token_hex
 from time import monotonic_ns
 
 MANAGED = {
@@ -288,7 +288,7 @@ def _production_approval(path, root, operation, now):
         if not isinstance(approval[key], str) or not DIGEST.fullmatch(approval[key]):
             raise ValueError("UPGRADE_APPROVAL_PIN")
     try:
-        start, end = (datetime.strptime(approval[key], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        start, end = (datetime.strptime(approval[key], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
                       for key in ("valid_from_utc", "valid_until_utc"))
     except (TypeError, ValueError) as exc:
         raise ValueError("UPGRADE_APPROVAL_TIME") from exc
@@ -439,7 +439,7 @@ def production(root, operation, *, options, manifest_pin=None, approval_path=Non
                 "previous_managed_sha256": _managed_identity(manifest, "old"),
                 "new_managed_sha256": _managed_identity(manifest, "new")}
     runner = runner or (lambda cmd: subprocess.run(cmd, capture_output=True, text=True, timeout=5, check=False))
-    clock = clock or (lambda: datetime.now(timezone.utc))
+    clock = clock or (lambda: datetime.now(UTC))
     mono_us = mono_us or (lambda: monotonic_ns() // 1000)
     approval, approved_bytes = _production_approval(approval_path, root, operation, clock())
     if manifest_pin != approval["transaction_sha256"]:
@@ -498,9 +498,11 @@ def main(argv=None):
         parser.error("apply and rollback require a transaction SHA256")
     required = ("old_assets", "new_assets", "old_manifest", "new_manifest", "old_pin", "new_pin")
     options = {name: getattr(args, name) for name in required}
-    if args.operation == "plan" or args.target_hermes is not None:
-        if any(value is None for value in options.values()):
-            parser.error("both release manifests, asset directories and pins are required")
+    if (
+        (args.operation == 'plan' or args.target_hermes is not None)
+        and any(value is None for value in options.values())
+    ):
+        parser.error("both release manifests, asset directories and pins are required")
     if args.target_hermes is not None:
         if args.operation != "plan" and args.approval is None:
             parser.error("production apply and rollback require the protected Owner approval")

@@ -1,5 +1,6 @@
 import importlib.util
 import json
+from datetime import UTC
 from hashlib import sha256
 from pathlib import Path
 
@@ -108,7 +109,7 @@ def test_synthetic_target_requires_marker_and_no_symlink_ancestor(tmp_path):
 
 @pytest.fixture
 def production_shape(tmp_path, monkeypatch):
-    from datetime import datetime, timezone
+    from datetime import datetime
     from subprocess import CompletedProcess
 
     root, options, original = fixture(tmp_path)
@@ -157,7 +158,7 @@ def production_shape(tmp_path, monkeypatch):
         ), "")
 
     tool = {"options": options, "runner": systemd,
-            "clock": lambda: datetime(2025, 1, 1, 0, 1, tzinfo=timezone.utc), "mono_us": lambda: 4_000_000}
+            "clock": lambda: datetime(2025, 1, 1, 0, 1, tzinfo=UTC), "mono_us": lambda: 4_000_000}
     return root, site, links, approval, original, payload, tool
 
 

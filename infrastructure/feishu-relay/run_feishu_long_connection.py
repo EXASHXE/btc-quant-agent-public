@@ -441,7 +441,7 @@ def main(argv=None) -> int:
                 LOG.warning("card_callback_rejected code=%s", exc.code)
                 return _toast_response(P2CardActionTriggerResponse, message="未授权或验收环境已关闭")
             except Exception as exc:
-                LOG.error("card_callback_failed type=%s", type(exc).__name__)
+                LOG.exception("card_callback_failed type=%s", type(exc).__name__, exc_info=False)
                 return _toast_response(P2CardActionTriggerResponse, message="服务暂不可用，请稍后重试")
             finally:
                 duration_ms = int((time.monotonic() - started) * 1000)

@@ -1,19 +1,20 @@
 """Install or roll back the S5 assets on the Owner's local WSL host."""
 
 import argparse
-from datetime import datetime, timezone
-from email.parser import BytesParser
-from hashlib import sha256
-from importlib.metadata import distributions
-from io import StringIO
 import json
+import logging
 import os
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+from datetime import UTC, datetime
+from email.parser import BytesParser
+from hashlib import sha256
+from importlib.metadata import distributions
+from io import StringIO
+from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
@@ -190,7 +191,7 @@ def install(venv, wheel, manifest_path):
     if os.geteuid() != 0:
         raise InstallError("Install is scoped to the local root-operated Hermes")
     python, links, bridge_files = install_layout(venv, wheel)
-    stamp = datetime.now(timezone.utc).strftime("%H%M%S%fZ")
+    stamp = datetime.now(UTC).strftime("%H%M%S%fZ")
     suffix = f".bak-20261124-{stamp}"
     config = HERMES / "config.yaml"
     soul = HERMES / "SOUL.md"
@@ -287,4 +288,6 @@ if __name__ == "__main__":
     except InstallError as exc:
         sys.exit(str(exc))
     except Exception as exc:
-        sys.exit(f"S5 local operation failed: {type(exc).__name__}")
+        logging.basicConfig(format="%(message)s")
+        logging.getLogger(__name__).exception("S5 local operation failed: %s", type(exc).__name__, exc_info=False)
+        sys.exit(1)

@@ -4,6 +4,16 @@ from dataclasses import replace
 from decimal import Decimal
 
 import pytest
+from test_w2c_multi_strategy_shadow import (
+    HOUR,
+    LOCAL,
+    STEP,
+    TICK,
+    _bar,
+    _inputs,
+    _strategy,
+    _trend_inputs,
+)
 
 from quant_core.factor_registry import FACTOR_REGISTRY_V1, TREND_PULLBACK, UNKNOWN_REGIME
 from quant_core.regime_router import (
@@ -17,8 +27,6 @@ from quant_core.regime_router import (
     RegimeRouter,
 )
 from quant_core.strategy_contracts import FRAME_WIDTH_MS, StrategyContractError
-
-from test_w2c_multi_strategy_shadow import HOUR, LOCAL, STEP, TICK, _bar, _inputs, _strategy, _trend_inputs
 
 
 @pytest.mark.parametrize(("scenario", "daily", "local", "strategy_id"), (

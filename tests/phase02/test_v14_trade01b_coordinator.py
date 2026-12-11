@@ -12,13 +12,13 @@ Pure offline tests: zero real API keys, zero live exchange calls, zero network I
 
 from __future__ import annotations
 
+import os
+import sqlite3
+import stat
 from collections.abc import Callable
 from dataclasses import fields
 from decimal import Decimal
-import os
 from pathlib import Path
-import sqlite3
-import stat
 from typing import Any
 
 import pytest

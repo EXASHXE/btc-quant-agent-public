@@ -2,17 +2,17 @@
 """Manage locally sealed QUANT releases without touching persistent runtime state."""
 
 import argparse
-from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 APP = Path("/opt/quant")
 CONFIG = Path("/etc/quant/lifecycle.json")
@@ -162,10 +162,10 @@ def runtime_binding_check():
     live = APP / "current"
     subprocess.run(
         [live / "venv/bin/python", "-I", "-B", "-c",
-         "from quant_runtime import RuntimePaths; from quant_core.cli import state_path; "
+         ("from quant_runtime import RuntimePaths; from quant_core.cli import state_path; "
          "from quant_core.radar_runtime import radar_state_path; p=RuntimePaths.configured(); "
          "assert state_path()==p.operator and radar_state_path(state_path())==p.radar, "
-         "'installed CLI runtime binding mismatch'"],
+         "'installed CLI runtime binding mismatch'")],
         env={**os.environ, "QUANT_RUNTIME_CONFIG": str(CONFIG.with_name("runtime.json"))},
         check=True, timeout=15,
     )
@@ -179,7 +179,7 @@ def radar_preflight():
          "--expected-cadence", "15m-5m", "--timer-unit", SYSTEMD / "quant-s6-radar.timer",
          "--verify-systemd-timer", "--require-approval"],
         env={**os.environ, "QUANT_RUNTIME_CONFIG": str(CONFIG.with_name("runtime.json"))},
-        capture_output=True, text=True, timeout=45,
+        capture_output=True, text=True, timeout=45, check=False,
     )
     if report.returncode:
         try:

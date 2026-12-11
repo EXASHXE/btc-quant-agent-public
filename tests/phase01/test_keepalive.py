@@ -6,17 +6,18 @@ import ssl
 import time
 
 import pytest
-
 from loopback import running, serve_proxy, serve_venue
-from quant_core import collector
-from quant_transport.budget import BudgetLedger
-from quant_transport.clock import SystemClock, TIMING_MODEL
-from quant_transport.routes import HOST, TIME, Request, SourceBlocked
-from quant_transport.scope import Scope, confirm_personal
-from quant_transport.transport_v3 import TransportV3
 from support import fresh_dir, scope_document, write_scope
 from test_runtime import pki
 
+from quant_core import collector
+from quant_transport.budget import BudgetLedger
+from quant_transport.clock import TIMING_MODEL, SystemClock
+from quant_transport.routes import HOST, TIME, Request, SourceBlocked
+from quant_transport.scope import Scope, confirm_personal
+from quant_transport.transport_v3 import TransportV3
+
+__all__ = ['pki']
 
 OK = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-MBX-USED-WEIGHT-1M: 1\r\n"
 FIXED = OK + b"Content-Length: 2\r\n\r\n{}"
@@ -94,19 +95,21 @@ def test_keepalive_reuses_one_proxy_tunnel_and_tls_handshake(tmp_path, pki):
 ], ids=["connection-close", "eof-framing", "non-200"])
 def test_terminal_response_disposes_tunnel_before_next_request(tmp_path, pki, first_reply, server_closes):
     ca, leaves = pki
-    with scripted_venue(leaves["good"], [first_reply, FIXED], disconnect_after=(0,) if server_closes else ()) as venue:
-        with serve_proxy(venue.server_address[1]) as proxy:
-            scope, ledger, transport = scan_transport(tmp_path, ca, proxy)
-            scan = ledger.claim(scope, collector.ORIGIN_LOOPBACK)
-            with transport as wire:
-                if first_reply == NON_200:
-                    with pytest.raises(SourceBlocked, match="^VENUE_HTTP_STATUS$"):
-                        exchange(wire, ledger, scope, scan)
-                else:
-                    assert exchange(wire, ledger, scope, scan).body == b"{}"
-                assert_closed(wire)
+    with (
+        scripted_venue(leaves['good'], [first_reply, FIXED], disconnect_after=(0,) if server_closes else ()) as venue,
+        serve_proxy(venue.server_address[1]) as proxy,
+    ):
+        scope, ledger, transport = scan_transport(tmp_path, ca, proxy)
+        scan = ledger.claim(scope, collector.ORIGIN_LOOPBACK)
+        with transport as wire:
+            if first_reply == NON_200:
+                with pytest.raises(SourceBlocked, match="^VENUE_HTTP_STATUS$"):
+                    exchange(wire, ledger, scope, scan)
+            else:
                 assert exchange(wire, ledger, scope, scan).body == b"{}"
-                assert len(venue.requests) == 2 and venue.snis == [HOST, HOST] and len(proxy.records) == 2
+            assert_closed(wire)
+            assert exchange(wire, ledger, scope, scan).body == b"{}"
+            assert len(venue.requests) == 2 and venue.snis == [HOST, HOST] and len(proxy.records) == 2
 
 
 def test_peer_fin_discards_old_tunnel_before_sending(tmp_path, pki):

@@ -30,4 +30,28 @@ src = [
   "packages/quant_runtime/src",
   "tests",
 ]
-extend-exclude = ["baseline", "workspaces", "tests/fixtures/v080_oracle"]
+extend-exclude = [
+  "workspaces",
+  "tests/fixtures/v080_oracle",
+  "packages/quant_core/src/quant_core/model.py",
+  "packages/quant_core/src/quant_core/engine_v1.py",
+  "packages/quant_core/src/quant_core/strategy_v1.py",
+  "packages/quant_core/src/quant_core/risk_v1.py",
+  "packages/quant_core/src/quant_core/normalize.py",
+  "packages/quant_core/src/quant_core/usd_m.py",
+  "packages/quant_core/src/quant_core/journal.py",
+  "packages/quant_core/src/quant_core/reader.py",
+  "packages/quant_core/src/quant_core/multi_horizon_strategies.py",
+  "packages/quant_core/src/quant_core/plan_manifest.py",
+  "packages/quant_core/src/quant_core/regime_router_v2.py",
+  "packages/quant_transport/src/quant_transport/clock.py",
+  "packages/quant_agent_bridge/hermes_assets/plugins/quant-s5/__init__.py",
+  "packages/quant_research",
+]
+
+[tool.ruff.lint]
+ignore = ["FURB157"]
+
+[tool.ruff.lint.per-file-ignores]
+# Hermes discovers the plugin by this installed directory name.
+"packages/quant_agent_bridge/hermes_assets/plugins/quant-s5-daily-use/__init__.py" = ["N999"]

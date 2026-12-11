@@ -32,6 +32,7 @@ arithmetic under ``@exact`` (prec=40, ROUND_HALF_EVEN).
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, DecimalException
@@ -461,15 +462,14 @@ class RegimeSnapshotV3:
             raise StrategyContractError(
                 "ACTIVE_SHOCK_REQUIRES_STATE_F", repr(self.state.value)
             )
-        if self.state == RegimeStateV3.SHOCK_DISLOCATION and not self.shock_active:
-            if not (
-                self.liquidity_mode == LiquidityModeV3.LIVE_L2_STRICT
-                and self.liquidity_status == Liquidity.STRESS.value
-            ):
-                raise StrategyContractError(
-                    "STATE_F_REQUIRES_SHOCK_OR_LIVE_L2_STRESS",
-                    f"mode={self.liquidity_mode.value} status={self.liquidity_status}",
-                )
+        if self.state == RegimeStateV3.SHOCK_DISLOCATION and not self.shock_active and not (
+            self.liquidity_mode == LiquidityModeV3.LIVE_L2_STRICT
+            and self.liquidity_status == Liquidity.STRESS.value
+        ):
+            raise StrategyContractError(
+                "STATE_F_REQUIRES_SHOCK_OR_LIVE_L2_STRESS",
+                f"mode={self.liquidity_mode.value} status={self.liquidity_status}",
+            )
 
         if self.compression_active != (self.vol_state_4h == VolStateV3.LOW_COMP):
             raise StrategyContractError(
@@ -688,7 +688,8 @@ class _LiquidityEvaluation:
 
 
 def _positive_book_decimal(value: object) -> Decimal:
-    if not isinstance(value, (str, Decimal, int)) or isinstance(value, bool):
+    numeric = isinstance(value, (str, Decimal, int)) and not isinstance(value, bool)
+    if not numeric:
         raise ValueError("Invalid book value")
     result = Decimal(value)
     if not result.is_finite() or result <= ZERO:
@@ -769,8 +770,8 @@ def _evaluate_liquidity(
                 hard_reasons=(f"LIQUIDITY_{Liquidity.UNKNOWN.value}",),
                 telemetry_reasons=(),
             )
-        if any(left[0] <= right[0] for left, right in zip(bids, bids[1:])) or any(
-            left[0] >= right[0] for left, right in zip(asks, asks[1:])
+        if any(left[0] <= right[0] for left, right in itertools.pairwise(bids)) or any(
+            left[0] >= right[0] for left, right in itertools.pairwise(asks)
         ):
             return _LiquidityEvaluation(
                 status=Liquidity.UNKNOWN.value,

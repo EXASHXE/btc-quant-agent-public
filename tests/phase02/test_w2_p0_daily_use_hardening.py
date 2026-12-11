@@ -172,7 +172,7 @@ def test_manual_lifecycle_and_window_attribution(private_state, interaction):
         SYMBOL, trade_ids=(11, 12, 21), order_ids=(51,), income_ids=(("FUNDING_FEE", 202),),
         sample_ids=(signal.sample_id,), fill_references=(reference, future_reference),
     )
-    args = dict(end_ms=end, scopes=(scope,), journal=journal, exchange=exchange, scorecard_path=scorecard.path)
+    args = {"end_ms": end, "scopes": (scope,), "journal": journal, "exchange": exchange, "scorecard_path": scorecard.path}
     daily = review_window(window="DAILY", transport=transport, **args)
     weekly = review_window(window="WEEKLY", transport=transport, **args)
     assert isinstance(daily, ReviewWindowSummaryV1)
@@ -228,9 +228,9 @@ def test_v2_preflight_aligns_timer_release_and_activation(tmp_path, monkeypatch)
         assert args[-2] == str(manifest)
         return CompletedProcess(args, 0, "", "")
 
-    options = dict(state_dir=tmp_path, venv_dir=tmp_path, approval_path=approval,
-                   expected_cadence=radar.CADENCE_V2, timer_unit_path=timer, boot="offline", runner=runner,
-                   now=datetime(2026, 12, 2, tzinfo=UTC))
+    options = {"state_dir": tmp_path, "venv_dir": tmp_path, "approval_path": approval,
+                   "expected_cadence": radar.CADENCE_V2, "timer_unit_path": timer, "boot": "offline", "runner": runner,
+                   "now": datetime(2026, 12, 2, tzinfo=UTC)}
     offline = preflight.run_preflight(**options)
     assert offline["ok"] and offline["execution_mode"] == "OFFLINE_TIMER_FILE"
     assert offline["release_label"] == "V1_3_DAILY_USE" and versions == ["1.3.0"]

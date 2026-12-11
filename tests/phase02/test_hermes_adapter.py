@@ -25,8 +25,8 @@ def credentials(tmp_path, private_state, write_card):
     policy.write_text(json.dumps({SENDER: {}, OTHER: {}}))
     policy.chmod(0o600)
     origin = FeishuOrigin(SENDER, HOME_CHAT, "om_sample", card["evaluated_ms"] + 10)
-    payload = dict(sender_open_id=SENDER, chat_id=HOME_CHAT, card_id=card["card_id"],
-                   action="NOTE", time_ms=origin.time_ms, note="人工备注")
+    payload = {"sender_open_id": SENDER, "chat_id": HOME_CHAT, "card_id": card["card_id"],
+                   "action": "NOTE", "time_ms": origin.time_ms, "note": "人工备注"}
     return AgentFacade(private_state), policy, origin, payload
 
 
@@ -110,7 +110,7 @@ def test_native_plugin_binds_provider_open_id_to_managed_turn(native_plugin, cre
     monkeypatch.setattr(plugin, "STATE", facade.state)
     monkeypatch.setattr(plugin, "POLICY", policy)
     note = '逐项核对 $(id) `id` ; x | cat "原样"'
-    args = dict(card_id=payload["card_id"], action="NOTE", note=note)
+    args = {"card_id": payload["card_id"], "action": "NOTE", "note": note}
     source = Data(platform=Data(value="feishu"), chat_id=HOME_CHAT, is_bot=False)
     event = Data(source=source, text=f"记录 NOTE {payload['card_id']} {note}", internal=False,
                  message_id=origin.message_id, sender_id=lambda: "tenant-user")

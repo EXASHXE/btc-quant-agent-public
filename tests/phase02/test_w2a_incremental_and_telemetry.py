@@ -1,18 +1,25 @@
 """Offline Wave II-A collection, circuit, scorecard and telemetry gates."""
 
+import json
+import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
-import json
-import sqlite3
 from types import SimpleNamespace
 
 import pytest
+from test_i1_monitoring import TICK, genuine_card, setup_event
+from test_s5_radar_runtime import field_fixture
 
 from quant_core import cli
 from quant_core.admission import CausalAdapter
 from quant_core.collection_planner import (
-    FULL_FALLBACK, GAP_REPAIR, INCREMENTAL, WARM_BARS, CollectionPlanner, completed_end,
+    FULL_FALLBACK,
+    GAP_REPAIR,
+    INCREMENTAL,
+    WARM_BARS,
+    CollectionPlanner,
+    completed_end,
 )
 from quant_core.collector import ORIGIN_FIXTURE, collect
 from quant_core.event_bus import EventBus, EventBusPolicy
@@ -21,7 +28,12 @@ from quant_core.journal import Journal
 from quant_core.model import DEFAULT_POLICY
 from quant_core.monitoring_contracts import utc_timestamp
 from quant_core.prospective_scorecard import (
-    SIGNALS, TRADES, ActualTrade, CausalOutcome, ProspectiveScorecard, ProspectiveSignal,
+    SIGNALS,
+    TRADES,
+    ActualTrade,
+    CausalOutcome,
+    ProspectiveScorecard,
+    ProspectiveSignal,
 )
 from quant_core.radar_runtime import radar_state_path
 from quant_core.rolling_cache import RollingCache
@@ -30,8 +42,8 @@ from quant_transport.budget import BudgetLedger
 from quant_transport.routes import INTERVALS, SourceBlocked
 from quant_transport.scope import TransportProfile, default_personal_config
 from quant_transport.transport_v3 import TransportV3
-from test_i1_monitoring import TICK, genuine_card, setup_event
-from test_s5_radar_runtime import field_fixture  # noqa: F401
+
+__all__ = ['field_fixture']
 
 
 def _fixture_budget(state):

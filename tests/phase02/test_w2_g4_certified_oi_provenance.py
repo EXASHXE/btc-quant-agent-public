@@ -1,19 +1,31 @@
 """Offline acceptance for the certified Squeeze OI window and scorecard."""
 
+import json
+import sqlite3
 from dataclasses import astuple, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
-import json
 from pathlib import Path
-import sqlite3
 
 import pytest
+from test_s9_strategy_runtime import _private_dir, _write_bound_artifacts
+from test_w2c_multi_strategy_shadow import LOCAL, SYMBOL, TICK, _inputs, _strategy
 
 from quant_core.admission import CausalAdapter
 from quant_core.certified_oi import (
-    PRICE_VOLUME, PROVENANCE, STEP, UNIT, VISIBILITY, WINDOW, CertifiedOiSeriesV1, OiCertificationPolicy,
-    canonical_json_bytes, canonical_sha256, grid, wire_rows,
+    PRICE_VOLUME,
+    PROVENANCE,
+    STEP,
+    UNIT,
+    VISIBILITY,
+    WINDOW,
+    CertifiedOiSeriesV1,
+    OiCertificationPolicy,
+    canonical_json_bytes,
+    canonical_sha256,
+    grid,
+    wire_rows,
 )
 from quant_core.cli import offline_scope, read_s9_product_activation
 from quant_core.collector import ORIGIN_FIXTURE, collect
@@ -23,18 +35,29 @@ from quant_core.model import STRATEGY
 from quant_core.monitoring_contracts import utc_timestamp
 from quant_core.oi_publication import read_published_oi
 from quant_core.plan_manifest import NominalPlanManifestV1
-from quant_core.prospective_scorecard import SIGNAL_FIELDS, SIGNALS, ProspectiveScorecard, ProspectiveSignal
-from quant_core.regime_router import SQUEEZE_OI_SHADOW_V1, SWEEP_RECLAIM_SHADOW_V1, TREND_PULLBACK_SHADOW_V1
+from quant_core.prospective_scorecard import (
+    SIGNAL_FIELDS,
+    SIGNALS,
+    ProspectiveScorecard,
+    ProspectiveSignal,
+)
+from quant_core.regime_router import (
+    SQUEEZE_OI_SHADOW_V1,
+    SWEEP_RECLAIM_SHADOW_V1,
+    TREND_PULLBACK_SHADOW_V1,
+)
 from quant_core.shadow_strategies import SHADOW_SIGNAL_REASON, build_squeeze_oi
 from quant_core.strategy_contracts import StrategyContractError
 from quant_core.strategy_journal_v2 import CycleReceiptReaderV2, StrategyJournalV2Reader
-from quant_core.strategy_runtime import CausalAdapterInputProvider, FixtureInputProvider, StrategyRuntime, build_shared_generation
+from quant_core.strategy_runtime import (
+    CausalAdapterInputProvider,
+    FixtureInputProvider,
+    StrategyRuntime,
+    build_shared_generation,
+)
 from quant_core.strategy_selection import SelectionManager, build_selection_document
 from quant_transport.budget import BudgetLedger
 from quant_transport.routes import HOST, KLINES, OI_HISTORY, SYMBOLS, SourceBlocked
-
-from test_s9_strategy_runtime import _private_dir, _write_bound_artifacts
-from test_w2c_multi_strategy_shadow import LOCAL, SYMBOL, TICK, _inputs, _strategy
 
 FIVE = tuple(SYMBOL_BASE_ASSET)
 ORIGIN = ORIGIN_FIXTURE
@@ -107,7 +130,7 @@ def _gather(path, *, symbols=SYMBOLS, kind="BASE", mapping="EXCLUSIVE_CLOSE_V1",
     for offset in offsets:
         clock.advance(TICK + offset * STEP + 120_000 - clock.venue_ms)
         transport = _Transport(clock, symbols, kind=kind, mapping=mapping,
-                               mutate=None if mutate is None else lambda req, body: mutate(offset, req, body))
+                               mutate=None if mutate is None else lambda req, body, index=offset: mutate(index, req, body))
         scope = offline_scope("S3_PLAN_A", clock, symbols)
         publication = collect(ledger, scope, transport, origin=ORIGIN, oi_policy=trust)
         nominal = NominalPlanManifestV1.for_scope(scope)
@@ -207,8 +230,8 @@ def test_timing_and_strict_seal(tmp_path):
     encoded = published.series.encoded
     envelope = json.loads(encoded)
     row = envelope["rows"][-1]
-    kwargs = dict(symbol=SYMBOL, origin=ORIGIN, lane=LANE, trigger_ms=TICK,
-                  cutoff_ms=inputs.bar_cutoff_ms, cycle_ms=inputs.cycle_ms, exposure_ms=inputs.cycle_ms)
+    kwargs = {"symbol": SYMBOL, "origin": ORIGIN, "lane": LANE, "trigger_ms": TICK,
+                  "cutoff_ms": inputs.bar_cutoff_ms, "cycle_ms": inputs.cycle_ms, "exposure_ms": inputs.cycle_ms}
 
     def reseal():
         return CertifiedOiSeriesV1.seal({key: value for key, value in envelope.items() if key != "series_sha256"})
@@ -473,7 +496,7 @@ def test_completed_cycle_scorecard_reopens_original_evidence_and_rejects_bypass(
     assert card["evidence_sha256"] == receipt["boundary_identity"]["source_publication_sha256"]
     assert card["plan"] is card["episode_id"] is None
     score = ProspectiveScorecard(tmp_path / "score.sqlite")
-    capture = dict(cycle_id=result.cycle_id, oi_policy=trust, oi_evidence=path)
+    capture = {"cycle_id": result.cycle_id, "oi_policy": trust, "oi_evidence": path}
     with pytest.raises(ValueError, match=PROVENANCE):
         score.capture_shadow_cycle(receipt_path, cycle_id=result.cycle_id)
     assert score.capture_shadow_cycle(receipt_path, **capture) == 1
@@ -485,8 +508,8 @@ def test_completed_cycle_scorecard_reopens_original_evidence_and_rejects_bypass(
                                  "100", "99", None, None, utc_timestamp(TICK + LOCAL),
                                  utc_timestamp(inputs.cycle_ms), "DETERMINISTIC_WATCH")
     score.capture((baseline,))
-    compare = dict(symbol=SYMBOL, tick_ms=TICK, source_publication_sha256=inputs.source_publication_sha256,
-                   oi_policy=trust, oi_evidence=path, oi_receipt_path=receipt_path)
+    compare = {"symbol": SYMBOL, "tick_ms": TICK, "source_publication_sha256": inputs.source_publication_sha256,
+                   "oi_policy": trust, "oi_evidence": path, "oi_receipt_path": receipt_path}
 
     def pair(scorecard, **updates):
         report = scorecard.read_matched_comparison(scorecard.path, **{**compare, **updates})

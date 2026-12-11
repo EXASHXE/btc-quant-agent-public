@@ -6,7 +6,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -20,7 +20,7 @@ import preflight_radar
 import run_radar
 
 CARD_IDS = ["a" * 64, "b" * 64, "c" * 64]
-NOW = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 26, 12, 0, 0, tzinfo=UTC)
 DEFAULT_DEST = "oc_placeholder_chat_id"
 SCAN = {
     "stage": "S3_PLAN_A",
@@ -587,9 +587,9 @@ def test_s6_f06_expired_between_scan_and_delivery_halts_fail_closed(radar_env):
         },
     )
     ticks = iter([
-        datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc),
-        datetime(2026, 11, 26, 12, 0, 1, tzinfo=timezone.utc),
-        datetime(2026, 11, 26, 12, 0, 6, tzinfo=timezone.utc),
+        datetime(2026, 11, 26, 12, 0, 0, tzinfo=UTC),
+        datetime(2026, 11, 26, 12, 0, 1, tzinfo=UTC),
+        datetime(2026, 11, 26, 12, 0, 6, tzinfo=UTC),
     ])
     radar_env["execute"].side_effect = [
         reply(SCAN),
@@ -1477,7 +1477,7 @@ def test_s6_f08_operational_modes_cli_and_installed_path_auto_verify(radar_env, 
         assert offline_4a["systemd_timer_verified"] is False
         assert offline_4a["checks"]["owner_approval"]["state"] == "ABSENT_STAGE4A_INACTIVE"
 
-        real_now = datetime.now(timezone.utc)
+        real_now = datetime.now(UTC)
         write_approval(
             radar_env["approval_path"],
             radar_env["config_sha256"],
@@ -1675,8 +1675,8 @@ def test_systemd_templates_and_example_approval_hardening():
 
     for required in (
         "ConditionPathExists=/etc/quant/runtime.json",
-        "ExecStart=/opt/quant/current/venv/bin/python -I -B /opt/quant/current/radar/run_radar.py "
-        "--expected-cadence 15m-5m --timer-unit /etc/systemd/system/quant-s6-radar.timer --verify-systemd-timer",
+        ("ExecStart=/opt/quant/current/venv/bin/python -I -B /opt/quant/current/radar/run_radar.py "
+        "--expected-cadence 15m-5m --timer-unit /etc/systemd/system/quant-s6-radar.timer --verify-systemd-timer"),
         "Restart=no",
         "NoNewPrivileges=yes",
         "ProtectSystem=strict",
@@ -1738,8 +1738,7 @@ def test_scripts_support_python_isolated_mode(script_name: str):
     proc = subprocess.run(
         [sys.executable, "-I", "-B", str(script), "--help"],
         check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
     )
     assert script_name in proc.stdout

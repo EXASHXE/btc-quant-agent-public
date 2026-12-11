@@ -14,12 +14,12 @@ Covers:
 from __future__ import annotations
 
 import ast
-from dataclasses import FrozenInstanceError, replace
-from decimal import Decimal
 import hashlib
 import json
-from pathlib import Path
 import sys
+from dataclasses import FrozenInstanceError, replace
+from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -32,7 +32,6 @@ from quant_core.plan_manifest import (
     NominalPlanManifestV1,
     completed_end,
 )
-from quant_core.strategy_b2_adapter import B2_DATA_REQUIREMENTS, compute_b2_dependency_digests
 from quant_core.regime_router_v2 import Direction, RegimeRouterV2
 from quant_core.regime_router_v3 import (
     PROVISIONAL_LIQUIDITY_HEURISTIC_LABEL,
@@ -54,7 +53,6 @@ from quant_core.regime_v3_shadow_telemetry import (
     SUMMARY_SCHEMA_VERSION,
     RegimeV3ShadowTelemetryRecorder,
     ShadowTelemetryConfig,
-    V3ShadowTelemetryRecord,
     build_v3_shadow_telemetry_record,
 )
 from quant_core.rolling_cache import (
@@ -65,10 +63,15 @@ from quant_core.rolling_cache import (
     WriteBar,
     plan_chunks,
 )
+from quant_core.strategy_b2_adapter import B2_DATA_REQUIREMENTS, compute_b2_dependency_digests
 from quant_core.strategy_contracts import StrategyContractError, StrategyEvaluationInput
 from quant_transport.routes import DAILY_USE_SYMBOLS, SYMBOLS
 
 D = Decimal
+DEFAULT_BAR_VOLUME = D("100.000")
+DEFAULT_BASE_PRICE = D("10000")
+DEFAULT_PRICE_STEP = D("40")
+DEFAULT_TOP5_SIDE_NOTIONAL = D("500000")
 T0 = 1_735_689_600_000  # 2025-01-01 00:00:00 UTC (divisible by 1d, 4h, 1h, 15m, 5m)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -92,7 +95,7 @@ def _make_write_bar(
     high: Decimal,
     low: Decimal,
     close: Decimal,
-    volume: Decimal = D("100.000"),
+    volume: Decimal = DEFAULT_BAR_VOLUME,
     basis: str = "ARCHIVE_FINAL_BAR",
 ) -> WriteBar:
     width = FRAMES_MS[frame]
@@ -141,8 +144,8 @@ def _trend_write_bars(
     count: int,
     end_ms: int,
     direction: int = 1,
-    base_price: Decimal = D("10000"),
-    step: Decimal = D("40"),
+    base_price: Decimal = DEFAULT_BASE_PRICE,
+    step: Decimal = DEFAULT_PRICE_STEP,
 ) -> tuple[WriteBar, ...]:
     width = FRAMES_MS[frame]
     start_ms = end_ms - count * width
@@ -170,7 +173,7 @@ def _trend_write_bars(
 def _make_live_context(
     cycle_ms: int,
     *,
-    top5_side_notional: Decimal = D("500000"),
+    top5_side_notional: Decimal = DEFAULT_TOP5_SIDE_NOTIONAL,
     extra_secret_blob: dict[str, str] | None = None,
 ) -> dict[str, object]:
     bid = D("10000")
@@ -211,7 +214,7 @@ def _eval_input_from_cache(
     end_ms: int,
     count_1d: int,
     count_4h: int = 90,
-    top5_side_notional: Decimal = D("500000"),
+    top5_side_notional: Decimal = DEFAULT_TOP5_SIDE_NOTIONAL,
     extra_secret_blob: dict[str, str] | None = None,
 ) -> StrategyEvaluationInput:
     win_1d = cache.window(symbol, "1d", end_ms=end_ms, count=count_1d, as_of_ms=end_ms)
@@ -848,5 +851,6 @@ def test_shadow_telemetry_module_pure_stdlib_and_zero_io_ast() -> None:
                 assert node.level == 1
                 assert node.module is not None
                 assert node.module not in forbidden_internal
-        elif isinstance(node, ast.Constant) and isinstance(node.value, float):
-            raise AssertionError(f"Binary float literal forbidden in regime_v3_shadow_telemetry.py: {node.value!r}")
+        assert not (isinstance(node, ast.Constant) and isinstance(node.value, float)), (
+            f"Binary float literal forbidden in regime_v3_shadow_telemetry.py: {node.value!r}"
+        )

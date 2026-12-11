@@ -1,20 +1,25 @@
 """Durable, bounded, local queue for immutable CandidateEventV1 payloads."""
 
-from contextlib import contextmanager
-from dataclasses import dataclass, fields
 import json
 import os
 import re
 import secrets
-from pathlib import Path
 import stat
+from contextlib import contextmanager
+from dataclasses import dataclass, fields
+from pathlib import Path
 
 from quant_transport.budget import secure_database
 from quant_transport.scope import open_directory, secure_dir_stat
 from quant_transport.sqlite_util import open_rw_sqlite
 
 from .model import encode
-from .monitoring_contracts import CandidateEventV1, utc_milliseconds, utc_timestamp, validate_candidate_event_v1
+from .monitoring_contracts import (
+    CandidateEventV1,
+    utc_milliseconds,
+    utc_timestamp,
+    validate_candidate_event_v1,
+)
 
 APP_ID = 0x51494531
 DAY_MS = 86_400_000

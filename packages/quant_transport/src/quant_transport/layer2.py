@@ -1,23 +1,30 @@
 """Owner-approved USD-M account capture over signed GET only."""
 
-from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
-from hashlib import sha256
 import hmac
 import http.client
-from pathlib import Path
 import re
 import sqlite3
 import ssl
-from subprocess import TimeoutExpired
 import time
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+from subprocess import TimeoutExpired
 
 from .budget import boot_id
-from .clock import SystemClock, TIMING_MODEL, VenueTime, check_elapsed
+from .clock import TIMING_MODEL, SystemClock, VenueTime, check_elapsed
 from .http_entity import BoundedRead, ResponseSocket, WireLimits, entity, json_body, remaining
 from .layer2_store import ACCOUNT_CAPTURE, AUXILIARY_CAPTURE, Layer2Store
 from .routes import HOST, PORT, TIME, SourceBlocked, is_symbol, parse_symbols, require
-from .scope import TransportProfile, absolute_path, bounded_int, fields, protected_file, reject_environment
+from .scope import (
+    TransportProfile,
+    absolute_path,
+    bounded_int,
+    fields,
+    protected_file,
+    reject_environment,
+)
 from .transport_v3 import pinned_context, proxy_connect, public_ipv4, resolve_direct, socket_to
 
 BALANCE = "/fapi/v2/balance"
@@ -341,7 +348,7 @@ def _wire_get(target, *, api_key=None):
 class AccountCapture:
     """Verified in-memory bodies and the transaction for their normalized snapshot."""
 
-    __slots__ = ("approval", "captured", "boot", "_bodies", "_db", "_route_statuses")
+    __slots__ = ("_bodies", "_db", "_route_statuses", "approval", "boot", "captured")
 
     def __init__(self, approval, captured, boot, bodies, db, route_statuses=None):
         self.approval, self.captured, self.boot = approval, captured, boot

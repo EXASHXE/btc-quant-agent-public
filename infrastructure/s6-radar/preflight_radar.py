@@ -13,10 +13,10 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable
 
 from quant_transport.http_entity import strict_json_loads
 from quant_transport.sqlite_util import open_readonly_sqlite
@@ -113,7 +113,7 @@ def _default_boot_id() -> str:
 
 
 def _default_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return subprocess.run(cmd, check=False, capture_output=True, text=True)
 
 
 @contextmanager
@@ -831,9 +831,9 @@ def _check_owner_approval(
             "execution_mode": "OFFLINE_TIMER_FILE",
             "systemd_timer_verified": False,
             "errors": [
-                "--require-approval with --timer-unit requires --verify-systemd-timer "
+                ("--require-approval with --timer-unit requires --verify-systemd-timer "
                 "(OFFLINE_TIMER_LIVE_PATH: offline timer-file checks cannot establish activation readiness; "
-                "use --manual-field-run or pass --verify-systemd-timer)"
+                "use --manual-field-run or pass --verify-systemd-timer)")
             ],
         }
 
@@ -917,8 +917,8 @@ def _check_owner_approval(
             "execution_mode": execution_mode,
             "systemd_timer_verified": False,
             "errors": [
-                "--require-approval requires either --timer-unit with --verify-systemd-timer "
-                "(recurring systemd timer mode) or --manual-field-run (bounded manual first field run)"
+                ("--require-approval requires either --timer-unit with --verify-systemd-timer "
+                "(recurring systemd timer mode) or --manual-field-run (bounded manual first field run)")
             ],
         }
 
@@ -997,7 +997,7 @@ def run_preflight(
     runner: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
 ) -> dict[str, object]:
     """Execute all offline read-only preflight checks without touching network or mutating SQLite."""
-    now_utc = (datetime.now(timezone.utc) if now is None else now).astimezone(timezone.utc)
+    now_utc = (datetime.now(UTC) if now is None else now).astimezone(UTC)
     uid = os.geteuid() if expected_uid is None else expected_uid
     approval_uid = run_radar.EXPECTED_APPROVAL_UID if expected_uid is None else expected_uid
     exec_runner = _default_runner if runner is None else runner

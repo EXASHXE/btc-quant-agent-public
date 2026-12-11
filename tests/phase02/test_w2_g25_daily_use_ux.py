@@ -4,7 +4,7 @@ import json
 import stat
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 
@@ -17,7 +17,7 @@ from quant_transport.routes import DAILY_USE_SYMBOLS, SYMBOLS
 
 pki = test_runtime.pki
 
-NOW = datetime(2026, 12, 2, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 2, tzinfo=UTC)
 NOW_MS = int(NOW.timestamp() * 1000)
 
 
@@ -79,7 +79,7 @@ def test_bootstrap_generates_both_universes_and_passes_preflight(host, monkeypat
             # The synthetic release has no installed asset list. Verify its exact pin here.
             assert sha256(Path(cmd[-2]).read_bytes()).hexdigest() == cmd[-1]
             return subprocess.CompletedProcess(cmd, 0, "", "")
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
 
     preflight = load_infra(monkeypatch, "preflight_radar")
     for universe, symbols, count in (("5sym", DAILY_USE_SYMBOLS, 63), ("3sym", SYMBOLS, 39)):
@@ -152,8 +152,8 @@ def test_standing_expiry_revocation_and_recurring_pins(host):
 
     recurrence_path = config / "owner-recurrence-v2.json"
     recurrence = json.loads(recurrence_path.read_bytes())
-    verify = dict(approval_path=recurrence_path, config_path=operator / "config.json",
-                  release_manifest_path=config / "RELEASE_MANIFEST.json", now=NOW, expected_cadence="15m-5m")
+    verify = {"approval_path": recurrence_path, "config_path": operator / "config.json",
+                  "release_manifest_path": config / "RELEASE_MANIFEST.json", "now": NOW, "expected_cadence": "15m-5m"}
     assert bootstrap.run_radar.validate_approval(**verify).valid_until_utc == NOW + timedelta(days=365)
     for update, message in (
         ({"revoked": True}, "revoked"),

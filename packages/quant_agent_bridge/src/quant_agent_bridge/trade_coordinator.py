@@ -24,6 +24,7 @@ Release default is TradeMode.DISABLED (fail closed before signing or network I/O
 from __future__ import annotations
 
 import hmac
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -62,6 +63,8 @@ from .trade_contracts import (
     verify_confirmation_callback_hmac,
 )
 from .trade_store import TradeExecutionStore
+
+LOG = logging.getLogger(__name__)
 
 _ACTIVE_PROTECTION_STATES = frozenset(
     {
@@ -165,8 +168,7 @@ def _resize_protection_without_rules(
     if confirmed_qty <= ZERO:
         return ()
     ratio = (confirmed_qty / planned_entry_qty) if planned_entry_qty > ZERO else Decimal("1")
-    if ratio > Decimal("1"):
-        ratio = Decimal("1")
+    ratio = min(ratio, Decimal("1"))
 
     tp_legs = [leg for leg in planned_legs if leg.role == "TP"]
     sl_legs = [leg for leg in planned_legs if leg.role == "SL"]
@@ -223,12 +225,14 @@ class TradeCoordinator:
                 "TRADE_MODE_DISABLED",
                 "Execution blocked: TRADE_MODE=DISABLED (fail closed before signing/network I/O)",
             )
-        if self.mode == TradeMode.LIVE_OWNER_CONFIRMED:
-            if not self.trade_api_key_configured or not self.live_trading_authorized:
-                raise TradeExecutionError(
-                    "TRADE_LIVE_NOT_AUTHORIZED",
-                    "LIVE_OWNER_CONFIRMED requires explicit Owner live authorization and dedicated trade credentials",
-                )
+        if (
+            self.mode == TradeMode.LIVE_OWNER_CONFIRMED
+            and (not self.trade_api_key_configured or not self.live_trading_authorized)
+        ):
+            raise TradeExecutionError(
+                "TRADE_LIVE_NOT_AUTHORIZED",
+                "LIVE_OWNER_CONFIRMED requires explicit Owner live authorization and dedicated trade credentials",
+            )
         if self.transport is None:
             raise TradeExecutionError("TRADE_TRANSPORT_UNCONFIGURED", f"mode={self.mode.value}")
         if self.transport.mode != self.mode:
@@ -341,9 +345,11 @@ class TradeCoordinator:
         """Verify Owner confirmation and execute the bound plan reliably."""
         transport = self._assert_execution_mode_allowed()
 
-        if self._action_signing_key is not None:
-            if not verify_confirmation_callback_hmac(self._action_signing_key, confirmation):
-                raise TradeExecutionError("CONFIRMATION_HMAC_INVALID", "callback_hmac verification failed")
+        if (
+            self._action_signing_key is not None
+            and not verify_confirmation_callback_hmac(self._action_signing_key, confirmation)
+        ):
+            raise TradeExecutionError("CONFIRMATION_HMAC_INVALID", "callback_hmac verification failed")
 
         intent_rec = self.store.get_intent_record(confirmation.intent_id, confirmation.revision)
         if intent_rec is None:
@@ -529,6 +535,7 @@ class TradeCoordinator:
         try:
             ack = transport.submit_order(request)
         except Exception as exc:
+            LOG.exception("TRADE_SUBMIT_FAILURE type=%s", type(exc).__name__, exc_info=False)
             unknown_row = self.store.update_leg_state(
                 client_order_id=client_order_id,
                 state=TradeOrderState.UNKNOWN,
@@ -595,6 +602,7 @@ class TradeCoordinator:
                 is_algo=leg.is_algo,
             )
         except Exception as exc:
+            LOG.exception("TRADE_CANCEL_FAILURE type=%s", type(exc).__name__, exc_info=False)
             unknown_row = self.store.update_leg_state(
                 client_order_id=client_order_id,
                 state=TradeOrderState.UNKNOWN,
@@ -664,6 +672,7 @@ class TradeCoordinator:
                 price=price_str,
             )
         except Exception as exc:
+            LOG.exception("TRADE_AMEND_FAILURE type=%s", type(exc).__name__, exc_info=False)
             unknown_row = self.store.update_leg_state(
                 client_order_id=client_order_id,
                 state=TradeOrderState.UNKNOWN,

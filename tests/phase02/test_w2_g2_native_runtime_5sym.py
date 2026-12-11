@@ -248,7 +248,7 @@ def test_guardian_independent_rest_cadence(private_state, pki, monkeypatch, orde
     with _open_orders_venue(leaves["good"], clock, normal_orders=[], account_responses=account) as (port, calls, _):
         policy = approval_policy(private_state, ca, port, clock, symbols=list(DAILY_USE_SYMBOLS),
                                  allowed_get_routes=[*layer2.FETCH_ORDER, *order_routes])
-        options = dict(enabled=True, state=private_state, policy=policy, clock=clock, authorize=lambda: True, sink=sink)
+        options = {"enabled": True, "state": private_state, "policy": policy, "clock": clock, "authorize": lambda: True, "sink": sink}
         report = runner.run_guardian(**options)
         assert runner.run_guardian(**options)["status"] == "ALREADY_PROCESSED"
     assert report["status"] == "GUARDIAN_CHECKED"

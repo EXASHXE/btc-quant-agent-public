@@ -122,7 +122,7 @@ def _parse_positive_decimal(value: Any, *, field_error: str = "TRADE_DRAFT_INVAL
 
 def _format_decimal(value: Decimal) -> str:
     text = format(value.normalize(), "f")
-    return text[:-2] if text.endswith(".0") else text
+    return text.removesuffix(".0")
 
 
 def _normalize_tp_targets(raw: Any) -> tuple[str, ...]:
@@ -891,11 +891,7 @@ def _classify_filled_leg_role(
         if role in {"ENTRY", "OPEN", "OPEN_POSITION", "ADD", "ADD_POSITION"}:
             return "ENTRY", role
         if (
-            role.startswith("TP")
-            or role.startswith("TAKE_PROFIT")
-            or role.startswith("SL")
-            or role.startswith("STOP")
-            or role in {"EXIT", "PROTECTIVE_EXIT", "REDUCE", "REDUCE_POSITION", "CLOSE", "CLOSE_POSITION"}
+            role.startswith(("TP", "TAKE_PROFIT", "SL", "STOP")) or role in {"EXIT", "PROTECTIVE_EXIT", "REDUCE", "REDUCE_POSITION", "CLOSE", "CLOSE_POSITION"}
         ):
             return "EXIT", role
 

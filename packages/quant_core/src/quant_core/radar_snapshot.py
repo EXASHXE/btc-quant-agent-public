@@ -26,8 +26,8 @@ from quant_transport.clock import TIMING_MODEL
 from quant_transport.http_entity import json_body
 from quant_transport.routes import (
     FUNDING,
-    is_symbol,
     SourceBlocked,
+    is_symbol,
     require,
 )
 
@@ -41,8 +41,6 @@ from .collection_primitives import (
     PUBLICATION,
     QA,
 )
-from .plan_manifest import WARM_BARS, completed_end
-from .runtime_state import check_no_git_marker, open_dir_chain
 from .market_context import (
     ALGORITHM_VERSION,
     SCHEMA_VERSION,
@@ -54,6 +52,7 @@ from .market_context import (
 from .market_context.context import build_causal_atr_extension
 from .market_context.contracts import ATR_EXTENSION_SCHEMA, ATR_FRAMES, ATR_PERIOD, ATR_UNIT
 from .model import CARD, SYNTHETIC, digest
+from .plan_manifest import WARM_BARS, completed_end
 from .rolling_cache import (
     BASES,
     CLOSE_GRACE_MS,
@@ -68,6 +67,7 @@ from .rolling_cache import (
     SnapshotReader,
     WriteBar,
 )
+from .runtime_state import check_no_git_marker, open_dir_chain
 
 ENVELOPE_SCHEMA = "S6_CARD_CONTEXT_V1"
 MAX_CONTEXT_BYTES = 131_072

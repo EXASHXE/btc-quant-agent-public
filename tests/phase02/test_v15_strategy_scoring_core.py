@@ -27,15 +27,15 @@ Covers R1 + R2 consolidated remediation (C-BLOCK-01, C-BLOCK-02, C-BLOCK-03):
 from __future__ import annotations
 
 import ast
+import importlib.util
+import json
+import sys
+from collections.abc import Mapping
 from dataclasses import FrozenInstanceError, dataclass, replace
 from decimal import Decimal
 from enum import StrEnum
-import importlib.util
-import json
 from pathlib import Path
-import sys
 from types import MappingProxyType
-from typing import Mapping
 
 import pytest
 
@@ -696,8 +696,9 @@ def test_ast_pure_stdlib_zero_io_zero_float_and_no_track_b_import(filename: str)
 
     imported_top: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, float):
-            raise AssertionError(f"Binary float literal {node.value!r} forbidden in {filename}:{node.lineno}")
+        assert not (isinstance(node, ast.Constant) and isinstance(node.value, float)), (
+            f"Binary float literal {node.value!r} forbidden in {filename}:{node.lineno}"
+        )
         if isinstance(node, ast.Import):
             for alias in node.names:
                 imported_top.add(alias.name.split(".")[0])

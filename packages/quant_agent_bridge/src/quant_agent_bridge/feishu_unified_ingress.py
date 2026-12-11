@@ -167,7 +167,7 @@ def serve_connection(connection, router):
         LOG.warning("callback_rejected reason=%s", reason)
         response = response_bytes(failure_response())
     except Exception:
-        LOG.warning("callback_unavailable")
+        LOG.exception("callback_unavailable", exc_info=False)
         response = response_bytes(failure_response())
     try:
         set_deadline(connection, deadline)

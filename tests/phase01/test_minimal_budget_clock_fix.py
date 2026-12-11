@@ -1,21 +1,22 @@
 """Phase 01 regressions for rate-window rollover, bootstrap, and CA admission."""
 
-from dataclasses import replace
 import errno
 import json
+from dataclasses import replace
 
 import pytest
+from loopback import serve_proxy, serve_venue
+from support import CLI, fresh_dir, scope_document, via_pty, write_scope
+from test_runtime import pki, result_from_pty, worker  # Reuse the sealed loopback PKI fixture.
 
 from quant_core.cli import offline_scope, scan_result
 from quant_core.collector import ORIGIN_FIXTURE, collect
 from quant_core.fixtures import FixtureClock, FixtureTransport
-from quant_transport.budget import BudgetLedger, MINUTE
+from quant_transport.budget import MINUTE, BudgetLedger
 from quant_transport.routes import INSTRUMENTS, TIME, SourceBlocked
 from quant_transport.transport_v3 import pinned_context
 
-from loopback import serve_proxy, serve_venue
-from support import CLI, fresh_dir, scope_document, via_pty, write_scope
-from test_runtime import pki, result_from_pty, worker  # Reuse the sealed loopback PKI fixture.
+__all__ = ['pki']
 
 
 class HeaderFixture(FixtureTransport):

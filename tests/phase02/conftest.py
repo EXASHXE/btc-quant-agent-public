@@ -1,4 +1,5 @@
 import pytest
+from loopback import run_openssl
 
 from quant_core.cli import evaluate, offline_scope
 from quant_core.collector import ORIGIN_FIXTURE, collect
@@ -7,8 +8,6 @@ from quant_core.fixtures import FixtureClock, FixtureTransport
 from quant_core.journal import Journal
 from quant_core.model import DEFAULT_POLICY, digest
 from quant_transport.budget import BudgetLedger
-
-from loopback import run_openssl
 
 
 @pytest.fixture

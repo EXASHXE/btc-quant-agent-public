@@ -1,23 +1,31 @@
 """Local rate counters, crash/boot recovery, and Decimal funding edge cases."""
 
-from dataclasses import replace
 import json
 import os
+from dataclasses import replace
 
 import pytest
+from support import fresh_dir
 
 from quant_core.cli import offline_scope
 from quant_core.fixtures import FixtureClock
-from quant_core.model import D, HOUR, Market, Policy
+from quant_core.model import HOUR, D, Market, Policy
 from quant_core.normalize import observation
 from quant_core.risk_v1 import funding_model
 from quant_transport.budget import MINUTE, BudgetLedger, encode
 from quant_transport.clock import Sample, VenueTime
-from quant_transport.routes import DEPTH, FUNDING, KLINES, OI_HISTORY, QUOTE, TIME, Request, SourceBlocked
+from quant_transport.routes import (
+    DEPTH,
+    FUNDING,
+    KLINES,
+    OI_HISTORY,
+    QUOTE,
+    TIME,
+    Request,
+    SourceBlocked,
+)
 from quant_transport.scope import FundingPolicy
 from quant_transport.transport_v3 import Reply
-
-from support import fresh_dir
 
 
 def ledger_fixture(tmp_path):

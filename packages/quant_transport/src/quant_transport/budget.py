@@ -7,15 +7,23 @@ import sqlite3
 import stat
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from datetime import timezone
+from datetime import UTC
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from pathlib import Path
 
-from .clock import SystemClock, TIMING_MODEL
+from .clock import TIMING_MODEL, SystemClock
 from .routes import (
-    DAILY_REQUEST_LIMIT, DAILY_WEIGHT_LIMIT, FAMILIES, FUNDING, OI_HISTORY, QUOTE, SYMBOLS,
-    SourceBlocked, is_symbol_rejection, require,
+    DAILY_REQUEST_LIMIT,
+    DAILY_WEIGHT_LIMIT,
+    FAMILIES,
+    FUNDING,
+    OI_HISTORY,
+    QUOTE,
+    SYMBOLS,
+    SourceBlocked,
+    is_symbol_rejection,
+    require,
 )
 from .scope import open_directory, secure_dir_stat
 from .sqlite_util import open_readonly_sqlite, open_rw_sqlite
@@ -339,7 +347,7 @@ class BudgetLedger:
             elif value:
                 date = parsedate_to_datetime(value)
                 if date.tzinfo is None:
-                    date = date.replace(tzinfo=timezone.utc)
+                    date = date.replace(tzinfo=UTC)
                 duration = int(date.timestamp() * 1000) - now
         except (ValueError, OverflowError, TypeError):
             pass

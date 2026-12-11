@@ -228,7 +228,7 @@ class FeishuInteraction:
             ]
             refs["journal"] = sorted({redact_query(row["trade_id"]) for row in events})
         if "memory" in lanes:
-            requested_tag = re.search(r"\btag\s*[:=]\s*([A-Za-z][A-Za-z0-9_-]{0,23})\b", question, re.I)
+            requested_tag = re.search(r"\btag\s*[:=]\s*([A-Za-z][A-Za-z0-9_-]{0,23})\b", question, re.IGNORECASE)
             keywords = re.search(r'"([^"]{1,200})"', question)
             entries = self.memory.retrieve(
                 symbol=symbol, tag=requested_tag[1] if requested_tag else None,
@@ -598,25 +598,25 @@ class FeishuInteraction:
             raise BridgeError("TRADE_CALLBACK_SIGNATURE_INVALID")
 
         effective_expiry = expires_at_ms if expires_at_ms is not None else payload.get("expires_at_ms")
-        if effective_expiry is not None:
-            if not positive_timestamp(effective_expiry) or origin.time_ms >= effective_expiry:
-                raise BridgeError("TRADE_CONFIRMATION_EXPIRED")
+        if (
+            effective_expiry is not None
+            and (not positive_timestamp(effective_expiry) or origin.time_ms >= effective_expiry)
+        ):
+            raise BridgeError("TRADE_CONFIRMATION_EXPIRED")
 
-        if expected_intent is not None:
-            if (
-                str(get_contract_field(expected_intent, "intent_id")) != intent_id
-                or int(get_contract_field(expected_intent, "revision")) != revision
-                or str(get_contract_field(expected_intent, "symbol")) != symbol
-                or str(get_contract_field(expected_intent, "action")) != trade_action
-                or str(get_contract_field(expected_intent, "account_scope")) != account_scope
-            ):
-                raise BridgeError("TRADE_CONFIRMATION_BINDING_MISMATCH")
-        if expected_plan is not None:
-            if (
-                str(get_contract_field(expected_plan, "plan_sha256")) != plan_sha256
-                or not bool(get_contract_field(expected_plan, "valid", False))
-            ):
-                raise BridgeError("TRADE_CONFIRMATION_BINDING_MISMATCH")
+        if expected_intent is not None and (
+            str(get_contract_field(expected_intent, "intent_id")) != intent_id
+            or int(get_contract_field(expected_intent, "revision")) != revision
+            or str(get_contract_field(expected_intent, "symbol")) != symbol
+            or str(get_contract_field(expected_intent, "action")) != trade_action
+            or str(get_contract_field(expected_intent, "account_scope")) != account_scope
+        ):
+            raise BridgeError("TRADE_CONFIRMATION_BINDING_MISMATCH")
+        if expected_plan is not None and (
+            str(get_contract_field(expected_plan, "plan_sha256")) != plan_sha256
+            or not bool(get_contract_field(expected_plan, "valid", False))
+        ):
+            raise BridgeError("TRADE_CONFIRMATION_BINDING_MISMATCH")
 
         owner_principal = "human:" + digest(["feishu-human", origin.sender_open_id])
         action = payload["action"]

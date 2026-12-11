@@ -1,12 +1,12 @@
 """Local deterministic samples, causal completion, and separate actual trades."""
 
+import re
+import sqlite3
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
-import re
-import sqlite3
 
 from quant_transport.budget import secure_database
 from quant_transport.routes import INTERVALS, is_symbol
@@ -17,8 +17,8 @@ from .collection_planner import completed_end
 from .model import STRATEGY, digest
 from .monitoring_contracts import utc_milliseconds, utc_timestamp
 from .oi_publication import OiPublicationReference
-from .review_storage import review_db
 from .regime_router import SHADOW_STRATEGY_IDS, SQUEEZE_OI_SHADOW_V1
+from .review_storage import review_db
 from .shadow_strategies import SHADOW_SIGNAL_REASON, SQUEEZE_OI_SPEC
 from .strategy_contracts import canonical_sha256
 from .strategy_journal_v2 import (
@@ -33,14 +33,9 @@ _TOKEN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _NUMBER = re.compile(r"-?[0-9]{1,36}(?:\.[0-9]{1,24})?")
 SIGNALS = "prospective_signals_and_outcomes"
 TRADES = "actual_trades_reconciliation"
-SIGNAL_FIELDS = (
-    "sample_id symbol tick_utc source_card_id source_publication_sha256 strategy_id market_status "
-    "direction entry_price invalidation_price target_price fee_bps expiry_utc created_utc eligibility_reason"
-).split()
-OUTCOME_FIELDS = "outcome_status completed_utc mfe_bps mae_bps hypothetical_net_return_bps outcome_basis".split()
-TRADE_FIELDS = (
-    "trade_id linked_sample_id symbol side entry_utc exit_utc realized_net_pnl_usdt source notes_redacted"
-).split()
+SIGNAL_FIELDS = ["sample_id", "symbol", "tick_utc", "source_card_id", "source_publication_sha256", "strategy_id", "market_status", "direction", "entry_price", "invalidation_price", "target_price", "fee_bps", "expiry_utc", "created_utc", "eligibility_reason"]
+OUTCOME_FIELDS = ["outcome_status", "completed_utc", "mfe_bps", "mae_bps", "hypothetical_net_return_bps", "outcome_basis"]
+TRADE_FIELDS = ["trade_id", "linked_sample_id", "symbol", "side", "entry_utc", "exit_utc", "realized_net_pnl_usdt", "source", "notes_redacted"]
 _DDL = (
     f"""CREATE TABLE {SIGNALS} (
         sample_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, tick_utc TEXT NOT NULL, source_card_id TEXT NOT NULL,
@@ -66,7 +61,7 @@ _DDL = (
 )
 
 _OI_TABLE = "squeeze_oi_provenance"
-_OI_FIELDS = "sample_id receipt_path cycle_id receipt_sha256 series_sha256 policy_sha256".split()
+_OI_FIELDS = ["sample_id", "receipt_path", "cycle_id", "receipt_sha256", "series_sha256", "policy_sha256"]
 _OI_DDL = (
     f"""CREATE TABLE {_OI_TABLE} (
         sample_id TEXT PRIMARY KEY REFERENCES {SIGNALS}(sample_id), receipt_path TEXT NOT NULL,

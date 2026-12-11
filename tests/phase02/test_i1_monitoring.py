@@ -1,18 +1,17 @@
 """Package I-1 vertical checks using synthetic state and a TLS loopback proxy."""
 
 import ast
+import json
+import os
+import sqlite3
+import stat
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
 from hashlib import sha256
-import json
-import os
 from pathlib import Path
-import sqlite3
-import stat
 from types import SimpleNamespace
 
 import pytest
-
 from loopback import serve_proxy, serve_venue
 from support import fresh_dir, scope_document, via_pty, write_scope
 from test_runtime import pki, result_from_pty, worker
@@ -28,18 +27,23 @@ from quant_core.engine_v1 import base_card
 from quant_core.event_bus import EventBus, EventBusPolicy
 from quant_core.fixtures import FixtureClock, FixtureTransport, fixture_reply
 from quant_core.journal import Journal
-from quant_core.model import DEFAULT_POLICY, DecisionError, STRATEGY, digest
+from quant_core.model import DEFAULT_POLICY, STRATEGY, DecisionError, digest
 from quant_core.monitoring_contracts import (
-    ACCOUNT_CONTEXT_V1_JSON_SCHEMA, CANDIDATE_EVENT_V1_JSON_SCHEMA, LockedAccountContextProvider,
-    validate_account_context_v1, validate_candidate_event_v1,
+    ACCOUNT_CONTEXT_V1_JSON_SCHEMA,
+    CANDIDATE_EVENT_V1_JSON_SCHEMA,
+    LockedAccountContextProvider,
+    validate_account_context_v1,
+    validate_candidate_event_v1,
 )
 from quant_core.radar_runtime import radar_state_path
 from quant_core.radar_snapshot import prune_card_context
 from quant_core.reader import CoreJournalReader
 from quant_transport.budget import BudgetLedger
-from quant_transport.clock import Sample, TIMING_MODEL, VenueTime
+from quant_transport.clock import TIMING_MODEL, Sample, VenueTime
 from quant_transport.routes import KLINES, SYMBOLS, TIME, Request, SourceBlocked, parse_symbols
 from quant_transport.scope import Budget, default_personal_config
+
+__all__ = ['field_fixture', 'pki']
 
 TEN = (*SYMBOLS, "BNBUSDT", "DOGEUSDT", "XRPUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT", "LTCUSDT")
 TICK = 1_735_689_600_000
@@ -149,14 +153,16 @@ def test_budgets_block_before_exceeding_caps(private_state, monkeypatch):
 def test_local_proxy_reuses_one_verified_tls_tunnel(tmp_path, pki):
     ca, leaves = pki
     state, vault = (fresh_dir(tmp_path, name) for name in ("state", "scope"))
-    with serve_venue(leaves["good"], keep_alive=True) as venue:
-        with serve_proxy(venue.server_address[1]) as proxy:
-            config = scope_document(ca, proxy.server_address[1], stage="S3_PLAN_A")
-            path = write_scope(vault / "scope.json", config)
-            result = result_from_pty(via_pty(worker(path, state)))
-            assert len(proxy.records) == len(venue.snis) == 1
-            assert len(venue.records) == result["attempts"] == 39
-            assert result["retry"] == 0
+    with (
+        serve_venue(leaves['good'], keep_alive=True) as venue,
+        serve_proxy(venue.server_address[1]) as proxy,
+    ):
+        config = scope_document(ca, proxy.server_address[1], stage="S3_PLAN_A")
+        path = write_scope(vault / "scope.json", config)
+        result = result_from_pty(via_pty(worker(path, state)))
+        assert len(proxy.records) == len(venue.snis) == 1
+        assert len(venue.records) == result["attempts"] == 39
+        assert result["retry"] == 0
     with sqlite3.connect(state / "market_evidence.sqlite") as db:
         proofs = [json.loads(raw)["tls"] for (raw,) in db.execute("SELECT response FROM debits")]
     assert all(proof["verification"] == "CERT_REQUIRED_AND_HOSTNAME" for proof in proofs)

@@ -866,11 +866,14 @@ def _resolve_funding_reserve_for_candidate(
     return (None, None, None)
 
 
+_DEFAULT_POLICY = PortfolioConflictPolicyV2()
+
+
 @exact
 def resolve_portfolio_conflicts_v2(
     candidates: Sequence[ConflictCandidateInputV2],
     *,
-    policy: PortfolioConflictPolicyV2 = PortfolioConflictPolicyV2(),
+    policy: PortfolioConflictPolicyV2 = _DEFAULT_POLICY,
     active_exposures: Sequence[ActiveExposureV2] = (),
 ) -> PortfolioConflictResolutionV2:
     """Resolve or report deterministic same-symbol & opposing-direction conflicts.

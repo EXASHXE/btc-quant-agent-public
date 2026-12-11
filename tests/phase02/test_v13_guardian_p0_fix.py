@@ -78,21 +78,22 @@ def test_guardian_reuses_pinned_connection_without_replaying_gets(private_state,
         monkeypatch.setattr(ssl.SSLSocket, "send", broken_pipe_once)
 
     routes = (*layer2.FETCH_ORDER, *layer2.OPEN_ORDER_FETCH_ORDER)
-    with _open_orders_venue(leaves["good"], clock, normal_orders=[],
-                            account_responses=ACCOUNT_RESPONSES) as (port, calls, signatures):
-        with (serve_proxy(port) if proxy_mode else nullcontext()) as proxy:
-            policy = approval_policy(private_state, ca, port, clock,
-                                     proxy_port=proxy.server_address[1] if proxy else None,
-                                     allowed_get_routes=list(routes))
-            store = Layer2Store(private_state / "account.sqlite")
-            approval = policy.require_approval(clock.wall)
-            snapshot, orders = capture_guardian_context(policy, store, approval, clock=clock, boot=BOOT)
-            assert snapshot.context.status == "FRESH" and orders is not None
-            assert calls == [("GET", route, True) for route in (TIME, *routes, TIME)]
-            assert len(connects) == (1 if disconnect is None else 2)
-            if proxy:
-                assert len(proxy.records) == len(connects)
-                assert_no_secrets(proxy.records, signatures)
+    with (
+        _open_orders_venue(leaves['good'], clock, normal_orders=[], account_responses=ACCOUNT_RESPONSES) as (port, calls, signatures),
+        (serve_proxy(port) if proxy_mode else nullcontext()) as proxy,
+    ):
+        policy = approval_policy(private_state, ca, port, clock,
+                                 proxy_port=proxy.server_address[1] if proxy else None,
+                                 allowed_get_routes=list(routes))
+        store = Layer2Store(private_state / "account.sqlite")
+        approval = policy.require_approval(clock.wall)
+        snapshot, orders = capture_guardian_context(policy, store, approval, clock=clock, boot=BOOT)
+        assert snapshot.context.status == "FRESH" and orders is not None
+        assert calls == [("GET", route, True) for route in (TIME, *routes, TIME)]
+        assert len(connects) == (1 if disconnect is None else 2)
+        if proxy:
+            assert len(proxy.records) == len(connects)
+            assert_no_secrets(proxy.records, signatures)
 
 
 @pytest.mark.parametrize(("fault", "code", "expected_route", "step"), [

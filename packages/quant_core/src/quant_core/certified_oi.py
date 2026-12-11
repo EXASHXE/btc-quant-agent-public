@@ -1,12 +1,12 @@
 """Strict Core OI evidence contract and projection into the existing live mask."""
 
+import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from hashlib import sha256
 from types import SimpleNamespace
-import json
-import re
 
 from quant_transport.clock import TIMING_MODEL
 from quant_transport.routes import HOST, OI_HISTORY, Request
@@ -209,7 +209,7 @@ class CertifiedOiSeriesV1:
               and trust["effective_from_ms"] <= expected.start, WINDOW)
         check(integer(envelope["window_start_ms"], WINDOW) == expected.start
               and integer(envelope["window_end_ms"], WINDOW) == expected[-1], WINDOW)
-        check(integer(exposure_ms, VISIBILITY) <= cycle_ms and cycle_ms < trigger_ms + STEP, VISIBILITY)
+        check(integer(exposure_ms, VISIBILITY) <= cycle_ms < trigger_ms + STEP, VISIBILITY)
         unit = verify_unit(trust, symbol, expected.start, expected[-1], cycle_ms)
         unit_sha = canonical_sha256(unit)
         rows = envelope["rows"]

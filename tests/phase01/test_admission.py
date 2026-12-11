@@ -1,8 +1,10 @@
 """Normalized kline values and causal revision proof in the B2 Market contract."""
 
+import json
 from dataclasses import replace
 from decimal import Decimal
-import json
+
+from support import fresh_dir
 
 from quant_core.admission import CausalAdapter, admit_bar
 from quant_core.cli import evaluate, offline_scope
@@ -12,8 +14,6 @@ from quant_core.model import Bar
 from quant_core.normalize import candles
 from quant_transport.budget import BudgetLedger
 from quant_transport.routes import KLINES, SYMBOLS, Request
-
-from support import fresh_dir
 
 
 def test_admit_bar_maps_exact_decimal_base_volume_into_b2_volume():
@@ -78,7 +78,9 @@ def test_port_evaluates_b2_market_and_keeps_candle_revisions_causal(tmp_path):
 
 def test_relocated_legacy_lineage_preserves_history_and_publishes(tmp_path):
     import sqlite3
+
     import pytest
+
     from quant_core.admission import seed_relocated_lineage
     from quant_core.model import digest
     from quant_core.reader import CoreJournalReader

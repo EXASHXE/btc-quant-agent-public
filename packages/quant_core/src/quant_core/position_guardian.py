@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
-import re
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from typing import Literal
 
 from quant_transport.routes import SYMBOLS, is_symbol
 
 from .account_context import (
-    AccountRiskSnapshotV1, OpenOrderSnapshotV1, OpenOrdersSnapshotV1, PositionSnapshotV1,
+    AccountRiskSnapshotV1,
+    OpenOrderSnapshotV1,
+    OpenOrdersSnapshotV1,
+    PositionSnapshotV1,
 )
 from .model import digest
 from .monitoring_contracts import DECIMAL_PATTERN, utc_milliseconds, utc_timestamp
@@ -39,9 +42,7 @@ def _dec(value: Decimal | str | int) -> Decimal:
         raise ValueError("GUARDIAN_DECIMAL_INVALID")
     if isinstance(value, Decimal):
         number = value
-    elif type(value) is int:
-        number = Decimal(value)
-    elif type(value) is str and _DECIMAL.fullmatch(value) is not None:
+    elif type(value) is int or type(value) is str and _DECIMAL.fullmatch(value) is not None:
         number = Decimal(value)
     else:
         raise ValueError("GUARDIAN_DECIMAL_INVALID")
@@ -342,10 +343,13 @@ def _regime_opposes_direction(direction: str, regime_1d_4h: str | None) -> bool:
     return (direction == "LONG" and state4 == "DOWN") or (direction == "SHORT" and state4 == "UP")
 
 
+_DEFAULT_POLICY = PositionGuardianPolicy()
+
+
 class PositionGuardian:
     """Lightweight REST position monitor reusing cached structural context (no 5-TF scan)."""
 
-    def __init__(self, *, policy: PositionGuardianPolicy = PositionGuardianPolicy(),
+    def __init__(self, *, policy: PositionGuardianPolicy = _DEFAULT_POLICY,
                  universe_symbols: Sequence[str] = SYMBOLS):
         self.policy = policy
         self.universe_symbols = frozenset(universe_symbols)
@@ -372,11 +376,9 @@ class PositionGuardian:
 
         # Venue halt / account snapshot freshness check
         account_freshness = account.freshness if isinstance(account, AccountRiskSnapshotV1) else "UNAVAILABLE_LOCKED"
-        account_stale = False
         if account_freshness == "FRESH" and account.captured_utc is not None:
             age_ms = now_ms - utc_milliseconds(account.captured_utc)
             if age_ms < 0 or age_ms > self.policy.max_account_age_ms:
-                account_stale = True
                 account_freshness = "STALE"
 
         if venue_halted or account_freshness != "FRESH":

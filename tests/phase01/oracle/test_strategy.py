@@ -4,7 +4,6 @@ from dataclasses import replace
 from decimal import Context, localcontext
 
 import pytest
-
 from quant_personal_decision_b2.adapter import MarketSnapshotAdapter
 from quant_personal_decision_b2.engine import Engine, market_card
 from quant_personal_decision_b2.fixtures import (

@@ -1747,12 +1747,15 @@ def _compute_result_digest(payload: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
+_DEFAULT_POLICY = OpportunityScoringPolicyV2()
+
+
 @exact
 def score_opportunities_v2(
     candidates: Sequence[OpportunityCandidateV2],
     *,
     tick_ms: int,
-    policy: OpportunityScoringPolicyV2 = OpportunityScoringPolicyV2(),
+    policy: OpportunityScoringPolicyV2 = _DEFAULT_POLICY,
     active_exposures: Sequence[ActiveExposureV2] = (),
     cluster_map: Mapping[str, str] | None = None,
 ) -> OpportunityScoringBatchV2:

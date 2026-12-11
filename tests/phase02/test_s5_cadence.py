@@ -1,12 +1,12 @@
-from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 import importlib.util
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
 
 import pytest
 
@@ -21,7 +21,7 @@ runner = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = runner
 spec.loader.exec_module(runner)
 policy = runner.load_sibling("cadence_policy")
-DAY = datetime(2025, 1, 1, tzinfo=timezone.utc)
+DAY = datetime(2025, 1, 1, tzinfo=UTC)
 
 
 def test_tick_alignment_cost_grace_and_no_catchup():
@@ -114,9 +114,11 @@ def test_entrypoint_idle_failure_release_pins_and_exclusive_lock(schedule):
     assert res["scan"] == "FAILED_RESERVED" and len(calls) == 1
     assert "--radar-tick-ms" in calls[0] and "--radar-v2" in calls[0]
     assert runner.run_recurrence(**args, now=start + timedelta(minutes=15), call=dispatch)["scan"] == "ALREADY_PROCESSED"
-    with scan_lock(private_state(radar_state_path(args["state_dir"]))):
-        with pytest.raises(SourceBlocked, match="ACTIVE_SCAN_LOCKED"):
-            runner.run_recurrence(**args, now=start + timedelta(minutes=30), call=dispatch)
+    with (
+        scan_lock(private_state(radar_state_path(args['state_dir']))),
+        pytest.raises(SourceBlocked, match='ACTIVE_SCAN_LOCKED'),
+    ):
+        runner.run_recurrence(**args, now=start + timedelta(minutes=30), call=dispatch)
     args["approval_path"].write_text(json.dumps(data | {"revoked": True}))
     with pytest.raises(runner.ApprovalError, match="revoked"):
         runner.run_recurrence(**args, now=start + timedelta(minutes=30), call=dispatch)

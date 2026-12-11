@@ -1,28 +1,39 @@
 """Exercise the explicit live Layer 2 contract with synthetic loopback HTTPS."""
 
-from contextlib import contextmanager, nullcontext
-from dataclasses import asdict
 import gzip
-from hashlib import sha256
 import hmac
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import ssl
+from contextlib import contextmanager, nullcontext
+from dataclasses import asdict
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
-
 from loopback import running, serve_proxy
-from test_i3_layer2_readonly_account import Clock, KEY, SECRET, UID_MARKER, assert_no_secrets, private_json
-from test_runtime import pki  # noqa: F401
+from test_i3_layer2_readonly_account import (
+    KEY,
+    SECRET,
+    UID_MARKER,
+    Clock,
+    assert_no_secrets,
+    private_json,
+)
+from test_runtime import pki
+
 from quant_agent_bridge.account_context_provider import ReadOnlyAccountContextProvider
 from quant_core import cli
 from quant_core.account_context import (
-    refresh_account_cache, validate_account_risk_snapshot_v1, validate_position_snapshot_v1,
+    refresh_account_cache,
+    validate_account_risk_snapshot_v1,
+    validate_position_snapshot_v1,
 )
 from quant_transport import layer2
 from quant_transport.layer2_store import Layer2Store
 from quant_transport.routes import HOST, PORT, SYMBOLS, TIME, SourceBlocked
+
+__all__ = ['pki']
 
 STATE_DB = "account_context.sqlite"
 
@@ -123,26 +134,28 @@ def test_live_cli_port_routes_contracts_and_cache(private_state, pki, monkeypatc
     ca, leaves = pki
     monkeypatch.setattr(cli, "SystemClock", lambda: clock)
     monkeypatch.setattr(cli, "require_foreground", lambda: None)
-    with venue(leaves["good"], clock) as (port, calls, signatures, snis):
-        with (serve_proxy(port) if proxy_mode else nullcontext()) as proxy:
-            if not proxy_mode:
-                route_direct_locally(monkeypatch, port)
-            path, credential = approve(private_state, ca, clock, proxy_port=proxy.server_address[1] if proxy else None)
-            policy = layer2.LiveLayer2Policy.from_path(str(path))
-            db_path = private_state / STATE_DB
-            provider = ReadOnlyAccountContextProvider(db_path, policy, clock=clock)
-            assert provider.read().status == provider.read_risk().freshness == "UNAVAILABLE_LOCKED"
-            assert provider.read_positions() == () and not db_path.exists()
-            assert cli.main(["account-refresh", "--live-readonly", "--approval", str(path),
-                             "--state", str(private_state)]) == 0
-            output = capsys.readouterr()
-            assert json.loads(output.out) == {"layer2": "FRESH"}
-            assert calls == [("GET", route, True) for route in (TIME, *layer2.FETCH_ORDER, TIME)]
-            assert snis == [HOST] * 5
-            if proxy:
-                assert len(proxy.records) == 5
-                assert all(row.startswith(f"CONNECT {HOST}:{PORT} HTTP/1.1") for row in proxy.records)
-                assert_no_secrets(proxy.records, signatures)
+    with (
+        venue(leaves['good'], clock) as (port, calls, signatures, snis),
+        (serve_proxy(port) if proxy_mode else nullcontext()) as proxy,
+    ):
+        if not proxy_mode:
+            route_direct_locally(monkeypatch, port)
+        path, credential = approve(private_state, ca, clock, proxy_port=proxy.server_address[1] if proxy else None)
+        policy = layer2.LiveLayer2Policy.from_path(str(path))
+        db_path = private_state / STATE_DB
+        provider = ReadOnlyAccountContextProvider(db_path, policy, clock=clock)
+        assert provider.read().status == provider.read_risk().freshness == "UNAVAILABLE_LOCKED"
+        assert provider.read_positions() == () and not db_path.exists()
+        assert cli.main(["account-refresh", "--live-readonly", "--approval", str(path),
+                         "--state", str(private_state)]) == 0
+        output = capsys.readouterr()
+        assert json.loads(output.out) == {"layer2": "FRESH"}
+        assert calls == [("GET", route, True) for route in (TIME, *layer2.FETCH_ORDER, TIME)]
+        assert snis == [HOST] * 5
+        if proxy:
+            assert len(proxy.records) == 5
+            assert all(row.startswith(f"CONNECT {HOST}:{PORT} HTTP/1.1") for row in proxy.records)
+            assert_no_secrets(proxy.records, signatures)
     credential.unlink()
     combined = provider.read_snapshot()
     assert combined.context.status == "FRESH"
@@ -306,18 +319,20 @@ def test_layer2_decoded_cap_is_exactly_four_mib(private_state, pki, monkeypatch,
     for excess in (0, 1):
         payloads = raw | {route: raw[route] + padding + b" " * excess}
         assert len(gzip.compress(payloads[route])) < cap
-        with venue(leaves["good"], clock, payloads=payloads, gzip_routes=(route,)) as (port, calls, signatures, _):
-            with monkeypatch.context() as patch:
-                route_direct_locally(patch, port)
-                approval, _ = approve(private_state, ca, clock)
-                policy = layer2.LiveLayer2Policy.from_path(str(approval))
-                store = Layer2Store(private_state / STATE_DB)
-                if not excess:
-                    assert refresh_account_cache(policy, store, clock=clock).risk.freshness == "FRESH"
-                    assert calls == [("GET", item, True) for item in (TIME, *layer2.FETCH_ORDER, TIME)]
-                    continue
-                with pytest.raises(SourceBlocked, match="^DECODED_PAYLOAD_TOO_LARGE$") as caught:
-                    refresh_account_cache(policy, store, clock=clock)
+        with (
+            venue(leaves['good'], clock, payloads=payloads, gzip_routes=(route,)) as (port, calls, signatures, _),
+            monkeypatch.context() as patch,
+        ):
+            route_direct_locally(patch, port)
+            approval, _ = approve(private_state, ca, clock)
+            policy = layer2.LiveLayer2Policy.from_path(str(approval))
+            store = Layer2Store(private_state / STATE_DB)
+            if not excess:
+                assert refresh_account_cache(policy, store, clock=clock).risk.freshness == "FRESH"
+                assert calls == [("GET", item, True) for item in (TIME, *layer2.FETCH_ORDER, TIME)]
+                continue
+            with pytest.raises(SourceBlocked, match="^DECODED_PAYLOAD_TOO_LARGE$") as caught:
+                refresh_account_cache(policy, store, clock=clock)
         assert calls[-1] == ("GET", route, True)
         assert len(calls) == 2 + layer2.FETCH_ORDER.index(route)
         assert caught.value.__cause__ is caught.value.__context__ is None

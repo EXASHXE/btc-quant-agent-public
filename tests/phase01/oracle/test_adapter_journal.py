@@ -8,14 +8,13 @@ import sys
 from pathlib import Path
 
 import pytest
-from quant_personal_public_b1.store import encode as b1_encode
-from quant_personal_public_b1.store import sha
-from test_strategy import SYMBOL, after, system
-
 from quant_personal_decision_b2.adapter import MarketSnapshotAdapter
 from quant_personal_decision_b2.fixtures import AFTER_TRIGGER
 from quant_personal_decision_b2.journal import Journal
 from quant_personal_decision_b2.model import MINUTE, DecisionError, encode
+from quant_personal_public_b1.store import encode as b1_encode
+from quant_personal_public_b1.store import sha
+from test_strategy import SYMBOL, after, system
 
 
 def tamper(path, scan, fn):
@@ -132,8 +131,8 @@ def test_real_origin_and_wrong_schema_database_are_rejected(tmp_path):
 def test_manual_idempotence_and_no_fill_claim(tmp_path):
     _, engine = system(tmp_path)
     a = engine.evaluate(SYMBOL)
-    args = dict(card_id=a["card_id"], operator_id="op_01", action="INTENDED_ACTION", time_ms=a["evaluated_ms"] + 10,
-                note="Fixture-only intention.")
+    args = {"card_id": a["card_id"], "operator_id": "op_01", "action": "INTENDED_ACTION", "time_ms": a["evaluated_ms"] + 10,
+                "note": "Fixture-only intention."}
     manual = engine.journal.manual(**args)
     reopened = Journal(engine.journal.path)
     assert reopened.manual(**args) == manual

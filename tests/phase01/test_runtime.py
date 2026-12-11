@@ -1,14 +1,14 @@
 """Installed CLI, authorization, real TLS/proxy collection, and reader compatibility."""
 
-from dataclasses import replace
-from hashlib import sha256
-from pathlib import Path
 import json
 import os
 import sqlite3
 import sys
+from hashlib import sha256
 
 import pytest
+from loopback import certificates, serve_proxy, serve_venue
+from support import CLI, TESTS, cli, fresh_dir, scope_document, via_pty, write_scope
 
 from quant_core.admission import CausalAdapter
 from quant_core.cli import evaluate, offline_scope
@@ -18,10 +18,19 @@ from quant_core.model import DecisionError, digest, encode
 from quant_core.reader import CoreJournalReader
 from quant_transport.budget import BudgetLedger
 from quant_transport.clock import TIMING_MODEL
-from quant_transport.routes import DEPTH, FUNDING, HOST, INSTRUMENTS, KLINES, MARK, OI, OI_HISTORY, QUOTE, TICKER, TIME
-
-from loopback import certificates, serve_proxy, serve_venue
-from support import CLI, TESTS, cli, fresh_dir, scope_document, via_pty, write_scope
+from quant_transport.routes import (
+    DEPTH,
+    FUNDING,
+    HOST,
+    INSTRUMENTS,
+    KLINES,
+    MARK,
+    OI,
+    OI_HISTORY,
+    QUOTE,
+    TICKER,
+    TIME,
+)
 
 
 @pytest.fixture(scope="session")
@@ -143,14 +152,16 @@ def test_loopback_proxy_stages_and_h1_replay(tmp_path, pki, stage, count, delaye
     ca, leaves = pki
     scope = fresh_dir(tmp_path, "scope")
     state = fresh_dir(tmp_path, "state")
-    with serve_venue(leaves["good"], delay=delayed, tls12=tls12) as venue:
-        with serve_proxy(venue.server_address[1]) as proxy:
-            path = write_scope(scope / "scope.json", scope_document(ca, proxy.server_address[1], stage=stage))
-            result = result_from_pty(via_pty(worker(path, state)))
-            assert len(proxy.records) == len(venue.records) == result["attempts"] == count
-            assert proxy.records == [f"CONNECT {HOST}:443 HTTP/1.1\r\nHost: {HOST}:443\r\n\r\n"] * count
-            assert venue.snis == [HOST] * count
-            venue_runs = venue.records.copy()
+    with (
+        serve_venue(leaves['good'], delay=delayed, tls12=tls12) as venue,
+        serve_proxy(venue.server_address[1]) as proxy,
+    ):
+        path = write_scope(scope / "scope.json", scope_document(ca, proxy.server_address[1], stage=stage))
+        result = result_from_pty(via_pty(worker(path, state)))
+        assert len(proxy.records) == len(venue.records) == result["attempts"] == count
+        assert proxy.records == [f"CONNECT {HOST}:443 HTTP/1.1\r\nHost: {HOST}:443\r\n\r\n"] * count
+        assert venue.snis == [HOST] * count
+        venue_runs = venue.records.copy()
     with sqlite3.connect(state / "market_evidence.sqlite") as conn:
         replies = [json.loads(row[0]) for row in conn.execute("SELECT response FROM debits ORDER BY id")]
         assert {r["tls"]["tls_version"] for r in replies} == {"TLSv1.2" if tls12 else "TLSv1.3"}
@@ -211,16 +222,18 @@ def test_wire_and_terminal_failures_have_zero_retries_and_no_publications(tmp_pa
             raw = b"HTTP/1.1 200 OK\r\nX-Long: " + b"a" * 9000 + b"\r\n\r\n"
         else:
             raw = b"HTTP/1.1 " + fault.split("-")[1].encode() + b" rejected\r\n\r\n"
-    with serve_venue(leaves[leaf], status=status, expected_sni=expected_sni) as venue:
-        with serve_proxy(venue.server_address[1], reply=raw) as proxy:
-            doc = scope_document(ca, proxy.server_address[1], stage="S2_CANARY")
-            if fault == "ca-pin":
-                doc["ca_bundle_sha256"] = "1" * 64
-            path = write_scope(scope / "scope.json", doc)
-            result, output, token = via_pty(worker(path, state))
-            assert result != 0 and token is not None and code in output, output
-            assert len(proxy.records) == (0 if fault == "ca-pin" else 1)
-            assert len(venue.records) <= 1
+    with (
+        serve_venue(leaves[leaf], status=status, expected_sni=expected_sni) as venue,
+        serve_proxy(venue.server_address[1], reply=raw) as proxy,
+    ):
+        doc = scope_document(ca, proxy.server_address[1], stage="S2_CANARY")
+        if fault == "ca-pin":
+            doc["ca_bundle_sha256"] = "1" * 64
+        path = write_scope(scope / "scope.json", doc)
+        result, output, token = via_pty(worker(path, state))
+        assert result != 0 and token is not None and code in output, output
+        assert len(proxy.records) == (0 if fault == "ca-pin" else 1)
+        assert len(venue.records) <= 1
     if (state / "market_evidence.sqlite").exists():
         with sqlite3.connect(state / "market_evidence.sqlite") as conn:
             assert conn.execute("SELECT count(*) FROM publications").fetchone()[0] == 0

@@ -1,22 +1,33 @@
 """Normalize and cache secret-free USD-M account aggregates for Layer 2."""
 
-from dataclasses import asdict, dataclass, replace
-from decimal import Decimal, DecimalException, ROUND_HALF_EVEN, localcontext
-from hashlib import sha256
 import hmac
 import json
 import re
+from dataclasses import asdict, dataclass, replace
+from decimal import ROUND_HALF_EVEN, Decimal, DecimalException, localcontext
+from hashlib import sha256
 
-from quant_transport.clock import Sample, TIMING_MODEL, check_elapsed
+from quant_transport.clock import TIMING_MODEL, Sample, check_elapsed
 from quant_transport.layer2 import (
-    ACCOUNT, BALANCE, OPEN_ALGO_ORDERS, OPEN_ORDERS, POSITION_RISK, AccountCapture, Layer2Approval, Layer2Transport,
+    ACCOUNT,
+    BALANCE,
+    OPEN_ALGO_ORDERS,
+    OPEN_ORDERS,
+    POSITION_RISK,
+    AccountCapture,
+    Layer2Approval,
+    Layer2Transport,
 )
 from quant_transport.layer2_store import ACCOUNT_CAPTURE, Layer2Store
 from quant_transport.routes import SourceBlocked, is_symbol, require
 
 from .model import encode
 from .monitoring_contracts import (
-    ACCOUNT_SCHEMA, AccountContextV1, utc_milliseconds, utc_timestamp, validate_account_context_v1,
+    ACCOUNT_SCHEMA,
+    AccountContextV1,
+    utc_milliseconds,
+    utc_timestamp,
+    validate_account_context_v1,
 )
 
 MAX_ROWS = 2048

@@ -10,7 +10,7 @@ import stat
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .clock import SystemClock
@@ -281,7 +281,7 @@ def personal_scope(path, stage, now):
     budget = Budget.parse(data["budget"], symbols)
     if stage == "S2_CANARY":
         budget = replace(budget, max_requests=2, max_weight=2)
-    stamp = datetime.fromtimestamp(now // 1000, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.fromtimestamp(now // 1000, UTC).strftime("%Y%m%dT%H%M%SZ")
     run_id = f"{stage.lower()}-{stamp}-{secrets.token_hex(12)}"
     scope_sha = hashlib.sha256(raw + b"\0" + run_id.encode()).hexdigest()
     return Scope(stage, run_id, now, now + DAY_MS, profile, None, SYSTEM_CA,

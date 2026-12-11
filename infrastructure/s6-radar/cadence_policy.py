@@ -2,14 +2,14 @@
 
 from collections import Counter
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from quant_core.plan_manifest import CANARY as CANARY
-from quant_core.plan_manifest import NominalPlanManifestV1
-from quant_core.plan_manifest import plan_a as plan_a
+from quant_core.plan_manifest import CANARY, NominalPlanManifestV1, plan_a
 from quant_transport.budget import secure_database
 from quant_transport.routes import DAILY_REQUEST_LIMIT, DAILY_WEIGHT_LIMIT, FAMILIES, SYMBOLS
 from quant_transport.sqlite_util import open_rw_sqlite
+
+__all__ = ['CANARY', 'plan_a']
 
 CADENCE = "15m-5m"
 POLICY = "S5_UTC15_NORMAL_UTC5_ACTIVE_UTC4H_SUMMARY_FULL_PLAN_V1"
@@ -90,7 +90,7 @@ class TickLedger:
             yield db
 
     def reserve(self, tick, cost, limits, *, skip=None, field_id=None):
-        day = datetime.fromtimestamp(tick / 1000, timezone.utc).date().isoformat()
+        day = datetime.fromtimestamp(tick / 1000, UTC).date().isoformat()
         with self.transaction() as db:
             if field_id is not None and db.execute(
                 "SELECT 1 FROM field_claims WHERE approval_id=?", (field_id,),

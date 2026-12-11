@@ -339,18 +339,22 @@ def test_terminal_status_is_durable_no_retry_and_no_response_leak(private_state,
         path = private_state / "account.sqlite"
         code = "VENUE_COOLDOWN" if status == 429 else "STICKY_VENUE_STOP"
         for boot in ("fixture-boot", "after-restart"):
-            with pytest.raises(SourceBlocked, match=f"^{code}$") as caught:
-                with Layer2Transport(policy, Layer2Store(path), clock=clock, boot=boot).capture():
-                    pytest.fail("terminal status reached the normalizer")
+            with (
+                pytest.raises(SourceBlocked, match=f'^{code}$') as caught,
+                Layer2Transport(policy, Layer2Store(path), clock=clock, boot=boot).capture(),
+            ):
+                pytest.fail("terminal status reached the normalizer")
             assert_no_secrets(caught.value, server.signatures)
         assert server.records == [(TIME, True), (ACCOUNT, True)]
         assert_no_secrets(path.read_bytes(), server.signatures)
         clock.advance(90_000)
         if status == 429:
             # A new attempt after the durable cooldown is still never retried.
-            with pytest.raises(SourceBlocked, match=code):
-                with Layer2Transport(policy, Layer2Store(path), clock=clock, boot="after-restart").capture():
-                    pytest.fail("additional denial reached the normalizer")
+            with (
+                pytest.raises(SourceBlocked, match=code),
+                Layer2Transport(policy, Layer2Store(path), clock=clock, boot='after-restart').capture(),
+            ):
+                pytest.fail("additional denial reached the normalizer")
             assert len(server.records) == 4
         else:
             assert ReadOnlyAccountContextProvider(path, policy, clock=clock).refresh().status == "UNAVAILABLE_LOCKED"
@@ -403,9 +407,11 @@ def test_disabled_unapproved_and_live_modes_never_load_credentials(private_state
     for policy in (Layer2Policy(), Layer2Policy(True), unapproved):
         provider = ReadOnlyAccountContextProvider(path, policy, clock=clock)
         assert provider.read().status == provider.refresh().status == "UNAVAILABLE_LOCKED"
-        with pytest.raises(SourceBlocked, match="^LAYER2_NOT_AUTHORIZED$"):
-            with Layer2Transport(policy, provider.store, clock=clock).capture():
-                pytest.fail("unapproved capture")
+        with (
+            pytest.raises(SourceBlocked, match='^LAYER2_NOT_AUTHORIZED$'),
+            Layer2Transport(policy, provider.store, clock=clock).capture(),
+        ):
+            pytest.fail("unapproved capture")
         assert not path.exists()
 
 

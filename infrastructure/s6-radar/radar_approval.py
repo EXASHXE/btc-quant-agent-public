@@ -9,11 +9,11 @@ import re
 import stat
 import subprocess
 import sysconfig
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Callable
 
 from quant_transport.http_entity import strict_json_loads
 
@@ -202,7 +202,7 @@ def _read_regular_file_bytes(
 def _parse_utc_iso8601(value: object, field: str) -> datetime:
     if not isinstance(value, str) or not value or any(ch.isspace() for ch in value):
         raise ApprovalError(f"Approval field {field} must be a non-empty UTC ISO-8601 string")
-    if not (value.endswith("Z") or value.endswith("+00:00")):
+    if not (value.endswith(("Z", "+00:00"))):
         raise ApprovalError(f"Approval field {field} must specify UTC ('Z' or '+00:00')")
     normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
     try:
@@ -211,11 +211,11 @@ def _parse_utc_iso8601(value: object, field: str) -> datetime:
         raise ApprovalError(f"Approval field {field} is not valid ISO-8601: {exc}") from exc
     if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
         raise ApprovalError(f"Approval field {field} must resolve to UTC offset 0")
-    return parsed.astimezone(timezone.utc)
+    return parsed.astimezone(UTC)
 
 
 def _default_systemd_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return subprocess.run(cmd, check=False, capture_output=True, text=True)
 
 
 def is_installed_systemd_timer_path(timer_unit_path: Path) -> bool:
@@ -596,7 +596,7 @@ def validate_approval(
     if recurring and valid_until - valid_from > MAX_RECURRENCE:
         raise ApprovalError("V2 recurrence window exceeds 365 days")
 
-    now_utc = (datetime.now(timezone.utc) if now is None else now).astimezone(timezone.utc)
+    now_utc = (datetime.now(UTC) if now is None else now).astimezone(UTC)
     if now_utc < valid_from:
         raise ApprovalError(
             f"Stage 4B Owner approval is not yet active (valid_from_utc={valid_from.isoformat()})"

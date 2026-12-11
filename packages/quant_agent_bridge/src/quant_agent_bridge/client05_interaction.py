@@ -527,7 +527,7 @@ class Client05Interaction:
             pass
         except Exception as exc:
             # Provider exceptions can contain sensitive wire payloads; log type only.
-            LOG.warning("ADVISORY_V3_PATCH_FAILURE exception_type=%s", type(exc).__name__)
+            LOG.exception("ADVISORY_V3_PATCH_FAILURE exception_type=%s", type(exc).__name__, exc_info=False)
         finally:
             if claimed:
                 self.workspace.summary_finish_patch(row, state, provider_receipt=provider_receipt)
@@ -1418,8 +1418,8 @@ class Client05Interaction:
                             and self.policy.reply_budget_reason(reply) is None):
                         result = verify(reply)
                         state = "COMPLETE"
-            except Exception:
-                # Provider exceptions may carry sensitive wire contents.
+            except Exception as exc:
+                LOG.exception("ADVISORY_V3_PROVIDER_FAILURE type=%s", type(exc).__name__, exc_info=False)
                 result = None
             finally:
                 try:

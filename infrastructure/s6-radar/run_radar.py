@@ -14,7 +14,7 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import contextmanager, suppress
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -194,7 +194,7 @@ def run(
     def _current_now() -> datetime:
         if clock is not None:
             return clock()
-        return datetime.now(timezone.utc) if now is None else now
+        return datetime.now(UTC) if now is None else now
 
     check_environment()
     initial_approval = validate_approval(
@@ -457,26 +457,28 @@ def _cycle_telemetry(root, state, tick, now, result):
         yield metrics
     finally:
         if metrics["collecting"] and metrics["requests"] is None:
-            with suppress(OSError, ValueError, sqlite3.Error):
-                with read_store(state / "market_evidence.sqlite") as db:
-                    row = db.execute(
-                        "SELECT id FROM runs WHERE stage=? AND origin=? AND started_ms BETWEEN ? AND ? "
-                        "ORDER BY id DESC LIMIT 1", (STAGE, "PERSONAL_TRANSPORT_V3", since,
-                                                     int(now().timestamp() * 1000)),
+            with (
+                suppress(OSError, ValueError, sqlite3.Error),
+                read_store(state / 'market_evidence.sqlite') as db,
+            ):
+                row = db.execute(
+                    "SELECT id FROM runs WHERE stage=? AND origin=? AND started_ms BETWEEN ? AND ? "
+                    "ORDER BY id DESC LIMIT 1", (STAGE, "PERSONAL_TRANSPORT_V3", since,
+                                                 int(now().timestamp() * 1000)),
+                ).fetchone()
+                if row:
+                    metrics["requests"], metrics["weight"] = db.execute(
+                        "SELECT count(*),coalesce(sum(weight),0) FROM debits WHERE scan=?", (row["id"],),
                     ).fetchone()
-                    if row:
-                        metrics["requests"], metrics["weight"] = db.execute(
-                            "SELECT count(*),coalesce(sum(weight),0) FROM debits WHERE scan=?", (row["id"],),
-                        ).fetchone()
-                        planned = db.execute(
-                            "SELECT detail FROM telemetry WHERE scan=? AND code='collection_plan'", (row["id"],),
-                        ).fetchone()
-                        if planned:
-                            metrics["mode"] = json.loads(planned[0])
-                    if metrics.get("proxy_uri"):
-                        breaker = db.execute("SELECT value FROM settings WHERE key=?",
-                                             ("proxy_breaker:" + metrics["proxy_uri"],)).fetchone()
-                        metrics["breaker"] = json.loads(breaker[0])[0] if breaker else "CLOSED"
+                    planned = db.execute(
+                        "SELECT detail FROM telemetry WHERE scan=? AND code='collection_plan'", (row["id"],),
+                    ).fetchone()
+                    if planned:
+                        metrics["mode"] = json.loads(planned[0])
+                if metrics.get("proxy_uri"):
+                    breaker = db.execute("SELECT value FROM settings WHERE key=?",
+                                         ("proxy_breaker:" + metrics["proxy_uri"],)).fetchone()
+                    metrics["breaker"] = json.loads(breaker[0])[0] if breaker else "CLOSED"
         if metrics["queue"] is not None:
             with suppress(OSError, ValueError, sqlite3.Error):
                 metrics["bus_metrics"] = metrics["queue"].cycle_metrics(
@@ -607,19 +609,19 @@ def _deliver_v2_outputs(
                         else tick + advisory_policy.max_event_age_seconds * 1000
                     )
 
-                def reserve_before_send(delivery_key):
-                    if not sel_events:
+                def reserve_before_send(delivery_key, events=sel_events, reservation=reserved_state):
+                    if not events:
                         return True
                     attempt, _ = ledger.reserve_alert(
                         delivery_key.receive_id,
                         delivery_key.card_id,
                         delivery_key.card_digest,
-                        sel_events,
+                        events,
                     )
                     if attempt is None:
                         return False
-                    reserved_state["attempt"] = attempt
-                    reserved_state["card_digest"] = delivery_key.card_digest
+                    reservation["attempt"] = attempt
+                    reservation["card_digest"] = delivery_key.card_digest
                     return True
 
                 sent = sender.send_unified_opportunity(
@@ -774,7 +776,7 @@ def _run_v2(
     from quant_transport.routes import SYMBOLS
 
     policy = load_sibling("cadence_policy")
-    now_fn = clock if clock else lambda: now if now is not None else datetime.now(timezone.utc)
+    now_fn = clock if clock else lambda: now if now is not None else datetime.now(UTC)
     normal_minutes, active_minutes = RECURRING_CADENCES[expected_cadence]
 
     def current_tick():

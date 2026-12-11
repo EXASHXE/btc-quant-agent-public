@@ -54,7 +54,8 @@ def parse_decimal(value: str | Decimal | int | None, field_name: str = "value") 
     """Strictly parse a finite Decimal without float conversion."""
     if value is None:
         return None
-    if isinstance(value, bool):
+    value_type = type(value)
+    if value_type is bool:
         raise ValueError(f"Invalid decimal for {field_name}: bool")
     if isinstance(value, Decimal):
         result = value
@@ -68,7 +69,9 @@ def parse_decimal(value: str | Decimal | int | None, field_name: str = "value") 
         except InvalidOperation as exc:
             raise ValueError(f"Invalid decimal for {field_name}") from exc
     else:
-        raise ValueError(f"Unsupported numeric type for {field_name}: {type(value).__name__}")
+        result = None
+    if result is None:
+        raise ValueError(f"Unsupported numeric type for {field_name}: {value_type.__name__}")
     if not result.is_finite():
         raise ValueError(f"Non-finite decimal for {field_name}")
     return result
@@ -772,9 +775,11 @@ def plan_trade(
         pos_dir = "LONG" if side == "BUY" else "SHORT"
         pos_side_field = _resolve_position_side(position_mode, side, position_side)
 
-        if action_str == "ADD_POSITION" and position is not None and position.position_qty > ZERO:
-            if position.position_side is not None and position.position_side != pos_dir:
-                reasons.append("ADD_SIDE_CONFLICTS_WITH_EXISTING_POSITION")
+        if (
+            action_str == 'ADD_POSITION' and position is not None and (position.position_qty > ZERO)
+            and position.position_side is not None and position.position_side != pos_dir
+        ):
+            reasons.append("ADD_SIDE_CONFLICTS_WITH_EXISTING_POSITION")
 
         legs.append(
             OrderLegV1(
@@ -859,8 +864,7 @@ def plan_trade(
 
             norm_qty = normalize_quantity(requested_effective, rules.step_size)
             # Never allow normalized qty to exceed position qty
-            if norm_qty > pos_qty_norm:
-                norm_qty = pos_qty_norm
+            norm_qty = min(norm_qty, pos_qty_norm)
             _check_qty_bounds(norm_qty, rules, reasons, "REDUCE")
 
             norm_price = None

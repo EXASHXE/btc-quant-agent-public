@@ -170,8 +170,8 @@ def test_guardian_delivery_uses_bound_receiver_and_durable_identity(
     alert, now = critical_guardian_alert
     with mock_feishu(feishu_sender_tls) as (url, calls):
         path = config_file(private_state, base_url=url, receive_id_type=receive_type, receive_id=receive_id)
-        binding = dict(expected_receive_id=receive_id, expected_config_sha256=sha256(path.read_bytes()).hexdigest(),
-                       authorized=lambda: True, clock_ms=lambda: now)
+        binding = {"expected_receive_id": receive_id, "expected_config_sha256": sha256(path.read_bytes()).hexdigest(),
+                       "authorized": lambda: True, "clock_ms": lambda: now}
         for expected in ("SENT", "ALREADY_SENT"):
             sender = FeishuSender(AgentFacade(private_state), config_path=path)
             assert sender.send_guardian_alert(alert, **binding) == {

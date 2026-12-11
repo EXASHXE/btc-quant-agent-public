@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
-from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
-import re
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from typing import Literal
 
 from quant_transport.routes import is_symbol
@@ -14,8 +14,14 @@ from .account_context import PositionSnapshotV1
 from .collection_planner import completed_end
 from .model import digest
 from .monitoring_contracts import (
-    CODE_PATTERN, DECIMAL_PATTERN, MARKET_STATUSES, SHA256_PATTERN, UTC_PATTERN, MarketStatus,
-    utc_milliseconds, utc_timestamp,
+    CODE_PATTERN,
+    DECIMAL_PATTERN,
+    MARKET_STATUSES,
+    SHA256_PATTERN,
+    UTC_PATTERN,
+    MarketStatus,
+    utc_milliseconds,
+    utc_timestamp,
 )
 from .prospective_scorecard import ProspectiveScorecard, ProspectiveSignal
 
@@ -56,9 +62,7 @@ def _dec(value: Decimal | str | int) -> Decimal:
         raise ValueError("TRIAGE_DECIMAL_INVALID")
     if isinstance(value, Decimal):
         number = value
-    elif type(value) is int:
-        number = Decimal(value)
-    elif type(value) is str and _DECIMAL.fullmatch(value) is not None:
+    elif type(value) is int or type(value) is str and _DECIMAL.fullmatch(value) is not None:
         number = Decimal(value)
     else:
         raise ValueError("TRIAGE_DECIMAL_INVALID")
@@ -482,16 +486,12 @@ def _evaluate_triage_row(
 
     if entry is None or entry <= 0 or stop is None or stop <= 0:
         hard_failures.append("MISSING_OR_INVALID_INVALIDATION")
-    elif direction == "LONG" and not stop < entry:
-        hard_failures.append("INVALID_INVALIDATION_ORDER")
-    elif direction == "SHORT" and not stop > entry:
+    elif direction == "LONG" and not stop < entry or direction == "SHORT" and not stop > entry:
         hard_failures.append("INVALID_INVALIDATION_ORDER")
 
     if target is None or target <= 0:
         hard_failures.append("MISSING_DEFENSIBLE_TARGET")
-    elif entry is not None and direction == "LONG" and not target > entry:
-        hard_failures.append("INVALID_TARGET_ORDER")
-    elif entry is not None and direction == "SHORT" and not target < entry:
+    elif entry is not None and direction == "LONG" and not target > entry or entry is not None and direction == "SHORT" and not target < entry:
         hard_failures.append("INVALID_TARGET_ORDER")
 
     # 5. Liquidity & completeness
@@ -512,9 +512,11 @@ def _evaluate_triage_row(
             hard_failures.append("SPREAD_EXCEEDS_LIMIT")
     if card_reasons & _LIQUIDITY_BLOCKERS:
         hard_failures.append("LIQUIDITY_DEPTH_BLOCKED")
-    if policy.require_radar_context:
-        if not isinstance(ctx_obj, Mapping) or ctx_obj.get("context_status") == "UNAVAILABLE":
-            hard_failures.append("RADAR_CONTEXT_UNAVAILABLE")
+    if (
+        policy.require_radar_context
+        and (not isinstance(ctx_obj, Mapping) or ctx_obj.get('context_status') == 'UNAVAILABLE')
+    ):
+        hard_failures.append("RADAR_CONTEXT_UNAVAILABLE")
 
     # Compute cost-adjusted R:R when levels are valid
     if (entry is not None and stop is not None and target is not None
@@ -578,12 +580,15 @@ def _evaluate_triage_row(
     }
 
 
+_DEFAULT_POLICY = OpportunityTriagePolicy()
+
+
 def triage_opportunities(
     candidates: Sequence[TriageCandidate | dict],
     *,
     tick_ms: int,
     now_ms: int,
-    policy: OpportunityTriagePolicy = OpportunityTriagePolicy(),
+    policy: OpportunityTriagePolicy = _DEFAULT_POLICY,
     positions: Sequence[PositionSnapshotV1] = (),
     cluster_map: Mapping[str, str] | None = None,
     scorecard: ProspectiveScorecard | None = None,
@@ -1071,11 +1076,14 @@ def _resolve_episode_group(group: list[dict]) -> tuple[dict, list[dict]]:
             return _fail_closed("CONFLICTING_EPISODE_CHRONOLOGY")
         pub_ms = row["published_ms"]
         cut_ms = row["cutoff_ms"]
-        if prev_eval_ms is not None and ev > prev_eval_ms:
-            if (prev_pub_ms is not None and type(pub_ms) is int and pub_ms < prev_pub_ms) or (
-                prev_cutoff_ms is not None and type(cut_ms) is int and cut_ms < prev_cutoff_ms
-            ):
-                return _fail_closed("CONFLICTING_EPISODE_CHRONOLOGY")
+        if (
+            prev_eval_ms is not None and ev > prev_eval_ms
+            and (
+                prev_pub_ms is not None and type(pub_ms) is int and (pub_ms < prev_pub_ms)
+                or prev_cutoff_ms is not None and type(cut_ms) is int and (cut_ms < prev_cutoff_ms)
+            )
+        ):
+            return _fail_closed("CONFLICTING_EPISODE_CHRONOLOGY")
         if prev_eval_ms is None or ev > prev_eval_ms:
             prev_eval_ms = ev
             prev_pub_ms = pub_ms if type(pub_ms) is int else prev_pub_ms
@@ -1101,7 +1109,7 @@ def select_cross_horizon_opportunities(
     *,
     tick_ms: int,
     now_ms: int,
-    policy: OpportunityTriagePolicy = OpportunityTriagePolicy(),
+    policy: OpportunityTriagePolicy = _DEFAULT_POLICY,
     positions: Sequence[PositionSnapshotV1] = (),
     cluster_map: Mapping[str, str] | None = None,
     scorecard: ProspectiveScorecard | None = None,

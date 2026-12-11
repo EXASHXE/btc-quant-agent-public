@@ -9,7 +9,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from build_v6_gallery import _card_sets, GALLERY_TEMPLATE, ROOT
+from build_v6_gallery import GALLERY_TEMPLATE, _card_sets
+
 from quant_agent_bridge.feishu_payload import native_payload_within_limits, tagged_objects
 
 CASES = (

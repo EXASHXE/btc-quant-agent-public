@@ -856,9 +856,8 @@ def _bind_advisory_panel(
         is_stale = True
     if type(expires_at_ms) is int and gen_ms >= expires_at_ms:
         is_stale = True
-    if now_ms is not None:
-        if gen_ms > now_ms or (now_ms - gen_ms) > max_advisory_age_ms:
-            is_stale = True
+    if now_ms is not None and (gen_ms > now_ms or (now_ms - gen_ms) > max_advisory_age_ms):
+        is_stale = True
     if is_stale:
         if stale_advisory_policy == "FALLBACK":
             return AdvisoryPanelView(

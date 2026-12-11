@@ -1,13 +1,14 @@
 """Wave II-C static factors, boundary routing, and causal S9 shadow integration."""
 
 import ast
+import sqlite3
 from dataclasses import FrozenInstanceError, dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal, localcontext
 from pathlib import Path
-import sqlite3
 
 import pytest
+from test_s9_strategy_runtime import _private_dir, _write_bound_artifacts
 
 from quant_core.cli import offline_scope, read_s9_product_activation
 from quant_core.collector import ORIGIN_FIXTURE, collect
@@ -16,7 +17,7 @@ from quant_core.fixtures import VENUE_START_MS, FixtureClock, FixtureTransport
 from quant_core.market_context.contracts import FundingPoint, OiPoint
 from quant_core.model import digest
 from quant_core.monitoring_contracts import utc_timestamp
-from quant_core.prospective_scorecard import ActualTrade, ProspectiveScorecard, SIGNALS, TRADES
+from quant_core.prospective_scorecard import SIGNALS, TRADES, ActualTrade, ProspectiveScorecard
 from quant_core.regime_router import (
     NO_ELIGIBLE_STRATEGY,
     SHADOW_STRATEGY_IDS,
@@ -46,9 +47,6 @@ from quant_core.strategy_selection import (
     default_b2_selection,
 )
 from quant_transport.budget import BudgetLedger
-
-from test_s9_strategy_runtime import _private_dir, _write_bound_artifacts
-
 
 SYMBOL = "BTCUSDT"
 TICK = 1_735_689_600_000
@@ -226,7 +224,7 @@ def test_s9_default_off_and_only_frozen_b2_can_be_production(tmp_path):
         with pytest.raises(StrategyContractError, match="STRATEGY_CEILING_VIOLATION"):
             entry.spec.identity("ELIGIBLE")
         with pytest.raises(StrategyContractError, match="UNAPPROVED_NON_SYNTHETIC_STRATEGY"):
-            CatalogEntry(entry.spec, lambda: entry.instantiate())
+            CatalogEntry(entry.spec, entry.instantiate)
 
 
 def test_cycle_boundary_rollback_and_scorecard_causal_completion(tmp_path):

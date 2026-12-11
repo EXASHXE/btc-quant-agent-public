@@ -9,16 +9,34 @@ from hashlib import sha256
 from pathlib import Path
 
 from quant_transport.budget import BudgetLedger, bind_source_lineage, source_lineage
-from quant_transport.clock import Sample, TIMING_MODEL, check_elapsed
+from quant_transport.clock import TIMING_MODEL, Sample, check_elapsed
 from quant_transport.http_entity import json_body
 from quant_transport.routes import (
-    HOST, INSTRUMENTS, INTERVALS, KLINES, Request, SYMBOLS, SourceBlocked,
-    is_symbol, is_symbol_rejection, parse_symbols, require,
+    HOST,
+    INSTRUMENTS,
+    INTERVALS,
+    KLINES,
+    SYMBOLS,
+    Request,
+    SourceBlocked,
+    is_symbol,
+    is_symbol_rejection,
+    parse_symbols,
+    require,
 )
 from quant_transport.scope import SYSTEM_CA
 from quant_transport.transport_v3 import PROFILE, public_ipv4
 
 from . import normalize
+from .collection_planner import (
+    CACHE_MODES,
+    FULL_FALLBACK,
+    WARM_BARS,
+    CollectionPlanner,
+    completed_end,
+    plan_missing,
+    windows,
+)
 from .collection_primitives import (
     ORIGIN_FIXTURE,
     ORIGINS,
@@ -34,12 +52,9 @@ from .collection_primitives import (
     read_store,
     receipt_body,
 )
-from .collection_planner import (
-    CACHE_MODES, FULL_FALLBACK, WARM_BARS, CollectionPlanner, completed_end, plan_missing, windows,
-)
+from .model import RECEIPT, Bar, DecisionError, Market, digest
 from .plan_manifest import CANARY, observation_plan, plan_a, publication_warmup_frames, warmup_bars
 from .rolling_cache import RETENTION_OPENS, CacheError
-from .model import RECEIPT, Bar, DecisionError, Market, digest
 from .usd_m import Candle
 
 ADAPTER = "PERSONAL_PUBLIC_TO_B2_CAUSAL_V1"

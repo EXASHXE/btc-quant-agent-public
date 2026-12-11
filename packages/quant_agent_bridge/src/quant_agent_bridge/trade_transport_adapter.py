@@ -2,8 +2,10 @@
 
 from quant_transport.trade_transport import (
     TradeOrderAckV1,
-    TradeOrderRequestV1 as TransportOrderRequest,
     TradeTransportAdapter,
+)
+from quant_transport.trade_transport import (
+    TradeOrderRequestV1 as TransportOrderRequest,
 )
 
 from .trade_contracts import TradeMode, TradeOrderRequestV1

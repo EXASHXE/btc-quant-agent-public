@@ -289,7 +289,7 @@ def build_feishu_patch_transport(
             else:
                 status, outcome = _default_http("PATCH", path, headers, body_bytes, REQUEST_TIMEOUT, config)
         except Exception as exc:
-            LOG.warning("FEISHU_PATCH_TRANSPORT_FAILURE exception_type=%s", type(exc).__name__)
+            LOG.exception("FEISHU_PATCH_TRANSPORT_FAILURE exception_type=%s", type(exc).__name__, exc_info=False)
             return None, {}
         if type(status) is not int or type(outcome) is not dict:
             return None, {}
@@ -695,7 +695,7 @@ class FeishuSender:
                 "fallback_reason": exc.code,
             }
         except Exception as exc:
-            LOG.warning("FEISHU_CARD_UPDATE_FAILURE exception_type=%s", type(exc).__name__)
+            LOG.exception("FEISHU_CARD_UPDATE_FAILURE exception_type=%s", type(exc).__name__, exc_info=False)
             status, outcome = None, {}
 
         outcome = outcome if type(outcome) is dict else {}

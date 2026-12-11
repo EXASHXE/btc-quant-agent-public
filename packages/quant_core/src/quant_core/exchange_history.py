@@ -1,9 +1,9 @@
 """Verified local exchange observations and resumable, bounded history reads."""
 
+import re
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from pathlib import Path
-import re
 
 from quant_transport.layer2 import ALL_ORDERS, HISTORY_WINDOW_MS, INCOME, USER_TRADES, HistoryPage
 from quant_transport.routes import SourceBlocked, require

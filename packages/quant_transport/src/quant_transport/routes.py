@@ -1,9 +1,9 @@
 """Exact USD-M public GET contract and request debit calculation."""
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-import re
 from urllib.parse import urlencode
 
 HOST = "fapi.binance.com"

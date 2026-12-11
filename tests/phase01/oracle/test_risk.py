@@ -2,8 +2,6 @@ from dataclasses import replace
 from decimal import Context, localcontext
 
 import pytest
-from test_strategy import SYMBOL, after, system
-
 from quant_personal_decision_b2.fixtures import AFTER_TRIGGER, EARLY, PULLBACK
 from quant_personal_decision_b2.model import DEFAULT_POLICY, HOUR, D
 from quant_personal_decision_b2.risk import (
@@ -12,6 +10,7 @@ from quant_personal_decision_b2.risk import (
     reference_vwap,
     round_grid,
 )
+from test_strategy import SYMBOL, after, system
 
 
 @pytest.mark.parametrize("sign,entry,exit_price,expected", [

@@ -1,7 +1,8 @@
 import copy
 import json
+
 import pytest
-from build_v6_visual_sandbox import CASES, build, validate_preview, _card_sets
+from build_v6_visual_sandbox import CASES, _card_sets, build, validate_preview
 
 
 def test_exact_six_preview_cases(tmp_path):

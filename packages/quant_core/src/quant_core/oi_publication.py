@@ -1,18 +1,31 @@
 """Project already-journaled Plan A receipts into immutable OI publication seals."""
 
+import json
+import sqlite3
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
-import json
 from pathlib import Path
-import sqlite3
 
 from quant_transport.clock import TIMING_MODEL, Sample, check_elapsed
 from quant_transport.routes import OI_HISTORY, SourceBlocked
 
 from .certified_oi import (
-    DIAGNOSTICS, PROVENANCE, STEP, UNIT, VISIBILITY, WINDOW, CertifiedOiSeriesV1, OiCertificationPolicy,
-    canonical_json_bytes, canonical_sha256, check, decimal_text, grid, normalized,
-    route, verify_unit, wire_rows,
+    DIAGNOSTICS,
+    PROVENANCE,
+    STEP,
+    UNIT,
+    VISIBILITY,
+    WINDOW,
+    CertifiedOiSeriesV1,
+    OiCertificationPolicy,
+    canonical_sha256,
+    check,
+    decimal_text,
+    grid,
+    normalized,
+    route,
+    verify_unit,
+    wire_rows,
 )
 from .collection_primitives import ORIGINS, publication_row, read_store
 from .market_context.contracts import SYMBOL_BASE_ASSET

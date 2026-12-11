@@ -1,6 +1,7 @@
 """Run the CLI's real collector, journal, snapshot publisher, reader and sender offline."""
 
 import json
+from datetime import UTC
 
 import pytest
 
@@ -146,7 +147,7 @@ def field_fixture(private_state, tmp_path, monkeypatch):
     import importlib.util
     import os
     import sys
-    from datetime import datetime, timezone
+    from datetime import datetime
     from hashlib import sha256
     from pathlib import Path
     from subprocess import CompletedProcess
@@ -197,7 +198,7 @@ def field_fixture(private_state, tmp_path, monkeypatch):
     return dispatch, save, {
         "systemd_runner": unit_runner, "state_dir": private_state, "approval_path": approval,
         "release_manifest_path": manifest, "expected_uid": os.geteuid(), "release_verifier": lambda *args: None,
-        "now": datetime(2025, 1, 1, 0, 0, 35, tzinfo=timezone.utc),
+        "now": datetime(2025, 1, 1, 0, 0, 35, tzinfo=UTC),
     }
 
 

@@ -8,6 +8,7 @@ escalation, material worsening, finite reminders, fresh-only recovery, and reope
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -32,6 +33,8 @@ from ._primitives import (
     positive_timestamp,
     sha256_text,
 )
+
+LOG = logging.getLogger(__name__)
 
 GUARDIAN_INCIDENTS_DB = "guardian_incidents.sqlite"
 GUARDIAN_INCIDENTS_APP_ID = 0x5147494E  # 'QGIN'
@@ -749,7 +752,8 @@ class GuardianIncidentLedger:
         # Invoke deterministic sender outside DB transaction.
         try:
             outcome = sender(transition, nkey)
-        except Exception:
+        except Exception as exc:
+            LOG.exception("GUARDIAN_DELIVERY_FAILURE type=%s", type(exc).__name__, exc_info=False)
             outcome = {"status": "UNKNOWN_DELIVERY"}
 
         outcome = outcome if type(outcome) is dict else {}

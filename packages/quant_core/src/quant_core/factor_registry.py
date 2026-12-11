@@ -9,9 +9,9 @@ from types import MappingProxyType
 
 from .certified_oi import PROVENANCE, matched_oi, price_bar_refs
 from .market_context.contracts import FundingPoint, exact
-from .oi_publication import OiPublicationReference
 from .market_context.primitives import atr14_series, axis, ema, is_contiguous
 from .market_context.structure import evaluate_pool_map, raw_sfp
+from .oi_publication import OiPublicationReference
 from .strategy_contracts import (
     FRAME_WIDTH_MS,
     StrategyContractError,

@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
-from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_EVEN, localcontext
-import re
+from decimal import ROUND_FLOOR, ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from typing import Literal
 
 from quant_transport.routes import is_symbol
 
-from .account_context import AccountRiskSnapshotV1, OpenOrderSnapshotV1, OpenOrdersSnapshotV1, PositionSnapshotV1
+from .account_context import (
+    AccountRiskSnapshotV1,
+    OpenOrderSnapshotV1,
+    OpenOrdersSnapshotV1,
+    PositionSnapshotV1,
+)
 from .model import digest
 from .monitoring_contracts import DECIMAL_PATTERN, utc_milliseconds
 from .position_guardian import (
-    PositionGuardianPolicy,
     _ACTIVE_ORDER_STATUSES,
     _PROTECTIVE_STOP_TYPES,
+    PositionGuardianPolicy,
     _position_direction,
     assess_exchange_protection,
 )
@@ -114,9 +119,7 @@ def _dec(value: Decimal | str | int) -> Decimal:
         raise ValueError("RISK_DECIMAL_INVALID")
     if isinstance(value, Decimal):
         number = value
-    elif type(value) is int:
-        number = Decimal(value)
-    elif type(value) is str and _DECIMAL.fullmatch(value) is not None:
+    elif type(value) is int or type(value) is str and _DECIMAL.fullmatch(value) is not None:
         number = Decimal(value)
     else:
         raise ValueError("RISK_DECIMAL_INVALID")
@@ -387,9 +390,8 @@ def reconcile_active_advisory_reservations(
     """
     if type(now_ms) is not int or now_ms <= 0:
         raise ValueError("INVALID_RECONCILIATION_CLOCK")
-    if not isinstance(reservations, Sequence) or isinstance(reservations, (str, bytes)):
-        raise ValueError("INVALID_ACTIVE_RESERVATIONS")
-    if any(type(res) is not ActiveAdvisoryReservationV1 for res in reservations):
+    is_sequence = isinstance(reservations, Sequence) and not isinstance(reservations, (str, bytes))
+    if not is_sequence or any(type(item) is not ActiveAdvisoryReservationV1 for item in reservations):
         raise ValueError("INVALID_ACTIVE_RESERVATIONS")
     seen: set[str] = set()
     for res in reservations:
@@ -1073,9 +1075,8 @@ def reserve_portfolio_risk_batch(
     Note: Advisory reservations track local risk-budget headroom only; they are NOT exchange
     orders, venue reservations, or fund locks.
     """
-    if not isinstance(requests, Sequence) or isinstance(requests, (str, bytes)):
-        raise ValueError("INVALID_RISK_BATCH_REQUESTS")
-    if any(type(req) is not RiskReservationRequestV1 for req in requests):
+    is_sequence = isinstance(requests, Sequence) and not isinstance(requests, (str, bytes))
+    if not is_sequence or any(type(item) is not RiskReservationRequestV1 for item in requests):
         raise ValueError("INVALID_RISK_BATCH_REQUESTS")
     if type(reservation_ttl_ms) is not int or not 1_000 <= reservation_ttl_ms <= 86_400_000:
         raise ValueError("INVALID_RESERVATION_TTL_MS")

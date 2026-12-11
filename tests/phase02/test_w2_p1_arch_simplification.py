@@ -251,8 +251,8 @@ def test_private_read_projection_exact_recipient_separate_stores_and_stable_link
 
     view = PrivateReadProjectionV1(authorized_recipient=ACTOR_REF, layer2_policy=policy, clock=clock,
                                    boot="fixture", **{f"{key}_path": value for key, value in paths.items()})
-    query = dict(authenticated_recipient=ACTOR_REF, episode_id=card["episode_id"], symbol=SYMBOL,
-                 journal_entry_id="review_p1", sample_id=signal.sample_id, through_ms=THROUGH, limit=1)
+    query = {"authenticated_recipient": ACTOR_REF, "episode_id": card["episode_id"], "symbol": SYMBOL,
+                 "journal_entry_id": "review_p1", "sample_id": signal.sample_id, "through_ms": THROUGH, "limit": 1}
     before = {path: (path.stat().st_ino, path.stat().st_mode & 0o777, path.read_bytes()) for path in paths.values()}
     assert len({inode for inode, _, _ in before.values()}) == 6
     assert {mode for _, mode, _ in before.values()} == {0o600}
@@ -327,7 +327,7 @@ def test_cycle_lineage_and_matched_shadow_export(private_state):
         "COMPLETED", expiry, "450", "-100", None, "MFE_MAE_OBSERVATION",
     ))
     before = path.read_bytes()
-    selection = dict(symbol=SYMBOL, tick_ms=TICK, source_publication_sha256=PUBLICATION)
+    selection = {"symbol": SYMBOL, "tick_ms": TICK, "source_publication_sha256": PUBLICATION}
     export = ProspectiveScorecard.read_matched_comparison(path, **selection)
     match, *others = export["comparisons"]
     assert match["match_status"] == "MATCHED"

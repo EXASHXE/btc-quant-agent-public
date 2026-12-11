@@ -11,12 +11,9 @@ import subprocess
 import sys
 import termios
 import time
-from contextlib import contextmanager
-from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
 
-from quant_core.cli import offline_scope
 from quant_transport.clock import SystemClock
 from quant_transport.scope import M2_SHA256
 
@@ -58,7 +55,7 @@ def write_scope(path, data, mode=0o600):
 
 
 def cli(*args, env=None, ok=True):
-    result = subprocess.run([str(CLI), *map(str, args)], input="", capture_output=True, text=True, env=env, timeout=30)
+    result = subprocess.run([str(CLI), *map(str, args)], input="", capture_output=True, text=True, env=env, timeout=30, check=False)
     if ok:
         assert result.returncode == 0, (result.stdout, result.stderr, result.returncode)
         return json.loads(result.stdout)
@@ -77,7 +74,8 @@ def via_pty(cmd, *, answer="exact", env=None):
     attrs = termios.tcgetattr(slave)
     attrs[3] &= ~termios.ECHO
     termios.tcsetattr(slave, termios.TCSANOW, attrs)
-    process = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, preexec_fn=setup_foreground_tty, env=env)
+    launcher = [sys.executable, "-I", "-B", str(Path(__file__).resolve()), *cmd]
+    process = subprocess.Popen(launcher, stdin=slave, stdout=slave, stderr=slave, env=env)
     os.close(slave)
     buffer = bytearray()
     token = None
@@ -108,3 +106,8 @@ def via_pty(cmd, *, answer="exact", env=None):
         if process.poll() is None:
             process.kill()
             process.wait()
+
+
+if __name__ == "__main__":
+    setup_foreground_tty()
+    os.execvpe(sys.argv[1], sys.argv[1:], os.environ)

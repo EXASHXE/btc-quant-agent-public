@@ -9,7 +9,7 @@ import stat
 import sys
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from quant_transport.budget import FIVE_MINUTES, MINUTE, BudgetLedger, boot_id
@@ -420,7 +420,7 @@ def reset_stop(state):
                 blocked = (stamp.mono_ms < mono_until if boot == boot_id() else
                            stamp.wall_ms < until or stamp.wall_ms < observed)
                 require(not blocked, "VENUE_COOLDOWN")
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         archive = f"archived-evidence-{stamp}.sqlite"
         require(not os.path.lexists(state / archive), "EVIDENCE_ARCHIVE_EXISTS")
         os.rename(name, archive, src_dir_fd=directory, dst_dir_fd=directory)
