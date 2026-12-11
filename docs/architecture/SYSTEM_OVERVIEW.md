@@ -1,15 +1,18 @@
-# QUANT v1.0 — System Overview
+# QUANT — Current System Overview
 
 This document describes the technical architecture. Current deployment, acceptance, and permission status is owned by docs/project/PROJECT_STATE.md.
 
 ## 1. Product architecture
 
-QUANT separates public-market transport, deterministic market decisions, human/Agent integration, and offline research.
+Production main contains four packages: quant_transport, quant_runtime, quant_core and quant_agent_bridge. Offline quant_research is isolated on research/foundation and consumes the Base ABI; it is never included in the production wheel bundle.
 
 ~~~mermaid
 flowchart TD
   V[Approved public venue endpoints] --> T[quant_transport]
   T --> C[quant_core]
+  U[quant_runtime: config / paths] -. runtime binding .-> T
+  U -. runtime binding .-> C
+  U -. runtime binding .-> B
   C --> J[Decision journal and evidence]
   C --> A[Deterministic Card A]
   C --> R[Radar / MarketContext]
@@ -17,7 +20,7 @@ flowchart TD
   R --> B
   B --> H[Native Hermes Agent Loop]
   H --> F[Feishu / human-origin interaction]
-  Q[quant_research offline] -. reads approved Core contracts .-> C
+  Q[research/foundation: quant_research offline] -. consumes pinned Base ABI .-> C
   P[PRIVATE_USER_DATA] -. locked .-> B
   X[TRADE] -. disabled .-> O[No order execution path]
 ~~~
@@ -29,18 +32,20 @@ The model is not the market-state authority. quant_core owns deterministic admis
 | Package | Primary boundary | Key responsibilities |
 |---|---|---|
 | quant_transport | Network | Bounded HTTP/TLS, exact public routes, request budgets, venue clock and scope |
+| quant_runtime | Runtime foundation | Version-independent runtime paths, configuration, release and state binding |
 | quant_core | Deterministic domain | Normalization, causal admission, frozen B2 decisions, risk, MarketContext, Radar and strategy runtime |
 | quant_agent_bridge | Product/integration | Cards, Hermes adapter, Feishu, human feedback, journals, account-overlay contracts and delivery |
-| quant_research | Offline research | Dataset manifests, chronological partitions, replay/simulation, costs, validation, metrics and Track A/B/C |
+
 
 Dependency direction:
+- quant_runtime provides independent stdlib-only configuration and path binding; it is not a transport-to-Core data hop.
 - quant_transport is consumed by quant_core.
 - quant_agent_bridge consumes Core/Transport contracts.
-- quant_research consumes Core contracts for offline evaluation.
+- Offline quant_research is a separate branch/package consuming the Base ABI; it is not a production dependency.
 - quant_core must not depend on quant_research.
 - Hermes is the native host runtime; quant-s5 is the bridge plugin, not a fifth core package.
 
-The detailed package/module inventory and release counts are in docs/project/MODULE_CATALOG.md.
+The detailed package/module inventory and release counts are in docs/project/MODULE_CATALOG.md. Physical runtime state consolidation is tracked in [RUNTIME_DATA_CONSOLIDATION](RUNTIME_DATA_CONSOLIDATION.md). Dated overlays below describe historical architectures and do not override this section.
 
 ## 3. Three-layer API model
 

@@ -1,10 +1,12 @@
+> ARCHIVED HISTORICAL DOCUMENT — Retained for provenance and durable technical context only. It is not current project status, policy, task ownership, dispatch authority, or execution authorization. Use the canonical documents under `docs/` for current decisions.
+
 # Documentation V2 Migration Map
 
 **Migration date:** 2026-12-08 (UTC+08). **Scope:** documentation-only consolidation, independent QA, Owner-directed current-state synchronization, and integration into docs/engineering. No QUANT runtime/source, trial ledger, machine-readable research registry, or production state changed.
 
 ## Preservation and integrity
 
-- The original pre-V2 active documentation surface and validator are preserved in [pre-V2 snapshot](../archive/pre-v2-snapshot-20261208/README.md).
+- The original pre-V2 active documentation surface and validator are preserved in [pre-V2 snapshot](../../pre-v2-snapshot-20261208/README.md).
 - Snapshot contains 23 active Markdown files plus the original validator script; SHA-256 values are in SHA256SUMS.
 - The existing legacy and receipt archive payloads were not rewritten or deleted; only docs/archive/README.md received a navigation update.
 - The two uncommitted 2026-12-08 governance changes in the original working tree were copied into the snapshot and retained in the V2 routing/role contracts.

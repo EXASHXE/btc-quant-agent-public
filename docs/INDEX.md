@@ -1,6 +1,6 @@
 # QUANT Documentation Index — V2
 
-**Purpose:** One authoritative source per information class; selective reading by task. Latest reconciled checkpoint: 2026-12-09 (UTC+08).
+**Purpose:** One authoritative source per information class; selective reading by task. Latest reconciled checkpoint: 2026-12-11 (UTC+08).
 
 ## Startup path
 
@@ -33,14 +33,15 @@ Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) 
 | Live tasks | [ACTIVE_QUEUE](project/ACTIVE_QUEUE.md) | Sole active queue and next valid actions |
 | Product decisions | [PRODUCT_ROADMAP](project/PRODUCT_ROADMAP.md) | Owner product baseline; never grants execution |
 | Research qualification | [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) and machine-readable registry | Sole research eligibility authority |
-| Hybrid ML research and data roadmap | [HYBRID_ML_ROADMAP](project/HYBRID_ML_ROADMAP.md) | Current research-development plan; does not confer eligibility or authorize future trials |
+| Strategy Research 2.0 charter | [STRATEGY_RESEARCH_2_0_CHARTER](project/STRATEGY_RESEARCH_2_0_CHARTER.md) | Owner-finalized 2.0 methodology, data pools, Feature Parity pre-audit, and Phase 0–4 roadmap; not a task dispatch or Holdout grant |
+| Runtime data consolidation | [RUNTIME_DATA_CONSOLIDATION](architecture/RUNTIME_DATA_CONSOLIDATION.md) | Deployed 9-domain production SQLite topology (`f0e8e9e`) and isolation boundaries |
 | Historical decisions | [DECISION_LOG](project/DECISION_LOG.md) | Append-only decisions, receipts, and evidence references |
 | Permissions | [AUTHORITY_AND_BOUNDARIES](governance/AUTHORITY_AND_BOUNDARIES.md) | Owner authority, API layers, hard boundaries |
 | Roles and artifacts | [ROLE_AND_DELIVERABLE_CONTRACT](governance/ROLE_AND_DELIVERABLE_CONTRACT.md) | Controller/Worker/QA, thread lifecycle, delivery and UI rules |
 | Routing and resources | [MODEL_AND_RESOURCE_ROUTING](governance/MODEL_AND_RESOURCE_ROUTING.md) | Codex/AGY routing, staggered dispatch, cache caveats, R5 |
-| Architecture | docs/architecture/ | Design and implementation contracts; not status or permission |
-| Module inventory | [MODULE_CATALOG](project/MODULE_CATALOG.md) | Package responsibilities and coverage |
-| V2 migration and QA | [Migration map](project/DOCS_V2_MIGRATION_MAP.md) / [QA receipt](project/DOCS_V2_REFACTOR_QA.md) / [Independent QA handoff](project/DOCS_V2_REFACTOR_QA_HANDOFF.md) | Old-to-new traceability, preservation, validation, and reviewer scope |
+| Architecture | [System overview](architecture/SYSTEM_OVERVIEW.md), [Hermes](architecture/HERMES_INTEGRATION.md), [Strategy/Research](architecture/STRATEGY_RUNTIME_AND_RESEARCH.md), [Trade contract](architecture/TRADE_EXECUTION_CONTRACT.md) | Design and implementation contracts; not status or permission |
+| Module inventory | [MODULE_CATALOG](project/MODULE_CATALOG.md) | Current four-package Core Base counts and boundaries |
+| Historical archive | [Archive index](archive/README.md) | Superseded v1.4/V2-migration/Hybrid-ML-V1/SCI-03 docs and snapshots; historical only |
 
 ## Reading and conflict rules
 
@@ -50,7 +51,7 @@ Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) 
 - PRODUCT_ROADMAP supersedes conflicting peer product recommendations but does not authorize implementation, live operations, trials, or release.
 - RESEARCH_REGISTRY governs eligibility. A narrative report or test pass cannot promote a strategy.
 - DECISION_LOG is append-only. Do not rewrite historical decisions to make them appear current.
-- docs/archive/ and the pre-V2 snapshot are historical/rollback material, never current instructions. Historical section numbers embedded in dated records refer to the pre-V2 snapshot, not the compact V2 section numbering.
+- `docs/archive/` and `pre-v2-snapshot-20261208/` are historical/rollback material, never current instructions.
 
 ## Status vocabulary
 
@@ -58,4 +59,4 @@ IMPLEMENTED = code exists; ACCEPTED_OFFLINE = accepted only within offline scope
 
 ## Canonical checkpoint
 
-See CURRENT_CONTEXT for the concise 2026-12-09 snapshot and PROJECT_STATE for exact evidence and limitations. Do not copy dated state into role bootstraps; keep those files role-focused and stable.
+See CURRENT_CONTEXT for the current branch, release and operational snapshot and PROJECT_STATE for exact evidence and limitations. Do not copy dated state into role bootstraps; keep those files role-focused and stable.

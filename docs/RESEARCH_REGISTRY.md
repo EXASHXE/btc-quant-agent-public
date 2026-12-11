@@ -4,6 +4,10 @@
 
 The registry governs research qualification and Runtime eligibility. It is not a project-status register, operational grant, execution protocol, or permission to access DEV/Holdout or trade.
 
+## Research 2.0 transition boundary
+
+The Owner-finalized [Research 2.0 charter](project/STRATEGY_RESEARCH_2_0_CHARTER.md) (`CHARTER-QUANT-RESEARCH-2.0-FINAL`) is not a machine-readable registry amendment. Research 1.0 ledgers (`M_global=34`, Trials #30–#34) and legacy code (`archive/research-1.0-v1.5-final`) remain preserved read-only; Research 2.0 initializes an independent zero-debt JSONL ledger (`M_2.0 = 0`) with a read-only pointer to `M_global=34` and honest L1 exposure disclosure. Holdout from `2026-05-01 UTC` remains locked; no new trial or runtime promotion is granted. Production `main` (`f0e8e9e`) does not contain `quant_research`; the existing machine-readable `configs/research_registry.json` (`v0.3.12`, `OPPORTUNITY_ONLY`) remains the sole qualification authority.
+
 ## Current research state
 
 | Component | Role | Research status | Runtime eligibility | Reuse |
@@ -85,7 +89,7 @@ Three sealed tasks cite science-first convergence: A/C synthetic-only, B report-
 
 ## v1.4 three-wave trial-accounting and qualification boundary (2026-12-03)
 
-The three-wave plan is recorded in [V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203](project/V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203.md). This section is a policy synchronization only; it does not mutate the machine-readable registry, create a trial, or change Runtime eligibility.
+The three-wave plan is recorded in [V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203](archive/legacy/project/V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203.md). This section is a policy synchronization only; it does not mutate the machine-readable registry, create a trial, or change Runtime eligibility.
 
 - W1-B proposes `QUANT_RESEARCH_GLOBAL_TRIAL_LEDGER_V2` with duplicate prevention, atomic reservation and `M_global=19` as the starting baseline. Preserve original addendum `567aa5d1` as immutable; `SCI02B_CONVERGENCE_ADDENDUM_R2.md` is append-only and must bind A3/A4/A6/A7 plus the two EXP-1 envelopes.
 - The global trial ledger V2 is distinct from `configs/research_registry.json`, which remains the sole machine-readable research qualification authority for normal Runtime. Do not conflate trial accounting with candidate eligibility or silently mutate the Runtime registry.
@@ -196,7 +200,7 @@ The negative Trial #32 result and ledger M_global=32 / DSR_INCREMENT=+13 remain 
 
 Orthogonal screen 549d8353 (six verified seal entries, 7 targeted tests) is PARTIAL_ACCEPTANCE/HOLD, not efficacy. Retain DROP of the tested VOL_COMP_FLOW_RELEASE_V1 at zero trials (65.08% same-direction +/-24h overlap at 48h debounce); no #33. STRUCTURAL_COIL_TICKET_BREAKOUT_V1 reports 58/49 events at 48h/168h debounce over the exposed 546-day window, FUNDING_REGIME_FLIP_MOMENTUM_V1 36/31. These are Worker-reported feasibility counts. Sol technical review identified separate statement-cache/projection bypasses, funding interval continuity and hardcoded completeness problems; prior test passes do not supersede the findings. Corrected counts are not independent fresh OOS. No candidate promotion.
 
-Owner chose practical data preparation in parallel with personal V6 release, followed by multi-mechanism Hybrid ML research. DATA-01/02 authorized and dispatched, no outcome-bearing trials. See [Hybrid ML roadmap](project/HYBRID_ML_ROADMAP.md). Registry v0.3.12 remains OPPORTUNITY_ONLY; B2 frozen; S9 default-off; Stage 2B separate grant; Holdout locked; trade disabled.
+Owner chose practical data preparation in parallel with personal V6 release, followed by multi-mechanism Hybrid ML research. DATA-01/02 authorized and dispatched, no outcome-bearing trials. See [archived Hybrid ML V1 roadmap](archive/legacy/project/HYBRID_ML_ROADMAP.md). Registry v0.3.12 remains OPPORTUNITY_ONLY; B2 frozen; S9 default-off; Stage 2B separate grant; Holdout locked; trade disabled.
 
 ## 2026-12-09 — Hybrid ML data foundation delivered
 

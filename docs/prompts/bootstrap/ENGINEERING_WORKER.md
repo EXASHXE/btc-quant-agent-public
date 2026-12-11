@@ -6,7 +6,7 @@
 
 ## 1. Project context
 
-QUANT is a personal, local, noncommercial quantitative decision-support system, not an autonomous trading bot. Its four packages are quant_transport, quant_core, quant_agent_bridge, and quant_research. Frozen B2 is the deterministic production baseline, not proof of sustained Alpha. The Feishu product uses deterministic cards and human-origin interaction. Current state, task queue, hard invariants, and research accounting are in CURRENT_CONTEXT, PROJECT_STATE, ACTIVE_QUEUE, and RESEARCH_REGISTRY; do not reconstruct status from old prompts.
+QUANT is a personal, local, noncommercial quantitative decision-support system, not an autonomous trading bot. Its production Core packages are quant_runtime, quant_transport, quant_core and quant_agent_bridge; quant_research is isolated on research/foundation against the Base ABI. Frozen B2 is the deterministic production baseline, not proof of sustained Alpha. The Feishu product uses deterministic cards and human-origin interaction. Current state, task queue, hard invariants, and research accounting are in CURRENT_CONTEXT, PROJECT_STATE, ACTIVE_QUEUE, and RESEARCH_REGISTRY; do not reconstruct status from old prompts.
 
 ## 2. Required startup
 

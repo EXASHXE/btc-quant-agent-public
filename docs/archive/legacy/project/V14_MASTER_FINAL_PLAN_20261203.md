@@ -1,10 +1,12 @@
+> ARCHIVED HISTORICAL DOCUMENT — Retained for provenance and durable technical context only. It is not current project status, policy, task ownership, dispatch authority, or execution authorization. Use the canonical documents under `docs/` for current decisions.
+
 # QUANT v1.4 — Final Master Blueprint
 
 **Plan ID:** `PLAN-NEON-SOL-V14-MASTER-FINAL-20261203`
 **Source:** Neon WEB consolidated planning handoff; Sol proposal `PLAN-SOL-NEON-SCI03-SWARM-20261203`; Sol concurrence `CONCUR-SOL-PRAGMATIC-EXEC-20261204`.
 **Status:** `PLANNING_SYNC / NO_AUTO_DISPATCH`. This is the final sequencing baseline, not an execution grant.
 **Snapshot:** Neon-supplied 2026-12-03 14:40 UTC; local metadata and sealed report inspected at approximately 16:10 UTC.
-**Precedence:** Refines the [three-wave plan](V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203.md). [PROJECT_STATE](PROJECT_STATE.md) owns milestone truth; [ACTIVE_QUEUE](ACTIVE_QUEUE.md) owns current task state; exact sealed task contracts own execution scope.
+**Precedence:** Refines the [three-wave plan](V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203.md). [PROJECT_STATE](../../../project/PROJECT_STATE.md) owns milestone truth; [ACTIVE_QUEUE](../../../project/ACTIVE_QUEUE.md) owns current task state; exact sealed task contracts own execution scope.
 
 ## 1. Current evidence and source lineage
 
@@ -56,7 +58,7 @@ Emergency deployment is independent: it must not await SCI-02, SCI-03 or TRADE-0
 | P0-A | PKG-V13-EMERGENCY-AB-SLICE-PREP-20261203; Codex High / Neon QA; isolated feat/v1.3-emergency-ab-slice | A+B offline merge, dual-mode regression, cache v2-to-v1 backup/rollback proof, manifest. Owner separately decides deploy. Historical Guardian 31/120 (25.83%) failures exceeded 10% threshold; no new live protection claim. |
 | P0-B | Existing W2 R2 Codex / Neon QA + Sol Gate R2 co-audit | Verify sealed evidence and statistical feasibility. If qualified, separate R3 grant; reserve +3 capacity, count only on access. If eligible starvation, at most one pre-outcome authorized RH1 amendment and rerun; do not count existing counterfactual as a new qualifying experiment. Otherwise no change. |
 | P0-C | PKG-V14-SCI03-QUANT-STRATEGY-ML-RESEARCH-SWARM-20261203 Phase A; Antigravity /swarm / Sol QA | Accepted 12-section scientific report, shortlist and decisions; see [SCI-03 contract](../architecture/SCI03_SWARM_EXECUTION_CONTRACT.md). |
-| P1-A | CLIENT-01 unchanged SHA regression Sol; TRADE-01A Codex High / Neon QA; B AGY-A High / Sol QA; C AGY-B High / Sol QA | Frozen shared [trade contract](../architecture/TRADE_EXECUTION_CONTRACT.md), disjoint writes, offline fixture lifecycle. B/C contracts already present, verify actual T3 status and authority before any launch. |
+| P1-A | CLIENT-01 unchanged SHA regression Sol; TRADE-01A Codex High / Neon QA; B AGY-A High / Sol QA; C AGY-B High / Sol QA | Frozen shared [trade contract](../../../architecture/TRADE_EXECUTION_CONTRACT.md), disjoint writes, offline fixture lifecycle. B/C contracts already present, verify actual T3 status and authority before any launch. |
 | P1-B | TRADE-01-INT and FINAL-INTEGRATION-ABC-SCI-TRADE; separate integration contracts | Accepted ABC ops, TRADE offline qualification, SCI-02 decision and accepted SCI-03 Phase A decision. One pin reconciliation, full WSL editable/wheel regression and manifest. Separate final release grant. |
 
 Science cutoff 2026-12-10 UTC is a decision deadline, not a forced software release date. Incomplete or insufficient science defaults to NO_STRATEGY_CHANGE / RESEARCH_REQUIRED, frozen B2 retained. An eligible positive research result is not automatically production qualification. No requirement to find a profitable strategy for general software release.
@@ -88,4 +90,4 @@ This is a historical v1.4 planning contract. P1-B e0ed3b05 accepted offline and 
 
 ## Historical plan status notice (2026-12-05)
 
-This v1.4 master plan is retained as a historical approved planning record. Current deployment and v1.5 integration/research decisions are in [PROJECT_STATE](PROJECT_STATE.md) section 26, [ACTIVE_QUEUE](ACTIVE_QUEUE.md) section 12 and [PRODUCT_ROADMAP](PRODUCT_ROADMAP.md) section 15. Original R2 closed; new H1 S01 separately enrolled and failed L2, counted M_global=20. Do not execute old pending gates based on this plan.
+This v1.4 master plan is retained as a historical approved planning record. Current deployment and v1.5 integration/research decisions are in [PROJECT_STATE](../../../project/PROJECT_STATE.md) section 26, [ACTIVE_QUEUE](../../../project/ACTIVE_QUEUE.md) section 12 and [PRODUCT_ROADMAP](../../../project/PRODUCT_ROADMAP.md) section 15. Original R2 closed; new H1 S01 separately enrolled and failed L2, counted M_global=20. Do not execute old pending gates based on this plan.

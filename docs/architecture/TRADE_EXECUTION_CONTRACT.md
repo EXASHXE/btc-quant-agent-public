@@ -9,6 +9,8 @@ This document defines the minimal, reliable, non-overengineered architecture and
 
 ---
 
+Production Core now includes quant_runtime, quant_transport, quant_core and quant_agent_bridge; quant_research is offline on research/foundation. The existing offline trade drafting/planning/reconciliation boundary remains separate from activation. TRADE remains disabled.
+
 ## 1. Core Principles (Pragmatic Personal-Project Scope)
 
 1. **Human-in-the-Loop Only:** Every real order action requires an explicit authenticated Owner confirmation bound to the exact proposed operation. LLM/Hermes may draft a `TradeIntentV1`; neither a strategy signal, Radar scan, Guardian alert, model output, nor another tool call constitutes confirmation.

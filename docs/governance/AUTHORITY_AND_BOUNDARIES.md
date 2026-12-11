@@ -49,7 +49,7 @@ The Owner's product decision permits relevant non-private market data and saniti
 ## 5. Research and Holdout boundaries
 
 - RESEARCH_REGISTRY and its machine-readable registry are the qualification authority. Narrative status, synthetic tests, code presence, or a QA receipt cannot promote runtime eligibility.
-- HOLDOUT remains locked. Registry edits, reports, synthetic tests, and Controller decisions cannot open it.
+- HOLDOUT remains locked (temporal boundary 2026-05-01 UTC). Registry edits, reports, synthetic tests, and Controller decisions cannot open it. A proposed Research 2.0 ledger namespace cannot erase historical trial accounting or change existing authority.
 - New outcome-bearing trials require a separate exact Owner authorization and immutable trial accounting. Single-use grants cannot be reused, partially retried, or carried to a different candidate.
 - F2-B is closed as a completed single-use DEV-only evidence event; no additional invocation is permitted.
 - INCONCLUSIVE does not grant Runtime eligibility. A stopped mechanism requires a genuinely new mechanism ID, independent information source, and written rationale before reconsideration.

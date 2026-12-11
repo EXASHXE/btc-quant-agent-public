@@ -1,6 +1,6 @@
 # Agent Entry Policy
 
-QUANT is a personal, local, noncommercial quantitative decision-support project. This repository is its documentation authority surface; documentation does not itself grant execution, data, deployment, research, or trading permission.
+QUANT is a personal, local, noncommercial quantitative decision-support project. This repository is its documentation authority surface. Engineering main contains the four-package production Core Base; research/foundation adds offline quant_research against the Base ABI. Neither branch grants access to research data or production state; documentation does not itself grant execution, data, deployment, research, or trading permission.
 
 ## Required startup
 

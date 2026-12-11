@@ -42,7 +42,7 @@ Before substantive work:
 2. Read the role bootstrap and task contract.
 3. Read only the applicable governance and architecture references.
 4. Verify repository, branch, HEAD, worktree, dirty state, source pins, and exact evidence before claiming direct inspection.
-5. Use one writer per path; isolate parallel work in disjoint worktrees and write sets.
+5. Use one writer per path; isolate parallel work in disjoint worktrees and write sets. Keep production Core work on its own branch/worktree and quant_research on research/foundation or a derived research branch; coordinate shared ABI deltas explicitly.
 6. Preserve unrelated changes and immutable evidence.
 7. Distinguish DIRECTLY_INSPECTED, REPRODUCED_OFFLINE, WORKER_REPORTED, SUPPLIED_QA_RECEIPT, INHERITED_EVIDENCE, PROPOSED, and NOT_VERIFIED.
 

@@ -1,4 +1,20 @@
-# QUANT v1.0 — Module Catalog and Goal Coverage
+# QUANT — Module Catalog and Goal Coverage
+
+## Current Core Base inventory — 2026-12-11 (Post-R5 & 9-Domain Consolidation)
+
+Directly counted Python source files under `packages/*/src` at `main` & `origin/main` **`f0e8e9e`** (all physical lines including blanks/comments; tests excluded; S9 experimental strategy runtime migrated out in R5 `24bd072`, 9-domain SQLite consolidation landed in `f0e8e9e`).
+
+| Production package | Source files | Lines | Boundary |
+|---|---:|---:|---|
+| `quant_transport` | 13 | 3,117 | Public transport, Layer 2 read-only client, and domain SQLite helpers |
+| `quant_runtime` | 3 | 469 | Version-independent runtime paths, config, and `quantctl` |
+| `quant_core` | 44 | 18,236 | Deterministic market admission, frozen B2, Radar, Guardian, and `StrategyProtocol` |
+| `quant_agent_bridge` | 54 | 30,433 | V6.11 Feishu cards, Hermes bridge, consolidated outbox/workspace delivery |
+| **Total** | **114** | **52,255** | **Minimal four-package production Core Base (`-15,172` lines vs R4 `be3d120`)** |
+
+Offline `quant_research` is isolated on local branch `research/foundation` (`2c370ae`, archived at immutable tag `archive/research-1.0-v1.5-final`); Option B slimming candidate `refactor/research-v2-slim` (`ceb4b9d`, Worker-reported `40` Python source files / `17,558` lines, `-80.9%`) awaits independent Neon QA. See [Research 2.0 Charter](STRATEGY_RESEARCH_2_0_CHARTER.md). The RC3 catalog below is retained as dated historical evidence, not a current inventory.
+
+## Historical RC3 inventory
 
 **Basis:** RC3 release inventory, installed package metadata, Hermes plugin registration evidence, and the 2026-12-02 consolidated development checkpoint.
 

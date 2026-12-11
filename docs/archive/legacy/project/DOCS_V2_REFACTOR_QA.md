@@ -1,3 +1,5 @@
+> ARCHIVED HISTORICAL DOCUMENT — Retained for provenance and durable technical context only. It is not current project status, policy, task ownership, dispatch authority, or execution authorization. Use the canonical documents under `docs/` for current decisions.
+
 # QUANT Documentation V2 — QA Receipt
 
 **Task:** Documentation-only V2 consolidation

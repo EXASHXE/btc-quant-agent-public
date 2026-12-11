@@ -1,3 +1,5 @@
+> ARCHIVED HISTORICAL DOCUMENT — Retained for provenance and durable technical context only. It is not current project status, policy, task ownership, dispatch authority, or execution authorization. Use the canonical documents under `docs/` for current decisions.
+
 # QUANT v1.4 — SCI-03 Scientific Research Swarm Execution Contract
 
 **Package ID:** PKG-V14-SCI03-QUANT-STRATEGY-ML-RESEARCH-SWARM-20261203
@@ -47,7 +49,7 @@ Pinned research source: worktree v14-sci02-r2-ready-20261203 at 2772cbe04972249c
 - packages/quant_core/src/quant_core/{strategy_v1.py,strategy_b2_adapter.py,factor_registry.py,regime_router.py,regime_router_v2.py,shadow_strategies.py,multi_horizon_strategies.py,opportunity_triage.py,portfolio_risk.py,market_context/}
 - packages/quant_research/src/quant_research/{exp0_admission.py,exp0_causal_adapter.py,funnel_auditor.py,exit_contract.py,simple_baseline.py,multi_horizon_replay.py,attribution_diagnostics.py,registry.py,metrics.py,validation.py}
 - Private evidence identifiers: PKG-V14-SCI02B-MECHANISM-STUDY2-LOCK-20261203 (original plus Addendum R2), PKG-V13-SCI01-ALPHA-RESEARCH-20261202, PKG-G4-CERTIFIED-OI-PREREG-DESIGN-20261202, PKG-V14-GATE-R1R2-BLINDED-DEV-AUDIT-R2-20261203 (accepted reports only), and accepted Gate R3 report if executed.
-- [Research registry](../RESEARCH_REGISTRY.md), [strategy runtime and research](STRATEGY_RUNTIME_AND_RESEARCH.md), task-specific public literature and bounded synthetic fixtures.
+- [Research registry](../../../RESEARCH_REGISTRY.md), [strategy runtime and research](../../../architecture/STRATEGY_RUNTIME_AND_RESEARCH.md), task-specific public literature and bounded synthetic fixtures.
 
 Resolve host-specific paths in the private task prompt, not in public-safe canonical docs. Phase A uses reports and code, not raw protected DEV or holdout stores. No empirical replay, parameter sweeps, grid search, outcome computation or ML training on protected data. No credentials, private accounts, live trade calls, registry mutation, config edits, frozen source changes or repository writes. Evidence-only output under the private package evidence directory. Research hypotheses do not consume trials; any empirical adaptation/search is accounted for before access according to Registry V2. Treat already observed DEV/WF results as exploratory evidence, not independent confirmation.
 

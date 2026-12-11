@@ -1,3 +1,5 @@
+> ARCHIVED HISTORICAL DOCUMENT — Retained for provenance and durable technical context only. It is not current project status, policy, task ownership, dispatch authority, or execution authorization. Use the canonical documents under `docs/` for current decisions.
+
 # QUANT v1.4 — Three-Wave Strategy-Line Execution Plan
 
 **Plan ID:** `PLAN-V14-THREE-WAVE-STRATEGY-20261203`  
@@ -144,7 +146,7 @@ The verified SCI02B_CONVERGENCE_ADDENDUM_R2.md (digest 17640268bcab6136e1f85e936
 
 ## 10. Four-lane roadmap refinement (2026-12-03 21:25 UTC+08:00, Owner-supplied Neon plan)
 
-This current sequencing supersedes earlier next-step descriptions in sections 3-9 without rewriting historical evidence. Canonical status is PROJECT_STATE section 22 and ACTIVE_QUEUE section 7. The existing TRADE-01 contract is [TRADE_EXECUTION_CONTRACT](../architecture/TRADE_EXECUTION_CONTRACT.md).
+This current sequencing supersedes earlier next-step descriptions in sections 3-9 without rewriting historical evidence. Canonical status is PROJECT_STATE section 22 and ACTIVE_QUEUE section 7. The existing TRADE-01 contract is [TRADE_EXECUTION_CONTRACT](../../../architecture/TRADE_EXECUTION_CONTRACT.md).
 
 - P0-A: A afbf62d9 + B 6a0259c1 offline integration, cache v2-to-v1 rollback verification, release qualification, separate Owner deployment. Prior Guardian failures 31/120 (25.83%); emergency slice does not depend on EXP-1 or TRADE-01.
 - P0-B: Wave 2 R2 (2772cbe) reported 5/7 admitted at 21:25; final report not yet observed. Neon independent anti-leakage/conservation QA plus Sol statistical co-review. Feasible -> separate Gate R3 +3 slot grant, count on actual access; swing starvation -> at most one permitted outcome-free RH-1 rerun; insufficient or 2026-12-10 UTC -> NO_STRATEGY_CHANGE for release.
@@ -163,4 +165,4 @@ This is a historical v1.4 planning contract. P1-B e0ed3b05 accepted offline and 
 
 ## Historical plan status notice (2026-12-05)
 
-The original three-arm R2 path closed INCONCLUSIVE / NO_STRATEGY_CHANGE. A distinct reduced H1 study later enrolled S01 only; S01 L2 FAIL, S02 L1 INCONCLUSIVE, S03 not enrolled. Current M_global=20, cumulative DSR_INCREMENT=+1, Holdout locked. Refer to [PROJECT_STATE](PROJECT_STATE.md) section 26 and [ACTIVE_QUEUE](ACTIVE_QUEUE.md) section 12; no authority to reopen the original three-wave gate.
+The original three-arm R2 path closed INCONCLUSIVE / NO_STRATEGY_CHANGE. A distinct reduced H1 study later enrolled S01 only; S01 L2 FAIL, S02 L1 INCONCLUSIVE, S03 not enrolled. Current M_global=20, cumulative DSR_INCREMENT=+1, Holdout locked. Refer to [PROJECT_STATE](../../../project/PROJECT_STATE.md) section 26 and [ACTIVE_QUEUE](../../../project/ACTIVE_QUEUE.md) section 12; no authority to reopen the original three-wave gate.

@@ -25,7 +25,7 @@ B2 is not a profitability guarantee. Model explanations, Radar enrichment and re
 
 ## 3. Research package
 
-quant_research is a separate offline package. It provides:
+quant_research is a separate offline package on research/foundation, not shipped or installed with production main. It consumes the pinned four-package Base ABI. The Owner-finalized [Research 2.0 charter](../project/STRATEGY_RESEARCH_2_0_CHARTER.md) (`CHARTER-QUANT-RESEARCH-2.0-FINAL`) governs the slimmed Research 2.0 workflow (`archive/research-1.0-v1.5-final` preserves 1.0 read-only), with historical sections below retained as evidence. It provides:
 - point-in-time dataset and manifest handling;
 - chronological partitions and causal feature construction;
 - historical replay and simulator;
@@ -90,7 +90,7 @@ A synthetic adapter at base 016582e must preserve signed tape provenance, receip
 
 ## v1.4 three-wave strategy-line bridge
 
-The detailed task plan is [V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203](../project/V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203.md). This is a proposed engineering/research sequence, not a production strategy change.
+The detailed task plan is [V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203](../archive/legacy/project/V14_THREE_WAVE_STRATEGY_EXECUTION_PLAN_20261203.md). This is a proposed engineering/research sequence, not a production strategy change.
 
 ### W1 research bridge and ledger
 
@@ -118,7 +118,7 @@ W1-A/B merge c147e39 and projector 0afbf60 implement signed DEV/WF projection wi
 
 ## SCI-03 research workshop extension
 
-See [SCI-03 Swarm execution contract](SCI03_SWARM_EXECUTION_CONTRACT.md) for report-only Phase A and optional separately authorized Phase B. No mutation of frozen Study 2 or production B2; no new empirical eligibility from workshop consensus. ML/DL candidates use causal features and independent validation; deployment dependencies require separate review. See [master plan](../project/V14_MASTER_FINAL_PLAN_20261203.md) for release sequencing.
+See [SCI-03 Swarm execution contract](../archive/legacy/architecture/SCI03_SWARM_EXECUTION_CONTRACT.md) for report-only Phase A and optional separately authorized Phase B. No mutation of frozen Study 2 or production B2; no new empirical eligibility from workshop consensus. ML/DL candidates use causal features and independent validation; deployment dependencies require separate review. See [master plan](../archive/legacy/project/V14_MASTER_FINAL_PLAN_20261203.md) for release sequencing.
 
 ## v1.4 deployed exit architecture and v1.5 foundation
 

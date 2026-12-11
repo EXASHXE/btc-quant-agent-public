@@ -2,6 +2,10 @@
 
 This document describes how QUANT integrates with the native Hermes Agent Loop. Current runtime and acceptance status is owned by docs/project/PROJECT_STATE.md.
 
+## Current integration boundary
+
+The production Core Base consists of quant_runtime, quant_transport, quant_core and quant_agent_bridge. Hermes remains the sole native Agent Loop, with unified Feishu ingress and V6.11 deterministic UI. Manual Advisory V3 is distinct from background automatic analysis; production original-card automatic writeback remains disabled/unverified. Use PROJECT_STATE for exact operational observations. Later dated overlays below are historical release evidence, not current configuration instructions.
+
 ## 1. Integration principle
 
 Reuse Hermes' native Agent Loop, provider authorization, sessions, tool lifecycle, hooks, and Runs API. Do not build a second general-purpose Agent Harness.

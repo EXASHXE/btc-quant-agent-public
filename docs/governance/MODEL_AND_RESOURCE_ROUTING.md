@@ -38,7 +38,7 @@ The Owner may authorize a separate GPT-6.2 WEB Engineering Worker conversation f
 | Complex implementation, multi-file engineering, long tests, native integration | Codex / AGY-A / AGY-B | R4.3 balance and opposite-family QA |
 | Critical deployment or maintenance | Exact Owner-authorized executor | R5 Critical and task-specific grant |
 
-Static documentation, inspection, and design/preflight are normally R5 Light. An isolated one-shot Gateway smoke test is R5 Ordinary. Critical release maintenance is R5 Critical. The exact task contract may classify a task more precisely but cannot silently relax R5 defaults.
+Core and Research use separate branches and write sets; do not route an offline Research build into the production release or runtime state. Static documentation, inspection, and design/preflight are normally R5 Light. An isolated one-shot Gateway smoke test is R5 Ordinary. Critical release maintenance is R5 Critical. The exact task contract may classify a task more precisely but cannot silently relax R5 defaults.
 
 ## 4. Model identity, context, and quota
 
