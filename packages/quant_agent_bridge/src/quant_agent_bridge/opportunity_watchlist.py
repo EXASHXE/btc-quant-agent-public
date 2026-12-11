@@ -9,6 +9,12 @@ from quant_core.monitoring_contracts import utc_timestamp
 from quant_core.opportunity_triage import validate_opportunity_assessment_v1
 from quant_core.review_storage import review_db
 from quant_transport.routes import is_symbol
+from quant_transport.sqlite_util import (
+    WORKSPACE_DOMAIN_APP_ID,
+    WORKSPACE_DOMAIN_DB,
+    WORKSPACE_DOMAIN_USER_VERSION,
+    sqlite_table_exists,
+)
 
 from ._primitives import BridgeError
 from .advisory_v3 import validate_advisory_result
@@ -25,6 +31,7 @@ RAW_TO_ATTENTION = {
 }
 INTENTION_NOTICE = "Human intention recorded. Exchange fill and realized PnL are unverified."
 _APP_ID = 0x51574154
+_ACCEPTED_APP_IDS = (_APP_ID, WORKSPACE_DOMAIN_APP_ID)
 _UNDO_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS watchlist_attention_undo_v1 (
         episode_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, prior_state TEXT NOT NULL,
@@ -37,22 +44,22 @@ _UNDO_SCHEMA = (
     "CREATE INDEX IF NOT EXISTS watchlist_undo_history_episode ON watchlist_undo_history_v1(episode_id, sequence)",
 )
 _SCHEMA = (
-    """CREATE TABLE watchlist (
+    """CREATE TABLE IF NOT EXISTS watchlist (
         episode_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, source_card_id TEXT NOT NULL,
         assessment_id TEXT, state TEXT NOT NULL CHECK(state IN ('WATCH','SKIP','INTENDED_ACTION')),
         actor_principal TEXT NOT NULL, idempotency_key TEXT NOT NULL, note TEXT NOT NULL,
         created_utc TEXT NOT NULL, updated_utc TEXT NOT NULL
     ) WITHOUT ROWID""",
-    """CREATE TABLE watchlist_history (
+    """CREATE TABLE IF NOT EXISTS watchlist_history (
         sequence INTEGER PRIMARY KEY, episode_id TEXT NOT NULL REFERENCES watchlist(episode_id),
         entry TEXT NOT NULL
     )""",
-    "CREATE INDEX watchlist_history_episode ON watchlist_history(episode_id, sequence)",
-    """CREATE TABLE watchlist_requests (
+    "CREATE INDEX IF NOT EXISTS watchlist_history_episode ON watchlist_history(episode_id, sequence)",
+    """CREATE TABLE IF NOT EXISTS watchlist_requests (
         actor_principal TEXT NOT NULL, idempotency_key TEXT NOT NULL,
         fingerprint TEXT NOT NULL, response TEXT NOT NULL, PRIMARY KEY(actor_principal, idempotency_key)
     ) WITHOUT ROWID""",
-    """CREATE TABLE opportunity_details (
+    """CREATE TABLE IF NOT EXISTS opportunity_details (
         source_card_id TEXT PRIMARY KEY, assessment TEXT, advisory TEXT,
         advisory_public INTEGER NOT NULL CHECK(advisory_public IN (0,1))
     ) WITHOUT ROWID""",
@@ -77,11 +84,27 @@ class OpportunityWatchlist:
     def __init__(self, path: Path):
         self.path = Path(path).absolute()
 
+    def _is_domain(self) -> bool:
+        return self.path.name == WORKSPACE_DOMAIN_DB
+
+    def _write_db(self, *, schema=_SCHEMA, db=None):
+        return review_db(
+            self.path,
+            WORKSPACE_DOMAIN_APP_ID if self._is_domain() else _APP_ID,
+            schema=schema,
+            accepted_app_ids=_ACCEPTED_APP_IDS,
+            user_version=WORKSPACE_DOMAIN_USER_VERSION if self._is_domain() else None,
+            db=db,
+        )
+
+    def _read_db(self):
+        return review_db(self.path, _APP_ID, accepted_app_ids=_ACCEPTED_APP_IDS)
+
     def _present(self):
         return self.path.exists() or self.path.is_symlink()
 
     def transition(self, *, episode_id, symbol, source_card_id, assessment_id=None,
-                   state, actor_principal, idempotency_key, note="", now_ms):
+                   state, actor_principal, idempotency_key, note="", now_ms, db=None):
         stable_id(episode_id)
         stable_id(source_card_id, hashed=True)
         if assessment_id is not None:
@@ -96,8 +119,8 @@ class OpportunityWatchlist:
             raise BridgeError("WATCHLIST_TRANSITION_INVALID")
         stamp = utc_timestamp(now_ms)
         fingerprint = digest([episode_id, symbol, state, note])
-        with review_db(self.path, _APP_ID, schema=_SCHEMA) as db:
-            old_request = db.execute(
+        with self._write_db(schema=_SCHEMA, db=db) as conn:
+            old_request = conn.execute(
                 "SELECT fingerprint, response FROM watchlist_requests WHERE actor_principal=? AND idempotency_key=?",
                 (actor_principal, idempotency_key),
             ).fetchone()
@@ -106,12 +129,12 @@ class OpportunityWatchlist:
                     raise BridgeError("WATCHLIST_IDEMPOTENCY_CONFLICT")
                 return WatchlistEntry(**json.loads(old_request["response"]))
 
-            prior = db.execute("SELECT * FROM watchlist WHERE episode_id=?", (episode_id,)).fetchone()
+            prior = conn.execute("SELECT * FROM watchlist WHERE episode_id=?", (episode_id,)).fetchone()
             if prior is not None and prior["symbol"] != symbol:
                 raise BridgeError("WATCHLIST_EPISODE_SYMBOL_CONFLICT")
             prior_undo = (
-                db.execute("SELECT cleared_utc FROM watchlist_attention_undo_v1 WHERE episode_id=?", (episode_id,)).fetchone()
-                if self._has_undo_tables(db) else None
+                conn.execute("SELECT cleared_utc FROM watchlist_attention_undo_v1 WHERE episode_id=?", (episode_id,)).fetchone()
+                if self._has_undo_tables(conn) else None
             )
             undone = prior is not None and prior_undo is not None and prior_undo["cleared_utc"] >= prior["updated_utc"]
             if prior is not None and prior["state"] == state and not undone:
@@ -128,16 +151,16 @@ class OpportunityWatchlist:
                     note, prior["created_utc"] if prior is not None else stamp, stamp,
                 )
                 fields = asdict(entry)
-                db.execute(
+                conn.execute(
                     f"""INSERT INTO watchlist VALUES ({', '.join('?' for _ in fields)})
                         ON CONFLICT(episode_id) DO UPDATE SET
                         {', '.join(f'{key}=excluded.{key}' for key in fields if key != 'episode_id')}""",
                     tuple(fields.values()),
                 )
-                db.execute("INSERT INTO watchlist_history(episode_id, entry) VALUES (?,?)",
-                           (episode_id, json.dumps(fields)))
-            db.execute("INSERT INTO watchlist_requests VALUES (?,?,?,?)",
-                       (actor_principal, idempotency_key, fingerprint, json.dumps(asdict(entry))))
+                conn.execute("INSERT INTO watchlist_history(episode_id, entry) VALUES (?,?)",
+                             (episode_id, json.dumps(fields)))
+            conn.execute("INSERT INTO watchlist_requests VALUES (?,?,?,?)",
+                         (actor_principal, idempotency_key, fingerprint, json.dumps(asdict(entry))))
             return entry
 
     def history(self, episode_id, *, limit=None):
@@ -145,7 +168,9 @@ class OpportunityWatchlist:
             raise BridgeError("WATCHLIST_QUERY_INVALID")
         if not self._present():
             return ()
-        with review_db(self.path, _APP_ID) as db:
+        with self._read_db() as db:
+            if not sqlite_table_exists(db, "watchlist_history"):
+                return ()
             rows = db.execute(
                 "SELECT entry FROM watchlist_history WHERE episode_id=? ORDER BY sequence DESC LIMIT ?",
                 (episode_id, limit if limit is not None else -1),
@@ -157,7 +182,9 @@ class OpportunityWatchlist:
             raise BridgeError("WATCHLIST_QUERY_INVALID")
         if not self._present():
             return ()
-        with review_db(self.path, _APP_ID) as db:
+        with self._read_db() as db:
+            if not sqlite_table_exists(db, "watchlist"):
+                return ()
             rows = db.execute(
                 """SELECT * FROM watchlist WHERE (? IS NULL OR symbol=?)
                    ORDER BY updated_utc DESC, episode_id LIMIT ?""", (symbol, symbol, limit),
@@ -178,7 +205,7 @@ class OpportunityWatchlist:
             validate_opportunity_assessment_v1(json.loads(payloads[0]))
         if advisory is not None:
             validate_advisory_result(json.loads(payloads[1]))
-        with review_db(self.path, _APP_ID, schema=_SCHEMA) as db:
+        with self._write_db(schema=_SCHEMA) as db:
             db.execute(
                 """INSERT INTO opportunity_details VALUES (?,?,?,?) ON CONFLICT(source_card_id) DO UPDATE SET
                    assessment=COALESCE(excluded.assessment, opportunity_details.assessment),
@@ -191,7 +218,9 @@ class OpportunityWatchlist:
     def details(self, card):
         if not self._present():
             return None, None, False
-        with review_db(self.path, _APP_ID) as db:
+        with self._read_db() as db:
+            if not sqlite_table_exists(db, "opportunity_details"):
+                return None, None, False
             row = db.execute("SELECT assessment, advisory, advisory_public FROM opportunity_details WHERE source_card_id=?",
                              (card["card_id"],)).fetchone()
         if row is None:
@@ -225,7 +254,7 @@ class OpportunityWatchlist:
             raise BridgeError("WATCHLIST_TRANSITION_INVALID")
         stamp = utc_timestamp(now_ms)
         fingerprint = digest(["WATCHLIST_UNDO_V1", episode_id, symbol, note])
-        with review_db(self.path, _APP_ID, schema=_SCHEMA + _UNDO_SCHEMA) as db:
+        with self._write_db(schema=_SCHEMA + _UNDO_SCHEMA) as db:
             self._ensure_undo_tables(db)
             old_request = db.execute(
                 "SELECT fingerprint, response FROM watchlist_requests WHERE actor_principal=? AND idempotency_key=?",
@@ -282,7 +311,9 @@ class OpportunityWatchlist:
         """Return (canonical_attention_state, updated_utc_or_None) honoring additive undo records."""
         if not self._present():
             return "UNTRACKED", None
-        with review_db(self.path, _APP_ID) as db:
+        with self._read_db() as db:
+            if not sqlite_table_exists(db, "watchlist"):
+                return "UNTRACKED", None
             row = db.execute("SELECT state, updated_utc FROM watchlist WHERE episode_id=?", (episode_id,)).fetchone()
             undo = (
                 db.execute("SELECT cleared_utc FROM watchlist_attention_undo_v1 WHERE episode_id=?", (episode_id,)).fetchone()
@@ -301,7 +332,9 @@ class OpportunityWatchlist:
         if not self._present():
             return ()
         events = []
-        with review_db(self.path, _APP_ID) as db:
+        with self._read_db() as db:
+            if not sqlite_table_exists(db, "watchlist_history"):
+                return ()
             for row in db.execute(
                 "SELECT entry FROM watchlist_history WHERE episode_id=? ORDER BY sequence ASC",
                 (episode_id,),

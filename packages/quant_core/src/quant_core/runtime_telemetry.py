@@ -8,13 +8,29 @@ from pathlib import Path
 
 from quant_transport.budget import APP_ID as PUBLIC_LEDGER_ID
 from quant_transport.budget import secure_database
-from quant_transport.sqlite_util import open_rw_sqlite
+from quant_transport.sqlite_util import (
+    RADAR_OPS_DOMAIN_APP_ID,
+    RADAR_OPS_DOMAIN_DB,
+    RADAR_OPS_DOMAIN_USER_VERSION,
+    ensure_domain_schema,
+    open_rw_sqlite,
+    sqlite_table_exists,
+)
 
 from .collection_planner import CACHE_MODES
 from .monitoring_contracts import utc_milliseconds
 from .review_storage import review_db
 
 _APP_ID = 0x51573254
+_ACCEPTED_APP_IDS = (_APP_ID, RADAR_OPS_DOMAIN_APP_ID)
+_RUNTIME_CYCLES_DDL = (
+    """CREATE TABLE IF NOT EXISTS runtime_cycles (
+        id INTEGER PRIMARY KEY, cycle_utc TEXT NOT NULL, duration_ms INTEGER NOT NULL,
+        requests_used INTEGER, weight_used INTEGER, cache_mode TEXT NOT NULL,
+        proxy_breaker_state TEXT NOT NULL, event_bus_depth INTEGER, event_bus_oldest_age_s INTEGER,
+        llm_calls_used INTEGER, delivery_outcomes_json TEXT NOT NULL, host_mem_available_mib INTEGER
+    )""",
+)
 DEFAULT_RETENTION = 512
 _MAX_RETENTION = 4096
 BREAKERS = ("CLOSED", "OPEN", "HALF_OPEN", "DISABLED", "UNKNOWN")
@@ -79,7 +95,9 @@ class RuntimeTelemetryViewV1:
         if not path.exists() and not path.is_symlink():
             return ()
         columns = ", ".join(field.name for field in fields(CycleTelemetry))
-        with review_db(path, _APP_ID) as db:
+        with review_db(path, _APP_ID, accepted_app_ids=_ACCEPTED_APP_IDS) as db:
+            if not sqlite_table_exists(db, "runtime_cycles"):
+                return ()
             return tuple(cls(CycleTelemetry(*row)) for row in db.execute(
                 f"SELECT {columns} FROM runtime_cycles ORDER BY id DESC LIMIT ?", (limit,),
             ))
@@ -142,7 +160,9 @@ def read_operational_summary(path, public_path, *, limit=50):
     path, public_path = Path(path), Path(public_path)
     if not path.exists() and not path.is_symlink():
         return ()
-    with review_db(path, _APP_ID) as db:
+    with review_db(path, _APP_ID, accepted_app_ids=_ACCEPTED_APP_IDS) as db:
+        if not sqlite_table_exists(db, "runtime_cycles"):
+            return ()
         # Include all retained ticks when checking ambiguity, even for limit=1.
         cycles = db.execute(
             """SELECT cycle_utc, duration_ms, requests_used, weight_used, cache_mode
@@ -198,17 +218,26 @@ class RuntimeTelemetry:
             error_cls=ValueError,
             error_code="TELEMETRY_JOURNAL",
         ) as db:
-            identity = db.execute("PRAGMA application_id").fetchone()[0]
-            if identity == 0 and db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is None:
-                db.execute("""CREATE TABLE runtime_cycles (
-                    id INTEGER PRIMARY KEY, cycle_utc TEXT NOT NULL, duration_ms INTEGER NOT NULL,
-                    requests_used INTEGER, weight_used INTEGER, cache_mode TEXT NOT NULL,
-                    proxy_breaker_state TEXT NOT NULL, event_bus_depth INTEGER, event_bus_oldest_age_s INTEGER,
-                    llm_calls_used INTEGER, delivery_outcomes_json TEXT NOT NULL, host_mem_available_mib INTEGER
-                )""")
-                db.execute(f"PRAGMA application_id={_APP_ID}")
-            elif identity != _APP_ID:
-                raise ValueError("TELEMETRY_IDENTITY")
+            if self.path.name == RADAR_OPS_DOMAIN_DB:
+                ensure_domain_schema(
+                    db,
+                    primary_app_id=RADAR_OPS_DOMAIN_APP_ID,
+                    accepted_app_ids=(RADAR_OPS_DOMAIN_APP_ID,),
+                    primary_user_version=RADAR_OPS_DOMAIN_USER_VERSION,
+                    accepted_user_versions=(RADAR_OPS_DOMAIN_USER_VERSION,),
+                    ddl=_RUNTIME_CYCLES_DDL,
+                    error_cls=ValueError,
+                    error_code="TELEMETRY_IDENTITY",
+                )
+            else:
+                ensure_domain_schema(
+                    db,
+                    primary_app_id=_APP_ID,
+                    accepted_app_ids=_ACCEPTED_APP_IDS,
+                    ddl=_RUNTIME_CYCLES_DDL,
+                    error_cls=ValueError,
+                    error_code="TELEMETRY_IDENTITY",
+                )
             db.execute("INSERT INTO runtime_cycles VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?)", astuple(cycle))
             db.execute("DELETE FROM runtime_cycles WHERE id <= (SELECT id FROM runtime_cycles ORDER BY id DESC "
                        "LIMIT 1 OFFSET ?)", (self.retention,))

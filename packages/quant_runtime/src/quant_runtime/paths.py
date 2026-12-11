@@ -11,6 +11,9 @@ from pathlib import Path
 from .config import RuntimeConfig, RuntimeConfigError, _absolute
 
 _HISTORY = "public_history_4h.json"
+DELIVERY_OUTBOX_DB = "bridge_outbox.sqlite"
+RADAR_OPS_DB = "radar_ops.sqlite"
+WORKSPACE_STATE_DB = "workspace_state.sqlite"
 _PROTECTED = frozenset({
     ".git", ".hermes", ".quant-research-data", "holdout", "final_holdout", "final_holdout.sqlite", "dev_research",
     "dev_research.sqlite", "research", "research.sqlite", "quant_research", "research_offline",
@@ -222,6 +225,18 @@ class RuntimePaths:
     @property
     def sockets(self) -> Path | None:
         return None if self.profile == "legacy" else self.run / "sockets"
+
+    @property
+    def delivery_outbox_db(self) -> Path:
+        return self.operator / DELIVERY_OUTBOX_DB
+
+    @property
+    def radar_ops_db(self) -> Path:
+        return self.radar / RADAR_OPS_DB
+
+    @property
+    def workspace_state_db(self) -> Path:
+        return self.workspace / WORKSPACE_STATE_DB
 
     def _roots(self):
         roots = {

@@ -8,6 +8,71 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+DELIVERY_DOMAIN_DB = "bridge_outbox.sqlite"
+DELIVERY_DOMAIN_APP_ID = 0x51424F58  # 'QBOX'
+DELIVERY_DOMAIN_USER_VERSION = 1
+
+RADAR_OPS_DOMAIN_DB = "radar_ops.sqlite"
+RADAR_OPS_DOMAIN_APP_ID = 0x51524F50  # 'QROP'
+RADAR_OPS_DOMAIN_USER_VERSION = 1
+
+WORKSPACE_DOMAIN_DB = "workspace_state.sqlite"
+WORKSPACE_DOMAIN_APP_ID = 0x51575354  # 'QWST'
+WORKSPACE_DOMAIN_USER_VERSION = 1
+
+
+def sqlite_table_exists(db: sqlite3.Connection, name: str) -> bool:
+    """Return True if a table with the exact name exists in main sqlite_schema."""
+    return (
+        db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?",
+            (name,),
+        ).fetchone()
+        is not None
+    )
+
+
+def ensure_domain_schema(
+    db: sqlite3.Connection,
+    *,
+    primary_app_id: int,
+    accepted_app_ids: Collection[int] | None = None,
+    primary_user_version: int | None = None,
+    accepted_user_versions: Collection[int] | None = None,
+    ddl: Iterable[str] = (),
+    error_cls: type[Exception] = ValueError,
+    error_code: str = "SQLITE_IDENTITY",
+) -> tuple[int, int]:
+    """Fail-closed domain DB identity guard with idempotent per-store DDL bootstrap."""
+    actual_app = db.execute("PRAGMA application_id").fetchone()[0]
+    actual_ver = db.execute("PRAGMA user_version").fetchone()[0]
+    if actual_app == 0:
+        if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is not None:
+            raise error_cls(error_code)
+        for statement in ddl:
+            db.execute(statement)
+        db.execute(f"PRAGMA application_id={int(primary_app_id)}")
+        if primary_user_version is not None:
+            db.execute(f"PRAGMA user_version={int(primary_user_version)}")
+            actual_ver = int(primary_user_version)
+        return int(primary_app_id), actual_ver
+
+    allowed_apps = {int(primary_app_id)}
+    if accepted_app_ids is not None:
+        allowed_apps.update(int(item) for item in accepted_app_ids)
+    if actual_app not in allowed_apps:
+        raise error_cls(error_code)
+    if accepted_user_versions is not None:
+        allowed_vers = {int(v) for v in accepted_user_versions}
+        if actual_ver not in allowed_vers:
+            raise error_cls(error_code)
+    elif primary_user_version is not None and actual_ver != int(primary_user_version):
+        raise error_cls(error_code)
+
+    for statement in ddl:
+        db.execute(statement)
+    return actual_app, actual_ver
+
 
 def _matches(actual: int, expected: int | Collection[int]) -> bool:
     if isinstance(expected, int):

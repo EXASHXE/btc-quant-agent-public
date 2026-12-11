@@ -14,6 +14,12 @@ from quant_core.monitoring_contracts import ACCOUNT_STATUSES
 from quant_core.review_storage import review_db
 from quant_transport.http_entity import json_body
 from quant_transport.routes import DAILY_USE_SYMBOLS, is_symbol
+from quant_transport.sqlite_util import (
+    WORKSPACE_DOMAIN_APP_ID,
+    WORKSPACE_DOMAIN_DB,
+    WORKSPACE_DOMAIN_USER_VERSION,
+    sqlite_table_exists,
+)
 
 from ._primitives import (
     BridgeError,
@@ -68,12 +74,13 @@ class FeishuCallbackContractV1:
     requires_owner_live_verification: bool = True
 
 _INGRESS_APP_ID = 0x5146494E
+_INGRESS_ACCEPTED_APP_IDS = (_INGRESS_APP_ID, WORKSPACE_DOMAIN_APP_ID)
 _INGRESS_SCHEMA = (
-    """CREATE TABLE watch_actions (
+    """CREATE TABLE IF NOT EXISTS watch_actions (
         request_id TEXT PRIMARY KEY, actor TEXT NOT NULL, fingerprint TEXT NOT NULL,
         episode_id TEXT NOT NULL, origin_ms INTEGER NOT NULL
     ) WITHOUT ROWID""",
-    "CREATE INDEX watch_actions_episode ON watch_actions(episode_id, origin_ms)",
+    "CREATE INDEX IF NOT EXISTS watch_actions_episode ON watch_actions(episode_id, origin_ms)",
 )
 _TRADE_CALLBACK_APP_ID = 0x51465443
 _TRADE_CALLBACK_SCHEMA = (
@@ -119,9 +126,10 @@ _ASSET_ALIASES = {alias: symbol for symbol in DAILY_USE_SYMBOLS
 GATEWAY_WINDOW_MS = 300_000
 GATEWAY_BODY_LIMIT = 16_384
 _GATEWAY_APP_ID = 0x51464757
+_GATEWAY_ACCEPTED_APP_IDS = (_GATEWAY_APP_ID, WORKSPACE_DOMAIN_APP_ID)
 _GATEWAY_SCHEMA = (
-    "CREATE TABLE nonces (nonce TEXT PRIMARY KEY, expires_ms INTEGER NOT NULL) WITHOUT ROWID",
-    "CREATE INDEX nonce_expiry ON nonces(expires_ms)",
+    "CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, expires_ms INTEGER NOT NULL) WITHOUT ROWID",
+    "CREATE INDEX IF NOT EXISTS nonce_expiry ON nonces(expires_ms)",
 )
 _GATEWAY_NONCE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 _GATEWAY_SIGNATURE = re.compile(r"[0-9a-f]{64}")
@@ -359,13 +367,14 @@ class FeishuInteraction:
 
         was_duplicate = False
         if payload["action"] in _WATCH_ACTIONS:
-            path = self.watchlist.path.with_name("feishu_ingress.sqlite")
-            if path.exists():
-                with review_db(path, _INGRESS_APP_ID, schema=_INGRESS_SCHEMA) as db:
-                    prior = db.execute(
-                        "SELECT actor FROM watch_actions WHERE request_id=?", (action_id,),
-                    ).fetchone()
-                    was_duplicate = prior is not None
+            ingress_path, _app_id, _user_ver = self._ingress_db_target()
+            if ingress_path.exists():
+                with review_db(ingress_path, _INGRESS_APP_ID, accepted_app_ids=_INGRESS_ACCEPTED_APP_IDS) as db:
+                    if sqlite_table_exists(db, "watch_actions"):
+                        prior = db.execute(
+                            "SELECT actor FROM watch_actions WHERE request_id=?", (action_id,),
+                        ).fetchone()
+                        was_duplicate = prior is not None
         if was_duplicate and reject_duplicate_delivery:
             raise BridgeError("REVIEW_CALLBACK_DUPLICATE")
 
@@ -776,15 +785,28 @@ class FeishuInteraction:
                 "request_id": request_id, "source_refs": public_review_payload(refs, source_ids=source_ids),
                 "data": public_review_payload(data, source_ids=source_ids)}
 
+    def _ingress_db_target(self) -> tuple[Path, int, int | None]:
+        if self.watchlist.path.name == WORKSPACE_DOMAIN_DB:
+            return self.watchlist.path, WORKSPACE_DOMAIN_APP_ID, WORKSPACE_DOMAIN_USER_VERSION
+        return self.watchlist.path.with_name("feishu_ingress.sqlite"), _INGRESS_APP_ID, None
+
     def _watch_entry(self, request, card, actor, request_id, time_ms, assessment_id):
         episode_id = card["episode_id"]
         state = _WATCH_ACTIONS[request["action"]]
         note = private_text(request.get("note", ""))
         fingerprint = digest([episode_id, state, note])
-        path = self.watchlist.path.with_name("feishu_ingress.sqlite")
+        path, app_id, user_ver = self._ingress_db_target()
+        shared_db = path == self.watchlist.path
         # Serialize ingress ordering even when Watchlist collapses a same-state action.
-        # The watchlist's own request receipt makes a retry safe if this commit fails after its write.
-        with review_db(path, _INGRESS_APP_ID, schema=_INGRESS_SCHEMA) as db:
+        # When consolidated into workspace_state.sqlite, share the active connection/transaction
+        # so watch_actions and watchlist commit atomically with zero nested BEGIN IMMEDIATE lock.
+        with review_db(
+            path,
+            app_id,
+            schema=_INGRESS_SCHEMA,
+            accepted_app_ids=_INGRESS_ACCEPTED_APP_IDS,
+            user_version=user_ver,
+        ) as db:
             prior = db.execute("SELECT actor, fingerprint FROM watch_actions WHERE request_id=?", (request_id,)).fetchone()
             if prior is not None and (prior["actor"], prior["fingerprint"]) != (actor, fingerprint):
                 raise BridgeError("REVIEW_ACTION_IDENTITY_MISMATCH")
@@ -795,7 +817,7 @@ class FeishuInteraction:
             entry = self.watchlist.transition(
                 episode_id=episode_id, symbol=card["symbol"], source_card_id=card["card_id"],
                 assessment_id=assessment_id, state=state, actor_principal=actor, idempotency_key=request_id,
-                note=note, now_ms=time_ms,
+                note=note, now_ms=time_ms, db=db if shared_db else None,
             )
             if prior is None:
                 db.execute("INSERT INTO watch_actions VALUES (?,?,?,?,?)",
@@ -884,7 +906,14 @@ class FeishuGatewayIngress:
             raise BridgeError("FEISHU_GATEWAY_SIGNATURE_INVALID")
         origin, kind, value, option = self._event(body, now)
         authorize(origin, self.interaction.policy)
-        with review_db(self.nonce_store, _GATEWAY_APP_ID, schema=_GATEWAY_SCHEMA) as db:
+        is_domain_nonce = self.nonce_store.name == WORKSPACE_DOMAIN_DB
+        with review_db(
+            self.nonce_store,
+            WORKSPACE_DOMAIN_APP_ID if is_domain_nonce else _GATEWAY_APP_ID,
+            schema=_GATEWAY_SCHEMA,
+            accepted_app_ids=_GATEWAY_ACCEPTED_APP_IDS,
+            user_version=WORKSPACE_DOMAIN_USER_VERSION if is_domain_nonce else None,
+        ) as db:
             db.execute("DELETE FROM nonces WHERE expires_ms<?", (now,))
             if db.execute("INSERT OR IGNORE INTO nonces VALUES (?,?)",
                           (nonce, int(timestamp) + GATEWAY_WINDOW_MS)).rowcount != 1:
@@ -1137,7 +1166,14 @@ class EnvironmentFeishuGatewayIngress(FeishuGatewayIngress):
                 raise BridgeError("FEISHU_UNIFIED_ACTION")
             if not card_allowed(origin, value):
                 raise BridgeError("FEISHU_UNIFIED_ORIGINAL_CARD")
-        with review_db(self.nonce_store, _GATEWAY_APP_ID, schema=_GATEWAY_SCHEMA) as db:
+        is_domain_nonce = self.nonce_store.name == WORKSPACE_DOMAIN_DB
+        with review_db(
+            self.nonce_store,
+            WORKSPACE_DOMAIN_APP_ID if is_domain_nonce else _GATEWAY_APP_ID,
+            schema=_GATEWAY_SCHEMA,
+            accepted_app_ids=_GATEWAY_ACCEPTED_APP_IDS,
+            user_version=WORKSPACE_DOMAIN_USER_VERSION if is_domain_nonce else None,
+        ) as db:
             db.execute("DELETE FROM nonces WHERE expires_ms<?", (now,))
             if db.execute(
                 "INSERT OR IGNORE INTO nonces VALUES (?,?)",

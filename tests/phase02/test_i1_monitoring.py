@@ -403,8 +403,13 @@ def test_successful_scheduled_scan_wires_exact_card_events(field_fixture, monkey
         call=call, release_verifier=lambda *args: None,
     )
     assert result["scan"] == "PUBLISHED", result
-    bus_file = root / "candidate_events.sqlite"
-    assert bus_file.exists() is enabled
+    bus_file = root / "radar_ops.sqlite"
+    assert bus_file.exists()
+    with sqlite3.connect(bus_file) as db:
+        has_bus_table = db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='candidate_events'"
+        ).fetchone() is not None
+    assert has_bus_table is enabled
     if enabled:
         bus = EventBus(bus_file, EventBusPolicy(enabled=True))
         event, = bus.pending(now_ms=TICK + 35_000)

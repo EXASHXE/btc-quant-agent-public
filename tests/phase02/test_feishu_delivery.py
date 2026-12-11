@@ -436,7 +436,7 @@ def test_card_update_outbox_is_isolated_from_delivery_outbox_and_default_off(pri
     delivery_box = Outbox(private_state)
     update_box = delivery_box.card_updates()
     assert isinstance(update_box, CardUpdateOutbox)
-    assert update_box.path != delivery_box.path
+    assert update_box.path == delivery_box.path
     assert stat.S_IMODE(update_box.path.stat().st_mode) == 0o600
 
     key_r1 = CardUpdateKey(

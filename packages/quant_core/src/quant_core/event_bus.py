@@ -11,7 +11,13 @@ from pathlib import Path
 
 from quant_transport.budget import secure_database
 from quant_transport.scope import open_directory, secure_dir_stat
-from quant_transport.sqlite_util import open_rw_sqlite
+from quant_transport.sqlite_util import (
+    RADAR_OPS_DOMAIN_APP_ID,
+    RADAR_OPS_DOMAIN_DB,
+    RADAR_OPS_DOMAIN_USER_VERSION,
+    ensure_domain_schema,
+    open_rw_sqlite,
+)
 
 from .model import encode
 from .monitoring_contracts import (
@@ -31,7 +37,7 @@ MAX_COOLDOWN_SECONDS = 86_400
 MAX_LEASE_MS = 60_000
 MAX_DB_BYTES = 64 * 1024 * 1024
 DDL = """
-CREATE TABLE candidate_events (
+CREATE TABLE IF NOT EXISTS candidate_events (
     event_id TEXT PRIMARY KEY,
     symbol TEXT NOT NULL,
     tick_utc TEXT NOT NULL,
@@ -48,19 +54,19 @@ CREATE TABLE candidate_events (
 """
 
 EVENT_INDEXES = (
-    "CREATE INDEX event_cooldown ON candidate_events(cooldown_key,tick_utc)",
-    "CREATE INDEX event_pending ON candidate_events(status,expires_utc)",
-    "CREATE INDEX event_retention ON candidate_events(created_utc)",
+    "CREATE INDEX IF NOT EXISTS event_cooldown ON candidate_events(cooldown_key,tick_utc)",
+    "CREATE INDEX IF NOT EXISTS event_pending ON candidate_events(status,expires_utc)",
+    "CREATE INDEX IF NOT EXISTS event_retention ON candidate_events(created_utc)",
 )
 
-GUARDIAN_DELIVERY_DDL = """CREATE TABLE guardian_deliveries (
+GUARDIAN_DELIVERY_DDL = """CREATE TABLE IF NOT EXISTS guardian_deliveries (
     alert_id TEXT PRIMARY KEY,
     expires_ms INTEGER NOT NULL
 ) WITHOUT ROWID"""
 
 
 CONSUMER_DDL = (
-    """CREATE TABLE event_claims (
+    """CREATE TABLE IF NOT EXISTS event_claims (
         event_id TEXT PRIMARY KEY REFERENCES candidate_events(event_id) ON DELETE CASCADE,
         token TEXT NOT NULL,
         leased_until_ms INTEGER NOT NULL,
@@ -68,14 +74,15 @@ CONSUMER_DDL = (
         reason TEXT,
         advisory TEXT
     ) WITHOUT ROWID""",
-    """CREATE TABLE event_invocations (
+    """CREATE TABLE IF NOT EXISTS event_invocations (
         event_id TEXT PRIMARY KEY,
         symbol TEXT NOT NULL,
         invoked_ms INTEGER NOT NULL
     ) WITHOUT ROWID""",
-    "CREATE INDEX event_invocation_time ON event_invocations(invoked_ms)",
-    "CREATE INDEX event_invocation_symbol ON event_invocations(symbol,invoked_ms)",
+    "CREATE INDEX IF NOT EXISTS event_invocation_time ON event_invocations(invoked_ms)",
+    "CREATE INDEX IF NOT EXISTS event_invocation_symbol ON event_invocations(symbol,invoked_ms)",
 )
+EVENT_BUS_ALL_DDL = (DDL, *EVENT_INDEXES, *CONSUMER_DDL, GUARDIAN_DELIVERY_DDL)
 
 
 def advisory_outcome_fields(advisory: dict | None) -> dict[str, str]:
@@ -178,33 +185,48 @@ class EventBus:
                     raise ValueError("EVENT_BUS_FILE_SIZE")
                 app = db.execute("PRAGMA application_id").fetchone()[0]
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                if (initialize and app == version == 0
-                        and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()):
-                    db.execute(DDL)
-                    for statement in (*EVENT_INDEXES, *CONSUMER_DDL, GUARDIAN_DELIVERY_DDL):
-                        db.execute(statement)
-                    db.execute(f"PRAGMA application_id={APP_ID}")
-                    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-                    app, version = APP_ID, SCHEMA_VERSION
-                if initialize and (app, version) == (APP_ID, 1):
-                    for statement in CONSUMER_DDL:
-                        db.execute(statement)
-                    version = 2
-                if initialize and (app, version) == (APP_ID, 2):
-                    db.execute("CREATE TEMP TABLE prior_claims AS SELECT * FROM event_claims")
-                    db.execute("DROP TABLE event_claims")
-                    db.execute("ALTER TABLE candidate_events RENAME TO prior_events")
-                    db.execute(DDL)
-                    db.execute("INSERT INTO candidate_events SELECT * FROM prior_events")
-                    db.execute("DROP TABLE prior_events")
-                    for statement in (*EVENT_INDEXES, CONSUMER_DDL[0], GUARDIAN_DELIVERY_DDL):
-                        db.execute(statement)
-                    db.execute("INSERT INTO event_claims SELECT * FROM prior_claims")
-                    db.execute("DROP TABLE prior_claims")
-                    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-                    version = SCHEMA_VERSION
-                if (app, version) != (APP_ID, SCHEMA_VERSION):
-                    raise ValueError("EVENT_BUS_SCHEMA")
+                is_domain = self.path.name == RADAR_OPS_DOMAIN_DB or app == RADAR_OPS_DOMAIN_APP_ID
+                if is_domain:
+                    if initialize:
+                        ensure_domain_schema(
+                            db,
+                            primary_app_id=RADAR_OPS_DOMAIN_APP_ID,
+                            accepted_app_ids=(RADAR_OPS_DOMAIN_APP_ID,),
+                            primary_user_version=RADAR_OPS_DOMAIN_USER_VERSION,
+                            accepted_user_versions=(RADAR_OPS_DOMAIN_USER_VERSION,),
+                            ddl=EVENT_BUS_ALL_DDL,
+                            error_cls=ValueError,
+                            error_code="EVENT_BUS_SCHEMA",
+                        )
+                    elif (app, version) != (RADAR_OPS_DOMAIN_APP_ID, RADAR_OPS_DOMAIN_USER_VERSION):
+                        raise ValueError("EVENT_BUS_SCHEMA")
+                else:
+                    if (initialize and app == version == 0
+                            and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()):
+                        for statement in EVENT_BUS_ALL_DDL:
+                            db.execute(statement)
+                        db.execute(f"PRAGMA application_id={APP_ID}")
+                        db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                        app, version = APP_ID, SCHEMA_VERSION
+                    if initialize and (app, version) == (APP_ID, 1):
+                        for statement in CONSUMER_DDL:
+                            db.execute(statement)
+                        version = 2
+                    if initialize and (app, version) == (APP_ID, 2):
+                        db.execute("CREATE TEMP TABLE prior_claims AS SELECT * FROM event_claims")
+                        db.execute("DROP TABLE event_claims")
+                        db.execute("ALTER TABLE candidate_events RENAME TO prior_events")
+                        db.execute(DDL)
+                        db.execute("INSERT INTO candidate_events SELECT * FROM prior_events")
+                        db.execute("DROP TABLE prior_events")
+                        for statement in (*EVENT_INDEXES, CONSUMER_DDL[0], GUARDIAN_DELIVERY_DDL):
+                            db.execute(statement)
+                        db.execute("INSERT INTO event_claims SELECT * FROM prior_claims")
+                        db.execute("DROP TABLE prior_claims")
+                        db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                        version = SCHEMA_VERSION
+                    if (app, version) != (APP_ID, SCHEMA_VERSION):
+                        raise ValueError("EVENT_BUS_SCHEMA")
                 yield db
                 self._check_files(parent)
 

@@ -486,7 +486,9 @@ def _cycle_telemetry(root, state, tick, now, result):
                 )
         depth, oldest, calls = metrics["bus_metrics"]
         try:
-            RuntimeTelemetry(root / "runtime_telemetry.sqlite").record(CycleTelemetry(
+            from quant_transport.sqlite_util import RADAR_OPS_DOMAIN_DB
+
+            RuntimeTelemetry(root / RADAR_OPS_DOMAIN_DB).record(CycleTelemetry(
                 utc_timestamp(tick), (time.monotonic_ns() - started) // 1_000_000,
                 metrics["requests"], metrics["weight"], metrics["mode"], metrics["breaker"],
                 depth, oldest, calls, delivery_counts(result["delivery"]), mem_available_mib(),
@@ -833,7 +835,9 @@ def _run_v2(
             raise ApprovalError("V2 dispatch binding changed")
         if s9_activation_present(state_dir):
             raise ApprovalError("S9_ACTIVATION_CHANGED")
-        ledger = policy.TickLedger(root / "recurrence.sqlite")
+        from quant_transport.sqlite_util import RADAR_OPS_DOMAIN_DB
+
+        ledger = policy.TickLedger(root / RADAR_OPS_DOMAIN_DB)
         result["reconciled_delivery"] = _reconcile_alerts(ledger, state_dir, initial.approved_destination)
         journal = state_dir / "decision.sqlite"
         from quant_core.radar_journal import radar_reader_from_env
@@ -960,7 +964,7 @@ def _run_v2(
                         )):
                     raise ApprovalError("V2_EVENT_PUBLICATION_BINDING")
                 events = scan_candidate_events(root, cards, previous, tick_ms=tick, symbols=universe)
-                bus = EventBus(root / "candidate_events.sqlite", event_policy)
+                bus = EventBus(root / RADAR_OPS_DOMAIN_DB, event_policy)
                 telemetry["queue"] = bus
                 result["candidate_events"] = bus.publish(events, now_ms=int(now_fn().timestamp() * 1000))
             except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:

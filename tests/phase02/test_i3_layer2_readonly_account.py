@@ -503,7 +503,7 @@ def test_radar_runner_reads_only_authorized_cache_and_preserves_card_a(field_fix
     )
     assert provider.read().status == ("FRESH" if setting == "authorized" else "UNAVAILABLE_LOCKED")
     assert_no_secrets(result, secret_signatures)
-    assert_no_secrets((root / "candidate_events.sqlite").read_bytes(), secret_signatures)
+    assert_no_secrets((root / "radar_ops.sqlite").read_bytes(), secret_signatures)
 
 
 def test_runtime_dependency_and_frozen_kernel_pins():

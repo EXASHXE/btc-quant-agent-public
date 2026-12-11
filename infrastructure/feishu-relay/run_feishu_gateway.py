@@ -55,6 +55,7 @@ from quant_core.radar_runtime import radar_state_path
 from quant_transport.clock import SystemClock
 from quant_transport.layer2 import Layer2Policy
 from quant_transport.scope import absolute_path, fields
+from quant_transport.sqlite_util import WORKSPACE_DOMAIN_DB
 
 SCHEMA = "QUANT_FEISHU_UNIFIED_INGRESS_V1"
 WS_SCHEMA = "QUANT_FEISHU_DUAL_ENV_RELAY_V1"
@@ -355,13 +356,14 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
         history_path = runtime_paths.public_history
     else:
         history_path = (workspace if advisory["enabled"] else state) / "public_history_4h.json"
+    ws_db = workspace / WORKSPACE_DOMAIN_DB
     facade = ProductionPublicFacade(state, history_path=history_path)
     projection = PrivateReadProjectionV1(
         authorized_recipient=env["recipient_open_id"],
         account_cache_path=workspace / "account_context.sqlite",
         exchange_history_path=workspace / EXCHANGE_HISTORY_DB,
         manual_journal_path=workspace / JOURNAL_DB_NAME,
-        watchlist_path=workspace / WATCHLIST_DB,
+        watchlist_path=ws_db,
         scorecard_path=workspace / "prospective_scorecard.sqlite",
         trade_memory_path=workspace / TRADE_MEMORY_DB,
         layer2_policy=policy, clock=clock,
@@ -433,11 +435,11 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
         )
     client = Client05Interaction(
         interaction, clock_ms=clock_ms, policy=advisory_policy,
-        ledger=workspace / ("client05_reviews_v3.sqlite" if v3_backend else "client05_reviews.sqlite"), authorized=authorized,
+        ledger=ws_db, authorized=authorized,
         enable_workspace=True, enable_v6_terminal=True,
         risk_provider=readonly_risk_center_provider(
             workspace / "account_context.sqlite", policy, clock=clock, authorized=authorized),
-        incident_ledger=GuardianIncidentLedger(workspace),
+        incident_ledger=GuardianIncidentLedger(ws_db),
         environment_id="production", home_chat_id=env["home_chat_id"],
         v3_backend=v3_backend, v3_limits=v3_limits, v3_auto_config=v3_auto_config,
         summary_max_age_ms=960_000,
@@ -460,7 +462,7 @@ def build_production_gateway(env, *, credentials_dir, clock, config_path, config
 
     gateway = ProductionGateway(
         interaction, home_chat_id=env["home_chat_id"],
-        nonce_store=workspace / "feishu_gateway_nonces.sqlite",
+        nonce_store=ws_db,
         gateway_key=gateway_key, action_key=action_key, clock_ms=clock_ms,
         allow_unified_callbacks=False, allow_trade_callbacks=False, client05=client,
         unified_audience=(app_id, env["recipient_open_id"], card_allowed),

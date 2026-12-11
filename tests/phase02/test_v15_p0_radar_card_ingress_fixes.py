@@ -29,7 +29,7 @@ from quant_agent_bridge.outbox import (
     SummaryDeliveryKey,
     SummaryDeliveryOutbox,
 )
-from quant_agent_bridge.publication_manifest import MANIFEST_DB_NAME, PublicationManifestStore
+from quant_agent_bridge.publication_manifest import PublicationManifestStore, resolve_manifest_path
 from quant_agent_bridge.v6_cards import render_opportunity
 from quant_agent_bridge.v6_opportunity_view import build_unified_opportunity_view
 from quant_transport.routes import DAILY_USE_SYMBOLS
@@ -165,7 +165,7 @@ def test_incremental_radar_manifest_retains_ready_and_capture_latest_recovers(tm
     assert active_res["status"] == "INCREMENTAL_RETAINED_READY"
     assert active_res["latest_ready_generation_id"] == ready_gen
 
-    store = PublicationManifestStore(state / MANIFEST_DB_NAME)
+    store = PublicationManifestStore(resolve_manifest_path(state))
     assert store.latest_ready()["generation_id"] == ready_gen
 
     # Abnormal NORMAL scan with symbol_errors still publishes INCOMPLETE
