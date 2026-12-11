@@ -1,12 +1,12 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-11 (UTC+08), 11:20 Owner-authorized R3/R4 closeout reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot:** 2026-12-11 (UTC+08), 12:35 Owner-authorized GitHub push, worktree prune, and `v1.3.0-runtime-be3d120` production upgrade reconciliation. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
-QUANT is a personal, local, noncommercial quantitative decision-support system, not an autonomous trading bot. Local engineering `main` (`be3d120`) now houses the pure four-package runtime core (`quant_transport`, `quant_runtime`, `quant_core`, `quant_agent_bridge`), while `quant_research` is separated onto dedicated branch `research/foundation` (`15b4414`). Frozen B2 remains the deterministic production decision baseline; this is an engineering baseline, not proof of sustained Alpha.
+QUANT is a personal, local, noncommercial quantitative decision-support system, not an autonomous trading bot. Engineering `main` (local and remote `be3d120`) houses the pure four-package runtime core (`quant_transport`, `quant_runtime`, `quant_core`, `quant_agent_bridge`), while `quant_research` is separated onto local dedicated branch `research/foundation` (`15b4414`). Frozen B2 remains the deterministic production decision baseline; this is an engineering baseline, not proof of sustained Alpha.
 
-V6.11 UI remains frozen at e7df491 and Owner-accepted live. Local engineering `main` fast-forwarded from `c53acbf` to `be3d120` (R3 + R4 Core Base) without pushing to remote or redeploying production. The accepted installed production runtime (`v1.3.0-runtime-c53acbf`) remains a compatible composite release, not an installation of the new `main`. Production G-H5 native publication and automatic original-card writeback remain unverified.
+V6.11 UI remains frozen at e7df491 and Owner-accepted live. The installed production runtime has upgraded from composite `v1.3.0-runtime-c53acbf` to single-HEAD four-wheel `v1.3.0-runtime-be3d120` with `quantctl doctor` healthy and rollback artifacts retained. Post-upgrade natural Radar scan and Feishu delivery ACK on `be3d120`, as well as production G-H5 native publication and automatic original-card writeback, remain unverified.
 
 Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in. Intended timeframe stack: 1D background, 4H regime, 1H setup, 15m trigger, 5m/quote actionability.
 
@@ -42,8 +42,8 @@ Default symbols are BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT are opt-in.
 - Sol accepted Runtime/Hermes Closure R3 656402d offline; integration 7762b169 matches its file tree. Phase 2 wiring 9a7a53bd was subsequently merged. The Linux runtime configuration is present, but full production caller adoption and the new release transaction remain unverified.
 - Hybrid ML remains independent on the pinned v2 feature store. Coordinate only shared interfaces; do not rebase research onto an unaccepted runtime candidate.
 
-- Runtime Finalization is Neon ACCEPTED_LIVE on the `c53acbf` composite scope.
-- **R3 + R4 Joint Closeout & Local `main` Integration (2026-12-11):** Neon WEB (`QA-NEON-R4-20261211-01`) accepted Codex-authored R3/R4 offline (`be3d120` Core Base / `15b4414` Research); Sol WEB (`HANDOFF-NEON-TO-SOL-R3R4-SIGNOFF-20261211`) independently accepted surviving AGY-authored R3 Stage A W1/W2 scope offline (147 tests passed, 0 blockers). The Owner formally ruled that Track C's performance gate is governed by the unchanged internal `elapsed <= 10.0s` workload assertion (waiving/closing the historical R3 literal full-command `<= 10.0s` threshold without editing the protected test) and authorized fast-forwarding local `main` to `be3d120` while keeping `research/foundation` at `15b4414`. Remote `origin/main` remains `c53acbf` (no push); production runtime remains untouched (no deploy); zero worktrees deleted.
+- Runtime Finalization is Neon ACCEPTED_LIVE on the prior `c53acbf` composite scope.
+- **R3 + R4 Joint Closeout, Push, Cleanup & Production Cutover (2026-12-11):** Neon WEB (`QA-NEON-R4-20261211-01`) and Sol WEB (`HANDOFF-NEON-TO-SOL-R3R4-SIGNOFF-20261211`) completed cross-family offline QA; Owner closed the historical R3 full-command 10s Track C gate (internal `<= 10.0s` assertion controls) and authorized local integration, remote push, worktree cleanup, and production upgrade. Remote `origin/main` is now `be3d120` (`research/foundation` remains local at `15b4414`); 77 clean historical worktrees (~1.42 GiB) were removed with zero local branch deletions. Production switched to single-HEAD four-wheel `v1.3.0-runtime-be3d120` after syncing the Advisory V3 skill from `3.0.0` to `3.0.1` (backup retained); `quantctl doctor` passed, Hermes Gateway remained uninterrupted, all AI cost-containment switches remained unchanged, and `c53acbf` rollback artifacts are retained. Natural post-upgrade Radar scan/ACK observation remains pending.
 
 ## Non-negotiable invariants
 

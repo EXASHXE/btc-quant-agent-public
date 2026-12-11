@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-11 (UTC+08), 11:20 Owner-authorized R3/R4 closeout reconciliation. This is the sole live task queue. An entry is not execution authorization.
+**As of:** 2026-12-11 (UTC+08), 12:35 Owner-authorized push, worktree prune, and `v1.3.0-runtime-be3d120` cutover reconciliation. This is the sole live task queue. An entry is not execution authorization.
 
 ## P0 — Production UI follow-through and AI advisory
 
@@ -35,15 +35,15 @@ T3 list directly confirms original DATA-01/02 launches FAILED and replacement in
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| Runtime Foundation / State Portability | Phase 2 wiring 9a7a53bd merged as 81d09536; local main now `be3d120` (R4 Core Base). Runtime Finalization live acceptance remains scoped to installed `v1.3.0-runtime-c53acbf`. | Preserve verified portable paths and track exact caller and production G-H5 adoption separately. |
+| Runtime Foundation / State Portability | Phase 2 wiring 9a7a53bd merged as 81d09536; local and remote `main` now `be3d120` (R4 Core Base), and production switched to `v1.3.0-runtime-be3d120` (`quantctl doctor` healthy). | Observe first natural post-upgrade Radar scan, Feishu delivery ACK, and zero background Gemini calls; track production G-H5 adoption separately. |
 | Runtime Foundation + Hermes Closure | R3 656402d Sol ACCEPTED_OFFLINE, 78 tests passed and four R2 findings closed. Integrated as 7762b169 with the same file tree. | Offline repair and integration closed. Keep runtime activation evidence and G-H5 qualification separate; no R4 for this scope. |
 
 ## Proposed sequencing — not execution authorization
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| Runtime environment closeout | Neon ACCEPTED_LIVE on c53acbf scope: standard paths, data-preserving reinstall, lineage, natural Radar publication and scoped read-only Layer 2 rebinding. | Closed within receipt scope; retain rollback and provenance. Installed composite is not full main. |
-| Global Refactoring R3 + R4 Core & Research Split | **CLOSED_OFFLINE / INTEGRATED_LOCAL_MAIN.** Joint cross-family QA complete (Neon `QA-NEON-R4-20261211-01` for Codex scope; Sol `ACCEPTED_OFFLINE` for R3 Stage A AGY scope). Owner closed the historical R3 full-command 10s Track C gate (internal `<=10.0s` assertion controls) and authorized local `main` fast-forward to `be3d120` (4-package core base) with `research/foundation` at `15b4414`. Remote `origin/main` (`c53acbf`), installed production runtime, and existing worktrees untouched. | Carry non-blocking follow-ups opportunistically: (1) update stale references to `check_hermes_rc2.py` in `RUNBOOK.md` and `apply_sdk_patch.py` in `feishu-relay/README.md`, (2) remove `tests/phase02` from Ruff `extend-exclude` and document `pyarrow>=25.0.1` on `research/foundation`, (3) clarify optional legacy `_arm_probe` boundary. Any GitHub push, worktree prune, or production 4-wheel rollout requires separate Owner authorization. |
+| Runtime environment closeout | Prior `c53acbf` scope was Neon ACCEPTED_LIVE. Production has now upgraded to single-HEAD four-wheel `v1.3.0-runtime-be3d120` after syncing Advisory V3 skill `3.0.1` (`3.0.0` backup retained); `quantctl doctor` passed, Hermes uninterrupted, AI containment switches preserved, rollback bundle retained. | Verify natural Radar scan publication and four-hour summary Feishu `PROVIDER_ACK` on `v1.3.0-runtime-be3d120` with zero unintended Gemini calls. Live G-H5 and automatic original-card writeback remain disabled/unverified. |
+| Global Refactoring R3 + R4 Core & Research Split | **CLOSED_OFFLINE / PUSHED / DEPLOYED_DOCTOR_HEALTHY.** Local and remote `main` at `be3d120` (4-package core base); `research/foundation` retained locally at `15b4414`; 77 clean historical worktrees removed (~1.42 GiB reclaimed, 0 local branches deleted). | Carry non-blocking follow-ups opportunistically: (1) update stale references to `check_hermes_rc2.py` in `RUNBOOK.md` and `apply_sdk_patch.py` in `feishu-relay/README.md`, (2) remove `tests/phase02` from Ruff `extend-exclude` and document `pyarrow>=25.0.1` on `research/foundation`, (3) clarify optional legacy `_arm_probe` boundary, (4) evaluate whether Hermes' separate skill copy needs `3.0.1` alignment before manual V3 review. |
 | Existing trial evidence review | Read-only diagnosis and append-only clarification can proceed independently on `research/foundation` (`15b4414`). | Keep Trial #33/#34 results intact. Defer new outcome-bearing trials until separately authorized. |
 
 ## P2 — Separately gated research progression
