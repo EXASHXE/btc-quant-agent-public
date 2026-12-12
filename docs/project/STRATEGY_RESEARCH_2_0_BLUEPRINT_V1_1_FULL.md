@@ -1585,7 +1585,7 @@ The actual decision cannot be made until the frozen portfolio exists.
 
 Let \(C\) be May 1, 2026 UTC and \(A\) be the first UTC day of the month containing the freeze date.
 
-- If the available complete interval \(C,A)\) satisfies the prospective sample requirement, freeze \(E=A\).
+- If the available complete interval \([C,A)\) satisfies the prospective sample requirement, freeze \(E=A\).
 - Otherwise freeze \(E\) as the first complete calendar-month boundary at or after \(C+D_{\mathrm{req}}\).
 - If the calculated endpoint lies in the future, wait until the frozen endpoint.
 - Do not revise the endpoint based on partial Holdout results.
@@ -1598,7 +1598,7 @@ The 0.01R minimum effect is a proposed Owner-level economic assumption. It must 
 
 ## 7.3 Single-use materialization and verdict
 
-Reuse the existing [feature-store writer (`research/foundation:packages/quant_research/src/quant_research/ml_data/feature_store/writer.py`) under a separately authorized isolated L3 context.
+Reuse the existing feature-store writer (`research/foundation:packages/quant_research/src/quant_research/ml_data/feature_store/writer.py`) under a separately authorized isolated L3 context.
 
 Preserve:
 
