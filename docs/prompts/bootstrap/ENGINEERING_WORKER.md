@@ -12,7 +12,7 @@ QUANT is local decision support. Read CURRENT_CONTEXT for deployed state, ACTIVE
 
 Read AGENTS.md, docs/INDEX.md, CURRENT_CONTEXT, ACTIVE_QUEUE, and the exact Owner-approved task contract. Read the relevant role/deliverable, authority, routing, research, product, or architecture document only as required by the task. Do not load the full archive or all architecture documents by default. If a task contract conflicts with Owner authority or a canonical boundary, stop and report the conflict.
 
-For Infra 2.0, pin the assigned WP and applicable INFRA20_CONTRACTS revision; preserve the installed fallback, SQLite ownership and simulation-only boundaries. For Research 2.0, pin the locked blueprint, exact phase, code/data inputs and ledger mode. Synthetic-only work must exclude real-data tests before running the suite. A local or T3 execution route is chosen by the exact task; never substitute an executor, access a protected data pool, or start follow-on work on your own.
+For Infra 2.0, pin the assigned WP and applicable INFRA20_CONTRACTS revision; preserve the installed fallback, SQLite ownership and simulation-only boundaries. For Research 2.1, pin the Owner-ratified blueprint, exact work package, code/data inputs and ledger mode. Synthetic-only work must exclude real-data tests before running the suite. A local or T3 execution route is chosen by the exact task; never substitute an executor, access a protected data pool, or start follow-on work on your own.
 
 ## 3. Execution admission
 

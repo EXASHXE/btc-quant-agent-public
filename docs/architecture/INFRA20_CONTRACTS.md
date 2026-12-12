@@ -3,7 +3,7 @@
 **Contract ID:** `ARCH-INFRA20-CONTRACTS-V1`
 **Gate Status:** `GATE_G0_OWNER_APPROVED` (`2026-12-12 UTC+08`)
 **Audit Provenance:** Reconciled from `PKG-INFRA20-A01-ARCH-AUDIT` (T3 Codex `gpt-6.3-astra`) and independent cross-family Neon WEB QA receipt `QA-NEON-INFRA20-A01-20261212-R1` (`ACCEPTED_WITH_OPTIMIZATIONS`).
-**Scope:** Binding interface, topology, security, SQLite ownership, notification, AI Option C-lite, `TRADE-02` simulation-only, and Research 2.0 `StrategyPluginV2` contracts. **This document does not itself dispatch tasks, enable live trading, grant credential reads, or open Holdout.**
+**Scope:** Binding interface, topology, security, SQLite ownership, notification, AI Option C-lite, `TRADE-02` simulation-only, and Research 2.1 `StrategyPluginV2` contracts. **This document does not itself dispatch tasks, enable live trading, grant credential reads, or open Holdout.**
 
 ---
 
@@ -112,7 +112,7 @@ The original G0 pin is preserved in Git history. The later Owner-approved `PKG-I
 
 ---
 
-## 7. `TRADE-02` Simulation-Only & Research 2.0 `StrategyPluginV2` Contracts
+## 7. `TRADE-02` Simulation-Only & Research 2.1 `StrategyPluginV2` Contracts
 
 ### 7.1 `TRADE-02` Controlled Timeout-Auto Contract (WP-4) (`B06–B14`, `QA-INFRA-F03`)
 - **Release Default:** `TRADE_MODE=DISABLED`, `TRADE_API_KEY=NOT_CONFIGURED`, `LIVE_TRADING=FALSE`. All WP-4 execution targets `SIMULATION` (`FixtureExchange`) only; live venue verification and activation remain separate Owner grants.
@@ -129,9 +129,9 @@ The original G0 pin is preserved in Git history. The later Owner-approved `PKG-I
   - Auto-disarm & Kill Switch: `-2.0R` daily drawdown, repeated `UNKNOWN` protection states, or sustained `TLS_OR_WIRE_FAILURE`/clock drift auto-disarms to manual mode; persistent server-side global Kill Switch blocks new risk-increasing commands while preserving protective stops and reconciliation.
   - Strategy allowlist: defaults to `[]`; `SHADOW_ONLY` and unvalidated strategies are hard-blocked at code level from Layer 3.
 
-### 7.2 Research 2.0 `StrategyPluginV2` Additive ABI (WP-5) (`B15`)
+### 7.2 Research 2.1 `StrategyPluginV2` Additive ABI (WP-5) (`B15`)
 - Pure-stdlib additive `quant_core/strategy_v2.py` defining `CausalMarketFrameV2`, `StrategySignalV2`, and `StrategyPluginV2` with a thin adapter to existing `StrategyProtocol` (preserving V1 signatures, 5 frozen B2 SHA-256 digests, and zero `quant_core -> quant_research` imports).
-- Feature graduation is strictly demand-driven per approved Research 2.0 candidate manifest with golden-vector numerical parity — explicitly accounting for verified `B15` gaps (`realized_vol_24h_equiv` requires 289 closes on `5m` / 97 on `15m`, and `quant_core/usd_m.py:mark()` currently omits `premium_close`).
+- Feature graduation is strictly demand-driven per approved Research 2.1 candidate manifest with golden-vector numerical parity — explicitly accounting for verified `B15` gaps (`realized_vol_24h_equiv` requires 289 closes on `5m` / 97 on `15m`, and `quant_core/usd_m.py:mark()` currently omits `premium_close`).
 - `L4 Forward Shadow` executes in an isolated shadow lane writing to `prospective_scorecard.sqlite` with hard code-level isolation from Layer 3 execution.
 
 ---

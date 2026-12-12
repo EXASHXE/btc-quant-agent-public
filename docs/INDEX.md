@@ -1,6 +1,6 @@
 # QUANT Documentation Index — V2
 
-**Purpose:** One authoritative source per information class; selective reading by task. Latest reconciled checkpoint: 2026-12-12 (UTC+08).
+**Purpose:** One authoritative source per information class; selective reading by task. Latest reconciled checkpoint: 2026-12-13 (UTC+08).
 
 ## Startup path
 
@@ -24,13 +24,13 @@
 
 Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) for a bounded Worker assignment. Choose the WEB focus by primary responsibility, not by provider family or permanent rank. Both families support both focuses and retain the same governance and opposite-family review rules.
 
-## Choose the relevant 2.0 reading path
+## Choose the relevant reading path
 
 | Lane | Read first | Use for |
 |---|---|---|
 | Infrastructure 2.0 | [INFRA20_CONTRACTS](architecture/INFRA20_CONTRACTS.md) and [Product roadmap](project/PRODUCT_ROADMAP.md) | G0/WP scope; API, Terminal, push, AI and cutover contracts. Compare the target with the installed legacy runtime in CURRENT_CONTEXT. |
-| Research 2.0 | [Locked blueprint V1.3 FULL](project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md), then the relevant [Charter](project/STRATEGY_RESEARCH_2_0_CHARTER.md) and [Registry](RESEARCH_REGISTRY.md) sections | Single controlling Research 2.0 technical specification (`BLUEPRINT-QUANT-R20-V1.3-FULL`); design `T0–T8` directly from this document without merging archived blueprint versions. Separate exploratory evidence from qualification and Research 1.0 history from new trial accounting. |
-| Cross-lane handoff | [Strategy/runtime boundary](architecture/STRATEGY_RUNTIME_AND_RESEARCH.md#research-20-and-infra-20-handoff) and [StrategyPluginV2 contract](architecture/INFRA20_CONTRACTS.md#72-research-20-strategypluginv2-additive-abi-wp-5-b15) | Exchange exact source/data pins, schema, feature parity and acceptance evidence. A scientific result does not by itself enable a runtime strategy. |
+| Research 2.1 | [Owner-ratified blueprint](project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md) and relevant [Registry](RESEARCH_REGISTRY.md) sections | Core-3; initial ETH/BTC nine policies, WP1–WP5, causal validation and immutable accounting. No historic blueprint merge. |
+| Cross-lane handoff | [Strategy/runtime boundary](architecture/STRATEGY_RUNTIME_AND_RESEARCH.md#research-21-and-infra-20-handoff) and [StrategyPluginV2 contract](architecture/INFRA20_CONTRACTS.md#72-research-21-strategypluginv2-additive-abi-wp-5-b15) | Exchange exact source/data pins, schema, feature parity and acceptance evidence. A scientific result does not by itself enable a runtime strategy. |
 
 ## Authority map
 
@@ -41,8 +41,7 @@ Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) 
 | Live tasks | [ACTIVE_QUEUE](project/ACTIVE_QUEUE.md) | Sole active queue and next valid actions |
 | Product decisions | [PRODUCT_ROADMAP](project/PRODUCT_ROADMAP.md) | Owner product baseline; never grants execution |
 | Research qualification | [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) and machine-readable registry | Sole research eligibility authority |
-| Strategy Research 2.0 charter | [STRATEGY_RESEARCH_2_0_CHARTER](project/STRATEGY_RESEARCH_2_0_CHARTER.md) | Owner-finalized 2.0 methodology, data pools, Feature Parity pre-audit, and Phase 0–4 roadmap; not a task dispatch or Holdout grant |
-| Strategy Research 2.0 blueprint (V1.3 FULL) | [STRATEGY_RESEARCH_2_0_BLUEPRINT](project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md) | Single controlling Owner-locked full technical blueprint (`BLUEPRINT-QUANT-R20-V1.3-FULL`): complete D1–D6 specs, `NB-01..06`, `ADV-01`, `DRIFT-01..48`, `T0–T8` packages, and `X1 -> X2 -> X5 -> X3 -> X4` expansion design; not a trial or trading grant. Superseded V1.0, V1.1, and V1.2 originals archived under `docs/archive/legacy/project/` |
+| Strategy Research 2.1 blueprint | [STRATEGY_RESEARCH_2_1_BLUEPRINT](project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md) | Sole active technical research specification, source hash and Owner scope ratified 2026-12-13. Does not authorize trials or promotion. |
 | Runtime data consolidation | [RUNTIME_DATA_CONSOLIDATION](architecture/RUNTIME_DATA_CONSOLIDATION.md) | Deployed 9-domain production SQLite topology (`f0e8e9e`) and isolation boundaries |
 | Historical decisions | [DECISION_LOG](project/DECISION_LOG.md) | Append-only decisions, receipts, and evidence references |
 | Permissions | [AUTHORITY_AND_BOUNDARIES](governance/AUTHORITY_AND_BOUNDARIES.md) | Owner authority, API layers, hard boundaries |

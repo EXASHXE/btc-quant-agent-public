@@ -2,7 +2,7 @@
 
 # QUANT — Hybrid ML Research and Data Roadmap
 
-**Current direction (2026-12-11):** The four-package Core Base and offline research/foundation are separated. The [Research 2.0 proposed charter and independent Sol review](../../../project/STRATEGY_RESEARCH_2_0_CHARTER.md) defines the proposed transition and required corrections. The V1 sections below retain the prior roadmap and evidence; new ML-04–06 planning IDs and Phase 0–4 are not admitted tasks. No historical result, registry eligibility or cumulative trial accounting is reset.
+**Current direction (2026-12-11):** The four-package Core Base and offline research/foundation are separated. The [Research 2.0 proposed charter and independent Sol review](https://github.com/EXASHXE/btc-quant-agent-public/blob/f5f79dfd984e88fb3035360c9da31e4480639e02/docs/project/STRATEGY_RESEARCH_2_0_CHARTER.md) defines the proposed transition and required corrections. The V1 sections below retain the prior roadmap and evidence; new ML-04–06 planning IDs and Phase 0–4 are not admitted tasks. No historical result, registry eligibility or cumulative trial accounting is reset.
 
 **Owner direction:** 2026-12-08 (UTC+08); refreshed 2026-12-09 09:00. V6.11 deterministic UI accepted live; AI V3 separate. DATA-04 R2 accepted offline; two outcome-blind research lanes explicitly authorized. This roadmap is not an empirical result or trial grant.
 

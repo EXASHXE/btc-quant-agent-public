@@ -20,7 +20,7 @@ For every new conversation, read:
 
 Read PROJECT_STATE, DECISION_LOG, architecture and archive material selectively. Canonical evidence controls over CURRENT_CONTEXT.
 
-**2.0 lane entry:** Use the single locked V1.3 FULL blueprint (`docs/project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md`, `BLUEPRINT-QUANT-R20-V1.3-FULL`) for design and `T0–T8` contracts without merging archived blueprint versions, the Charter for data policy, and `docs/RESEARCH_REGISTRY.md` for eligibility. Keep Research 1.0 and Research 2.0 trial namespaces separate. Verify which gate the task actually opens (synthetic measurement, L1 exploration, L2 validation, sealed L3, or L4 shadow). Freeze the candidate, cost model, comparator, feature availability and ledger scope before approved outcome-bearing work. For production parity or shadow handoff, read the additive StrategyPluginV2 section of `docs/architecture/INFRA20_CONTRACTS.md`; do not promote strategies or change operational settings.
+**Research 2.1 lane:** Read `docs/project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md` for the active two-track design and WP1–WP5, and `docs/RESEARCH_REGISTRY.md` for eligibility. Use task-scoped source pins and evidence only; no historical blueprint merge. Distinguish synthetic engineering, exposed DEV, independent confirmation and operational parity. Preserve immutable accounting and separate Owner grants. For production handoff, use the additive StrategyPluginV2 boundary in INFRA20_CONTRACTS.
 
 ## 3. Controller responsibilities
 
@@ -43,7 +43,7 @@ Distinguish DIRECTLY_INSPECTED, REPRODUCED_OFFLINE, WORKER_REPORTED, SUPPLIED_QA
 
 ## 5. Research and routing
 
-RESEARCH_REGISTRY governs strategy eligibility. Preserve preregistration, blind boundaries, negative results, and immutable trial accounting. L1_PASS permits an L2 proposal, not an Alpha claim. L2_PASS applies only to its preregistered scope; L2_FAIL / NO_STRATEGY_CHANGE closes the tested hypothesis. Holdout, new trials, Stage 2B, registry promotion, and production activation each require their own Owner decision.
+RESEARCH_REGISTRY governs strategy eligibility. Preserve preregistration, blind boundaries, negative results, and immutable trial accounting. DEV supports triage, not independent Alpha proof. Confirmation applies only to its preregistered claim; a failed verification closes the tested identity. Holdout, new trials, Stage 2B, registry promotion, and production activation each require their own Owner decision.
 
 Apply R4.3/R5 from MODEL_AND_RESOURCE_ROUTING. Stagger launches, balance workloads across accounts, and verify cache claims with provider telemetry.
 

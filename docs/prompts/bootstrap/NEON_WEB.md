@@ -22,7 +22,7 @@ Read:
 
 Read PROJECT_STATE, DECISION_LOG, architecture and archive material selectively. Canonical evidence controls over CURRENT_CONTEXT.
 
-**2.0 lane entry:** Read `docs/architecture/INFRA20_CONTRACTS.md` for the assigned WP and `docs/project/PRODUCT_ROADMAP.md` for product intent. Distinguish the deployed Feishu/Hermes fallback from the planned Core/API/Terminal split. Review API/SSE, SQLite ownership and push receipt stages at the interface boundary; provider ACK does not prove device receipt or human action. For AI and execution keep advice/preview separate from simulation; no live orders. For StrategyPluginV2 or L4 Shadow, use the locked Research 2.0 blueprint and require pinned feature parity evidence before any promotion proposal.
+**2.0 lane entry:** Read `docs/architecture/INFRA20_CONTRACTS.md` for the assigned WP and `docs/project/PRODUCT_ROADMAP.md` for product intent. Distinguish the deployed Feishu/Hermes fallback from the planned Core/API/Terminal split. Review API/SSE, SQLite ownership and push receipt stages at the interface boundary; provider ACK does not prove device receipt or human action. For AI and execution keep advice/preview separate from simulation; no live orders. For StrategyPluginV2 or L4 Shadow, use the Owner-ratified Research 2.1 blueprint and require pinned feature parity evidence before any promotion proposal.
 
 ## 3. Controller responsibilities
 

@@ -1,4 +1,4 @@
-> ARCHIVED HISTORICAL DOCUMENT — Superseded V1.2 blueprint summary and amendment index (`BLUEPRINT-QUANT-R20-V1.2-LOCKED`, SHA-256 `891ffa0d1834a0a4edd5c779cbec62aabf71d90d06c8a4c19fa8e67a00d8fcd9`). Consolidated into the single controlling [V1.3 FULL Blueprint](../../../project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md) (`BLUEPRINT-QUANT-R20-V1.3-FULL`). Retained for historical provenance only; not current specification, policy, or execution authority.
+> ARCHIVED HISTORICAL DOCUMENT — Superseded V1.2 blueprint summary and amendment index (`BLUEPRINT-QUANT-R20-V1.2-LOCKED`, SHA-256 `891ffa0d1834a0a4edd5c779cbec62aabf71d90d06c8a4c19fa8e67a00d8fcd9`). Consolidated into the single controlling [V1.3 FULL Blueprint](https://github.com/EXASHXE/btc-quant-agent-public/blob/f5f79dfd984e88fb3035360c9da31e4480639e02/docs/project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md) (`BLUEPRINT-QUANT-R20-V1.3-FULL`). Retained for historical provenance only; not current specification, policy, or execution authority.
 
 # QUANT Strategy Research 2.0 — Locked Master Blueprint (V1.2 — Spec-Drift Reconciled)
 
@@ -22,7 +22,7 @@
 - Research 2.0 code baseline: local `research/foundation` at `edd5f1ca6eea9e7bff9feecbfafa8ba9ad63a384` (Phase 0 `PKG-R20-PHASE0-V2-ADAPTER`, `QA-NEON-R20-PHASE0-V2-ADAPTER-20261212-R1` `ACCEPTED_OFFLINE`, locally fast-forwarded from slimmed base `ceb4b9d`).
 - Core engineering baseline: `main` / `origin/main` at `5488078ddfaaa797b5ff3a09b183bf1481be5041` (5 frozen B2 files unchanged from `f0e8e9e`).
 - Research 1.0 archive: immutable Git tag `archive/research-1.0-v1.5-final` and branch `archive/research-1.0` at `2c370ae`.
-- Companion Charter: [STRATEGY_RESEARCH_2_0_CHARTER](../../../project/STRATEGY_RESEARCH_2_0_CHARTER.md) (`CHARTER-QUANT-RESEARCH-2.0-FINAL`).
+- Companion Charter: [STRATEGY_RESEARCH_2_0_CHARTER](https://github.com/EXASHXE/btc-quant-agent-public/blob/f5f79dfd984e88fb3035360c9da31e4480639e02/docs/project/STRATEGY_RESEARCH_2_0_CHARTER.md) (`CHARTER-QUANT-RESEARCH-2.0-FINAL`).
 - Qualification authority: [RESEARCH_REGISTRY](../../../RESEARCH_REGISTRY.md) and machine-readable `configs/research_registry.json` (`v0.3.12`, `OPPORTUNITY_ONLY`, `0` qualified Direction engines).
 
 **Non-Negotiable Invariants:** `M_2.0 = 0` (`legacy_research_1_0_ref: M_global = 34 ARCHIVED_READ_ONLY`) | `HOLDOUT=LOCKED (>= 2026-05-01T00:00:00Z)` | `B2=FROZEN` | `S9=DEFAULT_OFF` | `F2-B=CLOSED` | `TRADE_MODE=DISABLED` | `TRADE_API_KEY=NOT_CONFIGURED` | `HYPEUSDT` excluded from L1–L3 | Zero Tier C feature dependency in qualifying F1–F6 strategies. Locking this document grants no data-bearing run, trial, L2/L3 exposure, or runtime integration authority.

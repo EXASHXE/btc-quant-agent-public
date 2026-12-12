@@ -44,3 +44,9 @@ Four historical repository-maintenance JSON files contain host-specific paths. T
 | BACKUP_PROOF.json | aaa0887899ead35eebddf984c42738c6bd90044f25a377b75ead74a7fed46067 |
 
 Archive link audit: relative references are validated across canonical active and historical archive Markdown. The exact pre-V2 snapshot retains original relative references and is SHA-256-verified rather than link-rebased. References to the four omitted raw audit copies point to their digest register. Historical external URLs are not live-verified.
+
+## Research 2.1 transition — 2026-12-13
+
+Exact prior active documentation (including V1.3 FULL, Charter, registry narrative and queue) remains available in immutable Git history at `f5f79dfd984e88fb3035360c9da31e4480639e02` and a sealed private snapshot. No old raw files were republished. Historical research records and intermediate task plans are no longer default context. The original sealed R2.1 source stays in private evidence; the active public blueprint is a sanitized English derivative with its source digest.
+
+Only retired-target hyperlinks in derived legacy editions were redirected to the exact prior Git commit; original bytes remain in the preserved snapshot. No sealed research evidence changed.

@@ -20,7 +20,7 @@ For every new conversation, read:
 
 Read PROJECT_STATE, DECISION_LOG, architecture and archive material selectively. Canonical evidence controls over CURRENT_CONTEXT.
 
-**2.0 lane entry:** Read `docs/architecture/INFRA20_CONTRACTS.md` for the assigned WP and `docs/project/PRODUCT_ROADMAP.md` for product intent. Distinguish the deployed Feishu/Hermes fallback from the planned Core/API/Terminal split. Review API/SSE, SQLite ownership and push receipt stages at the interface boundary; provider ACK does not prove device receipt or human action. For AI and execution keep advice/preview separate from simulation; no live orders. For StrategyPluginV2 or L4 Shadow, use the locked Research 2.0 blueprint and require pinned feature parity evidence before any promotion proposal.
+**2.0 lane entry:** Read `docs/architecture/INFRA20_CONTRACTS.md` for the assigned WP and `docs/project/PRODUCT_ROADMAP.md` for product intent. Distinguish the deployed Feishu/Hermes fallback from the planned Core/API/Terminal split. Review API/SSE, SQLite ownership and push receipt stages at the interface boundary; provider ACK does not prove device receipt or human action. For AI and execution keep advice/preview separate from simulation; no live orders. For StrategyPluginV2 or L4 Shadow, use the Owner-ratified Research 2.1 blueprint and require pinned feature parity evidence before any promotion proposal.
 
 ## 3. Controller responsibilities
 
@@ -43,7 +43,7 @@ Distinguish DIRECTLY_INSPECTED, REPRODUCED_OFFLINE, WORKER_REPORTED, SUPPLIED_QA
 
 ## 5. Research and routing
 
-RESEARCH_REGISTRY governs strategy eligibility. Preserve preregistration, blind boundaries, negative results, and immutable trial accounting. L1_PASS permits an L2 proposal, not an Alpha claim. L2_PASS applies only to its preregistered scope; L2_FAIL / NO_STRATEGY_CHANGE closes the tested hypothesis. Holdout, new trials, Stage 2B, registry promotion, and production activation each require their own Owner decision.
+RESEARCH_REGISTRY governs strategy eligibility. Preserve preregistration, blind boundaries, negative results, and immutable trial accounting. DEV supports triage, not independent Alpha proof. Confirmation applies only to its preregistered claim; a failed verification closes the tested identity. Holdout, new trials, Stage 2B, registry promotion, and production activation each require their own Owner decision.
 
 Apply R4.3/R5 from MODEL_AND_RESOURCE_ROUTING. Stagger launches, balance workloads across accounts, and verify cache claims with provider telemetry.
 

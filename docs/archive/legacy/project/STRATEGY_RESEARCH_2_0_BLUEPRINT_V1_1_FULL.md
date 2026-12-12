@@ -1,4 +1,4 @@
-> ARCHIVED HISTORICAL DOCUMENT — Lossless verbatim archive of Astra V1.1 (`BLUEPRINT-QUANT-R20-A00-ASTRA63-V1.1`, raw T3 SHA-256 `1ba276bff0c2602232259f66aa230a4a62c01dfb2ad9f352e9254c20ef7d5fe2`). Consolidated into the single controlling [V1.3 FULL Blueprint](../../../project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md) (`BLUEPRINT-QUANT-R20-V1.3-FULL`). Retained for immutable provenance and diff traceability only; not current specification, policy, or execution authority.
+> ARCHIVED HISTORICAL DOCUMENT — Lossless verbatim archive of Astra V1.1 (`BLUEPRINT-QUANT-R20-A00-ASTRA63-V1.1`, raw T3 SHA-256 `1ba276bff0c2602232259f66aa230a4a62c01dfb2ad9f352e9254c20ef7d5fe2`). Consolidated into the single controlling [V1.3 FULL Blueprint](https://github.com/EXASHXE/btc-quant-agent-public/blob/f5f79dfd984e88fb3035360c9da31e4480639e02/docs/project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md) (`BLUEPRINT-QUANT-R20-V1.3-FULL`). Retained for immutable provenance and diff traceability only; not current specification, policy, or execution authority.
 
 <!--
 ARCHIVE PROVENANCE: Lossless verbatim text of Astra V1.1 (BLUEPRINT-QUANT-R20-A00-ASTRA63-V1.1).
@@ -46,7 +46,7 @@ The primary research objective remains discovering sustained net-of-cost Alpha. 
 
 ### 1.2 Evidence and authority
 
-The design follows the [finalized Charter](../../../project/STRATEGY_RESEARCH_2_0_CHARTER.md), [Research Registry](../../../RESEARCH_REGISTRY.md), [current project evidence](../../../project/PROJECT_STATE.md) and the Owner's V1.1 revision instructions.
+The design follows the [finalized Charter](https://github.com/EXASHXE/btc-quant-agent-public/blob/f5f79dfd984e88fb3035360c9da31e4480639e02/docs/project/STRATEGY_RESEARCH_2_0_CHARTER.md), [Research Registry](../../../RESEARCH_REGISTRY.md), [current project evidence](../../../project/PROJECT_STATE.md) and the Owner's V1.1 revision instructions.
 
 | Evidence | Disposition |
 |---|---|

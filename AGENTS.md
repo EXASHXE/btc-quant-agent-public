@@ -7,7 +7,7 @@ QUANT is a personal, local, noncommercial quantitative decision-support project.
 1. Read docs/INDEX.md, docs/project/CURRENT_CONTEXT.md, and docs/project/ACTIVE_QUEUE.md.
 2. Read the role bootstrap for your assigned role.
 3. Read only the governance contract needed for the task: AUTHORITY_AND_BOUNDARIES for permissions or state changes; MODEL_AND_RESOURCE_ROUTING for T3 dispatch, model selection, parallelism, or resource admission; ROLE_AND_DELIVERABLE_CONTRACT for planning, QA, handoffs, or Owner-facing artifacts.
-4. For Infrastructure 2.0, start at `docs/architecture/INFRA20_CONTRACTS.md`; for Research 2.0, start at `docs/project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md` and read the relevant charter or registry section. Read PRODUCT_ROADMAP for product decisions. Follow the lane links in INDEX rather than loading both lanes by default.
+4. For Infrastructure 2.0, start at `docs/architecture/INFRA20_CONTRACTS.md`; for Research 2.1, start at `docs/project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md` and read only the relevant registry section. Read PRODUCT_ROADMAP for product decisions. Follow the lane links in INDEX rather than loading both lanes by default.
 5. Do not load PROJECT_STATE, DECISION_LOG, full architecture sets, or the archive by default. Open them when a claim, evidence lineage, or task needs detail.
 
 ## Authority and execution

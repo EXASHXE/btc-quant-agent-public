@@ -1,4 +1,4 @@
-> ARCHIVED HISTORICAL DOCUMENT — Lossless verbatim archive of Astra V1.0 (`BLUEPRINT-QUANT-R20-A00-ASTRA63-V1`). Superseded by [V1.1 Full](STRATEGY_RESEARCH_2_0_BLUEPRINT_V1_1_FULL.md) and consolidated into the single controlling [V1.3 FULL Blueprint](../../../project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md). Retained for provenance and diff traceability only; not current policy, status, or execution authorization.
+> ARCHIVED HISTORICAL DOCUMENT — Lossless verbatim archive of Astra V1.0 (`BLUEPRINT-QUANT-R20-A00-ASTRA63-V1`). Superseded by [V1.1 Full](STRATEGY_RESEARCH_2_0_BLUEPRINT_V1_1_FULL.md) and consolidated into the single controlling [V1.3 FULL Blueprint](https://github.com/EXASHXE/btc-quant-agent-public/blob/f5f79dfd984e88fb3035360c9da31e4480639e02/docs/project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md). Retained for provenance and diff traceability only; not current policy, status, or execution authorization.
 
 <!--
 ARCHIVE PROVENANCE: Lossless verbatim text of Astra V1.0 (BLUEPRINT-QUANT-R20-A00-ASTRA63-V1).
@@ -50,7 +50,7 @@ The following sources govern this blueprint.
 
 | Evidence | Inspection disposition |
 |---|---|
-| [Final Research 2.0 Charter](../../../project/STRATEGY_RESEARCH_2_0_CHARTER.md) | `DIRECTLY_INSPECTED` — controlling methodology and locked invariants |
+| [Final Research 2.0 Charter](https://github.com/EXASHXE/btc-quant-agent-public/blob/f5f79dfd984e88fb3035360c9da31e4480639e02/docs/project/STRATEGY_RESEARCH_2_0_CHARTER.md) | `DIRECTLY_INSPECTED` — controlling methodology and locked invariants |
 | [Current context](../../../project/CURRENT_CONTEXT.md) and [active queue](../../../project/ACTIVE_QUEUE.md) | `DIRECTLY_INSPECTED` — current work admission and accepted baseline |
 | [Research Registry](../../../RESEARCH_REGISTRY.md) | `DIRECTLY_INSPECTED` — qualification policy and historical disposition |
 | [Authority](../../../governance/AUTHORITY_AND_BOUNDARIES.md), [deliverables](../../../governance/ROLE_AND_DELIVERABLE_CONTRACT.md), [resource routing](../../../governance/MODEL_AND_RESOURCE_ROUTING.md) | `DIRECTLY_INSPECTED` — governance and execution boundaries |
