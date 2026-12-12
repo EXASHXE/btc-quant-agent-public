@@ -18,6 +18,7 @@ FUNDING_WIDTH = 8 * HOUR
 FUNDING_GRACE = MINUTE
 FRAMES = {"1d": DAY, "4h": 4 * HOUR, "1h": HOUR, "15m": 15 * MINUTE, "5m": 5 * MINUTE}
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
+RESEARCH_SYMBOLS = (*SYMBOLS, "LINKUSDT")
 CONTEXT = Context(prec=40, rounding=ROUND_HALF_EVEN)
 DECIMAL_TEXT = re.compile(r"[+-]?[0-9]{1,40}(?:\.[0-9]{1,40})?\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")

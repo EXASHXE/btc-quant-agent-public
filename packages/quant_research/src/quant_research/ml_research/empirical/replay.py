@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 
-from ..._common import DAY, D, ResearchError
-from ...records import LookaheadError
+from ..._common import DAY, HOUR, D, ResearchError, exact
+from ...causal import atr_series, round_grid
+from ...records import Kline, LookaheadError
 from .contracts import (
     CANONICAL_TICK_SIZES,
     EXEC_FRAME_MS,
@@ -29,6 +31,10 @@ from .contracts import (
     ExecutionScenarioSpec,
 )
 
+if TYPE_CHECKING:
+    from ...v2.contracts import ExitSpec
+
+UNIT_RISK = D(1)
 SYNTHETIC_EVENT_ID_PREFIX: str = "SYNTH:"
 
 
@@ -66,6 +72,20 @@ class FundingCashflowEvent:
     mark_source: str  # "DATA03_R2_MARK_KLINES" | "LAST_CLOSED_5M_PROXY"
     raw_cashflow_r: float
     applied_cashflow_r: float
+    remaining_qty: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class FillEvent:
+    """Quantity changes in position units (positive entry, negative reduction)."""
+
+    timestamp: int
+    qty_delta: float
+    raw_px: float
+    fill_px: float
+    fee: float
+    reason: str
+    before_settlement: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +121,9 @@ class ReplayedTradeOutcome:
     funding_events: tuple[FundingCashflowEvent, ...]
     mark_kline_funding_count: int
     proxy_5m_funding_count: int
+    fills: tuple[FillEvent, ...] = ()
+    strategy_id: str = ""
+    disposition: str = "EXECUTED"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -150,6 +173,25 @@ class IndexedMarketSeries:
     mark_close_px: np.ndarray
     funding_time_ms: np.ndarray
     funding_rate: np.ndarray
+    daily_marks: dict[int, float] = field(init=False, repr=False)
+
+    def __post_init__(self):
+        # Index once at ingestion. A close at midnight belongs to the preceding day.
+        self.daily_marks = {}
+        latest = {}
+        for times, prices in (
+            (self.close_ms, self.close_px),
+            (self.mark_close_ms, self.mark_close_px),
+        ):
+            if not len(times):
+                continue
+            days = (times - 1) // DAY * DAY
+            ends = np.flatnonzero(np.r_[days[1:] != days[:-1], True])
+            for i in ends:
+                day = int(days[i])
+                if times[i] >= latest.get(day, -1) and math.isfinite(prices[i]):
+                    self.daily_marks[day] = float(prices[i])
+                    latest[day] = times[i]
 
     @classmethod
     def from_dataframes(
@@ -186,6 +228,11 @@ class IndexedMarketSeries:
         if mark_klines_5m is not None and not mark_klines_5m.empty:
             m = mark_klines_5m.sort_values("close_ms", kind="mergesort").reset_index(drop=True)
             mc_ms = m["close_ms"].to_numpy(dtype="int64", copy=False)
+            if "available_ms" in m and (
+                (m.available_ms >= holdout_cutoff_ms).any()
+                or not m.available_ms.eq(m.close_ms).all()
+            ):
+                raise ResearchError("Mark availability invalid or reaches holdout")
             if (mc_ms >= holdout_cutoff_ms).any():
                 raise ResearchError(f"{symbol} mark_klines cross sealed holdout boundary")
             mc_px = pd.to_numeric(m["close"], errors="coerce").to_numpy(dtype="float64", copy=True)
@@ -198,6 +245,10 @@ class IndexedMarketSeries:
             r_col = "funding_rate" if "funding_rate" in funding_df.columns else "rate"
             f = funding_df.sort_values(t_col, kind="mergesort").reset_index(drop=True)
             f_ms = f[t_col].to_numpy(dtype="int64", copy=False)
+            if "available_ms" in f and (
+                (f.available_ms >= holdout_cutoff_ms).any() or not f.available_ms.eq(f[t_col]).all()
+            ):
+                raise ResearchError("Funding availability invalid or reaches holdout")
             if (f_ms >= holdout_cutoff_ms).any():
                 raise ResearchError(f"{symbol} funding crosses sealed holdout boundary")
             f_rate = pd.to_numeric(f[r_col], errors="coerce").to_numpy(dtype="float64", copy=True)
@@ -333,10 +384,10 @@ def _compute_funding_events(
     entry_open_ms: int,
     exit_time_ms: int,
     direction: int,
-    qty_per_1r: float,
+    fills: Sequence[FillEvent],
     funding_mode: str,
 ) -> tuple[tuple[FundingCashflowEvent, ...], float, int, int]:
-    """Accrue chronological funding settlements strictly in (entry_open_ms, exit_time_ms]."""
+    """Merge settlements with fills. Gaps at the next open and time exits follow settlement."""
     if len(series.funding_time_ms) == 0 or exit_time_ms <= entry_open_ms:
         return (), 0.0, 0, 0
     lo = int(np.searchsorted(series.funding_time_ms, entry_open_ms, side="right"))
@@ -345,20 +396,31 @@ def _compute_funding_events(
         return (), 0.0, 0, 0
 
     events: list[FundingCashflowEvent] = []
-    total_r = 0.0
     mark_cnt = 0
     proxy_cnt = 0
+    next_exit = 1
+    remaining = fills[0].qty_delta
     for idx in range(lo, hi):
         ft_ms = int(series.funding_time_ms[idx])
+        while next_exit < len(fills):
+            event = fills[next_exit]
+            if event.timestamp > ft_ms or (
+                event.timestamp == ft_ms and not event.before_settlement
+            ):
+                break
+            remaining += event.qty_delta
+            next_exit += 1
+        if next_exit == len(fills):
+            break
         rate = float(series.funding_rate[idx])
         if not math.isfinite(rate):
-            continue
+            raise ResearchError("Missing settlement rate")
         mark_px, src = series.lookup_mark_price(ft_ms)
         if src == "DATA03_R2_MARK_KLINES":
             mark_cnt += 1
         else:
             proxy_cnt += 1
-        raw_cf_r = -float(direction) * rate * mark_px * qty_per_1r
+        raw_cf_r = -float(direction) * rate * mark_px * remaining
         if funding_mode == "SIGNED_1X":
             applied = raw_cf_r
         elif funding_mode == "ADVERSE_ONLY_1X":
@@ -367,7 +429,6 @@ def _compute_funding_events(
             applied = 1.5 * min(0.0, raw_cf_r)
         else:
             raise ResearchError(f"Unsupported funding_mode: {funding_mode!r}")
-        total_r += applied
         events.append(
             FundingCashflowEvent(
                 funding_time_ms=ft_ms,
@@ -376,17 +437,87 @@ def _compute_funding_events(
                 mark_source=src,
                 raw_cashflow_r=raw_cf_r,
                 applied_cashflow_r=applied,
+                remaining_qty=remaining,
             )
         )
-    return tuple(events), total_r, mark_cnt, proxy_cnt
+    return tuple(events), math.fsum(e.applied_cashflow_r for e in events), mark_cnt, proxy_cnt
 
 
+def account_fills(
+    *,
+    series,
+    scenario,
+    event_id,
+    strategy_id,
+    direction,
+    decision_ms,
+    actionable_ms,
+    exit_id,
+    stop,
+    target,
+    stop_dist_pct,
+    distance,
+    fills,
+    ambiguous,
+    bars_held,
+):
+    """Rebase modeled or native simulator fills on the same R and settlement rules."""
+    opened, terminal = fills[0], fills[-1]
+    funding, funding_r, marks, proxies = _compute_funding_events(
+        series,
+        entry_open_ms=opened.timestamp,
+        exit_time_ms=terminal.timestamp,
+        direction=direction,
+        fills=fills,
+        funding_mode=scenario.funding_mode,
+    )
+    gross = math.fsum(-f.qty_delta * direction * (f.fill_px - opened.fill_px) for f in fills[1:])
+    fees = math.fsum(f.fee for f in fills[1:])
+    return ReplayedTradeOutcome(
+        event_id=event_id,
+        strategy_id=strategy_id,
+        symbol=series.symbol,
+        side="LONG" if direction == 1 else "SHORT",
+        direction=direction,
+        decision_ms=decision_ms,
+        actionable_ms=actionable_ms,
+        entry_open_ms=opened.timestamp,
+        exit_time_ms=terminal.timestamp,
+        exit_contract_id=exit_id,
+        scenario_id=scenario.scenario_id,
+        entry_open_price=opened.raw_px,
+        entry_fill_price=opened.fill_px,
+        hard_stop_price=stop,
+        take_profit_price=target,
+        stop_dist_pct=stop_dist_pct,
+        risk_1r_price_dist=distance,
+        exit_raw_price=terminal.raw_px,
+        exit_fill_price=terminal.fill_px,
+        exit_reason=terminal.reason,
+        ambiguous_intrabar_tie=ambiguous,
+        bars_held_5m=bars_held,
+        gross_r=gross,
+        entry_fee_r=opened.fee,
+        exit_fee_r=fees,
+        funding_r=funding_r,
+        net_r=math.fsum((gross, -opened.fee, -fees, funding_r)),
+        funding_events=funding,
+        mark_kline_funding_count=marks,
+        proxy_5m_funding_count=proxies,
+        fills=tuple(fills),
+    )
+
+
+@exact
 def replay_candidate_event(
     event_row: Mapping[str, Any],
     series: IndexedMarketSeries | SyntheticMarketSeries,
     *,
     scenario: ExecutionScenarioSpec | str = "S1_BASE",
     exit_contract_id: str = PRIMARY_EXIT_ID,
+    exit_spec: ExitSpec | None = None,
+    risk_weight: Decimal = UNIT_RISK,
+    hourly: Sequence[Kline] = (),
     holdout_cutoff_ms: int = HOLDOUT_CUTOFF_MS,
 ) -> ReplayedTradeOutcome:
     """Replay one candidate using in-memory execution bars, marks, and funding."""
@@ -402,7 +533,6 @@ def replay_candidate_event(
     direction = int(event_row["direction"])
     if direction not in (-1, 1):
         raise ResearchError(f"Invalid direction {direction!r}")
-    side = "LONG" if direction == 1 else "SHORT"
     decision_ms = int(event_row["decision_ms"])
     actionable_ms = int(event_row["actionable_ms"])
     base_entry_ms = int(event_row["next_eligible_5m_open_ms"])
@@ -421,6 +551,9 @@ def replay_candidate_event(
         if exit_contract_id == SECONDARY_EXIT_ID
         else -1
     )
+    if exit_spec is not None:
+        exit_contract_id = exit_spec.exit_id
+        max_bars = exit_spec.max_hold_ms // EXEC_FRAME_MS
     if max_bars <= 0:
         raise ResearchError(f"Unsupported exit_contract_id: {exit_contract_id!r}")
 
@@ -443,252 +576,158 @@ def replay_candidate_event(
     if (series.close_ms[start_idx:end_idx] > horizon_end_ms).any():
         raise LookaheadError(f"{symbol} replay bars close after the candidate horizon")
 
-    atr_pct = float(event_row["atr_pct_14"])
-    if not math.isfinite(atr_pct) or atr_pct <= 0.0:
-        raise ResearchError(f"Non-finite or non-positive atr_pct_14={atr_pct!r}")
-
-    entry_open_px = float(series.open_px[start_idx])
-    stop_dist_pct = max(float(RISK_ATR_MULT) * atr_pct, float(RISK_FLOOR_PCT))
-    raw_stop = entry_open_px * (1.0 - direction * stop_dist_pct)
-    raw_tp = entry_open_px * (1.0 + direction * float(EXIT_A_TAKE_PROFIT_R) * stop_dist_pct)
-
-    hard_stop_px = round_tick_adverse_stop(raw_stop, tick, direction)
-    take_profit_px = round_tick_conservative_tp(raw_tp, tick, direction)
-    risk_1r_dist = abs(entry_open_px - hard_stop_px)
-    if risk_1r_dist <= 0.0:
-        raise ResearchError(f"Degenerate zero 1R price distance on {event_row['event_id']}")
-    qty_per_1r = 1.0 / risk_1r_dist
-
-    slip_frac = sc.slip_side_bps / 10_000.0
-    fee_frac = sc.fee_side_bps / 10_000.0
-    entry_fill_px = entry_open_px * (1.0 + direction * slip_frac)
-
-    # Walk 5m bars up to max_bars (capped at horizon_end_ms)
-    exit_raw_px: float | None = None
-    exit_time_ms: int | None = None
-    exit_reason = ""
-    ambiguous = False
-    bars_held = 0
-
-    if exit_contract_id == PRIMARY_EXIT_ID:
-        for offset, idx in enumerate(range(start_idx, end_idx)):
-            bars_held = offset + 1
-            b_open = float(series.open_px[idx])
-            b_high = float(series.high_px[idx])
-            b_low = float(series.low_px[idx])
-            b_close = float(series.close_px[idx])
-            b_close_ms = int(series.close_ms[idx])
-
-            # 1. Opening adverse gap-through stop takes immediate precedence.
-            gap_stop = (direction == 1 and b_open <= hard_stop_px) or (
-                direction == -1 and b_open >= hard_stop_px
+    atr = D(str(event_row["atr_pct_14"]))
+    if not atr.is_finite() or atr < 0 or (not exit_spec and not atr) or risk_weight <= 0:
+        raise ResearchError("Invalid ATR or risk weight")
+    entry = D(str(series.open_px[start_idx]))
+    pct = max(RISK_ATR_MULT * atr, RISK_FLOOR_PCT)
+    raw_stop = entry * (1 - direction * pct)
+    legacy_staged = exit_spec is None and exit_contract_id == SECONDARY_EXIT_ID
+    if exit_spec:
+        if entry <= 0 or entry % tick:
+            raise ResearchError("Invalid entry tick geometry")
+        stop = round_grid(raw_stop, tick, up=direction < 0)
+        distance = abs(entry - stop)
+        targets = [
+            (
+                t.label,
+                round_grid(entry + direction * distance * t.r_multiple, tick, up=direction > 0),
+                t.fraction,
             )
-            if gap_stop:
-                exit_raw_px = b_open  # ADVERSE_OPEN_OR_STOP
-                exit_time_ms = int(series.open_ms[idx]) if offset > 0 else b_close_ms
-                exit_reason = "HARD_STOP_GAP"
-                break
-
-            stop_hit = (direction == 1 and b_low <= hard_stop_px) or (
-                direction == -1 and b_high >= hard_stop_px
-            )
-            tp_hit = (direction == 1 and b_high >= take_profit_px) or (
-                direction == -1 and b_low <= take_profit_px
-            )
-
-            # 2. Intrabar simultaneous touch -> STOP_BEFORE_ORDERED_TARGETS (marked ambiguous)
-            if stop_hit and tp_hit:
-                exit_raw_px = hard_stop_px
-                exit_time_ms = b_close_ms
-                exit_reason = "HARD_STOP_TIE_AMBIGUOUS"
-                ambiguous = True
-                break
-            if stop_hit:
-                exit_raw_px = hard_stop_px
-                exit_time_ms = b_close_ms
-                exit_reason = "HARD_STOP"
-                break
-            if tp_hit:
-                exit_raw_px = take_profit_px
-                exit_time_ms = b_close_ms
-                exit_reason = "TAKE_PROFIT_2R"
-                break
-
-            # 3. Terminal bar check (HARD_STOP_BEFORE_TIME_EXIT already handled above)
-            if idx + 1 == end_idx:
-                exit_raw_px = b_close
-                exit_time_ms = b_close_ms
-                exit_reason = "TIME_EXIT_24H"
-                break
+            for t in exit_spec.targets
+        ]
     else:
-        # Diagnostic EXIT_B_STAGED_TRAIL_48H: 50% TP1 at +1.5R + breakeven + 1.0R trail up to 48h
-        tp1_px = round_tick_conservative_tp(
-            entry_open_px * (1.0 + direction * 1.5 * stop_dist_pct), tick, direction
+        # Retain archived rounding and raw-distance target anchors for legacy callers.
+        stop = D(str(round_tick_adverse_stop(float(raw_stop), tick, direction)))
+        distance = abs(entry - stop)
+        multiple = D("1.5") if legacy_staged else EXIT_A_TAKE_PROFIT_R
+        price = round_tick_conservative_tp(
+            float(entry * (1 + direction * multiple * pct)), tick, direction
         )
-        tp1_taken = False
-        active_stop = hard_stop_px
-        best_fav = entry_open_px
-        realized_part_r = 0.0
-        rem_weight = 1.0
-
-        for offset, idx in enumerate(range(start_idx, end_idx)):
-            bars_held = offset + 1
-            b_open = float(series.open_px[idx])
-            b_high = float(series.high_px[idx])
-            b_low = float(series.low_px[idx])
-            b_close = float(series.close_px[idx])
-            b_close_ms = int(series.close_ms[idx])
-
-            gap_stop = (direction == 1 and b_open <= active_stop) or (
-                direction == -1 and b_open >= active_stop
+        targets = [
+            (
+                "TP1" if legacy_staged else "TAKE_PROFIT_2R",
+                D(str(price)),
+                D("0.5") if legacy_staged else D(1),
             )
-            if gap_stop:
-                exit_raw_px = b_open
-                exit_time_ms = int(series.open_ms[idx]) if offset > 0 else b_close_ms
-                exit_reason = "EXIT_B_TRAIL_STOP_GAP" if tp1_taken else "EXIT_B_HARD_STOP_GAP"
+        ]
+    if stop <= 0 or distance <= 0 or any(price <= 0 for _, price, _ in targets):
+        raise ResearchError("Invalid stop or target geometry")
+    quantity = risk_weight / distance
+    slip = D(str(sc.slip_side_bps)) / 10000
+    fee = D(str(sc.fee_side_bps)) / 10000
+    entry_fill = entry * (1 + direction * slip)
+    fills = [
+        FillEvent(
+            entry_open_ms,
+            float(quantity),
+            float(entry),
+            float(entry_fill),
+            float(entry_fill * quantity * fee),
+            "ENTRY",
+        )
+    ]
+    remaining = quantity
+
+    def close(when, raw, qty, reason, *, before=True):
+        nonlocal remaining
+        price = raw * (1 - direction * slip)
+        fills.append(
+            FillEvent(
+                when,
+                -float(qty),
+                float(raw),
+                float(price),
+                float(price * qty * fee),
+                reason,
+                before,
+            )
+        )
+        remaining -= qty
+
+    active, reason = stop, "HARD_STOP"
+    best = direction * entry
+    taken = set()
+    ambiguous = False
+    for idx in range(start_idx, end_idx):
+        offset = idx - start_idx
+        now = int(series.close_ms[idx])
+        opened = int(series.open_ms[idx])
+        if opened != entry_open_ms + offset * EXEC_FRAME_MS or now != opened + EXEC_FRAME_MS:
+            raise ResearchError("Missing or irregular execution bar")
+        op = D(str(series.open_px[idx]))
+        high, low = D(str(series.high_px[idx])), D(str(series.low_px[idx]))
+        favorable, adverse = (high, low) if direction > 0 else (low, high)
+        prefix = "EXIT_B_" if legacy_staged else ""
+        if direction * (op - active) <= 0:
+            close(opened, op, remaining, prefix + reason + "_GAP", before=False)
+            break
+        pending = targets[len(taken) :]
+        if direction * (adverse - active) <= 0:
+            ambiguous = bool(pending and direction * (favorable - pending[0][1]) >= 0)
+            if ambiguous and not exit_spec:
+                reason = "STOP_TIE_AMBIGUOUS" if legacy_staged else "HARD_STOP_TIE_AMBIGUOUS"
+            close(now, active, remaining, prefix + reason)
+            break
+        for label, price, fraction in pending:
+            if direction * (favorable - price) < 0:
                 break
-
-            stop_hit = (direction == 1 and b_low <= active_stop) or (
-                direction == -1 and b_high >= active_stop
+            last = (
+                label == targets[-1][0]
+                and not legacy_staged
+                and (not exit_spec or not exit_spec.residual_fraction)
             )
-            tp1_hit = (not tp1_taken) and (
-                (direction == 1 and b_high >= tp1_px) or (direction == -1 and b_low <= tp1_px)
+            close(now, price, remaining if last else quantity * fraction, label)
+            taken.add(label)
+        if not remaining:
+            break
+        # All changes below become visible on the next bar only.
+        best = max(best, direction * favorable)
+        if legacy_staged and taken:
+            active, reason = direction * max(direction * entry, best - distance), "TRAIL_STOP"
+        if exit_spec:
+            if exit_spec.breakeven_after in taken and direction * (entry_fill - active) > 0:
+                active, reason = entry_fill, "BREAKEVEN_STOP"
+            rule = exit_spec.trail
+            if rule and rule.activate_after in taken and now % HOUR == 0:
+                end = bisect_right(hourly, now, key=lambda row: row.available_ms)
+                history = hourly[max(0, end - rule.lookback) : end]
+                if len(history) != rule.lookback or any(
+                    row.close_ms != now - i * HOUR or row.symbol != symbol or row.frame != "1h"
+                    for i, row in enumerate(reversed(history))
+                ):
+                    raise ResearchError("Missing hourly trail warmup")
+                level = direction * (best - rule.multiplier * atr_series(history, rule.period)[-1])
+                trail = round_grid(level, tick, up=direction < 0)
+                if direction * (trail - active) > 0:
+                    active, reason = trail, "TRAILING_STOP"
+        if now == horizon_end_ms:
+            label = (
+                "TIME_EXIT"
+                if exit_spec
+                else ("EXIT_B_TIME_48H" if legacy_staged else "TIME_EXIT_24H")
             )
-            if stop_hit and tp1_hit:
-                exit_raw_px = active_stop
-                exit_time_ms = b_close_ms
-                exit_reason = "EXIT_B_STOP_TIE_AMBIGUOUS"
-                ambiguous = True
-                break
-            if stop_hit:
-                exit_raw_px = active_stop
-                exit_time_ms = b_close_ms
-                exit_reason = "EXIT_B_TRAIL_STOP" if tp1_taken else "EXIT_B_HARD_STOP"
-                break
-            if tp1_hit:
-                tp1_taken = True
-                tp1_fill = tp1_px * (1.0 - direction * slip_frac)
-                realized_part_r += 0.5 * direction * (tp1_fill - entry_fill_px) * qty_per_1r
-                rem_weight = 0.5
-                best_fav = max(best_fav, b_high) if direction == 1 else min(best_fav, b_low)
-                active_stop = entry_open_px  # Move stop to breakeven after TP1
+            close(now, D(str(series.close_px[idx])), remaining, label, before=False)
+            break
+    else:
+        raise ResearchError("Missing final execution bar before time exit")
 
-            if tp1_taken:
-                best_fav = max(best_fav, b_high) if direction == 1 else min(best_fav, b_low)
-                trail_lvl = best_fav - direction * risk_1r_dist
-                active_stop = (
-                    max(active_stop, trail_lvl) if direction == 1 else min(active_stop, trail_lvl)
-                )
-
-            if idx + 1 == end_idx:
-                exit_raw_px = b_close
-                exit_time_ms = b_close_ms
-                exit_reason = "EXIT_B_TIME_48H"
-                break
-
-        if exit_raw_px is not None and exit_time_ms is not None:
-            rem_fill = exit_raw_px * (1.0 - direction * slip_frac)
-            gross_r = (
-                realized_part_r + rem_weight * direction * (rem_fill - entry_fill_px) * qty_per_1r
-            )
-            entry_fee_r = entry_fill_px * qty_per_1r * fee_frac
-            exit_fee_r = (
-                (
-                    (0.5 * tp1_px * (1.0 - direction * slip_frac) + 0.5 * rem_fill)
-                    if tp1_taken
-                    else rem_fill
-                )
-                * qty_per_1r
-                * fee_frac
-            )
-            fund_evts, funding_r, mk_cnt, px_cnt = _compute_funding_events(
-                series,
-                entry_open_ms=entry_open_ms,
-                exit_time_ms=exit_time_ms,
-                direction=direction,
-                qty_per_1r=qty_per_1r,
-                funding_mode=sc.funding_mode,
-            )
-            net_r = gross_r - entry_fee_r - exit_fee_r + funding_r
-            return ReplayedTradeOutcome(
-                event_id=str(event_row["event_id"]),
-                symbol=symbol,
-                side=side,
-                direction=direction,
-                decision_ms=decision_ms,
-                actionable_ms=actionable_ms,
-                entry_open_ms=entry_open_ms,
-                exit_time_ms=exit_time_ms,
-                exit_contract_id=exit_contract_id,
-                scenario_id=sc.scenario_id,
-                entry_open_price=entry_open_px,
-                entry_fill_price=entry_fill_px,
-                hard_stop_price=hard_stop_px,
-                take_profit_price=take_profit_px,
-                stop_dist_pct=stop_dist_pct,
-                risk_1r_price_dist=risk_1r_dist,
-                exit_raw_price=exit_raw_px,
-                exit_fill_price=rem_fill,
-                exit_reason=exit_reason,
-                ambiguous_intrabar_tie=ambiguous,
-                bars_held_5m=bars_held,
-                gross_r=gross_r,
-                entry_fee_r=entry_fee_r,
-                exit_fee_r=exit_fee_r,
-                funding_r=funding_r,
-                net_r=net_r,
-                funding_events=fund_evts,
-                mark_kline_funding_count=mk_cnt,
-                proxy_5m_funding_count=px_cnt,
-            )
-
-    if exit_raw_px is None or exit_time_ms is None:
-        raise ResearchError(f"Replay failed to resolve exit for {event_row['event_id']}")
-
-    exit_fill_px = exit_raw_px * (1.0 - direction * slip_frac)
-    gross_r = direction * (exit_fill_px - entry_fill_px) * qty_per_1r
-    entry_fee_r = entry_fill_px * qty_per_1r * fee_frac
-    exit_fee_r = exit_fill_px * qty_per_1r * fee_frac
-    fund_evts, funding_r, mk_cnt, px_cnt = _compute_funding_events(
-        series,
-        entry_open_ms=entry_open_ms,
-        exit_time_ms=exit_time_ms,
-        direction=direction,
-        qty_per_1r=qty_per_1r,
-        funding_mode=sc.funding_mode,
-    )
-    net_r = gross_r - entry_fee_r - exit_fee_r + funding_r
-
-    return ReplayedTradeOutcome(
+    return account_fills(
+        series=series,
+        scenario=sc,
         event_id=str(event_row["event_id"]),
-        symbol=symbol,
-        side=side,
+        strategy_id=event_row.get("strategy_id", ""),
         direction=direction,
         decision_ms=decision_ms,
         actionable_ms=actionable_ms,
-        entry_open_ms=entry_open_ms,
-        exit_time_ms=exit_time_ms,
-        exit_contract_id=exit_contract_id,
-        scenario_id=sc.scenario_id,
-        entry_open_price=entry_open_px,
-        entry_fill_price=entry_fill_px,
-        hard_stop_price=hard_stop_px,
-        take_profit_price=take_profit_px,
-        stop_dist_pct=stop_dist_pct,
-        risk_1r_price_dist=risk_1r_dist,
-        exit_raw_price=exit_raw_px,
-        exit_fill_price=exit_fill_px,
-        exit_reason=exit_reason,
-        ambiguous_intrabar_tie=ambiguous,
-        bars_held_5m=bars_held,
-        gross_r=gross_r,
-        entry_fee_r=entry_fee_r,
-        exit_fee_r=exit_fee_r,
-        funding_r=funding_r,
-        net_r=net_r,
-        funding_events=fund_evts,
-        mark_kline_funding_count=mk_cnt,
-        proxy_5m_funding_count=px_cnt,
+        exit_id=exit_contract_id,
+        stop=float(stop),
+        target=float(targets[0][1]),
+        stop_dist_pct=float(pct),
+        distance=float(distance),
+        fills=fills,
+        ambiguous=ambiguous,
+        bars_held=offset + 1,
     )
 
 
@@ -784,6 +823,7 @@ class DailyMtmPanel:
     sum_trade_net_r: float
     conservation_abs_diff: float
     conservation_passed: bool
+    active_exposure: tuple[bool, ...] = ()
 
 
 def build_daily_mtm_panel(
@@ -796,58 +836,87 @@ def build_daily_mtm_panel(
     holdout_cutoff_ms: int = HOLDOUT_CUTOFF_MS,
 ) -> DailyMtmPanel:
     """Build a pre-holdout UTC daily MTM panel and check trade P&L conservation."""
-    holdout_cutoff_ms = min(holdout_cutoff_ms, HOLDOUT_CUTOFF_MS)
-    if end_ms >= holdout_cutoff_ms or any(
-        trade.exit_time_ms >= holdout_cutoff_ms for trade in trades
-    ):
-        raise ResearchError("Daily MTM window or trade reaches or exceeds holdout")
-    if end_ms <= start_ms or (end_ms - start_ms) % DAY != 0:
-        raise ResearchError(
-            f"Daily MTM window [{start_ms}, {end_ms}) must be positive whole UTC days"
-        )
+    if holdout_cutoff_ms > HOLDOUT_CUTOFF_MS or end_ms > holdout_cutoff_ms:
+        raise ResearchError("Daily MTM window exceeds holdout")
+    if end_ms <= start_ms or start_ms % DAY or end_ms % DAY:
+        raise ResearchError("Daily MTM requires positive whole UTC days")
     n_days = (end_ms - start_ms) // DAY
-    day_starts = tuple(start_ms + d * DAY for d in range(n_days))
-    cum_eq = np.zeros(n_days, dtype="float64")
-    active_days = 0
-    open_at_close_days = 0
+    day_starts = tuple(range(start_ms, end_ms, DAY))
+    active = np.zeros(n_days + 1, dtype=np.int64)
+    overnight = np.zeros_like(active)
+    cash = np.zeros(n_days, dtype=np.longdouble)
+    # Per-symbol deltas for signed open quantity and its entry cost basis.
+    changes = {}
+    for tr in trades:
+        if (
+            not start_ms <= tr.entry_open_ms < tr.exit_time_ms < end_ms
+            or any(
+                not tr.entry_open_ms < f.funding_time_ms <= tr.exit_time_ms
+                for f in tr.funding_events
+            )
+            or any(not tr.entry_open_ms <= f.timestamp <= tr.exit_time_ms for f in tr.fills)
+        ):
+            raise ResearchError("Trade or settlement outside calendar or reaches holdout")
+        first = (tr.entry_open_ms - start_ms) // DAY
+        last = (tr.exit_time_ms - start_ms - 1) // DAY
+        active[first] += 1
+        active[last + 1] -= 1
+        cash[last] += tr.net_r
+        if first == last:
+            continue
+        overnight[first] += 1
+        overnight[last] -= 1
+        if tr.symbol not in changes:
+            changes[tr.symbol] = np.zeros((3, n_days), dtype=np.longdouble)
+        qty, basis, count = changes[tr.symbol]
+        count[first] += 1
+        count[last] -= 1
+        remaining = np.longdouble(tr.fills[0].qty_delta if tr.fills else 1 / tr.risk_1r_price_dist)
+        entry = np.longdouble(tr.entry_fill_price)
+        qty[first] += tr.direction * remaining
+        basis[first] += tr.direction * remaining * entry
 
-    for d_idx, d_start in enumerate(day_starts):
-        d_end = d_start + DAY
-        eq_val = 0.0
-        any_active = False
-        any_open_close = False
+        # Move previously booked components out of terminal net R into their own days.
+        cash[first] -= tr.entry_fee_r
+        cash[last] += tr.entry_fee_r
+        for fill in tr.fills[1:-1]:
+            day = (fill.timestamp - start_ms - 1) // DAY
+            if day < last:
+                delta = tr.direction * np.longdouble(fill.qty_delta)
+                qty[day] += delta
+                basis[day] += delta * entry
+                remaining += fill.qty_delta
+                realized = -delta * (fill.fill_px - entry) - fill.fee
+                cash[day] += realized
+                cash[last] -= realized
+        for flow in tr.funding_events:
+            day = (flow.funding_time_ms - start_ms - 1) // DAY
+            if day < last:
+                cash[day] += flow.applied_cashflow_r
+                cash[last] -= flow.applied_cashflow_r
+        qty[last] -= tr.direction * remaining
+        basis[last] -= tr.direction * remaining * entry
 
-        for tr in trades:
-            if tr.entry_open_ms < d_end and tr.exit_time_ms > d_start:
-                any_active = True
-            if tr.exit_time_ms <= d_end:
-                eq_val += tr.net_r
-            elif tr.entry_open_ms < d_end:
-                any_open_close = True
-                series = series_by_symbol[tr.symbol]
-                mark_px = series.lookup_close_at_or_before(d_end)
-                qty = 1.0 / tr.risk_1r_price_dist
-                unrl_r = tr.direction * (mark_px - tr.entry_fill_price) * qty
-                fund_so_far = sum(
-                    fe.applied_cashflow_r for fe in tr.funding_events if fe.funding_time_ms <= d_end
-                )
-                eq_val += unrl_r - tr.entry_fee_r + fund_so_far
-
-        cum_eq[d_idx] = eq_val
-        if any_active:
-            active_days += 1
-        if any_open_close:
-            open_at_close_days += 1
-
-    daily_r = np.empty(n_days, dtype="float64")
-    daily_r[0] = cum_eq[0]
-    if n_days > 1:
-        daily_r[1:] = np.diff(cum_eq)
-
-    sum_daily = float(np.sum(daily_r))
-    sum_trades = float(sum(tr.net_r for tr in trades))
+    unrealized = np.zeros_like(cash)
+    for symbol, deltas in changes.items():
+        marks = series_by_symbol[symbol].daily_marks
+        qty, basis, count = deltas.cumsum(axis=1)
+        for day in np.flatnonzero(count):
+            mark = marks.get(day_starts[day])
+            if mark is None:
+                raise ResearchError(f"Missing daily mark for {symbol} on {day_starts[day]}")
+            unrealized[day] += qty[day] * mark - basis[day]
+    exposure = active.cumsum()[:-1] > 0
+    active_days = int(exposure.sum())
+    open_at_close_days = int((overnight.cumsum() > 0).sum())
+    daily_r = (cash + np.diff(unrealized, prepend=np.longdouble(0))).astype(float)
+    cum_eq = daily_r.cumsum(dtype=np.longdouble).astype(float)
+    sum_daily = math.fsum(daily_r)
+    sum_trades = math.fsum(tr.net_r for tr in trades)
     abs_diff = abs(sum_daily - sum_trades)
-    nonzero_days = int(np.sum(np.abs(daily_r) > 0.0))
+    if not abs_diff < MTM_CONSERVATION_TOL:
+        raise ResearchError(f"Daily MTM conservation failed: {abs_diff}")
+    nonzero_days = int(np.count_nonzero(daily_r))
 
     return DailyMtmPanel(
         day_start_ms=day_starts,
@@ -860,6 +929,7 @@ def build_daily_mtm_panel(
         sum_trade_net_r=sum_trades,
         conservation_abs_diff=abs_diff,
         conservation_passed=abs_diff < conservation_tol,
+        active_exposure=tuple(map(bool, exposure)),
     )
 
 

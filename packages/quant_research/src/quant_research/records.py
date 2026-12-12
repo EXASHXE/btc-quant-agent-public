@@ -7,7 +7,7 @@ from types import MappingProxyType
 
 from ._common import (
     FRAMES,
-    SYMBOLS,
+    RESEARCH_SYMBOLS,
     ResearchError,
     decimal,
     timestamp,
@@ -24,7 +24,7 @@ class LookaheadError(ResearchError):
 
 
 def validate_symbol(symbol):
-    if symbol not in SYMBOLS:
+    if symbol not in RESEARCH_SYMBOLS:
         raise ResearchError("Unsupported USD-M symbol")
 
 
