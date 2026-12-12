@@ -26,6 +26,7 @@ CANONICAL = [
     "docs/governance/ROLE_AND_DELIVERABLE_CONTRACT.md",
     "docs/governance/MODEL_AND_RESOURCE_ROUTING.md",
     "docs/architecture/SYSTEM_OVERVIEW.md",
+    "docs/architecture/INFRA20_CONTRACTS.md",
     "docs/architecture/RUNTIME_DATA_CONSOLIDATION.md",
     "docs/architecture/HERMES_INTEGRATION.md",
     "docs/architecture/TRADE_EXECUTION_CONTRACT.md",

@@ -40,7 +40,7 @@ Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) 
 | Permissions | [AUTHORITY_AND_BOUNDARIES](governance/AUTHORITY_AND_BOUNDARIES.md) | Owner authority, API layers, hard boundaries |
 | Roles and artifacts | [ROLE_AND_DELIVERABLE_CONTRACT](governance/ROLE_AND_DELIVERABLE_CONTRACT.md) | Controller/Worker/QA, thread lifecycle, delivery and UI rules |
 | Routing and resources | [MODEL_AND_RESOURCE_ROUTING](governance/MODEL_AND_RESOURCE_ROUTING.md) | Codex/AGY routing, staggered dispatch, cache caveats, R5 |
-| Architecture | [System overview](architecture/SYSTEM_OVERVIEW.md), [Hermes](architecture/HERMES_INTEGRATION.md), [Strategy/Research](architecture/STRATEGY_RUNTIME_AND_RESEARCH.md), [Trade contract](architecture/TRADE_EXECUTION_CONTRACT.md) | Design and implementation contracts; not status or permission |
+| Architecture | [System overview](architecture/SYSTEM_OVERVIEW.md), [INFRA-2.0 contracts](architecture/INFRA20_CONTRACTS.md), [Hermes](architecture/HERMES_INTEGRATION.md), [Strategy/Research](architecture/STRATEGY_RUNTIME_AND_RESEARCH.md), [Trade contract](architecture/TRADE_EXECUTION_CONTRACT.md) | Design and implementation contracts; not status or permission |
 | Module inventory | [MODULE_CATALOG](project/MODULE_CATALOG.md) | Current four-package Core Base counts and boundaries |
 | Historical archive | [Archive index](archive/README.md) | Superseded v1.4/V2-migration/Hybrid-ML-V1/SCI-03 docs and snapshots; historical only |
 

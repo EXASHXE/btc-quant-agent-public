@@ -44,7 +44,7 @@ The Owner's product decision permits relevant non-private market data and saniti
 - WATCH and NO_SETUP cannot be promoted to EXECUTABLE by a model.
 - Feishu delivery, live provider calls, private account reads, service operations, and scheduled recurrence each require their applicable exact grant.
 - Templates, installed code, enabled timers, and prior successful operations do not create standing permission for a new state transition.
-- PWA/native application, second venue, richer intelligence, and deferred strategy promotion remain product-roadmap decisions, not implied work.
+- Second venue, richer intelligence, and deferred strategy promotion remain product-roadmap decisions, not implied work. Mobile-first Web -> Capacitor Android terminal, OS push, and pluggable AI Option C-lite are approved as the INFRA-2.0 engineering direction under Gate G0 ([INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md)), subject to per-phase task grants.
 
 ## 5. Research and Holdout boundaries
 
@@ -70,11 +70,18 @@ Every operational task binds the target service/version, host, state transition,
 - Public documentation must exclude credentials, grant contents, private account data, raw host logs, private T3 thread links, and host-specific absolute paths.
 - GitHub publication requires explicit Owner instruction, reviewed diff, secret/path scan, and a scoped branch/PR or commit plan. Never blind-push a dirty worktree.
 
-## 8. TRADE-01 implementation versus activation
+## 8. TRADE-01 / TRADE-02 implementation versus activation
 
-Offline TRADE-01A/B/C/INT implementation and qualification may be authorized and accepted while TRADE_MODE=DISABLED, TRADE_API_KEY=NOT_CONFIGURED, LIVE_TRADING=FALSE, and AUTONOMOUS_TRADING=FALSE. Such acceptance does not grant live trading, order submission, credential provisioning, or expanded Layer 2 access. Any future live activation remains a separate explicit Owner decision with its own authenticated action boundary.
+Offline `TRADE-01` and `TRADE-02` (controlled timeout-auto execution) implementation, fault-injection testing, and `SIMULATION` qualification may be authorized and accepted while `TRADE_MODE=DISABLED`, `TRADE_API_KEY=NOT_CONFIGURED`, `LIVE_TRADING=FALSE`, and `AUTONOMOUS_TRADING=FALSE`. Such acceptance does not grant live trading, order submission, credential provisioning, or expanded Layer 2 access. Any future live manual or scoped timeout-auto activation requires separate explicit Owner authorization, real Layer 2 account risk calibration, official venue-contract verification, and an independent authenticated confirmation/arming boundary (including a persistent server-side global Kill Switch and an explicit strategy allowlist).
 
-## 9. Proportionate governance
+## 9. INFRA-2.0 Application & Delivery Boundaries (`GATE_G0_OWNER_APPROVED`)
+
+- **Core vs Application Isolation:** `packages/{quant_runtime,quant_transport,quant_core}` remain pure-stdlib with zero third-party or `quant_research` imports. Standalone `apps/quant_api` and `apps/terminal` hold web/HTTP/SDK/frontend dependencies outside `packages/*/src`.
+- **Private Terminal Access:** `quant-api` binds strictly to `127.0.0.1` behind an authenticated private-network HTTPS proxy with an explicit CORS `Origin` allowlist (never `*`) and scoped Bearer tokens (`public_read`, `private_read`, `ai_advisory`, `sim_command`, `live_command_disabled`). High-risk execution commands require Step-Up verification bound to `(principal, intent_id, revision, plan_sha256, nonce, expiry)`.
+- **Sanitized OS Push:** Notification payloads (`ntfy` / Android OS push) carry opaque references and severity only — never account balances, raw PnL, credentials, or host paths. Missing delivery evidence never establishes human awareness for unattended execution.
+- **Pluggable AI Option C-Lite:** AI tools remain strictly read-only and draft-only (`draft_trade_plan` never submits orders or upgrades `WATCH`/`NO_SETUP` to `EXECUTABLE`). Journal text and retrieved memories are untrusted data; persistent memory updates require explicit Owner approval. Live AI provider activation remains separately gated.
+
+## 10. Proportionate governance
 
 QUANT is a personal, local, noncommercial project. Use package-level authorization for ordinary offline engineering within its exact scope; do not require per-file/per-command approval or repetitive re-audits. Bounded offline retries are permitted only when covered by the task contract. Do not invent gates or elevate cosmetic issues, irrelevant legacy warnings, or unrelated timing jitter to blockers.
 

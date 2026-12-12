@@ -1,6 +1,6 @@
 # QUANT — Owner Product Roadmap V2.1 (Current)
 
-**Effective baseline:** Owner decisions through 2026-12-11 (UTC+08). This document governs product design and priority, not task dispatch or live-operation permission. PROJECT_STATE and ACTIVE_QUEUE govern observed status and current work.
+**Effective baseline:** Owner decisions through 2026-12-12 (UTC+08), including Gate G0 approval of INFRA-2.0 ([INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md)). This document governs product design and priority, not task dispatch or live-operation permission. PROJECT_STATE and ACTIVE_QUEUE govern observed status and current work.
 
 ## 1. Owner product decisions
 
@@ -42,10 +42,11 @@ The Owner finalized [Strategy Research 2.0 Charter](STRATEGY_RESEARCH_2_0_CHARTE
 
 - PUBLIC_MARKET is bounded to exact approved public routes and budgets.
 - PRIVATE_USER_DATA is read-only, sanitized, and default-locked without its exact Owner grant.
-- TRADE remains disabled: no trade API key, order route, autonomous order placement, or live trading authority.
+- TRADE remains disabled: no trade API key, order route, autonomous order placement, or live trading authority. Offline `TRADE-02` simulation-only timeout automation design is approved under Gate G0 (`TRADE_MODE=DISABLED` release default); live activation and real-account calibration remain separate explicit Owner decisions.
 - Holdout remains locked; F2-B is closed; no further empirical trial or registry promotion without a separate exact Owner authorization.
 - Offline implementation acceptance, model design, deterministic delivery, live provider behavior, mobile rendering, economic qualification, deployment, and trade activation are separate states.
-- PWA/native app, richer intelligence, second venue, H4 promotion, and Stage 3 remain deferred until current product and scientific gates justify them.
+- **INFRA-2.0 Client & Architecture Transition (`GATE_G0_OWNER_APPROVED`):** Evolve from the legacy Feishu/Hermes bridge to a **3-package pure-stdlib Core Base** (`quant_runtime`, `quant_transport`, `quant_core`) paired with clean-slate `apps/quant_api` (private-network loopback REST/SSE gateway, OS push via self-hosted `ntfy`, pluggable AI Option C-lite, dedicated simulation execution worker) and `apps/terminal` (mobile-first Web -> **Capacitor Android** native APK), per [INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md). Legacy `packages/quant_agent_bridge/` remains frozen during transition and is retired/archived read-only (`archive/infra-1.0-feishu-final`) only after Owner-verified Android `ntfy` device qualification. No WeChat or permanent Feishu fallback is retained after cutover.
+- Second venue, richer macro intelligence, H4 promotion, and Stage 3 remain deferred until current product and scientific gates justify them.
 
 ## 6. Execution and change control
 

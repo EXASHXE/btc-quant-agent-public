@@ -124,4 +124,22 @@ Explicitly deferred from `TRADE-01`: autonomous AI trading, automatic strategy e
 
 ## v1.4 integration closure
 
-P1-B e0ed3b05 integrated and independently accepted offline; installed manifest and 167/167 Python payloads verified on 2026-12-05 UTC+08:00. TRADE_MODE=DISABLED. Prior offline component proposals are historical; retain frozen interfaces. Actual human-origin UX, simulation soak and live activation remain distinct decisions. CLIENT-02 card polish cb5da34 pending QA; do not infer new trading ability from display changes.
+P1-B e0ed3b05 integrated and independently accepted offline; installed manifest and 167/167 Python payloads verified on 2026-12-05 UTC+08:00. `TRADE_MODE=DISABLED`, `TRADE_API_KEY=NOT_CONFIGURED`, `LIVE_TRADING=FALSE`. `quant_transport/trade_transport.py` enforces a hard live-unavailable guard (`TRADE_LIVE_UNAVAILABLE`). Prior offline component proposals are historical; retain frozen interfaces. Actual human-origin UX, simulation soak and live activation remain distinct decisions.
+
+---
+
+## 8. INFRA-2.0 `TRADE-02` Extension — Controlled Timeout-Auto Execution (`PROPOSED_SIMULATION_ONLY / LIVE_DISABLED`)
+
+Approved at Gate G0 (`2026-12-12`, [INFRA20_CONTRACTS](INFRA20_CONTRACTS.md)) for **offline / `SIMULATION` engineering only** under `apps/quant_api/src/quant_api/execution/` and `quant_core/automation_policy.py` (preserving pure-stdlib `quant_core` and `quant_transport` while decoupling from legacy Feishu cards). Release default remains `TRADE_MODE=DISABLED`.
+
+1. **Mandatory `TRADE-01` Safety Fixes (`B09`, `B10`, `B12`):**
+   - `B09` (Partial-Fill Cancel/Expire Protection): Derive residual exposure from cumulative confirmed `executed_qty > 0` regardless of terminal `CANCELED` or `EXPIRED` entry status before deciding protection submission/reconciliation.
+   - `B10` (SL-First & Mandatory Stop): Submit and verify protective `SL` before `TP` legs; hard-reject plans missing a valid `SL` in automated mode.
+   - `B12` (Dedicated Automation Risk Policy): Implement `quant_core/automation_policy.py` separately from `CONSERVATIVE_PILOT` (`0.25–0.5%` / `1–2%`) and `STANDARD` (`2–4%` / `6–10%`) manual bounds.
+2. **Single Execution Owner & Concurrency (`B07`, `B08`, `QA-INFRA-F03`):**
+   - A dedicated `quant-execution-worker` daemon owns `execution/trade_execution.sqlite` (`DELETE` journal mode), `PENDING_USER_ACTION(ttl=T_wait)` deadlines, conditional revision claims (`BEGIN IMMEDIATE`, network I/O outside SQLite transactions), `PRE_AUTO_RECHECK`, and 60-second protected-limit TTL reconciliation.
+   - Any user tweak invalidates prior authorization and moves that revision to `MANUAL_REVIEW`. Overdue pending items after a restart default to `MANUAL_REVIEW` (never catch-up auto-execute).
+3. **Mandatory `PRE_AUTO_RECHECK`, Circuit Breakers & Allowlist (`B06`, `B11`, `B13`, `B14`):**
+   - Before any automated submission, verify live signal liveness, `drift_R = abs(quote - entry) / abs(entry - stop) <= 0.25` plus absolute entry/spread bounds, fresh `trade_planner.py` sizing against worst permissible fill price, and compatible `ISOLATED` margin/leverage (never auto-mutate exchange margin/leverage settings).
+   - Simulation defaults (parameterized; recalibrated against real Layer 2 account data before any future live grant): `0.5%` Fixed-R (`1.0%` cap), `min(1.5 * equity, abs_usdt_cap)` notional cap, `<= 3x` leverage (`5x` hard cap), max `2` concurrent auto positions, `<= 6%` total portfolio risk, protected limit order (`<= 0.15%` slippage buffer, `60s` TTL, `EXPIRED_UNFILLED` without market chasing), `-2.0R` daily drawdown auto-disarm, persistent global Kill Switch, and empty default `strategy_auto_allowlist = []` (`SHADOW_ONLY` hard-blocked).
+   - Official live Binance USD-M Algo/order/margin semantics remain `NOT_VERIFIED` and strictly gated behind separate future live qualification and Owner activation.

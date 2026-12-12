@@ -156,6 +156,17 @@ The installed manifest binds e0ed3b05 (distribution version 1.3.0) and 167 match
 
 Production 787e07e retains four packages and native Hermes. Accepted v1.5 components remain isolated until Stage 2 integration and release: Transport market/account/execution boundaries; Core V3 (64-bar causal warmup), ScoreV2 rank-only, passive telemetry and frozen B2; Bridge V5 plus G1-G6/Option B, typed advisory and authenticated delivery; Research cost/MTM, exit harness and signed causal projection. Separate advisory eligibility from strategy admission and trade authorization. H1 S01 L2 FAIL; no new economic qualification. No extra harness or production strategy route. See PROJECT_STATE section 26 and ACTIVE_QUEUE section 12.
 
+## INFRA-2.0 Gate G0 Target Architecture (`2026-12-12`, `GATE_G0_OWNER_APPROVED`)
+
+Under Gate G0 ([INFRA20_CONTRACTS](INFRA20_CONTRACTS.md)), QUANT transitions from the legacy Feishu/Hermes bridge to a decoupled **3-package pure-stdlib Core Base** plus clean-slate application workspaces:
+
+- **Pure-Stdlib Core Base (`packages/`):** `quant_runtime`, `quant_transport`, and `quant_core` remain 100% stdlib-only with all 5 SHA-256 frozen B2/clock files intact and zero `quant_research` imports. Research 2.0 on `research/foundation` continues to consume the Base ABI (`StrategyProtocol` plus additive WP-5 `StrategyPluginV2`) without disruption.
+- **Clean-Slate Backend (`apps/quant_api/`):** Independent Python service (`FastAPI` REST + authenticated streaming `fetch` SSE bound strictly to `127.0.0.1` behind a private-network HTTPS proxy), read-only projections over existing core SQLite domains, `PushNotifier` (`ntfy` OS push for Android), pluggable AI Option C-lite (6 typed read/draft-only tools, 3-tier structured memory, bounded single-provider loop, optional thin `quant-mcp`), and dedicated WP-4 `quant-execution-worker` (`TRADE_MODE=DISABLED` default; `SIMULATION` first).
+- **Clean-Slate Client (`apps/terminal/`):** Mobile-first `Vite + React + TypeScript + TradingView Lightweight Charts` web terminal structured with Capacitor-ready platform adapters (`ApiClient`, `PushClient`, `SecureStorage`, `StepUpAuth`, `AppLifecycle`) for native Android APK packaging in WP-6.
+- **Legacy `packages/quant_agent_bridge/` Transition & Archival:** Frozen untouched during WP-1..WP-5 so the deployed `v1.3.0-runtime-f0e8e9e` Feishu path stays intact as a fallback; retired and archived read-only at `archive/infra-1.0-feishu-final` only after Owner-verified Android `ntfy` device qualification and WP-6 cutover.
+
+---
+
 ## Current deployed architecture (2026-12-06)
 
 Local main and installed manifest fae80a2 (v1.5.1, distribution 1.3.0); Stage 2 source d054f95 is an ancestor. Four-package architecture unchanged. V5.1 client projects observed OI/spread separately from certified time-series factors; native Hermes advisory uses gemini/gemini-4-hydrogen with quant-s5-daily-use registered in release evidence. Native completion and VERIFIED advisory are separate gates. H3 observer wired through existing horizon advisory input path, default-off; 64 finalized 1D bars required by V3. ScoreV2 remains research triage, not B2 admission or risk sizing. V5.2 alternative designs and Wave B empirical harness are isolated. See PROJECT_STATE section 27 / ACTIVE_QUEUE section 13. Public source and installed source identities differ; docs sync is not code deployment/publication.
