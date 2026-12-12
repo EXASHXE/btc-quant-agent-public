@@ -26,7 +26,7 @@
 | Lane | Current state | Next valid action |
 |---|---|---|
 | Final baseline | OWNER_RATIFIED: [Research 2.1 blueprint](STRATEGY_RESEARCH_2_1_BLUEPRINT.md). ETH/BTC nine policies, SOL and standalone F4 deferred. | Maintain the frozen specification. No further architecture redesign. |
-| R21-WP1 | Owner authorized synthetic accounting implementation after verified documentation sync. | Dispatch isolated candidate from `5d04732`; use blueprint WP1 contract. Opposite-family independent QA before any advancement. |
+| R21-WP1 | Owner-authorized; documentation sync verified at `46f6d52`. T3 launch failed at provider quota admission before implementation; HOLD, no delivered candidate. | Preserve isolated baseline `5d04732` and failure record. Replacement route/retry requires Owner-approved amended task decision. Opposite-family independent QA before advancement. |
 | R21-WP2 | Planned; depends on WP1 acceptance. | Separately authorize metadata/support feasibility; no outcomes. |
 | R21-WP3 | Planned; depends on WP2. | Separately authorize causal policy and ML implementation with synthetic tests. |
 | R21-WP4 | Planned; depends on WP3 and protocol freeze. | Separately authorize DEV studies; compare all registered arms, costs and stresses. |
