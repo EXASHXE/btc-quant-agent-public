@@ -580,12 +580,13 @@ def replay_candidate_event(
     if not atr.is_finite() or atr < 0 or (not exit_spec and not atr) or risk_weight <= 0:
         raise ResearchError("Invalid ATR or risk weight")
     entry = D(str(series.open_px[start_idx]))
+    # Historical observed opens may use a finer grid than current order levels.
+    if exit_spec is not None and (not entry.is_finite() or entry <= 0):
+        raise ResearchError("Invalid entry price")
     pct = max(RISK_ATR_MULT * atr, RISK_FLOOR_PCT)
     raw_stop = entry * (1 - direction * pct)
     legacy_staged = exit_spec is None and exit_contract_id == SECONDARY_EXIT_ID
     if exit_spec:
-        if entry <= 0 or entry % tick:
-            raise ResearchError("Invalid entry tick geometry")
         stop = round_grid(raw_stop, tick, up=direction < 0)
         distance = abs(entry - stop)
         targets = [

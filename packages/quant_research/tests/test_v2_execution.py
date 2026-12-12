@@ -229,6 +229,44 @@ def test_t04_grid_and_records(symbol, grid, step, minimum, direction):
     assert t.fills[0].qty_delta == float(1 / abs(stop - entry))
 
 
+@pytest.mark.parametrize(("symbol", "price"), [(BTC, "56978.06"), (SOL, "208.617")])
+@pytest.mark.parametrize("direction", [1, -1])
+@pytest.mark.parametrize("spec", [FIXED_REVERSION, STAGED_TREND], ids=["fixed", "staged"])
+def test_t04_historical_fine_grid(symbol, price, direction, spec):
+    entry = D(price)
+    tick = INSTRUMENTS[symbol].tick
+    assert entry % tick != 0
+    stop = (entry * (1 - direction * D(".012")) / tick).to_integral_value(
+        rounding=ROUND_FLOOR if direction == 1 else ROUND_CEILING
+    ) * tick
+    distance = abs(entry - stop)
+    targets = [
+        ((entry + direction * distance * t.r_multiple) / tick).to_integral_value(
+            rounding=ROUND_CEILING if direction == 1 else ROUND_FLOOR
+        )
+        * tick
+        for t in spec.targets
+    ]
+    frame = bars(n=1, price=float(entry))
+    frame.loc[0, "high" if direction == 1 else "low"] = float(targets[-1])
+    trade, _ = replay(frame, spec, symbol=symbol, direction=direction)
+    assert trade.entry_open_price == trade.fills[0].raw_px == float(entry)
+    assert trade.entry_fill_price == float(entry * (1 + direction * D(".00015")))
+    assert trade.hard_stop_price == float(stop)
+    assert trade.risk_1r_price_dist == float(distance)
+    assert trade.fills[0].qty_delta == float(D(1) / distance)
+    assert trade.take_profit_price == float(targets[0])
+    assert [f.raw_px for f in trade.fills[1 : 1 + len(targets)]] == [
+        float(target) for target in targets
+    ]
+
+
+@pytest.mark.parametrize("price", [0.0, -1.0, np.nan, np.inf, -np.inf])
+def test_t04_invalid_entry_price(price):
+    with pytest.raises(ResearchError, match="Invalid entry price"):
+        replay(bars(n=1).assign(open=price))
+
+
 def test_t04_pool_lock(tmp_path):
     req = sources(tmp_path, symbols=(LINK,))
     for pool in (Pool.L1, Pool.L3):
