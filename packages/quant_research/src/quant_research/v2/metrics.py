@@ -27,17 +27,33 @@ def build_daily_panel(trades, series, *, start_ms, end_ms, coverage=(), risk_bas
     )
 
 
-def common_calendar(*panels):
-    """Return D_G and a synchronized matrix with one row per panel."""
+def _comparison_window(panels):
     if not panels:
         raise ResearchError("No daily panels")
     first = max(p.calendar_date[0] for p in panels)
     end = min(p.calendar_date[-1] for p in panels) + DAY
-    dates = np.arange(first, end, DAY, dtype=np.int64)
+    if first >= end:
+        raise ResearchError("No common valid dates")
     slices = [
         slice((first - p.calendar_date[0]) // DAY, (end - p.calendar_date[0]) // DAY)
         for p in panels
     ]
+    return np.arange(first, end, DAY, dtype=np.int64), slices
+
+
+def has_open_position_gap(*panels):
+    """Check exposure before intersecting valid dates, within the shared window only."""
+    _, slices = _comparison_window(panels)
+    return any(
+        not valid and active
+        for p, s in zip(panels, slices)
+        for valid, active in zip(p.valid_date[s], p.active_exposure[s])
+    )
+
+
+def common_calendar(*panels):
+    """Return D_G and a synchronized matrix with one row per panel."""
+    dates, slices = _comparison_window(panels)
     valid = np.logical_and.reduce([p.valid_date[s] for p, s in zip(panels, slices)])
     if not valid.any():
         raise ResearchError("No common valid dates")
@@ -46,9 +62,21 @@ def common_calendar(*panels):
     ]
 
 
-def _drawdown(x):
-    eq = np.cumsum(x, axis=-1)
-    return np.maximum(0, np.maximum.accumulate(eq, axis=-1)) - eq
+def _boundaries(dates):
+    return np.r_[0, np.flatnonzero(np.diff(dates) != DAY) + 1, len(dates)]
+
+
+def _drawdown(x, dates=None):
+    """Restart both equity and its peak after each gap, including in bootstrap batches."""
+    x = np.asarray(x)
+    if dates is not None and len(dates) != x.shape[-1]:
+        raise ResearchError("Drawdown calendar does not match returns")
+    result = np.empty_like(x, dtype=float)
+    boundaries = (0, x.shape[-1]) if dates is None else _boundaries(dates)
+    for left, right in itertools.pairwise(boundaries):
+        eq = np.cumsum(x[..., left:right], axis=-1)
+        result[..., left:right] = np.maximum(0, np.maximum.accumulate(eq, axis=-1)) - eq
+    return result
 
 
 def _calmar(mean, mdd):
@@ -58,7 +86,7 @@ def _calmar(mean, mdd):
 
 
 def daily_statistics(panel: DailyPanel, *, k_explore=0, m=1, cross_trial_sr_std=None):
-    _, (x,) = common_calendar(panel)
+    dates, (x,) = common_calendar(panel)
     if k_explore < 0 or m < 0:
         raise ResearchError("Invalid trial count")
     stats = compute_psr_and_dsr(
@@ -71,7 +99,7 @@ def daily_statistics(panel: DailyPanel, *, k_explore=0, m=1, cross_trial_sr_std=
         stats["dsr_primary"] = stats["psr_vs_zero"]
     if m + k_explore <= 1:
         stats["dsr_conservative"] = stats["psr_vs_zero"]
-    mean, mdd = x.mean(), _drawdown(x).max()
+    mean, mdd = x.mean(), _drawdown(x, dates).max()
     return dict(stats, mean=float(mean), mdd_r=float(mdd), calmar_r=float(_calmar(mean, mdd)))
 
 
@@ -80,7 +108,7 @@ def block_indices(dates, block_days, replicates=10_000, batch=64):
     if block_days <= 0 or replicates <= 0 or batch <= 0 or not len(dates):
         raise ResearchError("Invalid bootstrap dimensions")
     rng = np.random.default_rng(20261212 + block_days)
-    boundaries = np.r_[0, np.flatnonzero(np.diff(dates) != DAY) + 1, len(dates)]
+    boundaries = _boundaries(dates)
     for base in range(0, replicates, batch):
         size = min(batch, replicates - base)
         indices = np.empty((size, len(dates)), dtype=np.int64)
@@ -92,23 +120,36 @@ def block_indices(dates, block_days, replicates=10_000, batch=64):
         yield indices
 
 
+def _interval(samples):
+    levels = np.array([0.10, 0.90, 0.025, 0.975])
+    if np.isfinite(samples).all():
+        bounds = np.quantile(samples, levels, method="linear")
+    else:
+        # Same linear ranks, avoiding inf - inf for undefined lower-tail replicates.
+        ranks = levels * (len(samples) - 1)
+        bounds = np.interp(ranks, np.arange(len(samples)), np.sort(samples))
+    return dict(zip(("lb80", "ci80_hi", "ci95_lo", "ci95_hi"), map(float, bounds)))
+
+
 def bootstrap(
     panel: DailyPanel, *, paired=None, contribution=None, block_days=14, replicates=10_000
 ):
-    """One-sided 80% lower bounds. P, PB and executed B share each sampled date."""
+    """Lower endpoints of central 80% intervals on synchronized daily samples."""
     panels = [panel]
     if paired is not None:
         panels.append(paired)
     if contribution is not None:
         panels.append(contribution)
     dates, values = common_calendar(*panels)
-    return _bootstrap(
+    samples = _bootstrap(
         dates, values, block_days, replicates, paired is not None, contribution is not None
     )
+    return {key: _interval(values)["lb80"] for key, values in samples.items()}
 
 
 def _bootstrap(dates, values, block, reps, paired=False, contribution=False):
-    drawdown_days = _drawdown(values[0]) > 0
+    if contribution:
+        drawdown_days = _drawdown(values[0], dates) > 0
     samples = []
     for idx in block_indices(dates, block, reps):
         x = values[0, idx]
@@ -116,7 +157,8 @@ def _bootstrap(dates, values, block, reps, paired=False, contribution=False):
         row = {"mean": means}
         if paired:
             y = values[1, idx]
-            dd_x, dd_y = _drawdown(x).max(axis=1), _drawdown(y).max(axis=1)
+            dd_x = _drawdown(x, dates).max(axis=1)
+            dd_y = _drawdown(y, dates).max(axis=1)
             cx, cy = _calmar(means, dd_x), _calmar(y.mean(axis=1), dd_y)
             row["mdd_delta"] = dd_y - dd_x
             row["calmar_delta"] = np.subtract(cy, cx, out=np.zeros_like(cx), where=cy != cx)
@@ -130,14 +172,7 @@ def _bootstrap(dates, values, block, reps, paired=False, contribution=False):
                 where=count > 0,
             )
         samples.append(row)
-    return {
-        key: float(
-            np.quantile(
-                np.concatenate([sample[key] for sample in samples]), 0.2, method="inverted_cdf"
-            )
-        )
-        for key in samples[0]
-    }
+    return {key: np.concatenate([sample[key] for sample in samples]) for key in samples[0]}
 
 
 def anchored_clusters(trades, hours=48):
@@ -164,6 +199,9 @@ class TradeDiagnostics:
     l2wo: float
     loso: bool
     symbols: frozenset[str]
+    cluster_anchor_days: tuple[int, ...] = ()
+    cluster_net_r: tuple[float, ...] = ()
+    cluster_counts: tuple[int, ...] = ()
 
 
 def trade_diagnostics(trades, *, f6=False):
@@ -183,7 +221,43 @@ def trade_diagnostics(trades, *, f6=False):
         _mean(sorted(trades, key=lambda t: t.net_r)[:-2]),
         loso,
         frozenset(t.symbol for t in trades),
+        tuple(g[0].entry_open_ms // DAY * DAY for g in groups),
+        tuple(fsum(t.net_r for t in g) for g in groups),
+        tuple(len(g) for g in groups),
     )
+
+
+def _cluster_days(dates, discrete):
+    """Assign whole clusters to anchor days, rejecting missing or excluded anchors."""
+    anchors = discrete.cluster_anchor_days
+    columns = (anchors, discrete.cluster_net_r, discrete.cluster_counts)
+    if not anchors or any(len(column) != discrete.clusters for column in columns):
+        return None
+    if (
+        any(count <= 0 for count in discrete.cluster_counts)
+        or not np.isfinite(discrete.cluster_net_r).all()
+    ):
+        return None
+    slots = dates.searchsorted(anchors)
+    if (slots >= len(dates)).any() or not np.array_equal(dates[slots], anchors):
+        return None
+    totals = np.zeros(len(dates))
+    counts = np.zeros(len(dates), dtype=np.int64)
+    np.add.at(totals, slots, discrete.cluster_net_r)
+    np.add.at(counts, slots, discrete.cluster_counts)
+    return totals, counts
+
+
+def _cluster_bootstrap(dates, totals, counts, block, replicates):
+    ratios = []
+    undefined = 0
+    for idx in block_indices(dates, block, replicates):
+        n = counts[idx].sum(axis=1)
+        undefined += np.count_nonzero(n == 0)
+        ratios.append(
+            np.divide(totals[idx].sum(axis=1), n, out=np.full(len(n), -np.inf), where=n > 0)
+        )
+    return {**_interval(np.concatenate(ratios)), "undefined_frac": undefined / replicates}
 
 
 def cluster_floor(track, frequency):
@@ -213,12 +287,10 @@ def evaluate_gates(
     """Panel-only diagnostics by default. Qualification requires the discrete layer."""
     if track == "PANEL":
         stats = daily_statistics(s1, k_explore=k_explore)
-        stats.update(
-            {
-                f"lb80_{b}": bootstrap(s1, block_days=b, replicates=replicates)["mean"]
-                for b in (14, 7, 28)
-            }
-        )
+        dates, values = common_calendar(s1)
+        for block in (14, 7, 28):
+            means = _bootstrap(dates, values, block, replicates)["mean"]
+            stats.update({f"{key}_{block}": v for key, v in _interval(means).items()})
         return GateResult(track, s1.risk_basis, (), tuple(stats.items()))
     standalone = {"A": (s1, s2, s5), "B": (s1, s2), "L2": (s1,)}[track]
     portfolio = (primary, paired, contribution) if track == "B" else ()
@@ -228,10 +300,21 @@ def evaluate_gates(
         or any(p is None or p.risk_basis != RiskBasis.PORTFOLIO for p in portfolio)
     ):
         raise ResearchError("Missing qualification inputs or wrong risk basis")
+    if has_open_position_gap(*standalone, *portfolio):
+        return GateResult(
+            track,
+            s1.risk_basis,
+            (("open_position_gap_free", False),),
+            (("inconclusive_open_position_gap", 1.0),),
+            RiskBasis.PORTFOLIO if portfolio else None,
+        )
     dates, values = common_calendar(*standalone, *portfolio)
     x = values[0]
-    mdd = float(_drawdown(x).max())
-    checks = {"clusters": discrete.clusters >= cluster_floor(track, frequency)}
+    mdd = float(_drawdown(x, dates).max())
+    checks = {
+        "open_position_gap_free": True,
+        "clusters": discrete.clusters >= cluster_floor(track, frequency),
+    }
     stats = {
         "trade_mean_r": discrete.mean_r,
         "daily_mean_r": fsum(x) / len(x),
@@ -253,8 +336,12 @@ def evaluate_gates(
             unchanged=unchanged is True,
         )
     elif track == "A":
-        for block in (14, 7, 28):
-            stats[f"lb80_{block}"] = _bootstrap(dates, values, block, replicates)["mean"]
+        cluster_days = _cluster_days(dates, discrete)
+        checks["cluster_calendar_valid"] = cluster_days is not None
+        if cluster_days is not None:
+            for block in (14, 7, 28):
+                bounds = _cluster_bootstrap(dates, *cluster_days, block, replicates)
+                stats.update({f"{key}_{block}": v for key, v in bounds.items()})
         checks.update(
             s1=discrete.mean_r >= 0.05,
             s2=values[1].mean() > 0,
@@ -262,17 +349,22 @@ def evaluate_gates(
             cl2wo=discrete.cl2wo > 0,
             loso=discrete.loso,
             mdd=mdd <= 20,
-            bootstrap=stats["lb80_14"] > 0,
+            bootstrap=cluster_days is not None
+            and stats["undefined_frac_14"] <= 0.01
+            and stats["lb80_14"] > 0,
         )
     else:
         p, pb, b = values[2:]
         corr = float(np.corrcoef(p, x)[0, 1]) if p.std() and x.std() else float("nan")
-        dd = _drawdown(p)
+        dd = _drawdown(p, dates)
         mask = dd > 0
+        starts = np.r_[True, (np.diff(dates) != DAY) | ~mask[:-1]]
         executed = float(b[mask].mean()) if mask.any() else float("-inf")
         cp = float(_calmar(p.mean(), dd.max()))
-        cpb = float(_calmar(pb.mean(), _drawdown(pb).max()))
+        cpb = float(_calmar(pb.mean(), _drawdown(pb, dates).max()))
         stats.update(
+            drawdown_days=int(mask.sum()),
+            drawdown_episodes=int((starts & mask).sum()),
             corr=corr,
             contribution=executed,
             calmar_p=cp,
@@ -281,8 +373,9 @@ def evaluate_gates(
             delta_dd_contribution=float((pb[mask] - p[mask]).mean()) if mask.any() else None,
         )
         for block in (14, 7, 28):
-            bounds = _bootstrap(dates, values[2:], block, replicates, True, True)
-            stats.update({f"{key}_lb80_{block}": v for key, v in bounds.items()})
+            samples = _bootstrap(dates, values[2:], block, replicates, True, True)
+            for key, series in samples.items():
+                stats.update({f"{key}_{ci}_{block}": v for ci, v in _interval(series).items()})
         checks.update(
             s1=discrete.mean_r > 0,
             s2=values[1].mean() > 0,

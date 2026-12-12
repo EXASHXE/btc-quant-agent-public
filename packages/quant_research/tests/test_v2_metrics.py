@@ -10,6 +10,7 @@ from quant_research._common import DAY, HOUR, SYMBOLS, ResearchError
 from quant_research.v2 import ledger
 from quant_research.v2.contracts import DailyPanel, RiskBasis
 from quant_research.v2.metrics import (
+    _drawdown,
     anchored_clusters,
     block_indices,
     bootstrap,
@@ -17,6 +18,7 @@ from quant_research.v2.metrics import (
     common_calendar,
     daily_statistics,
     evaluate_gates,
+    has_open_position_gap,
     trade_diagnostics,
 )
 
@@ -28,7 +30,7 @@ def panel(values, *, portfolio=False, gap=None, start=0):
         dates,
         valid,
         tuple(values),
-        (True,) * len(values),
+        valid,
         tuple("" if v else "GAP" for v in valid),
         RiskBasis.PORTFOLIO if portfolio else RiskBasis.UNIT,
     )
@@ -128,12 +130,13 @@ def test_t11_a_and_l2_strict_boundaries():
     assert dict(result.diagnostics)["trade_mean_r"] == 0.05
     below = trade_diagnostics(trades(80, net_r=np.nextafter(0.05, 0)))
     assert not dict(gate(sparse, below).checks)["s1"]
-    assert not dict(gate([-20.01, 22] * 4).checks)["mdd"]
-    assert dict(gate([-20.0, 22] * 4).checks)["mdd"]
-    x = panel([0.1] * 20)
-    assert not evaluate_gates(
-        x, track="A", s2=x, s5=panel([0.0] * 20), discrete=info, replicates=100
-    ).passed
+    assert not dict(gate([-20.01, 22] * 200).checks)["mdd"]
+    assert dict(gate([-20.0, 22] * 200).checks)["mdd"]
+    x = panel([0.1] * 400)
+    stress = evaluate_gates(
+        x, track="A", s2=x, s5=panel([0.0] * 400), discrete=info, replicates=100
+    )
+    assert not stress.passed and not dict(stress.checks)["s5"]
     threshold = panel(([0.03] + [0.0] * 19) * 15)
     args = {"track": "L2", "mu_l1": 0.1, "discrete": trade_diagnostics(trades(15))}
     assert not evaluate_gates(threshold, frequency="4h", unchanged=True, **args).passed
@@ -185,6 +188,168 @@ def test_t11_b_occupied_drawdown_and_basis():
         evaluate_gates(contribution, **args)
     with pytest.raises(ResearchError, match="basis"):
         evaluate_gates(b, **{**args, "primary": b})
+
+
+def test_drift07_cluster_ratio_and_panel_intervals():
+    rows = []
+    totals = np.zeros(400)
+    counts = np.zeros(400, dtype=int)
+    daily = np.zeros(400)
+    for i, trade in enumerate(trades(80)):
+        day = i * 5
+        count = 1 + i % 3
+        total = 2.32 if i % 2 == 0 else -2.0
+        totals[day], counts[day] = total, count
+        for j in range(count):
+            # Some fills land on the next day, but the entire cluster belongs to its anchor.
+            entry = day * DAY + j * 15 * HOUR
+            daily[entry // DAY] += total / count
+            rows.append(
+                SimpleNamespace(
+                    entry_open_ms=entry,
+                    net_r=total / count,
+                    symbol=trade.symbol,
+                    event_id=f"{i}-{j}",
+                )
+            )
+    x = panel(daily)
+    info = trade_diagnostics(rows)
+    assert info.cluster_anchor_days == x.calendar_date[::5]
+    np.testing.assert_allclose(info.cluster_net_r, totals[::5])
+    assert info.cluster_counts == tuple(counts[::5])
+    result = evaluate_gates(x, track="A", s2=x, s5=x, discrete=info, replicates=1000)
+    stats = dict(result.diagnostics)
+    daily_stats = dict(evaluate_gates(x, replicates=1000).diagnostics)
+    for block in (14, 7, 28):
+        idx = np.vstack(list(block_indices(x.calendar_date, block, 1000)))
+        ratios = totals[idx].sum(axis=1) / counts[idx].sum(axis=1)
+        means = daily[idx].mean(axis=1)
+        for key, q in (("lb80", 0.10), ("ci80_hi", 0.90), ("ci95_lo", 0.025), ("ci95_hi", 0.975)):
+            assert stats[f"{key}_{block}"] == pytest.approx(np.quantile(ratios, q, method="linear"))
+            assert daily_stats[f"{key}_{block}"] == pytest.approx(
+                np.quantile(means, q, method="linear")
+            )
+        assert stats[f"undefined_frac_{block}"] == 0
+        if block == 14:
+            assert stats["lb80_14"] < 0 < np.quantile(ratios, 0.20)
+            assert abs(stats["lb80_14"] - daily_stats["lb80_14"]) > 0.0001
+    assert not dict(result.checks)["bootstrap"]
+    assert bootstrap(x, replicates=1000)["mean"] == daily_stats["lb80_14"]
+
+
+def test_drift07_undefined_ratio_and_excluded_anchors():
+    rows = trades(3)
+    for trade, day in zip(rows, (0, 35, 70), strict=True):
+        trade.entry_open_ms = day * DAY
+    info = trade_diagnostics(rows)
+    x = panel([0.1] * 140)
+    result = evaluate_gates(x, track="A", s2=x, s5=x, discrete=info, replicates=1000)
+    stats = dict(result.diagnostics)
+    assert stats["undefined_frac_14"] == 0.026
+    assert stats["lb80_14"] > 0 and not dict(result.checks)["bootstrap"]
+    sparse = evaluate_gates(
+        x, track="A", s2=x, s5=x, discrete=trade_diagnostics(rows[:1]), replicates=1000
+    )
+    assert dict(sparse.diagnostics)["lb80_14"] == -np.inf
+
+    full = panel([0.1] * 400)
+    legacy = replace(
+        trade_diagnostics(trades(80)), cluster_anchor_days=(), cluster_net_r=(), cluster_counts=()
+    )
+    result = evaluate_gates(full, track="A", s2=full, s5=full, discrete=legacy)
+    assert not result.passed and not dict(result.checks)["cluster_calendar_valid"]
+    for other in (panel([0.1] * 400, gap=5), panel([0.1] * 399, start=DAY)):
+        result = evaluate_gates(
+            full, track="A", s2=other, s5=full, discrete=trade_diagnostics(trades(80))
+        )
+        assert not result.passed and not dict(result.checks)["cluster_calendar_valid"]
+
+
+def test_drift07_track_b_synchronized_contribution_quantiles():
+    p = panel([-1.0, 1.2] * 40, portfolio=True)
+    b = panel([0.5, 0.1] * 40)
+    pb = panel([-0.25, 0.65] * 40, portfolio=True)
+    values = np.full(80, 10.0)
+    values[::2] = np.linspace(-1, 1, 40) + 0.22
+    contribution = panel(values, portfolio=True)
+    result = evaluate_gates(
+        b,
+        track="B",
+        s2=b,
+        primary=p,
+        paired=pb,
+        contribution=contribution,
+        discrete=trade_diagnostics(trades(60)),
+        replicates=1000,
+    )
+    stats = dict(result.diagnostics)
+    assert stats["drawdown_days"] == stats["drawdown_episodes"] == 40
+    idx = np.vstack(list(block_indices(p.calendar_date, 14, 1000)))
+    mask = idx % 2 == 0
+    samples = np.sum(values[idx] * mask, axis=1) / mask.sum(axis=1)
+    for key, q in (("lb80", 0.10), ("ci80_hi", 0.90), ("ci95_lo", 0.025), ("ci95_hi", 0.975)):
+        assert stats[f"contribution_{key}_14"] == pytest.approx(np.quantile(samples, q))
+    assert stats["contribution_lb80_14"] < 0 < np.quantile(samples, 0.20)
+    assert not dict(result.checks)["bootstrap"]
+
+
+def test_drift09_segmented_drawdown_and_paired_bootstrap():
+    x = panel([5, -3, 999, -4, 1], gap=2)
+    dates, (values,) = common_calendar(x)
+    assert _drawdown(values).tolist() == [0, 3, 7, 6]
+    assert _drawdown(values, dates).tolist() == [0, 3, 4, 3]
+    stats = daily_statistics(x)
+    assert stats["mdd_r"] == 4 and stats["calmar_r"] == 365 * values.mean() / 4
+    p = panel([-1, -2, 0, -3, -1], gap=2, portfolio=True)
+    pb = panel([1] * 5, portfolio=True)
+    assert bootstrap(p, paired=pb, replicates=100)["mdd_delta"] == -4
+    result = evaluate_gates(
+        x,
+        track="B",
+        s2=x,
+        primary=p,
+        paired=pb,
+        contribution=pb,
+        discrete=trade_diagnostics(trades(60)),
+        replicates=100,
+    )
+    stats = dict(result.diagnostics)
+    assert stats["mdd_r"] == 4
+    assert stats["drawdown_days"] == 4 and stats["drawdown_episodes"] == 2
+    assert stats["calmar_p"] == 365 * (-7 / 4) / 4
+
+
+def test_drift09_open_valuation_gap_fails_each_track_within_window_only():
+    x = panel([0.1] * 400, gap=1)
+    active = replace(x, active_exposure=(True,) * 400)
+    assert not has_open_position_gap(x)
+    assert has_open_position_gap(x, active)
+    assert not has_open_position_gap(active, panel([0.1] * 10, start=2 * DAY))
+    info = trade_diagnostics(trades(80))
+    assert evaluate_gates(x, track="A", s2=x, s5=x, discrete=info, replicates=100).passed
+    p = replace(x, risk_basis=RiskBasis.PORTFOLIO)
+    results = (
+        evaluate_gates(x, track="A", s2=active, s5=x, discrete=info),
+        evaluate_gates(
+            x,
+            track="B",
+            s2=x,
+            primary=p,
+            paired=p,
+            contribution=replace(active, risk_basis=RiskBasis.PORTFOLIO),
+            discrete=info,
+        ),
+        evaluate_gates(
+            active,
+            track="L2",
+            mu_l1=0.1,
+            unchanged=True,
+            discrete=replace(info, symbols=frozenset({"LINKUSDT"})),
+        ),
+    )
+    for result in results:
+        assert not result.passed and not dict(result.checks)["open_position_gap_free"]
+        assert dict(result.diagnostics)["inconclusive_open_position_gap"] == 1.0
 
 
 def test_t12_ledger(tmp_path):
