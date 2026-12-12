@@ -6,7 +6,9 @@ The registry governs research qualification and Runtime eligibility. It is not a
 
 ## Research 2.0 transition boundary
 
-The Owner-finalized [Research 2.0 charter](project/STRATEGY_RESEARCH_2_0_CHARTER.md) (`CHARTER-QUANT-RESEARCH-2.0-FINAL`) is not a machine-readable registry amendment. Research 1.0 ledgers (`M_global=34`, Trials #30–#34) and legacy code (`archive/research-1.0-v1.5-final`) remain preserved read-only; Research 2.0 initializes an independent zero-debt JSONL ledger (`M_2.0 = 0`) with a read-only pointer to `M_global=34` and honest L1 exposure disclosure. Holdout from `2026-05-01 UTC` remains locked; no new trial or runtime promotion is granted. Production `main` (`f0e8e9e`) does not contain `quant_research`; the existing machine-readable `configs/research_registry.json` (`v0.3.12`, `OPPORTUNITY_ONLY`) remains the sole qualification authority.
+The Owner-finalized [Research 2.0 charter](project/STRATEGY_RESEARCH_2_0_CHARTER.md) (`CHARTER-QUANT-RESEARCH-2.0-FINAL`) is not a machine-readable registry amendment. Research 1.0 ledgers (`M_global=34`, Trials #30–#34) and legacy code (`archive/research-1.0-v1.5-final`) remain preserved read-only; Research 2.0 initializes an independent zero-debt JSONL ledger (`M_2.0 = 0`) with a read-only pointer to `M_global=34` and honest L1 exposure disclosure. Holdout from `2026-05-01 UTC` remains locked; no new trial or runtime promotion is granted. Engineering `main` does not contain `quant_research`; the existing machine-readable `configs/research_registry.json` (`v0.3.12`, `OPPORTUNITY_ONLY`) remains the sole qualification authority.
+
+The [locked Research 2.0 blueprint V1.2](project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md) supersedes earlier planning overlays for prospective work. ML-01 through ML-03 remain Research 1.0 history (architecture and Trials #33/#34); ML-04 through ML-06 are prospective Research 2.0 work, not eligible engines. Phase 0 is measurement engineering; Wave 2 execution does not imply a result or determine trial accounting. Use the sealed Research 2.0 ledger for actual increments, and do not promote eligibility based on an engineering pass.
 
 ## Current research state
 

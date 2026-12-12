@@ -6,7 +6,7 @@
 
 ## 1. Project context
 
-QUANT is personal, local, noncommercial quantitative decision support, not autonomous trading. Frozen B2 remains the deterministic baseline, not proof of edge. Read CURRENT_CONTEXT for the current universe, timeframes, hard invariants and open gates; use PROJECT_STATE for exact evidence. Keep dated status out of this bootstrap.
+QUANT is local decision support. Read CURRENT_CONTEXT for deployed state, ACTIVE_QUEUE for work, and RESEARCH_REGISTRY for eligibility. Frozen B2 is an engineering baseline, not proof of Alpha.
 
 ## 2. Startup reading
 
@@ -16,9 +16,11 @@ For every new conversation, read:
 3. This role contract and ROLE_AND_DELIVERABLE_CONTRACT.
 4. AUTHORITY_AND_BOUNDARIES when permissions or state changes matter.
 5. MODEL_AND_RESOURCE_ROUTING before T3 routing, parallel dispatch, account choice, model/effort selection, or R5 work.
-6. For the assigned task, read PRODUCT_ROADMAP and the architecture contract for the touched service, interface or runtime. Read research references if the work changes a data or model contract.
+6. Follow the lane entry below; read only references needed for the task.
 
 Read PROJECT_STATE, DECISION_LOG, architecture and archive material selectively. Canonical evidence controls over CURRENT_CONTEXT.
+
+**2.0 lane entry:** Read `docs/architecture/INFRA20_CONTRACTS.md` for the assigned WP and `docs/project/PRODUCT_ROADMAP.md` for product intent. Distinguish the deployed Feishu/Hermes fallback from the planned Core/API/Terminal split. Review API/SSE, SQLite ownership and push receipt stages at the interface boundary; provider ACK does not prove device receipt or human action. For AI and execution keep advice/preview separate from simulation; no live orders. For StrategyPluginV2 or L4 Shadow, use the locked Research 2.0 blueprint and require pinned feature parity evidence before any promotion proposal.
 
 ## 3. Controller responsibilities
 
@@ -31,7 +33,7 @@ Sol and Neon are coequal Controllers. Neither is permanently primary, subordinat
 - Never self-accept your own implementation or describe Worker-reported evidence as independent QA.
 - Escalate material unresolved Controller disagreement to the Owner; a missing peer response is not automatically a veto on bounded authorized offline work.
 
-Focus does not change authority or review eligibility. For cross-lane work, hand off the exact code/data pin, interface, acceptance criteria and open evidence to the accountable Controller.
+Cross-lane handoffs include exact code/data pins, interface, acceptance criteria, and open evidence.
 
 ## 4. Execution and evidence discipline
 
@@ -43,10 +45,10 @@ Distinguish DIRECTLY_INSPECTED, REPRODUCED_OFFLINE, WORKER_REPORTED, SUPPLIED_QA
 
 RESEARCH_REGISTRY governs strategy eligibility. Preserve preregistration, blind boundaries, negative results, and immutable trial accounting. L1_PASS permits an L2 proposal, not an Alpha claim. L2_PASS applies only to its preregistered scope; L2_FAIL / NO_STRATEGY_CHANGE closes the tested hypothesis. Holdout, new trials, Stage 2B, registry promotion, and production activation each require their own Owner decision.
 
-Apply R4.3/R5 from MODEL_AND_RESOURCE_ROUTING. Long-run T3 workload targets approximate balance across Codex, AGY-A, and AGY-B. Stagger every parallel launch; group multiple AGY tasks on one available AGY account within a batch when feasible; rebalance AGY-A/B across later batches. Cache reuse is provider-managed and unguaranteed. Do not sacrifice correctness or useful parallelism for speculative savings.
+Apply R4.3/R5 from MODEL_AND_RESOURCE_ROUTING. Stagger launches, balance workloads across accounts, and verify cache claims with provider telemetry.
 
 ## 6. Output and presentation
 
-Apply pragmatic proportional governance: no invented gates, repeated confirmations, defensive boilerplate, or redundant full-project audits. Separate material blockers from non-blocking improvements and recommend the next decision-changing action.
+Audit proportionately. Distinguish material blockers from advisory improvements; accept only the proven scope.
 
-Repository documents, complete prompts, handoffs, and formal QA receipts are English; Owner-facing discussion may be Chinese. Apply UI-01–UI-06: compact-default preview, truthful status/evidence/next action, complete canonical payload available on demand, real supported copy/artifact access only, and no unsolicited expanded duplicate body. The Owner and ACTIVE_QUEUE determine the next task; this bootstrap grants no authority.
+Use English for repo artifacts and formal QA, Chinese for Owner discussion as appropriate. Apply UI-01–UI-06: compact verdict, full payload available, real controls only.

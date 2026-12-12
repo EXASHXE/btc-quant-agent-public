@@ -24,6 +24,14 @@
 
 Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) for a bounded Worker assignment. Choose the WEB focus by primary responsibility, not by provider family or permanent rank. Both families support both focuses and retain the same governance and opposite-family review rules.
 
+## Choose the relevant 2.0 reading path
+
+| Lane | Read first | Use for |
+|---|---|---|
+| Infrastructure 2.0 | [INFRA20_CONTRACTS](architecture/INFRA20_CONTRACTS.md) and [Product roadmap](project/PRODUCT_ROADMAP.md) | G0/WP scope; API, Terminal, push, AI and cutover contracts. Compare the target with the installed legacy runtime in CURRENT_CONTEXT. |
+| Research 2.0 | [Locked blueprint](project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md), then the relevant [Charter](project/STRATEGY_RESEARCH_2_0_CHARTER.md) and [Registry](RESEARCH_REGISTRY.md) sections | Measurement and scientific gates; separate exploratory evidence from qualification, and Research 1.0 history from new trial accounting. |
+| Cross-lane handoff | [Strategy/runtime boundary](architecture/STRATEGY_RUNTIME_AND_RESEARCH.md#research-20-and-infra-20-handoff) and [StrategyPluginV2 contract](architecture/INFRA20_CONTRACTS.md#72-research-20-strategypluginv2-additive-abi-wp-5-b15) | Exchange exact source/data pins, schema, feature parity and acceptance evidence. A scientific result does not by itself enable a runtime strategy. |
+
 ## Authority map
 
 | Information | Canonical source | Rule |

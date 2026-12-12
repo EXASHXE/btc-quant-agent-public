@@ -1,13 +1,13 @@
 # Agent Entry Policy
 
-QUANT is a personal, local, noncommercial quantitative decision-support project. This repository is its documentation authority surface. Engineering main contains the four-package production Core Base; research/foundation adds offline quant_research against the Base ABI. Neither branch grants access to research data or production state; documentation does not itself grant execution, data, deployment, research, or trading permission.
+QUANT is a personal, local, noncommercial quantitative decision-support project. This repository is its documentation authority surface. Engineering main owns runtime and application contracts; research/foundation owns offline quant_research against the Base ABI. Use CURRENT_CONTEXT to distinguish the installed legacy release from the Infra 2.0 target. Neither branch grants access to research data or production state; documentation does not itself grant execution, data, deployment, research, or trading permission.
 
 ## Required startup
 
 1. Read docs/INDEX.md, docs/project/CURRENT_CONTEXT.md, and docs/project/ACTIVE_QUEUE.md.
 2. Read the role bootstrap for your assigned role.
 3. Read only the governance contract needed for the task: AUTHORITY_AND_BOUNDARIES for permissions or state changes; MODEL_AND_RESOURCE_ROUTING for T3 dispatch, model selection, parallelism, or resource admission; ROLE_AND_DELIVERABLE_CONTRACT for planning, QA, handoffs, or Owner-facing artifacts.
-4. Read PRODUCT_ROADMAP for product decisions, RESEARCH_REGISTRY for research eligibility, and only the relevant architecture document when the task requires them.
+4. For Infrastructure 2.0, start at `docs/architecture/INFRA20_CONTRACTS.md`; for Research 2.0, start at `docs/project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md` and read the relevant charter or registry section. Read PRODUCT_ROADMAP for product decisions. Follow the lane links in INDEX rather than loading both lanes by default.
 5. Do not load PROJECT_STATE, DECISION_LOG, full architecture sets, or the archive by default. Open them when a claim, evidence lineage, or task needs detail.
 
 ## Authority and execution

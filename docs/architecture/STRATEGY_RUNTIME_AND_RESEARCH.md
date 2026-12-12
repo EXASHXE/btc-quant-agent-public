@@ -2,6 +2,10 @@
 
 This document describes strategy and research architecture. Current qualification and activation status is owned by PROJECT_STATE.md and RESEARCH_REGISTRY.md.
 
+## Research 2.0 and INFRA-2.0 handoff
+
+The [locked Research 2.0 blueprint](../project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md) governs offline measurement, L1/L2, sealed L3 and L4 shadow; the [Infra 2.0 contract](INFRA20_CONTRACTS.md#72-research-20-strategypluginv2-additive-abi-wp-5-b15) governs the additive `StrategyPluginV2` interface. The existing Frozen B2 production path stays intact. Research supplies candidate identity, code/data pins, feature-availability requirements and scoped evidence; Infrastructure owns causal online parity, runtime interface and shadow plumbing. Feature parity and shadow evidence do not by themselves change the registry or authorize deployment. Older design sections below are historical where superseded by these contracts.
+
 ## 1. Strategy runtime
 
 quant_core contains:

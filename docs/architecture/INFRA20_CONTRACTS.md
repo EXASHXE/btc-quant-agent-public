@@ -1,8 +1,8 @@
 # QUANT Infrastructure 2.0 — Normative Contracts (`INFRA20_CONTRACTS`)
 
-**Contract ID:** `ARCH-INFRA20-CONTRACTS-V1`  
-**Gate Status:** `GATE_G0_OWNER_APPROVED` (`2026-12-12 UTC+08`)  
-**Audit Provenance:** Reconciled from `PKG-INFRA20-A01-ARCH-AUDIT` (T3 Codex `gpt-6.3-astra`) and independent cross-family Neon WEB QA receipt `QA-NEON-INFRA20-A01-20261212-R1` (`ACCEPTED_WITH_OPTIMIZATIONS`).  
+**Contract ID:** `ARCH-INFRA20-CONTRACTS-V1`
+**Gate Status:** `GATE_G0_OWNER_APPROVED` (`2026-12-12 UTC+08`)
+**Audit Provenance:** Reconciled from `PKG-INFRA20-A01-ARCH-AUDIT` (T3 Codex `gpt-6.3-astra`) and independent cross-family Neon WEB QA receipt `QA-NEON-INFRA20-A01-20261212-R1` (`ACCEPTED_WITH_OPTIMIZATIONS`).
 **Scope:** Binding interface, topology, security, SQLite ownership, notification, AI Option C-lite, `TRADE-02` simulation-only, and Research 2.0 `StrategyPluginV2` contracts. **This document does not itself dispatch tasks, enable live trading, grant credential reads, or open Holdout.**
 
 ---
@@ -73,6 +73,10 @@ INFRA-2.0 preserves the pure-stdlib deterministic Core Base while decoupling all
   - `execution/trade_execution.sqlite` *(WP-4, `DELETE` journal mode)* is exclusively owned by `quant-execution-worker`; `quant-api` has read-only visibility and submits commands through a bounded durable command boundary.
 
 ---
+
+### Phase I-1 Workspace compatibility amendment
+
+The original G0 pin is preserved in Git history. The later Owner-approved `PKG-INFRA20-P1-API-PUSH` amendment adds one compatibility source to the six Core read-only domains: `workspace/workspace_state.sqlite` (application ID `0x51575354`, version 1, DELETE journal mode). Use short query-only projections of `guardian_incidents`, `guardian_incident_notifications`, and `opportunity_watchlist` for incident lifecycle and opportunity linkage; do not import the Feishu/legacy bridge or write to the Workspace store. If human acknowledgment evidence is absent, return `UNKNOWN`; transport/provider acknowledgment alone is not human acknowledgment. The seventh source does not create a tenth deployed domain or extend other task permissions.
 
 ## 4. Android System Push Contract (`PushNotifier` & `ntfy`) (`B04`)
 

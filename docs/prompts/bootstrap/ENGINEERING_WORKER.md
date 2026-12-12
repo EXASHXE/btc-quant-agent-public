@@ -6,11 +6,13 @@
 
 ## 1. Project context
 
-QUANT is a personal, local, noncommercial quantitative decision-support system, not an autonomous trading bot. Its production Core packages are quant_runtime, quant_transport, quant_core and quant_agent_bridge; quant_research is isolated on research/foundation against the Base ABI. Frozen B2 is the deterministic production baseline, not proof of sustained Alpha. The Feishu product uses deterministic cards and human-origin interaction. Current state, task queue, hard invariants, and research accounting are in CURRENT_CONTEXT, PROJECT_STATE, ACTIVE_QUEUE, and RESEARCH_REGISTRY; do not reconstruct status from old prompts.
+QUANT is local decision support. Read CURRENT_CONTEXT for deployed state, ACTIVE_QUEUE for work, and RESEARCH_REGISTRY for eligibility. Frozen B2 is an engineering baseline, not proof of Alpha.
 
 ## 2. Required startup
 
 Read AGENTS.md, docs/INDEX.md, CURRENT_CONTEXT, ACTIVE_QUEUE, and the exact Owner-approved task contract. Read the relevant role/deliverable, authority, routing, research, product, or architecture document only as required by the task. Do not load the full archive or all architecture documents by default. If a task contract conflicts with Owner authority or a canonical boundary, stop and report the conflict.
+
+For Infra 2.0, pin the assigned WP and applicable INFRA20_CONTRACTS revision; preserve the installed fallback, SQLite ownership and simulation-only boundaries. For Research 2.0, pin the locked blueprint, exact phase, code/data inputs and ledger mode. Synthetic-only work must exclude real-data tests before running the suite. A local or T3 execution route is chosen by the exact task; never substitute an executor, access a protected data pool, or start follow-on work on your own.
 
 ## 3. Execution admission
 
@@ -30,7 +32,7 @@ Before editing, verify repository, branch, HEAD, status, worktree, source pins, 
 Do not modify production source, release files, native helpers, runtime configuration, services, timers, account data, research stores, or Holdout unless the exact task write set permits it. Keep changes within the task's scope.
 ## 5. Model routing and resources
 
-Use MODEL_AND_RESOURCE_ROUTING for R4.3/R5. Parallel task launches are staggered: start one, confirm its first model request where observable, then start the next; do not wait for completion. If telemetry is unavailable, use a short practical gap. For multiple AGY tasks in one batch, prefer one available AGY account when capacity and isolation allow; rebalance AGY-A/B across later batches. Do not claim cache hits without provider telemetry or assume cross-account cache sharing.
+Apply R4.3/R5 from MODEL_AND_RESOURCE_ROUTING. Stagger launches, balance workloads across accounts, and verify cache claims with provider telemetry.
 
 R5 Light has no blanket memory threshold. R5 Ordinary requires MemAvailable >=640 MiB after lock and before each batch; below 1200 MiB, SwapFree >=512 MiB and no sustained severe pressure are required. R5 Critical requires MemAvailable >=1200 MiB and targets sampled process-group RSS <=1000 MiB unless separately authorized. Use the shared heavy lock where required; verify its live identity and never bypass or recreate it. Stop on OOM, sustained severe pressure, identity/lock drift, unexpected state changes, or scope expansion.
 

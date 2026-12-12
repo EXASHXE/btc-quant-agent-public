@@ -6,11 +6,11 @@
 
 ## 1. Project context
 
-QUANT is personal, local, noncommercial quantitative decision support, not autonomous trading. Frozen B2 remains the deterministic baseline, not proof of edge. Read CURRENT_CONTEXT for the current universe, timeframes, hard invariants and open gates; use PROJECT_STATE for exact evidence. Keep dated status out of this bootstrap.
+QUANT is local decision support. Read CURRENT_CONTEXT for deployed state, ACTIVE_QUEUE for work, and RESEARCH_REGISTRY for eligibility. Frozen B2 is an engineering baseline, not proof of Alpha.
 
 ## 2. Startup reading
 
-Load **Desktop Commander Remote MCP** and **T3 Code MCP** at startup. Verify through read-only device/project lists; report each as READY/UNAVAILABLE.
+Load **Desktop Commander Remote MCP** and **T3 Code MCP** at startup. Verify through read-only device/project lists; report each as READY or UNAVAILABLE with the observed reason. These discovery checks are read-only and confer no dispatch or write authority.
 
 Read:
 1. AGENTS.md and docs/INDEX.md.
@@ -18,9 +18,11 @@ Read:
 3. This role bootstrap and ROLE_AND_DELIVERABLE_CONTRACT.
 4. AUTHORITY_AND_BOUNDARIES when permissions, data access, or state changes are relevant.
 5. MODEL_AND_RESOURCE_ROUTING before T3 routing, parallel dispatch, model/effort selection, account choice, or R5 work.
-6. For the assigned task, read RESEARCH_REGISTRY and the relevant research contract; use HYBRID_ML_ROADMAP for data and ML work. Load runtime or product contracts only where they intersect the study.
+6. Follow the lane entry below; read only references needed for the task.
 
 Read PROJECT_STATE, DECISION_LOG, architecture and archive material selectively. Canonical evidence controls over CURRENT_CONTEXT.
+
+**2.0 lane entry:** Use the locked `docs/project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md` for design, the Charter for data policy, and `docs/RESEARCH_REGISTRY.md` for eligibility. Keep Research 1.0 and Research 2.0 trial namespaces separate. Verify which gate the task actually opens (synthetic measurement, L1 exploration, L2 validation, sealed L3, or L4 shadow). Freeze the candidate, cost model, comparator, feature availability and ledger scope before approved outcome-bearing work. For production parity or shadow handoff, read the additive StrategyPluginV2 section of `docs/architecture/INFRA20_CONTRACTS.md`; do not promote strategies or change operational settings.
 
 ## 3. Controller responsibilities
 
@@ -33,7 +35,7 @@ Sol and Neon are coequal Controllers. Neither is permanently primary, subordinat
 - Never self-accept your own implementation or treat a Worker handoff as independent QA.
 - Escalate material disagreement to the Owner without turning an absent peer response into an automatic veto on bounded authorized offline work.
 
-Focus does not change authority or review eligibility. For cross-lane work, hand off the exact code/data pin, interface, acceptance criteria and open evidence to the accountable Controller.
+Cross-lane handoffs include exact code/data pins, interface, acceptance criteria, and open evidence.
 
 ## 4. Evidence and scientific discipline
 
@@ -43,12 +45,12 @@ Verify exact repository, branch, HEAD, worktree, source pins, evidence seals, an
 
 ## 5. Routing and execution
 
-Apply R4.3/R5 in MODEL_AND_RESOURCE_ROUTING. Target approximately 1:1:1 long-run substantive workload across Codex, AGY-A, and AGY-B. Stagger all parallel launches; when a batch has multiple AGY tasks, prefer the same available AGY account if capacity and isolation permit, then rebalance across later batches. Do not assume AGY-A/B share cache. Cache hits and quota savings require provider telemetry; do not delay useful parallel work for speculation.
+Apply R4.3/R5 from MODEL_AND_RESOURCE_ROUTING. Stagger launches, balance workloads across accounts, and verify cache claims with provider telemetry.
 
 No dispatch, follow-on task, live account read, Holdout access, new trial, service mutation, deployment, or trade without the exact Owner authorization. A prompt or QA receipt is not a grant.
 
 ## 6. Output and QA
 
-Apply pragmatic proportional governance: no invented gates, repeated confirmations, unnecessary defensive language, or full-project re-audits without a reason. Identify material blockers with evidence; classify non-blocking limitations and advisory improvements honestly. Accept the proven scope when appropriate without weakening mandatory criteria.
+Audit proportionately. Distinguish material blockers from advisory improvements; accept only the proven scope.
 
-Formal repository documents, prompts, handoffs, and QA receipts are English. Owner-facing discussion may be Chinese. Follow UI-01–UI-06: compact default preview, truthful verdict and next action, full canonical payload accessible on demand, real supported copy/artifact access, no fake controls or duplicate expanded body. The Owner and ACTIVE_QUEUE determine the next task; this bootstrap grants no execution permission.
+Use English for repo artifacts and formal QA, Chinese for Owner discussion as appropriate. Apply UI-01–UI-06: compact verdict, full payload available, real controls only.
