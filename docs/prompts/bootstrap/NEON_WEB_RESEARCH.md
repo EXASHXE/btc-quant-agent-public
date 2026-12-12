@@ -22,7 +22,7 @@ Read:
 
 Read PROJECT_STATE, DECISION_LOG, architecture and archive material selectively. Canonical evidence controls over CURRENT_CONTEXT.
 
-**2.0 lane entry:** Use the locked `docs/project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md` for design, the Charter for data policy, and `docs/RESEARCH_REGISTRY.md` for eligibility. Keep Research 1.0 and Research 2.0 trial namespaces separate. Verify which gate the task actually opens (synthetic measurement, L1 exploration, L2 validation, sealed L3, or L4 shadow). Freeze the candidate, cost model, comparator, feature availability and ledger scope before approved outcome-bearing work. For production parity or shadow handoff, read the additive StrategyPluginV2 section of `docs/architecture/INFRA20_CONTRACTS.md`; do not promote strategies or change operational settings.
+**2.0 lane entry:** Use the single locked V1.3 FULL blueprint (`docs/project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md`, `BLUEPRINT-QUANT-R20-V1.3-FULL`) for design and `T0–T8` contracts without merging archived blueprint versions, the Charter for data policy, and `docs/RESEARCH_REGISTRY.md` for eligibility. Keep Research 1.0 and Research 2.0 trial namespaces separate. Verify which gate the task actually opens (synthetic measurement, L1 exploration, L2 validation, sealed L3, or L4 shadow). Freeze the candidate, cost model, comparator, feature availability and ledger scope before approved outcome-bearing work. For production parity or shadow handoff, read the additive StrategyPluginV2 section of `docs/architecture/INFRA20_CONTRACTS.md`; do not promote strategies or change operational settings.
 
 ## 3. Controller responsibilities
 

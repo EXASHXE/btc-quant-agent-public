@@ -1,4 +1,4 @@
-> ARCHIVED HISTORICAL DOCUMENT — Lossless verbatim archive of Astra V1.0 (`BLUEPRINT-QUANT-R20-A00-ASTRA63-V1`). Superseded by [V1.1 Full](../../../project/STRATEGY_RESEARCH_2_0_BLUEPRINT_V1_1_FULL.md) plus explicitly approved V1.2 amendments in [STRATEGY_RESEARCH_2_0_BLUEPRINT](../../../project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md). Retained for provenance and diff traceability only; not current policy, status, or execution authorization.
+> ARCHIVED HISTORICAL DOCUMENT — Lossless verbatim archive of Astra V1.0 (`BLUEPRINT-QUANT-R20-A00-ASTRA63-V1`). Superseded by [V1.1 Full](STRATEGY_RESEARCH_2_0_BLUEPRINT_V1_1_FULL.md) and consolidated into the single controlling [V1.3 FULL Blueprint](../../../project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md). Retained for provenance and diff traceability only; not current policy, status, or execution authorization.
 
 <!--
 ARCHIVE PROVENANCE: Lossless verbatim text of Astra V1.0 (BLUEPRINT-QUANT-R20-A00-ASTRA63-V1).
