@@ -19,6 +19,7 @@ CANONICAL = [
     "docs/project/ACTIVE_QUEUE.md",
     "docs/project/PRODUCT_ROADMAP.md",
     "docs/project/STRATEGY_RESEARCH_2_0_CHARTER.md",
+    "docs/project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md",
     "docs/project/MODULE_CATALOG.md",
     "docs/project/DECISION_LOG.md",
     "docs/governance/AUTHORITY_AND_BOUNDARIES.md",

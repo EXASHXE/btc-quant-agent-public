@@ -1,6 +1,6 @@
 # QUANT Documentation Index — V2
 
-**Purpose:** One authoritative source per information class; selective reading by task. Latest reconciled checkpoint: 2026-12-11 (UTC+08).
+**Purpose:** One authoritative source per information class; selective reading by task. Latest reconciled checkpoint: 2026-12-12 (UTC+08).
 
 ## Startup path
 
@@ -34,6 +34,7 @@ Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) 
 | Product decisions | [PRODUCT_ROADMAP](project/PRODUCT_ROADMAP.md) | Owner product baseline; never grants execution |
 | Research qualification | [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) and machine-readable registry | Sole research eligibility authority |
 | Strategy Research 2.0 charter | [STRATEGY_RESEARCH_2_0_CHARTER](project/STRATEGY_RESEARCH_2_0_CHARTER.md) | Owner-finalized 2.0 methodology, data pools, Feature Parity pre-audit, and Phase 0–4 roadmap; not a task dispatch or Holdout grant |
+| Strategy Research 2.0 blueprint | [STRATEGY_RESEARCH_2_0_BLUEPRINT](project/STRATEGY_RESEARCH_2_0_BLUEPRINT.md) | Owner-locked V1.2 master blueprint (`BLUEPRINT-QUANT-R20-V1.2-LOCKED`): D1–D6 specs, reconciled `NB-01..NB-06` / `ADV-01`, and `X1 -> X2 -> X5 -> X3 -> X4` expansion roadmap; not a trial or trading grant |
 | Runtime data consolidation | [RUNTIME_DATA_CONSOLIDATION](architecture/RUNTIME_DATA_CONSOLIDATION.md) | Deployed 9-domain production SQLite topology (`f0e8e9e`) and isolation boundaries |
 | Historical decisions | [DECISION_LOG](project/DECISION_LOG.md) | Append-only decisions, receipts, and evidence references |
 | Permissions | [AUTHORITY_AND_BOUNDARIES](governance/AUTHORITY_AND_BOUNDARIES.md) | Owner authority, API layers, hard boundaries |
