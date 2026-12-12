@@ -1,0 +1,2 @@
+export interface AppLifecycle {onResume(callback:()=>void):()=>void}
+export class WebLifecycle implements AppLifecycle {onResume(callback:()=>void){const f=()=>{if(document.visibilityState==='visible')callback()};document.addEventListener('visibilitychange',f);window.addEventListener('pageshow',f);window.addEventListener('online',f);return()=>{document.removeEventListener('visibilitychange',f);window.removeEventListener('pageshow',f);window.removeEventListener('online',f)}}}

@@ -1,0 +1,3 @@
+export interface StepUpChallenge {principal:string;intent_id:string;revision:number;plan_sha256:string;account_scope:string;nonce:string;expires_at_ms:number}
+export interface StepUpAuth {respond(challenge:StepUpChallenge):Promise<{status:'UNAVAILABLE'}|{status:'RESPONSE';proof:string}>}
+export class DisabledStepUpAuth implements StepUpAuth {async respond(_challenge:StepUpChallenge){void _challenge;return {status:'UNAVAILABLE' as const}}}

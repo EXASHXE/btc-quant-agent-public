@@ -1,0 +1,4 @@
+# Third-party notices
+TradingView Lightweight Charts™ — Copyright 2023 TradingView, Inc. Licensed under the Apache License, Version 2.0. https://www.tradingview.com/ . The application provides the attributionLogo chart option and an explicit accessible TradingView link. The installed package LICENSE is copied verbatim to public/licenses/lightweight-charts-LICENSE.txt for distribution. The installed npm package README refers to the upstream NOTICE (the tarball contains no separate file). Upstream NOTICE checked 2026-12-12: TradingView Lightweight Charts™ — Copyright (с) 2025 TradingView, Inc. https://www.tradingview.com/. The notice is included in public/licenses/lightweight-charts-NOTICE.txt. No proprietary TradingView charting library used.
+
+React, Vite, TypeScript, Tailwind and test/lint tooling are independently declared and pinned by package-lock.json. Their package license metadata remains available via npm.
