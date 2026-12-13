@@ -762,3 +762,149 @@ def test_missing_mark_while_holding_produces_hold_with_open_risk_flag():
     assert any(
         (not ok) and active for ok, active in zip(res.daily.valid_date, res.daily.open_risk_on_day)
     )
+
+
+def test_r2_p1_02_scaled_parent_strict_causal_support_warmup_and_cap_override():
+    # 1. Warm-up (< 28) with missing candidate target (BL with no 2022 training -> UNSUPPORTED)
+    # MUST return NO NEW RISK and zero warm-up exposure (never scale=1.0 positive exposure).
+    m_short = _build_synthetic_market(
+        start_ms=S, end_ms=S + 10 * DAY, day_vol_fn=lambda d: 0.02, include_settlements=False
+    )
+    bl_unfit = run_track_b(m_short, PolicyB.BL)
+    bd_short = run_track_b(m_short, PolicyB.BD)
+    assert all(d.target_weight is None for d in bl_unfit.decisions)
+    scaled_unfit = run_scaled_parent(m_short, candidate=bl_unfit, parent=bd_short)
+    assert all(d.target_weight is None and d.no_new_risk is True for d in scaled_unfit.decisions)
+    assert all(d.reason == "MISSING_SCALED_PARENT_INPUT" for d in scaled_unfit.decisions)
+    assert scaled_unfit.fills == ()
+    assert scaled_unfit.attribution.mean_abs_exposure == 0.0
+    # Verify comparator provenance fields populated on TrackBRunResult (P1-03).
+    assert scaled_unfit.candidate_policy == PolicyB.BL
+    assert scaled_unfit.candidate_config_hash == bl_unfit.config_hash
+    assert scaled_unfit.parent_policy == PolicyB.BD
+    assert scaled_unfit.parent_config_hash == bd_short.config_hash
+
+    # Also test BT missing 4h trend during warm-up -> zero warm-up exposure for scaled BD.
+    bt_no_4h = run_track_b(replace(m_short, bars_4h=()), PolicyB.BT)
+    assert all(d.target_weight is None for d in bt_no_4h.decisions)
+    scaled_bt_missing = run_scaled_parent(m_short, candidate=bt_no_4h, parent=bd_short)
+    assert scaled_bt_missing.fills == ()
+    assert all(d.no_new_risk is True for d in scaled_bt_missing.decisions)
+
+    # 2. Post-warm-up (>= 28): 1/28 and 27/28 valid preceding pairs BOTH fail closed -> NO NEW RISK!
+    m_long = _build_synthetic_market(
+        start_ms=S,
+        end_ms=S + 32 * DAY,
+        day_vol_fn=lambda d: 0.02,
+        include_settlements=False,
+    )
+    bd_long = run_track_b(m_long, PolicyB.BD)
+    bt_long = run_track_b(m_long, PolicyB.BT)
+
+    # Case 2a: 1/28 valid preceding pairs (only day 27 valid before day 28; days 0..26 None).
+    cand_1_of_28 = replace(
+        bt_long,
+        decisions=tuple(
+            replace(d, target_weight=None) if idx < 27 else d
+            for idx, d in enumerate(bt_long.decisions)
+        ),
+    )
+    s_1_of_28 = run_scaled_parent(m_long, candidate=cand_1_of_28, parent=bd_long)
+    assert s_1_of_28.decisions[28].target_weight is None
+    assert s_1_of_28.decisions[28].no_new_risk is True
+    assert s_1_of_28.decisions[28].reason == "MISSING_SCALED_PARENT_INPUT"
+
+    # Case 2b: 27/28 valid preceding pairs (only day 5 missing in [0..27]).
+    cand_27_of_28 = replace(
+        bt_long,
+        decisions=tuple(
+            replace(d, target_weight=None) if idx == 5 else d
+            for idx, d in enumerate(bt_long.decisions)
+        ),
+    )
+    s_27_of_28 = run_scaled_parent(m_long, candidate=cand_27_of_28, parent=bd_long)
+    # Day 5 (warm-up) has c_t=None -> NO NEW RISK.
+    assert s_27_of_28.decisions[5].target_weight is None
+    assert s_27_of_28.decisions[5].no_new_risk is True
+    # Day 28 has 27/28 valid preceding pairs (missing day 5) -> NO NEW RISK!
+    assert s_27_of_28.decisions[28].target_weight is None
+    assert s_27_of_28.decisions[28].no_new_risk is True
+    assert s_27_of_28.decisions[28].reason == "MISSING_SCALED_PARENT_INPUT"
+
+    # Case 2c: Zero parent sum over all 28 preceding days with positive p_t > 0 fails closed!
+    par_zero_then_pos = replace(
+        bd_long,
+        decisions=tuple(
+            replace(d, target_weight=0.0) if idx < 28 else replace(d, target_weight=0.5)
+            for idx, d in enumerate(bd_long.decisions)
+        ),
+    )
+    s_zero_den = run_scaled_parent(m_long, candidate=bt_long, parent=par_zero_then_pos)
+    assert s_zero_den.decisions[28].target_weight is None
+    assert s_zero_den.decisions[28].no_new_risk is True
+    assert s_zero_den.decisions[28].reason == "MISSING_SCALED_PARENT_INPUT"
+
+    # Case 2d: Cap reduction (> 1x NAV) IS preserved on an incomplete-history NO NEW RISK day!
+    m_cap = _build_synthetic_market(
+        start_ms=S,
+        end_ms=S + 30 * DAY,
+        day_vol_fn=lambda d: 0.005,  # target = 1.0
+        settlement_rate="0.004",  # steady funding debit pushes marked_weight > 1x
+    )
+    bd_cap = run_track_b(m_cap, PolicyB.BD)
+    cand_cap_27 = replace(
+        bd_cap,
+        decisions=tuple(
+            replace(d, target_weight=None) if idx == 10 else d
+            for idx, d in enumerate(bd_cap.decisions)
+        ),
+    )
+    s_cap = run_scaled_parent(m_cap, candidate=cand_cap_27, parent=bd_cap)
+    # On days 28-29, preceding window contains day 10 (None) -> no_new_risk=True, yet cap breach reduces!
+    assert any(
+        d.no_new_risk is True and d.marked_weight > D(1) and d.reason == "CAP_REDUCED"
+        for d in s_cap.decisions[28:]
+    )
+
+
+def test_r2_c02_validate_bl_base_rejects_mismatched_config_hash():
+    train_start = S - 20 * DAY
+    end_ms = S + 5 * DAY
+    market = _build_synthetic_market(
+        start_ms=train_start,
+        end_ms=end_ms,
+        warmup_days=30,
+        day_vol_fn=lambda d: 0.015 + 0.01 * ((d % 5) / 4.0),
+        include_settlements=False,
+    )
+    bl_s1 = run_track_b(market, PolicyB.BL, scenario=ScenarioB.S1)
+    # Matching market succeeds and records base_config_hash.
+    bl_s2 = run_track_b(market, PolicyB.BL, scenario=ScenarioB.S2, base=bl_s1)
+    assert bl_s2.base_config_hash == bl_s1.config_hash
+
+    # Different initial_cash on same scoring dates -> config_hash mismatch -> ResearchError.
+    with pytest.raises(ResearchError, match="Matching S1 BL run required"):
+        run_track_b(
+            replace(market, initial_cash=D("20000")),
+            PolicyB.BL,
+            scenario=ScenarioB.S2,
+            base=bl_s1,
+        )
+
+    # Different start_ms (training prefix) on same scoring dates -> config_hash mismatch -> ResearchError.
+    with pytest.raises(ResearchError, match="Matching S1 BL run required"):
+        run_track_b(
+            replace(market, start_ms=train_start + DAY),
+            PolicyB.BL,
+            scenario=ScenarioB.S2,
+            base=bl_s1,
+        )
+
+    # Different price_grid_tick -> config_hash mismatch -> ResearchError.
+    with pytest.raises(ResearchError, match="Matching S1 BL run required"):
+        run_track_b(
+            replace(market, price_grid_tick=D("0.10")),
+            PolicyB.BL,
+            scenario=ScenarioB.S2,
+            base=bl_s1,
+        )

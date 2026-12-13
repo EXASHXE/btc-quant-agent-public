@@ -34,7 +34,7 @@ from .contracts import Pool
 from .metrics import _boundaries
 from .r21_learner import SCORE_START_MS
 from .r21_track_a import DailyNavSeries, EventId, TrackARunResult, Trade
-from .r21_track_b import TARGET_VOL, TrackBRunResult
+from .r21_track_b import TARGET_VOL, PolicyB, TrackBRunResult
 
 ARCHIVED_M_GLOBAL = 34
 ARCHIVED_M_2_0_MIN = 1
@@ -773,6 +773,7 @@ class BlockBootstrapBounds:
     recentered_rejection_rate_percentile: float | None = None
     recentered_rejection_rate_studentized: float | None = None
     doubled: BlockBootstrapBounds | None = None
+    studentized_reason: str = ""
 
 
 def block_bootstrap_bounds(
@@ -786,6 +787,7 @@ def block_bootstrap_bounds(
     seed: int | None = None,
     include_doubled: bool = True,
     recenter_mean: float | None = None,
+    max_undefined_frac: float | None = None,
 ) -> BlockBootstrapBounds:
     """Compute gap-respecting circular block bootstrap percentile & studentized lower bounds.
 
@@ -801,6 +803,10 @@ def block_bootstrap_bounds(
         raise ResearchError("Expected 0 < alpha < 0.5 and finite null_margin")
     if recenter_mean is not None and not isfinite(recenter_mean):
         raise ResearchError("recenter_mean must be finite")
+    if max_undefined_frac is not None and not (
+        isfinite(max_undefined_frac) and 0.0 <= max_undefined_frac < 1.0
+    ):
+        raise ResearchError("max_undefined_frac must be in [0, 1) when specified")
     if (
         type(block_days) is not int
         or block_days <= 0
@@ -816,6 +822,7 @@ def block_bootstrap_bounds(
     se_hat = sqrt(lrv.omega / n) if lrv.supported else 0.0
 
     boot_means_chunks: list[NDArray[np.float64]] = []
+    boot_se_chunks: list[NDArray[np.float64]] = []
     boot_t_chunks: list[NDArray[np.float64]] = []
     total_blocks = 0
     for idx in _gap_block_indices(d_arr, block_days, replicates, seed=seed):
@@ -825,9 +832,11 @@ def block_bootstrap_bounds(
         with np.errstate(divide="ignore", invalid="ignore"):
             b_t = np.where(b_se > 0.0, (b_means - mu_hat) / b_se, np.nan)
         boot_means_chunks.append(b_means)
+        boot_se_chunks.append(b_se)
         boot_t_chunks.append(b_t)
 
     boot_means = np.concatenate(boot_means_chunks)
+    boot_se = np.concatenate(boot_se_chunks)
     boot_t = np.concatenate(boot_t_chunks)
 
     lb_pct = float(np.quantile(boot_means, alpha, method="linear"))
@@ -836,9 +845,22 @@ def block_bootstrap_bounds(
 
     finite_t = boot_t[np.isfinite(boot_t)]
     undef_frac = float(1.0 - len(finite_t) / len(boot_t))
-    stud_ok = bool(se_hat > 0.0 and total_blocks >= 2 and len(finite_t) > 0)
+    undef_exceeded = max_undefined_frac is not None and undef_frac > max_undefined_frac
+    stud_ok = bool(se_hat > 0.0 and total_blocks >= 2 and len(finite_t) > 0 and not undef_exceeded)
+    if stud_ok:
+        stud_reason = ""
+    elif not lrv.supported or se_hat <= 0.0:
+        stud_reason = lrv.reason or "ZERO_VARIANCE"
+    elif total_blocks < 2:
+        stud_reason = "INSUFFICIENT_BLOCKS"
+    elif not len(finite_t):
+        stud_reason = "UNDEFINED_BOOTSTRAP_SE"
+    else:
+        stud_reason = "EXCESSIVE_UNDEFINED_BOOTSTRAP_SE"
+
     lb_stud: float | None = None
     pval_stud: float | None = None
+    q_stud: float | None = None
     if stud_ok:
         q_stud = float(np.quantile(finite_t, 1.0 - alpha, method="linear"))
         lb_stud = float(mu_hat - q_stud * se_hat)
@@ -852,9 +874,10 @@ def block_bootstrap_bounds(
         shifted_means = boot_means - mu_hat + recenter_mean
         crit_pct = float(np.quantile(boot_means - mu_hat, 1.0 - alpha, method="linear"))
         rec_rej_pct = float(np.mean((shifted_means - null_margin) > crit_pct))
-        if stud_ok:
-            q_stud = float(np.quantile(finite_t, 1.0 - alpha, method="linear"))
-            rec_rej_stud = float(np.mean((shifted_means - null_margin) > q_stud * se_hat))
+        if stud_ok and q_stud is not None:
+            valid_se = boot_se > 0.0
+            shifted_t = (shifted_means[valid_se] - null_margin) / boot_se[valid_se]
+            rec_rej_stud = float(np.mean(shifted_t > q_stud))
 
     doubled_res = (
         block_bootstrap_bounds(
@@ -867,6 +890,7 @@ def block_bootstrap_bounds(
             seed=None if seed is None else seed + 1_000_003,
             include_doubled=False,
             recenter_mean=recenter_mean,
+            max_undefined_frac=max_undefined_frac,
         )
         if include_doubled
         else None
@@ -891,6 +915,7 @@ def block_bootstrap_bounds(
         recentered_rejection_rate_percentile=rec_rej_pct,
         recentered_rejection_rate_studentized=rec_rej_stud,
         doubled=doubled_res,
+        studentized_reason=stud_reason,
     )
 
 
@@ -908,6 +933,7 @@ class SimultaneousContrastBound:
     marginal_lb_raw: float
     simultaneous_lb_raw: float
     reason: str = ""
+    undefined_studentized_frac: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -924,6 +950,7 @@ class SimultaneousBlockMaximaResult:
     critical_value_raw: float
     bounds: tuple[SimultaneousContrastBound, ...]
     doubled: SimultaneousBlockMaximaResult | None = None
+    joint_undefined_studentized_frac: float = 0.0
 
 
 def simultaneous_block_maxima(
@@ -934,6 +961,7 @@ def simultaneous_block_maxima(
     replicates: int = 2_000,
     seed: int | None = None,
     include_doubled: bool = True,
+    max_undefined_frac: float | None = None,
 ) -> SimultaneousBlockMaximaResult:
     """Compute simultaneous one-sided lower bounds via paired circular block maxima.
 
@@ -946,6 +974,10 @@ def simultaneous_block_maxima(
         raise ResearchError("At least one PairedContrast is required")
     if not (isfinite(alpha) and 0.0 < alpha < 0.5):
         raise ResearchError("Expected 0 < alpha < 0.5")
+    if max_undefined_frac is not None and not (
+        isfinite(max_undefined_frac) and 0.0 <= max_undefined_frac < 1.0
+    ):
+        raise ResearchError("max_undefined_frac must be in [0, 1) when specified")
     if (
         type(block_days) is not int
         or block_days <= 0
@@ -996,30 +1028,48 @@ def simultaneous_block_maxima(
     raw_max = np.max(raw_all, axis=0)
     crit_raw = float(np.quantile(raw_max, 1.0 - alpha, method="linear"))
 
+    undef_fracs = [1.0] * k_total
     stud_estimable_indices = [i for i in range(k_total) if estimable_mask[i] and total_blocks >= 2]
     stud_arrays: dict[int, NDArray[np.float64]] = {}
     for i in stud_estimable_indices:
         arr = np.concatenate(stud_pivots[i])
-        if np.isfinite(arr).any():
-            stud_arrays[i] = arr
-        else:
+        finite_count = int(np.count_nonzero(np.isfinite(arr)))
+        undef_i = float(1.0 - finite_count / len(arr))
+        undef_fracs[i] = undef_i
+        if finite_count == 0:
             estimable_mask[i] = False
             reasons[i] = "UNDEFINED_BOOTSTRAP_SE"
+        elif max_undefined_frac is not None and undef_i > max_undefined_frac:
+            estimable_mask[i] = False
+            reasons[i] = "EXCESSIVE_UNDEFINED_BOOTSTRAP_SE"
+        else:
+            stud_arrays[i] = arr
 
     active_stud = sorted(stud_arrays.keys())
     crit_stud: float | None = None
     valid_reps: NDArray[np.bool_] | None = None
+    joint_undef_frac = 1.0
     if active_stud:
         stacked = np.vstack([stud_arrays[i] for i in active_stud])
         valid_reps = np.isfinite(stacked).all(axis=0)
-        if valid_reps.any():
-            max_stud = np.max(stacked[:, valid_reps], axis=0)
-            crit_stud = float(np.quantile(max_stud, 1.0 - alpha, method="linear"))
-        else:
+        joint_undef_frac = float(1.0 - int(np.count_nonzero(valid_reps)) / stacked.shape[1])
+        if not valid_reps.any():
             for i in active_stud:
                 estimable_mask[i] = False
                 reasons[i] = "UNDEFINED_JOINT_BOOTSTRAP_SE"
             active_stud = []
+        elif max_undefined_frac is not None and joint_undef_frac > max_undefined_frac:
+            for i in active_stud:
+                estimable_mask[i] = False
+                reasons[i] = "EXCESSIVE_UNDEFINED_BOOTSTRAP_SE"
+            active_stud = []
+        else:
+            max_stud = np.max(stacked[:, valid_reps], axis=0)
+            crit_stud = float(np.quantile(max_stud, 1.0 - alpha, method="linear"))
+    elif stud_estimable_indices:
+        all_stacked = np.vstack([np.concatenate(stud_pivots[i]) for i in stud_estimable_indices])
+        all_valid = np.isfinite(all_stacked).all(axis=0)
+        joint_undef_frac = float(1.0 - int(np.count_nonzero(all_valid)) / all_stacked.shape[1])
 
     bound_rows: list[SimultaneousContrastBound] = []
     for i, c in enumerate(seq):
@@ -1050,6 +1100,7 @@ def simultaneous_block_maxima(
                 marginal_lb_raw=marg_lb_raw,
                 simultaneous_lb_raw=sim_lb_raw,
                 reason=reason,
+                undefined_studentized_frac=undef_fracs[i],
             )
         )
 
@@ -1061,6 +1112,7 @@ def simultaneous_block_maxima(
             replicates=replicates,
             seed=None if seed is None else seed + 1_000_003,
             include_doubled=False,
+            max_undefined_frac=max_undefined_frac,
         )
         if include_doubled
         else None
@@ -1077,6 +1129,7 @@ def simultaneous_block_maxima(
         critical_value_raw=crit_raw,
         bounds=tuple(bound_rows),
         doubled=doubled_res,
+        joint_undefined_studentized_frac=joint_undef_frac,
     )
 
 
@@ -1591,10 +1644,16 @@ def append_r21_ledger_shard_row(
     """
     target = Path(path)
     if not parent_shards:
-        totals = ledger.append(target, row)
-        if totals[0] < require_m_2_0_min:
-            raise ResearchError("Consumed M_2.0+ count below required minimum")
-        return totals
+        ref = ledger.HEADER.get("legacy_research_1_0_ref", {})
+        if ref.get("m_global") != ARCHIVED_M_GLOBAL or ref.get("status") != "ARCHIVED_READ_ONLY":
+            raise ResearchError("Archived Research 1.0 M_global reference mismatch")
+        existing_rows = ledger.read(target) if target.exists() else []
+        m_total, _ = ledger.validate([*existing_rows, row])
+        if m_total < require_m_2_0_min:
+            raise ResearchError(
+                f"Consumed M_2.0+ count {m_total} is below required minimum {require_m_2_0_min}"
+            )
+        return ledger.append(target, row)
 
     exists = target.exists()
     child_rows = _load_shard_rows(target)[0] if exists else []
@@ -1718,7 +1777,7 @@ def build_r21_manifest(
     for run in track_a_runs:
         diag_tag = ":diag" if run.diagnostic_only else ""
         key = f"A:{run.symbol}:{run.arm.value}:{run.scenario.value}{diag_tag}"
-        if key in att_map:
+        if key in att_map or f"{key}:rule" in pol_map or f"{key}:config" in pol_map:
             raise ResearchError(f"Duplicate Track A run key in manifest: {key}")
         pol_map[f"{key}:rule"] = run.rule_hash
         pol_map[f"{key}:config"] = run.config_hash
@@ -1733,7 +1792,17 @@ def build_r21_manifest(
 
     for run in track_b_runs:
         band_tag = "band" if run.band_enabled else "noband"
-        key = f"B:{run.symbol}:{run.policy.value}:{run.scenario.value}:{band_tag}"
+        if run.policy == PolicyB.SCALED_PARENT:
+            cand_pol = run.candidate_policy.value if run.candidate_policy is not None else "UNKNOWN"
+            par_pol = run.parent_policy.value if run.parent_policy is not None else "UNKNOWN"
+            cand_cfg = run.candidate_config_hash or run.config_hash
+            par_cfg = run.parent_config_hash or run.config_hash
+            comp_tag = f"[{cand_pol}->{par_pol}:{cand_cfg[:12]}:{par_cfg[:12]}]"
+            key = f"B:{run.symbol}:{run.policy.value}{comp_tag}:{run.scenario.value}:{band_tag}"
+        else:
+            key = f"B:{run.symbol}:{run.policy.value}:{run.scenario.value}:{band_tag}"
+        if key in att_map or f"{key}:rule" in pol_map or f"{key}:config" in pol_map:
+            raise ResearchError(f"Duplicate Track B run key in manifest: {key}")
         pol_map[f"{key}:rule"] = run.rule_hash
         pol_map[f"{key}:config"] = run.config_hash
         scen_set.add(run.scenario.value)
@@ -1741,7 +1810,16 @@ def build_r21_manifest(
             fold_map[key] = _fold_summary_digest(key, run.folds, run.bl_models)
         att_map[key] = domain_digest(
             "R21_ATTEMPT_V1",
-            (key, run.rule_hash, run.config_hash, run.status, run.daily.calendar_dates),
+            (
+                key,
+                run.rule_hash,
+                run.config_hash,
+                run.status,
+                run.daily.calendar_dates,
+                run.candidate_config_hash,
+                run.parent_config_hash,
+                run.base_config_hash,
+            ),
         )
         opp_tokens.append((key, run.daily.calendar_dates))
 

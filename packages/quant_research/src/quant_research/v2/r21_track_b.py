@@ -373,6 +373,11 @@ class TrackBRunResult:
     attribution: TrackBAttribution
     qlike: QLikeDiagnostics | None = None
     exposure_match: ExposureMatchDiagnostics | None = None
+    candidate_policy: PolicyB | None = None
+    candidate_config_hash: str | None = None
+    parent_policy: PolicyB | None = None
+    parent_config_hash: str | None = None
+    base_config_hash: str | None = None
 
     @property
     def status(self) -> str:
@@ -1180,6 +1185,7 @@ def _validate_bl_base(
         or not base.band_enabled
         or base.symbol != BTC
         or base.status != "OK"
+        or base.config_hash != _config_hash(book, PolicyB.BL, ScenarioB.S1, True)
         or base.daily.calendar_dates != tuple(range(book.score_start, book.market.end_ms, DAY))
         or len(base.bl_models) != len(schedule)
     ):
@@ -1191,6 +1197,10 @@ def _validate_bl_base(
         if bm.record.model_hash != expected_hash:
             raise ResearchError("Mismatched frozen BL model hash")
     return base.bl_models
+
+
+def _valid_scaled_target(value: float | None) -> bool:
+    return value is not None and isfinite(value) and 0.0 <= value <= 1.0
 
 
 def _scaled_parent_targets(
@@ -1209,24 +1219,28 @@ def _scaled_parent_targets(
     for idx, day in enumerate(score_days):
         p_t = par_map.get(day)
         c_t = cand_map.get(day)
-        if p_t is None:
+        if not (_valid_scaled_target(p_t) and _valid_scaled_target(c_t)):
             out[day] = (None, None)
         elif idx < SCALED_PARENT_LOOKBACK:
             scale = 1.0
             out[day] = (scale * p_t, scale)
         else:
             prev = history[idx - SCALED_PARENT_LOOKBACK : idx]
-            valid_prev = [(c, p) for c, p in prev if c is not None and p is not None]
-            if not valid_prev:
+            if len(prev) != SCALED_PARENT_LOOKBACK or not all(
+                _valid_scaled_target(c) and _valid_scaled_target(p) for c, p in prev
+            ):
                 out[day] = (None, None)
             else:
-                cand_sum = fsum(c for c, _ in valid_prev)
-                par_sum = fsum(p for _, p in valid_prev)
+                cand_sum = fsum(c for c, _ in prev)
+                par_sum = fsum(p for _, p in prev)
                 if par_sum <= 0.0:
-                    scale = 0.0 if cand_sum <= 0.0 else 1.0
+                    if p_t == 0.0:
+                        out[day] = (0.0, 0.0 if cand_sum <= 0.0 else 1.0)
+                    else:
+                        out[day] = (None, None)
                 else:
                     scale = min(1.0, max(0.0, cand_sum / par_sum))
-                out[day] = (scale * p_t, scale)
+                    out[day] = (scale * p_t, scale)
         # Append AFTER computing today's target so history is strictly < t.
         history.append((c_t, p_t))
 
@@ -1919,6 +1933,21 @@ def run_track_b(
         attribution=attribution,
         qlike=qlike,
         exposure_match=None,
+        candidate_policy=(
+            candidate.policy if policy == PolicyB.SCALED_PARENT and candidate is not None else None
+        ),
+        candidate_config_hash=(
+            candidate.config_hash
+            if policy == PolicyB.SCALED_PARENT and candidate is not None
+            else None
+        ),
+        parent_policy=(
+            parent.policy if policy == PolicyB.SCALED_PARENT and parent is not None else None
+        ),
+        parent_config_hash=(
+            parent.config_hash if policy == PolicyB.SCALED_PARENT and parent is not None else None
+        ),
+        base_config_hash=(base.config_hash if uses_bl and base is not None else None),
     )
     if policy == PolicyB.SCALED_PARENT and candidate is not None:
         match = exposure_match_diagnostics(candidate, result, market=market)

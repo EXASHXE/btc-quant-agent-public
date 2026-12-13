@@ -750,3 +750,255 @@ def test_gap_block_indices_match_v2_metrics_and_paired_breakeven_and_track_b_hol
     )
     assert len(man.fold_fit_digests) == 1
     assert len(man.fold_fit_digests[0][1]) == 1
+
+
+def test_r2_p1_01_standalone_append_validates_before_disk_write(tmp_path):
+    commit = "8e8d5b618b8f4c4f60e0370f167e9dd11d2a5560"
+    exp_row_1 = build_r21_ledger_row(
+        seq=1,
+        recorded_at_utc="2026-12-13T10:00:00Z",
+        record_type="EXPLORATION",
+        data_pool=Pool.L1,
+        strategy_id="R21_TRACK_B",
+        variant_id="BD_EXPLORE_1",
+        spec_hash="a" * 64,
+        code_commit=commit,
+        m_delta=0,
+        m_after=0,
+        result_status="DEV_SYNTHETIC",
+        evidence_path="evidence/r21/e1",
+    )
+    exp_row_2 = build_r21_ledger_row(
+        seq=2,
+        recorded_at_utc="2026-12-13T10:05:00Z",
+        record_type="EXPLORATION",
+        data_pool=Pool.L1,
+        strategy_id="R21_TRACK_B",
+        variant_id="BD_EXPLORE_2",
+        spec_hash="b" * 64,
+        code_commit=commit,
+        m_delta=0,
+        m_after=0,
+        result_status="DEV_SYNTHETIC",
+        evidence_path="evidence/r21/e2",
+    )
+    frozen_row_2 = build_r21_ledger_row(
+        seq=2,
+        recorded_at_utc="2026-12-13T10:10:00Z",
+        record_type="FROZEN_VERIFY",
+        data_pool=Pool.L3,
+        strategy_id="R21_TRACK_B",
+        variant_id="BD_FROZEN",
+        spec_hash="c" * 64,
+        code_commit=commit,
+        m_delta=1,
+        m_after=1,
+        result_status="VERIFIED_SYN",
+        evidence_path="evidence/r21/f1",
+    )
+
+    # 1. Non-existent file: rejected standalone append MUST NOT create the file!
+    missing = tmp_path / "never_created.jsonl"
+    with pytest.raises(ResearchError, match="below required minimum"):
+        append_r21_ledger_shard_row(missing, exp_row_1, require_m_2_0_min=1)
+    assert not missing.exists()
+
+    # 2. Existing file: rejected standalone append MUST leave file bytes byte-for-byte unchanged!
+    existing = tmp_path / "standalone.jsonl"
+    assert append_r21_ledger_shard_row(existing, exp_row_1, require_m_2_0_min=0) == (0, 1)
+    bytes_before = existing.read_bytes()
+    with pytest.raises(ResearchError, match="below required minimum"):
+        append_r21_ledger_shard_row(existing, exp_row_2, require_m_2_0_min=1)
+    assert existing.read_bytes() == bytes_before
+    assert len(ledger.read(existing)) == 1
+
+    # 3. Accepted standalone append meeting require_m_2_0_min=1 succeeds cleanly via ledger.append.
+    assert append_r21_ledger_shard_row(existing, frozen_row_2, require_m_2_0_min=1) == (1, 1)
+    assert len(ledger.read(existing)) == 2
+
+
+def test_r2_p1_03_manifest_scaled_parent_comparator_binding_order_independence_and_collision():
+    commit = "8e8d5b618b8f4c4f60e0370f167e9dd11d2a5560"
+    end_ms = S + 6 * DAY
+    m_b = _track_b_market(S, end_ms)
+    bd = run_track_b(m_b, PolicyB.BD)
+    bt = run_track_b(m_b, PolicyB.BT)
+    m_ctrl = run_track_b(m_b, PolicyB.M)
+
+    # Two distinct SCALED_PARENT controls: BT->BD and BD->M.
+    s_bt_bd = run_scaled_parent(m_b, candidate=bt, parent=bd)
+    s_bd_m = run_scaled_parent(m_b, candidate=bd, parent=m_ctrl)
+
+    man_12 = build_r21_manifest(
+        study="B-BTC",
+        code_commit=commit,
+        evidence_path="evidence/PKG-R21-WP3-B-C/r2",
+        track_b_runs=[s_bt_bd, s_bd_m],
+    )
+    man_21 = build_r21_manifest(
+        study="B-BTC",
+        code_commit=commit,
+        evidence_path="evidence/PKG-R21-WP3-B-C/r2",
+        track_b_runs=[s_bd_m, s_bt_bd],
+    )
+    # Both distinct SCALED_PARENT controls retained, order-independent manifest_digest!
+    assert len(man_12.attempt_hashes) == 2
+    assert len(man_12.policy_hashes) == 4  # 2 rule + 2 config
+    assert man_12 == man_21
+    assert man_12.manifest_digest == man_21.manifest_digest
+    att_keys = {k for k, _ in man_12.attempt_hashes}
+    assert any("BT->BD" in k for k in att_keys)
+    assert any("BD->M" in k for k in att_keys)
+
+    # Duplicate Track B keys MUST raise ResearchError (no silent overwrite).
+    with pytest.raises(ResearchError, match="Duplicate Track B run key"):
+        build_r21_manifest(
+            study="B-BTC",
+            code_commit=commit,
+            evidence_path="evidence/PKG-R21-WP3-B-C/r2",
+            track_b_runs=[bd, bd],
+        )
+    with pytest.raises(ResearchError, match="Duplicate Track B run key"):
+        build_r21_manifest(
+            study="B-BTC",
+            code_commit=commit,
+            evidence_path="evidence/PKG-R21-WP3-B-C/r2",
+            track_b_runs=[s_bt_bd, s_bt_bd],
+        )
+
+    # Pre-populated colliding policy_hashes key MUST also raise ResearchError.
+    bd_key = "B:BTCUSDT:BD:S1:band"
+    with pytest.raises(ResearchError, match="Duplicate Track B run key"):
+        build_r21_manifest(
+            study="B-BTC",
+            code_commit=commit,
+            evidence_path="evidence/PKG-R21-WP3-B-C/r2",
+            policy_hashes={f"{bd_key}:rule": "0" * 64},
+            track_b_runs=[bd],
+        )
+
+
+def test_r2_c01_studentized_recentered_calibration_and_optional_undefined_cap():
+    dates = [S + i * DAY for i in range(60)]
+    rng = np.random.default_rng(20261213)
+
+    # 1. Heavily skewed series to verify studentized recentered rejection rate uses replicate b_se.
+    skewed = rng.exponential(scale=0.01, size=60) - 0.01
+    alpha = 0.05
+    b_null = block_bootstrap_bounds(
+        dates,
+        skewed,
+        block_days=5,
+        alpha=alpha,
+        null_margin=0.0,
+        replicates=800,
+        seed=31415,
+        include_doubled=False,
+        recenter_mean=0.0,
+    )
+    assert b_null.studentized_supported is True
+    assert b_null.recentered_rejection_rate_studentized is not None
+    # Under exact null (recenter_mean == null_margin), fraction of finite studentized pivots > Q_{1-alpha}
+    # must equal alpha (within 1/replicates discretization).
+    assert abs(b_null.recentered_rejection_rate_studentized - alpha) <= 0.01
+
+    # Under a strong positive alternative (recenter_mean >> null_margin), rejection rate approaches 1.
+    b_alt = block_bootstrap_bounds(
+        dates,
+        skewed,
+        block_days=5,
+        alpha=alpha,
+        null_margin=0.0,
+        replicates=800,
+        seed=31415,
+        include_doubled=False,
+        recenter_mean=0.02,
+    )
+    assert b_alt.recentered_rejection_rate_studentized is not None
+    assert b_alt.recentered_rejection_rate_studentized > 0.90
+
+    # 2. Rare-event fixture (59 zeros + 1 spike) yields significant undefined_studentized_frac.
+    rare = np.zeros(60, dtype=np.float64)
+    rare[17] = 0.05
+    dense = rng.normal(0.002, 0.005, size=60)
+
+    # Default max_undefined_frac=None preserves uncapped behavior while reporting exact undefined_frac.
+    b_rare_default = block_bootstrap_bounds(
+        dates, rare, block_days=5, alpha=0.025, replicates=400, seed=7, include_doubled=False
+    )
+    assert 0.05 < b_rare_default.undefined_studentized_frac < 1.0
+    assert b_rare_default.studentized_supported is True
+    assert b_rare_default.lb_studentized is not None
+
+    # Explicit max_undefined_frac=0.05 fails closed!
+    b_rare_capped = block_bootstrap_bounds(
+        dates,
+        rare,
+        block_days=5,
+        alpha=0.025,
+        replicates=400,
+        seed=7,
+        include_doubled=False,
+        max_undefined_frac=0.05,
+    )
+    assert b_rare_capped.undefined_studentized_frac == b_rare_default.undefined_studentized_frac
+    assert b_rare_capped.studentized_supported is False
+    assert b_rare_capped.lb_studentized is None
+    assert b_rare_capped.studentized_reason == "EXCESSIVE_UNDEFINED_BOOTSTRAP_SE"
+
+    # Simultaneous block maxima exposes per-contrast & joint undefined fractions and optional cap.
+    c_rare = paired_contrast(dates, rare, name="RARE")
+    c_dense = paired_contrast(dates, dense, name="DENSE")
+
+    sim_default = simultaneous_block_maxima(
+        [c_rare, c_dense], block_days=5, alpha=0.025, replicates=400, seed=7, include_doubled=False
+    )
+    assert sim_default.n_estimable == 2
+    assert 0.05 < sim_default.bounds[0].undefined_studentized_frac < 1.0
+    assert sim_default.bounds[1].undefined_studentized_frac == 0.0
+    assert isclose(
+        sim_default.joint_undefined_studentized_frac,
+        sim_default.bounds[0].undefined_studentized_frac,
+        rel_tol=1e-12,
+    )
+
+    # With explicit cap 0.05: RARE fails closed with EXCESSIVE_UNDEFINED_BOOTSTRAP_SE, DENSE stays estimable.
+    sim_capped = simultaneous_block_maxima(
+        [c_rare, c_dense],
+        block_days=5,
+        alpha=0.025,
+        replicates=400,
+        seed=7,
+        include_doubled=False,
+        max_undefined_frac=0.05,
+    )
+    assert sim_capped.n_estimable == 1
+    assert sim_capped.bounds[0].estimable is False
+    assert sim_capped.bounds[0].simultaneous_lb_studentized is None
+    assert sim_capped.bounds[0].reason == "EXCESSIVE_UNDEFINED_BOOTSTRAP_SE"
+    assert sim_capped.bounds[1].estimable is True
+
+    # Single rare contrast with explicit cap fails entire family closed while preserving exact joint frac.
+    sim_rare_only = simultaneous_block_maxima(
+        [c_rare],
+        block_days=5,
+        alpha=0.025,
+        replicates=400,
+        seed=7,
+        include_doubled=False,
+        max_undefined_frac=0.05,
+    )
+    assert sim_rare_only.n_estimable == 0
+    assert sim_rare_only.critical_value_studentized is None
+    assert isclose(
+        sim_rare_only.joint_undefined_studentized_frac,
+        sim_rare_only.bounds[0].undefined_studentized_frac,
+        rel_tol=1e-12,
+    )
+
+    # Invalid max_undefined_frac values raise ResearchError.
+    for bad_cap in (-0.01, 1.0, 1.5):
+        with pytest.raises(ResearchError):
+            block_bootstrap_bounds(dates, dense, max_undefined_frac=bad_cap, include_doubled=False)
+        with pytest.raises(ResearchError):
+            simultaneous_block_maxima([c_dense], max_undefined_frac=bad_cap, include_doubled=False)
