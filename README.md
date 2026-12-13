@@ -1,6 +1,6 @@
 # QUANT Documentation
 
-This repository contains the canonical project state, task queue, governance, product decisions, research policy, and architecture references for QUANT. Production main is the four-package Core Base; research/foundation adds offline quant_research against the Base ABI. The documentation branch is independent of both. See CURRENT_CONTEXT for exact pins and STRATEGY_RESEARCH_2_1_BLUEPRINT for the Owner-ratified research baseline.
+This repository contains the canonical project state, task queue, governance, product decisions, research policy, and architecture references for QUANT. Production main is the four-package Core Base; research/foundation adds offline quant_research against the Base ABI. The documentation branch is independent of both. See CURRENT_CONTEXT for exact pins and STRATEGY_RESEARCH_2_2_BLUEPRINT for the Owner-ratified research baseline.
 
 Start with:
 1. AGENTS.md

@@ -12,7 +12,7 @@ QUANT is local decision support. Read CURRENT_CONTEXT for deployed state, ACTIVE
 
 Read AGENTS.md, docs/INDEX.md, CURRENT_CONTEXT, ACTIVE_QUEUE, and the exact Owner-approved task contract. Read the relevant role/deliverable, authority, routing, research, product, or architecture document only as required by the task. Do not load the full archive or all architecture documents by default. If a task contract conflicts with Owner authority or a canonical boundary, stop and report the conflict.
 
-For Infra 2.0, pin the assigned WP and applicable INFRA20_CONTRACTS revision; preserve the installed fallback, SQLite ownership and simulation-only boundaries. For Research 2.1, pin the Owner-ratified blueprint, exact work package, code/data inputs and ledger mode. Synthetic-only work must exclude real-data tests before running the suite. A local or T3 execution route is chosen by the exact task; never substitute an executor, access a protected data pool, or start follow-on work on your own.
+For Infra 2.0, pin the assigned WP and applicable INFRA20_CONTRACTS revision; preserve the installed fallback, SQLite ownership and simulation-only boundaries. For Research 2.2, pin the active blueprint and exact assigned sections, work package, code/data inputs and ledger mode. V1.1 controls; retrieve V1.0 only for necessary technical details cited by the task. Do not load the full original reports. Synthetic-only work must exclude real-data tests before running the suite. A local or T3 execution route is chosen by the exact task; never substitute an executor, access a protected data pool, or start follow-on work on your own.
 
 ## 3. Execution admission
 
@@ -34,7 +34,7 @@ Do not modify production source, release files, native helpers, runtime configur
 
 Apply R4.3/R5 from MODEL_AND_RESOURCE_ROUTING. Stagger launches, balance workloads across accounts, and verify cache claims with provider telemetry.
 
-R5 Light has no blanket memory threshold. R5 Ordinary requires MemAvailable >=640 MiB after lock and before each batch; below 1200 MiB, SwapFree >=512 MiB and no sustained severe pressure are required. R5 Critical requires MemAvailable >=1200 MiB and targets sampled process-group RSS <=1000 MiB unless separately authorized. Use the shared heavy lock where required; verify its live identity and never bypass or recreate it. Stop on OOM, sustained severe pressure, identity/lock drift, unexpected state changes, or scope expansion.
+Use the exact R5 admission, lock, recovery and stop conditions from MODEL_AND_RESOURCE_ROUTING; never bypass or recreate the shared lock.
 
 ## 6. Tests, evidence, and handoff
 

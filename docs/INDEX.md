@@ -1,6 +1,6 @@
 # QUANT Documentation Index — V2
 
-**Purpose:** One authoritative source per information class; selective reading by task. Latest reconciled checkpoint: 2026-12-13 (UTC+08).
+**Purpose:** One authoritative source per information class; selective reading by task. Latest reconciled checkpoint: 2026-12-14 (UTC+08).
 
 ## Startup path
 
@@ -29,8 +29,8 @@ Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) 
 | Lane | Read first | Use for |
 |---|---|---|
 | Infrastructure 2.0 | [INFRA20_CONTRACTS](architecture/INFRA20_CONTRACTS.md) and [Product roadmap](project/PRODUCT_ROADMAP.md) | G0/WP scope; API, Terminal, push, AI and cutover contracts. Compare the target with the installed legacy runtime in CURRENT_CONTEXT. |
-| Research 2.1 | [Owner-ratified blueprint](project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md) and relevant [Registry](RESEARCH_REGISTRY.md) sections | Core-3; initial ETH/BTC nine policies, WP1–WP5, causal validation and immutable accounting. No historic blueprint merge. |
-| Cross-lane handoff | [Strategy/runtime boundary](architecture/STRATEGY_RUNTIME_AND_RESEARCH.md#research-21-and-infra-20-handoff) and [StrategyPluginV2 contract](architecture/INFRA20_CONTRACTS.md#72-research-21-strategypluginv2-additive-abi-wp-5-b15) | Exchange exact source/data pins, schema, feature parity and acceptance evidence. A scientific result does not by itself enable a runtime strategy. |
+| Research 2.2 | [Owner-ratified blueprint (V1.1)](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) and relevant [Registry](RESEARCH_REGISTRY.md) sections | Three-stage capability-driven lifecycle discovery (S1-A/B, parallel S2, S3 confirmation/parity), causal validation and immutable accounting. No historic blueprint merge. |
+| Cross-lane handoff | [Strategy/runtime boundary](architecture/STRATEGY_RUNTIME_AND_RESEARCH.md#research-22-and-infra-20-handoff) and [StrategyPluginV2 contract](architecture/INFRA20_CONTRACTS.md#72-strategypluginv2-additive-abi-wp-5-b15) | Exchange exact source/data pins, schema, feature parity and acceptance evidence. A scientific result does not by itself enable a runtime strategy. |
 
 ## Authority map
 
@@ -41,7 +41,7 @@ Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) 
 | Live tasks | [ACTIVE_QUEUE](project/ACTIVE_QUEUE.md) | Sole active queue and next valid actions |
 | Product decisions | [PRODUCT_ROADMAP](project/PRODUCT_ROADMAP.md) | Owner product baseline; never grants execution |
 | Research qualification | [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) and machine-readable registry | Sole research eligibility authority |
-| Strategy Research 2.1 blueprint | [STRATEGY_RESEARCH_2_1_BLUEPRINT](project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md) | Sole active technical research specification, source hash and Owner scope ratified 2026-12-13. Does not authorize trials or promotion. |
+| Strategy Research 2.2 blueprint | [STRATEGY_RESEARCH_2_2_BLUEPRINT](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) | Sole active technical research specification (V1.1 controlling baseline, source SHA-256 `ccebd101...`, ratified 2026-12-14). Does not authorize execution, trials or promotion. |
 | Runtime data consolidation | [RUNTIME_DATA_CONSOLIDATION](architecture/RUNTIME_DATA_CONSOLIDATION.md) | Deployed 9-domain production SQLite topology (`f0e8e9e`) and isolation boundaries |
 | Historical decisions | [DECISION_LOG](project/DECISION_LOG.md) | Append-only decisions, receipts, and evidence references |
 | Permissions | [AUTHORITY_AND_BOUNDARIES](governance/AUTHORITY_AND_BOUNDARIES.md) | Owner authority, API layers, hard boundaries |
@@ -53,7 +53,7 @@ Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) 
 
 ## Reading and conflict rules
 
-- Read only the smallest set required by the assigned task. Do not load all architecture files or historical receipts by default.
+- Read only the smallest set required by the assigned task. Controllers load the compact active lane blueprint; Workers use their exact task contract and cited technical sections. Never default to both Astra originals, unrelated lane designs, complete archives or old transcripts. See ROLE_AND_DELIVERABLE_CONTRACT §3.3.
 - CURRENT_CONTEXT is a convenience summary; if it conflicts with PROJECT_STATE, ACTIVE_QUEUE, RESEARCH_REGISTRY, or an exact Owner authorization, the relevant canonical source controls.
 - PROJECT_STATE records observed status; ACTIVE_QUEUE records work admission and next actions. Neither creates authorization.
 - PRODUCT_ROADMAP supersedes conflicting peer product recommendations but does not authorize implementation, live operations, trials, or release.

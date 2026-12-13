@@ -50,3 +50,7 @@ Archive link audit: relative references are validated across canonical active an
 Exact prior active documentation (including V1.3 FULL, Charter, registry narrative and queue) remains available in immutable Git history at `f5f79dfd984e88fb3035360c9da31e4480639e02` and a sealed private snapshot. No old raw files were republished. Historical research records and intermediate task plans are no longer default context. The original sealed R2.1 source stays in private evidence; the active public blueprint is a sanitized English derivative with its source digest.
 
 Only retired-target hyperlinks in derived legacy editions were redirected to the exact prior Git commit; original bytes remain in the preserved snapshot. No sealed research evidence changed.
+
+## Research 2.2 transition & stale-context cleanup — 2026-12-14
+
+Superseded `STRATEGY_RESEARCH_2_1_BLUEPRINT.md` was archived with the standard banner under `docs/archive/legacy/project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md`. The full pre-cleanup active documentation snapshot (including historical pre-R5 `PROJECT_STATE.md` and dated RC3–v1.5 `MODULE_CATALOG.md` overlays) remains preserved verbatim in immutable Git history at commit `67eb5606a67cd0aba0d0de5b24e0bc297eb5ec46`. Sealed Astra Research 2.2 V1.0 (`46cd9221...`) and V1.1 (`ccebd101...`) originals stay in private evidence; `docs/project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md` is the sanitized English controlling baseline.

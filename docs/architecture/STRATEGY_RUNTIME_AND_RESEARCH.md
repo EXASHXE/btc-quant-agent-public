@@ -2,9 +2,9 @@
 
 This document describes strategy and research architecture. Current qualification and activation status is owned by PROJECT_STATE.md and RESEARCH_REGISTRY.md.
 
-## Research 2.1 and INFRA-2.0 handoff
+## Research 2.2 and INFRA-2.0 handoff
 
-The [Research 2.1 blueprint](../project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md) governs offline measurement, exposed DEV, sealed or prospective independent confirmation and operational qualification. The [Infra 2.0 contract](INFRA20_CONTRACTS.md#72-research-21-strategypluginv2-additive-abi-wp-5-b15) governs additive StrategyPluginV2. Research supplies exact candidate identity, pins, feature availability, scoped evidence and requirements. Infrastructure owns parity and isolated shadow; neither can authorize promotion alone. Frozen B2 remains intact.
+The [Research 2.2 blueprint](../project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) governs prospective lifecycle discovery, exposed DEV and separate independent confirmation. The [Infra 2.0 contract](INFRA20_CONTRACTS.md#72-strategypluginv2-additive-abi-wp-5-b15) retains the approved additive StrategyPluginV2 inference seam. Evolve the lifecycle interface only when a real candidate needs it; do not make the full ABI or gateway a research prerequisite. Research supplies candidate identity, pins, feature availability, decision and execution requirements and scoped evidence. Infrastructure owns candidate-specific parity and isolated shadow; neither can authorize promotion alone. Frozen B2 remains intact.
 
 ## 1. Strategy runtime
 
@@ -29,7 +29,7 @@ B2 is not a profitability guarantee. Model explanations, Radar enrichment and re
 
 ## 3. Research package
 
-quant_research is offline on research/foundation and not installed with production main. It consumes the pinned four-package Base ABI. Current research methods and work packages are defined only in the Research 2.1 blueprint. The package provides:
+quant_research is offline on research/foundation and not installed with production main. It consumes the pinned four-package Base ABI. Current prospective research methods and work packages are defined in the Research 2.2 blueprint; the accepted R2.1 platform remains an offline reference. The package provides:
 - point-in-time dataset and manifest handling;
 - chronological partitions and causal feature construction;
 - historical replay and simulator;
@@ -41,7 +41,7 @@ Research depends on Core contracts; Core does not depend on Research. Dataset ac
 
 ## 4. Research qualification rules
 
-- Preregister hypotheses, features, windows, costs, partitions and evaluation before a trial.
+- Register the claim, relevant hypotheses, inputs, costs, partitions and comparisons before outcome-bearing work; use proportionate DEV exploration and freeze independent confirmation separately.
 - Preserve point-in-time ordering, purge/embargo, causal closed-bar features, fees, funding, spread, slippage, adverse fills and censoring.
 - Power planning is not superiority evidence.
 - INCONCLUSIVE does not grant Runtime eligibility.

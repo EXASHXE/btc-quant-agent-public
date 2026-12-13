@@ -1,0 +1,105 @@
+# Strategy Research 2.2 — Owner-ratified baseline (V1.1)
+
+**PKG-R22-PRE0-ASTRA-COMPREHENSIVE-DESIGN · 2026-12-14 (UTC+08) · Owner-ratified controlling baseline.**
+Accountable Controller for V1.1 revision — Sol WEB · Opposite-family reviewer — Neon WEB (`QA-NEON-R22-ASTRA-V11-DELTA-20261214`, `PLANNING_ACCEPTED`; prior V1.0 reviews `QA-SOL-R22-ASTRA-DESIGN-V1-20261213` and `QA-NEON-R22-PRE0-ASTRA-V10-20261214`).
+Requested — GPT-6.3 Astra / XHigh · Executed — GPT-6.3 Astra / XHigh per session runtime.
+Sealed V1.1 source SHA-256: `ccebd10102c5833170c7c671ea6ccc3c6e0d9de0dff3a1b2cd8e0fb6fe27be11`.
+
+**Owner decision.** Ratified on 2026-12-14 as the active Strategy Research 2.2 discovery program testing which decisions make money after executable costs, which reduce risk, and which put otherwise idle capital to work. S1-A and S1-B are the first proposed offline packages; either can start independently upon its exact Owner authorization. Both remain **PROPOSED / NOT DISPATCHED** until separately granted.
+
+**Precedence.** This document controls Strategy Research 2.2 wherever it differs from the sealed V1.0 detailed reference (private evidence, SHA-256 `46cd92215a27db4f930522be1c62670178801e27f2e2077dca751c1370497ce2`). It replaces V1.0's initial sequencing, package scope and defaults in F.4 and K.5–K.8, the ambiguity algorithm in H.6, and the recording workflow in I.7. V1.0 remains the detailed evidence and design reference in private evidence; its module map, studies, numerical examples, stress lists and validation techniques are options. Existing authority, closed results and resource rules stand. Ratification alone grants no execution, acquisition, empirical trial, Holdout access, deployment or trading.
+
+## Reading contract
+
+This compact public blueprint binds the approved V1.1 amendment and retains the applicable V1.0 intent. It is the default research reference; do not load both sealed originals on startup. The source artifacts are in the private evidence package named above: ASTRA_DESIGN_V1.0.md and ASTRA_DESIGN_V1.1_AMENDMENT.md. Retrieve only the relevant V1.0 sections when drafting a specific task: B historical evidence and closures; C/D lifecycle contracts; E data; F mechanisms; G learning; H execution/accounting; I experimental methods; J code reuse; K economics and allocation; L runtime handoff. V1.1 controls all conflicts, including stages, first-package scope, ambiguity and recording. Do not import superseded defaults. The decision log and evidence seals preserve provenance; reviews listed here are supplied receipts unless separately inspected.
+
+## 1. What to build toward
+
+Keep one economic contract for discrete trades, continuous exposure and shared capital. D0 applicability, D1 opportunity, D2 entry, D3 sizing, D4 management and D5 exit are decisions that a policy can combine. A strategy can act around the clock on bars, transactions or events. Use the slowest adequate observation and execution resolution for each claim, and investigate faster decisions whenever their information or execution value warrants it.
+
+```text
+Available observations → causal state → opportunity or target exposure
+    → feasible decisions → reserved orders → fills → positions, cash and NAV
+           ↑                                      │
+           └──────── current risk and capital ─────┘
+```
+
+The target is an economically competitive, eventually autonomous personal trading system, not a conservative validation exercise. Research the attainable net risk-return frontier, capital efficiency and useful Alpha under realistic execution, financing and capital constraints. Risk appetite, leverage, exposure, holding horizon and utility are justified study choices, not universal ceilings. Use the existing asset universe, prioritizing BTCUSDT, ETHUSDT and SOLUSDT; no new-symbol expansion. Independent single-asset, direction- or regime-specific qualification is valid; neither cross-asset profitability nor a universal policy is required. Exploratory conditional discovery is welcome, but retrospective selection is not independent evidence. No universal manual response window, minimum trade count, return, win rate, significance, model/feature/strategy count or experiment cap. Bound individual studies and expand by evidence, not by program-wide quotas.
+
+Keep two views of value. Compare one decision from common feasible pre-action states under a specified continuation. For account claims, run each policy independently over common dates, recomputing occupancy, pending commitments, displaced opportunities, financing and compounding. Preserve flat days and native coverage. A different generator can create a different population. Compare such generators on a common decision clock or account calendar, and use shared events only for explicitly conditional questions.
+
+## 2. S1 · Two independent, small deliverables
+
+Both proposals start from `research/foundation` at `4a9de232dae5cd54006c13b6595a677117b6719f`. Below, `Q` is `packages/quant_research/src/quant_research`. Use disjoint research changes, focused tests and separate private evidence. The interface between packages is a documented record with instrument, source, event or interval time, availability, time unit, value, quality and provenance. B can emit ordinary typed columns. A can consume fixtures. Neither needs the other's unmerged code.
+
+### S1-A · PKG-R22-S1-A-LIFECYCLE-KERNEL
+
+**Deliver** a synthetic offline replay loop under `Q/r22/` with a policy input, execution adapter and economic state transition. Keep WP1 `Q/v2/economics.py` intact as the Decimal oracle on compatible tapes. Reuse its posting conventions. Start with one linear perpetual and signed quantity changes. A target weight can produce the same order intent as an episode. Add richer exchanges, instruments or order types when a study needs them.
+
+- Track activation, remaining and cumulative filled quantity, cancellation effectiveness, protection, reserved capital and risk. An order cannot consume price movement preceding activation. A cancellation request leaves exposure possible until effective. Protect actual fills, including residuals after a terminal cancel. No full exchange messaging subsystem is needed for a bar claim.
+- Apply each fill, fee and settlement once. Mark open exposure, preserve financing on the applicable quantity and charge terminal resolution. Track initial planned risk, confirmed filled risk and peak committed risk including possible pending fills. Keep the original denominator through additions and reductions. Derive detailed attribution on demand.
+- Check initial margin and pending commitments before increases. Separately test whether adverse **mark** movement during open exposure could breach maintenance requirements. Use verified terms or identified proxy assumptions. Where exposure timing and intrabar extremes overlap ambiguously, stress plausible orderings. Model forced reduction with gap and execution costs, retain deficits and terminate insolvent paths. Missing mark evidence can leave high-exposure feasibility unresolved. Exact venue tiers and margin modes wait until they affect the decision.
+
+**Accept on synthetic traces** showing WP1 parity for equivalent postings, prefix invariance, a partial fill racing cancellation with remaining protection, competing reservations, settlement versus exit, adverse intrabar margin breach despite a recovered close, gap insolvency and terminal costs. Explain intentional differences outside WP1's grid. Stop affected work on unexplained cash, quantity or timing discrepancies.
+
+### S1-B · PKG-R22-S1-B-DATA-QUALIFICATION
+
+**Deliver** a source-by-study readiness table and the smallest needed projection helpers under `Q/r22/market.py` or an equivalent disjoint path. Reuse the DATA-03/04 manifests in V1.0 E.1, Parquet readers and causal joins. Start with metadata. Under explicit non-outcome DEV scope, check bounded projections, gaps, source alignment, release lag, warm-up, boundary behavior and effective instrument filters. Test missing buckets, mixed time units, delayed observations and cutoff rejection.
+
+- Qualify BTC/ETH 1m and Core-3 5m trade, spot, mark, index, premium, funding and derivatives inputs as applicable. Separate 5m OI timestamps from demonstrable availability. Retain field-specific ratio gaps. Check historical tick, lot, fee and settlement assumptions.
+- Investigate earlier comparable history, SOL 1m, aggregate and individual trades, bid/ask and selective depth as potential **new information**. Identify archive versus prospective capture, retained IDs, aggressor and sequencing semantics. Use only authorized metadata or bounded probes. Unknown coverage stays unknown. Material downloads belong to targeted S2 work.
+- For each proposed expansion report the usable interval, missing fields, claim enabled, measured sample bytes, processing time, peak memory and temporary disk where obtainable. Extrapolate from representative quiet and active partitions, including derived outputs and repeated replay reads. Label estimates and unmeasured costs. V1.0 E.4 ranges are planning examples.
+
+**Accept per claim** as usable, usable under named scenarios, or unsupported with the smallest useful next probe. A supported 5m study can proceed while quote history remains unresolved. B generates no trade outcomes or policy selections.
+
+**Working practice.** Use R5 Light for design, fixtures and metadata where applicable. Use R5 Ordinary admission and the verified exclusive lock for heavy scans or regressions, one heavy group at a time. Apply R4.3 to future executor selection and opposite-family review. Use the offline QA runner for affected tests. Permit ordinary debugging and bounded recoverable retries within grant. Include the study rationale and comparisons in the study itself. Drop S1-C.
+
+## 3. Resolve ambiguity without building a state tree
+
+WP2 recorded 2,060 off-grid funding timestamps per BTC/ETH symbol. An offset alone establishes no collision or publication time. WP4 ETH had five ambiguous reference labels. Two early failures persisted across fourteen fits. The A0 and AD account tails of 66 and 59 days remain unpriced. These facts explain the change and give no permission to rerun R21.
+
+1. Verify source semantics independently of P&L. Preserve actual timestamps. Use finer observations where they can settle the ordering. A more precise clock alone cannot identify an intrabar fill.
+2. If either event could have occurred first, run two predeclared full paths. At unresolved collisions, `PROTECTIVE_FIRST` settles funding on the residual quantity and `FUNDING_FIRST` settles on the pre-fill quantity. Respect known ordering everywhere else. An already active protective order may execute. A decision using the bar close cannot act earlier in that bar.
+3. Share only immutable sources and scenario-invariant causal features. Isolate labels, fitting, model updates, policy memory, orders, positions, funding and NAV. Pair candidate and control under the same scenario. Report ranking changes. Two paths measure sensitivity and provide no exhaustive bound. If no credible path exists, mark the affected claim unsupported.
+
+A preregistered local training-label exclusion can preserve a usable fit. Retain the reason, measure concentration by side, volatility, regime and financing proximity, and test plausible adverse values if exclusions could change the conclusion. Never remove realized account events or losses. Common-state decision comparisons remain useful without a general fork-and-merge engine.
+
+## 4. S2 · Start each discovery lane when its inputs are ready
+
+Prioritize expected economic value and uncertainty resolved per unit of work. Start local-data studies first where ready and investigate transaction sources concurrently. Study numbers refer to V1.0, not execution order. The grant and the capabilities actually used by a study determine its start.
+
+| Parallel-eligible lane | First discriminating comparison | Capability needed |
+|---|---|---|
+| 1 · ETH spot-supported recovery | Does independently observed spot acceptance improve a new recovery policy over its simpler contemporaneous control? | Aligned spot/perpetual structure and executable bar timing |
+| 2 · BTC price discovery and retest | Does persistence beyond a pre-event spot level justify waiting for a retest versus entering at first feasible confirmation? | Independent price paths, level chronology and realistic missed entries |
+| 5 · OI deleveraging | Does spot acceptance distinguish persistent repricing from recovery during actual OI contraction? | OI units and lag, spot response and displacement history |
+| 7 · Transaction flow and liquidity | Does impact and recovery after an aggressive run support a better action than a simple impact rule? | Trade IDs, side and timing. Add quotes for spread and marketability claims, depth only for depth claims |
+| Native learned discovery | Can a model discover profitable action states directly from the observable market stream? | Causal risk set, supported action labels, fold-local selection and contemporaneous controls |
+
+**Native discovery.** Allow `generator_kind = DETERMINISTIC | LEARNED`. For example, on each qualified ETH decision interval use independently observed spot acceptance history and lagged positioning to estimate the net value and downside of long, short or flat under a declared execution and exit policy. Keep eligible states including declines. Label alternative actions only where replay can support them. Emit opportunities directly from predicted executable value. Compare with cash, a simple same-information decision rule and an exposure- or activity-matched control where informative. Group repeated scores within one move when assessing support. Record actionable disagreements and misses. No deterministic trigger or profitable parent is required. Before outcome access, explain what independent information distinguishes the candidate from Trial #34 and any related closed direction.
+
+Run D2 entry, D4/D5 continuation, conditional sizing, adaptation, joint policies and routing wherever compatible states exist. Keep SOL, sparse high-edge opportunities, continuous targets and within-asset or cross-asset capital competition open. Validate each target asset on its own evidence. A combined policy may merit investigation even if its parts have weak standalone economics. Test the complete allocation against executable priority or equal-risk controls with actual netting, margin and opportunity displacement.
+
+**Research breadth and learning.** Initial lanes are options, not a fixed sequence or exhaustive list. Compare SOL failed-auction, volatility transitions, structural trend/range, positioning and liquidity interactions or other genuinely distinct mechanisms on economic rationale and information value. Traditional rules, supervised and distributional learning, regime models, direct opportunity generation, and joint/sequential policies may compete. Evaluate prediction quality separately from executable decision lift and complete account value. Distinguish nonfills, declined opportunities, selective labels, censoring, correlated checkpoints and unsupported alternative actions; do not infer counterfactual fills merely from realized trades. Adaptive regime switching, retraining, model decay, invalidation and pause/resume are causal policy choices; test their economic benefit against a static peer and distinguish frozen adaptation from retrospective redesign.
+
+**Fast DEV.** Begin with a realistic base and an informative adverse case. Add fill, latency, financing or liquidation variations where they could change a decision. Fit chronologically with full label maturity, training-only transformations and appropriate overlap handling. Report distinct episodes, disagreements, concentration and paired economics. Use heavier inference, censoring adjustments, sequence models or sequential learning where support and identification justify them. Preserve all meaningful alternatives. Expand a promising branch, buy information for a decision-sensitive uncertainty, or close a low-value branch. A useful acquisition test is the fill rate, cost or latency at which the preferred action changes. Measure that variable first if the crossover falls inside its plausible range.
+
+**Execution fidelity.** Bar, trade/quote and book-aware simulation are complementary, not sequential gates. Preserve event, publication/availability, decision, activation and fill clocks; price touches alone do not establish actual maker fills or queue priority. Include spread, fees, slippage, funding, partial fills, expiry, cancellation, adverse selection, latency and opportunity cost as material, without double-counting. Test feasibility under historical instrument terms or disclosed scenarios. Use prospective collection where archival data cannot identify the claim.
+
+**Owner economics.** Show net R per originating opportunity and per filled trade, capital-time used, growth, drawdown, recovery and tail loss. Include zero trading P&L for unfilled orders and measure missed value against a feasible alternative. Compare risk controls against a matched parent and disclose return sacrificed. Separate matched-risk attribution from the search for better feasible sizing, including higher leverage. All V1.0 return, exposure, risk, effect-size and compute examples are illustrative. Choose practical margins for the particular use and capital before confirmation. Leverage alone earns no Alpha claim. For dynamic sizing report planned/filled, incremental and peak committed risk, residual exposure and capital-time; preserve the original risk basis and never attribute extra exposure to Alpha merely through a small initial denominator. Define a comparable ex-ante risk basis for policies without a fixed stop. Low standalone utilization is not a veto on unit-risk edge; any shared-capital benefit needs its own account evidence.
+
+**Record once.** Generate a compact run record from configuration and execution with parent, identity, brief mechanism rationale, hashes and source pins, calendar, folds, scenarios, selectable choices, attempts, outcomes and status. Derive compatible ledger rows automatically where required. Preserve negatives, failed accesses and genuine search branches. Distinguish identical retries from new choices. Keep `M_global=34`, `M_2.0=1` and the immutable chain through WP4 sequence 313. Recheck the parent before appending. State DEV counting in each empirical grant. Add a prospective pool only if needed. No silent rerun of F5_B_96H, H33/H34 or R21 F1. For a stopped family record a distinct ID, genuinely independent source and written rationale inline. A new model or clock alone cannot reopen it.
+
+## 5. S3 · Confirm valuable candidates and verify execution
+
+Freeze the candidate, causal eligibility, adaptation procedure, comparator, economic margin, risk assumptions, search family, support plan and reveal rule. Choose one verified independent route before reveal under a separate grant. Use a genuinely prospective interval or a verified uncontaminated sealed interval. Address actual selection, dependence and multiplicity. Never pool or switch routes after reveal. Exposed DEV remains exposed, including new sources on previously seen dates.
+
+Build candidate-specific feature, decision and simulated execution parity when useful. Defer the full runtime ABI, export infrastructure, gateway and operational state machine until there is a real consumer. Before future automated use, verify residual protection, stop-first handling, reconciliation, idempotency, restart, stale data and measured latency. Scientific confirmation, operational qualification and live authorization remain separate.
+
+## 6. Review disposition and boundaries
+
+Sol technical review `QA-SOL-R22-ASTRA-DESIGN-V1-20261213`, Neon V1.0 independent QA `QA-NEON-R22-PRE0-ASTRA-V10-20261214`, and Neon V1.1 opposite-family delta QA `QA-NEON-R22-ASTRA-V11-DELTA-20261214` (`PLANNING_ACCEPTED`, 0 blocking / 0 non-blocking / 2 advisory notes for S1-A/S2 task prompts) support this baseline. Owner ratified V1.1 on 2026-12-14.
+
+**Judgment.** Adopt the three-stage plan. Allocate effort by decision value even when several lanes can start together. Preserve common-state attribution alongside independent uncertainty paths. If plausible costs, event orderings or margin terms reverse the ranking, withhold the superiority claim and identify the measurement that would resolve it. Continue other supported work. Optional features, a full book simulator, universal sample thresholds and a production platform are unnecessary for starting discovery.
+
+R21 stays `NO_NOMINATION / STOP`, K=0. L3 from 2026-05-01 UTC stays sealed. Frozen B2, S9 DEFAULT_OFF, F2-B CLOSED, registry v0.3.12 OPPORTUNITY_ONLY, TRADE_MODE DISABLED and TRADE_API_KEY NOT_CONFIGURED stand. This baseline authorizes no dispatch, implementation, acquisition, experiment, integration, promotion or trading. The next Owner choice is separate, bounded authorization for S1-A and S1-B.

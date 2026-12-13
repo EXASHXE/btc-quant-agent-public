@@ -1,9 +1,9 @@
 # Active Task Prompts
 
-No active execution prompt is published in this directory as of 2026-12-08.
+The active queue is the sole current task-status authority. This directory holds only exact task-scoped prompts, not copied project histories or full design reports.
 
 A prompt may be added only after the Owner has authorized the exact task and the accountable Controller has completed its task contract. Each prompt identifies Task ID, objective, executor/account, model/effort request, reviewer, baseline, worktree, exact write set, prerequisites, resource class, tests, evidence, stop conditions, and dispatch state.
 
 A stored prompt is not itself a dispatch or operational grant. Completed or superseded prompts belong in the historical archive. Current task ownership and next actions are in [ACTIVE_QUEUE](../../../project/ACTIVE_QUEUE.md); detailed evidence is in [PROJECT_STATE](../../../project/PROJECT_STATE.md).
 
-Use ROLE_AND_DELIVERABLE_CONTRACT for prompt completeness and MODEL_AND_RESOURCE_ROUTING for R4.3/R5. Do not copy stale dated task pointers into this README. Do not duplicate an existing task or infer authority from branch/worktree presence.
+Use ROLE_AND_DELIVERABLE_CONTRACT for prompt completeness and progressive context loading, MODEL_AND_RESOURCE_ROUTING for R4.3/R5, and the active blueprint for the assigned research sections. Include source pins, necessary technical and scientific semantics and evidence locators; do not paste full Astra V1.0/V1.1 or archived blueprints. Worker context must be sufficient to execute the authorized scope, not a mandatory project-wide reread. Do not copy stale dated task pointers into this README. Do not duplicate an existing task or infer authority from branch/worktree presence.

@@ -18,7 +18,7 @@ CANONICAL = [
     "docs/project/PROJECT_STATE.md",
     "docs/project/ACTIVE_QUEUE.md",
     "docs/project/PRODUCT_ROADMAP.md",
-    "docs/project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md",
+    "docs/project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md",
     "docs/project/MODULE_CATALOG.md",
     "docs/project/DECISION_LOG.md",
     "docs/governance/AUTHORITY_AND_BOUNDARIES.md",
@@ -39,6 +39,8 @@ CANONICAL = [
 BOOTSTRAPS = [
     "docs/prompts/bootstrap/SOL_WEB.md",
     "docs/prompts/bootstrap/NEON_WEB.md",
+    "docs/prompts/bootstrap/SOL_WEB_RESEARCH.md",
+    "docs/prompts/bootstrap/NEON_WEB_RESEARCH.md",
     "docs/prompts/bootstrap/ENGINEERING_WORKER.md",
 ]
 CJK = re.compile(r"[\u4e00-\u9fff]")
@@ -169,6 +171,12 @@ for rel in BOOTSTRAPS:
     words = len(path.read_text(encoding="utf-8").split())
     if not 450 <= words <= 700:
         fail(f"bootstrap word count outside 450-700: {rel} ({words})")
+
+# Active research entry must not target the archived R21 blueprint.
+for rel in BOOTSTRAPS:
+    body = (ROOT / rel).read_text(encoding="utf-8")
+    if "STRATEGY_RESEARCH_2_1_BLUEPRINT.md" in body or "Research 2.1 lane:" in body:
+        fail(f"stale research bootstrap: {rel}")
 
 # Clean root layout.
 allowed_root = {".git", "README.md", "AGENTS.md", "docs", "scripts"}

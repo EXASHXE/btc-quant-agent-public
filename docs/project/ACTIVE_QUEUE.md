@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-13 (UTC+08), Owner-ratified Research 2.1; infrastructure status retained from last reconciled checkpoint. Sole live queue. Entries do not independently grant execution.
+**As of:** 2026-12-14 (UTC+08), Owner-ratified Research 2.2 (V1.1); infrastructure status retained from last reconciled checkpoint. Sole live queue. Entries do not independently grant execution.
 
 ## P0 — Production Runtime & Operational Follow-Through
 
@@ -21,23 +21,17 @@
 | Terminal design exploration (UI Lab) | R4.2 follows Owner feedback: monthly realized P&L calendar, warm-gold light theme, revised dark equity chart and expanded market position panel. Direct Web implementation; R4.1 preserved. | Review both themes and the fixture interactions. Implementation self-checks are not independent QA, physical Android qualification, WP-2 integration or cutover. |
 | AI, simulation, StrategyPluginV2 and Android cutover | WP-3 through WP-6 remain planned at this checkpoint. | Follow each package's prerequisites and exact task approval. Retain the legacy bridge until device qualification and Owner-approved cutover. |
 
-## P1 — Strategy Research 2.1
+## P1 — Strategy Research 2.2
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| Final baseline | OWNER_RATIFIED: [Research 2.1 blueprint](STRATEGY_RESEARCH_2_1_BLUEPRINT.md). ETH/BTC nine policies, SOL and standalone F4 deferred. | Maintain the frozen specification. No further R2.1 architecture redesign or policy retuning. |
-| R21-WP1 | **ACCEPTED_OFFLINE** at `ea8326d` (`QA-NEON-R21-WP1-WP2-JOINT-20261213`, closed via `CTRL-CLOSEOUT-NEON-R21-WP3-20261213`); fast-forwarded into local `research/foundation` (`4a9de232`). | Preserve sealed synthetic accounting evidence; reusable offline platform only. |
-| R21-WP2 | **ACCEPTED_OFFLINE** at `a76e2ff` (`QA-NEON-R21-WP1-WP2-JOINT-20261213`, closed via `CTRL-CLOSEOUT-NEON-R21-WP3-20261213`); fast-forwarded into local `research/foundation` (`4a9de232`). | Preserve bounded L1 feasibility evidence and timing limits; no strategy result inferred. |
-| R21-WP3-A | **ACCEPTED_OFFLINE** at `f479bc3` (`QA-NEON-R21-WP3-A-20261213`, closed via `CTRL-CLOSEOUT-NEON-R21-WP3-20261213`); fast-forwarded into local `research/foundation` (`4a9de232`). | Retain Track A synthetic replay, shared learner and documented off-grid funding sensitivity. |
-| R21-WP3-B+C | **ACCEPTED_OFFLINE** at `4a9de232` (`QA-SOL-R21-WP3-BC-R2-20261213`, closed via `CTRL-CLOSEOUT-NEON-R21-WP3-20261213`); local `research/foundation` fast-forwarded (`--ff-only`) from `5d04732` to `4a9de232`. | Preserve R1/R2 evidence; offline research platform only, no production merge, scientific qualification or strategy promotion. |
-| R21-WP4 | **ACCEPTED_OFFLINE / NO_NOMINATION / STOP** (`QA-NEON-R21-WP4-DEV-20261213`, `K=0`). A-ETH inconclusive after off-grid funding collisions (`HOLD`); neither B-BTC nor A-BTC cleared frozen economic hurdles. Continuation ledger `seq 2–313` appended with `m_delta=0` (`M_2.0=1`, `M_global=34`). | Close R2.1 DEV cycle without retuning the nine policies. Preserve exact evidence, manifest and ledger; no new counted trial. |
-| R21-WP5-A | **Deferred:** zero nominees (`K=0`) from WP4. | Keep L3 (`>= 2026-05-01 UTC`) sealed and the prospective confirmation route closed; no dispatch. |
-| R21-WP5-B | **Deferred:** no candidate for parity or shadow advancement from this cycle. | Preserve the previously selected Neon XHigh route as a plan only; no deployment or strategy promotion. |
-| R22 planning | Astra V1.0 architecture proposal delivered; Sol same-family Controller review passed with refinements (0 blocking, 5 P1, 3 P2). | Neon independent review, concise baseline consolidation and Owner ratification before any implementation task. No change to the R2.1 scientific closeout. |
+| Baseline (V1.1) | **OWNER_RATIFIED (2026-12-14):** [Research 2.2 blueprint (V1.1)](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) (`ccebd101...`; Neon opposite-family delta QA `QA-NEON-R22-ASTRA-V11-DELTA-20261214` `PLANNING_ACCEPTED`). V1.0 (`46cd9221...`) preserved in private evidence as optional reference. | Execute capability-driven three-stage plan; no further architecture review round needed. |
+| `PKG-R22-S1-A-LIFECYCLE-KERNEL` | **PROPOSED / NOT_DISPATCHED.** Synthetic offline lifecycle replay kernel under `Q/r22/` on `research/foundation @ 4a9de232`, preserving WP1 Decimal oracle parity. | Draft/approve exact task contract, designate accountable Controller and R4.3 executor/reviewer, and obtain Owner authorization. |
+| `PKG-R22-S1-B-DATA-QUALIFICATION` | **PROPOSED / NOT_DISPATCHED.** Source-by-study readiness matrix, timing/filter/archive probes, and minimal projection helpers on `4a9de232`. | Independent of S1-A; obtain separate Owner authorization and R4.3 routing before dispatch. |
+| S2 Parallel Discovery & Targeted Acquisition | **PLANNED (capability-gated).** Parallel-eligible lanes: ETH spot-supported recovery, BTC price discovery/retest, OI deleveraging, transaction flow/liquidity, native learned discovery (`DETERMINISTIC \| LEARNED`), lifecycle decisions, sizing and routing. | Start each lane only after its required capabilities and exact Owner grant are ready; no separate S1-C paperwork gate. |
+| S3 Confirmation & Candidate Parity | **PLANNED (post-S2).** Single independent confirmation route (sealed L3 or genuinely prospective interval) and candidate-specific runtime parity. | Keep L3 (`>= 2026-05-01 UTC`) sealed and defer full runtime ABI/gateway work until a real candidate needs it; candidate-specific parity can proceed when useful and separately authorized. |
 
-**Owner-selected prospective routing (2026-12-13):** WP3-A and WP4/WP5-A are Astra lanes; combined WP3-B+C and WP5-B are Neon XHigh lanes. This routing is a historical decision and future planning reference, not a dispatch grant or a revision to the frozen blueprint.
-
-Previous Research 2.0 packages are closed or superseded as active plans. F5_B_96H L2 verification consumed one count and failed; DATA-05 expansion is paused. Historical Stage 2B remains default-off, not an active task. Preserve all prior evidence and immutable ledgers. No new trials, Holdout or production change authorized by this queue.
+Closed historical research programs remain archived read-only: Research 2.1 (`NO_NOMINATION / STOP`, `K=0`, WP1–WP4 accepted offline on `4a9de232`, WP5 deferred), Research 2.0 (`F5_B_96H` L2 failed, `M_2.0=1`; DATA-05 paused), and Research 1.0 (`M_global=34`; Stage 2B default-off). Preserve all prior evidence and immutable ledgers (`seq 2–313`, `m_delta=0`). No new trials, Holdout access, data acquisition or production change is authorized by this queue.
 
 ## Queue discipline
 

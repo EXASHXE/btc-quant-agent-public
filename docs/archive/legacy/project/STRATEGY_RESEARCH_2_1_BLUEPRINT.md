@@ -1,3 +1,5 @@
+> ARCHIVED HISTORICAL DOCUMENT — Superseded by Strategy Research 2.2 (`docs/project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md`) on 2026-12-14. Retained for Research 2.1 provenance (`NO_NOMINATION / STOP`, `K=0`). Not current instructions.
+
 # Strategy Research 2.1 — Owner-ratified baseline
 
 **PKG-R21-FINAL-CONVERGENCE · 2026-12-13 · R5 Light · Planning only.** Owner ratified the exact reviewed source blueprint on 2026-12-13. This English public edition replaces the Chinese executive summary and private input links only, and adds this status note. Source SHA-256: `e63e376e7203694aa177d6c8a7e9dc3bf5d9d451595ddbce1b50982ece05a7fd`. No policy eligibility, execution result or additional task grant follows from ratification. Earlier planning scope records below describe delivery-time status, not current authorization.

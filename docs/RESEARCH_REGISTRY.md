@@ -4,11 +4,11 @@
 
 The registry governs research qualification and Runtime eligibility. It is not a project-status register, operational grant, execution protocol, or permission to access DEV/Holdout or trade.
 
-## Research 2.1 boundary
+## Research 2.2 boundary
 
-The [Owner-ratified Research 2.1 blueprint](project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md) governs prospective research, not machine-readable eligibility. Preserve legacy M_global=34 and consumed M_2.0=1 (single-use F5_B_96H L2 verification, L2_FAIL / NO_STRATEGY_CHANGE). The exact failed identity stays closed; no retry or retune. Preserve 36 discrete and 12 continuous explored configurations and all original ledgers. DEV is exposed; L3 from 2026-05-01 UTC remains sealed. No universal LINK veto. No qualification or promotion follows from the nine-policy research slate or synthetic WP1. Runtime registry remains unchanged; live registry state was not reverified during document sync.
+The [Owner-ratified Research 2.2 blueprint (V1.1)](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) governs prospective strategy research, not machine-readable eligibility. Preserve legacy `M_global=34` and consumed `M_2.0=1` (single-use `F5_B_96H` L2 verification, `L2_FAIL / NO_STRATEGY_CHANGE`). Exact failed and closed identities (`F5_B_96H`, H33/H34, R21 F1) remain closed; no silent retry or retune. Preserve 36 discrete and 12 continuous prior configurations plus the R2.1 WP4 continuation ledger (`seq 2–313`, `m_delta=0`, `M_2.0=1`). DEV `[2021-12-01, 2026-05-01)` UTC is exposed; L3 from `2026-05-01 UTC` remains sealed. No qualification or promotion follows from ratification or offline engineering packages. Runtime registry remains unchanged (`v0.3.12`, `OPPORTUNITY_ONLY`); live registry state was not reverified during document sync.
 
-**Research 2.1 WP4 disposition:** `QA-NEON-R21-WP4-DEV-20261213` records scoped `ACCEPTED_OFFLINE` with `NO_NOMINATION / STOP` (`K=0`). A-ETH is inconclusive after funding-time collisions; BTC studies did not clear the economic criteria. WP5 confirmation is deferred, L3 remains locked, and the L1 ledger adds zero counted trials (`M_2.0=1`). Eligibility remains unchanged.
+**Closed Research 2.1 WP4 disposition:** `QA-NEON-R21-WP4-DEV-20261213` closed R2.1 with `NO_NOMINATION / STOP` (`K=0`). A-ETH was inconclusive after funding-time collisions; BTC studies did not clear frozen economic hurdles. WP5 was deferred, L3 remains locked, and the L1 ledger added zero counted trials (`M_2.0=1`). Eligibility remains unchanged.
 
 ## Current research state
 
@@ -32,7 +32,7 @@ F2-B has one completed DEV-only single-use blind-count event. Owner confirmation
 - Scientific interpretation: BLIND_INSUFFICIENT_POWER / INCONCLUSIVE.
 - One DEV_ONLY invocation; zero retries.
 - Zero forward outcome prices read; zero forward outcomes materialized.
-- counts_toward_dsr=0; M_global=19; DSR increment=0.
+- counts_toward_dsr=0; M_global=19 at that historical event; DSR increment=0. Current M_global=34.
 - No candidate promoted; no additional invocation permitted; Holdout remains locked.
 
 B03-ISSUE was binding/issuance-only and did not independently authorize the F2-B execution. The Owner confirmation and Neon closeout resolve the prior authority reconciliation question for this single event only. They do not grant a new trial, DSR increment, strategy promotion, or Holdout access.
