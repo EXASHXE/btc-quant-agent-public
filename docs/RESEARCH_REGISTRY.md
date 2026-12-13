@@ -8,6 +8,8 @@ The registry governs research qualification and Runtime eligibility. It is not a
 
 The [Owner-ratified Research 2.1 blueprint](project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md) governs prospective research, not machine-readable eligibility. Preserve legacy M_global=34 and consumed M_2.0=1 (single-use F5_B_96H L2 verification, L2_FAIL / NO_STRATEGY_CHANGE). The exact failed identity stays closed; no retry or retune. Preserve 36 discrete and 12 continuous explored configurations and all original ledgers. DEV is exposed; L3 from 2026-05-01 UTC remains sealed. No universal LINK veto. No qualification or promotion follows from the nine-policy research slate or synthetic WP1. Runtime registry remains unchanged; live registry state was not reverified during document sync.
 
+**Research 2.1 WP4 disposition:** `QA-NEON-R21-WP4-DEV-20261213` records scoped `ACCEPTED_OFFLINE` with `NO_NOMINATION / STOP` (`K=0`). A-ETH is inconclusive after funding-time collisions; BTC studies did not clear the economic criteria. WP5 confirmation is deferred, L3 remains locked, and the L1 ledger adds zero counted trials (`M_2.0=1`). Eligibility remains unchanged.
+
 ## Current research state
 
 | Component | Role | Research status | Runtime eligibility | Reuse |

@@ -421,3 +421,7 @@ Owner ratified PKG-R21-FINAL-CONVERGENCE source SHA-256 `e63e376e7203694aa177d6c
 Following the initial WP1 provider admission failure, the Owner requested a single Astra continuation for WP1 synthetic accounting and WP2 scoped feasibility. WP2 may follow a sealed and self-tested WP1 without interim independent acceptance. Keep distinct evidence and commits for both packages and perform Neon joint independent QA before integration or WP3. Resource admission and all protected-data, trial and release gates remain unchanged.
 
 - **2026-12-13 — Research 2.1 prospective executor allocation:** Owner selected a staged model/package plan for remaining research work, recorded in ACTIVE_QUEUE. WP3 is divided into Track A and combined Track B plus integration; scientific and operational WP5 deliverables are distinguished. No new task dispatch, scientific specification change or execution permission.
+
+## 2026-12-13 — Research 2.1 WP3 and WP4 offline closeout
+
+Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195 reproduced tests, five fixes). This was the frozen WP4 L1 engineering baseline. Neon independently accepted the scoped WP4 execution and evidence (`QA-NEON-R21-WP4-DEV-20261213`), with no nominee and deferred WP5 confirmation. ETH remained inconclusive after funding-time collisions; the BTC studies did not meet their criteria. No additional counted exposure, Holdout opening, registry change, integration or production authorization.
