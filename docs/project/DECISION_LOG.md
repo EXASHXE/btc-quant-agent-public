@@ -435,3 +435,7 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 ## 2026-12-14 — Research 2.2 V1.1 Owner ratification
 
 - Owner approved the V1.1 amendment as the active research baseline and requested a compact faithful blueprint, removal of obsolete/redundant active context, and local/GitHub documentation synchronization. See [Research 2.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) for controlling intent and both sealed source hashes. V1.0 is detailed private evidence; R2.1 is archived without changing its historical result. Prior review IDs and reported dispositions remain in PROJECT_STATE; this documentation sync is not a fresh independent scientific QA. S1-A/B remain proposed; no task dispatch, empirical access, acquisition, registry change or trading authorized by this approval.
+
+## 2026-12-14 — Outcome-driven Task Prompt standard
+
+- Owner requested a unified six-part task prompt standard for Sol and Neon with explicit anti-overdefensive guidance. See ROLE_AND_DELIVERABLE_CONTRACT §4; all Controller bootstraps and Worker/task entry points reference the standard. This changes prompt quality discipline, not authorization, model-family governance, research baseline or execution status.

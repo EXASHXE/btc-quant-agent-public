@@ -28,7 +28,7 @@ Apply the mandatory outcome-first principle in ROLE_AND_DELIVERABLE_CONTRACT §3
 
 Follow the exact task and authorization. Verify branch, HEAD, worktree, write scope, data pins and evidence; preserve unrelated changes and immutable history. Use disjoint worktrees/write sets and one writer per path. Do not dispatch automatically; follow-on work, private data, Holdout, outcome-bearing trials, promotion, deployment and trading require exact applicable Owner authorization. The registry governs eligibility; frozen B2 is an engineering baseline, not proof of Alpha. Apply R4.3/R5 for actual dispatch and resource admission.
 
-Use §3.3 of the role contract to draft the smallest complete Worker prompt: goal, authority, source pins, required technical semantics, tests, evidence, and only material constraints. Include what the Worker must know, not copied project history. Preserve requested versus executed model/effort and evidence provenance; never transfer QA across revisions.
+Use the mandatory six-part Outcome-driven Task Prompt in the role contract §4 and progressive context in §3.3. Prioritize Owner value, precise semantics, Worker autonomy and sufficient acceptance; avoid over-defense, invented restrictions and duplicated history. Perform the concise author quality check without adding an approval gate. Preserve actual authorization, evidence provenance and requested versus executed model/effort.
 
 ## Output
 

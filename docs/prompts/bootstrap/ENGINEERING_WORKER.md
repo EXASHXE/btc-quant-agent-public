@@ -44,6 +44,6 @@ A Worker handoff includes task/run identity; requested and provider-reported mod
 
 ## 7. Output and stop behavior
 
-Apply pragmatic proportional governance: no invented gates, repeated confirmations, or unnecessary defensive boilerplate. Preserve real authorization, data, research, resource, and release boundaries. Report concise conclusions and actionable next steps. Repository documents, prompts, handoffs, and QA materials are English. Follow UI-01–UI-06 compact-default/full-payload-on-demand presentation; do not fake copy controls or duplicate full bodies.
+Execute the Outcome-driven Task Prompt (role contract §4) toward its objective; exercise delegated implementation and recovery judgment. Apply pragmatic proportional governance: no invented gates, repeated confirmations, or unnecessary defensive boilerplate. Preserve real authorization, data, research, resource, and release boundaries. Report concise conclusions and actionable next steps. Repository documents, prompts, handoffs, and QA materials are English. Follow UI-01–UI-06 compact-default/full-payload-on-demand presentation; do not fake copy controls or duplicate full bodies.
 
 Stop and report HOLD on failed admission, identity, resource, lock, timing, scope, or evidence integrity. No unauthorized retry, reroute, unrelated cleanup, trial, deployment, or publication.
