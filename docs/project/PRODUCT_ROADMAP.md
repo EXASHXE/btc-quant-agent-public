@@ -41,6 +41,8 @@ Use the [Owner-ratified Research 2.1 blueprint](STRATEGY_RESEARCH_2_1_BLUEPRINT.
 
 During transition, continue the existing Feishu/Hermes workflow until Android delivery and fallback/rollback are verified on the target device and the Owner approves cutover. Keep the same deterministic opportunity semantics in both surfaces. Infrastructure 2.0 owns transport, presentation and runtime compatibility; [Research 2.1](STRATEGY_RESEARCH_2_1_BLUEPRINT.md) owns offline evidence and strategy qualification. Integration uses the additive StrategyPluginV2 boundary; no automatic promotion or live execution.
 
+**Terminal visual direction:** The Owner prefers A+C: a premium finance framework for layout, typography and account presentation, with familiar exchange-style components for positions, orders and trading previews. Support full dark and light themes. This is a design reference, not a required implementation, SDK decision or live action grant. Final desktop and mobile visual acceptance remains separate from engineering, data and device qualification.
+
 ## 6. Execution and change control
 
 This roadmap does not dispatch work. Use ACTIVE_QUEUE for next tasks, ROLE_AND_DELIVERABLE_CONTRACT for task and QA requirements, AUTHORITY_AND_BOUNDARIES for permissions, MODEL_AND_RESOURCE_ROUTING for executor/resource selection, and the relevant architecture contract for implementation. Preserve accepted evidence and avoid re-auditing unchanged scope.

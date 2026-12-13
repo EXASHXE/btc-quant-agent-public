@@ -18,7 +18,7 @@
 | Gate G0 | Owner-approved [INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md). | WP-0 design gate closed; keep implementation and cutover approvals separate. |
 | Phase I-1 API/SSE/ntfy (`PKG-INFRA20-P1-API-PUSH`) | Direct WEB Worker delivered local candidate `b241a22` on `5488078`; handoff reports 40 offline tests passed. No T3 execution or production deployment. | Independent Neon QA, including preview contract compatibility and notification evidence. Keep provider ACK distinct from device receipt and human action. |
 | Phase I-1 Web Terminal (WP-2) | Direct WEB Worker delivered preview-only `88520e3`; 21 offline tests and 8 desktop/mobile browser checks passed. | Neon exact-head QA and separately authorized WP-1 integration. Verify durable evidence handoff and real account data coverage; fixture P&L is not account evidence. |
-| Terminal design exploration (UI Lab) | Isolated R1 fixture prototype delivered for Owner review; not a WP-2 replacement. Owner requested multiple visual themes for comparison. | Review theme options and keep visual approval separate from engineering QA. SDK adoption, real-account integration and position actions are not authorized by the prototype. |
+| Terminal design exploration (UI Lab) | R2 delivered interactive theme options; Owner prefers A+C, with both light and dark modes. The R3 final-design request leaves room to improve on A+C. Launch not verified. | Obtain final design evidence and Owner review separately from WP-2 engineering QA. No SDK adoption, live account or position actions authorized by the design. |
 | AI, simulation, StrategyPluginV2 and Android cutover | WP-3 through WP-6 remain planned at this checkpoint. | Follow each package's prerequisites and exact task approval. Retain the legacy bridge until device qualification and Owner-approved cutover. |
 
 ## P1 — Strategy Research 2.1
@@ -26,8 +26,8 @@
 | Lane | Current state | Next valid action |
 |---|---|---|
 | Final baseline | OWNER_RATIFIED: [Research 2.1 blueprint](STRATEGY_RESEARCH_2_1_BLUEPRINT.md). ETH/BTC nine policies, SOL and standalone F4 deferred. | Maintain the frozen specification. No further architecture redesign. |
-| R21-WP1 | Owner-authorized; documentation sync verified at `46f6d52`. T3 launch failed at provider quota admission before implementation; HOLD, no delivered candidate. | Preserve isolated baseline `5d04732` and failure record. Replacement route/retry requires Owner-approved amended task decision. Opposite-family independent QA before advancement. |
-| R21-WP2 | Planned; depends on WP1 acceptance. | Separately authorize metadata/support feasibility; no outcomes. |
+| R21-WP1 | **Worker-delivered** at `ea8326d`, parent `5d04732`. Initial quota-admission failure superseded by an Owner-authorized Astra continuation; 47 focused and 52 regression tests reported. | Hold integration for Neon independent joint QA with WP2. |
+| R21-WP2 | **R5 HOLD** after metadata and 12 schema checks; the previously verified shared lock was absent after interruption. No row scan, code edit, or candidate. | Controller must establish valid R5 admission before any continuation. No bypass. Keep WP1 and WP2 evidence separate and complete Neon joint QA before integration or WP3. |
 | R21-WP3 | Planned; depends on WP2. | Separately authorize causal policy and ML implementation with synthetic tests. |
 | R21-WP4 | Planned; depends on WP3 and protocol freeze. | Separately authorize DEV studies; compare all registered arms, costs and stresses. |
 | R21-WP5 | Planned; depends on WP4. | Owner chooses sealed L3 or disjoint future confirmation, or defers; separately authorize scientific and operational stages. |

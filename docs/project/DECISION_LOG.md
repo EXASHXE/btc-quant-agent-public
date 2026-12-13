@@ -415,3 +415,7 @@ The Owner authorized direct remote execution of `PKG-INFRA20-P1-API-PUSH` withou
 ## 2026-12-13 — Research 2.1 Owner ratification
 
 Owner ratified PKG-R21-FINAL-CONVERGENCE source SHA-256 `e63e376e7203694aa177d6c8a7e9dc3bf5d9d451595ddbce1b50982ece05a7fd` and accepted initial ETH/BTC nine policies, deferring SOL and standalone F4. Sol reviewed the revised blueprint; Neon original architecture review concurred with non-blocking notes (revised Delta QA not independently authenticated). Preserve historical docs at `f5f79dfd984e88fb3035360c9da31e4480639e02`, all ledgers and consumed M_2.0=1. No new trials, qualification or runtime change. Owner authorized docs sync and WP1 synthetic implementation after verified sync; later packages require separate grants.
+
+## 2026-12-13 — R21 execution route and review timing
+
+Following the initial WP1 provider admission failure, the Owner requested a single Astra continuation for WP1 synthetic accounting and WP2 scoped feasibility. WP2 may follow a sealed and self-tested WP1 without interim independent acceptance. Keep distinct evidence and commits for both packages and perform Neon joint independent QA before integration or WP3. Resource admission and all protected-data, trial and release gates remain unchanged.
