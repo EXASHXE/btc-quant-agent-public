@@ -25,13 +25,13 @@
 
 | Lane | Current state | Next valid action |
 |---|---|---|
-| Final baseline | OWNER_RATIFIED: [Research 2.1 blueprint](STRATEGY_RESEARCH_2_1_BLUEPRINT.md). ETH/BTC nine policies, SOL and standalone F4 deferred. | Maintain the frozen specification. No further architecture redesign. |
-| R21-WP1 | Offline acceptance of `ea8326d` reported by the Controller closeout and Sol cross-reference. | Preserve sealed synthetic accounting evidence; no branch integration inferred. |
-| R21-WP2 | Offline acceptance of `a76e2ff` reported by the Controller closeout and Sol cross-reference. | Preserve feasibility and timing limits; no strategy result inferred. |
-| R21-WP3-A | Offline acceptance of `f479bc3` reported by the Controller closeout and Sol cross-reference. | Retain the synthetic Track A candidate and its known funding-time sensitivity. |
-| R21-WP3-B+C | **ACCEPTED_OFFLINE** at `4a9de232` by Sol (`QA-SOL-R21-WP3-BC-R2-20261213`), used as the exact WP4 baseline. | Preserve R1 and R2 evidence; no merge, scientific qualification or production promotion inferred. |
-| R21-WP4 | **ACCEPTED_OFFLINE / NO_NOMINATION / STOP** (`QA-NEON-R21-WP4-DEV-20261213`). A-ETH is inconclusive after funding-time collisions; neither BTC study cleared its economic criteria. | Close this DEV cycle without retuning the nine policies. Preserve exact evidence and ledger; no new counted trial. |
-| R21-WP5-A | **Deferred:** zero nominees from WP4. | Keep L3 sealed and the prospective confirmation route closed; no dispatch. |
+| Final baseline | OWNER_RATIFIED: [Research 2.1 blueprint](STRATEGY_RESEARCH_2_1_BLUEPRINT.md). ETH/BTC nine policies, SOL and standalone F4 deferred. | Maintain the frozen specification. No further R2.1 architecture redesign or policy retuning. |
+| R21-WP1 | **ACCEPTED_OFFLINE** at `ea8326d` (`QA-NEON-R21-WP1-WP2-JOINT-20261213`, closed via `CTRL-CLOSEOUT-NEON-R21-WP3-20261213`); fast-forwarded into local `research/foundation` (`4a9de232`). | Preserve sealed synthetic accounting evidence; reusable offline platform only. |
+| R21-WP2 | **ACCEPTED_OFFLINE** at `a76e2ff` (`QA-NEON-R21-WP1-WP2-JOINT-20261213`, closed via `CTRL-CLOSEOUT-NEON-R21-WP3-20261213`); fast-forwarded into local `research/foundation` (`4a9de232`). | Preserve bounded L1 feasibility evidence and timing limits; no strategy result inferred. |
+| R21-WP3-A | **ACCEPTED_OFFLINE** at `f479bc3` (`QA-NEON-R21-WP3-A-20261213`, closed via `CTRL-CLOSEOUT-NEON-R21-WP3-20261213`); fast-forwarded into local `research/foundation` (`4a9de232`). | Retain Track A synthetic replay, shared learner and documented off-grid funding sensitivity. |
+| R21-WP3-B+C | **ACCEPTED_OFFLINE** at `4a9de232` (`QA-SOL-R21-WP3-BC-R2-20261213`, closed via `CTRL-CLOSEOUT-NEON-R21-WP3-20261213`); local `research/foundation` fast-forwarded (`--ff-only`) from `5d04732` to `4a9de232`. | Preserve R1/R2 evidence; offline research platform only, no production merge, scientific qualification or strategy promotion. |
+| R21-WP4 | **ACCEPTED_OFFLINE / NO_NOMINATION / STOP** (`QA-NEON-R21-WP4-DEV-20261213`, `K=0`). A-ETH inconclusive after off-grid funding collisions (`HOLD`); neither B-BTC nor A-BTC cleared frozen economic hurdles. Continuation ledger `seq 2–313` appended with `m_delta=0` (`M_2.0=1`, `M_global=34`). | Close R2.1 DEV cycle without retuning the nine policies. Preserve exact evidence, manifest and ledger; no new counted trial. |
+| R21-WP5-A | **Deferred:** zero nominees (`K=0`) from WP4. | Keep L3 (`>= 2026-05-01 UTC`) sealed and the prospective confirmation route closed; no dispatch. |
 | R21-WP5-B | **Deferred:** no candidate for parity or shadow advancement from this cycle. | Preserve the previously selected Neon XHigh route as a plan only; no deployment or strategy promotion. |
 
 **Owner-selected prospective routing (2026-12-13):** WP3-A and WP4/WP5-A are Astra lanes; combined WP3-B+C and WP5-B are Neon XHigh lanes. This routing is a historical decision and future planning reference, not a dispatch grant or a revision to the frozen blueprint.
