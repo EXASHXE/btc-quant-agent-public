@@ -43,6 +43,10 @@ from ..ml_research.empirical.contracts import HOLDOUT_CUTOFF_MS
 from ..v2.economics import Mark, Posting
 
 Scenario = Literal["PROTECTIVE_FIRST", "FUNDING_FIRST"]
+Quality = Literal["SYNTHETIC", "CERTIFIED_DEV", "CERTIFIED_DEV_SCENARIO"]
+ALLOWED_QUALITIES: frozenset[str] = frozenset(
+    {"SYNTHETIC", "CERTIFIED_DEV", "CERTIFIED_DEV_SCENARIO"}
+)
 
 
 @dataclass(frozen=True)
@@ -53,6 +57,11 @@ class Observation:
     rate: Decimal | None = None
     # Required for co-located trade and settlement. Known order overrides the run.
     sequence: Scenario | Literal["UNKNOWN"] | None = None
+    # Bar-level adapter seam: intrabar adverse/collision probes may check stops
+    # without matching discretionary orders, and may expose directional extremes.
+    allow_discretionary: bool = True
+    protective_low: Decimal | None = None
+    protective_high: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -65,8 +74,9 @@ class Record:
     provenance: str
     start_ms: int | None = None
     time_unit: str = "ms"
-    quality: str = "SYNTHETIC"
+    quality: Quality = "SYNTHETIC"
     terminal: bool = False
+    allow_decision: bool = True
 
 
 @dataclass(frozen=True)
@@ -341,17 +351,22 @@ class _Account:
         self.maintain()
 
     def protect(self, value):
-        if (
-            self.quantity
-            and value.trade is not None
-            and (self.triggered or (value.trade - self.stop) * self.quantity <= 0)
-        ):
+        if not self.quantity:
+            return
+        price = (
+            value.protective_low
+            if self.quantity > 0 and value.protective_low is not None
+            else value.protective_high
+            if self.quantity < 0 and value.protective_high is not None
+            else value.trade
+        )
+        if price is not None and (self.triggered or (price - self.stop) * self.quantity <= 0):
             self.triggered = True
             self.expire("STOP")
             size = min(abs(self.quantity), value.capacity)
             if size:
                 delta = -size if self.quantity > 0 else size
-                self.fill("PROTECTIVE", self.mark.source, delta, value.trade)
+                self.fill("PROTECTIVE", self.mark.source, delta, price)
                 self.maintain()
 
     def match(self, start, value):
@@ -386,7 +401,9 @@ class _Account:
         self.finished, self.postings = [], []
         start = row.time_ms if row.start_ms is None else row.start_ms
         value = row.value
-        self.cancellations(row.time_ms, start if value.capacity else None)
+        self.cancellations(
+            row.time_ms, start if (value.capacity and value.allow_discretionary) else None
+        )
         self.mark = Mark(row.time_ms, row.time_ms, value.mark, row.source)
         self.post("MARK", row.source, reference=value.mark)
         self.snapshot()
@@ -403,11 +420,12 @@ class _Account:
             if self.quantity:
                 self.fill("TERMINAL", row.source, -self.quantity, value.trade)
         elif self.nav > 0:
-            self.match(start, value)
+            if value.allow_discretionary:
+                self.match(start, value)
             self.cancellations(row.available_ms)
         if not self.quantity and not self.orders:
             self.stop = None
-        if not row.terminal and self.nav > 0 and not self.triggered:
+        if row.allow_decision and not row.terminal and self.nav > 0 and not self.triggered:
             for action in policy(row, self.snapshot()):
                 self.submit(action, row.available_ms)
                 if not self.quantity and not self.orders:
@@ -458,8 +476,9 @@ def replay(
             raise ResearchError("Past terminal or mixed instrument")
         if (
             type(row.terminal) is not bool
+            or type(row.allow_decision) is not bool
             or row.time_unit != "ms"
-            or row.quality != "SYNTHETIC"
+            or row.quality not in ALLOWED_QUALITIES
             or not all(
                 isinstance(s, str) and s.strip()
                 for s in (row.instrument, row.source, row.provenance)
@@ -474,15 +493,34 @@ def replay(
             raise ResearchError("Overlapping, unavailable or out-of-window observation")
         last = row.available_ms
         value = row.value
+        if type(value.allow_discretionary) is not bool:
+            raise ResearchError("Invalid or duplicate fixture record")
         if value.mark is None or _number(value.mark) <= 0:
             raise ResearchError("Unsupported missing or invalid mark")
         if value.trade is not None:
             _grid(value.trade, terms.tick)
+        if value.protective_low is not None:
+            _grid(value.protective_low, terms.tick)
+        if value.protective_high is not None:
+            _grid(value.protective_high, terms.tick)
+        if (
+            value.protective_low is not None
+            and value.protective_high is not None
+            and value.protective_low > value.protective_high
+        ):
+            raise ResearchError("Invalid protective price range")
         if _number(value.capacity):
             _grid(value.capacity, terms.lot)
-        if (row.terminal or value.capacity) and value.trade is None:
+        has_protective = (
+            value.trade is not None
+            or value.protective_low is not None
+            or value.protective_high is not None
+        )
+        if (row.terminal or (value.capacity and value.allow_discretionary)) and value.trade is None:
             raise ResearchError("Missing executable price")
-        collision = value.trade is not None and value.rate is not None
+        if value.capacity and not value.allow_discretionary and not has_protective:
+            raise ResearchError("Missing executable price")
+        collision = has_protective and value.rate is not None
         if (collision and value.sequence not in (*scenarios, "UNKNOWN")) or (
             not collision and value.sequence is not None
         ):
