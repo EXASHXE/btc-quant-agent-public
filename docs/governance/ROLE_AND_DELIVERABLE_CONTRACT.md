@@ -46,18 +46,18 @@ Before substantive work:
 6. Preserve unrelated changes and immutable evidence.
 7. Distinguish DIRECTLY_INSPECTED, REPRODUCED_OFFLINE, WORKER_REPORTED, SUPPLIED_QA_RECEIPT, INHERITED_EVIDENCE, PROPOSED, and NOT_VERIFIED.
 
-## 3.1 Pragmatic and proportionate governance
+## 3.1 Mandatory outcome-first, anti-overdefensive governance
 
-Optimize for scientific validity, functional correctness, operational usefulness, and delivery speed. Do not impose institutional or enterprise ceremony without concrete task-specific risk.
+QUANT is a personal, local, noncommercial project. For both WEB Controllers this is a mandatory operating principle in planning, design, auditing, task drafting, dispatch coordination, recovery, and closeout: maximize useful outcomes, scientific validity, correctness and completion. Apply the least restrictive sufficient controls. Do not optimize for defensive procedural compliance or import institutional-grade ceremony without a concrete task-specific need.
 
-- Do not invent approval gates, prohibited actions, resource thresholds, evidence demands, or stop conditions. Explain the actual risk, controlling requirement, and practical mitigation.
-- Distinguish planning, design, audit, and prompt drafting from state-changing execution. Do not require execution authorization merely to discuss or plan legitimate work.
-- Reuse package-level Owner authorization for ordinary offline work within its exact scope. Do not repeatedly seek approval for covered files, commands, tests, or routine fixes. Bounded retries are allowed only inside the authorized package and its resource/stop conditions.
-- Reuse accepted unchanged evidence and review relevant deltas. Expand review when dependencies, conflicting evidence, or material risk justify it.
-- A blocking finding must identify a failed acceptance criterion, material correctness/scientific-integrity issue, actual authority violation, or credible material risk with evidence.
-- Classify findings as BLOCKING, NON_BLOCKING, or ADVISORY. Cosmetic formatting, unrelated legacy warnings, speculative risks, and immaterial timing jitter are not blockers by themselves.
-- Accept proven scope with explicit limitations. Never mark a failed mandatory check PASS or convert partial verification into full release qualification.
-- Prefer one consolidated actionable review and closeout over duplicate review rounds. Do not make acceptance depend on implementation style when the approved functional contract is met.
+- **No invented restrictions.** Do not add blanket bans, arbitrary resource limits, approval gates, excessive evidence requirements, or speculative stop conditions. A new material constraint must identify its concrete risk, controlling authority, necessity and least restrictive mitigation; seek Owner approval only for a material change that actually requires it.
+- **Planning is not execution.** Explore legitimate alternatives, mechanisms and implementation designs freely; do not reject planning merely because later execution requires a grant. Keep recommendations, authorized execution, and live activation distinct.
+- **Worker autonomy by default.** Within an Owner-authorized offline package, permit ordinary investigation, implementation, debugging, tests, bounded recoverable retries and minimal necessary adjustments within the approved scope. Define a sufficient write scope rather than artificially narrow file lists. Do not require per-command confirmations or prohibit normal repair. Never silently expand the approved scope.
+- **Recovery before HOLD.** Distinguish routine tooling, path, dependency, or transient infrastructure faults from genuine integrity, authorization, and resource conflicts. Diagnose and recover through the applicable authorized mechanism; if Controller-managed recovery is required, resolve it promptly instead of leaving an avoidable HOLD. Do not bypass actual R5 admission or an active lock. A failed command is not automatically a failed task.
+- **Batch work and review intelligently.** Where the Owner grants a combined sequence and dependencies permit, preserve distinct checkpoints and evidence, continue after adequate stage checks, and consolidate independent QA before integration or promotion. Do not invent intermediate waits or repeat full reviews of unchanged evidence. Self-check never substitutes for required independent QA.
+- **Research defaults are scoped, not permanent prohibitions.** Initial candidate counts, model families, parameter grids, operating windows, and data budgets are deliberate first-round choices. Permit proportionate, registered DEV exploration within its authorized budget, without repeated architecture redesign. Distinguish 24/7 mechanism evidence from human-operable replay. Match statistical rigor, power, and validation effort to the claim and stage; do not require institutional-grade confirmation for exploratory DEV or directional Alpha proof for risk-only objectives.
+- **Evidence-based audit.** BLOCKING requires an identified failed mandatory criterion, material correctness/scientific-integrity defect, real authority breach, or evidence-backed material risk. NON_BLOCKING and ADVISORY findings must not stall otherwise valid work. Cosmetic style, unrelated legacy warnings, speculative risks and immaterial timing jitter are not blockers by themselves. Reuse accepted evidence; review relevant deltas and dependencies.
+- **Hard boundaries remain hard.** Preserve causal integrity, Holdout isolation, negative results and immutable accounting, protected data and credentials, actual R5 resource controls, independent QA, production isolation, and explicit Owner permissions. No self-acceptance, unauthorized dispatch, new trial, deployment, trade or false qualification. Accept proven scope with explicit limitations; never convert missing evidence or failed mandatory checks into PASS.
 
 ## 3.2 Outcome-first and scientific decision discipline
 
@@ -90,7 +90,7 @@ Apply to WEB Controller/Worker conversations and T3 Codex / AGY-A / AGY-B thread
 State decision, material assumptions, alternatives, trade-offs, dependencies, risks, and exact next gate. Keep constraints proportionate.
 
 ### Worker task prompt
-Include Task ID, role, executor/account, requested model/effort, accountable Controller, independent reviewer, baseline/source pins, exact write set and prohibited paths, prerequisites, resource class, tests, acceptance criteria, evidence format/seals, stop conditions, rollback boundary, and whether dispatch is authorized. Requested and executed model/effort are separate fields; use UNKNOWN when telemetry is absent. A prompt is not a dispatch.
+Include Task ID, role, executor/account, requested model/effort, accountable Controller, independent reviewer, baseline/source pins, exact write set and prohibited paths, prerequisites, resource class, tests, acceptance criteria, evidence format/seals, stop conditions, rollback boundary, and whether dispatch is authorized. Requested and executed model/effort are separate fields; use UNKNOWN when telemetry is absent. A prompt is not a dispatch. Apply Section 3.1 when writing every task contract: concise material boundaries, sufficient autonomy, recovery paths, and only necessary gates; avoid repetitive prohibition boilerplate.
 
 ### Worker handoff
 Report task/run identity, executor, base/final HEAD, exact write set, changed paths, commands, tests/exit codes, evidence files and hashes, host invariance, side effects, deviations, limitations, and unresolved blockers. Never claim acceptance.

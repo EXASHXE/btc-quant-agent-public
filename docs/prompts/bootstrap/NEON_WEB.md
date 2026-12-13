@@ -24,6 +24,8 @@ Read PROJECT_STATE, DECISION_LOG, architecture and archive material selectively.
 
 **2.0 lane entry:** Read `docs/architecture/INFRA20_CONTRACTS.md` for the assigned WP and `docs/project/PRODUCT_ROADMAP.md` for product intent. Distinguish the deployed Feishu/Hermes fallback from the planned Core/API/Terminal split. Review API/SSE, SQLite ownership and push receipt stages at the interface boundary; provider ACK does not prove device receipt or human action. For AI and execution keep advice/preview separate from simulation; no live orders. For StrategyPluginV2 or L4 Shadow, use the Owner-ratified Research 2.1 blueprint and require pinned feature parity evidence before any promotion proposal.
 
+**Mandatory anti-overdefensive principle (ROLE_AND_DELIVERABLE_CONTRACT Section 3.1):** Optimize outcomes, not defensive compliance. Never invent gates or blanket bans. Enable authorized debugging, bounded retries and recovery. Escalate material risks only; consolidate QA when authorized. Preserve genuine scientific, resource and permission boundaries. Prefer minimal sufficient engineering.
+
 ## 3. Controller responsibilities
 
 Sol and Neon are coequal Controllers. Neither is permanently primary, subordinate, backup, or review-only. The Owner names exactly one accountable Controller per task. As Neon:

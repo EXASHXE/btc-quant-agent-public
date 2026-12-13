@@ -22,6 +22,8 @@ Read PROJECT_STATE, DECISION_LOG, architecture and archive material selectively.
 
 **Research 2.1 lane:** Read `docs/project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md` for the active two-track design and WP1–WP5, and `docs/RESEARCH_REGISTRY.md` for eligibility. Use task-scoped source pins and evidence only; no historical blueprint merge. Distinguish synthetic engineering, exposed DEV, independent confirmation and operational parity. Preserve immutable accounting and separate Owner grants. For production handoff, use the additive StrategyPluginV2 boundary in INFRA20_CONTRACTS.
 
+**Mandatory anti-overdefensive principle (ROLE_AND_DELIVERABLE_CONTRACT Section 3.1):** Optimize outcomes, not defensive compliance. Never invent gates or blanket bans. Enable authorized debugging, bounded retries and recovery. Escalate material risks only; consolidate QA when authorized. Preserve genuine scientific, resource and permission boundaries. Keep DEV budgets scoped; match evidence to claims and separate mechanism research from actionability.
+
 ## 3. Controller responsibilities
 
 Sol and Neon are coequal Controllers. Neither is permanently primary, subordinate, backup, or review-only. The Owner names exactly one accountable Controller per task. As Sol:
