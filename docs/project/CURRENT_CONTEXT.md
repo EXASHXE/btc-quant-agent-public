@@ -19,6 +19,8 @@ Default symbols are `BTCUSDT`, `ETHUSDT`, `SOLUSDT`; `HYPEUSDT` and `LINKUSDT` a
 - Owner-selected model/package routing for remaining WP3–WP5 is recorded in [ACTIVE_QUEUE](ACTIVE_QUEUE.md#p1--strategy-research-21); consult it before dispatch. This is a planning preference, not a task grant.
 - Registry policy remains v0.3.12, OPPORTUNITY_ONLY, zero qualified Direction engines (last documented state, not live runtime reverified). No machine registry mutation. Historical evidence and ledgers remain read-only; prior Research 2.0 plans are not active.
 
+- Research 2.2 is in planning only: Astra V1.0 proposes policy lifecycle research and shared economic replay. Sol Controller review passed with refinements; Neon independent review and Owner ratification remain pending.
+
 ## Infrastructure 2.0 checkpoint
 
 [INFRA-2.0 Gate G0](../architecture/INFRA20_CONTRACTS.md) approves the target: pure-stdlib Core, separate API/SSE and Web/Android Terminal, private push and bounded advisory, with execution simulation only. The direct WEB API candidate `b241a22` is delivered offline and pending independent QA; Preview-only Web Terminal `88520e3` is also delivered offline, pending independent QA and API integration. The installed Feishu/Hermes fallback remains in place until separately qualified cutover.

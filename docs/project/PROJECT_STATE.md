@@ -35,6 +35,8 @@
 
 - **R4.1 UI Lab delivery:** T3 ordinal 8 completed as Neon XHigh and reported 18/18 headless Chromium checks and 53 hashed artifacts. The separate fixture build softens dark contrast and revises P&L/fee charts, desktop position views and mobile chart density. A later preview-related run was interrupted; the Controller confirmed the build exists but reported both loopback preview services stopped. Owner visual acceptance, independent exact-build QA, physical Android and WP-2 engineering integration remain open.
 
+- **R4.2 UI Lab delivery:** The Owner requested a monthly realized P&L calendar instead of the prior plot, warm-gold light accents, a clearer dark equity curve, and a richer market position panel. The Web implementer reported direct remote changes without T3, preserving R4.1, with 22/22 functional and 3/3 narrow-calendar self-checks. The R4.2 build entry was directly observed. Final Owner review, independent QA and real account or physical-device qualification remain open.
+
 ## 2. Product and release evidence
 
 ### V6.11 production launch — 2026-12-09
@@ -87,6 +89,8 @@ Owner ratified Research 2.1 on 2026-12-13, source hash `e63e376e7203694aa177d6c8
 
 - **WP3 exact-head closeout:** Sol accepted Neon XHigh WP3-B+C R2 `4a9de232dae5cd54006c13b6595a677117b6719f` on preserved R1 `8e8d5b6` (195/195 independent reruns, 5/5 fixes, zero blockers, 66/66 R2 artifact hashes checked in this sync). Sol and the sealed WP4 protocol reference `CTRL-CLOSEOUT-NEON-R21-WP3-20261213` and upstream offline acceptance of WP1/WP2/WP3-A; the original upstream receipts were not separately retrieved here. Research foundation remains at `5d04732`.
 - **WP4 scientific closeout:** Astra executed the pinned L1 DEV study on `4a9de232` under `R21-WP4-FROZEN-PROTOCOL-V1`. Its matching sealed protocol predates the T3 run on disk; the protocol records prior Owner ratification. Neon receipt `QA-NEON-R21-WP4-DEV-20261213` accepts scoped offline execution and attribution with zero blockers. All 46 evidence hashes verified. Of 109 attempts, 100 returned runs and 9 ETH attempts were blocked; all 14 ETH Hybrid-ML folds were unfit following funding-time collisions. That is inconclusive, not an efficacy failure. B-BTC completed 63 replays without clearing the economic margins; A-BTC completed 23, with best AD at 1.15% simple annualized vs the 3% hurdle. `NO_NOMINATION / STOP`, `K=0`. The 312 L1 continuation entries (109 exploration and 203 comparisons) had zero increment; `M_2.0=1`, archived `M_global=34`. No WP5, Holdout, registry change, code merge or release.
+
+- **R22 planning proposal and review:** T3 reports GPT-6.3 Astra produced V1.0 under the scoped planning brief. Sol Controller receipt `QA-SOL-R22-ASTRA-DESIGN-V1-20261213` passed with refinements (0 blockers, 5 P1 and 3 P2), not opposite-family QA. The proposal centers on separate opportunity, order and actual-position state, shared economic replay, multiple information sources and causal ML opportunity discovery. Resolve risk and capital attribution, causal execution scenario isolation, initial mechanism diversity, ML discovery and capability-based parallel sequencing before the relevant specification is frozen. Keep the full proposal as evidence and use a concise active blueprint after Neon review and Owner ratification. No R22 code, study, data acquisition, promotion or Holdout access follows.
 
 ## 4. Latest remediation deliveries
 

@@ -18,7 +18,7 @@
 | Gate G0 | Owner-approved [INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md). | WP-0 design gate closed; keep implementation and cutover approvals separate. |
 | Phase I-1 API/SSE/ntfy (`PKG-INFRA20-P1-API-PUSH`) | Direct WEB Worker delivered local candidate `b241a22` on `5488078`; handoff reports 40 offline tests passed. No T3 execution or production deployment. | Independent Neon QA, including preview contract compatibility and notification evidence. Keep provider ACK distinct from device receipt and human action. |
 | Phase I-1 Web Terminal (WP-2) | Direct WEB Worker delivered preview-only `88520e3`; 21 offline tests and 8 desktop/mobile browser checks passed. | Neon exact-head QA and separately authorized WP-1 integration. Verify durable evidence handoff and real account data coverage; fixture P&L is not account evidence. |
-| Terminal design exploration (UI Lab) | R4.1 delivered by Neon XHigh as a separate fixture build; Worker reported 18/18 Chromium checks. R4 remains the comparison build. | Obtain Owner visual review and exact-build independent simulation checks. Mobile emulation is not physical Android qualification; no WP-2 integration or cutover. |
+| Terminal design exploration (UI Lab) | R4.2 follows Owner feedback: monthly realized P&L calendar, warm-gold light theme, revised dark equity chart and expanded market position panel. Direct Web implementation; R4.1 preserved. | Review both themes and the fixture interactions. Implementation self-checks are not independent QA, physical Android qualification, WP-2 integration or cutover. |
 | AI, simulation, StrategyPluginV2 and Android cutover | WP-3 through WP-6 remain planned at this checkpoint. | Follow each package's prerequisites and exact task approval. Retain the legacy bridge until device qualification and Owner-approved cutover. |
 
 ## P1 — Strategy Research 2.1
@@ -33,6 +33,7 @@
 | R21-WP4 | **ACCEPTED_OFFLINE / NO_NOMINATION / STOP** (`QA-NEON-R21-WP4-DEV-20261213`, `K=0`). A-ETH inconclusive after off-grid funding collisions (`HOLD`); neither B-BTC nor A-BTC cleared frozen economic hurdles. Continuation ledger `seq 2–313` appended with `m_delta=0` (`M_2.0=1`, `M_global=34`). | Close R2.1 DEV cycle without retuning the nine policies. Preserve exact evidence, manifest and ledger; no new counted trial. |
 | R21-WP5-A | **Deferred:** zero nominees (`K=0`) from WP4. | Keep L3 (`>= 2026-05-01 UTC`) sealed and the prospective confirmation route closed; no dispatch. |
 | R21-WP5-B | **Deferred:** no candidate for parity or shadow advancement from this cycle. | Preserve the previously selected Neon XHigh route as a plan only; no deployment or strategy promotion. |
+| R22 planning | Astra V1.0 architecture proposal delivered; Sol same-family Controller review passed with refinements (0 blocking, 5 P1, 3 P2). | Neon independent review, concise baseline consolidation and Owner ratification before any implementation task. No change to the R2.1 scientific closeout. |
 
 **Owner-selected prospective routing (2026-12-13):** WP3-A and WP4/WP5-A are Astra lanes; combined WP3-B+C and WP5-B are Neon XHigh lanes. This routing is a historical decision and future planning reference, not a dispatch grant or a revision to the frozen blueprint.
 
