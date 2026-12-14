@@ -443,3 +443,7 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 ## 2026-12-14 — Research 2.2 Stage 1 offline acceptance and scoped follow-on
 
 - Neon accepted the synthetic lifecycle candidate `cb0451e`; Sol accepted the bounded non-outcome DEV data qualification candidate `fc1b4f1`. Controller closeout `CTRL-SOL-R22-S1-CLOSEOUT-20261214` records integration into local `research/foundation @ 254da442` and 94 integrated checks. The Controller records Owner direction to proceed with bounded Stage 2 engineering/study preparation. That scope does not authorize outcome-bearing evaluation, new acquisition, Holdout access, promotion or live operations.
+
+## 2026-12-14 — Scoped Research 2.2 Stage 2 follow-up
+
+- Owner approved A/B R2 remediation in their original threads and at most two additional research packages in that round (D/E). For that batch, use Astra instead of a proposed Sol Worker, with lower effort where appropriate, and keep Neon runs on one account with aligned effort where practical. This is batch routing, not permanent governance. The recorded scope was offline engineering, synthetic tests and bounded non-outcome checks; no outcome-bearing DEV grant, Holdout access, new acquisition, integration or trading permission was issued by that approval.
