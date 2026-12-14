@@ -465,3 +465,8 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 
 - Owner clarified the goal of adaptive pre-entry plans per opportunity and requested an independent Astra planning review. V1.1 remains approved; the review does not authorize a new empirical task or version change.
 - Owner requested warm parchment/ivory Daybreak in UI Lab. Color references guide design rather than fix exact tokens; production acceptance remains separate.
+
+## 2026-12-14 — Research 2.2 V1.2 planning revision
+
+- The Owner requested formal revision and task planning only. The [V1.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) retains the V1.1 scientific foundation and replaces peer-lane sequencing with a primary Hybrid-ML decision study supported by mechanism and economic label work. The pre-revision documentation is preserved at `13daf4365b5f9ce77e70ecd36abeb940e3996d0e`.
+- The proposed first comparison tests whether different pre-entry plans improve net ETH account outcomes beyond cash, fixed peers and a take/skip filter. A-ETH relative improvement alongside negative net returns and E's negative gross result motivate the question. Existing S2 work closes selectively. No Research 2.3 launch, execution, dispatch, trial, access, promotion or release follows.

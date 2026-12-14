@@ -14,7 +14,7 @@ Use the lane reference below. Read PROJECT_STATE, DECISION_LOG, original evidenc
 
 ## Lane focus
 
-Read the [Research 2.2 blueprint](../../project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) and relevant [Registry](../../RESEARCH_REGISTRY.md) sections. V1.1 controls; V1.0 is private detailed evidence, not default context. Research economically useful Alpha through complete autonomous trade lifecycles, native learned or rule-based opportunity discovery, individual asset/regime/direction qualification, and independent capability-driven studies. Do not require profitable deterministic parents, human operating windows or universal numerical gates. Investigate data acquisition, realistic execution, sizing, management and exit where their economic value warrants it.
+Read the [Research 2.2 blueprint](../../project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) and relevant [Registry](../../RESEARCH_REGISTRY.md) sections. Use the assigned [S2 work plan](../../project/S2_HYBRID_ML_PLAN.md) section where relevant. Prioritize net account value from per-opportunity Hybrid-ML decisions. Use mechanisms and causal alternative outcomes to test the value of selection, entry, sizing, protection, targets and duration. Keep native learned discovery open without requiring a profitable rule first.
 
 Own scientific design, causal features, economic comparators, authorized DEV and Hybrid ML, attribution and independent confirmation. Separate prediction, decision and account value. Preserve closed identities, exposed DEV, sealed Holdout and immutable accounting. Send Infra a candidate-specific feature/decision/position/order contract and parity requirements; research qualification is not deployment or trading approval.
 

@@ -1,6 +1,6 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-14 (UTC+08), Strategy Research 2.2 (V1.1) Owner-ratified and INFRA-2.0 Gate G0 approved. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot:** 2026-12-14 (UTC+08), Research 2.2 V1.2 planning revision and INFRA-2.0 Gate G0 approved. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
@@ -12,14 +12,14 @@ Default symbols are `BTCUSDT`, `ETHUSDT`, `SOLUSDT`; `HYPEUSDT` and `LINKUSDT` a
 
 ## Strategy Research 2.2 — current baseline
 
-- Sole active [Research 2.2 blueprint (V1.1)](STRATEGY_RESEARCH_2_2_BLUEPRINT.md): Owner-ratified 2026-12-14; capability-driven S1–S3, complete lifecycle and native learned discovery. V1.0 is a private technical reference only. See PROJECT_STATE for review receipts and source seals.
+- [Research 2.2 V1.2](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) prioritizes Hybrid-ML plan selection at each opportunity. Mechanism discovery and economic labels support this work in parallel. V1.1 supplies the retained lifecycle and validation rules. See PROJECT_STATE for evidence and prior reviews.
 - Stage 1 is `ACCEPTED_OFFLINE`: synthetic lifecycle replay and bounded non-outcome DATA-03/04 qualification passed independent review and 94 integrated checks. Local foundation `254da442` retains WP1 Decimal oracle parity. Shared DEV `[2021-12-01, 2026-05-01)` UTC remains exposed; no empirical efficacy was established.
 - Stage 2: isolated integration `c49baa3` is independently accepted offline. A-ETH and S2-E completed bounded DEV replays without demonstrating positive net value for their tested rules. D and F are blocked on data quality; S2-G has no historical result. Scheduler `6c1fa6f` and F Binder `29c9570` remain pending independent acceptance.
 - Closed Research 2.1 baseline: archived at `docs/archive/legacy/project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md`. R2.1 DEV closed at `NO_NOMINATION / STOP` (`K=0`, `QA-NEON-R21-WP4-DEV-20261213`); WP5 deferred.
 - Immutable accounting: legacy `M_global=34`, `M_2.0=1` (single-use `F5_B_96H` L2 result `L2_FAIL / NO_STRATEGY_CHANGE`), 36 discrete + 12 continuous prior configurations, and WP4 continuation ledger (`seq 2–313`, `m_delta=0`, `M_2.0=1`) preserved read-only. Closed identities (`F5_B_96H`, H33/H34, R21 F1) remain closed.
 - Registry policy remains `v0.3.12`, `OPPORTUNITY_ONLY`, zero qualified Direction engines (last documented state, not live runtime reverified). No machine registry mutation.
 
-- Research direction under review: use base mechanisms to find opportunities and factors; learn adaptive plans per opportunity. Sol and Astra recommend reprioritizing S2 within Research 2.2. V1.1 is still controlling.
+- The [first proposed DEV comparison](S2_HYBRID_ML_PLAN.md) combines H1 ETH labels, H2 decision learning and H3 account evidence. It needs no A–G completion sweep. Planning only. No work has been dispatched under this revision.
 
 ## Infrastructure 2.0 checkpoint
 
@@ -39,7 +39,7 @@ Sol WEB and Neon WEB are coequal Controllers; each family has Infrastructure and
 ## Read next
 
 - [Active queue](ACTIVE_QUEUE.md) for current task ownership and next actions.
-- [Research 2.2 Blueprint (V1.1)](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) for all prospective research tasks.
+- [Research 2.2 Blueprint (V1.2)](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) for all prospective research tasks.
 - [Runtime data consolidation](../architecture/RUNTIME_DATA_CONSOLIDATION.md) for the deployed 9-domain SQLite topology.
 - [Project state](PROJECT_STATE.md) for detailed evidence lineage and limitations.
 - [Research registry](../RESEARCH_REGISTRY.md) for formal research eligibility.

@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-14 (UTC+08), Owner-ratified Research 2.2 (V1.1); infrastructure status retained from last reconciled checkpoint. Sole live queue. Entries do not independently grant execution.
+**As of:** 2026-12-14 (UTC+08), Research 2.2 V1.2 planning revision; infrastructure status retained from last reconciled checkpoint. Sole live queue. Entries do not independently grant execution.
 
 ## P0 — Production Runtime & Operational Follow-Through
 
@@ -21,23 +21,33 @@
 | Terminal design exploration (UI Lab) | Daybreak light preview reported; Owner requested warm parchment and ivory, with jade interaction and restrained gold. | Verify warm revision and visual acceptance separately from WP-2, Android and cutover. |
 | AI, simulation, StrategyPluginV2 and Android cutover | WP-3 through WP-6 remain planned at this checkpoint. | Follow each package's prerequisites and exact task approval. Retain the legacy bridge until device qualification and Owner-approved cutover. |
 
-## P1 — Strategy Research 2.2
+## P1 — Strategy Research 2.2 V1.2
 
-| Lane | Current state | Next valid action |
+**PLANNED / NOT DISPATCHED.** [Blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [Task specifications and recommended routing](S2_HYBRID_ML_PLAN.md) · [Evidence](PROJECT_STATE.md). The immediate decision is whether a learned plan adds executable ETH value beyond filtering alone. The Owner requested documents and planning only.
+
+| Priority and task | Next useful deliverable | Dependency |
 |---|---|---|
-| Baseline (V1.1) | **OWNER_RATIFIED (2026-12-14):** [Research 2.2 blueprint (V1.1)](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) (`ccebd101...`; Neon opposite-family delta QA `QA-NEON-R22-ASTRA-V11-DELTA-20261214` `PLANNING_ACCEPTED`). V1.0 (`46cd9221...`) preserved in private evidence as optional reference. | Execute capability-driven three-stage plan; no further architecture review round needed. |
-| Stage 1 lifecycle + data capability | **ACCEPTED_OFFLINE / locally integrated** at `254da442`; S1-A `cb0451e` accepted by Neon, S1-B `fc1b4f1` accepted by Sol; 94 integrated tests. | Apply the six advisory items where relevant to Stage 2; scope remains synthetic replay and non-outcome DEV qualification. |
-| S2-A Bar Policy Bridge | **ACCEPTED_OFFLINE** R3 `8c3bec7`; Sol reproduced 119 checks. | Keep unresolved capacity cases out of clean superiority claims. Review exact integrated candidate before DEV. |
-| S2-B Native Learned Discovery | **ACCEPTED_OFFLINE** R3 `b4ad00f`; Neon opposite-family receipt supplied, 128 checks corroborated by Sol. Original S1-A receipt is now located and seal-verified. | Keep `B-HOLD-01` until A1–A3 exact-head checks and B grant issuance are independently verified. |
-| S2-C Local Event Data Pilot | **ACCEPTED_OFFLINE** `a938515` (actual Neon High); Sol reproduced 53 checks and verified 132 data-file hashes. | Use only within reviewed BTC aggregate-trade/1s capability; no full archive, quote/depth, market receipt-time or strategy validation. |
-| S2-D OI Deleveraging | R2 `6afb858` remains **ACCEPTED_OFFLINE** on synthetic bar-grid. Historical DEV stopped on invalid zero OI; sealed failure bundle verified. | Diagnose causal historical OI before any separately approved retry. No efficacy result. |
-| S2-E SOL Failed Auction | DEV completed 16 account scenarios. Controller reports base net -99.96% and negative gross price P&L. | Account reconciliation and narrow QA before formal disposition; `STOP / NO_NOMINATION` is a recommendation. |
-| S2-INT A–E Integration | **INDEPENDENT_QA_ACCEPTED / ACCEPTED_OFFLINE** at original `8623c7a` and scoped cleanup `c49baa3` (210 and 234 independently reproduced checks respectively). Isolated integration ref now points to `c49baa3`; C remains data-only. | No foundation merge. Treat DEV grants and evidence separately from cleanup QA. |
-| S2-INT DEV economics | A-ETH completed 144 DEV comparisons: median net -3.73%, 128/144 above the perpetual-only comparator. Scheduler `6c1fa6f` delivered; A-ETH-LOSS and A-BTC reported unconsumed, B stays on hold. | Preserve A-ETH results. Verify independent scheduler QA, B lifecycle checks and refreshed unused grants; no new parallel run verified. |
-| S2-F BTC Aggressive Flow | R2 `93c54be` remains independently accepted offline. Binder `29c9570` has reported offline checks only. Historical conversion stopped on duplicate UTC partitions. | Reconcile actual partitions, missing dates and Mark coverage. No economic replay verified. |
-| S2-G Trend / Volatility | **WORKER_DELIVERED** `94cf096`; offline checks reported, no historical outcome. | Verify formal exact-head independent QA and historical Binder separately. |
-| Research focus review | Sol and Astra recommend selective S2 closeout and per-opportunity Hybrid-ML within Research 2.2. | Await Owner decision and exact next task. No V1.2 ratification or Research 2.3 launch. |
-| S3 Confirmation & Candidate Parity | **PLANNED (post-S2).** Single independent confirmation route (sealed L3 or genuinely prospective interval) and candidate-specific runtime parity. | Keep L3 (`>= 2026-05-01 UTC`) sealed and defer full runtime ABI/gateway work until a real candidate needs it; candidate-specific parity can proceed when useful and separately authorized. |
+| P0 · R22-S2-H1 | Common ETH origins, feasible action labels and net risk/cost outcomes | S1 at `254da442` and reviewed S2-INT `c49baa3`. Reuse serial replay. |
+| P0 · R22-S2-H2 | Conditional value, downside and explicit no-trade policy with simple controls | Develop alongside H1 on the shared example. Fit only under empirical scope. |
+| P0 · R22-S2-H3 | First chronological DEV report on action lift, independent accounts and net value versus cash | H1 + H2 and a new bounded grant. Combine integration and evidence. |
+| P1 · R22-S2-H4 | Joint bracket and size comparison at matched risk, then feasible allocation | Use H3 diagnostics to choose the next decision worth pricing. |
+| P1 · R22-S2-H5 | Mechanism and feature ablations, then a native learned challenger | G feature design may overlap H1/H2. Each additional source depends on its own readiness. |
+| S3 | Freeze and confirm a supported candidate through one independent route | Candidate evidence and separate authorization. L3 remains sealed. |
+
+### Existing work and disposition
+
+These are selective follow-ups. None gates the first ETH pilot. Preserve all completed and failed attempts. No prior empirical grant transfers to a new study.
+
+| Lane | Disposition | Economic reason or remaining question |
+|---|---|---|
+| S1-A/B and S2-INT | Reuse scoped offline capabilities. No blanket requalification or foundation merge. | Add evidence only for a changed execution or data assumption. |
+| A-ETH | Keep the 144 comparisons and negative absolute result. Reuse origins and the spot/perpetual contrast. | Test whether state-dependent choice captures more than the fixed filter. No retrospective reranking. |
+| A-ETH-LOSS and A-BTC | Defer standalone runs. Revisit spot-loss exit or BTC retest only if they distinguish competing plans or provide useful replication. | The unconsumed runs stay paused. Scheduler `6c1fa6f` needs Neon acceptance and unused grants need exact reissue before parallel use. |
+| B | Keep `B-HOLD-01`. Reuse learning concepts separately. | Before B execution, resolve pending reduction/cancel handling and split pre-settlement exits on the actual path, verify independently and obtain an exact grant. |
+| C and F | Keep C data-only. Suspend F outcomes. | Resolve duplicate/missing UTC partitions and active/silent Mark gaps, require Sol Binder review of `29c9570` or successor before use. Proceed only for an identifiable flow hypothesis. |
+| D | Preserve failed zero-OI attempt as inconclusive. | Qualify availability and gaps without inventing OI. Test continuation versus reversal only with supported data and fresh authority. |
+| E | Reconcile the 16 accounts once for formal disposition. Recommend STOP / NO_NOMINATION. | Near-total loss and negative base gross value. Retain the common-origin method and negative control. No parameter rescue. |
+| G-T/G-V | Reuse causal trend and compression features first. Defer separate strategy builds. | Test incremental value over ETH inputs. Historical G execution still needs its own reviewed binding and authority. |
 
 Closed historical research programs remain archived read-only: Research 2.1 (`NO_NOMINATION / STOP`, `K=0`, WP1–WP4 accepted offline on `4a9de232`, WP5 deferred), Research 2.0 (`F5_B_96H` L2 failed, `M_2.0=1`; DATA-05 paused), and Research 1.0 (`M_global=34`; Stage 2B default-off). Preserve all prior evidence and immutable ledgers (`seq 2–313`, `m_delta=0`). No new trials, Holdout access, data acquisition or production change is authorized by this queue.
 

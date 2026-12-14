@@ -27,7 +27,7 @@
 
 ## 4. Research and strategy direction
 
-Use the [Owner-ratified Research 2.2 blueprint (V1.1)](STRATEGY_RESEARCH_2_2_BLUEPRINT.md): a three-stage capability-driven lifecycle discovery program (S1 minimal kernel & data qualification, parallel S2 mechanisms including native learned discovery, execution/management/sizing/routing, and S3 independent confirmation & candidate-specific parity) built on `research/foundation` (`4a9de232`). Research qualification is controlled by RESEARCH_REGISTRY and machine-readable eligibility. No trial, data acquisition, shadow, Holdout, trade or deployment authorization follows from this roadmap.
+Use the [Research 2.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md). V1.2 prioritizes choosing an economically useful plan for each opportunity, including whether to trade. Reuse S1 offline capabilities, measure decision and account gains in S2, and independently confirm promising candidates in S3. RESEARCH_REGISTRY and machine-readable eligibility govern qualification. No trial, data acquisition, shadow, Holdout, trade or deployment authorization follows from this roadmap.
 
 ## 5. Product and operating boundaries
 
