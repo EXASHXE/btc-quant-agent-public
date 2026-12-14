@@ -451,3 +451,8 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 ## 2026-12-14 — Stage 2 integration and one parallel research lane
 
 - Owner authorized two tasks only: isolated A–E integration and DEV preparation, plus one separate BTC aggressive transaction-flow study (S2-F). This does not issue an empirical DEV grant, authorize a protected-branch merge or change registry, Holdout or production status.
+
+## 2026-12-14 — Scoped DEV scheduler direction and offline QA
+
+- The Owner directed within-group parallel execution for pending DEV comparisons, with the already-running A-ETH kept on its original path. The Controller proposed one heavy group, at most four workers, one numerical thread per worker, equivalent ordered outputs and refreshed grants for unused runs. This direction does not make the original serial grants valid for parallel execution. No new parallel run or expanded grant scope is established here.
+- Neon independently accepted the S2-INT cleanup at `c49baa3` offline; Sol independently accepted S2-F R2 at `93c54be` offline only. The original S1-A receipt was located and verified; that alone does not clear B's remaining checks.
