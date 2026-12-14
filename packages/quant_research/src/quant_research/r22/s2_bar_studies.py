@@ -2265,6 +2265,7 @@ def load_dev_study_bundle(
         dataset="klines",
         frame=grant.frame,
         market_type="perp",
+        columns=("open", "high", "low", "close", "volume", "quote_volume"),
         start_ms=win.data03_start_ms,
         end_ms=win.data03_end_ms,
         expected_manifest_sha256=grant.expected_data03_manifest_sha256,
@@ -2276,6 +2277,7 @@ def load_dev_study_bundle(
         dataset="mark_klines",
         frame=grant.frame,
         market_type="perp",
+        columns=("open", "high", "low", "close"),
         start_ms=win.data03_start_ms,
         end_ms=win.data03_end_ms,
         expected_manifest_sha256=grant.expected_data03_manifest_sha256,
@@ -2287,6 +2289,7 @@ def load_dev_study_bundle(
         dataset="klines",
         frame=grant.frame,
         market_type="spot",
+        columns=("open", "high", "low", "close", "volume", "quote_volume"),
         start_ms=win.data03_start_ms,
         end_ms=win.data03_end_ms,
         expected_manifest_sha256=grant.expected_data03_manifest_sha256,
@@ -2298,6 +2301,7 @@ def load_dev_study_bundle(
         dataset="funding",
         frame="settlement",
         market_type="perp",
+        columns=("funding_rate", "interval_hours"),
         start_ms=win.data03_start_ms,
         end_ms=win.data03_end_ms,
         expected_manifest_sha256=grant.expected_data03_manifest_sha256,
@@ -2446,15 +2450,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
 
-    if args.grant_json is None or not args.confirm_dev_grant:
-        raise SystemExit(
-            "DEV mode requires --grant-json <path> and --confirm-dev-grant under an explicit Owner grant"
-        )
-    raw = json.loads(args.grant_json.read_text(encoding="utf-8"))
-    grant = parse_dev_grant_json(raw)
-    rep = run_dev_granted_study(grant, allow_dev_outcome_run=True)
-    print(json.dumps(rep.as_dict(), indent=2, sort_keys=True))
-    return 0
+    raise SystemExit("DEV mode requires the integrated single-use Owner grant entrypoint")
 
 
 if __name__ == "__main__":

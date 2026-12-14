@@ -178,7 +178,9 @@ def comparisons(rows):
 
 
 @exact
-def evaluate(source: Source, asset: str, path: Path, calendar=DEV_CALENDAR, *, missing_r=None):
+def evaluate(
+    source: Source, asset: str, path: Path, calendar=DEV_CALENDAR, *, missing_r=None, emit=None
+):
     """First two boundaries delimit initial training. Never reset accounts between fits."""
     if (
         len(calendar) < 3
@@ -190,6 +192,7 @@ def evaluate(source: Source, asset: str, path: Path, calendar=DEV_CALENDAR, *, m
     start, first, end = calendar[0], calendar[1], calendar[-1]
     books = {key: Account() for key in POLICIES}
     labels, folds, rows = [], [], []
+    shortfalls = 0
     gaps = {}
     previous = None
     model = None
@@ -228,6 +231,9 @@ def evaluate(source: Source, asset: str, path: Path, calendar=DEV_CALENDAR, *, m
                     reason = str(exc)
         returns = None if reason else tuple(alternatives[s].net_r for s in SIDES)
         labels.append(Label(state, returns, reason))
+        shortfalls += sum(bool(o.protective_capacity_shortfall) for o in alternatives.values())
+        if emit and not model:
+            emit("training_label", labels[-1])
         if model:
             row["state"] = asdict(state)
             row["alternatives"] = {s: detail(o) for s, o in alternatives.items()}
@@ -242,6 +248,11 @@ def evaluate(source: Source, asset: str, path: Path, calendar=DEV_CALENDAR, *, m
                 )
             for key, book in books.items():
                 book.step(state, choices[key], tape, reason)
+            if emit:
+                emit("decision", row)
+                # Comparisons need only scores, grouping, action returns and the OI mask.
+                del row["alternatives"]
+                row["state"] = {"oi": state.oi}
 
     reports = {k: b.report(first, end) for k, b in books.items()}
     return dict(
@@ -251,6 +262,7 @@ def evaluate(source: Source, asset: str, path: Path, calendar=DEV_CALENDAR, *, m
         calendar=calendar,
         scenario=asdict(path),
         missing_r=missing_r,
+        protective_shortfalls=shortfalls,
         folds=folds,
         gaps=gaps,
         excluded=[asdict(l) for l in labels if l.reason],

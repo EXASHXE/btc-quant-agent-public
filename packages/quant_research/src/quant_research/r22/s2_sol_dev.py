@@ -1,15 +1,14 @@
 """Proposed single-use DEV entry point. Requires independent issuance. No default run."""
 
-import json
 import sys
-from dataclasses import asdict
-from pathlib import Path
+from collections import deque
+from itertools import chain, tee
 
 import pyarrow.parquet as pq
 
 from .._common import D
-from .s2_sol import ARMS, BASE, CAPITAL, FAMILY, PATHS, STRESS, WINDOW, Bar, Price, run
-from .s2_sol_data import END, PIN, STEP, partitions, preflight, require
+from .s2_sol import ARMS, BASE, CAPITAL, PATHS, STRESS, WINDOW, Bar, Price, run
+from .s2_sol_data import END, PIN, STEP, require
 
 BEGIN = 1704067200000
 GRANT = "R22-S2-E-SOL-DEV-01"
@@ -17,6 +16,7 @@ GRANT = "R22-S2-E-SOL-DEV-01"
 
 def source(paths, cols):
     for path in paths:
+        require("period=2021-12" <= path.parent.name < "period=2026-05")
         if path.parent.name >= "period=2024-01":
             yield from pq.read_table(
                 path, columns=cols, partitioning=None, filters=[(cols[0], "<", END)]
@@ -48,6 +48,7 @@ def calendar(files):
                 D(str(rows[0]["volume"])),
                 max(r["available_ms"] for r in rows),
                 coupon=event,
+                source=f"DATA03:{PIN}:SOLUSDT:5m:{t}",
             ),
             t == END - STEP,
         )
@@ -55,19 +56,25 @@ def calendar(files):
 
 
 def study(bars):
-    # Cash always survives and enumerates every independent structural origin.
-    origins = [r for r in run(bars, "CASH", PATHS[0]).log if r[1] == "probe"]
+    """Reopen bounded monthly projections, keeping only the current flat window in memory."""
+    read = bars if callable(bars) else lambda: iter(bars)
+    origins = (r for r in run(read(), "CASH", PATHS[0]).log if r[1] == "probe")
+    probes = tuple(origins)
     for name, cost in (("base", BASE), ("stress", STRESS)):
         for path in PATHS:
             for arm in ARMS:
-                account = run(bars, arm, path, cost)
-                yield ["account", name, path, arm, asdict(account)]
+                account = run(read(), arm, path, cost)
+                yield ["account", name, path, arm, vars(account)]
                 del account
-                for t, _, direction, failed, confirmed in origins:
-                    index = (t - bars[0][0].end) // STEP
-                    episode = run(
-                        (bars[i] for i in range(index - WINDOW, len(bars))), arm, path, cost, only=t
-                    )
+                stream = iter(read())
+                history = deque(maxlen=WINDOW + 1)
+                for t, _, direction, failed, confirmed in probes:
+                    while not history or history[-1][0].end < t:
+                        history.append(next(stream))
+                    require(history[-1][0].end == t and len(history) == WINDOW + 1)
+                    stream, future = tee(stream)
+                    episode = run(chain(history, future), arm, path, cost, only=t)
+                    del future
                     yield [
                         "flat",
                         name,
@@ -84,23 +91,11 @@ def study(bars):
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit("NOT ISSUED. Requires Owner grant file.")
-    grant = Path(sys.argv[1])
-    require(
-        grant.name == GRANT + ".json"
-        and json.loads(grant.read_text())
-        == {"issued": True, "grant": GRANT, "family": FAMILY, "inventory": PIN}
-    )
-    with grant.with_suffix(".jsonl").open("x") as out:
-        files = partitions()
-        audit = preflight(files)
-        for key in ("perp", "mark", "spot", "index"):
-            require(all(t < BEGIN for t in audit[key]["missing_open_ms"]))
-        print(json.dumps([GRANT, FAMILY, audit]), file=out, flush=True)
-        for row in study(list(calendar(files))):
-            print(json.dumps(row, default=str, separators=(",", ":")), file=out)
-        print(json.dumps(["complete", GRANT]), file=out)
+    if len(sys.argv) != 1:
+        raise SystemExit("Use the integrated Owner grant entrypoint")
+    from .s2_integrated import launch
+
+    launch("E")
 
 
 if __name__ == "__main__":

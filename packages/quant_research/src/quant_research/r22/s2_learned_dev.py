@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 from dataclasses import asdict
 from itertools import product
 from pathlib import Path
@@ -16,6 +15,8 @@ from .s2_learned import ASSETS, CASH, HORIZON, IDENTITY, Extremes, Tape, Unsuppo
 from .s2_learned import Path as Scenario
 from .s2_learned_eval import DEV_CALENDAR, POLICIES, evaluate
 from .s2_learned_inputs import FIRST, INVENTORY, PINS, Catalog, Inputs
+
+__all__ = ["DevSource", "contract", "evaluate", "launch"]
 
 END = market.DEV_CUTOFF_MS
 BLOCK = 7 * DAY
@@ -232,28 +233,11 @@ def contract():
 
 def launch(root: Path):
     """Only for a separately issued Owner grant under the controller's evidence root."""
-    evidence = root / "evidence"
-    grant = evidence / f"{STUDY}.ISSUED.json"
-    expected = {"status": "ISSUED", "authority": "Owner", "contract": contract()}
-    payload = (json.dumps(expected, sort_keys=True, indent=2) + "\n").encode()
-    if not grant.is_file() or grant.is_symlink() or grant.read_bytes() != payload:
-        raise ResearchError("Missing or mismatched Owner grant")
-    out = evidence / STUDY
-    out.mkdir(mode=0o700, exist_ok=False)
-    (out / "grant.json").write_bytes(payload)
-    catalog = Catalog(root / "data/active")
-    for asset, scenario in product(ASSETS, PATHS):
-        for missing in (None, -2.0):
-            name = f"{asset}-{scenario.lag_minutes}-{int(scenario.adverse)}-{scenario.ordering}-{missing}"
-            source = DevSource(catalog, asset, scenario)
-            with (out / f"{name}.json").open("x") as file:
-                result = evaluate(source, asset, scenario, DEV_CALENDAR, missing_r=missing)
-                result["lineage"] = source.lineage
-                json.dump(result, file, sort_keys=True, default=str, allow_nan=False)
-                excluded = bool(result["excluded"])
-                del result
-            if not excluded:
-                break
+    from .s2_integrated import launch as integrated
+
+    if root != Path("/root/workspace/quant"):
+        raise ResearchError("Invalid grant root")
+    integrated("B")
 
 
 if __name__ == "__main__":

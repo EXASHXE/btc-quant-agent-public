@@ -1603,6 +1603,7 @@ class StudyComparisonReport:
     account_delta_compounded_return: Decimal
     passive_buy_hold_account: AccountMetrics | None = None
     passive_price_only_reference_return: Decimal | None = None
+    passive_episodes: tuple[EpisodeOutcome, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -2618,6 +2619,7 @@ def compare_study_runs(
         - control_eval.account.compounded_return,
         passive_buy_hold_account=passive_account,
         passive_price_only_reference_return=passive_price_only_ret,
+        passive_episodes=passive_eval.episodes if include_passive_buy_hold else (),
     )
 
 

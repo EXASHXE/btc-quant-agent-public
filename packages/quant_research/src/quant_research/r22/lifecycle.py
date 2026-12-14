@@ -445,9 +445,11 @@ def replay(
     execution: Execution,
     funding_times: Iterable[int],
     scenario: Scenario,
+    on_step: Callable[[Step], None] | None = None,
 ) -> tuple[Step, ...]:
     """Replay once, through explicit terminal resolution or first insolvency.
 
+    With on_step, stream every committed step and retain only the endpoints.
     Independently declare all settlement times, including flat coupons. Source
     IDs must be unique. Actions become eligible only on subsequent records.
     """
@@ -538,6 +540,10 @@ def replay(
             if due is not exhausted and timestamp(due) <= now:
                 raise ResearchError("Disordered settlement schedule")
         step = account.advance(row, policy, scenario)
+        if on_step is not None:
+            on_step(step)
+            if len(steps) == 2:
+                steps.pop()
         steps.append(step)
         if step.state.insolvent:
             return tuple(steps)

@@ -1,9 +1,7 @@
 """Candidate-specific S1 lifecycle bridge & synthetic full-lifecycle evaluator for R22 S2-D.
 
 Reuses accepted S1 ``quant_research.r22.lifecycle`` directly (no dependency on
-unmerged S2-A branches). Ships synthetic ``InMemoryTapeSource`` fixtures only;
-no real DEV outcome reader or empirical execution license ships in this offline
-engineering package.
+other study policies). Historical blocks are projected by oi_dev.
 
 R2 economic and causal semantics:
   - Recovered intrabar stop touches on an already-open position route directly
@@ -113,12 +111,8 @@ class ExtraPrint:
 
 
 @dataclass(frozen=True, slots=True)
-class SyntheticMarketTape:
-    """Synthetic fixture tape conforming to the S1/S2-D boundary.
-
-    Strictly synthetic in this offline engineering package; historical DEV rows
-    must never be relabeled as ``SYNTHETIC``.
-    """
+class MarketTape:
+    """One bounded input block, with explicit source quality."""
 
     symbol: str
     perp_bars: tuple[Bar5m, ...]
@@ -134,11 +128,12 @@ class SyntheticMarketTape:
     provenance: str = "SYNTHETIC_FIXTURE"
 
     def __post_init__(self) -> None:
-        if self.quality != "SYNTHETIC":
-            raise ResearchError(
-                "Offline S2-D engineering evaluator accepts SYNTHETIC fixtures only; "
-                "never relabel historical data as SYNTHETIC"
-            )
+        if self.quality not in ("SYNTHETIC", "CERTIFIED_DEV_SCENARIO"):
+            raise ResearchError("Unknown tape quality")
+        if self.quality != "SYNTHETIC" and (
+            self.extra_prints or self.capacity_override or not self.provenance.startswith("DATA03:")
+        ):
+            raise ResearchError("Historical tape requires pinned provenance and bar-grid execution")
         if self.symbol not in CORE3_SPECS:
             raise ResearchError(f"Unsupported Core-3 symbol: {self.symbol!r}")
         if not self.perp_bars or not self.mark_bars:
@@ -148,10 +143,25 @@ class SyntheticMarketTape:
         )
 
 
+class SyntheticMarketTape(MarketTape):
+    def __post_init__(self):
+        if self.quality != "SYNTHETIC":
+            raise ResearchError("Synthetic fixtures require SYNTHETIC quality")
+        super().__post_init__()
+
+
+class UnsupportedInterval(Exception):
+    """Abort before a missing execution interval, retaining the committed prefix."""
+
+    def __init__(self, when, reason, exposed=False):
+        self.when, self.reason, self.exposed = when, reason, exposed
+        super().__init__(reason)
+
+
 class TapeSource(Protocol):
     """Abstract source boundary for synthetic fixtures or future QA-bound DEV adapters."""
 
-    def get_tape(self, symbol: str, start_ms: int, end_ms: int) -> SyntheticMarketTape: ...
+    def get_tape(self, symbol: str, start_ms: int, end_ms: int) -> MarketTape: ...
 
 
 class InMemoryTapeSource:
@@ -404,7 +414,7 @@ class _ExecutionClockAudit:
 
 
 def _audit_execution_clock(
-    tape: SyntheticMarketTape,
+    tape: MarketTape,
     *,
     start_ms: int,
     terminal_ms: int,
@@ -642,7 +652,7 @@ class _CausalRecordStream:
     def __init__(
         self,
         *,
-        tape: SyntheticMarketTape,
+        tape: MarketTape,
         audit: _ExecutionClockAudit,
         asset: AssetSpec,
         path: EvalPath,
@@ -656,11 +666,8 @@ class _CausalRecordStream:
         self.tracker = tracker
         self.terminal_ms = terminal_ms
 
-        self.unsupported_intrabar_reason: str | None = None
-        self.unsupported_intrabar_ms: int | None = None
+        self.committed: State | None = None
         self._last_yielded_source: str | None = None
-        self._last_valid_mark: Decimal | None = None
-        self._last_valid_trade: Decimal | None = None
 
     def _emit(self, record: Record) -> Record:
         self._last_yielded_source = record.source
@@ -704,6 +711,15 @@ class _CausalRecordStream:
 
         for close_ms in self.audit.expected_closes:
             if close_ms in self.audit.execution_gaps:
+                exposed = bool(
+                    self.committed and (self.committed.quantity or self.committed.orders)
+                )
+                if exposed or close_ms == self.terminal_ms:
+                    kind = self.audit.execution_gaps[close_ms]
+                    prefix = "TERMINAL_" if close_ms == self.terminal_ms else ""
+                    raise UnsupportedInterval(
+                        close_ms, prefix + ("EXPOSED_" if exposed else "") + kind, exposed
+                    )
                 # Emit any funding events in this missing interval only for flat-gap
                 # continuity (any exposed gap truncates the replay prefix <= bar_open_ms).
                 while funding_idx < len(fundings) and fundings[funding_idx].time_ms <= close_ms:
@@ -729,8 +745,6 @@ class _CausalRecordStream:
 
             pbar = self.audit.perp_by_close[close_ms]
             mbar = self.audit.mark_by_close[close_ms]
-            self._last_valid_mark = mbar.close
-            self._last_valid_trade = pbar.close
             bar_cap = _bar_capacity(
                 pbar,
                 asset=self.asset,
@@ -792,12 +806,16 @@ class _CausalRecordStream:
             remaining_fundings.extend(bar_fundings[f_pos:])
 
             # Inspect committed exposure entering this bar's intrabar extreme / close.
-            st = self.tracker.last_seen_state
+            st = self.committed or self.tracker.last_seen_state
             already_triggered = (
-                st is not None
-                and st.quantity != ZERO
-                and self._last_yielded_source is not None
-                and self.tracker.last_seen_source != self._last_yielded_source
+                st.triggered
+                if self.committed
+                else (
+                    st is not None
+                    and st.quantity != ZERO
+                    and self._last_yielded_source is not None
+                    and self.tracker.last_seen_source != self._last_yielded_source
+                )
             )
             exposed_qty = st.quantity if st is not None else ZERO
             exposed_stop = st.stop if st is not None else None
@@ -829,43 +847,7 @@ class _CausalRecordStream:
                 rem_cap = bar_cap - used_cap
 
                 if len(remaining_fundings) > 1:
-                    if self.unsupported_intrabar_reason is None:
-                        self.unsupported_intrabar_reason = "UNSUPPORTED_MULTI_FUNDING_INTRABAR_STOP"
-                        self.unsupported_intrabar_ms = close_ms
-                    # Emit remaining funding events so replay completes cleanly before truncation.
-                    for fe in remaining_fundings:
-                        if fe.time_ms < close_ms:
-                            mark_px = _latest_closed_mark(self.audit.all_mark_sorted, fe.time_ms)
-                            if mark_px is None:
-                                raise ResearchError(
-                                    f"Funding settlement at {fe.time_ms} has no preceding closed mark price"
-                                )
-                            yield self._emit(
-                                self._make_record(
-                                    source=f"FUNDING:{fe.time_ms}",
-                                    time_ms=fe.time_ms,
-                                    available_ms=fe.time_ms,
-                                    mark=mark_px,
-                                    rate=fe.rate,
-                                )
-                            )
-                    on_grid_fe = next(
-                        (f for f in remaining_fundings if f.time_ms == close_ms), None
-                    )
-                    yield self._emit(
-                        self._make_record(
-                            source=f"BAR:{close_ms}",
-                            time_ms=close_ms,
-                            available_ms=close_ms,
-                            mark=mbar.close,
-                            trade=pbar.close,
-                            capacity=bar_cap,
-                            rate=on_grid_fe.rate if on_grid_fe is not None else None,
-                            sequence="UNKNOWN" if on_grid_fe is not None else None,
-                            terminal=is_term,
-                        )
-                    )
-                    continue
+                    raise UnsupportedInterval(close_ms, "UNSUPPORTED_MULTI_FUNDING_INTRABAR_STOP")
 
                 if not remaining_fundings:
                     # Pure intrabar stop touch (no funding collision inside bar).
@@ -1068,98 +1050,6 @@ class _CausalRecordStream:
                     terminal=is_term,
                 )
             )
-
-        # If terminal_ms itself had a mark/perp gap, append a strictly internal sentinel
-        # so lifecycle.replay closes cleanly; evaluate_oi_deleveraging discards this step
-        # immediately and marks the path unsupported without fabricating any flatten.
-        if self.audit.terminal_is_gap and self._last_valid_mark is not None:
-            assert self._last_valid_trade is not None
-            yield self._emit(
-                self._make_record(
-                    source=f"INTERNAL_TERMINAL_SENTINEL:{self.terminal_ms}",
-                    time_ms=self.terminal_ms,
-                    available_ms=self.terminal_ms,
-                    mark=self._last_valid_mark,
-                    trade=self._last_valid_trade,
-                    capacity=ZERO,
-                    terminal=True,
-                )
-            )
-
-
-def _apply_execution_gap_invalidation(
-    *,
-    steps: tuple[Step, ...],
-    audit: _ExecutionClockAudit,
-    terminal_ms: int,
-    intrabar_unsupported_reason: str | None,
-    intrabar_unsupported_ms: int | None,
-) -> tuple[tuple[Step, ...], bool, str | None, int | None, int, int]:
-    """Enforce paired mark/perp integrity across the causal step sequence.
-
-    Returns ``(effective_steps, path_supported, unsupported_reason, unsupported_gap_ms,
-    flat_gap_bars, exposed_gap_bars)``.
-    """
-    # Discard internal terminal sentinel if terminal_ms itself was a gap.
-    clean_steps = tuple(
-        s for s in steps if not s.record.source.startswith("INTERNAL_TERMINAL_SENTINEL:")
-    )
-
-    flat_gaps = 0
-    exposed_gap_ms: int | None = None
-    exposed_reason: str | None = None
-
-    for gap_ms in sorted(audit.execution_gaps):
-        gap_kind = audit.execution_gaps[gap_ms]
-        gap_open_ms = gap_ms - BAR_MS
-        # Find the latest valid step strictly before the missing interval (gap_open_ms, gap_ms].
-        prev_idx = -1
-        for idx, step in enumerate(clean_steps):
-            if step.record.time_ms <= gap_open_ms:
-                prev_idx = idx
-            else:
-                break
-
-        if prev_idx >= 0:
-            prev_state = clean_steps[prev_idx].state
-            is_exposed = prev_state.quantity != ZERO or bool(prev_state.orders)
-        else:
-            is_exposed = False
-
-        if gap_ms == terminal_ms:
-            exposed_gap_ms = gap_ms
-            exposed_reason = (
-                f"TERMINAL_EXPOSED_{gap_kind}" if is_exposed else f"TERMINAL_{gap_kind}"
-            )
-            return (
-                clean_steps[: prev_idx + 1] if prev_idx >= 0 else (),
-                False,
-                exposed_reason,
-                exposed_gap_ms,
-                flat_gaps,
-                1 if is_exposed else 0,
-            )
-
-        if is_exposed:
-            exposed_gap_ms = gap_ms
-            exposed_reason = f"EXPOSED_{gap_kind}"
-            return (
-                clean_steps[: prev_idx + 1],
-                False,
-                exposed_reason,
-                exposed_gap_ms,
-                flat_gaps,
-                1,
-            )
-
-        flat_gaps += 1
-
-    if intrabar_unsupported_reason is not None and intrabar_unsupported_ms is not None:
-        cutoff_ms = intrabar_unsupported_ms - BAR_MS
-        kept = tuple(s for s in clean_steps if s.record.time_ms <= cutoff_ms)
-        return kept, False, intrabar_unsupported_reason, intrabar_unsupported_ms, flat_gaps, 0
-
-    return clean_steps, True, None, None, flat_gaps, 0
 
 
 @exact
@@ -1611,30 +1501,38 @@ def evaluate_oi_deleveraging(
     )
     funding_times = tuple(fe.time_ms for fe in audit.funding_events)
 
-    raw_steps = replay(
-        record_stream,
-        tracker,
-        cash=path.initial_cash,
-        terms=terms,
-        execution=path.execution,
-        funding_times=funding_times,
-        scenario=path.funding_ordering,
-    )
+    prefix: list[Step] = []
 
-    (
-        steps,
-        path_supported,
-        unsupported_reason,
-        unsupported_gap_ms,
-        flat_gap_bars,
-        exposed_gap_bars,
-    ) = _apply_execution_gap_invalidation(
-        steps=raw_steps,
-        audit=audit,
-        terminal_ms=calendar.terminal_bar_ms,
-        intrabar_unsupported_reason=record_stream.unsupported_intrabar_reason,
-        intrabar_unsupported_ms=record_stream.unsupported_intrabar_ms,
-    )
+    def record(step):
+        record_stream.committed = step.state
+        prefix.append(step)
+
+    unsupported_reason = unsupported_gap_ms = None
+    exposed_gap_bars = 0
+    try:
+        replay(
+            record_stream,
+            tracker,
+            cash=path.initial_cash,
+            terms=terms,
+            execution=path.execution,
+            funding_times=funding_times,
+            scenario=path.funding_ordering,
+            on_step=record,
+        )
+    except UnsupportedInterval as gap:
+        unsupported_reason, unsupported_gap_ms = gap.reason, gap.when
+        exposed_gap_bars = int(gap.exposed)
+        states = tuple(st for st in states if st.decision_ms < gap.when)
+        signals = tuple(sig for sig in signals if sig.decision_ms < gap.when)
+        suppressed_by_parent = {}
+        for sig in signals:
+            if sig.parent_episode_id:
+                key = sig.parent_episode_id
+                suppressed_by_parent[key] = suppressed_by_parent.get(key, 0) + 1
+    steps = tuple(prefix)
+    path_supported = unsupported_reason is None
+    flat_gap_bars = sum(t < (unsupported_gap_ms or calendar.end_ms) for t in audit.execution_gaps)
 
     perp_by_close = {b.close_ms: b for b in tape.perp_bars}
     (

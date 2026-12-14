@@ -27,7 +27,10 @@ class Price:
     close: D
 
     def __post_init__(self):
-        if not 0 < self.low <= self.close <= self.high:
+        if (
+            not all(x.is_finite() for x in (self.low, self.high, self.close))
+            or not 0 < self.low <= self.close <= self.high
+        ):
             raise ValueError("bad range")
 
 
@@ -41,6 +44,7 @@ class Bar:
     available: int
     index_ok: bool = True
     coupon: tuple[int, D] | None = None
+    source: str = "SYNTHETIC"
 
 
 @dataclass(frozen=True)
@@ -93,6 +97,7 @@ class Account:
     daily: dict = field(default_factory=dict)
     peak: D = ZERO
     drawdown: D = ZERO
+    peak_commitment: D = ZERO
 
     def nav(self, mark):
         return self.cash + self.qty * mark
@@ -132,6 +137,13 @@ class Account:
 @exact
 def run(bars, arm, path, cost=BASE, capital=CAPITAL, *, start=START, only=None):
     """One independent path. only restricts admission to a single common origin."""
+    if (
+        not all(
+            x.is_finite() and x >= 0 for x in (cost.fee_rate, cost.impact, cost.forced_gap, capital)
+        )
+        or cost.impact + cost.forced_gap >= 1
+    ):
+        raise ValueError("nonfinite or invalid economics")
     if arm not in ARMS or path not in PATHS or capital <= 0:
         raise ValueError("scenario")
     a = Account(cash=capital, peak=capital)
@@ -150,7 +162,9 @@ def run(bars, arm, path, cost=BASE, capital=CAPITAL, *, start=START, only=None):
             or t % STEP
             or previous
             and t != previous.end + STEP
+            or not b.volume.is_finite()
             or b.volume < 0
+            or (b.coupon and not b.coupon[1].is_finite())
             or b.mark is None
             or not b.index_ok
         ):
@@ -227,6 +241,7 @@ def run(bars, arm, path, cost=BASE, capital=CAPITAL, *, start=START, only=None):
         if a.maintain(t, m, cost):
             stopped = False
             exiting = None
+        a.peak_commitment = max(a.peak_commitment, abs(a.qty) * m * D(".2"))
         nav = a.observe(m)
         a.daily[(t - 1) // 86400000] = nav
         if terminal or nav <= 0 or (only is not None and t > only and not pending and not a.qty):
@@ -267,6 +282,17 @@ def run(bars, arm, path, cost=BASE, capital=CAPITAL, *, start=START, only=None):
                     quote, fee = cost.quote(m, s)
                     unit = s * (quote - level)
                     amount = (nav * D(".0025") // (unit * lot)) * lot if unit > 0 else ZERO
+                    if arm == "CONTINUE" and edge == p.close:
+                        a.log.append(
+                            (
+                                t,
+                                "tick_floor",
+                                amount,
+                                unit,
+                                amount * (m * D(".2") + abs(quote - m) + fee),
+                                nav,
+                            )
+                        )
                     if (
                         distance <= 0
                         or level <= 0
@@ -282,6 +308,7 @@ def run(bars, arm, path, cost=BASE, capital=CAPITAL, *, start=START, only=None):
                         stop = level
                         target = p.close + s * distance
                         reserve = amount * (m * D(".2") + abs(quote - m) + fee)
+                        a.peak_commitment = max(a.peak_commitment, reserve)
                         a.log.append(
                             (
                                 b.available,

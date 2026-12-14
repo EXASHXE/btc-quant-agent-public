@@ -199,6 +199,7 @@ class Outcome:
     intraminute_stop_triggered: bool = False
     intraminute_stop_reference: Decimal | None = None
     intraminute_stop_close_ms: int | None = None
+    protective_capacity_shortfall: Decimal = ZERO
 
     @property
     def net_r(self):
@@ -258,7 +259,10 @@ def execute(state: State, side: int, tape: Tape, cash: Decimal = CASH) -> Outcom
         elif row.time_ms == expiry and account.orders:
             yield life.Cancel("entry")
 
+    shortfall = ZERO
+
     def protected_records():
+        nonlocal shortfall
         # Replay consumes one row before requesting the next. Only an existing
         # holding can use the adverse print. S1 protection expires every sibling
         # before ordinary matching and consumes the entire protective quantity.
@@ -280,6 +284,14 @@ def execute(state: State, side: int, tape: Tape, cash: Decimal = CASH) -> Outcom
                 raise ResearchError("Missing close or unexpected intraminute event")
             adverse = x.trade_low if side > 0 else x.trade_high
             if held and (adverse - stop) * side <= 0:
+                # Stress full protective liquidity against the same lagged ordinary
+                # budget. A shortage makes this alternative execution unsupported.
+                budget = (
+                    row.value.capacity
+                    if row.time_ms == x.close_ms
+                    else next(r.value.capacity for r in rows if r.time_ms == x.close_ms)
+                )
+                shortfall = max(shortfall, abs(held) - budget)
                 # At a split settlement the stop and coupon have unresolved
                 # priority. Keep the coupon clock, disclose the wick only at close.
                 value = replace(
@@ -361,6 +373,7 @@ def execute(state: State, side: int, tape: Tape, cash: Decimal = CASH) -> Outcom
         intraminute_stop_triggered=stop_reference is not None,
         intraminute_stop_reference=stop_reference,
         intraminute_stop_close_ms=stop_close,
+        protective_capacity_shortfall=shortfall if stop_reference is not None else ZERO,
     )
 
 

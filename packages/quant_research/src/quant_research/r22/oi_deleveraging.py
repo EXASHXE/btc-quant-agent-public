@@ -241,6 +241,10 @@ class Bar5m:
             raise ResearchError(f"Expected 5m bar width ({BAR_MS} ms), got {cl - op}")
         if av < cl:
             raise ResearchError(f"Bar available_ms ({av}) precedes close_ms ({cl})")
+        if not all(
+            x.is_finite() for x in (self.open, self.high, self.low, self.close, self.volume)
+        ):
+            raise ResearchError("Nonfinite bar")
         if min(self.open, self.high, self.low, self.close) <= 0:
             raise ResearchError("Bar OHLC prices must be strictly positive")
         if self.low > min(self.open, self.close) or self.high < max(self.open, self.close):
@@ -947,6 +951,7 @@ def detect_policy_signals(
     *,
     policy_kind: PolicyKind = "CANDIDATE_DUAL",
     config: PolicyConfig = DEFAULT_POLICY_CONFIG,
+    previous_emission: PolicySignal | None = None,
 ) -> tuple[PolicySignal, ...]:
     """Emit causally de-duplicated signals with explicit refractory cooldown grouping.
 
@@ -959,6 +964,10 @@ def detect_policy_signals(
     episode_seq = 0
     active_episode_id: str | None = None
     cooldown_until_ms = -1
+    if previous_emission is not None:
+        active_episode_id = previous_emission.episode_id
+        episode_seq = int(active_episode_id.rsplit(":E", 1)[1])
+        cooldown_until_ms = previous_emission.decision_ms + config.cooldown_ms
 
     for st in states:
         if not st.is_ready:
