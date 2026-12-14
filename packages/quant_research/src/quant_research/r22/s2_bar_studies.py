@@ -16,6 +16,7 @@ Both studies execute through ``r22.replay_adapter`` and ``r22.lifecycle.replay``
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
@@ -69,8 +70,31 @@ from .replay_adapter import (
 
 EthExitVariant = Literal["FIXED_TARGET_EXPIRY", "SPOT_ACCEPTANCE_LOSS_EXIT"]
 ALLOWED_ACTIVATION_LATENCIES_MS: tuple[int, ...] = (1_000, 300_000)
+COMPULSORY_ACTIVATION_LATENCIES_MS: frozenset[int] = frozenset({1_000, 300_000})
 COMPULSORY_FUNDING_SCENARIOS: frozenset[Scenario] = frozenset({"PROTECTIVE_FIRST", "FUNDING_FIRST"})
 COMPULSORY_COST_SCENARIOS: frozenset[str] = frozenset({"BASE_PROXY", "ADVERSE_PROXY"})
+REQUIRED_IMPLEMENTATION_FILES: tuple[str, ...] = (
+    "_common.py",
+    "lifecycle.py",
+    "market.py",
+    "replay_adapter.py",
+    "s2_bar_studies.py",
+)
+
+
+def current_implementation_sha256() -> dict[str, str]:
+    """Compute exact SHA-256 digests of the 5 material R22 S2-A implementation modules."""
+    r22_dir = Path(__file__).resolve().parent
+    module_paths = {
+        "_common.py": r22_dir.parent / "_common.py",
+        "lifecycle.py": r22_dir / "lifecycle.py",
+        "market.py": r22_dir / "market.py",
+        "replay_adapter.py": r22_dir / "replay_adapter.py",
+        "s2_bar_studies.py": r22_dir / "s2_bar_studies.py",
+    }
+    return {
+        name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in module_paths.items()
+    }
 
 
 @dataclass(frozen=True)
@@ -1855,17 +1879,62 @@ _REQUIRED_GRANT_JSON_KEYS: frozenset[str] = frozenset(
         "initial_cash",
         "term_basis",
         "cutoff_ms",
+        "expected_implementation_sha256",
+        "expected_contract_sha256",
     }
 )
+
+
+def compute_grant_contract_sha256(raw: Mapping[str, Any]) -> str:
+    """Compute canonical ``contract_sha256`` over all grant fields excluding ``expected_contract_sha256``."""
+    cid = raw["candidate_id"]
+    if cid not in STUDY_VARIANT_CATALOG:
+        raise ResearchError(f"Unregistered candidate_id {cid!r}")
+    variant = STUDY_VARIANT_CATALOG[cid]
+    impl_map = raw["expected_implementation_sha256"]
+    if not isinstance(impl_map, Mapping):
+        raise ResearchError("expected_implementation_sha256 must be a mapping")
+    return digest(
+        {
+            "grant_id": raw["grant_id"],
+            "run_id": raw["run_id"],
+            "study_id": raw["study_id"],
+            "candidate_id": cid,
+            "control_id": raw["control_id"],
+            "config_digest": variant.config_digest,
+            "instrument": raw["instrument"],
+            "frame": raw["frame"],
+            "eval_start_ms": raw["eval_start_ms"],
+            "eval_end_ms": raw["eval_end_ms"],
+            "leading_bars": raw["leading_bars"],
+            "data03_manifest_path": str(raw["data03_manifest_path"]),
+            "expected_data03_manifest_sha256": raw["expected_data03_manifest_sha256"],
+            "activation_latency_ms_list": list(raw["activation_latency_ms_list"]),
+            "cost_scenario_names": list(raw["cost_scenario_names"]),
+            "funding_scenarios": list(raw["funding_scenarios"]),
+            "bar_execution_mode": raw["bar_execution_mode"],
+            "capacity_budget_mode": raw["capacity_budget_mode"],
+            "intrabar_probe_order": raw["intrabar_probe_order"],
+            "eth_exit_variant": raw["eth_exit_variant"],
+            "dev_trial_count_increment": raw["dev_trial_count_increment"],
+            "initial_cash": str(D(str(raw["initial_cash"]))),
+            "term_basis": raw["term_basis"],
+            "cutoff_ms": raw["cutoff_ms"],
+            "expected_implementation_sha256": {
+                k: str(impl_map[k]) for k in REQUIRED_IMPLEMENTATION_FILES if k in impl_map
+            },
+        }
+    )
 
 
 @dataclass(frozen=True)
 class DevGrantContract:
     """Explicit, zero-fallback Owner-authorized DEV study execution grant (P1-02).
 
-    Every selectable policy identity, exit variant, latency choice, cost scenario,
-    compulsory funding path, execution/capacity mode, calendar, data pin, trial
-    counting increment, and single-use run identity is strictly validated and bound.
+    Every selectable policy identity, exit variant, compulsory latency/cost/funding
+    matrix, execution/capacity mode, calendar, data pin, implementation module hash
+    closure, canonical contract seal, trial counting increment, and single-use run
+    identity is strictly validated and verified fail-closed BEFORE any data access.
     """
 
     grant_id: str
@@ -1891,6 +1960,8 @@ class DevGrantContract:
     initial_cash: Decimal
     term_basis: TermBasis
     cutoff_ms: int
+    expected_implementation_sha256: Mapping[str, str]
+    expected_contract_sha256: str
 
     def __post_init__(self) -> None:
         if not isinstance(self.grant_id, str) or not self.grant_id.strip():
@@ -1944,18 +2015,17 @@ class DevGrantContract:
         )
         digest_text(self.expected_data03_manifest_sha256)
 
-        if not self.activation_latency_ms_list or len(set(self.activation_latency_ms_list)) != len(
-            self.activation_latency_ms_list
+        if (
+            not self.activation_latency_ms_list
+            or len(set(self.activation_latency_ms_list)) != len(self.activation_latency_ms_list)
+            or any(type(x) is not int for x in self.activation_latency_ms_list)
+            or set(self.activation_latency_ms_list) != COMPULSORY_ACTIVATION_LATENCIES_MS
         ):
             raise ResearchError(
-                "activation_latency_ms_list must be a non-empty tuple of unique integers"
+                "Grant must bind all compulsory activation latencies "
+                f"{sorted(COMPULSORY_ACTIVATION_LATENCIES_MS)}; "
+                f"got {list(self.activation_latency_ms_list)!r}"
             )
-        for act_ms in self.activation_latency_ms_list:
-            if type(act_ms) is not int or act_ms not in ALLOWED_ACTIVATION_LATENCIES_MS:
-                raise ResearchError(
-                    f"Unsupported activation latency {act_ms!r}; "
-                    f"allowed={ALLOWED_ACTIVATION_LATENCIES_MS}"
-                )
 
         if not self.cost_scenario_names or len(set(self.cost_scenario_names)) != len(
             self.cost_scenario_names
@@ -1979,8 +2049,11 @@ class DevGrantContract:
                 "Grant must bind both compulsory funding paths: PROTECTIVE_FIRST and FUNDING_FIRST"
             )
 
-        if self.bar_execution_mode not in ("NEXT_OPEN_OR_CLOSE", "CLOSE_ONLY"):
-            raise ResearchError(f"Unsupported bar_execution_mode: {self.bar_execution_mode!r}")
+        if self.bar_execution_mode != "NEXT_OPEN_OR_CLOSE":
+            raise ResearchError(
+                "DevGrantContract authorizes bar_execution_mode='NEXT_OPEN_OR_CLOSE' only; "
+                f"got {self.bar_execution_mode!r}"
+            )
         if self.capacity_budget_mode != "SHARED_CONSERVATIVE_BAR_BUDGET":
             raise ResearchError(f"Unsupported capacity_budget_mode: {self.capacity_budget_mode!r}")
         if self.intrabar_probe_order not in ("LOW_THEN_HIGH", "HIGH_THEN_LOW"):
@@ -1993,6 +2066,25 @@ class DevGrantContract:
             raise ResearchError("initial_cash must be a positive Decimal")
         if self.term_basis not in ("PROXY_ASSUMPTION", "VERIFIED_EXCHANGE_SPEC"):
             raise ResearchError(f"Unsupported term_basis: {self.term_basis!r}")
+
+        if not isinstance(self.expected_implementation_sha256, Mapping):
+            raise ResearchError("expected_implementation_sha256 must be a mapping")
+        req_files = frozenset(REQUIRED_IMPLEMENTATION_FILES)
+        got_files = frozenset(self.expected_implementation_sha256.keys())
+        if got_files != req_files:
+            raise ResearchError(
+                f"expected_implementation_sha256 keys mismatch: "
+                f"missing={sorted(req_files - got_files)}, extra={sorted(got_files - req_files)}"
+            )
+        frozen_impl: dict[str, str] = {}
+        for fname in REQUIRED_IMPLEMENTATION_FILES:
+            frozen_impl[fname] = digest_text(self.expected_implementation_sha256[fname])
+        object.__setattr__(self, "expected_implementation_sha256", MappingProxyType(frozen_impl))
+        digest_text(self.expected_contract_sha256)
+
+        # Fail-closed verification BEFORE any data access: verify implementation code pin
+        # and canonical contract seal.
+        self.verify_implementation_and_contract()
 
     @property
     def variant(self) -> RegisteredStudyVariant:
@@ -2026,8 +2118,29 @@ class DevGrantContract:
                 "initial_cash": str(self.initial_cash),
                 "term_basis": self.term_basis,
                 "cutoff_ms": self.cutoff_ms,
+                "expected_implementation_sha256": {
+                    k: self.expected_implementation_sha256[k] for k in REQUIRED_IMPLEMENTATION_FILES
+                },
             }
         )
+
+    def verify_implementation_and_contract(self) -> None:
+        """Fail-closed check of all 5 material module hashes and canonical contract seal."""
+        actual_impl = current_implementation_sha256()
+        for fname in REQUIRED_IMPLEMENTATION_FILES:
+            expected_h = self.expected_implementation_sha256[fname]
+            actual_h = actual_impl[fname]
+            if actual_h != expected_h:
+                raise ResearchError(
+                    f"Implementation SHA-256 drift for {fname}: "
+                    f"expected {expected_h}, got {actual_h}"
+                )
+        computed = self.contract_sha256
+        if self.expected_contract_sha256 != computed:
+            raise ResearchError(
+                f"expected_contract_sha256 mismatch: "
+                f"expected {self.expected_contract_sha256}, computed {computed}"
+            )
 
     def binding_record(self) -> dict[str, Any]:
         return {
@@ -2037,6 +2150,8 @@ class DevGrantContract:
             "candidate_id": self.candidate_id,
             "control_id": self.control_id,
             "config_digest": self.variant.config_digest,
+            "expected_implementation_sha256": dict(self.expected_implementation_sha256),
+            "expected_contract_sha256": self.expected_contract_sha256,
             "contract_sha256": self.contract_sha256,
             "instrument": self.instrument,
             "frame": self.frame,
@@ -2078,6 +2193,7 @@ def parse_dev_grant_json(raw: Mapping[str, Any]) -> DevGrantContract:
     act_raw = raw["activation_latency_ms_list"]
     cost_raw = raw["cost_scenario_names"]
     fund_raw = raw["funding_scenarios"]
+    impl_raw = raw["expected_implementation_sha256"]
     if (
         not isinstance(act_raw, list)
         or not isinstance(cost_raw, list)
@@ -2086,6 +2202,8 @@ def parse_dev_grant_json(raw: Mapping[str, Any]) -> DevGrantContract:
         raise ResearchError(
             "activation_latency_ms_list, cost_scenario_names, and funding_scenarios must be lists"
         )
+    if not isinstance(impl_raw, Mapping):
+        raise ResearchError("expected_implementation_sha256 must be a JSON object")
 
     return DevGrantContract(
         grant_id=raw["grant_id"],
@@ -2111,6 +2229,8 @@ def parse_dev_grant_json(raw: Mapping[str, Any]) -> DevGrantContract:
         initial_cash=D(str(raw["initial_cash"])),
         term_basis=raw["term_basis"],
         cutoff_ms=raw["cutoff_ms"],
+        expected_implementation_sha256=impl_raw,
+        expected_contract_sha256=raw["expected_contract_sha256"],
     )
 
 
@@ -2123,14 +2243,15 @@ def load_dev_study_bundle(
 ) -> BarReplayBundle:
     """Build a certified-DEV replay bundle strictly under an explicit Owner DEV grant.
 
-    Raises ``ResearchError`` by default unless ``allow_dev_outcome_run=True`` AND a
-    valid ``DevGrantContract`` is supplied.
+    Verifies ``allow_dev_outcome_run=True`` AND re-verifies implementation hashes and
+    contract seal fail-closed BEFORE any manifest or Parquet read.
     """
     if not allow_dev_outcome_run:
         raise ResearchError(
             "Outcome-bearing DEV execution is locked: pass allow_dev_outcome_run=True with an "
             "explicit Owner-authorized DevGrantContract"
         )
+    grant.verify_implementation_and_contract()
     win = resolve_source_windows(
         eval_start_ms=grant.eval_start_ms,
         eval_end_ms=grant.eval_end_ms,
@@ -2210,6 +2331,7 @@ def run_dev_granted_study(
             "Outcome-bearing DEV execution is locked: pass allow_dev_outcome_run=True with an "
             "explicit Owner-authorized DevGrantContract"
         )
+    grant.verify_implementation_and_contract()
     base_terms = terms or Terms(
         D("0.01"),
         D("0.001"),

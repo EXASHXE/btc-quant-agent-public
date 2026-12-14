@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 from quant_research._common import DAY, HOUR, ZERO, D, ResearchError
 from quant_research.ml_data.contracts import FRAME_MS
+from quant_research.r22 import s2_bar_studies
 from quant_research.r22.lifecycle import Terms
 from quant_research.r22.market import DEV_CUTOFF_MS, DEV_START_MS, project_memory_stream
 from quant_research.r22.replay_adapter import (
@@ -29,6 +30,8 @@ from quant_research.r22.s2_bar_studies import (
     _make_ohlc_row,
     build_synthetic_btc_retest_fixture,
     build_synthetic_eth_recovery_fixture,
+    compute_grant_contract_sha256,
+    current_implementation_sha256,
     load_dev_study_bundle,
     make_btc_retest_policy,
     make_eth_recovery_policy,
@@ -444,7 +447,7 @@ def test_prefix_invariance_zero_lookahead_for_both_studies():
 
 def _valid_grant_dict(candidate_id: str = "R22_ETH_SPOT_ACCEPT_RECOVERY_V1") -> dict:
     variant = STUDY_VARIANT_CATALOG[candidate_id]
-    return {
+    payload: dict = {
         "grant_id": f"GRANT-TEST-{candidate_id}",
         "run_id": f"RUN-TEST-{candidate_id}-001",
         "study_id": variant.study_id,
@@ -468,10 +471,13 @@ def _valid_grant_dict(candidate_id: str = "R22_ETH_SPOT_ACCEPT_RECOVERY_V1") -> 
         "initial_cash": "10000",
         "term_basis": "PROXY_ASSUMPTION",
         "cutoff_ms": DEV_CUTOFF_MS,
+        "expected_implementation_sha256": current_implementation_sha256(),
     }
+    payload["expected_contract_sha256"] = compute_grant_contract_sha256(payload)
+    return payload
 
 
-def test_dev_grant_lock_prevents_unapproved_dev_reads_and_holdout():
+def test_dev_grant_lock_prevents_unapproved_dev_reads_and_holdout(monkeypatch):
     grant = parse_dev_grant_json(_valid_grant_dict())
     # Default allow_dev_outcome_run=False MUST fail closed before touching any file!
     with pytest.raises(ResearchError, match="Outcome-bearing DEV execution is locked"):
@@ -480,6 +486,18 @@ def test_dev_grant_lock_prevents_unapproved_dev_reads_and_holdout():
         )
     with pytest.raises(ResearchError, match="Outcome-bearing DEV execution is locked"):
         run_dev_granted_study(grant)
+
+    # Runtime implementation drift on an already-constructed grant MUST fail BEFORE any data read!
+    drifted = dict(current_implementation_sha256())
+    drifted["replay_adapter.py"] = "0" * 64
+    monkeypatch.setattr(s2_bar_studies, "current_implementation_sha256", lambda: drifted)
+    with pytest.raises(ResearchError, match="Implementation SHA-256 drift for replay_adapter.py"):
+        load_dev_study_bundle(
+            grant,
+            terms=Terms(D("0.01"), D("0.001"), D("0.10"), D("0.05"), 1_000, 3_000),
+            allow_dev_outcome_run=True,
+        )
+    monkeypatch.undo()
 
     # Empty grant_id or run_id fails closed at contract construction!
     bad_empty = _valid_grant_dict()
@@ -522,23 +540,36 @@ def test_p1_02_grant_contract_strict_binding_and_cli_validation(tmp_path, capsys
         assert binding["candidate_id"] == cid
         assert binding["total_paired_scenarios"] == 8  # 2 latencies x 2 costs x 2 funding
         assert binding["dev_trial_count_increment"] == 1
+        assert binding["expected_contract_sha256"] == binding["contract_sha256"]
+        assert set(binding["expected_implementation_sha256"].keys()) == {
+            "_common.py",
+            "lifecycle.py",
+            "market.py",
+            "replay_adapter.py",
+            "s2_bar_studies.py",
+        }
         digests.add(binding["config_digest"])
     # All 3 variants have distinct config digests (zero ambiguity between variants).
     assert len(digests) == 3
 
-    # Reject mismatched study/instrument/frame/exit-variant/control/latency/cost/funding/keys!
+    # Reject partial latency ([1000] or [300000]), CLOSE_ONLY, drifted module hash, mismatched
+    # contract seal, and mismatched study/instrument/frame/exit-variant/control/cost/funding/keys!
     cases = [
         ({"instrument": "BTCUSDT"}, "instrument"),
         ({"study_id": BTC_RETEST_STUDY_SPEC.study_id}, "study_id"),
         ({"frame": "1m"}, "Unsupported frame"),
         ({"eth_exit_variant": "SPOT_ACCEPTANCE_LOSS_EXIT"}, "contradicts candidate"),
         ({"control_id": "WRONG_CTRL"}, "control_id"),
-        ({"activation_latency_ms_list": [5_000]}, "Unsupported activation latency"),
+        ({"activation_latency_ms_list": [1_000]}, "compulsory activation latencies"),
+        ({"activation_latency_ms_list": [300_000]}, "compulsory activation latencies"),
+        ({"activation_latency_ms_list": [5_000]}, "compulsory activation latencies"),
+        ({"bar_execution_mode": "CLOSE_ONLY"}, "NEXT_OPEN_OR_CLOSE"),
         ({"cost_scenario_names": ["BASE_PROXY"]}, "compulsory cost scenarios"),
         ({"funding_scenarios": ["PROTECTIVE_FIRST"]}, "compulsory funding paths"),
         ({"dev_trial_count_increment": 2}, "dev_trial_count_increment"),
         ({"leading_bars": 12}, "leading_bars"),
         ({"unknown_extra_field": True}, "unknown fields"),
+        ({"expected_contract_sha256": "a" * 64}, "expected_contract_sha256 mismatch"),
     ]
     for patch, pattern in cases:
         mut = _valid_grant_dict("R22_ETH_SPOT_ACCEPT_RECOVERY_V1")
@@ -546,11 +577,25 @@ def test_p1_02_grant_contract_strict_binding_and_cli_validation(tmp_path, capsys
         with pytest.raises(ResearchError, match=pattern):
             parse_dev_grant_json(mut)
 
+    # Drifted implementation module hash rejected BEFORE any data access (even with updated contract seal!).
+    drifted_grant = _valid_grant_dict("R22_ETH_SPOT_ACCEPT_RECOVERY_V1")
+    drifted_impl = dict(drifted_grant["expected_implementation_sha256"])
+    drifted_impl["s2_bar_studies.py"] = "f" * 64
+    drifted_grant["expected_implementation_sha256"] = drifted_impl
+    drifted_grant["expected_contract_sha256"] = compute_grant_contract_sha256(drifted_grant)
+    with pytest.raises(ResearchError, match="Implementation SHA-256 drift for s2_bar_studies.py"):
+        parse_dev_grant_json(drifted_grant)
+
     # Missing required field fails closed (zero silent fallback).
-    missing = _valid_grant_dict("R22_BTC_SPOT_RETEST_WAIT_V1")
-    del missing["activation_latency_ms_list"]
-    with pytest.raises(ResearchError, match="missing required fields"):
-        parse_dev_grant_json(missing)
+    for req_key in (
+        "activation_latency_ms_list",
+        "expected_implementation_sha256",
+        "expected_contract_sha256",
+    ):
+        missing = _valid_grant_dict("R22_BTC_SPOT_RETEST_WAIT_V1")
+        del missing[req_key]
+        with pytest.raises(ResearchError, match="missing required fields"):
+            parse_dev_grant_json(missing)
 
     # Non-None eth_exit_variant on BTC fails closed.
     bad_btc = _valid_grant_dict("R22_BTC_SPOT_RETEST_WAIT_V1")

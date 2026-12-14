@@ -15,9 +15,13 @@ Key invariants enforced:
     never mislabeled ``SYNTHETIC``.
   - Explicit DATA-03 open-window vs DATA-04 availability-window leading-history
     alignment (S1-B advisory B1) and in-memory pre-slicing (advisory B2).
-  - Single-use non-anticipative shared per-bar liquidity budget (P1-03): bar volume
-    capacity is consumed once across entry, exit, protective, off-grid funding collision,
-    and close events within each bar, audited post-replay for exact conservation.
+  - Single-use strictly causal shared per-bar liquidity budget (P1-03): for every bar
+    ``k > 0``, bar budget ``B_k`` uses ONLY prior completed bar ``k - 1`` volume
+    (zero current-bar volume lookahead; ``B_0 = 0`` unless an explicit synthetic
+    ``capacity_override`` is provided). Capacity is consumed once across ``OPEN``,
+    ``EXIT``, ``PROTECTIVE``, ``FORCED``, and ``TERMINAL`` fills and audited across
+    ALL five phases; any forced or terminal overflow is counted in
+    ``capacity_overdraw_violations`` and sets ``capacity_overflow_unresolved=True``.
   - Explicit intrabar probe ordering declaration (``LOW_THEN_HIGH`` / ``HIGH_THEN_LOW``).
   - Gap preservation: spot halts are masked without forward-fill; missing marks are
     never substituted with traded closes and any exposure crossing a mark gap is
@@ -907,19 +911,22 @@ def build_bar_replay_bundle(
         p_vol = _to_exact_nonneg_decimal(p_vol_l[idx])
         p_qvol = _to_exact_nonneg_decimal(p_qvol_l[idx])
 
-        # P1-03: Non-anticipative conservative shared per-bar liquidity budget:
-        # bounded by both prior completed bar capacity (no volume surge lookahead at open)
-        # and current realized bar capacity (never exceeds realized bar liquidity).
+        # P1-03: Strictly causal shared per-bar liquidity budget:
+        # for k > 0, use ONLY prior completed bar (k - 1) volume (100% known before bar k
+        # opens, strictly invariant to bar k's final volume). Bar 0 has no prior completed
+        # bar (budget = ZERO unless explicit synthetic capacity_override is provided).
         raw_cap = _extract_raw_bar_capacity(
             p_vol,
             lot=terms.lot,
             fraction=capacity_fraction,
             capacity_override=capacity_override,
         )
-        if capacity_override is not None or prev_raw_cap is None:
+        if capacity_override is not None:
             bar_budget = raw_cap
+        elif prev_raw_cap is None:
+            bar_budget = ZERO
         else:
-            bar_budget = min(prev_raw_cap, raw_cap)
+            bar_budget = prev_raw_cap
         prev_raw_cap = raw_cap
 
         s_open = s_high = s_low = s_close = s_vol = s_qvol = None
@@ -1385,15 +1392,18 @@ class EpisodeOutcome:
 
 @dataclass(frozen=True, slots=True)
 class BarCapacityAudit:
-    """Per-bar single-use liquidity conservation audit across the entire replay."""
+    """Unified all-phase per-bar single-use liquidity audit across the entire replay."""
 
     capacity_budget_mode: CapacityBudgetMode
     bars_with_fills: int
     bars_at_capacity_limit: int
     max_bar_budget_utilization: Decimal
     forced_overflow_bars: int
+    forced_overflow_excess_coins: Decimal
     terminal_overflow_bars: int
+    terminal_overflow_excess_coins: Decimal
     capacity_overdraw_violations: int
+    capacity_overflow_unresolved: bool
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -1402,8 +1412,11 @@ class BarCapacityAudit:
             "bars_at_capacity_limit": self.bars_at_capacity_limit,
             "max_bar_budget_utilization": str(self.max_bar_budget_utilization),
             "forced_overflow_bars": self.forced_overflow_bars,
+            "forced_overflow_excess_coins": str(self.forced_overflow_excess_coins),
             "terminal_overflow_bars": self.terminal_overflow_bars,
+            "terminal_overflow_excess_coins": str(self.terminal_overflow_excess_coins),
             "capacity_overdraw_violations": self.capacity_overdraw_violations,
+            "capacity_overflow_unresolved": self.capacity_overflow_unresolved,
         }
 
 
@@ -1456,6 +1469,7 @@ class AccountMetrics:
     insolvent: bool
     terminal_flattened: bool
     mark_gap_exposure_unresolved: bool
+    capacity_overflow_unresolved: bool
     capacity_audit: BarCapacityAudit
     daily_returns: tuple[tuple[int, Decimal], ...]
 
@@ -1506,6 +1520,7 @@ class AccountMetrics:
             "insolvent": self.insolvent,
             "terminal_flattened": self.terminal_flattened,
             "mark_gap_exposure_unresolved": self.mark_gap_exposure_unresolved,
+            "capacity_overflow_unresolved": self.capacity_overflow_unresolved,
             "capacity_audit": self.capacity_audit.as_dict(),
         }
 
@@ -1646,7 +1661,15 @@ def verify_conservation(steps: Sequence[Step], initial_cash: Decimal) -> Decimal
 def verify_per_bar_capacity_conservation(
     bundle: BarReplayBundle, steps: Sequence[Step]
 ) -> BarCapacityAudit:
-    """Verify single-use per-bar liquidity budget conservation across all fills (P1-03)."""
+    """Verify single-use per-bar liquidity budget conservation across ALL fill phases (P1-03).
+
+    Audits ``total_used = ord_used + forced_used + terminal_used`` against ``bar_budget``:
+      - Raises ``ResearchError`` if ordinary/protective fills (``OPEN``, ``EXIT``, ``PROTECTIVE``)
+        exceed ``bar_budget``.
+      - Any ``FORCED`` or ``TERMINAL`` fill causing ``total_used > bar_budget`` is explicitly
+        counted in ``capacity_overdraw_violations`` (never reported as 0 violations), records
+        exact excess coins, and sets ``capacity_overflow_unresolved=True``.
+    """
     ordinary_used_by_bar: dict[int, Decimal] = {}
     forced_by_bar: dict[int, Decimal] = {}
     terminal_by_bar: dict[int, Decimal] = {}
@@ -1670,8 +1693,10 @@ def verify_per_bar_capacity_conservation(
     bars_at_limit = 0
     max_util = ZERO
     violations = 0
-    forced_overflow = 0
-    terminal_overflow = 0
+    forced_overflow_bars = 0
+    forced_overflow_excess = ZERO
+    terminal_overflow_bars = 0
+    terminal_overflow_excess = ZERO
 
     touched_bars = set(ordinary_used_by_bar) | set(forced_by_bar) | set(terminal_by_bar)
     for bar_idx in touched_bars:
@@ -1679,31 +1704,46 @@ def verify_per_bar_capacity_conservation(
         ord_used = ordinary_used_by_bar.get(bar_idx, ZERO)
         f_used = forced_by_bar.get(bar_idx, ZERO)
         t_used = terminal_by_bar.get(bar_idx, ZERO)
-        if ord_used > 0 or f_used > 0 or t_used > 0:
+        total_used = ord_used + f_used + t_used
+        if total_used > 0:
             bars_with_fills += 1
         if ord_used > budget:
-            violations += 1
             raise ResearchError(
-                f"Per-bar liquidity budget overdrawn on bar {bar_idx}: used {ord_used} > budget {budget}"
+                f"Per-bar liquidity budget overdrawn on bar {bar_idx}: "
+                f"ordinary used {ord_used} > budget {budget}"
             )
-        if budget > 0 and ord_used > 0:
-            util = ord_used / budget
+        if budget > 0 and total_used > 0:
+            util = total_used / budget
             max_util = max(max_util, util)
-            if ord_used == budget:
+            if total_used >= budget:
                 bars_at_limit += 1
-        if f_used > 0 and (ord_used + f_used) > budget:
-            forced_overflow += 1
-        if t_used > 0 and (ord_used + t_used) > budget:
-            terminal_overflow += 1
+        if total_used > budget:
+            violations += 1
+            rem_after_ord = max(ZERO, budget - ord_used)
+            if f_used > 0:
+                f_excess = max(ZERO, f_used - rem_after_ord)
+                if f_excess > 0:
+                    forced_overflow_bars += 1
+                    forced_overflow_excess += f_excess
+            rem_after_forced = max(ZERO, rem_after_ord - f_used)
+            if t_used > 0:
+                t_excess = max(ZERO, t_used - rem_after_forced)
+                if t_excess > 0:
+                    terminal_overflow_bars += 1
+                    terminal_overflow_excess += t_excess
 
+    overflow_unresolved = forced_overflow_bars > 0 or terminal_overflow_bars > 0
     return BarCapacityAudit(
         capacity_budget_mode=bundle.capacity_budget_mode,
         bars_with_fills=bars_with_fills,
         bars_at_capacity_limit=bars_at_limit,
         max_bar_budget_utilization=max_util,
-        forced_overflow_bars=forced_overflow,
-        terminal_overflow_bars=terminal_overflow,
+        forced_overflow_bars=forced_overflow_bars,
+        forced_overflow_excess_coins=forced_overflow_excess,
+        terminal_overflow_bars=terminal_overflow_bars,
+        terminal_overflow_excess_coins=terminal_overflow_excess,
         capacity_overdraw_violations=violations,
+        capacity_overflow_unresolved=overflow_unresolved,
     )
 
 
@@ -2102,13 +2142,9 @@ def _run_shared_budget_replay(
             orig_cap = raw_row.value.capacity
             eff_cap = min(orig_cap, rem) if orig_cap > 0 else ZERO
             obs = replace(raw_row.value, capacity=eff_cap) if eff_cap != orig_cap else raw_row.value
-            wants_cb = not raw_row.terminal and (
-                raw_row.allow_decision
-                or eff_cap > 0
-                or obs.rate is not None
-                or obs.protective_low is not None
-                or obs.protective_high is not None
-            )
+            # Observe every non-terminal sub-bar record so any OPEN, EXIT, PROTECTIVE,
+            # or FORCED fill immediately decrements remaining bar budget (clamped at ZERO).
+            wants_cb = not raw_row.terminal
             state_box["prev_wanted_cb"] = wants_cb
             state_box["cb_seen"] = False
             state_box["prev_eff_cap"] = eff_cap
@@ -2433,6 +2469,7 @@ def evaluate_replay(
         insolvent=steps[-1].state.insolvent,
         terminal_flattened=terminal_flattened,
         mark_gap_exposure_unresolved=mark_gap_unresolved,
+        capacity_overflow_unresolved=capacity_audit.capacity_overflow_unresolved,
         capacity_audit=capacity_audit,
         daily_returns=daily_returns,
     )

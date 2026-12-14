@@ -994,7 +994,13 @@ def test_p1_03_shared_per_bar_capacity_conservation_adversarial():
         cost_spec=BASE_PROXY_COST,
         scenario="PROTECTIVE_FIRST",
     )
-    assert ev3.account.capacity_audit.capacity_overdraw_violations == 0
+    # Terminal close of 6 coins exceeds Bar 3 budget (3) by 3 coins -> MUST be counted as a
+    # capacity_overdraw_violation AND flag capacity_overflow_unresolved=True (NEVER 0 violations)!
+    assert ev3.account.capacity_audit.terminal_overflow_bars == 1
+    assert ev3.account.capacity_audit.terminal_overflow_excess_coins == D("3")
+    assert ev3.account.capacity_audit.capacity_overdraw_violations == 1
+    assert ev3.account.capacity_audit.capacity_overflow_unresolved is True
+    assert ev3.account.capacity_overflow_unresolved is True
     for b_idx in (1, 2):
         bar_total = sum(
             abs(p.delta)
@@ -1008,72 +1014,196 @@ def test_p1_03_shared_per_bar_capacity_conservation_adversarial():
     assert len(cancelled) == 1
     assert cancelled[0].intent.key == "o2"
     assert cancelled[0].filled == D("4") and cancelled[0].remaining == D("1")
-    # Terminal close of 6 coins exceeds Bar 3 ordinary budget (3) -> honestly audited!
-    assert ev3.account.capacity_audit.terminal_overflow_bars == 1
 
-    # Case 4: Non-anticipative bar budget: bar 1 volume surges 25x vs bar 0,
-    # yet bar 1's shared budget is capped at min(raw_cap(0), raw_cap(1))!
-    end_ms = BASE_T + 4 * W5
-    p_df = pd.DataFrame(
-        [
-            {
-                "open_ms": BASE_T,
-                "close_ms": BASE_T + W5,
-                "available_ms": BASE_T + W5,
-                "open": 100,
-                "high": 101,
-                "low": 99,
-                "close": 100,
-                "volume": 20.0,
-                "quote_volume": 2000.0,
-            },
-            {
-                "open_ms": BASE_T + W5,
-                "close_ms": BASE_T + 2 * W5,
-                "available_ms": BASE_T + 2 * W5,
-                "open": 100,
-                "high": 101,
-                "low": 99,
-                "close": 100,
-                "volume": 500.0,
-                "quote_volume": 50000.0,
-            },
-            {
-                "open_ms": BASE_T + 2 * W5,
-                "close_ms": BASE_T + 3 * W5,
-                "available_ms": BASE_T + 3 * W5,
-                "open": 100,
-                "high": 101,
-                "low": 99,
-                "close": 100,
-                "volume": 10.0,
-                "quote_volume": 1000.0,
-            },
-        ]
-    )
-    ps = project_memory_stream(
-        p_df, instrument="ETHUSDT", dataset="klines", frame="5m", start_ms=BASE_T, end_ms=end_ms
-    )
-    ms = project_memory_stream(
-        p_df,
-        instrument="ETHUSDT",
-        dataset="mark_klines",
-        frame="5m",
-        start_ms=BASE_T,
-        end_ms=end_ms,
-    )
-    b4 = build_bar_replay_bundle(
-        perp_stream=ps,
-        mark_stream=ms,
-        eval_start_ms=BASE_T,
-        eval_end_ms=end_ms,
+    # Within-budget terminal close (2 coins on a 3-coin budget) reports 0 violations & unresolved=False!
+    ev3_ok = evaluate_replay(
+        b3,
+        lambda _b: (
+            lambda row, _s: (
+                (Intent("ok1", D("2"), D("90")),)
+                if _b.context_by_source[row.source].bar_index == 0
+                else ()
+            ),
+            [],
+        ),
+        study_id="S",
+        policy_id="TERM_OK",
+        initial_cash=D("2000"),
         terms=ETH_TERMS,
+        cost_spec=BASE_PROXY_COST,
+        scenario="PROTECTIVE_FIRST",
     )
-    # 10% of 20 = 2.0; bar 1 surged to 500 (50.0) -> capped at min(2.0, 50.0) = 2.0!
-    # bar 2 dropped to 10 (1.0) -> capped at min(50.0, 1.0) = 1.0!
-    assert b4.bar_budgets_by_index[0] == D("2.000")
-    assert b4.bar_budgets_by_index[1] == D("2.000")
-    assert b4.bar_budgets_by_index[2] == D("1.000")
+    assert ev3_ok.account.terminal_flattened is True
+    assert ev3_ok.account.capacity_audit.terminal_overflow_bars == 0
+    assert ev3_ok.account.capacity_audit.terminal_overflow_excess_coins == ZERO
+    assert ev3_ok.account.capacity_audit.capacity_overdraw_violations == 0
+    assert ev3_ok.account.capacity_overflow_unresolved is False
+
+    # Case 4: Strictly causal per-bar budget (zero current-bar volume lookahead!):
+    # Bar 0 has no prior bar -> budget = 0. Bar 1's budget MUST equal raw_cap(0) = 2.0 and be
+    # strictly invariant to Bar 1's own final volume (whether Bar 1 ends at 5.0 OR 500.0!).
+    end_ms = BASE_T + 4 * W5
+
+    def _causal_bundle(bar1_vol: float) -> BarReplayBundle:
+        df = pd.DataFrame(
+            [
+                {
+                    "open_ms": BASE_T,
+                    "close_ms": BASE_T + W5,
+                    "available_ms": BASE_T + W5,
+                    "open": 100,
+                    "high": 101,
+                    "low": 99,
+                    "close": 100,
+                    "volume": 20.0,
+                    "quote_volume": 2000.0,
+                },
+                {
+                    "open_ms": BASE_T + W5,
+                    "close_ms": BASE_T + 2 * W5,
+                    "available_ms": BASE_T + 2 * W5,
+                    "open": 100,
+                    "high": 101,
+                    "low": 99,
+                    "close": 100,
+                    "volume": bar1_vol,
+                    "quote_volume": bar1_vol * 100.0,
+                },
+                {
+                    "open_ms": BASE_T + 2 * W5,
+                    "close_ms": BASE_T + 3 * W5,
+                    "available_ms": BASE_T + 3 * W5,
+                    "open": 100,
+                    "high": 101,
+                    "low": 99,
+                    "close": 100,
+                    "volume": 30.0,
+                    "quote_volume": 3000.0,
+                },
+            ]
+        )
+        ps = project_memory_stream(
+            df, instrument="ETHUSDT", dataset="klines", frame="5m", start_ms=BASE_T, end_ms=end_ms
+        )
+        ms = project_memory_stream(
+            df,
+            instrument="ETHUSDT",
+            dataset="mark_klines",
+            frame="5m",
+            start_ms=BASE_T,
+            end_ms=end_ms,
+        )
+        return build_bar_replay_bundle(
+            perp_stream=ps,
+            mark_stream=ms,
+            eval_start_ms=BASE_T,
+            eval_end_ms=end_ms,
+            terms=ETH_TERMS,
+        )
+
+    b_low = _causal_bundle(5.0)
+    b_high = _causal_bundle(500.0)
+    assert b_low.bar_budgets_by_index[0] == ZERO
+    assert b_high.bar_budgets_by_index[0] == ZERO
+    # Bar 1 budget == 10% of Bar 0 (2.0), strictly invariant to Bar 1's own final volume!
+    assert b_low.bar_budgets_by_index[1] == D("2.000")
+    assert b_high.bar_budgets_by_index[1] == D("2.000")
+    # Bar 2 budget reflects Bar 1's completed volume (0.5 vs 50.0) only AFTER Bar 1 finishes.
+    assert b_low.bar_budgets_by_index[2] == D("0.500")
+    assert b_high.bar_budgets_by_index[2] == D("50.000")
+
+    # Verify Bar 1 open fill is IDENTICAL regardless of whether Bar 1 ends at volume 5 or 500!
+    def _buy_five(_b: BarReplayBundle):
+        return (
+            lambda row, _s: (
+                (Intent("b5", D("5"), D("90")),)
+                if _b.context_by_source[row.source].bar_index == 0
+                else ()
+            ),
+            [],
+        )
+
+    ev_low = evaluate_replay(
+        b_low,
+        _buy_five,
+        study_id="S",
+        policy_id="CAUSAL_LO",
+        initial_cash=D("2000"),
+        terms=ETH_TERMS,
+        cost_spec=BASE_PROXY_COST,
+        scenario="PROTECTIVE_FIRST",
+    )
+    ev_high = evaluate_replay(
+        b_high,
+        _buy_five,
+        study_id="S",
+        policy_id="CAUSAL_HI",
+        initial_cash=D("2000"),
+        terms=ETH_TERMS,
+        cost_spec=BASE_PROXY_COST,
+        scenario="PROTECTIVE_FIRST",
+    )
+    bar1_low_fill = sum(
+        p.delta
+        for s in ev_low.steps
+        if b_low.source_to_bar_index[s.record.source] == 1
+        for p in s.postings
+        if p.phase == "OPEN"
+    )
+    bar1_high_fill = sum(
+        p.delta
+        for s in ev_high.steps
+        if b_high.source_to_bar_index[s.record.source] == 1
+        for p in s.postings
+        if p.phase == "OPEN"
+    )
+    assert bar1_low_fill == bar1_high_fill == D("2.000")
+
+    # Case 5: Adversarial FORCED liquidation overflow test:
+    # 9x leveraged long (9 coins) fills across Bars 1..2 on budget=5; Bar 3 mark drops to 92
+    # triggering FORCED liquidation of all 9 coins (> budget=5 by 4 coins)!
+    # Remaining budget on Bar 3 drops to 0, forced_overflow_bars == 1, excess == 4,
+    # capacity_overdraw_violations == 1, and capacity_overflow_unresolved is True!
+    prices_forced = [
+        (100, 101, 99, 100),  # bar 0: submit buy 9 stop=70 (cash=100)
+        (100, 101, 99, 100),  # bar 1: open fills 5 (budget=5)
+        (100, 101, 99, 100),  # bar 2: open fills 4 (qty=9)
+        (100, 102, 92, 101),  # bar 3: probe_low mark=92 -> FORCED 9 coins > budget 5!
+        (101, 102, 100, 101),  # bar 4: terminal
+    ]
+    b_forced = _simple_bundle(prices_forced, capacity_override=D("5"))
+    ev_forced = evaluate_replay(
+        b_forced,
+        lambda _b: (
+            lambda row, _s: (
+                (Intent("lev9", D("9"), D("70")),)
+                if _b.context_by_source[row.source].bar_index == 0
+                else ()
+            ),
+            [],
+        ),
+        study_id="S",
+        policy_id="FORCED_OVF",
+        initial_cash=D("100"),
+        terms=ETH_TERMS,
+        cost_spec=BASE_PROXY_COST,
+        scenario="PROTECTIVE_FIRST",
+    )
+    assert ev_forced.account.forced_liquidations == 1
+    assert ev_forced.account.capacity_audit.forced_overflow_bars == 1
+    assert ev_forced.account.capacity_audit.forced_overflow_excess_coins == D("4")
+    assert ev_forced.account.capacity_audit.capacity_overdraw_violations == 1
+    assert ev_forced.account.capacity_audit.capacity_overflow_unresolved is True
+    assert ev_forced.account.capacity_overflow_unresolved is True
+    # Confirm no subsequent fill occurred on Bar 3 after FORCED exhausted remaining budget.
+    bar3_non_forced = [
+        p
+        for s in ev_forced.steps
+        if b_forced.source_to_bar_index[s.record.source] == 3
+        for p in s.postings
+        if p.delta != 0 and p.phase != "FORCED"
+    ]
+    assert bar3_non_forced == []
 
 
 def test_p1_03_intrabar_probe_ordering_declared_and_stressable():
