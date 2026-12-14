@@ -439,3 +439,7 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 ## 2026-12-14 — Outcome-driven Task Prompt standard
 
 - Owner requested a unified six-part task prompt standard for Sol and Neon with explicit anti-overdefensive guidance. See ROLE_AND_DELIVERABLE_CONTRACT §4; all Controller bootstraps and Worker/task entry points reference the standard. This changes prompt quality discipline, not authorization, model-family governance, research baseline or execution status.
+
+## 2026-12-14 — Research 2.2 Stage 1 offline acceptance and scoped follow-on
+
+- Neon accepted the synthetic lifecycle candidate `cb0451e`; Sol accepted the bounded non-outcome DEV data qualification candidate `fc1b4f1`. Controller closeout `CTRL-SOL-R22-S1-CLOSEOUT-20261214` records integration into local `research/foundation @ 254da442` and 94 integrated checks. The Controller records Owner direction to proceed with bounded Stage 2 engineering/study preparation. That scope does not authorize outcome-bearing evaluation, new acquisition, Holdout access, promotion or live operations.
