@@ -1,7 +1,9 @@
-"""Offline, single-instrument linear perpetual. Synthetic fixtures only.
+"""Offline, single-instrument linear perpetual. Synthetic fixtures or certified DEV inputs.
 
-Record is the S1 fixture boundary. source is a unique observation ID, provenance
-identifies its origin, time_ms is the event or interval end, available_ms the
+Record quality is SYNTHETIC or CERTIFIED_DEV for an entire replay. The
+adapter certifies source lineage, never liquidity or historical fill truth.
+Source is a unique observation ID, provenance identifies its origin,
+time_ms is the event or interval end, available_ms the
 earliest decision, all UTC epoch ms. value carries a contemporaneous mark and
 optionally an executable trade (price and available coins) and/or funding rate.
 An interval trade represents a potential execution over [start_ms, time_ms],
@@ -459,7 +461,8 @@ def replay(
         if (
             type(row.terminal) is not bool
             or row.time_unit != "ms"
-            or row.quality != "SYNTHETIC"
+            or row.quality not in ("SYNTHETIC", "CERTIFIED_DEV")
+            or (steps and row.quality != steps[0].record.quality)
             or not all(
                 isinstance(s, str) and s.strip()
                 for s in (row.instrument, row.source, row.provenance)

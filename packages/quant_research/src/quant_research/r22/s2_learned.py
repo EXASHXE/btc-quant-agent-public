@@ -62,15 +62,25 @@ class Unsupported(ResearchError):
 
 
 @dataclass(frozen=True)
+class Extremes:
+    mark_low: Decimal
+    mark_high: Decimal
+    trade_low: Decimal
+    trade_high: Decimal
+    trade_close: Decimal
+
+
+@dataclass(frozen=True)
 class Tape:
     rows: tuple[life.Record, ...]
     funding_times: tuple[int, ...]
+    extremes: tuple[Extremes, ...] = ()  # one per minute after the origin
 
 
 class Source(Protocol):
     """Pre-sliced immutable sources. Window includes both endpoints.
 
-    Use original 5m-lag OI rows by creation time. A window must be a slice of
+    Use raw OI keyed by creation with scenario availability. A window must be a slice of
     one common market history, independent of action, size and policy.
     """
 
@@ -174,6 +184,7 @@ class Outcome:
     notional_hours: Decimal
     status: str
     marks: tuple[tuple[int, Decimal], ...]
+    unsampled_stop_minutes: int = 0
 
     @property
     def net_r(self):
@@ -229,6 +240,8 @@ def execute(state: State, side: int, tape: Tape, cash: Decimal = CASH) -> Outcom
         elif row.time_ms == expiry and account.orders:
             yield life.Cancel("entry")
 
+    if tape.extremes and len(tape.extremes) != HORIZON // MINUTE:
+        raise ResearchError("Incomplete minute extremes")
     steps = life.replay(
         rows,
         submit,
@@ -243,8 +256,20 @@ def execute(state: State, side: int, tape: Tape, cash: Decimal = CASH) -> Outcom
     first_fill = None
     release = t
     status = "NO_FILL"
+    touches = set()
     for i, step in enumerate(steps):
         s = step.state
+        if s.quantity and tape.extremes:
+            # Screen both pre- and post-settlement holdings within a split minute.
+            minute = (step.record.time_ms - t) // MINUTE
+            x = tape.extremes[minute]
+            adverse = x.mark_low if s.quantity > 0 else x.mark_high
+            if s.cash + s.quantity * adverse <= abs(s.quantity) * adverse * terms.maintenance:
+                raise Unsupported("possible intraminute maintenance")
+            if (side > 0 and x.trade_low <= stop < x.trade_close) or (
+                side < 0 and x.trade_close < stop <= x.trade_high
+            ):
+                touches.add(minute)
         if s.quantity or s.orders:
             release = steps[i + 1].record.time_ms
             hours = D(release - step.record.time_ms) / HOUR
@@ -278,6 +303,7 @@ def execute(state: State, side: int, tape: Tape, cash: Decimal = CASH) -> Outcom
         notional,
         status,
         tuple(marks),
+        len(touches),
     )
 
 
@@ -315,8 +341,8 @@ def fit(labels: list[Label], asof: int, *, missing_r: float | None = None) -> Mo
         if label.state.time + HORIZON < asof
         and (label.returns is not None or missing_r is not None)
     ]
-    if not train:
-        raise Unsupported("no mature training support")
+    if len(train) < 2:
+        raise Unsupported("insufficient mature training support")
     first = train[0].state
     if any(
         sample.state.asset != first.asset or sample.state.path != first.path for sample in train
@@ -330,8 +356,13 @@ def fit(labels: list[Label], asof: int, *, missing_r: float | None = None) -> Mo
     if not np.isfinite(x).all() or not np.isfinite(y).all():
         raise ResearchError("Nonfinite training data")
     center = np.average(x, axis=0, weights=w)
-    scale = np.sqrt(np.average((x - center) ** 2, axis=0, weights=w))
-    scale[np.ptp(x, axis=0) == 0] = 1
+    constant = np.all(x == x[0], axis=0)
+    center[constant] = x[0, constant]
+    with np.errstate(over="ignore", under="ignore"):
+        scale = np.sqrt(np.average((x - center) ** 2, axis=0, weights=w))
+    scale[constant] = 1
+    if not np.isfinite(scale).all() or (scale <= 0).any():
+        raise ResearchError("Invalid feature scale")
     z = (x - center) / scale
     intercept = np.average(y, axis=0, weights=w)
     slopes = np.linalg.solve((z.T * w) @ z + np.eye(z.shape[1]), (z.T * w) @ (y - intercept))
@@ -356,6 +387,8 @@ def score(model: Model, state: State) -> tuple[float, float, float, float]:
         or not model.asof <= state.time < DEV_CUTOFF_MS
     ):
         raise ResearchError("Wrong model scope")
+    if not all(isfinite(v) and v > 0 for v in model.scale):
+        raise ResearchError("Invalid feature scale")
     z = (np.asarray(state.features()) - model.center) / model.scale
     short, long, loss_s, loss_l = (z @ model.slopes + model.intercept).tolist()
     return short, long, max(0.0, loss_s), max(0.0, loss_l)
