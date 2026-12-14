@@ -150,7 +150,15 @@ class DevSource:
                         number(bar, "low"),
                         number(bar, "high"),
                         trade,
+                        bar.interval_open_ms,
+                        bar.interval_close_ms,
                     )
+                    x.verify(start + len(extremes) * MINUTE)
+                    if (mark.interval_open_ms, mark.interval_close_ms) != (
+                        x.open_ms,
+                        x.close_ms,
+                    ) or x.close_ms != event:
+                        raise ResearchError("Misaligned mark or trade interval")
                     if not (
                         0 < x.mark_low <= price <= x.mark_high
                         and 0 < x.trade_low <= trade <= x.trade_high
@@ -188,6 +196,9 @@ def contract():
         "s2_learned_eval",
         "s2_learned_dev",
     )
+    directory = Path(__file__).parent
+    files = {m: directory / f"{m}.py" for m in modules}
+    files.update({m: directory.parent / f"{m}.py" for m in ("_common", "records")})
     return {
         "study": STUDY,
         "identity": IDENTITY,
@@ -214,8 +225,7 @@ def contract():
         ],
         "censoring": "complete pairs then -2R if excluded",
         "implementation": {
-            m: hashlib.sha256(Path(__file__).with_name(m + ".py").read_bytes()).hexdigest()
-            for m in modules
+            m: hashlib.sha256(file.read_bytes()).hexdigest() for m, file in files.items()
         },
     }
 

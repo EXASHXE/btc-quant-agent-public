@@ -11,6 +11,7 @@ import pytest
 from quant_research._common import DAY, HOUR, MINUTE, D, ResearchError
 from quant_research.r22 import market
 from quant_research.r22 import s2_learned_dev as dev
+from quant_research.r22 import s2_learned_eval as evaluation
 from quant_research.r22 import s2_learned_inputs as inp
 from quant_research.r22 import s2_learned_preflight as diagnostic
 from quant_research.r22.s2_learned import (
@@ -38,7 +39,7 @@ def sha(file):
 
 @pytest.fixture
 def make_catalog(tmp_path, monkeypatch):
-    def make(asset=ETH, jitter=5, hole=None, late=False, severe=False, hours=1):
+    def make(asset=ETH, jitter=5, hole=None, late=False, severe=False, hours=1, prices=None):
         offset = (hours - 1) * HOUR
         entries = []
 
@@ -96,12 +97,15 @@ def make_catalog(tmp_path, monkeypatch):
         marks = []
         for t in range(T, END + offset + 1, MINUTE):
             close = 97 if t == EVENT else 100
+            low, high = (96 if t == T + 4 * MINUTE else close), 100
+            if prices:
+                low, high, close = prices((t - T) // MINUTE)
             bars.append(
                 dict(
                     **clock(t),
                     close=close,
-                    low=96 if t == T + 4 * MINUTE else close,
-                    high=100,
+                    low=low,
+                    high=high,
                     volume=3000 if t == T else 100000,
                 )
             )
@@ -215,14 +219,15 @@ def test_bound_inputs_and_independent_minute_tape(make_catalog, asset):
         assert tape.rows[61].value.capacity == 0
         long = execute(state, 1, tape)
         short = execute(state, -1, tape)
-        assert long.status == "PROTECTIVE" and long.funding == 0 and long.release == EVENT
+        assert long.status == "PROTECTIVE" and long.funding == 0 and long.release == T + 4 * MINUTE
         assert short.status == "TERMINAL" and short.funding > 0
         assert short.release == END and short.coins == short.requested
-        assert long.first_fill == T + MINUTE and long.unsampled_stop_minutes == 1
+        assert long.first_fill == T + MINUTE and long.unsampled_stop_minutes == 0
+        assert long.intraminute_stop_triggered and long.intraminute_stop_reference == 96
 
 
 def test_funding_ordering_and_quality_seam(make_catalog):
-    source = dev.DevSource(make_catalog(jitter=0), ETH, Path())
+    source = dev.DevSource(make_catalog(jitter=0, prices=wick_at(59)), ETH, Path())
     tape = source.window(ETH, T, END)
     state = observe(source, ETH, T, Path(), None)
     assert tape.rows[60].value.sequence == "UNKNOWN"
@@ -314,6 +319,9 @@ def test_grant_identity_before_catalog(tmp_path, monkeypatch):
     grant = evidence / f"{dev.STUDY}.ISSUED.json"
     expected = dev.contract()
     assert len(expected["paths"]) == 12
+    pins = expected["implementation"]
+    for name in ("_common", "records"):
+        assert pins[name] == sha(dev.Path(dev.__file__).parents[1] / f"{name}.py")
     monkeypatch.setattr(dev, "Catalog", lambda *args: pytest.fail("ungranted data access"))
     for change in (
         {"assets": [ETH]},
@@ -324,6 +332,8 @@ def test_grant_identity_before_catalog(tmp_path, monkeypatch):
         {"horizon_ms": HOUR},
         {"policies": ["learned"]},
         {"implementation": {}},
+        {"implementation": pins | {"_common": "0" * 64}},
+        {"implementation": pins | {"records": "0" * 64}},
         {"identity": "other"},
         {"single_use": False},
         {},
@@ -365,3 +375,124 @@ def test_last_admissible_window(make_catalog, monkeypatch):
     assert seen == {"klines": END, "mark_klines": END, "funding": END + 1}
     with pytest.raises(ResearchError):
         source.window(ETH, T + HOUR, END + HOUR)
+
+
+def wick_at(k, side=1):
+    def prices(minute):
+        close = 100 + 10 * side if minute == 119 else 100
+        adverse = 100 - 4 * side if minute == k + 1 else 100
+        return min(adverse, close), max(adverse, close), close
+
+    return prices
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("k", [0, 1, 3, 118])
+def test_held_minute_stop_and_partial_entry(make_catalog, side, k):
+    src = dev.DevSource(make_catalog(prices=wick_at(k, side)), ETH, Path())
+    tape = src.window(ETH, T, END)
+    state = observe(src, ETH, T, Path(), None)
+    x = tape.extremes[k]
+    assert (x.open_ms, x.close_ms) == (T + k * MINUTE, T + (k + 1) * MINUTE)
+    result = execute(state, side, tape)
+    assert result.first_fill == T + MINUTE
+    if k == 0:
+        assert result.status == "TERMINAL" and result.net_r > 0
+        assert not result.intraminute_stop_triggered
+        return
+    ref = D(100 - 4 * side)
+    assert result.status == "PROTECTIVE" and result.intraminute_stop_triggered
+    assert result.intraminute_stop_reference == ref
+    assert result.intraminute_stop_close_ms == result.release == x.close_ms
+    assert result.unsampled_stop_minutes == 0 and result.net_r < 0
+    if k == 1:
+        # The pending remainder would have filled at minute 2 without protection.
+        assert result.coins == 3 < result.requested
+    else:
+        assert result.coins == result.requested
+    entry, fee_in = state.path.execution.quote(D(100), side)
+    if side == 1:
+        assert result.filled == result.coins * (entry - 98)
+    exit_price, fee_out = state.path.execution.quote(ref, -side)
+    assert result.impact == result.coins * (100 + ref) * state.path.execution.impact
+    assert result.fees == result.coins * (fee_in + fee_out)
+    assert result.pnl == side * result.coins * (exit_price - entry) - result.fees + result.funding
+
+
+def test_off_grid_wick_priority(make_catalog):
+    src = dev.DevSource(make_catalog(prices=wick_at(60)), ETH, Path())
+    tape = src.window(ETH, T, END)
+    x = tape.extremes[60]
+    assert x.open_ms == EVENT < EVENT + 5 < x.close_ms == EVENT + MINUTE
+    state = observe(src, ETH, T, Path(), None)
+    first = execute(state, 1, tape)
+    funded = execute(replace(state, path=Path(ordering="FUNDING_FIRST")), 1, tape)
+    assert first.intraminute_stop_triggered and funded.intraminute_stop_triggered
+    assert first.intraminute_stop_close_ms == funded.intraminute_stop_close_ms == x.close_ms
+    assert first.release == funded.release == EVENT + 5
+    assert first.funding == 0 and funded.funding == -funded.coins * D("100.00098118") * D("0.0001")
+    assert first.pnl - funded.pnl == -funded.funding > 0
+    assert tape.rows[61].value.trade is None
+
+
+@pytest.mark.parametrize("field", ["open_ms", "close_ms"])
+def test_misaligned_extremes_fail_closed(make_catalog, field):
+    src = dev.DevSource(make_catalog(), ETH, Path())
+    tape = src.window(ETH, T, END)
+    xs = list(tape.extremes)
+    xs[60] = replace(xs[60], **{field: getattr(xs[60], field) + 1})
+    with pytest.raises(ResearchError, match="Misaligned minute"):
+        execute(observe(src, ETH, T, Path(), None), 1, replace(tape, extremes=tuple(xs)))
+    bar = src._marks[EVENT]
+    src._marks[EVENT] = replace(bar, interval_open_ms=bar.interval_open_ms - 1)
+    with pytest.raises(ResearchError, match="Misaligned mark"):
+        src.window(ETH, T, END)
+
+
+def test_recovered_stop_reaches_training_and_account(make_catalog, monkeypatch):
+    def prices(m):
+        close = {119: 101, 179: 101, 299: 110}.get(m, 100)
+        return (96 if m == 184 else 100), close, close
+
+    src = dev.DevSource(make_catalog(hours=5, prices=prices), ETH, Path())
+    fit_original = evaluation.fit
+    captured = []
+
+    def record_fit(labels, asof, **kwargs):
+        captured.extend(label for label in labels if label.state.time == T + 3 * HOUR)
+        return fit_original(labels, asof, **kwargs)
+
+    monkeypatch.setattr(evaluation, "fit", record_fit)
+    result = dev.evaluate(src, ETH, Path(), (T, T + 3 * HOUR, T + 5 * HOUR, T + 6 * HOUR))
+    first = result["rows"][0]
+    assert first["actions"]["learned"] == 1
+    assert captured[0].returns == first["returns"]
+    assert captured[0].returns[1] == first["alternatives"][1]["r"] < 0
+    book = result["accounts"]["learned"]
+    assert book["unsupported"] is None and len(book["orders"]) == 2
+    stopped, following = book["orders"]
+    assert stopped["intraminute_stop_triggered"] and stopped["status"] == "PROTECTIVE"
+    assert stopped["r"] == first["returns"][1] and stopped["pnl"] < 0
+    assert stopped["release"] < following["time"] == T + 4 * HOUR
+    assert book["nav"] == dev.CASH + stopped["pnl"] + following["pnl"] < dev.CASH
+
+
+def test_post_coupon_hold_uses_same_minute_extremes(make_catalog):
+    src = dev.DevSource(make_catalog(), ETH, Path())
+    tape = src.window(ETH, T, END)
+    state = observe(src, ETH, T, Path(), None)
+    coins = execute(state, -1, tape).coins
+    entry, fee = state.path.execution.quote(D(100), -1)
+    # The high is safe before settlement, but not after the short pays 2%.
+    high = (dev.CASH / coins + entry - fee) / D("1.05") - 1
+    xs = list(tape.extremes)
+    xs[0] = replace(xs[0], mark_high=D(1000))  # no holdings in the first minute
+    xs[60] = replace(xs[60], mark_high=high)
+    marked = replace(tape, extremes=tuple(xs))
+    assert execute(state, -1, marked).status == "TERMINAL"
+    rows = list(tape.rows)
+    coupon = rows[61]
+    assert coupon.time_ms == EVENT + 5
+    rows[61] = replace(coupon, value=replace(coupon.value, rate=D("-0.02")))
+    with pytest.raises(Unsupported, match="maintenance"):
+        execute(state, -1, replace(marked, rows=tuple(rows)))

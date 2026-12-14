@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import itertools
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from math import isfinite, log
 from typing import Protocol
@@ -68,6 +68,17 @@ class Extremes:
     trade_low: Decimal
     trade_high: Decimal
     trade_close: Decimal
+    open_ms: int
+    close_ms: int
+
+    def verify(self, expected_open: int):
+        if (
+            type(self.open_ms) is not int
+            or type(self.close_ms) is not int
+            or self.open_ms != expected_open
+            or self.close_ms - self.open_ms != MINUTE
+        ):
+            raise ResearchError("Misaligned minute extremes")
 
 
 @dataclass(frozen=True)
@@ -185,6 +196,9 @@ class Outcome:
     status: str
     marks: tuple[tuple[int, Decimal], ...]
     unsampled_stop_minutes: int = 0
+    intraminute_stop_triggered: bool = False
+    intraminute_stop_reference: Decimal | None = None
+    intraminute_stop_close_ms: int | None = None
 
     @property
     def net_r(self):
@@ -234,16 +248,56 @@ def execute(state: State, side: int, tape: Tape, cash: Decimal = CASH) -> Outcom
     if stop <= 0 or qty < spec.min_qty or qty * mark < spec.min_notional:
         raise Unsupported("infeasible stop or size")
 
+    held = ZERO
+
     def submit(row, account):
+        nonlocal held
+        held = account.quantity
         if row is rows[0]:
             yield life.Intent("entry", side * qty, stop)
         elif row.time_ms == expiry and account.orders:
             yield life.Cancel("entry")
 
-    if tape.extremes and len(tape.extremes) != HORIZON // MINUTE:
-        raise ResearchError("Incomplete minute extremes")
+    def protected_records():
+        # Replay consumes one row before requesting the next. Only an existing
+        # holding can use the adverse print. S1 protection expires every sibling
+        # before ordinary matching and consumes the entire protective quantity.
+        yield rows[0]
+        k = 0
+        for row in rows[1:]:
+            if k >= len(tape.extremes):
+                raise ResearchError("Unexpected record after final minute")
+            x = tape.extremes[k]
+            if row.time_ms == x.close_ms:
+                if row.value.trade != x.trade_close:
+                    raise ResearchError("Mismatched minute close")
+                k += 1
+            elif not (
+                x.open_ms < row.time_ms < x.close_ms
+                and row.value.rate is not None
+                and row.value.trade is None
+            ):
+                raise ResearchError("Missing close or unexpected intraminute event")
+            adverse = x.trade_low if side > 0 else x.trade_high
+            if held and (adverse - stop) * side <= 0:
+                # At a split settlement the stop and coupon have unresolved
+                # priority. Keep the coupon clock, disclose the wick only at close.
+                value = replace(
+                    row.value,
+                    trade=adverse,
+                    capacity=abs(held),
+                    sequence="UNKNOWN" if row.time_ms < x.close_ms else row.value.sequence,
+                )
+                row = replace(row, value=value, available_ms=x.close_ms)
+            yield row
+
+    if tape.extremes:
+        if len(tape.extremes) != HORIZON // MINUTE:
+            raise ResearchError("Incomplete minute extremes")
+        for k, x in enumerate(tape.extremes):
+            x.verify(t + k * MINUTE)
     steps = life.replay(
-        rows,
+        protected_records() if tape.extremes else rows,
         submit,
         cash=cash,
         terms=terms,
@@ -256,20 +310,18 @@ def execute(state: State, side: int, tape: Tape, cash: Decimal = CASH) -> Outcom
     first_fill = None
     release = t
     status = "NO_FILL"
-    touches = set()
+    stop_reference = stop_close = None
     for i, step in enumerate(steps):
         s = step.state
         if s.quantity and tape.extremes:
             # Screen both pre- and post-settlement holdings within a split minute.
             minute = (step.record.time_ms - t) // MINUTE
             x = tape.extremes[minute]
+            if not x.open_ms <= step.record.time_ms < x.close_ms:
+                raise ResearchError("Exposure outside minute extremes")
             adverse = x.mark_low if s.quantity > 0 else x.mark_high
             if s.cash + s.quantity * adverse <= abs(s.quantity) * adverse * terms.maintenance:
                 raise Unsupported("possible intraminute maintenance")
-            if (side > 0 and x.trade_low <= stop < x.trade_close) or (
-                side < 0 and x.trade_close < stop <= x.trade_high
-            ):
-                touches.add(minute)
         if s.quantity or s.orders:
             release = steps[i + 1].record.time_ms
             hours = D(release - step.record.time_ms) / HOUR
@@ -286,6 +338,9 @@ def execute(state: State, side: int, tape: Tape, cash: Decimal = CASH) -> Outcom
                     coins += abs(post.delta)
                 else:
                     status = post.phase
+                    if tape.extremes and status == "PROTECTIVE":
+                        stop_reference = post.reference
+                        stop_close = step.record.available_ms
     final = steps[-1].state
     return Outcome(
         final.nav - cash,
@@ -303,7 +358,9 @@ def execute(state: State, side: int, tape: Tape, cash: Decimal = CASH) -> Outcom
         notional,
         status,
         tuple(marks),
-        len(touches),
+        intraminute_stop_triggered=stop_reference is not None,
+        intraminute_stop_reference=stop_reference,
+        intraminute_stop_close_ms=stop_close,
     )
 
 
