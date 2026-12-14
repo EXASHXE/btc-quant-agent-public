@@ -41,7 +41,7 @@ Use the [Owner-ratified Research 2.2 blueprint (V1.1)](STRATEGY_RESEARCH_2_2_BLU
 
 During transition, continue the existing Feishu/Hermes workflow until Android delivery and fallback/rollback are verified on the target device and the Owner approves cutover. Keep the same deterministic opportunity semantics in both surfaces. Infrastructure 2.0 owns transport, presentation and runtime compatibility; [Research 2.2](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) owns offline evidence and strategy qualification. Integration uses the additive StrategyPluginV2 boundary (deferred until a confirmed candidate requires it); no automatic promotion or live execution.
 
-**Terminal visual direction:** The Owner prefers A+C: a premium finance framework for layout, typography and account presentation, with familiar exchange-style components for positions, orders and trading previews. Support full dark and light themes. For R4.2 design exploration, the Owner requested a matching light option for the relic-inspired theme. Keep it an alternative for review, not a replacement for the existing light theme or a release decision. Final desktop and mobile visual acceptance remains separate from engineering, data and device qualification.
+**Terminal visual direction:** Keep A+C: a premium finance framework with familiar exchange components and full dark/light themes. For the Daybreak option, the Owner prefers warm parchment and ivory over a green-dominant base, jade for interaction and restrained gold ornament. Keep gain/loss cues distinct and readable without color alone. Color references are not mandated tokens. Neither this direction nor the earlier preview establishes warm-build delivery, WP-2 integration or release.
 
 ## 6. Execution and change control
 

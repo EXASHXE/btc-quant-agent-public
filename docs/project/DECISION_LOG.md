@@ -460,3 +460,8 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 ## 2026-12-14 — Fixed thread identity and quota-first AGY routing
 
 - Owner directed fixed model and reasoning effort for each thread, Codex GPT-6.3 Astra only, and one AGY account at a time: AGY-A first, AGY-B only after AGY-A quota exhaustion. This supersedes the 1:1:1 workload target and A/B rotation. It does not change running threads, WEB Controller roles, independent QA, resource admission or task authorization.
+
+## 2026-12-14 — Per-opportunity research and Daybreak direction
+
+- Owner clarified the goal of adaptive pre-entry plans per opportunity and requested an independent Astra planning review. V1.1 remains approved; the review does not authorize a new empirical task or version change.
+- Owner requested warm parchment/ivory Daybreak in UI Lab. Color references guide design rather than fix exact tokens; production acceptance remains separate.
