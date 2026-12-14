@@ -550,6 +550,26 @@ def _stale_oi_streak_ending_at(
     return streak
 
 
+def _max_stale_oi_streak_in_window(
+    oi_by_create: Mapping[int, OiSample5m],
+    start_create_ms: int,
+    end_create_ms: int,
+    decision_ms: int,
+    max_lookback: int,
+) -> int:
+    """Return the maximum causal stale OI streak ending at any 5m slot in ``[start_create_ms, end_create_ms]``."""
+    worst = 0
+    ts = start_create_ms
+    while ts <= end_create_ms:
+        streak = _stale_oi_streak_ending_at(oi_by_create, ts, decision_ms, max_lookback)
+        if streak > worst:
+            worst = streak
+            if worst >= max_lookback:
+                return worst
+        ts += BAR_MS
+    return worst
+
+
 def _classify_spot_regime(spot_confirm_ratio: float, config: PolicyConfig) -> SpotRegime:
     if spot_confirm_ratio >= config.confirm_high:
         return "SPOT_CONFIRMED"
@@ -620,8 +640,8 @@ def build_causal_states(
         u = t - oi_lag_ms
         u_start = u - SHOCK_WINDOW_MS
 
-        mark_bar = mark_map.get(t)
-        if mark_bar is None or mark_bar.available_ms > t:
+        mark_win = _contiguous_bar_closes(mark_map, u_start, t, t)
+        if mark_win is None:
             saw_gap = True
             clean_run_after_gap = 0
             states.append(
@@ -635,6 +655,7 @@ def build_causal_states(
                 )
             )
             continue
+        mark_bar = mark_win[-1]
 
         perp_win = _contiguous_bar_closes(perp_map, u_start, t, t)
         if perp_win is None:
@@ -687,7 +708,7 @@ def build_causal_states(
             )
             continue
 
-        stale_streak = _stale_oi_streak_ending_at(oi_map, u, t, config.max_stale_oi_5m)
+        stale_streak = _max_stale_oi_streak_in_window(oi_map, u_start, u, t, config.max_stale_oi_5m)
         if stale_streak >= config.max_stale_oi_5m:
             saw_gap = True
             clean_run_after_gap = 0
@@ -704,28 +725,6 @@ def build_causal_states(
                     oi_end=oi_win[-1].sum_open_interest,
                     oi_available_ms=oi_win[-1].available_ms,
                     stale_oi_streak=stale_streak,
-                )
-            )
-            continue
-
-        # Also check if any prior 5m OI print inside the shock window had just unfrozen from a stale streak.
-        prior_stale = _stale_oi_streak_ending_at(oi_map, u_start, t, config.max_stale_oi_5m)
-        if prior_stale >= config.max_stale_oi_5m:
-            saw_gap = True
-            clean_run_after_gap = 0
-            states.append(
-                CausalDecisionState(
-                    symbol=symbol,
-                    decision_ms=t,
-                    oi_lag_ms=oi_lag_ms,
-                    shock_end_ms=u,
-                    shock_start_ms=u_start,
-                    status="STALE_OI",
-                    mark_price=mark_bar.close,
-                    oi_start=oi_win[0].sum_open_interest,
-                    oi_end=oi_win[-1].sum_open_interest,
-                    oi_available_ms=oi_win[-1].available_ms,
-                    stale_oi_streak=prior_stale,
                 )
             )
             continue
@@ -760,7 +759,9 @@ def build_causal_states(
             slot_start = slot_end - SHOCK_WINDOW_MS
             slot_oi = _contiguous_oi_window(oi_map, slot_start, slot_end, t)
             if slot_oi is not None:
-                s_streak = _stale_oi_streak_ending_at(oi_map, slot_end, t, config.max_stale_oi_5m)
+                s_streak = _max_stale_oi_streak_in_window(
+                    oi_map, slot_start, slot_end, t, config.max_stale_oi_5m
+                )
                 if s_streak < config.max_stale_oi_5m:
                     oi_hist.append(
                         math.log(slot_oi[-1].sum_open_interest / slot_oi[0].sum_open_interest)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from decimal import Decimal
 
 import pandas as pd
@@ -13,11 +14,13 @@ from quant_research.r22.market import DEV_CUTOFF_MS, LookaheadError, project_mem
 from quant_research.r22.oi_deleveraging import (
     BAR_MS,
     CORE3_SPECS,
+    DEFAULT_POLICY_CONFIG,
     Bar5m,
     DevCalendar,
     PolicyConfig,
     build_causal_states,
     detect_policy_signals,
+    is_oi_contraction_shock,
     oi_samples_from_stream,
     rebuild_oi_samples,
 )
@@ -52,8 +55,10 @@ def _build_synthetic_tape(
     stale_oi_range: tuple[int, int] | None = None,
     missing_spot_indices: set[int] | None = None,
     missing_mark_indices: set[int] | None = None,
+    missing_perp_indices: set[int] | None = None,
     mark_low_override: dict[int, Decimal] | None = None,
     perp_low_override: dict[int, Decimal] | None = None,
+    perp_high_override: dict[int, Decimal] | None = None,
     funding_events: tuple[FundingEvent, ...] = (),
     capacity_override: dict[int, Decimal] | None = None,
     extra_prints: tuple[ExtraPrint, ...] = (),
@@ -71,8 +76,10 @@ def _build_synthetic_tape(
     missing_oi_indices = missing_oi_indices or set()
     missing_spot_indices = missing_spot_indices or set()
     missing_mark_indices = missing_mark_indices or set()
+    missing_perp_indices = missing_perp_indices or set()
     mark_low_override = mark_low_override or {}
     perp_low_override = perp_low_override or {}
+    perp_high_override = perp_high_override or {}
 
     # Build per-bar log returns for perp, spot, and OI.
     perp_r = [0.0] * n_5m_bars
@@ -130,24 +137,27 @@ def _build_synthetic_tape(
         p_low = min(prev_p, p_close)
         if i in perp_low_override:
             p_low = min(p_low, perp_low_override[i])
+        if i in perp_high_override:
+            p_high = max(p_high, perp_high_override[i])
 
         s_high = max(prev_s, s_close)
         s_low = min(prev_s, s_close)
 
         m_low = mark_low_override.get(i, p_low)
 
-        perp_bars.append(
-            Bar5m(
-                open_ms=open_ms,
-                close_ms=close_ms,
-                available_ms=close_ms,
-                open=prev_p,
-                high=p_high,
-                low=p_low,
-                close=p_close,
-                volume=volume_per_bar,
+        if i not in missing_perp_indices:
+            perp_bars.append(
+                Bar5m(
+                    open_ms=open_ms,
+                    close_ms=close_ms,
+                    available_ms=close_ms,
+                    open=prev_p,
+                    high=p_high,
+                    low=p_low,
+                    close=p_close,
+                    volume=volume_per_bar,
+                )
             )
-        )
         if i not in missing_spot_indices:
             spot_bars.append(
                 Bar5m(
@@ -766,7 +776,9 @@ def test_terminal_cutoff_intrabar_adverse_mark_insolvency_and_unsampled_stop() -
     assert res_rej.episodes[0].exit_status == "REJECTED_MARGIN"
     assert res_rej.reconciliation_error == ZERO
 
-    # 3) Unsampled intrabar stop crossing: perp_low dips below stop while perp_close recovers above stop.
+    # 3) R2 D-P1-01: Recovered intrabar stop crossing (perp_low dips below stop while perp_close
+    # recovers above stop) now executes as an actual S1 PROTECTIVE stop at the adverse extreme
+    # rather than leaving the touch unexecuted in unsampled_stop_crossings (replaces R1 diagnostic-only check).
     tape_unsamp, cal_unsamp = _build_synthetic_tape(
         shocks={313: (-0.030, -0.020, -0.002)},  # LONG reversion (~1960 entry, stop ~1945)
         perp_low_override={317: Decimal("1850.00")},  # intrabar wick below stop, close stays ~1960
@@ -777,7 +789,10 @@ def test_terminal_cutoff_intrabar_adverse_mark_insolvency_and_unsampled_stop() -
         EvalPath(oi_lag_ms=5 * MINUTE, include_intrabar_mark_stress=False),
         cal_unsamp,
     )
-    assert res_unsamp.unsampled_stop_crossings >= 1
+    assert res_unsamp.intrabar_stop_triggers == 1
+    assert res_unsamp.unsampled_stop_crossings == 0
+    assert res_unsamp.episodes[0].exit_status == "STOPPED"
+    assert res_unsamp.reconciliation_error == ZERO
     assert len(res_unsamp.daily_nav) >= 1
 
 
@@ -879,3 +894,512 @@ def test_core3_independent_specs_and_btc_early_001_grid() -> None:
     assert sol_spec.supported_1m is False
     assert sol_spec.supported_verified_venue_terms is False
     assert sol_spec.has_funding_cadence_transitions is True
+
+
+def test_r2_dp101_long_and_short_recovered_wick_and_controls() -> None:
+    """D-P1-01: Long and short recovered stop wicks trigger S1 protective fills for candidate and controls."""
+    shock_long = {313: (-0.030, -0.020, -0.002)}  # LONG reversion
+    base_l, cal_l = _build_synthetic_tape(volume_per_bar=Decimal("50000"), shocks=shock_long)
+    wick_l, _ = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock_long,
+        perp_low_override={317: Decimal("1850.00")},
+    )
+    path = EvalPath(oi_lag_ms=5 * MINUTE)
+    paired_base_l = run_paired_comparison(
+        InMemoryTapeSource({"ETHUSDT": base_l}), "ETHUSDT", path, cal_l
+    )
+    paired_wick_l = run_paired_comparison(
+        InMemoryTapeSource({"ETHUSDT": wick_l}), "ETHUSDT", path, cal_l
+    )
+
+    assert paired_base_l.primary_comparison_valid is True
+    assert paired_wick_l.primary_comparison_valid is True
+
+    # Candidate LONG: recovered wick generates PROTECTIVE posting at 1850.00 and changes net R economically.
+    assert paired_base_l.candidate.episodes[0].exit_status == "TIME_EXITED"
+    assert paired_wick_l.candidate.episodes[0].exit_status == "STOPPED"
+    assert paired_wick_l.candidate.intrabar_stop_triggers == 1
+    assert paired_wick_l.candidate.unsampled_stop_crossings == 0
+    prot_l = [
+        p for s in paired_wick_l.candidate.steps for p in s.postings if p.phase == "PROTECTIVE"
+    ]
+    assert len(prot_l) == 1
+    assert prot_l[0].reference == Decimal("1850.00")
+    assert paired_wick_l.candidate.episodes[0].net_r is not None
+    assert paired_base_l.candidate.episodes[0].net_r is not None
+    assert paired_wick_l.candidate.episodes[0].net_r < paired_base_l.candidate.episodes[0].net_r
+    assert paired_wick_l.candidate.reconciliation_error == ZERO
+
+    # Same-information controls taking the same LONG side (price_displacement_only & oi_shock_revert)
+    # obey the exact same intrabar protective rule.
+    for ctrl in (paired_wick_l.price_displacement_only, paired_wick_l.oi_shock_revert):
+        assert ctrl.episodes[0].exit_status == "STOPPED"
+        assert ctrl.intrabar_stop_triggers == 1
+        assert ctrl.unsampled_stop_crossings == 0
+        assert ctrl.reconciliation_error == ZERO
+
+    # SHORT continuation with recovered upside wick above short stop (perp_high = 2100.00).
+    shock_short = {313: (-0.030, -0.020, -0.019)}  # SHORT continuation
+    base_s, cal_s = _build_synthetic_tape(volume_per_bar=Decimal("50000"), shocks=shock_short)
+    wick_s, _ = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock_short,
+        perp_high_override={317: Decimal("2100.00")},
+    )
+    res_base_s = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": base_s}), "ETHUSDT", path, cal_s
+    )
+    res_wick_s = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": wick_s}), "ETHUSDT", path, cal_s
+    )
+    assert res_base_s.episodes[0].side == -1
+    assert res_base_s.episodes[0].exit_status == "TIME_EXITED"
+    assert res_wick_s.episodes[0].exit_status == "STOPPED"
+    assert res_wick_s.intrabar_stop_triggers == 1
+    assert res_wick_s.unsampled_stop_crossings == 0
+    prot_s = [p for s in res_wick_s.steps for p in s.postings if p.phase == "PROTECTIVE"]
+    assert len(prot_s) == 1
+    assert prot_s[0].reference == Decimal("2100.00")
+    assert res_wick_s.episodes[0].net_r is not None
+    assert res_base_s.episodes[0].net_r is not None
+    assert res_wick_s.episodes[0].net_r < res_base_s.episodes[0].net_r
+    assert res_wick_s.reconciliation_error == ZERO
+
+
+def test_r2_dp101_entry_boundary_and_partial_entry_residual_protection() -> None:
+    """D-P1-01: No retrospective pre-entry wick; partial entry remainder expires and residual stays protected."""
+    shock = {313: (-0.030, -0.020, -0.002)}  # decision t0 = 315*5m, fills at bar 315 close (316*5m)
+
+    # 1) Pre-entry wick on bar 315 (entering bar 315 flat) must NOT stop out the order filling at bar 315 close!
+    tape_pre, cal_pre = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock,
+        perp_low_override={315: Decimal("1800.00")},
+    )
+    res_pre = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": tape_pre}),
+        "ETHUSDT",
+        EvalPath(oi_lag_ms=5 * MINUTE),
+        cal_pre,
+    )
+    assert res_pre.intrabar_stop_triggers == 0
+    assert res_pre.unsampled_stop_crossings == 0
+    assert res_pre.episodes[0].exit_status == "TIME_EXITED"
+    assert res_pre.reconciliation_error == ZERO
+
+    # 2) Partial entry fill on bar 315 (0.200 filled, remainder still live due to delayed cancel_ms = 2*5m),
+    # followed on bar 316 by a recovered stop wick (1850.00) with partial bar capacity (0.100):
+    # - Entry remainder is expired ("STOP"),
+    # - Bar 316 closes 0.100 via PROTECTIVE at 1850.00 (no double-counting of bar 316 capacity),
+    # - Bar 317 closes the remaining 0.100 residual via PROTECTIVE.
+    bar315_close = BASE_MS + 316 * BAR_MS
+    bar316_close = BASE_MS + 317 * BAR_MS
+    tape_part, cal_part = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock,
+        perp_low_override={316: Decimal("1850.00")},
+        capacity_override={
+            bar315_close: Decimal("0.200"),
+            bar316_close: Decimal("0.100"),
+        },
+    )
+    res_part = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": tape_part}),
+        "ETHUSDT",
+        EvalPath(
+            oi_lag_ms=5 * MINUTE,
+            cancel_ms_override=2 * BAR_MS,
+            include_intrabar_mark_stress=False,
+        ),
+        cal_part,
+    )
+    assert res_part.reconciliation_error == ZERO
+    assert res_part.intrabar_stop_triggers == 1
+    assert res_part.unsampled_stop_crossings == 0
+    assert res_part.episodes[0].filled_qty == Decimal("0.200")
+    assert res_part.episodes[0].exit_status == "STOPPED"
+    prot_fills = [p for s in res_part.steps for p in s.postings if p.phase == "PROTECTIVE"]
+    assert len(prot_fills) == 2
+    assert prot_fills[0].delta == Decimal("-0.100")
+    assert prot_fills[0].reference == Decimal("1850.00")
+    assert prot_fills[1].delta == Decimal("-0.100")
+    expired_entry = [
+        fin
+        for s in res_part.steps
+        for fin in s.finished
+        if fin.intent.key.endswith(":ENTRY") and fin.status == "STOP"
+    ]
+    assert len(expired_entry) == 1
+
+
+def test_r2_dp101_ambiguous_intrabar_funding_stop_ordering_and_unsupported_multi_funding() -> None:
+    """D-P1-01: Preserve PROTECTIVE_FIRST vs FUNDING_FIRST, exact settlement clocks, and availability."""
+    shock = {313: (-0.030, -0.020, -0.002)}
+    bar317_open = BASE_MS + 317 * BAR_MS
+    bar317_close = BASE_MS + 318 * BAR_MS
+    off_grid_ts = bar317_open + 17  # 17ms into bar 317 (off-grid settlement!)
+
+    # 1) Off-grid funding inside recovered-wick bar 317: no fabricated timestamps, exact fe.time_ms,
+    # explicit bar-close availability, distinct PROTECTIVE_FIRST vs FUNDING_FIRST outcomes.
+    tape_off, cal_off = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock,
+        perp_low_override={317: Decimal("1850.00")},
+        funding_events=(FundingEvent(time_ms=off_grid_ts, rate=Decimal("0.01")),),
+    )
+    src_off = InMemoryTapeSource({"ETHUSDT": tape_off})
+    res_pf = evaluate_oi_deleveraging(
+        src_off,
+        "ETHUSDT",
+        EvalPath(
+            oi_lag_ms=5 * MINUTE,
+            funding_ordering="PROTECTIVE_FIRST",
+            include_intrabar_mark_stress=False,
+        ),
+        cal_off,
+    )
+    res_ff = evaluate_oi_deleveraging(
+        src_off,
+        "ETHUSDT",
+        EvalPath(
+            oi_lag_ms=5 * MINUTE,
+            funding_ordering="FUNDING_FIRST",
+            include_intrabar_mark_stress=False,
+        ),
+        cal_off,
+    )
+    assert res_pf.reconciliation_error == ZERO
+    assert res_ff.reconciliation_error == ZERO
+    assert res_pf.episodes[0].exit_status == "STOPPED"
+    assert res_ff.episodes[0].exit_status == "STOPPED"
+    assert res_pf.total_funding == ZERO
+    assert res_ff.total_funding < ZERO
+    assert res_pf.final_nav > res_ff.final_nav
+
+    # Verify exact original settlement timestamp and bar-close availability on PROTECTIVE_FIRST collision record.
+    pf_fund_steps = [s for s in res_pf.steps if any(p.phase == "FUNDING" for p in s.postings)]
+    assert len(pf_fund_steps) == 1
+    assert pf_fund_steps[0].record.time_ms == off_grid_ts
+    assert pf_fund_steps[0].record.available_ms == bar317_close
+
+    # 2) On-grid funding at bar317_close inside recovered-wick bar 317.
+    tape_on, cal_on = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock,
+        perp_low_override={317: Decimal("1850.00")},
+        funding_events=(FundingEvent(time_ms=bar317_close, rate=Decimal("0.01")),),
+    )
+    src_on = InMemoryTapeSource({"ETHUSDT": tape_on})
+    res_on_pf = evaluate_oi_deleveraging(
+        src_on,
+        "ETHUSDT",
+        EvalPath(
+            oi_lag_ms=5 * MINUTE,
+            funding_ordering="PROTECTIVE_FIRST",
+            include_intrabar_mark_stress=False,
+        ),
+        cal_on,
+    )
+    res_on_ff = evaluate_oi_deleveraging(
+        src_on,
+        "ETHUSDT",
+        EvalPath(
+            oi_lag_ms=5 * MINUTE,
+            funding_ordering="FUNDING_FIRST",
+            include_intrabar_mark_stress=False,
+        ),
+        cal_on,
+    )
+    assert res_on_pf.total_funding == ZERO
+    assert res_on_ff.total_funding < ZERO
+    assert res_on_pf.final_nav > res_on_ff.final_nav
+
+    # 3) Two funding settlements inside one wick bar cannot be resolved cleanly => UNSUPPORTED.
+    tape_multi, cal_multi = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock,
+        perp_low_override={317: Decimal("1850.00")},
+        funding_events=(
+            FundingEvent(time_ms=bar317_open + 10, rate=Decimal("0.001")),
+            FundingEvent(time_ms=bar317_open + 20, rate=Decimal("0.001")),
+        ),
+    )
+    res_multi = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": tape_multi}),
+        "ETHUSDT",
+        EvalPath(oi_lag_ms=5 * MINUTE),
+        cal_multi,
+    )
+    assert res_multi.path_supported is False
+    assert res_multi.excluded_from_primary is True
+    assert res_multi.unsupported_reason == "UNSUPPORTED_MULTI_FUNDING_INTRABAR_STOP"
+    assert res_multi.net_r_per_origin is None
+
+
+def test_r2_dp102_exposed_missing_mark_and_perp_and_paired_exclusion() -> None:
+    """D-P1-02: Missing mark or missing perp intersecting open exposure invalidates path without splicing."""
+    shock = {313: (-0.030, -0.020, -0.002)}
+    gap_mark, cal = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock,
+        missing_mark_indices={317},
+    )
+    gap_perp, _ = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock,
+        missing_perp_indices={317},
+    )
+    path = EvalPath(oi_lag_ms=5 * MINUTE)
+
+    res_mark = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": gap_mark}), "ETHUSDT", path, cal
+    )
+    assert res_mark.path_supported is False
+    assert res_mark.excluded_from_primary is True
+    assert res_mark.unsupported_reason == "EXPOSED_MISSING_MARK"
+    assert res_mark.unsupported_gap_ms == BASE_MS + 318 * BAR_MS
+    assert res_mark.missing_mark_bars == 1
+    assert res_mark.missing_perp_bars == 0
+    assert res_mark.exposed_gap_bars == 1
+    assert res_mark.flat_gap_bars == 0
+    assert res_mark.episodes[0].exit_status == "UNSUPPORTED_MISSING_MARK"
+    assert res_mark.episodes[0].net_r is None
+    assert res_mark.net_r_per_origin is None
+    assert (
+        res_mark.steps[-1].state.quantity > ZERO
+    )  # open position preserved, no fabricated flatten!
+    assert res_mark.reconciliation_error == ZERO
+
+    res_perp = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": gap_perp}), "ETHUSDT", path, cal
+    )
+    assert res_perp.path_supported is False
+    assert res_perp.excluded_from_primary is True
+    assert res_perp.unsupported_reason == "EXPOSED_MISSING_PERP"
+    assert res_perp.unsupported_gap_ms == BASE_MS + 318 * BAR_MS
+    assert res_perp.missing_perp_bars == 1
+    assert res_perp.missing_mark_bars == 0
+    assert res_perp.exposed_gap_bars == 1
+    assert res_perp.episodes[0].exit_status == "UNSUPPORTED_MISSING_PERP"
+    assert res_perp.episodes[0].net_r is None
+    assert res_perp.net_r_per_origin is None
+    assert res_perp.steps[-1].state.quantity > ZERO
+    assert res_perp.reconciliation_error == ZERO
+
+    # Paired comparison excludes unsupported exposed policies while CASH remains flat and supported.
+    paired = run_paired_comparison(InMemoryTapeSource({"ETHUSDT": gap_mark}), "ETHUSDT", path, cal)
+    assert paired.primary_comparison_valid is False
+    assert "candidate" in paired.excluded_policies
+    assert "cash" not in paired.excluded_policies
+    assert paired.cash.path_supported is True
+    assert paired.cash.flat_gap_bars == 1
+
+
+def test_r2_dp102_pending_order_gap_terminal_gap_and_funding_inside_gap() -> None:
+    """D-P1-02: Live pending order gap, terminal bar gap, and funding inside exposed gap fail closed."""
+    shock = {
+        313: (-0.030, -0.020, -0.002)
+    }  # entry submitted at t0 = bar 314 close (315*5m), fills bar 315
+
+    # 1) Missing mark on bar 315 while entry order is LIVE and pending => EXPOSED_MISSING_MARK.
+    tape_pend, cal_pend = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock,
+        missing_mark_indices={315},
+    )
+    res_pend = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": tape_pend}),
+        "ETHUSDT",
+        EvalPath(oi_lag_ms=5 * MINUTE),
+        cal_pend,
+    )
+    assert res_pend.path_supported is False
+    assert res_pend.unsupported_reason == "EXPOSED_MISSING_MARK"
+    assert len(res_pend.steps[-1].state.orders) == 1
+    assert res_pend.episodes[0].exit_status == "UNSUPPORTED_MISSING_MARK"
+    assert res_pend.reconciliation_error == ZERO
+
+    # 2) Missing mark on terminal bar while position is still open => TERMINAL_EXPOSED_MISSING_MARK.
+    tape_tgap, cal_base = _build_synthetic_tape(
+        n_5m_bars=330,
+        volume_per_bar=Decimal("50000"),
+        shocks=shock,
+        missing_mark_indices={328},  # index 328 has close_ms = BASE_MS + 329*5m == terminal_bar_ms!
+    )
+    cal_tgap = DevCalendar(
+        warmup_start_ms=cal_base.warmup_start_ms,
+        active_start_ms=cal_base.active_start_ms,
+        end_ms=cal_base.end_ms,
+        terminal_bar_ms=cal_base.terminal_bar_ms,
+        last_origin_ms_override=BASE_MS + 320 * BAR_MS,
+    )
+    res_tgap = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": tape_tgap}),
+        "ETHUSDT",
+        EvalPath(oi_lag_ms=5 * MINUTE),
+        cal_tgap,
+    )
+    assert res_tgap.path_supported is False
+    assert res_tgap.unsupported_reason == "TERMINAL_EXPOSED_MISSING_MARK"
+    assert res_tgap.steps[-1].state.quantity > ZERO
+    assert res_tgap.reconciliation_error == ZERO
+
+    # 3) Funding event inside an exposed missing-mark bar is excluded from the preserved pre-gap prefix.
+    bar317_open = BASE_MS + 317 * BAR_MS
+    tape_fgap, cal_fgap = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock,
+        missing_mark_indices={317},
+        funding_events=(FundingEvent(time_ms=bar317_open + 17, rate=Decimal("0.01")),),
+    )
+    res_fgap = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": tape_fgap}),
+        "ETHUSDT",
+        EvalPath(oi_lag_ms=5 * MINUTE),
+        cal_fgap,
+    )
+    assert res_fgap.path_supported is False
+    assert res_fgap.unsupported_reason == "EXPOSED_MISSING_MARK"
+    assert res_fgap.funding_coupons_seen == 0
+    assert res_fgap.total_funding == ZERO
+    assert res_fgap.reconciliation_error == ZERO
+
+
+def test_r2_dp102_flat_gap_blocks_ineligible_and_permits_valid_recovery() -> None:
+    """D-P1-02: Flat missing mark/perp bars block ineligible decisions and permit valid post-warmup recovery."""
+    # Missing mark at bar 301 and missing perp at bar 302 while flat; genuine shock far later at bar 343.
+    tape_flat, cal_flat = _build_synthetic_tape(
+        n_5m_bars=460,
+        volume_per_bar=Decimal("50000"),
+        missing_mark_indices={301},
+        missing_perp_indices={302},
+        shocks={343: (-0.030, -0.020, -0.002)},
+    )
+    res_flat = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": tape_flat}),
+        "ETHUSDT",
+        EvalPath(oi_lag_ms=5 * MINUTE),
+        cal_flat,
+    )
+    assert res_flat.path_supported is True
+    assert res_flat.excluded_from_primary is False
+    assert res_flat.missing_mark_bars == 1
+    assert res_flat.missing_perp_bars == 1
+    assert res_flat.flat_gap_bars == 2
+    assert res_flat.exposed_gap_bars == 0
+    statuses = {s.status for s in res_flat.states}
+    assert "MISSING_MARK" in statuses
+    assert "POST_GAP_WARMUP" in statuses
+    assert res_flat.distinct_episodes == 1
+    assert res_flat.filled_episodes == 1
+    assert res_flat.episodes[0].exit_status == "TIME_EXITED"
+    assert res_flat.reconciliation_error == ZERO
+
+
+def test_r2_dp103_intermediate_stale_oi_shock_baseline_warmup_and_lags() -> None:
+    """D-P1-03: Six-print stale run ending inside shock window blocks READY, baseline, and all OI lags."""
+    shock = {313: (-0.030, -0.020, -0.002)}
+    clean, cal = _build_synthetic_tape(n_5m_bars=480, volume_per_bar=Decimal("50000"), shocks=shock)
+
+    # Inject Sol's exact 6-print stale OI run at slots 308..313 ending at u-5m (slot 313),
+    # followed by a fresh 2% contraction at slot 314 (u).
+    raw = list(clean.oi_raw)
+    for i, row in enumerate(raw):
+        slot = (row[0] - BASE_MS) // BAR_MS
+        if 308 <= slot <= 313:
+            raw[i] = (row[0], 1_000_000.0, row[2])
+        elif slot == 314:
+            raw[i] = (row[0], 980_000.0, row[2])
+    stale_tape = replace(clean, oi_raw=tuple(raw))
+    src = InMemoryTapeSource({"ETHUSDT": stale_tape})
+
+    target = BASE_MS + 315 * BAR_MS
+    for lag_ms in (5 * MINUTE, 10 * MINUTE, 15 * MINUTE):
+        res = evaluate_oi_deleveraging(src, "ETHUSDT", EvalPath(oi_lag_ms=lag_ms), cal)
+        assert res.distinct_episodes == 0
+        assert res.reconciliation_error == ZERO
+
+        # Verify strict prefix invariance on stale-contaminated tape across every lag.
+        sliced = src.get_tape("ETHUSDT", cal.warmup_start_ms, cal.end_ms)
+        full_oi = rebuild_oi_samples(sliced.oi_raw, lag_ms=lag_ms, cutoff_ms=cal.end_ms)
+        dec_times = tuple(s.decision_ms for s in res.states)
+        mid = len(dec_times) // 2
+        mid_ms = dec_times[mid]
+        pref = build_causal_states(
+            symbol="ETHUSDT",
+            perp_bars=tuple(b for b in sliced.perp_bars if b.available_ms <= mid_ms),
+            spot_bars=tuple(b for b in sliced.spot_bars if b.available_ms <= mid_ms),
+            mark_bars=tuple(b for b in sliced.mark_bars if b.available_ms <= mid_ms),
+            oi_samples=tuple(x for x in full_oi if x.available_ms <= mid_ms),
+            oi_lag_ms=lag_ms,
+            decision_times_ms=dec_times[: mid + 1],
+        )
+        assert pref == res.states[: mid + 1]
+
+    # Inspect +5m target slot and subsequent 4 post-gap warmup slots + baseline exclusion.
+    res_5m = evaluate_oi_deleveraging(src, "ETHUSDT", EvalPath(oi_lag_ms=5 * MINUTE), cal)
+    st_target = next(s for s in res_5m.states if s.decision_ms == target)
+    assert st_target.status == "STALE_OI"
+    assert st_target.stale_oi_streak == 6
+    assert st_target.delta_oi_log is None
+    assert is_oi_contraction_shock(st_target, DEFAULT_POLICY_CONFIG) is False
+
+    # Next 4 contiguous 15m slots enter POST_GAP_WARMUP.
+    for step_idx in range(1, DEFAULT_POLICY_CONFIG.post_gap_warmup_bars + 1):
+        st_warm = next(s for s in res_5m.states if s.decision_ms == target + step_idx * 3 * BAR_MS)
+        assert st_warm.status == "POST_GAP_WARMUP"
+
+    # Later READY state must exclude the contaminated stale-unfreeze baseline slot from oi_hist.
+    later_ms = target + 10 * 3 * BAR_MS
+    st_later = next(s for s in res_5m.states if s.decision_ms == later_ms)
+    assert st_later.status == "READY"
+    assert st_later.oi_baseline_obs < DEFAULT_POLICY_CONFIG.baseline_window_bars
+
+
+def test_r2_adapted_qa_adversarial_probes_pass() -> None:
+    """Directly verify all three QA-SOL-R22-S2-ABDE-20261214 D-adversarial probes under corrected semantics."""
+    shock = {313: (-0.030, -0.020, -0.002)}
+    base, cal = _build_synthetic_tape(volume_per_bar=Decimal("50000"), shocks=shock)
+    wick, _ = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock,
+        perp_low_override={317: Decimal("1850.00")},
+    )
+    gap_mark, _ = _build_synthetic_tape(
+        volume_per_bar=Decimal("50000"),
+        shocks=shock,
+        missing_mark_indices={317},
+    )
+    gap_perp = replace(
+        base,
+        perp_bars=tuple(b for b in base.perp_bars if b.close_ms != base.perp_bars[317].close_ms),
+    )
+
+    path = EvalPath(oi_lag_ms=5 * MINUTE)
+    r_base = evaluate_oi_deleveraging(InMemoryTapeSource({"ETHUSDT": base}), "ETHUSDT", path, cal)
+    r_wick = evaluate_oi_deleveraging(InMemoryTapeSource({"ETHUSDT": wick}), "ETHUSDT", path, cal)
+    r_mark = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": gap_mark}), "ETHUSDT", path, cal
+    )
+    r_perp = evaluate_oi_deleveraging(
+        InMemoryTapeSource({"ETHUSDT": gap_perp}), "ETHUSDT", path, cal
+    )
+
+    # Probe 1 (D-P1-01): wick now generates PROTECTIVE stop and economically worse net R.
+    assert r_wick.episodes[0].exit_status == "STOPPED"
+    assert r_wick.intrabar_stop_triggers == 1
+    assert r_wick.unsampled_stop_crossings == 0
+    assert r_wick.episodes[0].net_r != r_base.episodes[0].net_r
+
+    # Probe 2 (D-P1-02): missing_mark and missing_perp both terminate as unsupported without splicing.
+    assert r_mark.path_supported is False
+    assert r_mark.episodes[0].exit_status == "UNSUPPORTED_MISSING_MARK"
+    assert r_mark.episodes[0].net_r is None
+    assert r_mark.steps[-1].state.quantity > ZERO
+
+    assert r_perp.path_supported is False
+    assert r_perp.missing_perp_bars == 1
+    assert r_perp.episodes[0].exit_status == "UNSUPPORTED_MISSING_PERP"
+    assert r_perp.episodes[0].net_r is None
+    assert r_perp.steps[-1].state.quantity > ZERO

@@ -4,11 +4,27 @@ Reuses accepted S1 ``quant_research.r22.lifecycle`` directly (no dependency on
 unmerged S2-A branches). Ships synthetic ``InMemoryTapeSource`` fixtures only;
 no real DEV outcome reader or empirical execution license ships in this offline
 engineering package.
+
+R2 economic and causal semantics:
+  - Recovered intrabar stop touches on an already-open position route directly
+    into S1 protective execution at the adverse observed perpetual extreme
+    (``low`` for longs, ``high`` for shorts) using shared bar-volume capacity
+    without double-counting and without fabricating observed timestamps.
+  - Pre-entry intrabar wicks are never applied retrospectively to orders that
+    activate at bar close.
+  - Unresolved intrabar stop/funding collisions preserve independent
+    ``PROTECTIVE_FIRST`` and ``FUNDING_FIRST`` paths, exact original funding
+    timestamps, and explicit bar-close availability.
+  - Missing mark and missing perpetual bars on the 5m execution clock are
+    independently detected; any gap intersecting an open position or live order
+    (or an unpriceable terminal bar) invalidates and terminates that account
+    path as unsupported with its exact pre-gap prefix preserved and excluded
+    from primary economic comparisons. Flat gaps are distinguished cleanly.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
@@ -16,7 +32,18 @@ from types import MappingProxyType
 from typing import Literal, Protocol
 
 from .._common import DAY, HOUR, ZERO, ResearchError, decimal, exact, timestamp
-from .lifecycle import Cancel, Execution, Intent, Observation, Record, Scenario, Step, Terms, replay
+from .lifecycle import (
+    Cancel,
+    Execution,
+    Intent,
+    Observation,
+    Record,
+    Scenario,
+    State,
+    Step,
+    Terms,
+    replay,
+)
 from .market import DEV_CUTOFF_MS
 from .oi_deleveraging import (
     BAR_MS,
@@ -224,8 +251,8 @@ class EpisodeSummary:
     planned_risk: Decimal
     filled_risk: Decimal
     peak_risk: Decimal
-    net_pnl: Decimal
-    net_r: Decimal
+    net_pnl: Decimal | None
+    net_r: Decimal | None
     fees: Decimal
     funding: Decimal
     exit_status: str
@@ -246,7 +273,7 @@ class EvaluationResult:
     initial_cash: Decimal
     final_cash: Decimal
     final_nav: Decimal
-    total_return: Decimal
+    total_return: Decimal | None
     total_fees: Decimal
     total_funding: Decimal
     max_drawdown: Decimal
@@ -264,14 +291,22 @@ class EvaluationResult:
     suppressed_cooldown_count: int
     declined_count: int
     declined_reasons: Mapping[str, int]
-    net_r_per_origin: Decimal
-    net_r_per_filled: Decimal
+    net_r_per_origin: Decimal | None
+    net_r_per_filled: Decimal | None
     capital_time_margin_hours: Decimal
     capital_time_notional_hours: Decimal
     unsampled_stop_crossings: int
+    intrabar_stop_triggers: int
     forced_liquidations: int
     funding_coupons_seen: int
     missing_mark_bars: int
+    missing_perp_bars: int
+    flat_gap_bars: int
+    exposed_gap_bars: int
+    path_supported: bool
+    excluded_from_primary: bool
+    unsupported_reason: str | None
+    unsupported_gap_ms: int | None
     states: tuple[CausalDecisionState, ...]
     signals: tuple[PolicySignal, ...]
     episodes: tuple[EpisodeSummary, ...]
@@ -290,6 +325,21 @@ class PairedComparisonResult:
     oi_shock_revert: EvaluationResult
     oi_shock_continue: EvaluationResult
     cash: EvaluationResult
+
+    @property
+    def excluded_policies(self) -> tuple[str, ...]:
+        pairs = (
+            ("candidate", self.candidate),
+            ("price_displacement_only", self.price_displacement_only),
+            ("oi_shock_revert", self.oi_shock_revert),
+            ("oi_shock_continue", self.oi_shock_continue),
+            ("cash", self.cash),
+        )
+        return tuple(name for name, res in pairs if res.excluded_from_primary)
+
+    @property
+    def primary_comparison_valid(self) -> bool:
+        return len(self.excluded_policies) == 0
 
 
 @exact
@@ -339,40 +389,62 @@ def _bar_capacity(
     return _floor_step(bar.volume * path.volume_capacity_frac, asset.lot)
 
 
-def build_lifecycle_records(
+@dataclass(frozen=True, slots=True)
+class _ExecutionClockAudit:
+    expected_closes: tuple[int, ...]
+    perp_by_close: Mapping[int, Bar5m]
+    mark_by_close: Mapping[int, Bar5m]
+    all_mark_sorted: tuple[Bar5m, ...]
+    execution_gaps: Mapping[int, str]
+    missing_mark_bars: int
+    missing_perp_bars: int
+    funding_events: tuple[FundingEvent, ...]
+    extra_prints: tuple[ExtraPrint, ...]
+    terminal_is_gap: bool
+
+
+def _audit_execution_clock(
     tape: SyntheticMarketTape,
     *,
-    asset: AssetSpec,
-    path: EvalPath,
     start_ms: int,
     terminal_ms: int,
-) -> tuple[tuple[Record, ...], tuple[int, ...], int]:
-    """Convert a synthetic 5m tape into strictly ordered S1 ``lifecycle.Record`` stream.
+) -> _ExecutionClockAudit:
+    """Audit paired 5m mark/perp execution-clock integrity across ``[start_ms, terminal_ms]``."""
+    perp_by_close: dict[int, Bar5m] = {}
+    for b in tape.perp_bars:
+        if start_ms <= b.close_ms <= terminal_ms:
+            if b.close_ms in perp_by_close:
+                raise ResearchError(f"Duplicate perp bar close_ms {b.close_ms}")
+            perp_by_close[b.close_ms] = b
 
-    Preserves:
-      - Exact raw price grid (no historical rounding)
-      - Off-grid millisecond funding timestamps (no snapping)
-      - Explicit ``UNKNOWN`` sequence on exact trade/funding collisions
-      - Intrabar adverse mark extremes (``mark_low`` / ``mark_high``) as mark-only checkpoints
-      - Explicit terminal close record at ``terminal_ms``
-    """
-    perp_by_close = {b.close_ms: b for b in tape.perp_bars if start_ms <= b.close_ms <= terminal_ms}
-    mark_by_close = {b.close_ms: b for b in tape.mark_bars if start_ms <= b.close_ms <= terminal_ms}
-    all_mark_sorted = sorted(tape.mark_bars, key=lambda b: b.close_ms)
+    mark_by_close: dict[int, Bar5m] = {}
+    for b in tape.mark_bars:
+        if start_ms <= b.close_ms <= terminal_ms:
+            if b.close_ms in mark_by_close:
+                raise ResearchError(f"Duplicate mark bar close_ms {b.close_ms}")
+            mark_by_close[b.close_ms] = b
 
-    def _latest_closed_mark(ts_ms: int) -> Decimal | None:
-        latest: Decimal | None = None
-        for mb in all_mark_sorted:
-            if mb.close_ms <= ts_ms:
-                latest = mb.close
-            else:
-                break
-        return latest
+    all_mark_sorted = tuple(sorted(tape.mark_bars, key=lambda b: b.close_ms))
 
-    if terminal_ms not in perp_by_close or terminal_ms not in mark_by_close:
-        raise ResearchError(
-            f"Terminal bar at {terminal_ms} requires both perp and mark observations"
-        )
+    first_close = ((start_ms + BAR_MS - 1) // BAR_MS) * BAR_MS
+    expected_closes = tuple(range(first_close, terminal_ms + 1, BAR_MS))
+
+    execution_gaps: dict[int, str] = {}
+    missing_mark = 0
+    missing_perp = 0
+    for close_ms in expected_closes:
+        has_mark = close_ms in mark_by_close
+        has_perp = close_ms in perp_by_close
+        if not has_mark:
+            missing_mark += 1
+        if not has_perp:
+            missing_perp += 1
+        if not has_mark and not has_perp:
+            execution_gaps[close_ms] = "MISSING_MARK_AND_PERP"
+        elif not has_mark:
+            execution_gaps[close_ms] = "MISSING_MARK"
+        elif not has_perp:
+            execution_gaps[close_ms] = "MISSING_PERP"
 
     funding_by_ms: dict[int, FundingEvent] = {}
     for fe in tape.funding_events:
@@ -388,128 +460,28 @@ def build_lifecycle_records(
                 raise ResearchError(f"Colliding extra_print timestamp {ep.time_ms}")
             extra_by_ms[ep.time_ms] = ep
 
-    # Collect raw candidate events keyed by timestamp; maintain strict monotonicity.
-    # Event tuple: (ts_ms, source_id, mark, trade, capacity, rate, sequence, terminal)
-    events: dict[
-        int, tuple[str, Decimal, Decimal | None, Decimal, Decimal | None, str | None, bool]
-    ] = {}
-    missing_mark_bars = 0
+    return _ExecutionClockAudit(
+        expected_closes=expected_closes,
+        perp_by_close=MappingProxyType(perp_by_close),
+        mark_by_close=MappingProxyType(mark_by_close),
+        all_mark_sorted=all_mark_sorted,
+        execution_gaps=MappingProxyType(execution_gaps),
+        missing_mark_bars=missing_mark,
+        missing_perp_bars=missing_perp,
+        funding_events=tuple(funding_by_ms[k] for k in sorted(funding_by_ms)),
+        extra_prints=tuple(extra_by_ms[k] for k in sorted(extra_by_ms)),
+        terminal_is_gap=terminal_ms in execution_gaps,
+    )
 
-    for close_ms in sorted(perp_by_close):
-        pbar = perp_by_close[close_ms]
-        mbar = mark_by_close.get(close_ms)
-        if mbar is None:
-            missing_mark_bars += 1
-            continue
-        is_term = close_ms == terminal_ms
-        cap = _bar_capacity(pbar, asset=asset, path=path, capacity_override=tape.capacity_override)
-        fe = funding_by_ms.get(close_ms)
-        rate = fe.rate if fe is not None else None
-        seq = "UNKNOWN" if fe is not None else None
-        events[close_ms] = (
-            f"BAR:{close_ms}",
-            mbar.close,
-            pbar.close,
-            cap,
-            rate,
-            seq,
-            is_term,
-        )
 
-        # Intrabar adverse mark extremes strictly inside (open_ms, close_ms) so
-        # maintenance margin is tested even if bar close recovered.
-        if path.include_intrabar_mark_stress and close_ms > start_ms:
-            extremes: list[tuple[str, Decimal]] = []
-            if path.intrabar_mark_order == "LOW_FIRST":
-                if mbar.low < mbar.close:
-                    extremes.append(("LOW", mbar.low))
-                if mbar.high > mbar.close:
-                    extremes.append(("HIGH", mbar.high))
-            else:
-                if mbar.high > mbar.close:
-                    extremes.append(("HIGH", mbar.high))
-                if mbar.low < mbar.close:
-                    extremes.append(("LOW", mbar.low))
-
-            offset = 1
-            for tag, extreme_mark in extremes:
-                ts_ext = pbar.open_ms + offset
-                while ts_ext in funding_by_ms or ts_ext in extra_by_ms or ts_ext in events:
-                    offset += 1
-                    ts_ext = pbar.open_ms + offset
-                if ts_ext < close_ms:
-                    events[ts_ext] = (
-                        f"MARK_EXTREME:{close_ms}:{tag}",
-                        extreme_mark,
-                        None,
-                        ZERO,
-                        None,
-                        None,
-                        False,
-                    )
-                    offset += 1
-
-    # Add extra synthetic sub-bar trade prints (e.g. for cancel-race testing).
-    for ts_ms, ep in extra_by_ms.items():
-        fe = funding_by_ms.get(ts_ms)
-        rate = fe.rate if fe is not None else None
-        seq = "UNKNOWN" if fe is not None else None
-        events[ts_ms] = (
-            f"EXTRA:{ts_ms}",
-            ep.mark,
-            ep.trade,
-            ep.capacity,
-            rate,
-            seq,
-            False,
-        )
-
-    # Add off-grid / non-colliding funding settlements without snapping timestamps.
-    for ts_ms, fe in funding_by_ms.items():
-        if ts_ms in events:
-            continue
-        mark_px = _latest_closed_mark(ts_ms)
-        if mark_px is None:
-            raise ResearchError(
-                f"Funding settlement at {ts_ms} has no preceding closed mark price (unpriceable)"
-            )
-        events[ts_ms] = (
-            f"FUNDING:{ts_ms}",
-            mark_px,
-            None,
-            ZERO,
-            fe.rate,
-            None,
-            False,
-        )
-
-    ordered_ts = sorted(events)
-    records: list[Record] = []
-    funding_times: list[int] = []
-    for ts_ms in ordered_ts:
-        src_id, mark_px, trade_px, cap, rate, seq, is_term = events[ts_ms]
-        if rate is not None:
-            funding_times.append(ts_ms)
-        records.append(
-            Record(
-                instrument=tape.symbol,
-                source=src_id,
-                time_ms=ts_ms,
-                available_ms=ts_ms,
-                value=Observation(
-                    mark=mark_px,
-                    trade=trade_px,
-                    capacity=cap,
-                    rate=rate,
-                    sequence=seq,  # type: ignore[arg-type]
-                ),
-                provenance=tape.provenance,
-                quality=tape.quality,
-                terminal=is_term,
-            )
-        )
-
-    return tuple(records), tuple(funding_times), missing_mark_bars
+def _latest_closed_mark(all_mark_sorted: Sequence[Bar5m], ts_ms: int) -> Decimal | None:
+    latest: Decimal | None = None
+    for mb in all_mark_sorted:
+        if mb.close_ms <= ts_ms:
+            latest = mb.close
+        else:
+            break
+    return latest
 
 
 class _ActiveEpisodeTracker:
@@ -535,6 +507,9 @@ class _ActiveEpisodeTracker:
         self.active_exit_due_ms: int | None = None
         self.exit_seq: int = 0
 
+        self.last_seen_state: State | None = None
+        self.last_seen_source: str | None = None
+
         self.displaced_occupied: list[PolicySignal] = []
         self.declined_reasons: dict[str, int] = {}
         self.submitted_meta: dict[str, dict[str, object]] = {}
@@ -542,8 +517,13 @@ class _ActiveEpisodeTracker:
     def _decline(self, reason: str) -> None:
         self.declined_reasons[reason] = self.declined_reasons.get(reason, 0) + 1
 
-    def __call__(self, row: Record, state) -> list[Intent | Cancel]:
-        # Policy acts only on 5m bar closes, never on intrabar mark extremes or off-grid funding.
+    def __call__(self, row: Record, state: State) -> list[Intent | Cancel]:
+        # Track exact committed state on every callback so the lazy causal record
+        # generator knows exposure entering the next interval with zero shadowing.
+        self.last_seen_state = state
+        self.last_seen_source = row.source
+
+        # Policy acts only on 5m bar closes, never on intrabar stops, mark extremes, or off-grid funding.
         if not row.source.startswith("BAR:"):
             return []
 
@@ -652,6 +632,536 @@ class _ActiveEpisodeTracker:
         return actions
 
 
+class _CausalRecordStream:
+    """Lazy, strictly causal S1 record generator consumed step-by-step by ``lifecycle.replay``.
+
+    Uses ONLY committed prior ``State`` observed via ``tracker`` and the current
+    5m bar OHLC/funding events. Never fabricates observed timestamps.
+    """
+
+    def __init__(
+        self,
+        *,
+        tape: SyntheticMarketTape,
+        audit: _ExecutionClockAudit,
+        asset: AssetSpec,
+        path: EvalPath,
+        tracker: _ActiveEpisodeTracker,
+        terminal_ms: int,
+    ) -> None:
+        self.tape = tape
+        self.audit = audit
+        self.asset = asset
+        self.path = path
+        self.tracker = tracker
+        self.terminal_ms = terminal_ms
+
+        self.unsupported_intrabar_reason: str | None = None
+        self.unsupported_intrabar_ms: int | None = None
+        self._last_yielded_source: str | None = None
+        self._last_valid_mark: Decimal | None = None
+        self._last_valid_trade: Decimal | None = None
+
+    def _emit(self, record: Record) -> Record:
+        self._last_yielded_source = record.source
+        return record
+
+    def _make_record(
+        self,
+        *,
+        source: str,
+        time_ms: int,
+        available_ms: int,
+        mark: Decimal,
+        trade: Decimal | None = None,
+        capacity: Decimal = ZERO,
+        rate: Decimal | None = None,
+        sequence: Scenario | Literal["UNKNOWN"] | None = None,
+        terminal: bool = False,
+    ) -> Record:
+        return Record(
+            instrument=self.tape.symbol,
+            source=source,
+            time_ms=time_ms,
+            available_ms=available_ms,
+            value=Observation(
+                mark=mark,
+                trade=trade,
+                capacity=capacity,
+                rate=rate,
+                sequence=sequence,
+            ),
+            provenance=self.tape.provenance,
+            quality=self.tape.quality,
+            terminal=terminal,
+        )
+
+    def __iter__(self) -> Iterator[Record]:
+        funding_idx = 0
+        extra_idx = 0
+        fundings = self.audit.funding_events
+        extras = self.audit.extra_prints
+
+        for close_ms in self.audit.expected_closes:
+            if close_ms in self.audit.execution_gaps:
+                # Emit any funding events in this missing interval only for flat-gap
+                # continuity (any exposed gap truncates the replay prefix <= bar_open_ms).
+                while funding_idx < len(fundings) and fundings[funding_idx].time_ms <= close_ms:
+                    fe = fundings[funding_idx]
+                    funding_idx += 1
+                    mark_px = _latest_closed_mark(self.audit.all_mark_sorted, fe.time_ms)
+                    if mark_px is None:
+                        raise ResearchError(
+                            f"Funding settlement at {fe.time_ms} has no preceding closed mark price"
+                        )
+                    yield self._emit(
+                        self._make_record(
+                            source=f"FUNDING:{fe.time_ms}",
+                            time_ms=fe.time_ms,
+                            available_ms=fe.time_ms,
+                            mark=mark_px,
+                            rate=fe.rate,
+                        )
+                    )
+                while extra_idx < len(extras) and extras[extra_idx].time_ms <= close_ms:
+                    extra_idx += 1
+                continue
+
+            pbar = self.audit.perp_by_close[close_ms]
+            mbar = self.audit.mark_by_close[close_ms]
+            self._last_valid_mark = mbar.close
+            self._last_valid_trade = pbar.close
+            bar_cap = _bar_capacity(
+                pbar,
+                asset=self.asset,
+                path=self.path,
+                capacity_override=self.tape.capacity_override,
+            )
+            is_term = close_ms == self.terminal_ms and not self.audit.terminal_is_gap
+
+            # Collect sub-bar extra prints and funding events inside (bar_open_ms, close_ms].
+            bar_extras: list[ExtraPrint] = []
+            while extra_idx < len(extras) and extras[extra_idx].time_ms < close_ms:
+                bar_extras.append(extras[extra_idx])
+                extra_idx += 1
+
+            bar_fundings: list[FundingEvent] = []
+            while funding_idx < len(fundings) and fundings[funding_idx].time_ms <= close_ms:
+                bar_fundings.append(fundings[funding_idx])
+                funding_idx += 1
+
+            # Emit any sub-bar ExtraPrints (and any funding at or before each ExtraPrint).
+            remaining_fundings: list[FundingEvent] = []
+            f_pos = 0
+            for ep in bar_extras:
+                while f_pos < len(bar_fundings) and bar_fundings[f_pos].time_ms < ep.time_ms:
+                    fe = bar_fundings[f_pos]
+                    f_pos += 1
+                    mark_px = _latest_closed_mark(self.audit.all_mark_sorted, fe.time_ms)
+                    if mark_px is None:
+                        raise ResearchError(
+                            f"Funding settlement at {fe.time_ms} has no preceding closed mark price"
+                        )
+                    yield self._emit(
+                        self._make_record(
+                            source=f"FUNDING:{fe.time_ms}",
+                            time_ms=fe.time_ms,
+                            available_ms=fe.time_ms,
+                            mark=mark_px,
+                            rate=fe.rate,
+                        )
+                    )
+                ep_rate: Decimal | None = None
+                ep_seq: Scenario | Literal["UNKNOWN"] | None = None
+                if f_pos < len(bar_fundings) and bar_fundings[f_pos].time_ms == ep.time_ms:
+                    ep_rate = bar_fundings[f_pos].rate
+                    ep_seq = "UNKNOWN"
+                    f_pos += 1
+                yield self._emit(
+                    self._make_record(
+                        source=f"EXTRA:{ep.time_ms}",
+                        time_ms=ep.time_ms,
+                        available_ms=ep.time_ms,
+                        mark=ep.mark,
+                        trade=ep.trade,
+                        capacity=ep.capacity,
+                        rate=ep_rate,
+                        sequence=ep_seq,
+                    )
+                )
+            remaining_fundings.extend(bar_fundings[f_pos:])
+
+            # Inspect committed exposure entering this bar's intrabar extreme / close.
+            st = self.tracker.last_seen_state
+            already_triggered = (
+                st is not None
+                and st.quantity != ZERO
+                and self._last_yielded_source is not None
+                and self.tracker.last_seen_source != self._last_yielded_source
+            )
+            exposed_qty = st.quantity if st is not None else ZERO
+            exposed_stop = st.stop if st is not None else None
+
+            wick_touched = False
+            adverse_trade: Decimal | None = None
+            adverse_mark: Decimal = mbar.close
+            if exposed_qty != ZERO and exposed_stop is not None and not already_triggered:
+                if exposed_qty > ZERO and pbar.low <= exposed_stop and pbar.low < pbar.close:
+                    wick_touched = True
+                    adverse_trade = pbar.low
+                    adverse_mark = (
+                        min(mbar.low, mbar.close)
+                        if self.path.include_intrabar_mark_stress
+                        else mbar.close
+                    )
+                elif exposed_qty < ZERO and pbar.high >= exposed_stop and pbar.high > pbar.close:
+                    wick_touched = True
+                    adverse_trade = pbar.high
+                    adverse_mark = (
+                        max(mbar.high, mbar.close)
+                        if self.path.include_intrabar_mark_stress
+                        else mbar.close
+                    )
+
+            if wick_touched:
+                assert adverse_trade is not None
+                used_cap = min(abs(exposed_qty), bar_cap)
+                rem_cap = bar_cap - used_cap
+
+                if len(remaining_fundings) > 1:
+                    if self.unsupported_intrabar_reason is None:
+                        self.unsupported_intrabar_reason = "UNSUPPORTED_MULTI_FUNDING_INTRABAR_STOP"
+                        self.unsupported_intrabar_ms = close_ms
+                    # Emit remaining funding events so replay completes cleanly before truncation.
+                    for fe in remaining_fundings:
+                        if fe.time_ms < close_ms:
+                            mark_px = _latest_closed_mark(self.audit.all_mark_sorted, fe.time_ms)
+                            if mark_px is None:
+                                raise ResearchError(
+                                    f"Funding settlement at {fe.time_ms} has no preceding closed mark price"
+                                )
+                            yield self._emit(
+                                self._make_record(
+                                    source=f"FUNDING:{fe.time_ms}",
+                                    time_ms=fe.time_ms,
+                                    available_ms=fe.time_ms,
+                                    mark=mark_px,
+                                    rate=fe.rate,
+                                )
+                            )
+                    on_grid_fe = next(
+                        (f for f in remaining_fundings if f.time_ms == close_ms), None
+                    )
+                    yield self._emit(
+                        self._make_record(
+                            source=f"BAR:{close_ms}",
+                            time_ms=close_ms,
+                            available_ms=close_ms,
+                            mark=mbar.close,
+                            trade=pbar.close,
+                            capacity=bar_cap,
+                            rate=on_grid_fe.rate if on_grid_fe is not None else None,
+                            sequence="UNKNOWN" if on_grid_fe is not None else None,
+                            terminal=is_term,
+                        )
+                    )
+                    continue
+
+                if not remaining_fundings:
+                    # Pure intrabar stop touch (no funding collision inside bar).
+                    if self.path.include_intrabar_mark_stress and adverse_mark != mbar.close:
+                        yield self._emit(
+                            self._make_record(
+                                source=f"MARK_EXTREME:{close_ms}:ADVERSE",
+                                time_ms=close_ms,
+                                available_ms=close_ms,
+                                mark=adverse_mark,
+                            )
+                        )
+                    yield self._emit(
+                        self._make_record(
+                            source=f"INTRABAR_STOP:{close_ms}",
+                            time_ms=close_ms,
+                            available_ms=close_ms,
+                            mark=mbar.close,
+                            trade=adverse_trade,
+                            capacity=bar_cap,
+                        )
+                    )
+                    yield self._emit(
+                        self._make_record(
+                            source=f"BAR:{close_ms}",
+                            time_ms=close_ms,
+                            available_ms=close_ms,
+                            mark=mbar.close,
+                            trade=pbar.close,
+                            capacity=rem_cap,
+                            terminal=is_term,
+                        )
+                    )
+                    continue
+
+                # Single funding settlement inside the wick bar: preserve exact original
+                # settlement timestamp, explicit bar-close availability, and two-path ordering.
+                fe = remaining_fundings[0]
+                if fe.time_ms == close_ms:
+                    if self.path.include_intrabar_mark_stress and adverse_mark != mbar.close:
+                        yield self._emit(
+                            self._make_record(
+                                source=f"MARK_EXTREME:{close_ms}:ADVERSE",
+                                time_ms=close_ms,
+                                available_ms=close_ms,
+                                mark=adverse_mark,
+                            )
+                        )
+                    yield self._emit(
+                        self._make_record(
+                            source=f"INTRABAR_STOP:{close_ms}",
+                            time_ms=close_ms,
+                            available_ms=close_ms,
+                            mark=mbar.close,
+                            trade=adverse_trade,
+                            capacity=bar_cap,
+                            rate=fe.rate,
+                            sequence="UNKNOWN",
+                        )
+                    )
+                    yield self._emit(
+                        self._make_record(
+                            source=f"BAR:{close_ms}",
+                            time_ms=close_ms,
+                            available_ms=close_ms,
+                            mark=mbar.close,
+                            trade=pbar.close,
+                            capacity=rem_cap,
+                            terminal=is_term,
+                        )
+                    )
+                    continue
+
+                # Off-grid funding strictly inside (bar_open_ms, close_ms).
+                settle_mark = _latest_closed_mark(self.audit.all_mark_sorted, fe.time_ms)
+                if settle_mark is None:
+                    raise ResearchError(
+                        f"Funding settlement at {fe.time_ms} has no preceding closed mark price"
+                    )
+                if self.path.funding_ordering == "FUNDING_FIRST":
+                    yield self._emit(
+                        self._make_record(
+                            source=f"FUNDING:{fe.time_ms}",
+                            time_ms=fe.time_ms,
+                            available_ms=fe.time_ms,
+                            mark=settle_mark,
+                            rate=fe.rate,
+                        )
+                    )
+                    if self.path.include_intrabar_mark_stress and adverse_mark != mbar.close:
+                        yield self._emit(
+                            self._make_record(
+                                source=f"MARK_EXTREME:{close_ms}:ADVERSE",
+                                time_ms=close_ms,
+                                available_ms=close_ms,
+                                mark=adverse_mark,
+                            )
+                        )
+                    yield self._emit(
+                        self._make_record(
+                            source=f"INTRABAR_STOP:{close_ms}",
+                            time_ms=close_ms,
+                            available_ms=close_ms,
+                            mark=mbar.close,
+                            trade=adverse_trade,
+                            capacity=bar_cap,
+                        )
+                    )
+                else:
+                    # PROTECTIVE_FIRST: stop executes before settlement at exact fe.time_ms
+                    # while keeping information availability explicitly at close_ms.
+                    yield self._emit(
+                        self._make_record(
+                            source=f"INTRABAR_STOP_FUNDING:{fe.time_ms}:{close_ms}",
+                            time_ms=fe.time_ms,
+                            available_ms=close_ms,
+                            mark=settle_mark,
+                            trade=adverse_trade,
+                            capacity=bar_cap,
+                            rate=fe.rate,
+                            sequence="PROTECTIVE_FIRST",
+                        )
+                    )
+                    if self.path.include_intrabar_mark_stress and adverse_mark != mbar.close:
+                        yield self._emit(
+                            self._make_record(
+                                source=f"MARK_EXTREME:{close_ms}:ADVERSE",
+                                time_ms=close_ms,
+                                available_ms=close_ms,
+                                mark=adverse_mark,
+                            )
+                        )
+                yield self._emit(
+                    self._make_record(
+                        source=f"BAR:{close_ms}",
+                        time_ms=close_ms,
+                        available_ms=close_ms,
+                        mark=mbar.close,
+                        trade=pbar.close,
+                        capacity=rem_cap,
+                        terminal=is_term,
+                    )
+                )
+                continue
+
+            # Normal bar without intrabar perp stop touch.
+            on_grid_fe: FundingEvent | None = None
+            for fe in remaining_fundings:
+                if fe.time_ms == close_ms:
+                    on_grid_fe = fe
+                else:
+                    mark_px = _latest_closed_mark(self.audit.all_mark_sorted, fe.time_ms)
+                    if mark_px is None:
+                        raise ResearchError(
+                            f"Funding settlement at {fe.time_ms} has no preceding closed mark price"
+                        )
+                    yield self._emit(
+                        self._make_record(
+                            source=f"FUNDING:{fe.time_ms}",
+                            time_ms=fe.time_ms,
+                            available_ms=fe.time_ms,
+                            mark=mark_px,
+                            rate=fe.rate,
+                        )
+                    )
+
+            # Intrabar adverse mark extremes at bar close_ms (zero fabricated timestamps).
+            if self.path.include_intrabar_mark_stress and exposed_qty != ZERO:
+                extremes: list[tuple[str, Decimal]] = []
+                if self.path.intrabar_mark_order == "LOW_FIRST":
+                    if mbar.low < mbar.close:
+                        extremes.append(("LOW", mbar.low))
+                    if mbar.high > mbar.close:
+                        extremes.append(("HIGH", mbar.high))
+                else:
+                    if mbar.high > mbar.close:
+                        extremes.append(("HIGH", mbar.high))
+                    if mbar.low < mbar.close:
+                        extremes.append(("LOW", mbar.low))
+                for tag, extreme_mark in extremes:
+                    yield self._emit(
+                        self._make_record(
+                            source=f"MARK_EXTREME:{close_ms}:{tag}",
+                            time_ms=close_ms,
+                            available_ms=close_ms,
+                            mark=extreme_mark,
+                        )
+                    )
+
+            yield self._emit(
+                self._make_record(
+                    source=f"BAR:{close_ms}",
+                    time_ms=close_ms,
+                    available_ms=close_ms,
+                    mark=mbar.close,
+                    trade=pbar.close,
+                    capacity=bar_cap,
+                    rate=on_grid_fe.rate if on_grid_fe is not None else None,
+                    sequence="UNKNOWN" if on_grid_fe is not None else None,
+                    terminal=is_term,
+                )
+            )
+
+        # If terminal_ms itself had a mark/perp gap, append a strictly internal sentinel
+        # so lifecycle.replay closes cleanly; evaluate_oi_deleveraging discards this step
+        # immediately and marks the path unsupported without fabricating any flatten.
+        if self.audit.terminal_is_gap and self._last_valid_mark is not None:
+            assert self._last_valid_trade is not None
+            yield self._emit(
+                self._make_record(
+                    source=f"INTERNAL_TERMINAL_SENTINEL:{self.terminal_ms}",
+                    time_ms=self.terminal_ms,
+                    available_ms=self.terminal_ms,
+                    mark=self._last_valid_mark,
+                    trade=self._last_valid_trade,
+                    capacity=ZERO,
+                    terminal=True,
+                )
+            )
+
+
+def _apply_execution_gap_invalidation(
+    *,
+    steps: tuple[Step, ...],
+    audit: _ExecutionClockAudit,
+    terminal_ms: int,
+    intrabar_unsupported_reason: str | None,
+    intrabar_unsupported_ms: int | None,
+) -> tuple[tuple[Step, ...], bool, str | None, int | None, int, int]:
+    """Enforce paired mark/perp integrity across the causal step sequence.
+
+    Returns ``(effective_steps, path_supported, unsupported_reason, unsupported_gap_ms,
+    flat_gap_bars, exposed_gap_bars)``.
+    """
+    # Discard internal terminal sentinel if terminal_ms itself was a gap.
+    clean_steps = tuple(
+        s for s in steps if not s.record.source.startswith("INTERNAL_TERMINAL_SENTINEL:")
+    )
+
+    flat_gaps = 0
+    exposed_gap_ms: int | None = None
+    exposed_reason: str | None = None
+
+    for gap_ms in sorted(audit.execution_gaps):
+        gap_kind = audit.execution_gaps[gap_ms]
+        gap_open_ms = gap_ms - BAR_MS
+        # Find the latest valid step strictly before the missing interval (gap_open_ms, gap_ms].
+        prev_idx = -1
+        for idx, step in enumerate(clean_steps):
+            if step.record.time_ms <= gap_open_ms:
+                prev_idx = idx
+            else:
+                break
+
+        if prev_idx >= 0:
+            prev_state = clean_steps[prev_idx].state
+            is_exposed = prev_state.quantity != ZERO or bool(prev_state.orders)
+        else:
+            is_exposed = False
+
+        if gap_ms == terminal_ms:
+            exposed_gap_ms = gap_ms
+            exposed_reason = (
+                f"TERMINAL_EXPOSED_{gap_kind}" if is_exposed else f"TERMINAL_{gap_kind}"
+            )
+            return (
+                clean_steps[: prev_idx + 1] if prev_idx >= 0 else (),
+                False,
+                exposed_reason,
+                exposed_gap_ms,
+                flat_gaps,
+                1 if is_exposed else 0,
+            )
+
+        if is_exposed:
+            exposed_gap_ms = gap_ms
+            exposed_reason = f"EXPOSED_{gap_kind}"
+            return (
+                clean_steps[: prev_idx + 1],
+                False,
+                exposed_reason,
+                exposed_gap_ms,
+                flat_gaps,
+                1,
+            )
+
+        flat_gaps += 1
+
+    if intrabar_unsupported_reason is not None and intrabar_unsupported_ms is not None:
+        cutoff_ms = intrabar_unsupported_ms - BAR_MS
+        kept = tuple(s for s in clean_steps if s.record.time_ms <= cutoff_ms)
+        return kept, False, intrabar_unsupported_reason, intrabar_unsupported_ms, flat_gaps, 0
+
+    return clean_steps, True, None, None, flat_gaps, 0
+
+
 @exact
 def _reconcile_postings_and_episodes(
     *,
@@ -660,6 +1170,7 @@ def _reconcile_postings_and_episodes(
     submitted_meta: Mapping[str, Mapping[str, object]],
     suppressed_by_parent: Mapping[str, int],
     perp_by_close: Mapping[int, Bar5m],
+    unsupported_reason: str | None = None,
 ) -> tuple[
     Decimal,
     Decimal,
@@ -667,6 +1178,7 @@ def _reconcile_postings_and_episodes(
     Decimal,
     Decimal,
     Decimal,
+    int,
     int,
     int,
     int,
@@ -680,6 +1192,7 @@ def _reconcile_postings_and_episodes(
     forced_liquidations = 0
     funding_coupons = 0
     unsampled_stop_crossings = 0
+    intrabar_stop_triggers = 0
 
     peak_nav = initial_cash
     max_dd = ZERO
@@ -687,7 +1200,11 @@ def _reconcile_postings_and_episodes(
     notional_hours = ZERO
     daily_nav: dict[str, Decimal] = {}
 
-    ep_order = sorted(submitted_meta.keys(), key=lambda eid: int(submitted_meta[eid]["origin_ms"]))
+    last_step_ms = steps[-1].record.time_ms if steps else -1
+    ep_order = sorted(
+        (eid for eid, meta in submitted_meta.items() if int(meta["origin_ms"]) <= last_step_ms),
+        key=lambda eid: int(submitted_meta[eid]["origin_ms"]),
+    )
     ep_idx = 0
     cur_ep: str | None = None
     ep_state: dict[str, dict[str, object]] = {
@@ -702,6 +1219,7 @@ def _reconcile_postings_and_episodes(
             "opened_ms": None,
             "closed_ms": None,
             "rejected": False,
+            "unclosed_unsupported": False,
         }
         for eid in ep_order
     }
@@ -729,12 +1247,18 @@ def _reconcile_postings_and_episodes(
             ep_idx += 1
 
         triggered_this_step = any(p.phase == "PROTECTIVE" for p in step.postings)
-        # Check unsampled intrabar stop crossing on exposed 5m bar closes.
+        if step.record.source.startswith("INTRABAR_STOP") and (
+            triggered_this_step or step.state.triggered
+        ):
+            intrabar_stop_triggers += 1
+
+        # Verify no recovered intrabar stop crossing went unexecuted on a bar close.
         if (
             step.record.source.startswith("BAR:")
             and prev_qty != ZERO
             and prev_stop is not None
             and not triggered_this_step
+            and not step.state.triggered
         ):
             pbar = perp_by_close.get(ts)
             if pbar is not None and (
@@ -829,6 +1353,7 @@ def _reconcile_postings_and_episodes(
             cur_ep is None
             and ep_idx < len(ep_order)
             and int(submitted_meta[ep_order[ep_idx]]["origin_ms"]) == ts
+            and step.record.source.startswith("BAR:")
         ):
             new_ep = ep_order[ep_idx]
             ep_idx += 1
@@ -859,7 +1384,16 @@ def _reconcile_postings_and_episodes(
         prev_mark = step.record.value.mark
         prev_stop = step.state.stop
 
-    # Preserve flat days cleanly across the replay span.
+    # If the replay prefix terminated early due to an unpriceable gap while an episode
+    # was still open or had a live order, mark that episode explicitly unsupported.
+    if cur_ep is not None and unsupported_reason is not None:
+        es = ep_state[cur_ep]
+        suffix = unsupported_reason.removeprefix("EXPOSED_").removeprefix("UNSUPPORTED_")
+        es["exit_status"] = f"UNSUPPORTED_{suffix}"
+        es["unclosed_unsupported"] = True
+        es["closed_ms"] = None
+
+    # Preserve flat days cleanly across the preserved replay span.
     if steps:
         first_day_ms = (steps[0].record.time_ms // DAY) * DAY
         last_day_ms = (steps[-1].record.time_ms // DAY) * DAY
@@ -884,8 +1418,12 @@ def _reconcile_postings_and_episodes(
         meta = submitted_meta[eid]
         es = ep_state[eid]
         planned = Decimal(meta["planned_risk"])  # type: ignore[arg-type]
-        pnl = Decimal(es["cash_flow"])
-        net_r = (pnl / planned) if planned > ZERO else ZERO
+        if bool(es["unclosed_unsupported"]):
+            pnl: Decimal | None = None
+            net_r: Decimal | None = None
+        else:
+            pnl = Decimal(es["cash_flow"])
+            net_r = (pnl / planned) if planned > ZERO else ZERO
         opened_ms = es["opened_ms"]
         closed_ms = es["closed_ms"]
         hold_ms = (
@@ -925,6 +1463,7 @@ def _reconcile_postings_and_episodes(
         margin_hours,
         notional_hours,
         unsampled_stop_crossings,
+        intrabar_stop_triggers,
         forced_liquidations,
         funding_coupons,
         tuple(episodes),
@@ -945,8 +1484,9 @@ def evaluate_oi_deleveraging(
     """Committed evaluation entrypoint for ``R22_OI_CONTRACTION_DISLOCATION_V1`` and controls.
 
     Rebuilds OI availability at ``path.oi_lag_ms``, builds strictly causal 15m
-    states, de-duplicates episodes, replays through accepted S1 ``lifecycle.replay``
-    with fresh policy memory, and verifies exact Decimal cash reconciliation.
+    states, de-duplicates episodes, audits paired mark/perp execution clocks,
+    replays through accepted S1 ``lifecycle.replay`` with lazy intrabar stop
+    routing and fresh policy memory, and verifies exact Decimal cash reconciliation.
     """
     if symbol not in CORE3_SPECS:
         raise ResearchError(f"Unsupported symbol for S2-D evaluation: {symbol!r}")
@@ -985,13 +1525,66 @@ def evaluate_oi_deleveraging(
                 suppressed_by_parent.get(s.parent_episode_id, 0) + 1
             )
 
-    records, funding_times, missing_mark_bars = build_lifecycle_records(
+    audit = _audit_execution_clock(
         tape,
-        asset=asset,
-        path=path,
         start_ms=calendar.active_start_ms,
         terminal_ms=calendar.terminal_bar_ms,
     )
+
+    # Fail closed cleanly if no valid paired bar exists at all inside the active window.
+    valid_closes = [c for c in audit.expected_closes if c not in audit.execution_gaps]
+    if not valid_closes:
+        term_kind = audit.execution_gaps.get(calendar.terminal_bar_ms, "MISSING_MARK_AND_PERP")
+        return EvaluationResult(
+            mechanism_id=MECHANISM_ID,
+            symbol=symbol,
+            policy_kind=policy_kind,
+            path=path,
+            initial_cash=path.initial_cash,
+            final_cash=path.initial_cash,
+            final_nav=path.initial_cash,
+            total_return=None,
+            total_fees=ZERO,
+            total_funding=ZERO,
+            max_drawdown=ZERO,
+            insolvent=False,
+            reconciliation_error=ZERO,
+            decision_slots=len(states),
+            ready_slots=sum(1 for st in states if st.is_ready),
+            distinct_episodes=sum(1 for s in signals if s.disposition == "EMIT"),
+            submitted_episodes=0,
+            filled_episodes=0,
+            partial_episodes=0,
+            unfilled_cancelled_episodes=0,
+            rejected_episodes=0,
+            displaced_occupied_count=0,
+            suppressed_cooldown_count=sum(
+                1 for s in signals if s.disposition == "SUPPRESSED_COOLDOWN"
+            ),
+            declined_count=0,
+            declined_reasons=MappingProxyType({}),
+            net_r_per_origin=None,
+            net_r_per_filled=None,
+            capital_time_margin_hours=ZERO,
+            capital_time_notional_hours=ZERO,
+            unsampled_stop_crossings=0,
+            intrabar_stop_triggers=0,
+            forced_liquidations=0,
+            funding_coupons_seen=0,
+            missing_mark_bars=audit.missing_mark_bars,
+            missing_perp_bars=audit.missing_perp_bars,
+            flat_gap_bars=0,
+            exposed_gap_bars=0,
+            path_supported=False,
+            excluded_from_primary=True,
+            unsupported_reason=f"TERMINAL_{term_kind}",
+            unsupported_gap_ms=calendar.terminal_bar_ms,
+            states=states,
+            signals=signals,
+            episodes=(),
+            daily_nav=MappingProxyType({}),
+            steps=(),
+        )
 
     terms = Terms(
         tick=asset.raw_tick,
@@ -1008,14 +1601,39 @@ def evaluate_oi_deleveraging(
         signals_by_ms=signals_by_ms,
         last_origin_ms=calendar.last_origin_ms,
     )
-    steps = replay(
-        records,
+    record_stream = _CausalRecordStream(
+        tape=tape,
+        audit=audit,
+        asset=asset,
+        path=path,
+        tracker=tracker,
+        terminal_ms=calendar.terminal_bar_ms,
+    )
+    funding_times = tuple(fe.time_ms for fe in audit.funding_events)
+
+    raw_steps = replay(
+        record_stream,
         tracker,
         cash=path.initial_cash,
         terms=terms,
         execution=path.execution,
         funding_times=funding_times,
         scenario=path.funding_ordering,
+    )
+
+    (
+        steps,
+        path_supported,
+        unsupported_reason,
+        unsupported_gap_ms,
+        flat_gap_bars,
+        exposed_gap_bars,
+    ) = _apply_execution_gap_invalidation(
+        steps=raw_steps,
+        audit=audit,
+        terminal_ms=calendar.terminal_bar_ms,
+        intrabar_unsupported_reason=record_stream.unsupported_intrabar_reason,
+        intrabar_unsupported_ms=record_stream.unsupported_intrabar_ms,
     )
 
     perp_by_close = {b.close_ms: b for b in tape.perp_bars}
@@ -1027,6 +1645,7 @@ def evaluate_oi_deleveraging(
         margin_hours,
         notional_hours,
         unsampled_crossings,
+        intrabar_stop_triggers,
         forced_liqs,
         funding_coupons,
         episodes,
@@ -1037,10 +1656,19 @@ def evaluate_oi_deleveraging(
         submitted_meta=tracker.submitted_meta,
         suppressed_by_parent=suppressed_by_parent,
         perp_by_close=perp_by_close,
+        unsupported_reason=unsupported_reason,
     )
 
-    final_state = steps[-1].state
-    total_return = (final_state.nav - path.initial_cash) / path.initial_cash
+    if steps:
+        final_cash = steps[-1].state.cash
+        final_nav = steps[-1].state.nav
+        insolvent = steps[-1].state.insolvent
+    else:
+        final_cash = path.initial_cash
+        final_nav = path.initial_cash
+        insolvent = False
+
+    total_return = (final_nav - path.initial_cash) / path.initial_cash if path_supported else None
     emitted_count = sum(1 for s in signals if s.disposition == "EMIT")
     suppressed_count = sum(1 for s in signals if s.disposition == "SUPPRESSED_COOLDOWN")
     filled_eps = [e for e in episodes if e.filled_qty > ZERO]
@@ -1048,11 +1676,18 @@ def evaluate_oi_deleveraging(
     unfilled_eps = [e for e in episodes if e.exit_status == "UNFILLED_CANCELLED"]
     rejected_eps = [e for e in episodes if e.exit_status == "REJECTED_MARGIN"]
 
-    total_r = sum((e.net_r for e in episodes), ZERO)
-    net_r_origin = (total_r / Decimal(len(episodes))) if episodes else ZERO
-    net_r_filled = (
-        sum((e.net_r for e in filled_eps), ZERO) / Decimal(len(filled_eps)) if filled_eps else ZERO
-    )
+    if path_supported:
+        total_r = sum((e.net_r for e in episodes if e.net_r is not None), ZERO)
+        net_r_origin: Decimal | None = (total_r / Decimal(len(episodes))) if episodes else ZERO
+        net_r_filled: Decimal | None = (
+            sum((e.net_r for e in filled_eps if e.net_r is not None), ZERO)
+            / Decimal(len(filled_eps))
+            if filled_eps
+            else ZERO
+        )
+    else:
+        net_r_origin = None
+        net_r_filled = None
 
     return EvaluationResult(
         mechanism_id=MECHANISM_ID,
@@ -1060,13 +1695,13 @@ def evaluate_oi_deleveraging(
         policy_kind=policy_kind,
         path=path,
         initial_cash=path.initial_cash,
-        final_cash=final_state.cash,
-        final_nav=final_state.nav,
+        final_cash=final_cash,
+        final_nav=final_nav,
         total_return=total_return,
         total_fees=total_fees,
         total_funding=total_funding,
         max_drawdown=max_dd,
-        insolvent=final_state.insolvent,
+        insolvent=insolvent,
         reconciliation_error=recon_err,
         decision_slots=len(states),
         ready_slots=sum(1 for st in states if st.is_ready),
@@ -1085,9 +1720,17 @@ def evaluate_oi_deleveraging(
         capital_time_margin_hours=margin_hours,
         capital_time_notional_hours=notional_hours,
         unsampled_stop_crossings=unsampled_crossings,
+        intrabar_stop_triggers=intrabar_stop_triggers,
         forced_liquidations=forced_liqs,
         funding_coupons_seen=funding_coupons,
-        missing_mark_bars=missing_mark_bars,
+        missing_mark_bars=audit.missing_mark_bars,
+        missing_perp_bars=audit.missing_perp_bars,
+        flat_gap_bars=flat_gap_bars,
+        exposed_gap_bars=exposed_gap_bars,
+        path_supported=path_supported,
+        excluded_from_primary=not path_supported,
+        unsupported_reason=unsupported_reason,
+        unsupported_gap_ms=unsupported_gap_ms,
         states=states,
         signals=signals,
         episodes=episodes,
