@@ -447,3 +447,7 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 ## 2026-12-14 — Scoped Research 2.2 Stage 2 follow-up
 
 - Owner approved A/B R2 remediation in their original threads and at most two additional research packages in that round (D/E). For that batch, use Astra instead of a proposed Sol Worker, with lower effort where appropriate, and keep Neon runs on one account with aligned effort where practical. This is batch routing, not permanent governance. The recorded scope was offline engineering, synthetic tests and bounded non-outcome checks; no outcome-bearing DEV grant, Holdout access, new acquisition, integration or trading permission was issued by that approval.
+
+## 2026-12-14 — Stage 2 integration and one parallel research lane
+
+- Owner authorized two tasks only: isolated A–E integration and DEV preparation, plus one separate BTC aggressive transaction-flow study (S2-F). This does not issue an empirical DEV grant, authorize a protected-branch merge or change registry, Holdout or production status.
