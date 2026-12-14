@@ -15,6 +15,7 @@ from quant_research.r22 import oi_dev as oi
 from quant_research.r22 import s2_integrated as job
 from quant_research.r22 import s2_report as reports
 from quant_research.r22 import s2_sol as sol
+from quant_research.r22.s2_learned_eval import POLICIES, Account
 from quant_research.r22.s2_sources import END, STEP, inspect_clock
 from test_r22_oi_deleveraging import BASE_MS, _build_synthetic_tape
 from test_r22_s2_learned_dev import (
@@ -409,3 +410,100 @@ def test_d_cooldown_across_flat_flush(monkeypatch, prefix):
     assert row == baseline
     control = {**row, "policy": "flat", "net_return": D(0)}
     assert reports.comparison([row, control]) == reports.comparison([baseline, control])
+
+
+def test_b_empty_accounts_encode_decimal_amounts():
+    result = {
+        "calendar": (T, T + 3 * HOUR, T + 6 * HOUR),
+        "scenario": "fixture",
+        "asset": ETH,
+        "missing_r": None,
+        "rows": [],
+        "protective_shortfalls": 0,
+        "accounts": {p: Account().report(T + 3 * HOUR, T + 6 * HOUR) for p in POLICIES},
+    }
+    rows = json.loads(job.canonical(list(reports.learned_reports(result))))
+    assert {r["policy"] for r in rows} == {"cash", "rule", "matched", "learned"}
+    amounts = ("fees", "impact", "funding", "capital_usdt_ms", "peak_risk")
+    for row in rows:
+        assert row["final_nav"] == "10000" and row["net_return"] == row["gross_reference"] == "0"
+        assert row["trade_stats"]["fills"] == 0
+        assert all(row[k] == "0" for k in amounts)
+        assert all(row["trade_stats"][k] == "0" for k in ("net_pnl", "planned_risk", "filled_risk"))
+        raw = result["accounts"][row["policy"]]
+        assert all(isinstance(raw[k], D) for k in ("capital_hours", "notional_hours", "peak_risk"))
+
+
+@pytest.mark.parametrize("prefix", [2015, 2016, 2017])
+def test_d_stopped_parent_flushed_before_later_cooldown(monkeypatch, prefix):
+    tape, cal = _build_synthetic_tape(
+        n_5m_bars=2400,
+        shocks=dict.fromkeys((2308, 2320, 2323), (-0.030, -0.020, -0.002)),
+        post_drift={2313: -0.040},
+    )
+    # Three extra mark records precede the stop on the 2314th five-minute close.
+    cal = replace(cal, active_start_ms=BASE_MS + (2318 - prefix) * STEP)
+    source = oi.life.InMemoryTapeSource({ETH: tape})
+    path = job.D_PATHS[0]
+    oracle = oi.life.evaluate_oi_deleveraging(source, ETH, path, cal)
+    (parent,) = oracle.episodes
+    assert parent.exit_status == "STOPPED"
+    followups = [s.decision_ms for s in oracle.signals if s.parent_episode_id == parent.episode_id]
+    assert len(followups) == 2 and max(followups) < parent.origin_ms + 2 * HOUR
+    (close_index,) = [
+        i
+        for i, step in enumerate(oracle.steps, 1)
+        if step.record.time_ms == parent.closed_ms and step.record.source.startswith("BAR:")
+    ]
+    assert close_index == prefix
+    flushes = []
+    reconcile = oi.life._reconcile_postings_and_episodes
+
+    def capture(**kwargs):
+        steps = kwargs["steps"]
+        flushes.append((len(steps), steps[-1].record.time_ms, dict(kwargs["suppressed_by_parent"])))
+        return reconcile(**kwargs)
+
+    monkeypatch.setattr(oi.life, "_reconcile_postings_and_episodes", capture)
+    result = oi.account(source, ETH, path, oi.POLICIES[0], [], lambda *_: None, cal)
+    size, when, counts = flushes[0]
+    assert size == max(2016, prefix) and parent.closed_ms <= when < min(followups)
+    assert not counts and flushes[-1][2] == {parent.episode_id: 2}
+    assert result["counters"]["SUPPRESSED_COOLDOWN"] == parent.suppressed_children == 2
+    assert result["episodes"] == [parent] and result["nav"] == oracle.final_nav
+
+
+@pytest.mark.parametrize("lane", ["B", "D", "E"])
+@pytest.mark.parametrize(
+    "hold,flat", [(0, 4), (HOUR - 1, 3), (HOUR, 3), (HOUR + 1, 2), (2 * DAY + HOUR, 1)]
+)
+def test_flat_days_half_open_utc(lane, hold, flat):
+    start = 1704067200000
+    opened = start + 23 * HOUR
+    trade = reports.Trade(opened, 1, "fixture", D(10), D(5), D(2), hold, opened)
+
+    def row(name, **kwargs):
+        return reports.summary(
+            name,
+            ETH,
+            "fixture",
+            [],
+            start,
+            start + 4 * DAY,
+            D(10010),
+            {},
+            [trade],
+            D(0),
+            D(1),
+            D(0),
+            D(0),
+            D(0),
+            {},
+            **kwargs,
+        )
+
+    actual = row(lane)
+    legacy = row(lane, flat_days=4 - ((opened + hold) // DAY - opened // DAY + 1))
+    assert actual == {**legacy, "flat_days": flat}
+    assert reports.comparison([actual]) == reports.comparison([legacy])
+    assert row("A", flat_days=0)["flat_days"] == 0

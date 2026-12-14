@@ -132,11 +132,11 @@ class Account:
             nonfills=len(trades) - fills,
             worst_fill_r=min((o["r"] for o in trades if o["coins"]), default=None),
             partials=sum(0 < o["coins"] < o["requested"] for o in trades),
-            peak_risk=max((o["peak"] for o in trades), default=0),
+            peak_risk=max((o["peak"] for o in trades), default=ZERO),
             r_per_order=total / len(trades) if trades else None,
             r_per_fill=total / fills if fills else None,
             **{
-                k: sum(o[k] for o in trades)
+                k: sum((o[k] for o in trades), ZERO)
                 for k in ("capital_hours", "notional_hours", "fees", "impact", "funding")
             },
         )

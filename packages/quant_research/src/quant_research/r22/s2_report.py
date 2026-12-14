@@ -80,7 +80,8 @@ def summary(
     active = set()
     for t in trades:
         groups[year(t.origin), t.side, t.regime].append(t)
-        active.update(range(t.opened // DAY, (t.opened + t.hold_ms) // DAY + 1))
+        if t.hold_ms > 0:
+            active.update(range(t.opened // DAY, (t.opened + t.hold_ms - 1) // DAY + 1))
     days = D(end - start) / DAY
     growth = nav / CAPITAL - 1 if nav is not None else None
     annualized = (
