@@ -224,3 +224,58 @@ def test_synthetic_calendar_and_cutoff(tmp_path, monkeypatch):
     files["spot"] = []
     with pytest.raises(RuntimeError):
         list(dev.calendar(files))
+
+
+@pytest.mark.parametrize("offset", [0, 12345])
+def test_funding_calendar_boundaries(monkeypatch, offset):
+    from quant_research.r22 import s2_sol_dev as dev
+
+    grid = dev.BEGIN
+    assert grid == 1704067200000 and cadence([(grid, grid, 8)]) == ([[grid, 8]], 0)
+    begin = grid + offset
+    end = grid + 18 * STEP
+    monkeypatch.setattr(dev, "BEGIN", begin)
+    monkeypatch.setattr(dev, "END", end)
+    files = {k: k for k in ("funding", "perp", "spot", "mark")}
+    times = [begin - 1, begin, begin + 1, grid + 15 * STEP, end - 1, end, end + 1]
+
+    def source(key, cols):
+        if key == "funding":
+            for t in times:
+                yield {"funding_time_ms": t, "funding_rate": "0.001"}
+            return
+        for i, (bar, _) in enumerate(fixture(), 1):
+            p = getattr(bar, key)
+            t = grid + i * STEP
+            yield {
+                "close_ms": t,
+                "available_ms": t,
+                "low": p.low,
+                "high": p.high,
+                "close": p.close,
+                "volume": bar.volume,
+            }
+
+    monkeypatch.setattr(dev, "source", source)
+    bars = list(dev.calendar(files))
+    assert [b.coupon for b, _ in bars if b.coupon] == [
+        (begin + 1, D(".001")),
+        (grid + 15 * STEP, D(".001")),
+    ]
+    assert bars[-1][1] and bars[-1][0].end == end - STEP
+    clean = [
+        (replace(b, end=t, available=t, coupon=(t, D(".001")) if i == 15 else None), last)
+        for i, (b, last) in enumerate(fixture(), 1)
+        for t in [grid + i * STEP]
+    ]
+    # The first coupon settles while flat and cannot affect the account.
+    for path in PATHS:
+        assert vars(run(bars, FADE, path)) == vars(run(clean, FADE, path))
+
+    # END-1 is eligible when it is itself a completed close before the cutoff.
+    monkeypatch.setattr(dev, "END", end - STEP + 1)
+    times[:] = [dev.END - 1, dev.END, dev.END + 1]
+    assert list(dev.calendar(files))[-1] == (
+        replace(bars[-1][0], coupon=(dev.END - 1, D(".001"))),
+        True,
+    )

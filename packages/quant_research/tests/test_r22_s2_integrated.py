@@ -362,3 +362,50 @@ def test_b_protection_shortfall(make_catalog):  # noqa: F811
     trade = execute(state, 1, replace(tape, rows=rows))
     assert trade.intraminute_stop_triggered
     assert trade.protective_capacity_shortfall == trade.coins > 0
+
+
+@pytest.mark.parametrize("prefix", [2015, 2016, 2017])
+def test_d_cooldown_across_flat_flush(monkeypatch, prefix):
+    tape, cal = _build_synthetic_tape(
+        n_5m_bars=2400,
+        shocks={
+            **dict.fromkeys((2311, 2314, 2317), (-0.030, -0.020, -0.002)),
+            2353: (-0.03, -0.02, -0.003),
+        },
+    )
+    cal = replace(cal, active_start_ms=BASE_MS + (2316 + 1 - prefix) * STEP)
+    source = oi.life.InMemoryTapeSource({ETH: tape})
+    path, policy = job.D_PATHS[0], oi.POLICIES[0]
+    oracle = oi.life.evaluate_oi_deleveraging(source, ETH, path, cal)
+    steps, origins, flushes = [], [], []
+    reconcile = oi.life._reconcile_postings_and_episodes
+
+    def capture(**kwargs):
+        steps.extend(kwargs["steps"])
+        flushes.append(len(steps))
+        return reconcile(**kwargs)
+
+    monkeypatch.setattr(oi.life, "_reconcile_postings_and_episodes", capture)
+    result = oi.account(source, ETH, path, policy, [], lambda _, s: origins.append(s), cal)
+    assert steps == list(oracle.steps)
+    assert origins == [s for s in oracle.signals if s.disposition == "EMIT"]
+    followups = [s.decision_ms for s in oracle.signals if s.parent_episode_id]
+    assert [
+        i
+        for i, step in enumerate(steps, 1)
+        if step.record.source.startswith("BAR:") and step.record.time_ms in followups
+    ] == [prefix, prefix + 3]
+    assert flushes[0] == 2016
+    assert result["counters"]["SUPPRESSED_COOLDOWN"] == 2
+    assert result["episodes"] == list(oracle.episodes)
+    assert result["episodes"][0].suppressed_children == 2
+    assert result["nav"] == oracle.final_nav and oracle.total_fees > 0
+    assert result["declines"] == oracle.declined_reasons
+    row = reports.oi_report(ETH, policy, path, result, cal)
+    without_counts = dict(
+        result, episodes=[replace(e, suppressed_children=0) for e in oracle.episodes]
+    )
+    baseline = reports.oi_report(ETH, policy, path, without_counts, cal)
+    assert row == baseline
+    control = {**row, "policy": "flat", "net_return": D(0)}
+    assert reports.comparison([row, control]) == reports.comparison([baseline, control])

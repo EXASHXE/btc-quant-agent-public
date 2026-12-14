@@ -19,25 +19,32 @@ def source(paths, cols):
         require("period=2021-12" <= path.parent.name < "period=2026-05")
         if path.parent.name >= "period=2024-01":
             yield from pq.read_table(
-                path, columns=cols, partitioning=None, filters=[(cols[0], "<", END)]
+                path,
+                columns=cols,
+                partitioning=None,
+                filters=[(cols[0], ">", BEGIN), (cols[0], "<", END)],
             ).to_pylist()
 
 
 def calendar(files):
     cols = ["close_ms", "available_ms", "low", "high", "close"]
-    funding = source(files["funding"], ["funding_time_ms", "funding_rate"])
+    # The account starts flat. Each completed UTC bar settles (open, close].
+    terminal = (END - 1) // STEP * STEP
+    funding = (
+        row
+        for row in source(files["funding"], ["funding_time_ms", "funding_rate"])
+        if BEGIN < row["funding_time_ms"] <= terminal
+    )
     coupon = next(funding, None)
     streams = [
         source(files[k], cols + (["volume"] if k == "perp" else []))
         for k in ("perp", "spot", "mark")
     ]
-    for t in range(BEGIN + STEP, END, STEP):
+    for t in range((BEGIN // STEP + 1) * STEP, END, STEP):
         rows = [next(stream) for stream in streams]
         require(all(row["close_ms"] == t for row in rows))
         marks = [Price(*(D(str(row[k])) for k in ("low", "high", "close"))) for row in rows]
         event = None
-        if coupon and coupon["funding_time_ms"] == BEGIN:
-            coupon = next(funding, None)
         if coupon and coupon["funding_time_ms"] <= t:
             event = (coupon["funding_time_ms"], D(str(coupon["funding_rate"])))
             coupon = next(funding, None)
@@ -50,9 +57,9 @@ def calendar(files):
                 coupon=event,
                 source=f"DATA03:{PIN}:SOLUSDT:5m:{t}",
             ),
-            t == END - STEP,
+            t == terminal,
         )
-    require(not coupon or coupon["funding_time_ms"] > END - STEP)
+    require(coupon is None)
 
 
 def study(bars):

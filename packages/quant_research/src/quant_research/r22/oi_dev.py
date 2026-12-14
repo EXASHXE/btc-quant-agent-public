@@ -234,6 +234,11 @@ def account(source, symbol, path, policy, clocks, emit, calendar=DEV_CALENDAR, b
     except life.UnsupportedInterval as exc:
         gap = (exc.when, exc.reason)
     flush(gap[1] if gap else None)
+    # A flat flush can precede the same bar’s signal and later cooldown follow-ups.
+    for i, episode in enumerate(episodes):
+        count = suppressed[episode.episode_id]
+        if episode.suppressed_children != count:
+            episodes[i] = replace(episode, suppressed_children=count)
     for item in tracker.displaced_occupied:
         emit("displaced", item)
     return {
