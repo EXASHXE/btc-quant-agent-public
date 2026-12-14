@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
-from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -12,16 +12,18 @@ from quant_research.ml_data.contracts import FRAME_MS
 from quant_research.r22.lifecycle import Terms
 from quant_research.r22.market import DEV_CUTOFF_MS, DEV_START_MS, project_memory_stream
 from quant_research.r22.replay_adapter import (
+    ADVERSE_PROXY_COST,
     BASE_PROXY_COST,
     build_bar_replay_bundle,
     evaluate_replay,
     preslice_memory_frame,
 )
 from quant_research.r22.s2_bar_studies import (
+    ALLOWED_ACTIVATION_LATENCIES_MS,
     BTC_RETEST_STUDY_SPEC,
     ETH_RECOVERY_STUDY_SPEC,
+    STUDY_VARIANT_CATALOG,
     BtcRetestConfig,
-    DevGrantContract,
     EthRecoveryConfig,
     _main,
     _make_ohlc_row,
@@ -30,6 +32,7 @@ from quant_research.r22.s2_bar_studies import (
     load_dev_study_bundle,
     make_btc_retest_policy,
     make_eth_recovery_policy,
+    parse_dev_grant_json,
     run_btc_retest_suite,
     run_dev_granted_study,
     run_eth_recovery_suite,
@@ -186,7 +189,13 @@ def test_btc_price_discovery_retest_missed_entry_no_maker_claim_and_funding_coll
     for sc in suite.scenarios:
         assert sc.candidate.account.accounting_conservation_error == ZERO
         assert sc.control.account.accounting_conservation_error == ZERO
-        assert sc.passive_buy_hold_return is not None and sc.passive_buy_hold_return > ZERO
+        assert sc.passive_buy_hold_account is not None
+        assert sc.passive_buy_hold_account.accounting_conservation_error == ZERO
+        assert sc.passive_buy_hold_account.fee_cost > ZERO
+        assert (
+            sc.passive_price_only_reference_return is not None
+            and sc.passive_price_only_reference_return > ZERO
+        )
 
     # Explicit missed runaway breakout (Episode 2) + invalidated false breakout (Episode 3)
     # + filled retest (Episode 1) with zero maker-fill claim (full taker fee + spread + slippage paid!).
@@ -433,18 +442,37 @@ def test_prefix_invariance_zero_lookahead_for_both_studies():
     ]
 
 
+def _valid_grant_dict(candidate_id: str = "R22_ETH_SPOT_ACCEPT_RECOVERY_V1") -> dict:
+    variant = STUDY_VARIANT_CATALOG[candidate_id]
+    return {
+        "grant_id": f"GRANT-TEST-{candidate_id}",
+        "run_id": f"RUN-TEST-{candidate_id}-001",
+        "study_id": variant.study_id,
+        "candidate_id": variant.candidate_id,
+        "control_id": variant.control_id,
+        "instrument": variant.instrument,
+        "frame": "5m",
+        "eval_start_ms": DEV_START_MS + 30 * DAY,
+        "eval_end_ms": DEV_START_MS + 60 * DAY,
+        "leading_bars": 288,
+        "data03_manifest_path": "/nonexistent/manifest.json",
+        "expected_data03_manifest_sha256": "9" * 64,
+        "activation_latency_ms_list": [1_000, 300_000],
+        "cost_scenario_names": ["BASE_PROXY", "ADVERSE_PROXY"],
+        "funding_scenarios": ["PROTECTIVE_FIRST", "FUNDING_FIRST"],
+        "bar_execution_mode": "NEXT_OPEN_OR_CLOSE",
+        "capacity_budget_mode": "SHARED_CONSERVATIVE_BAR_BUDGET",
+        "intrabar_probe_order": "LOW_THEN_HIGH",
+        "eth_exit_variant": variant.eth_exit_variant,
+        "dev_trial_count_increment": 1,
+        "initial_cash": "10000",
+        "term_basis": "PROXY_ASSUMPTION",
+        "cutoff_ms": DEV_CUTOFF_MS,
+    }
+
+
 def test_dev_grant_lock_prevents_unapproved_dev_reads_and_holdout():
-    grant = DevGrantContract(
-        grant_id="GRANT-EXAMPLE-ONLY",
-        study_id=ETH_RECOVERY_STUDY_SPEC.study_id,
-        instrument="ETHUSDT",
-        frame="5m",
-        eval_start_ms=DEV_START_MS + 30 * DAY,
-        eval_end_ms=DEV_START_MS + 60 * DAY,
-        leading_bars=144,
-        data03_manifest_path=Path("/nonexistent/manifest.json"),
-        expected_data03_manifest_sha256="0" * 64,
-    )
+    grant = parse_dev_grant_json(_valid_grant_dict())
     # Default allow_dev_outcome_run=False MUST fail closed before touching any file!
     with pytest.raises(ResearchError, match="Outcome-bearing DEV execution is locked"):
         load_dev_study_bundle(
@@ -453,27 +481,288 @@ def test_dev_grant_lock_prevents_unapproved_dev_reads_and_holdout():
     with pytest.raises(ResearchError, match="Outcome-bearing DEV execution is locked"):
         run_dev_granted_study(grant)
 
-    # Empty grant_id fails closed even if allow_dev_outcome_run=True!
-    empty_grant = replace(grant, grant_id="   ")
-    with pytest.raises(ResearchError, match="Outcome-bearing DEV execution is locked"):
-        load_dev_study_bundle(
-            empty_grant,
-            terms=Terms(D("0.01"), D("0.001"), D("0.10"), D("0.05"), 1_000, 3_000),
-            allow_dev_outcome_run=True,
-        )
+    # Empty grant_id or run_id fails closed at contract construction!
+    bad_empty = _valid_grant_dict()
+    bad_empty["grant_id"] = "   "
+    with pytest.raises(ResearchError, match="grant_id"):
+        parse_dev_grant_json(bad_empty)
 
-    # Post-cutoff Holdout window fails closed BEFORE touching manifest file!
-    holdout_grant = replace(grant, eval_end_ms=DEV_CUTOFF_MS + HOUR)
+    bad_run = _valid_grant_dict()
+    bad_run["run_id"] = ""
+    with pytest.raises(ResearchError, match="run_id"):
+        parse_dev_grant_json(bad_run)
+
+    # Post-cutoff Holdout window fails closed at contract construction BEFORE any read!
+    bad_holdout = _valid_grant_dict()
+    bad_holdout["eval_end_ms"] = DEV_CUTOFF_MS + HOUR
     with pytest.raises(LookaheadError, match="cutoff"):
-        load_dev_study_bundle(
-            holdout_grant,
-            terms=Terms(D("0.01"), D("0.001"), D("0.10"), D("0.05"), 1_000, 3_000),
-            allow_dev_outcome_run=True,
-        )
+        parse_dev_grant_json(bad_holdout)
 
     # CLI refuses --mode dev without explicit grant & confirmation flag.
     with pytest.raises(SystemExit, match="DEV mode requires"):
         _main(["--mode", "dev"])
+
+
+def test_p1_02_grant_contract_strict_binding_and_cli_validation(tmp_path, capsys):
+    # All 3 registered variants validate cleanly via CLI --mode validate-grant with zero data reads!
+    digests = set()
+    for cid in (
+        "R22_ETH_SPOT_ACCEPT_RECOVERY_V1",
+        "R22_ETH_SPOT_ACCEPT_LOSS_EXIT_V1",
+        "R22_BTC_SPOT_RETEST_WAIT_V1",
+    ):
+        payload = _valid_grant_dict(cid)
+        fp = tmp_path / f"{cid}.json"
+        fp.write_text(json.dumps(payload), encoding="utf-8")
+        rc = _main(["--mode", "validate-grant", "--grant-json", str(fp)])
+        assert rc == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["status"] == "GRANT_CONTRACT_VALID"
+        binding = out["binding"]
+        assert binding["candidate_id"] == cid
+        assert binding["total_paired_scenarios"] == 8  # 2 latencies x 2 costs x 2 funding
+        assert binding["dev_trial_count_increment"] == 1
+        digests.add(binding["config_digest"])
+    # All 3 variants have distinct config digests (zero ambiguity between variants).
+    assert len(digests) == 3
+
+    # Reject mismatched study/instrument/frame/exit-variant/control/latency/cost/funding/keys!
+    cases = [
+        ({"instrument": "BTCUSDT"}, "instrument"),
+        ({"study_id": BTC_RETEST_STUDY_SPEC.study_id}, "study_id"),
+        ({"frame": "1m"}, "Unsupported frame"),
+        ({"eth_exit_variant": "SPOT_ACCEPTANCE_LOSS_EXIT"}, "contradicts candidate"),
+        ({"control_id": "WRONG_CTRL"}, "control_id"),
+        ({"activation_latency_ms_list": [5_000]}, "Unsupported activation latency"),
+        ({"cost_scenario_names": ["BASE_PROXY"]}, "compulsory cost scenarios"),
+        ({"funding_scenarios": ["PROTECTIVE_FIRST"]}, "compulsory funding paths"),
+        ({"dev_trial_count_increment": 2}, "dev_trial_count_increment"),
+        ({"leading_bars": 12}, "leading_bars"),
+        ({"unknown_extra_field": True}, "unknown fields"),
+    ]
+    for patch, pattern in cases:
+        mut = _valid_grant_dict("R22_ETH_SPOT_ACCEPT_RECOVERY_V1")
+        mut.update(patch)
+        with pytest.raises(ResearchError, match=pattern):
+            parse_dev_grant_json(mut)
+
+    # Missing required field fails closed (zero silent fallback).
+    missing = _valid_grant_dict("R22_BTC_SPOT_RETEST_WAIT_V1")
+    del missing["activation_latency_ms_list"]
+    with pytest.raises(ResearchError, match="missing required fields"):
+        parse_dev_grant_json(missing)
+
+    # Non-None eth_exit_variant on BTC fails closed.
+    bad_btc = _valid_grant_dict("R22_BTC_SPOT_RETEST_WAIT_V1")
+    bad_btc["eth_exit_variant"] = "FIXED_TARGET_EXPIRY"
+    with pytest.raises(ResearchError, match="contradicts candidate"):
+        parse_dev_grant_json(bad_btc)
+
+
+def test_p1_02_eth_exit_variant_and_300s_activation_latency_actually_execute():
+    # Prove R22_ETH_SPOT_ACCEPT_LOSS_EXIT_V1 exits early when spot drops back below anchor,
+    # and prove activation_latencies_ms=(1_000, 300_000) executes all 8 paired scenarios!
+    base_ms = DEV_START_MS + 45 * DAY
+    terms = Terms(D("0.01"), D("0.001"), D("0.10"), D("0.05"), 1_000, 3_000)
+    perp_rows, mark_rows, spot_rows = [], [], []
+
+    def add(i: int, po: float, ph: float, pl: float, pc: float, sc: float | None = None) -> None:
+        om = base_ms + i * W5
+        perp_rows.append(_make_ohlc_row(om, W5, po, ph, pl, pc, vol=500.0))
+        mark_rows.append(
+            _make_ohlc_row(
+                om,
+                W5,
+                po + 0.0005,
+                ph + 0.0005,
+                pl + 0.0005,
+                pc + 0.0005,
+                vol=500.0,
+                preserve_exact=True,
+            )
+        )
+        spot_c = pc if sc is None else sc
+        spot_rows.append(
+            _make_ohlc_row(om, W5, po, max(ph, spot_c), min(pl, spot_c), spot_c, vol=500.0)
+        )
+
+    px = 2000.0
+    for i in range(8):
+        add(i, px, px + 12, px - 2, px + 10)
+        px += 10.0  # ends at 2080
+    eval_start = base_ms + 8 * W5
+    add(8, 2080, 2082, 2066, 2068)
+    add(9, 2068, 2070, 2054, 2056)  # pullback block: spot_anchor = 2082, stop ~2048
+    add(10, 2056, 2090, 2056, 2086)
+    add(11, 2086, 2094, 2084, 2090)  # both enter at bar 12 open (1s) or bar 12 close (300s)!
+    # Bars 12..13: perp holds 2085 (above stop), while SPOT loses 2082 anchor for 2 bars!
+    add(12, 2090, 2092, 2082, 2085, sc=2074)
+    add(13, 2085, 2087, 2080, 2084, sc=2072)  # LOSS_EXIT submits exit here!
+    # Bars 14..16: perp drops to 2060 (still above stop ~2048) -> FIXED holds to terminal 2060 while LOSS_EXIT exited at 2084!
+    add(14, 2084, 2085, 2068, 2070, sc=2066)
+    add(15, 2070, 2072, 2058, 2060, sc=2058)
+    add(16, 2060, 2062, 2058, 2060, sc=2058)
+
+    end_ms = base_ms + 18 * W5
+    ps = project_memory_stream(
+        pd.DataFrame(perp_rows),
+        instrument="ETHUSDT",
+        dataset="klines",
+        frame="5m",
+        start_ms=base_ms,
+        end_ms=end_ms,
+    )
+    ms = project_memory_stream(
+        pd.DataFrame(mark_rows),
+        instrument="ETHUSDT",
+        dataset="mark_klines",
+        frame="5m",
+        start_ms=base_ms,
+        end_ms=end_ms,
+    )
+    ss = project_memory_stream(
+        pd.DataFrame(spot_rows),
+        instrument="ETHUSDT",
+        dataset="klines",
+        frame="5m",
+        market_type="spot",
+        start_ms=base_ms,
+        end_ms=end_ms,
+    )
+    bundle = build_bar_replay_bundle(
+        perp_stream=ps,
+        mark_stream=ms,
+        spot_stream=ss,
+        eval_start_ms=eval_start,
+        eval_end_ms=end_ms,
+        terms=terms,
+    )
+    cfg_fixed = EthRecoveryConfig(
+        require_spot_acceptance=True,
+        macro_bars=4,
+        macro_lookback=2,
+        trend_min_return=D("0.01"),
+        pullback_bars=2,
+        atr_blocks=2,
+        accept_bars=2,
+        setup_expiry_bars=4,
+        spot_vol_lookback=4,
+        spot_vol_ratio_min=D("0.5"),
+        stop_buffer_atr=D("0.3"),
+        target_r=D("2.0"),
+        max_hold_bars=20,
+        exit_on_spot_acceptance_loss=False,
+    )
+    cfg_loss = replace(cfg_fixed, exit_on_spot_acceptance_loss=True, spot_loss_bars=2)
+
+    s_fixed = run_eth_recovery_suite(
+        bundle,
+        terms=terms,
+        candidate_id="R22_ETH_SPOT_ACCEPT_RECOVERY_V1",
+        candidate_config=cfg_fixed,
+        cost_specs=(BASE_PROXY_COST, ADVERSE_PROXY_COST),
+        scenarios=("PROTECTIVE_FIRST", "FUNDING_FIRST"),
+        activation_latencies_ms=ALLOWED_ACTIVATION_LATENCIES_MS,
+    )
+    s_loss = run_eth_recovery_suite(
+        bundle,
+        terms=terms,
+        candidate_id="R22_ETH_SPOT_ACCEPT_LOSS_EXIT_V1",
+        candidate_config=cfg_loss,
+        cost_specs=(BASE_PROXY_COST, ADVERSE_PROXY_COST),
+        scenarios=("PROTECTIVE_FIRST", "FUNDING_FIRST"),
+        activation_latencies_ms=ALLOWED_ACTIVATION_LATENCIES_MS,
+    )
+    assert len(s_fixed.scenarios) == 8 and len(s_loss.scenarios) == 8
+    # Early spot-loss exit avoids the drop from 2084 to 2060 -> strictly higher NAV than fixed variant!
+    assert (
+        s_loss.scenarios[0].candidate.account.final_nav
+        > s_fixed.scenarios[0].candidate.account.final_nav
+    )
+    assert s_loss.scenarios[0].candidate.account.terminal_flattened is False
+    assert s_fixed.scenarios[0].candidate.account.terminal_flattened is True
+    # 300s activation latency is recorded distinctly and shifts entry from bar 12 open (2090) to bar 12 close (2085)!
+    lat_1s = [sc for sc in s_fixed.scenarios if sc.candidate.account.latency_activation_ms == 1_000]
+    lat_300s = [
+        sc for sc in s_fixed.scenarios if sc.candidate.account.latency_activation_ms == 300_000
+    ]
+    assert len(lat_1s) == 4 and len(lat_300s) == 4
+    assert lat_1s[0].candidate.account.final_nav != lat_300s[0].candidate.account.final_nav
+
+
+def test_adv_01_bounded_synthetic_stress_2000_bars_lean_memory():
+    # Bounded 2,000-bar (~7-day 5m) stress test verifying lean execution, retain_steps=False,
+    # exact Decimal conservation, and exact per-bar capacity conservation.
+    base_ms = DEV_START_MS + 90 * DAY
+    n_bars = 2_000
+    end_ms = base_ms + (n_bars + 1) * W5
+    open_ms = [base_ms + i * W5 for i in range(n_bars)]
+    close_ms = [t + W5 for t in open_ms]
+    # Gentle oscillating trend with non-grid mark decimals
+    opens = [round(2000.0 + (i % 120) * 0.5, 2) for i in range(n_bars)]
+    closes = [round(o + (0.40 if i % 3 else -0.30), 2) for i, o in enumerate(opens)]
+    highs = [round(max(o, c) + 1.10, 2) for o, c in zip(opens, closes, strict=True)]
+    lows = [round(min(o, c) - 1.10, 2) for o, c in zip(opens, closes, strict=True)]
+    vols = [250.0] * n_bars
+    qvols = [round(v * c, 2) for v, c in zip(vols, closes, strict=True)]
+
+    p_df = pd.DataFrame(
+        {
+            "open_ms": open_ms,
+            "close_ms": close_ms,
+            "available_ms": close_ms,
+            "open": opens,
+            "high": highs,
+            "low": lows,
+            "close": closes,
+            "volume": vols,
+            "quote_volume": qvols,
+        }
+    )
+    m_df = p_df.copy()
+    m_df["close"] = [c + 0.0007319 for c in closes]
+    ps = project_memory_stream(
+        p_df, instrument="ETHUSDT", dataset="klines", frame="5m", start_ms=base_ms, end_ms=end_ms
+    )
+    ms = project_memory_stream(
+        m_df,
+        instrument="ETHUSDT",
+        dataset="mark_klines",
+        frame="5m",
+        start_ms=base_ms,
+        end_ms=end_ms,
+    )
+    ss = project_memory_stream(
+        p_df,
+        instrument="ETHUSDT",
+        dataset="klines",
+        frame="5m",
+        market_type="spot",
+        start_ms=base_ms,
+        end_ms=end_ms,
+    )
+    terms = Terms(D("0.01"), D("0.001"), D("0.10"), D("0.05"), 1_000, 3_000)
+    bundle = build_bar_replay_bundle(
+        perp_stream=ps,
+        mark_stream=ms,
+        spot_stream=ss,
+        eval_start_ms=base_ms + 200 * W5,
+        eval_end_ms=end_ms,
+        terms=terms,
+    )
+    suite = run_eth_recovery_suite(
+        bundle,
+        terms=terms,
+        cost_specs=(BASE_PROXY_COST,),
+        scenarios=("PROTECTIVE_FIRST",),
+        retain_steps=False,
+    )
+    rep = suite.scenarios[0]
+    assert rep.candidate.steps == () and rep.control.steps == ()
+    assert rep.candidate.account.accounting_conservation_error == ZERO
+    assert rep.candidate.account.capacity_audit.capacity_overdraw_violations == 0
+    assert rep.control.account.accounting_conservation_error == ZERO
+    assert rep.control.account.capacity_audit.capacity_overdraw_violations == 0
 
 
 def test_cli_synthetic_smoke_runs_cleanly(capsys):
@@ -488,3 +777,6 @@ def test_cli_synthetic_smoke_runs_cleanly(capsys):
         ETH_RECOVERY_STUDY_SPEC.study_id,
         BTC_RETEST_STUDY_SPEC.study_id,
     }
+    # Both synthetic suites execute all 8 paired scenarios (2 latencies x 2 costs x 2 funding).
+    for rep in summary["studies"].values():
+        assert len(rep["scenarios"]) == 8

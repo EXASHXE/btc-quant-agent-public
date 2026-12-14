@@ -1,16 +1,24 @@
 """Reusable causal bridge from R22 MarketRecord/ProjectedStream to lifecycle.replay.
 
 This module connects S1-B market projections (``r22.market``) to the S1-A single-instrument
-lifecycle kernel (``r22.lifecycle``) without modifying ``market.py`` or WP1 ``v2/`` code
-and without introducing any exchange gateway or production runtime dependency.
+lifecycle kernel (``r22.lifecycle``) without modifying ``market.py``, ``lifecycle.py``, or
+WP1 ``v2/`` code and without introducing any exchange gateway or production runtime
+dependency.
 
 Key invariants enforced:
+  - Separate exact raw/mark-price Decimal preservation from order/trade tick validation
+    (P1-01): mark and spot observations are NEVER rounded or forced onto the order tick
+    grid; effective-dated order filters apply ONLY when generating/sizing orders.
   - Unique globally deterministic ``Record.source`` IDs across all sub-bar probes,
     funding settlements, bar closes, and lagged decision records.
   - Certified DEV data quality (``CERTIFIED_DEV`` / ``CERTIFIED_DEV_SCENARIO``) is
     never mislabeled ``SYNTHETIC``.
   - Explicit DATA-03 open-window vs DATA-04 availability-window leading-history
     alignment (S1-B advisory B1) and in-memory pre-slicing (advisory B2).
+  - Single-use non-anticipative shared per-bar liquidity budget (P1-03): bar volume
+    capacity is consumed once across entry, exit, protective, off-grid funding collision,
+    and close events within each bar, audited post-replay for exact conservation.
+  - Explicit intrabar probe ordering declaration (``LOW_THEN_HIGH`` / ``HIGH_THEN_LOW``).
   - Gap preservation: spot halts are masked without forward-fill; missing marks are
     never substituted with traded closes and any exposure crossing a mark gap is
     explicitly flagged as unresolved.
@@ -21,14 +29,15 @@ Key invariants enforced:
   - Decomposed execution costs (fee, spread proxy, slippage, forced gap, funding)
     with zero double-counting and exact Decimal conservation parity with S1.
   - Dual-view evaluation: conditional/common-state opportunity comparison AND
-    complete independent account comparator reporting.
+    complete independent account comparator reporting (including consistently costed
+    executable 1x passive buy-and-hold account vs explicitly labeled price-only ratio).
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from decimal import ROUND_DOWN, Decimal
 from types import MappingProxyType
 from typing import Any, Literal
@@ -55,6 +64,8 @@ from .lifecycle import (
 from .market import (
     DEV_CUTOFF_MS,
     DEV_START_MS,
+    EffectiveInstrumentFilter,
+    InstrumentFilterSchedule,
     MarketRecord,
     ProjectedStream,
     TermBasis,
@@ -65,8 +76,12 @@ from .market import (
 
 BPS_SCALE = D("10000")
 DEFAULT_CAPACITY_FRACTION = D("0.10")
+BTC_TICK_TRANSITION_MS = 1_651_363_200_000  # 2022-05-01T00:00:00Z (S1-B observed 0.01->0.10 proxy)
+
 BarExecutionMode = Literal["NEXT_OPEN_OR_CLOSE", "CLOSE_ONLY"]
 ReferenceBasis = Literal["BAR_PRICE", "QUOTE_ASK_BID"]
+CapacityBudgetMode = Literal["SHARED_CONSERVATIVE_BAR_BUDGET"]
+IntrabarProbeOrder = Literal["LOW_THEN_HIGH", "HIGH_THEN_LOW"]
 OpportunityDisposition = Literal[
     "FILLED",
     "MISSED_NO_RETEST",
@@ -80,7 +95,77 @@ OpportunityDisposition = Literal[
 ]
 
 
-@dataclass(frozen=True)
+# Effective-dated PROXY_ASSUMPTION order filter schedules reflecting S1-B observed precision.
+# Order generation uses these schedules (tick, lot, min_qty, min_notional); raw mark/spot
+# observations are NEVER rounded to order tick.
+DEFAULT_R22_ORDER_FILTER_SCHEDULES: Mapping[str, InstrumentFilterSchedule] = MappingProxyType(
+    {
+        "BTCUSDT": InstrumentFilterSchedule(
+            "BTCUSDT",
+            (
+                EffectiveInstrumentFilter(
+                    instrument="BTCUSDT",
+                    effective_from_ms=DEV_START_MS,
+                    effective_to_ms=BTC_TICK_TRANSITION_MS,
+                    tick_size=D("0.01"),
+                    lot_step=D("0.001"),
+                    min_qty=D("0.001"),
+                    min_notional=D("50"),
+                    maker_fee_bps=D("2.0"),
+                    taker_fee_bps=D("5.0"),
+                    funding_interval_hours=8,
+                    term_basis="PROXY_ASSUMPTION",
+                    source_note=(
+                        "S1-B observed 0.01-grid BTCUSDT perp bars in 2021-12..2022-04; "
+                        "historical Binance USD-M effective notices remain unverified (E1)"
+                    ),
+                ),
+                EffectiveInstrumentFilter(
+                    instrument="BTCUSDT",
+                    effective_from_ms=BTC_TICK_TRANSITION_MS,
+                    effective_to_ms=None,
+                    tick_size=D("0.10"),
+                    lot_step=D("0.001"),
+                    min_qty=D("0.001"),
+                    min_notional=D("50"),
+                    maker_fee_bps=D("2.0"),
+                    taker_fee_bps=D("5.0"),
+                    funding_interval_hours=8,
+                    term_basis="PROXY_ASSUMPTION",
+                    source_note=(
+                        "Reference profile from quant_research.v2.contracts.INSTRUMENTS "
+                        "(0.10 tick from 2022-05-01 proxy; exact notice dates unverified)"
+                    ),
+                ),
+            ),
+        ),
+        "ETHUSDT": InstrumentFilterSchedule(
+            "ETHUSDT",
+            (
+                EffectiveInstrumentFilter(
+                    instrument="ETHUSDT",
+                    effective_from_ms=DEV_START_MS,
+                    effective_to_ms=None,
+                    tick_size=D("0.01"),
+                    lot_step=D("0.001"),
+                    min_qty=D("0.001"),
+                    min_notional=D("20"),
+                    maker_fee_bps=D("2.0"),
+                    taker_fee_bps=D("5.0"),
+                    funding_interval_hours=8,
+                    term_basis="PROXY_ASSUMPTION",
+                    source_note=(
+                        "S1-B verified 0 off-0.01 ETHUSDT kline bars across DEV; "
+                        "historical Binance USD-M lot/min-notional/fee notices unverified (E1)"
+                    ),
+                ),
+            ),
+        ),
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
 class DecisionWindowSpec:
     """Exact window alignment for DATA-03 open-time vs DATA-04 availability-time."""
 
@@ -120,7 +205,6 @@ def resolve_source_windows(
         eval_start_ms, eval_end_ms, dev_start_ms=dev_start_ms, cutoff_ms=cutoff_ms
     )
     width_ms = FRAME_MS[frame]
-    # Include the closed bar whose close_ms == eval_start_ms - leading_bars * width_ms
     data04_start = max(dev_start_ms + width_ms, ev_s - leading_bars * width_ms)
     data03_start = max(dev_start_ms, data04_start - width_ms)
     return DecisionWindowSpec(
@@ -154,7 +238,7 @@ def preslice_memory_frame(
     return df.loc[mask].sort_values(time_col, kind="mergesort").reset_index(drop=True)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExecutionCostSpec:
     """Decomposed bar/quote execution cost specification without double-counting."""
 
@@ -231,6 +315,13 @@ ADVERSE_PROXY_COST = ExecutionCostSpec(
     reference_basis="BAR_PRICE",
 )
 
+COST_SCENARIO_CATALOG: Mapping[str, ExecutionCostSpec] = MappingProxyType(
+    {
+        BASE_PROXY_COST.name: BASE_PROXY_COST,
+        ADVERSE_PROXY_COST.name: ADVERSE_PROXY_COST,
+    }
+)
+
 
 def map_record_quality(
     source_backend: str,
@@ -249,25 +340,59 @@ def map_record_quality(
     )
 
 
-def _to_decimal_price(val: Any, tick: Decimal) -> Decimal:
-    """Convert raw numeric price to exact Decimal and assert it lies on ``tick``."""
-    if val is None or (isinstance(val, float) and not math.isfinite(val)) or pd.isna(val):
-        raise ResearchError("Missing or non-finite market price")
+def _to_exact_decimal(val: Any) -> Decimal:
+    """Convert raw numeric observation to exact Decimal without rounding or grid coercion."""
+    if val is None or isinstance(val, bool):
+        raise ResearchError("Missing or invalid numeric observation")
     if isinstance(val, Decimal):
-        px = decimal(val)
-    else:
-        px = decimal(f"{float(val):.8f}".rstrip("0").rstrip(".") or "0")
-    if px <= 0 or px % tick != 0:
-        raise ResearchError(f"Observed price {px} is not a positive multiple of tick {tick}")
+        return decimal(val)
+    if isinstance(val, str):
+        return decimal(val.strip())
+    if isinstance(val, (int, float)) or hasattr(val, "item"):
+        raw = val.item() if hasattr(val, "item") else val
+        if isinstance(raw, bool):
+            raise ResearchError("Boolean is not a valid numeric observation")
+        if isinstance(raw, float) and not math.isfinite(raw):
+            raise ResearchError("Non-finite floating-point observation")
+        d = D(str(raw))
+        if not d.is_finite():
+            raise ResearchError("Non-finite Decimal observation")
+        return decimal(d)
+    if pd.isna(val):
+        raise ResearchError("Missing numeric observation")
+    raise ResearchError(f"Unsupported numeric type: {type(val).__name__}")
+
+
+def _to_exact_positive_decimal(val: Any) -> Decimal:
+    """Convert raw mark/spot/market price to exact positive Decimal (NEVER rounded to tick)."""
+    px = _to_exact_decimal(val)
+    if px <= 0:
+        raise ResearchError(f"Market/mark price must be strictly positive, got {px}")
+    return px
+
+
+def _to_exact_nonneg_decimal(val: Any) -> Decimal:
+    """Convert volume/notional to exact non-negative Decimal."""
+    if val is None or (isinstance(val, float) and math.isnan(val)) or pd.isna(val):
+        return ZERO
+    num = _to_exact_decimal(val)
+    if num < 0:
+        raise ResearchError(f"Volume/notional must be non-negative, got {num}")
+    return num
+
+
+def _to_tradable_decimal_price(val: Any, tick: Decimal) -> Decimal:
+    """Convert tradable perpetual execution price to exact Decimal and assert it lies on ``tick``."""
+    px = _to_exact_positive_decimal(val)
+    if px % tick != 0:
+        raise ResearchError(
+            f"Observed tradable price {px} is not a positive multiple of tick {tick}"
+        )
     return px
 
 
 def _to_decimal_rate(val: Any) -> Decimal:
-    if val is None or (isinstance(val, float) and not math.isfinite(val)) or pd.isna(val):
-        raise ResearchError("Missing or non-finite funding rate")
-    if isinstance(val, Decimal):
-        return decimal(val)
-    return decimal(f"{float(val):.10f}".rstrip("0").rstrip(".") or "0")
+    return _to_exact_decimal(val)
 
 
 @exact
@@ -304,7 +429,48 @@ def quantize_price_adverse(price: Decimal, tick: Decimal, *, side: int) -> Decim
     return result
 
 
-@dataclass(frozen=True)
+@exact
+def apply_effective_order_filter(
+    *,
+    instrument: str,
+    ts_ms: int,
+    raw_stop: Decimal,
+    raw_qty: Decimal,
+    ref_price: Decimal,
+    side: int,
+    base_terms: Terms,
+    schedule: InstrumentFilterSchedule | None = None,
+) -> tuple[Decimal, Decimal]:
+    """Apply effective-dated order filters ONLY when generating an order (P1-01).
+
+    Quantizes ``raw_stop`` onto effective ``tick_size`` (must be compatible with
+    ``base_terms.tick``) and ``raw_qty`` down onto effective ``lot_step``, enforcing
+    ``min_qty`` and ``min_notional``. Returns ``(stop_px, ZERO)`` if the order fails
+    minimum quantity or notional filters.
+    """
+    eff_sched = schedule or DEFAULT_R22_ORDER_FILTER_SCHEDULES.get(instrument)
+    eff = eff_sched.resolve(ts_ms) if eff_sched is not None else None
+    order_tick = eff.tick_size if eff is not None else base_terms.tick
+    order_lot = eff.lot_step if eff is not None else base_terms.lot
+    if order_tick % base_terms.tick != 0:
+        raise ResearchError(
+            f"Effective order tick {order_tick} is finer than lifecycle base tick {base_terms.tick}"
+        )
+    if order_lot % base_terms.lot != 0:
+        raise ResearchError(
+            f"Effective order lot {order_lot} is finer than lifecycle base lot {base_terms.lot}"
+        )
+    stop_px = quantize_price_adverse(raw_stop, order_tick, side=side)
+    qty = quantize_lot_down(raw_qty, order_lot)
+    if eff is not None:
+        if qty < eff.min_qty:
+            return stop_px, ZERO
+        if qty * decimal(ref_price) < eff.min_notional:
+            return stop_px, ZERO
+    return stop_px, qty
+
+
+@dataclass(frozen=True, slots=True)
 class BarObservationContext:
     """Causal per-bar market context delivered to a policy at ``available_ms``."""
 
@@ -339,9 +505,9 @@ class BarObservationContext:
     extras: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BarReplayBundle:
-    """Ready-to-replay lifecycle tape + causal bar context + data/gap diagnostics."""
+    """Ready-to-replay lifecycle tape + causal bar context + shared per-bar budgets."""
 
     instrument: str
     frame: str
@@ -354,11 +520,15 @@ class BarReplayBundle:
     funding_times: tuple[int, ...]
     context_by_source: Mapping[str, BarObservationContext]
     decision_sources: tuple[str, ...]
+    bar_budgets_by_index: Mapping[int, Decimal]
+    source_to_bar_index: Mapping[str, int]
     mark_gap_windows: tuple[tuple[int, int], ...]
     spot_missing_bar_close_ms: tuple[int, ...]
     unpriceable_funding_times: tuple[int, ...]
     off_grid_funding_collision_times: tuple[int, ...]
     bar_execution_mode: BarExecutionMode
+    capacity_budget_mode: CapacityBudgetMode
+    intrabar_probe_order: IntrabarProbeOrder
     observation_lag_ms: int
 
 
@@ -406,7 +576,6 @@ def _stream_from_market_records(
         availability_basis=first.provenance.availability_basis,
         cutoff_ms=cutoff_ms,
     )
-    # Preserve the original provenance backend/manifest if records came from certified DEV.
     if first.provenance.source_backend != "memory":
         return ProjectedStream(
             instrument=stream.instrument,
@@ -435,6 +604,8 @@ def records_from_market_records(
     leading_bars: int = 0,
     term_basis: TermBasis = "PROXY_ASSUMPTION",
     bar_execution_mode: BarExecutionMode = "NEXT_OPEN_OR_CLOSE",
+    capacity_budget_mode: CapacityBudgetMode = "SHARED_CONSERVATIVE_BAR_BUDGET",
+    intrabar_probe_order: IntrabarProbeOrder = "LOW_THEN_HIGH",
     open_exec_offset_ms: int = 1_000,
     observation_lag_ms: int = 0,
     capacity_fraction: Decimal = DEFAULT_CAPACITY_FRACTION,
@@ -503,6 +674,8 @@ def records_from_market_records(
         terms=terms,
         term_basis=term_basis,
         bar_execution_mode=bar_execution_mode,
+        capacity_budget_mode=capacity_budget_mode,
+        intrabar_probe_order=intrabar_probe_order,
         open_exec_offset_ms=open_exec_offset_ms,
         observation_lag_ms=observation_lag_ms,
         capacity_fraction=capacity_fraction,
@@ -510,7 +683,7 @@ def records_from_market_records(
     )
 
 
-def _extract_bar_capacity(
+def _extract_raw_bar_capacity(
     volume_raw: Any,
     *,
     lot: Decimal,
@@ -522,13 +695,23 @@ def _extract_bar_capacity(
         if cap <= 0:
             raise ResearchError("capacity_override must be at least one lot")
         return cap
-    if volume_raw is None or pd.isna(volume_raw) or float(volume_raw) <= 0:
+    vol = _to_exact_nonneg_decimal(volume_raw)
+    if vol <= 0:
         return ZERO
-    vol = decimal(f"{float(volume_raw):.8f}".rstrip("0").rstrip(".") or "0")
     cap = quantize_lot_down(vol * fraction, lot)
     if cap == 0 and vol >= lot:
         cap = lot
     return cap
+
+
+def _is_valid_number(val: Any) -> bool:
+    if val is None or isinstance(val, bool):
+        return False
+    if isinstance(val, Decimal):
+        return val.is_finite()
+    if isinstance(val, (int, float)):
+        return math.isfinite(float(val))
+    return not pd.isna(val)
 
 
 def build_bar_replay_bundle(
@@ -543,6 +726,8 @@ def build_bar_replay_bundle(
     terms: Terms,
     term_basis: TermBasis = "PROXY_ASSUMPTION",
     bar_execution_mode: BarExecutionMode = "NEXT_OPEN_OR_CLOSE",
+    capacity_budget_mode: CapacityBudgetMode = "SHARED_CONSERVATIVE_BAR_BUDGET",
+    intrabar_probe_order: IntrabarProbeOrder = "LOW_THEN_HIGH",
     open_exec_offset_ms: int = 1_000,
     observation_lag_ms: int = 0,
     capacity_fraction: Decimal = DEFAULT_CAPACITY_FRACTION,
@@ -552,7 +737,9 @@ def build_bar_replay_bundle(
 ) -> BarReplayBundle:
     """Compile causally aligned S1-B streams into an ordered ``lifecycle.Record`` tape.
 
-    Never substitutes traded closes for missing marks and never forward-fills spot halts.
+    Preserves exact observed mark/spot Decimals without tick rounding (P1-01), enforces
+    a non-anticipative single-use per-bar liquidity budget (P1-03), never substitutes
+    traded closes for missing marks, and never forward-fills spot halts.
     """
     if perp_stream.dataset != "klines" or mark_stream.dataset != "mark_klines":
         raise ResearchError("build_bar_replay_bundle requires perp klines and mark_klines streams")
@@ -562,6 +749,10 @@ def build_bar_replay_bundle(
         raise ResearchError("Perp and mark streams must share the same bar frame")
     if perp_stream.frame not in FRAME_MS:
         raise ResearchError(f"Unsupported frame: {perp_stream.frame!r}")
+    if capacity_budget_mode != "SHARED_CONSERVATIVE_BAR_BUDGET":
+        raise ResearchError(f"Unsupported capacity_budget_mode: {capacity_budget_mode!r}")
+    if intrabar_probe_order not in ("LOW_THEN_HIGH", "HIGH_THEN_LOW"):
+        raise ResearchError(f"Unsupported intrabar_probe_order: {intrabar_probe_order!r}")
     if type(open_exec_offset_ms) is not int or open_exec_offset_ms < 0:
         raise ResearchError("open_exec_offset_ms must be a non-negative integer")
     if type(observation_lag_ms) is not int or observation_lag_ms < 0:
@@ -588,141 +779,201 @@ def build_bar_replay_bundle(
         prov_parts.append(f"sha256:{perp_stream.provenance.manifest_sha256[:12]}")
     provenance_tag = "|".join(prov_parts)
 
-    # Exact bar-to-bar mark lookup on close_ms (NO stale forward-fill!).
-    mark_by_close: dict[int, dict[str, Any]] = {}
-    for row in mark_stream.data.to_dict(orient="records"):
-        mark_by_close[int(row["close_ms"])] = row
+    # Lean tuple-indexed lookup for mark bars (avoids dict-per-row memory blowup).
+    mark_by_close: dict[int, tuple[Any, Any, Any, Any]] = {}
+    mdf = mark_stream.data
+    for cm, mo, mh, ml, mc in zip(
+        mdf["close_ms"].tolist(),
+        mdf["open"].tolist(),
+        mdf["high"].tolist(),
+        mdf["low"].tolist(),
+        mdf["close"].tolist(),
+        strict=True,
+    ):
+        mark_by_close[int(cm)] = (mo, mh, ml, mc)
 
-    # Exact causal spot alignment: require contemporaneous completed spot bar (zero stale fill!).
-    spot_by_close: dict[int, dict[str, Any]] = {}
+    # Lean tuple-indexed lookup for spot bars (exact contemporaneous match, zero stale fill).
+    spot_by_close: dict[int, tuple[int, Any, Any, Any, Any, Any, Any, bool]] = {}
     if spot_stream is not None:
         if spot_stream.instrument != perp_stream.instrument:
             raise ResearchError("Spot and perp streams must share the same instrument")
         if spot_stream.provenance.cutoff_ms > cutoff:
             raise ResearchError("Spot stream cutoff exceeds replay cutoff")
-        for row in spot_stream.data.to_dict(orient="records"):
-            spot_by_close[int(row["close_ms"])] = row
+        sdf = spot_stream.data
+        s_vol_col = sdf["volume"].tolist() if "volume" in sdf.columns else [0.0] * len(sdf)
+        s_qvol_col = (
+            sdf["quote_volume"].tolist() if "quote_volume" in sdf.columns else [0.0] * len(sdf)
+        )
+        s_gap_col = (
+            sdf["quality_gap_before"].tolist()
+            if "quality_gap_before" in sdf.columns
+            else [False] * len(sdf)
+        )
+        for cm, av, so, sh, sl, sc, sv, sqv, sgap in zip(
+            sdf["close_ms"].tolist(),
+            sdf["available_ms"].tolist(),
+            sdf["open"].tolist(),
+            sdf["high"].tolist(),
+            sdf["low"].tolist(),
+            sdf["close"].tolist(),
+            s_vol_col,
+            s_qvol_col,
+            s_gap_col,
+            strict=True,
+        ):
+            spot_by_close[int(cm)] = (int(av), so, sh, sl, sc, sv, sqv, bool(sgap))
 
     # Optional causal alignment of extra streams (e.g. DATA-04 or lagged OI).
-    aligned_extras_df: pd.DataFrame | None = None
     extra_cols: list[str] = []
+    extra_col_lists: dict[str, list[Any]] = {}
     if extra_streams:
         aligned = align_causal_streams(perp_stream, extra_streams)
-        aligned_extras_df = aligned.data
         base_cols = set(perp_stream.data.columns)
-        extra_cols = [c for c in aligned_extras_df.columns if c not in base_cols]
+        extra_cols = [c for c in aligned.data.columns if c not in base_cols]
+        extra_col_lists = {c: aligned.data[c].tolist() for c in extra_cols}
 
     # Collect valid priced bars strictly before eval_end_ms / cutoff.
-    priced_bars: list[dict[str, Any]] = []
+    priced_bars: list[tuple[Any, ...]] = []
+    bar_budgets_by_index: dict[int, Decimal] = {}
     mark_gap_windows: list[tuple[int, int]] = []
     spot_missing_close_ms: list[int] = []
     prev_was_mark_gap = False
     prev_spot_missing = False
+    prev_raw_cap: Decimal | None = None
 
-    perp_rows = perp_stream.data.to_dict(orient="records")
-    extra_rows = (
-        aligned_extras_df.to_dict(orient="records") if aligned_extras_df is not None else None
+    pdf = perp_stream.data
+    n_perp = len(pdf)
+    p_open_ms_l = pdf["open_ms"].tolist()
+    p_close_ms_l = pdf["close_ms"].tolist()
+    p_avail_ms_l = pdf["available_ms"].tolist()
+    p_open_l = pdf["open"].tolist()
+    p_high_l = pdf["high"].tolist()
+    p_low_l = pdf["low"].tolist()
+    p_close_l = pdf["close"].tolist()
+    p_vol_l = pdf["volume"].tolist() if "volume" in pdf.columns else [0.0] * n_perp
+    p_qvol_l = pdf["quote_volume"].tolist() if "quote_volume" in pdf.columns else [0.0] * n_perp
+    p_warm_l = (
+        pdf["quality_is_warmup"].tolist()
+        if "quality_is_warmup" in pdf.columns
+        else [False] * n_perp
+    )
+    p_gap_l = (
+        pdf["quality_gap_before"].tolist()
+        if "quality_gap_before" in pdf.columns
+        else [False] * n_perp
     )
 
-    for idx, prow in enumerate(perp_rows):
-        open_ms = int(prow["open_ms"])
-        close_ms = int(prow["close_ms"])
-        if close_ms >= min(ev_e, cutoff):
+    empty_extras: Mapping[str, Any] = MappingProxyType({})
+    window_hi = min(ev_e, cutoff)
+
+    for idx in range(n_perp):
+        open_ms = int(p_open_ms_l[idx])
+        close_ms = int(p_close_ms_l[idx])
+        if close_ms >= window_hi:
             continue
-        base_avail = int(prow["available_ms"])
-        eff_avail = max(base_avail, close_ms + observation_lag_ms)
+        eff_avail = max(int(p_avail_ms_l[idx]), close_ms + observation_lag_ms)
         if eff_avail >= cutoff:
             continue
 
-        mrow = mark_by_close.get(close_ms)
-        if mrow is None or any(pd.isna(mrow.get(col)) for col in ("open", "high", "low", "close")):
+        mtup = mark_by_close.get(close_ms)
+        if mtup is None or not all(_is_valid_number(x) for x in mtup):
             if strict_mark_coverage:
                 raise ResearchError(f"Missing contemporaneous mark bar at close_ms={close_ms}")
             mark_gap_windows.append((open_ms, close_ms))
             prev_was_mark_gap = True
             continue
 
-        srow = spot_by_close.get(close_ms)
+        stup = spot_by_close.get(close_ms)
         spot_ok = (
-            srow is not None
-            and int(srow["available_ms"]) <= eff_avail
-            and not any(pd.isna(srow.get(col)) for col in ("open", "high", "low", "close"))
+            stup is not None
+            and stup[0] <= eff_avail
+            and all(_is_valid_number(x) for x in stup[1:5])
         )
         if spot_stream is not None and not spot_ok:
             spot_missing_close_ms.append(close_ms)
 
-        extra_payload: dict[str, Any] = {}
-        if extra_rows is not None:
-            erow = extra_rows[idx]
-            for col in extra_cols:
-                val = erow.get(col)
-                extra_payload[col] = None if (val is None or pd.isna(val)) else val
+        # P1-01: Tradable perp prices validated against lifecycle base tick;
+        # raw mark & spot prices preserved as exact Decimals WITHOUT tick coercion!
+        p_open = _to_tradable_decimal_price(p_open_l[idx], terms.tick)
+        p_high = _to_tradable_decimal_price(p_high_l[idx], terms.tick)
+        p_low = _to_tradable_decimal_price(p_low_l[idx], terms.tick)
+        p_close = _to_tradable_decimal_price(p_close_l[idx], terms.tick)
 
-        p_open = _to_decimal_price(prow["open"], terms.tick)
-        p_high = _to_decimal_price(prow["high"], terms.tick)
-        p_low = _to_decimal_price(prow["low"], terms.tick)
-        p_close = _to_decimal_price(prow["close"], terms.tick)
-        m_open = _to_decimal_price(mrow["open"], terms.tick)
-        m_high = _to_decimal_price(mrow["high"], terms.tick)
-        m_low = _to_decimal_price(mrow["low"], terms.tick)
-        m_close = _to_decimal_price(mrow["close"], terms.tick)
+        m_open = _to_exact_positive_decimal(mtup[0])
+        m_high = _to_exact_positive_decimal(mtup[1])
+        m_low = _to_exact_positive_decimal(mtup[2])
+        m_close = _to_exact_positive_decimal(mtup[3])
 
-        p_vol = decimal(f"{float(prow.get('volume', 0.0)):.8f}".rstrip("0").rstrip(".") or "0")
-        p_qvol = decimal(
-            f"{float(prow.get('quote_volume', 0.0)):.8f}".rstrip("0").rstrip(".") or "0"
-        )
-        cap = _extract_bar_capacity(
-            prow.get("volume", 0.0),
+        p_vol = _to_exact_nonneg_decimal(p_vol_l[idx])
+        p_qvol = _to_exact_nonneg_decimal(p_qvol_l[idx])
+
+        # P1-03: Non-anticipative conservative shared per-bar liquidity budget:
+        # bounded by both prior completed bar capacity (no volume surge lookahead at open)
+        # and current realized bar capacity (never exceeds realized bar liquidity).
+        raw_cap = _extract_raw_bar_capacity(
+            p_vol,
             lot=terms.lot,
             fraction=capacity_fraction,
             capacity_override=capacity_override,
         )
+        if capacity_override is not None or prev_raw_cap is None:
+            bar_budget = raw_cap
+        else:
+            bar_budget = min(prev_raw_cap, raw_cap)
+        prev_raw_cap = raw_cap
 
         s_open = s_high = s_low = s_close = s_vol = s_qvol = None
-        if spot_ok and srow is not None:
-            s_open = decimal(f"{float(srow['open']):.8f}".rstrip("0").rstrip(".") or "0")
-            s_high = decimal(f"{float(srow['high']):.8f}".rstrip("0").rstrip(".") or "0")
-            s_low = decimal(f"{float(srow['low']):.8f}".rstrip("0").rstrip(".") or "0")
-            s_close = decimal(f"{float(srow['close']):.8f}".rstrip("0").rstrip(".") or "0")
-            s_vol = decimal(f"{float(srow.get('volume', 0.0)):.8f}".rstrip("0").rstrip(".") or "0")
-            s_qvol = decimal(
-                f"{float(srow.get('quote_volume', 0.0)):.8f}".rstrip("0").rstrip(".") or "0"
-            )
+        if spot_ok and stup is not None:
+            s_open = _to_exact_positive_decimal(stup[1])
+            s_high = _to_exact_positive_decimal(stup[2])
+            s_low = _to_exact_positive_decimal(stup[3])
+            s_close = _to_exact_positive_decimal(stup[4])
+            s_vol = _to_exact_nonneg_decimal(stup[5])
+            s_qvol = _to_exact_nonneg_decimal(stup[6])
 
-        priced_bars.append(
-            {
-                "bar_index": len(priced_bars),
-                "open_ms": open_ms,
-                "close_ms": close_ms,
-                "available_ms": eff_avail,
-                "in_eval_window": eff_avail >= ev_s,
-                "is_warmup": bool(prow.get("quality_is_warmup", False)),
-                "gap_before": bool(prow.get("quality_gap_before", False)) or prev_was_mark_gap,
-                "spot_gap_before": (
-                    bool(srow.get("quality_gap_before", False)) if srow is not None else False
-                )
-                or prev_spot_missing,
-                "perp_open": p_open,
-                "perp_high": p_high,
-                "perp_low": p_low,
-                "perp_close": p_close,
-                "perp_volume": p_vol,
-                "perp_quote_volume": p_qvol,
-                "mark_open": m_open,
-                "mark_high": m_high,
-                "mark_low": m_low,
-                "mark_close": m_close,
-                "capacity": cap,
-                "spot_available": spot_ok,
-                "spot_open": s_open,
-                "spot_high": s_high,
-                "spot_low": s_low,
-                "spot_close": s_close,
-                "spot_volume": s_vol,
-                "spot_quote_volume": s_qvol,
-                "extras": MappingProxyType(extra_payload),
-            }
+        if extra_cols:
+            epay: dict[str, Any] = {}
+            for col in extra_cols:
+                v = extra_col_lists[col][idx]
+                epay[col] = None if (v is None or pd.isna(v)) else v
+            extras_map: Mapping[str, Any] = MappingProxyType(epay)
+        else:
+            extras_map = empty_extras
+
+        bar_idx = len(priced_bars)
+        bar_budgets_by_index[bar_idx] = bar_budget
+        ctx = BarObservationContext(
+            instrument=perp_stream.instrument,
+            frame=perp_stream.frame,
+            frame_ms=frame_ms,
+            bar_index=bar_idx,
+            open_ms=open_ms,
+            close_ms=close_ms,
+            available_ms=eff_avail,
+            in_eval_window=eff_avail >= ev_s,
+            is_warmup=bool(p_warm_l[idx]),
+            gap_before=bool(p_gap_l[idx]) or prev_was_mark_gap,
+            perp_open=p_open,
+            perp_high=p_high,
+            perp_low=p_low,
+            perp_close=p_close,
+            perp_volume=p_vol,
+            perp_quote_volume=p_qvol,
+            mark_open=m_open,
+            mark_high=m_high,
+            mark_low=m_low,
+            mark_close=m_close,
+            spot_available=spot_ok,
+            spot_gap_before=(stup[7] if stup is not None else False) or prev_spot_missing,
+            spot_open=s_open,
+            spot_high=s_high,
+            spot_low=s_low,
+            spot_close=s_close,
+            spot_volume=s_vol,
+            spot_quote_volume=s_qvol,
+            extras=extras_map,
         )
+        priced_bars.append((bar_idx, open_ms, close_ms, eff_avail, bar_budget, ctx))
         prev_was_mark_gap = False
         prev_spot_missing = not spot_ok
 
@@ -731,73 +982,55 @@ def build_bar_replay_bundle(
             "Need at least two priced bars inside the window to build a replay tape"
         )
 
-    # Prepare funding events inside [first_close_ms, last_close_ms], preserving exact ms timestamps.
-    first_close_ms = priced_bars[0]["close_ms"]
-    last_close_ms = priced_bars[-1]["close_ms"]
+    first_close_ms = priced_bars[0][2]
+    last_close_ms = priced_bars[-1][2]
     unpriceable_funding: list[int] = []
     funding_events: list[tuple[int, Decimal]] = []
     if funding_stream is not None and not funding_stream.empty:
         if funding_stream.instrument != perp_stream.instrument:
             raise ResearchError("Funding and perp streams must share the same instrument")
-        for frow in funding_stream.data.to_dict(orient="records"):
-            ft = int(frow["funding_time_ms"])
+        fdf = funding_stream.data
+        for raw_ft, raw_rate in zip(
+            fdf["funding_time_ms"].tolist(), fdf["funding_rate"].tolist(), strict=True
+        ):
+            ft = int(raw_ft)
             if ft >= cutoff or ft > last_close_ms:
                 continue
             if ft < first_close_ms:
-                # Left-edge settlement with no prior closed mark <= funding_time_ms (e.g. 2021-12-01 00:00Z)
                 unpriceable_funding.append(ft)
                 continue
-            funding_events.append((ft, _to_decimal_rate(frow["funding_rate"])))
+            funding_events.append((ft, _to_decimal_rate(raw_rate)))
         funding_events.sort(key=lambda item: item[0])
 
-    # Build a single strictly ordered timeline of sub-events so arbitrary observation_lag_ms
-    # and off-grid funding timestamps NEVER violate causal chronology or lookahead.
-    # Each event tuple: (time_ms, tie_priority, record_builder_payload)
-    # Priority order at identical time_ms:
-    #   0: bar_close (non-decision execution / mark)
-    #   1: on-grid funding settlement at bar close (uses bar close mark, settles before next decision)
-    #   2: bar_open executable print
-    #   3: intrabar low probe
-    #   4: intrabar high probe
-    #   5: off-grid funding collision inside bar
-    #   6: policy decision point at observation availability
-    #   9: terminal close
     known_seq = known_funding_sequences or {}
-    raw_events: list[tuple[int, int, str, dict[str, Any]]] = []
+    # Each event: (ev_ms, prio, bar_idx, source, Observation, terminal, allow_decision)
+    raw_events: list[tuple[int, int, int, str, Observation, bool, bool]] = []
     context_by_source: dict[str, BarObservationContext] = {}
     decision_sources: list[str] = []
     off_grid_collisions: list[int] = []
     scheduled_funding_times: list[int] = []
 
-    # Map each funding event to its enclosing bar (if strictly inside (open_k, close_k))
-    # or exact on-grid bar close (ft == close_k), using latest closed mark <= ft.
-    bar_closes = [b["close_ms"] for b in priced_bars]
+    bar_closes = [b[2] for b in priced_bars]
     f_idx = 0
+    low_prio, high_prio = (3, 4) if intrabar_probe_order == "LOW_THEN_HIGH" else (4, 3)
 
-    for k, bar in enumerate(priced_bars):
+    for k, (bar_idx, open_ms, close_ms, avail_ms, bar_budget, ctx) in enumerate(priced_bars):
         is_last = k == len(priced_bars) - 1
-        open_ms = bar["open_ms"]
-        close_ms = bar["close_ms"]
-        avail_ms = bar["available_ms"]
         bar_tag = f"{perp_stream.source}@{close_ms}"
         on_grid_close_rate: Decimal | None = None
 
-        # Consume funding events with ft <= close_ms (not yet emitted).
         while f_idx < len(funding_events) and funding_events[f_idx][0] <= close_ms:
             ft, rate = funding_events[f_idx]
             f_idx += 1
             if ft == close_ms and on_grid_close_rate is None:
-                # Co-locate exact on-grid settlement directly on bar close so lifecycle.py
-                # executes MARK -> FUNDING -> EXIT/OPEN -> decision (exact WP1/S1-A parity).
                 scheduled_funding_times.append(ft)
                 on_grid_close_rate = rate
                 continue
 
-            # Latest closed mark strictly <= ft.
             latest_mark = None
             for prev_k in range(k, -1, -1):
                 if bar_closes[prev_k] <= ft:
-                    latest_mark = priced_bars[prev_k]["mark_close"]
+                    latest_mark = priced_bars[prev_k][5].mark_close
                     break
             if latest_mark is None:
                 unpriceable_funding.append(ft)
@@ -806,8 +1039,6 @@ def build_bar_replay_bundle(
             scheduled_funding_times.append(ft)
             inside_bar = open_ms < ft < close_ms
             if inside_bar:
-                # Off-grid settlement inside (open_ms, close_ms): bar extremes occurred at unknown
-                # intrabar instants unless resolved by known_funding_sequences.
                 seq = known_seq.get(ft, "UNKNOWN")
                 if seq == "UNKNOWN":
                     off_grid_collisions.append(ft)
@@ -816,46 +1047,43 @@ def build_bar_replay_bundle(
                     (
                         ft,
                         5,
+                        bar_idx,
                         src,
-                        {
-                            "mark": latest_mark,
-                            "trade": None,
-                            "capacity": bar["capacity"],
-                            "rate": rate,
-                            "sequence": seq,
-                            "allow_discretionary": False,
-                            "protective_low": bar["perp_low"],
-                            "protective_high": bar["perp_high"],
-                            "terminal": False,
-                            "allow_decision": False,
-                        },
+                        Observation(
+                            mark=latest_mark,
+                            trade=None,
+                            capacity=bar_budget,
+                            rate=rate,
+                            sequence=seq,
+                            allow_discretionary=False,
+                            protective_low=ctx.perp_low,
+                            protective_high=ctx.perp_high,
+                        ),
+                        False,
+                        False,
                     )
                 )
             else:
-                # Settlement strictly between bars (e.g. across a missing bar gap): known order.
                 src = f"{perp_stream.source}:funding@{ft}"
                 raw_events.append(
                     (
                         ft,
                         1,
+                        bar_idx,
                         src,
-                        {
-                            "mark": latest_mark,
-                            "trade": None,
-                            "capacity": ZERO,
-                            "rate": rate,
-                            "sequence": None,
-                            "allow_discretionary": False,
-                            "protective_low": None,
-                            "protective_high": None,
-                            "terminal": False,
-                            "allow_decision": False,
-                        },
+                        Observation(
+                            mark=latest_mark,
+                            trade=None,
+                            capacity=ZERO,
+                            rate=rate,
+                            sequence=None,
+                            allow_discretionary=False,
+                        ),
+                        False,
+                        False,
                     )
                 )
 
-        # Executable bar open (only after bar 0 so no order could be active before bar 0 opens,
-        # and only in NEXT_OPEN_OR_CLOSE mode).
         probe_base_ms = open_ms + 1
         if k > 0 and bar_execution_mode == "NEXT_OPEN_OR_CLOSE":
             open_exec_ms = open_ms + open_exec_offset_ms
@@ -863,104 +1091,67 @@ def build_bar_replay_bundle(
                 (
                     open_exec_ms,
                     2,
+                    bar_idx,
                     f"{bar_tag}:open",
-                    {
-                        "mark": bar["mark_open"],
-                        "trade": bar["perp_open"],
-                        "capacity": bar["capacity"],
-                        "rate": None,
-                        "sequence": None,
-                        "allow_discretionary": True,
-                        "protective_low": None,
-                        "protective_high": None,
-                        "terminal": False,
-                        "allow_decision": False,
-                    },
+                    Observation(
+                        mark=ctx.mark_open,
+                        trade=ctx.perp_open,
+                        capacity=bar_budget,
+                        allow_discretionary=True,
+                    ),
+                    False,
+                    False,
                 )
             )
             probe_base_ms = open_exec_ms + 1
 
-        # Intrabar adverse mark & directional protective probes (strictly before close_ms).
-        # Skip redundant probes when the bar is completely flat (open == high == low == close for both).
-        has_intrabar_excursion = (
-            bar["perp_low"] < min(bar["perp_open"], bar["perp_close"])
-            or bar["perp_high"] > max(bar["perp_open"], bar["perp_close"])
-            or bar["mark_low"] < min(bar["mark_open"], bar["mark_close"])
-            or bar["mark_high"] > max(bar["mark_open"], bar["mark_close"])
-        )
-        if k > 0 and has_intrabar_excursion:
-            low_probe_ms = min(probe_base_ms, close_ms - 2)
-            high_probe_ms = min(probe_base_ms + 1, close_ms - 1)
-            raw_events.append(
-                (
-                    low_probe_ms,
-                    3,
-                    f"{bar_tag}:probe_low",
-                    {
-                        "mark": bar["mark_low"],
-                        "trade": None,
-                        "capacity": bar["capacity"],
-                        "rate": None,
-                        "sequence": None,
-                        "allow_discretionary": False,
-                        "protective_low": bar["perp_low"],
-                        "protective_high": None,
-                        "terminal": False,
-                        "allow_decision": False,
-                    },
-                )
+        if k > 0:
+            has_low_exc = ctx.perp_low < min(ctx.perp_open, ctx.perp_close) or ctx.mark_low < min(
+                ctx.mark_open, ctx.mark_close
             )
-            raw_events.append(
-                (
-                    high_probe_ms,
-                    4,
-                    f"{bar_tag}:probe_high",
-                    {
-                        "mark": bar["mark_high"],
-                        "trade": None,
-                        "capacity": bar["capacity"],
-                        "rate": None,
-                        "sequence": None,
-                        "allow_discretionary": False,
-                        "protective_low": None,
-                        "protective_high": bar["perp_high"],
-                        "terminal": False,
-                        "allow_decision": False,
-                    },
+            has_high_exc = ctx.perp_high > max(
+                ctx.perp_open, ctx.perp_close
+            ) or ctx.mark_high > max(ctx.mark_open, ctx.mark_close)
+            first_probe_ms = min(probe_base_ms, close_ms - 2)
+            second_probe_ms = min(probe_base_ms + 1, close_ms - 1)
+            low_ms = first_probe_ms if intrabar_probe_order == "LOW_THEN_HIGH" else second_probe_ms
+            high_ms = second_probe_ms if intrabar_probe_order == "LOW_THEN_HIGH" else first_probe_ms
+            if has_low_exc:
+                raw_events.append(
+                    (
+                        low_ms,
+                        low_prio,
+                        bar_idx,
+                        f"{bar_tag}:probe_low",
+                        Observation(
+                            mark=ctx.mark_low,
+                            trade=None,
+                            capacity=bar_budget,
+                            allow_discretionary=False,
+                            protective_low=ctx.perp_low,
+                        ),
+                        False,
+                        False,
+                    )
                 )
-            )
-
-        ctx = BarObservationContext(
-            instrument=perp_stream.instrument,
-            frame=perp_stream.frame,
-            frame_ms=frame_ms,
-            bar_index=bar["bar_index"],
-            open_ms=open_ms,
-            close_ms=close_ms,
-            available_ms=avail_ms,
-            in_eval_window=bar["in_eval_window"],
-            is_warmup=bar["is_warmup"],
-            gap_before=bar["gap_before"],
-            perp_open=bar["perp_open"],
-            perp_high=bar["perp_high"],
-            perp_low=bar["perp_low"],
-            perp_close=bar["perp_close"],
-            perp_volume=bar["perp_volume"],
-            perp_quote_volume=bar["perp_quote_volume"],
-            mark_open=bar["mark_open"],
-            mark_high=bar["mark_high"],
-            mark_low=bar["mark_low"],
-            mark_close=bar["mark_close"],
-            spot_available=bar["spot_available"],
-            spot_gap_before=bar["spot_gap_before"],
-            spot_open=bar["spot_open"],
-            spot_high=bar["spot_high"],
-            spot_low=bar["spot_low"],
-            spot_close=bar["spot_close"],
-            spot_volume=bar["spot_volume"],
-            spot_quote_volume=bar["spot_quote_volume"],
-            extras=bar["extras"],
-        )
+            if has_high_exc:
+                raw_events.append(
+                    (
+                        high_ms,
+                        high_prio,
+                        bar_idx,
+                        f"{bar_tag}:probe_high",
+                        Observation(
+                            mark=ctx.mark_high,
+                            trade=None,
+                            capacity=bar_budget,
+                            allow_discretionary=False,
+                            protective_high=ctx.perp_high,
+                        ),
+                        False,
+                        False,
+                    )
+                )
 
         close_seq = (
             known_seq.get(close_ms, "FUNDING_FIRST") if on_grid_close_rate is not None else None
@@ -971,19 +1162,18 @@ def build_bar_replay_bundle(
                 (
                     close_ms,
                     9,
+                    bar_idx,
                     term_src,
-                    {
-                        "mark": bar["mark_close"],
-                        "trade": bar["perp_close"],
-                        "capacity": bar["capacity"],
-                        "rate": on_grid_close_rate,
-                        "sequence": close_seq,
-                        "allow_discretionary": True,
-                        "protective_low": None,
-                        "protective_high": None,
-                        "terminal": True,
-                        "allow_decision": False,
-                    },
+                    Observation(
+                        mark=ctx.mark_close,
+                        trade=ctx.perp_close,
+                        capacity=bar_budget,
+                        rate=on_grid_close_rate,
+                        sequence=close_seq,
+                        allow_discretionary=True,
+                    ),
+                    True,
+                    False,
                 )
             )
             context_by_source[term_src] = ctx
@@ -994,44 +1184,39 @@ def build_bar_replay_bundle(
                 (
                     close_ms,
                     0,
+                    bar_idx,
                     close_src,
-                    {
-                        "mark": bar["mark_close"],
-                        "trade": bar["perp_close"],
-                        "capacity": bar["capacity"],
-                        "rate": on_grid_close_rate,
-                        "sequence": close_seq,
-                        "allow_discretionary": True,
-                        "protective_low": None,
-                        "protective_high": None,
-                        "terminal": False,
-                        "allow_decision": inline_decision,
-                    },
+                    Observation(
+                        mark=ctx.mark_close,
+                        trade=ctx.perp_close,
+                        capacity=bar_budget,
+                        rate=on_grid_close_rate,
+                        sequence=close_seq,
+                        allow_discretionary=True,
+                    ),
+                    False,
+                    inline_decision,
                 )
             )
             if inline_decision:
                 context_by_source[close_src] = ctx
                 decision_sources.append(close_src)
             elif avail_ms < last_close_ms:
-                # Separate lagged decision record at exact observation availability time.
                 dec_src = f"{bar_tag}:decision"
                 raw_events.append(
                     (
                         avail_ms,
                         6,
+                        bar_idx,
                         dec_src,
-                        {
-                            "mark": bar["mark_close"],
-                            "trade": None,
-                            "capacity": ZERO,
-                            "rate": None,
-                            "sequence": None,
-                            "allow_discretionary": False,
-                            "protective_low": None,
-                            "protective_high": None,
-                            "terminal": False,
-                            "allow_decision": True,
-                        },
+                        Observation(
+                            mark=ctx.mark_close,
+                            trade=None,
+                            capacity=ZERO,
+                            allow_discretionary=False,
+                        ),
+                        False,
+                        True,
                     )
                 )
                 context_by_source[dec_src] = ctx
@@ -1040,29 +1225,22 @@ def build_bar_replay_bundle(
     raw_events.sort(key=lambda item: (item[0], item[1]))
 
     records: list[Record] = []
-    for ev_ms, _prio, src, spec in raw_events:
+    source_to_bar_index: dict[str, int] = {}
+    for ev_ms, _prio, bar_idx, src, obs, is_term, allow_dec in raw_events:
+        source_to_bar_index[src] = bar_idx
         records.append(
             Record(
                 instrument=perp_stream.instrument,
                 source=src,
                 time_ms=ev_ms,
                 available_ms=ev_ms,
-                value=Observation(
-                    mark=spec["mark"],
-                    trade=spec["trade"],
-                    capacity=spec["capacity"],
-                    rate=spec["rate"],
-                    sequence=spec["sequence"],
-                    allow_discretionary=spec["allow_discretionary"],
-                    protective_low=spec["protective_low"],
-                    protective_high=spec["protective_high"],
-                ),
+                value=obs,
                 provenance=provenance_tag,
                 start_ms=None,
                 time_unit="ms",
                 quality=quality,
-                terminal=spec["terminal"],
-                allow_decision=spec["allow_decision"],
+                terminal=is_term,
+                allow_decision=allow_dec,
             )
         )
 
@@ -1078,11 +1256,15 @@ def build_bar_replay_bundle(
         funding_times=tuple(sorted(scheduled_funding_times)),
         context_by_source=MappingProxyType(context_by_source),
         decision_sources=tuple(decision_sources),
+        bar_budgets_by_index=MappingProxyType(bar_budgets_by_index),
+        source_to_bar_index=MappingProxyType(source_to_bar_index),
         mark_gap_windows=tuple(mark_gap_windows),
         spot_missing_bar_close_ms=tuple(spot_missing_close_ms),
         unpriceable_funding_times=tuple(sorted(unpriceable_funding)),
         off_grid_funding_collision_times=tuple(sorted(off_grid_collisions)),
         bar_execution_mode=bar_execution_mode,
+        capacity_budget_mode=capacity_budget_mode,
+        intrabar_probe_order=intrabar_probe_order,
         observation_lag_ms=observation_lag_ms,
     )
 
@@ -1106,7 +1288,6 @@ def plan_target_transition(
     target = decimal(desired_coins)
     pending_orders = state.orders
 
-    # 1. Determine whether existing pending orders conflict with the target direction or stop.
     if target == 0:
         cancels = [
             Cancel(o.intent.key)
@@ -1115,8 +1296,6 @@ def plan_target_transition(
         ]
         if cancels:
             return tuple(cancels)
-        # If any entry cancel is still in-flight, wait until effective before flattening residual
-        # only if flat; if already holding a residual, reduce open quantity safely without crossing flat.
         if state.quantity != 0:
             pending_reduces = sum(o.remaining for o in pending_orders if o.intent.stop is None)
             unbooked = abs(state.quantity) - pending_reduces
@@ -1126,7 +1305,6 @@ def plan_target_transition(
         return ()
 
     desired_side = 1 if target > 0 else -1
-    # Cancel any pending orders in the opposite direction or with a conflicting stop when flat.
     conflicting = [
         o
         for o in pending_orders
@@ -1139,8 +1317,6 @@ def plan_target_transition(
         to_cancel = [Cancel(o.intent.key) for o in conflicting if o.cancel_ms is None]
         return tuple(to_cancel)
 
-    # If currently holding an opposite-direction position (e.g. reversal or residual),
-    # flatten first and wait for flat before submitting the new-side entry.
     if state.quantity * desired_side < 0:
         pending_reduces = sum(o.remaining for o in pending_orders if o.intent.stop is None)
         unbooked = abs(state.quantity) - pending_reduces
@@ -1149,7 +1325,6 @@ def plan_target_transition(
             return (Intent(f"{key_prefix}:unwind", delta, None),)
         return ()
 
-    # Same-side increase or partial reduction via lifecycle State.target.
     net_intent = state.target(f"{key_prefix}:tgt", target, desired_stop)
     if net_intent is None:
         return ()
@@ -1157,14 +1332,12 @@ def plan_target_transition(
         if desired_stop is None:
             raise ResearchError("Increasing target requires a protective stop")
         if state.stop is not None and state.stop != desired_stop:
-            # Cannot change common stop while exposure exists; keep current stop.
             net_intent = Intent(net_intent.key, net_intent.delta, state.stop)
         return (net_intent,)
-    # Same-side partial reduction: omit stop.
     return (Intent(net_intent.key, net_intent.delta, None),)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OpportunityLogEntry:
     """Policy-emitted opportunity journal entry for common-state & displacement analysis."""
 
@@ -1180,7 +1353,7 @@ class OpportunityLogEntry:
     notes: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EpisodeOutcome:
     """Reconciled economic outcome for one originating opportunity / lifecycle episode."""
 
@@ -1210,7 +1383,31 @@ class EpisodeOutcome:
     forced_liquidated: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
+class BarCapacityAudit:
+    """Per-bar single-use liquidity conservation audit across the entire replay."""
+
+    capacity_budget_mode: CapacityBudgetMode
+    bars_with_fills: int
+    bars_at_capacity_limit: int
+    max_bar_budget_utilization: Decimal
+    forced_overflow_bars: int
+    terminal_overflow_bars: int
+    capacity_overdraw_violations: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "capacity_budget_mode": self.capacity_budget_mode,
+            "bars_with_fills": self.bars_with_fills,
+            "bars_at_capacity_limit": self.bars_at_capacity_limit,
+            "max_bar_budget_utilization": str(self.max_bar_budget_utilization),
+            "forced_overflow_bars": self.forced_overflow_bars,
+            "terminal_overflow_bars": self.terminal_overflow_bars,
+            "capacity_overdraw_violations": self.capacity_overdraw_violations,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class AccountMetrics:
     """Complete independent account evaluation over a common chronological calendar."""
 
@@ -1222,6 +1419,7 @@ class AccountMetrics:
     scenario: Scenario
     cost_scenario: str
     latency_activation_ms: int
+    intrabar_probe_order: IntrabarProbeOrder
     quality_labels_seen: tuple[str, ...]
     risk_basis_definition: str
     initial_cash: Decimal
@@ -1258,6 +1456,7 @@ class AccountMetrics:
     insolvent: bool
     terminal_flattened: bool
     mark_gap_exposure_unresolved: bool
+    capacity_audit: BarCapacityAudit
     daily_returns: tuple[tuple[int, Decimal], ...]
 
     def as_dict(self) -> dict[str, Any]:
@@ -1270,6 +1469,7 @@ class AccountMetrics:
             "scenario": self.scenario,
             "cost_scenario": self.cost_scenario,
             "latency_activation_ms": self.latency_activation_ms,
+            "intrabar_probe_order": self.intrabar_probe_order,
             "quality_labels_seen": list(self.quality_labels_seen),
             "risk_basis_definition": self.risk_basis_definition,
             "initial_cash": str(self.initial_cash),
@@ -1306,10 +1506,11 @@ class AccountMetrics:
             "insolvent": self.insolvent,
             "terminal_flattened": self.terminal_flattened,
             "mark_gap_exposure_unresolved": self.mark_gap_exposure_unresolved,
+            "capacity_audit": self.capacity_audit.as_dict(),
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReplayEvaluation:
     """Combined exact lifecycle trace, episode ledger, and account metrics."""
 
@@ -1318,7 +1519,7 @@ class ReplayEvaluation:
     account: AccountMetrics
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CommonStateComparison:
     """Conditional/common-state comparison paired by originating ``episode_id``."""
 
@@ -1374,7 +1575,7 @@ class CommonStateComparison:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StudyComparisonReport:
     """Dual-view comparison (common-state + complete account) for one scenario."""
 
@@ -1385,7 +1586,8 @@ class StudyComparisonReport:
     common_state: CommonStateComparison
     account_delta_net_pnl: Decimal
     account_delta_compounded_return: Decimal
-    passive_buy_hold_return: Decimal | None = None
+    passive_buy_hold_account: AccountMetrics | None = None
+    passive_price_only_reference_return: Decimal | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -1396,9 +1598,14 @@ class StudyComparisonReport:
             "common_state": self.common_state.as_dict(),
             "account_delta_net_pnl": str(self.account_delta_net_pnl),
             "account_delta_compounded_return": str(self.account_delta_compounded_return),
-            "passive_buy_hold_return": (
-                str(self.passive_buy_hold_return)
-                if self.passive_buy_hold_return is not None
+            "passive_buy_hold_account": (
+                self.passive_buy_hold_account.as_dict()
+                if self.passive_buy_hold_account is not None
+                else None
+            ),
+            "passive_price_only_reference_return": (
+                str(self.passive_price_only_reference_return)
+                if self.passive_price_only_reference_return is not None
                 else None
             ),
         }
@@ -1436,15 +1643,75 @@ def verify_conservation(steps: Sequence[Step], initial_cash: Decimal) -> Decimal
 
 
 @exact
+def verify_per_bar_capacity_conservation(
+    bundle: BarReplayBundle, steps: Sequence[Step]
+) -> BarCapacityAudit:
+    """Verify single-use per-bar liquidity budget conservation across all fills (P1-03)."""
+    ordinary_used_by_bar: dict[int, Decimal] = {}
+    forced_by_bar: dict[int, Decimal] = {}
+    terminal_by_bar: dict[int, Decimal] = {}
+
+    for step in steps:
+        bar_idx = bundle.source_to_bar_index.get(step.record.source)
+        if bar_idx is None:
+            continue
+        for post in step.postings:
+            if not post.delta:
+                continue
+            amt = abs(post.delta)
+            if post.phase in ("OPEN", "EXIT", "PROTECTIVE"):
+                ordinary_used_by_bar[bar_idx] = ordinary_used_by_bar.get(bar_idx, ZERO) + amt
+            elif post.phase == "FORCED":
+                forced_by_bar[bar_idx] = forced_by_bar.get(bar_idx, ZERO) + amt
+            elif post.phase == "TERMINAL":
+                terminal_by_bar[bar_idx] = terminal_by_bar.get(bar_idx, ZERO) + amt
+
+    bars_with_fills = 0
+    bars_at_limit = 0
+    max_util = ZERO
+    violations = 0
+    forced_overflow = 0
+    terminal_overflow = 0
+
+    touched_bars = set(ordinary_used_by_bar) | set(forced_by_bar) | set(terminal_by_bar)
+    for bar_idx in touched_bars:
+        budget = bundle.bar_budgets_by_index.get(bar_idx, ZERO)
+        ord_used = ordinary_used_by_bar.get(bar_idx, ZERO)
+        f_used = forced_by_bar.get(bar_idx, ZERO)
+        t_used = terminal_by_bar.get(bar_idx, ZERO)
+        if ord_used > 0 or f_used > 0 or t_used > 0:
+            bars_with_fills += 1
+        if ord_used > budget:
+            violations += 1
+            raise ResearchError(
+                f"Per-bar liquidity budget overdrawn on bar {bar_idx}: used {ord_used} > budget {budget}"
+            )
+        if budget > 0 and ord_used > 0:
+            util = ord_used / budget
+            max_util = max(max_util, util)
+            if ord_used == budget:
+                bars_at_limit += 1
+        if f_used > 0 and (ord_used + f_used) > budget:
+            forced_overflow += 1
+        if t_used > 0 and (ord_used + t_used) > budget:
+            terminal_overflow += 1
+
+    return BarCapacityAudit(
+        capacity_budget_mode=bundle.capacity_budget_mode,
+        bars_with_fills=bars_with_fills,
+        bars_at_capacity_limit=bars_at_limit,
+        max_bar_budget_utilization=max_util,
+        forced_overflow_bars=forced_overflow,
+        terminal_overflow_bars=terminal_overflow,
+        capacity_overdraw_violations=violations,
+    )
+
+
+@exact
 def _decompose_posting_costs(
     postings: Sequence[Posting], cost_spec: ExecutionCostSpec
 ) -> tuple[Decimal, Decimal, Decimal, Decimal, Decimal, Decimal]:
-    """Return (gross_price_pnl, spread_cost, slippage_cost, forced_gap_cost, fee_cost, funding_pnl).
-
-    Exact decomposition with ZERO double counting:
-      sum(-delta * reference) - spread_cost - slippage_cost - forced_gap_cost - fee_cost + funding_pnl
-      == sum(-delta * price - fee + funding) == final_cash - initial_cash (when flat).
-    """
+    """Return (gross_price_pnl, spread_cost, slippage_cost, forced_gap_cost, fee_cost, funding_pnl)."""
     gross_cash_delta = ZERO
     spread_cost = ZERO
     slippage_cost = ZERO
@@ -1461,7 +1728,6 @@ def _decompose_posting_costs(
             if ref is None or post.price is None:
                 raise ResearchError("Fill posting missing reference or execution price")
             gross_cash_delta -= post.delta * ref
-            # Total price friction paid relative to raw reference (>= 0 for adverse fills)
             price_slip_total = post.delta * (post.price - ref)
             if post.phase == "FORCED":
                 total_forced_bps = impact_bps + cost_spec.forced_gap_bps
@@ -1512,10 +1778,8 @@ def _compute_daily_metrics(
         days.append(d_cursor)
         d_cursor += DAY
 
-    # Track intraday peak-to-trough drawdown across all evaluation steps.
     intraday_peak = decimal(initial_cash)
     max_intraday_dd = ZERO
-    # Track last NAV at or before each UTC day end, and whether any position/order was active that day.
     nav_by_day: dict[int, Decimal] = {}
     active_day_set: set[int] = set()
 
@@ -1550,10 +1814,7 @@ def _compute_daily_metrics(
 
     for day_key in days:
         end_nav = nav_by_day.get(day_key, prev_nav)
-        if prev_nav > 0:
-            ret = (end_nav - prev_nav) / prev_nav
-        else:
-            ret = ZERO
+        ret = (end_nav - prev_nav) / prev_nav if prev_nav > 0 else ZERO
         daily_returns.append((day_key, ret))
         compounded *= D(1) + ret
         worst_ret = min(worst_ret, ret)
@@ -1589,13 +1850,11 @@ def _reconcile_episodes(
     cost_spec: ExecutionCostSpec,
 ) -> tuple[EpisodeOutcome, ...]:
     """Reconcile policy-logged opportunities with exact lifecycle fills, costs and risk."""
-    # Map entry order key -> OpportunityLogEntry
     opp_by_key: dict[str, OpportunityLogEntry] = {}
     for opp in opportunities:
         if opp.entry_order_key is not None:
             opp_by_key[opp.entry_order_key] = opp
 
-    # Walk lifecycle steps to segment actual filled episodes (flat -> non-flat -> flat).
     filled_by_ep_id: dict[str, EpisodeOutcome] = {}
     active_opp: OpportunityLogEntry | None = None
     ep_postings: list[Posting] = []
@@ -1618,7 +1877,6 @@ def _reconcile_episodes(
 
         for post in step.postings:
             if post.phase == "OPEN" and active_opp is None:
-                # Extract order key from fill_id = "{mark.source}:OPEN:{key}"
                 parts = post.source.split(":OPEN:", 1)
                 order_key = parts[1] if len(parts) == 2 else ""
                 active_opp = opp_by_key.get(order_key)
@@ -1649,7 +1907,6 @@ def _reconcile_episodes(
                     ep_terminal = True
                 if post.phase == "FORCED":
                     ep_forced = True
-                # Close episode as soon as position returns to flat (or insolvent).
                 if post.delta != 0 and post.quantity == 0:
                     gross, spread_c, slip_c, gap_c, fee_c, fund_p = _decompose_posting_costs(
                         ep_postings, cost_spec
@@ -1697,7 +1954,6 @@ def _reconcile_episodes(
             ep_r_filled = max(ep_r_filled, step.state.filled)
             ep_r_peak = max(ep_r_peak, step.state.peak)
 
-        # Also check if a submitted order was REJECTED / CANCELLED / EXPIRED with 0 fill.
         for fin in step.finished:
             if fin.filled == 0 and fin.intent.key in opp_by_key:
                 opp = opp_by_key[fin.intent.key]
@@ -1744,7 +2000,6 @@ def _reconcile_episodes(
             else ZERO
         )
 
-    # Emit ordered outcomes for every logged opportunity (preserving nonfills, declines & displacements).
     outcomes: list[EpisodeOutcome] = []
     seen_ids: set[str] = set()
     for opp in opportunities:
@@ -1792,6 +2047,245 @@ def _reconcile_episodes(
 
 
 @exact
+def _run_shared_budget_replay(
+    bundle: BarReplayBundle,
+    user_policy: Callable[[Record, State], Any],
+    *,
+    initial_cash: Decimal,
+    terms: Terms,
+    execution: Execution,
+    scenario: Scenario,
+) -> tuple[Step, ...]:
+    """Execute ``lifecycle.replay`` enforcing single-use per-bar liquidity conservation (P1-03).
+
+    Uses a lazy record generator paired with a non-intrusive state observer so ``lifecycle.py``
+    stays completely unmodified while guaranteeing that total ordinary + protective fills across
+    all sub-bar records of bar ``k`` never exceed ``bundle.bar_budgets_by_index[k]``.
+    """
+    decision_source_set = frozenset(bundle.decision_sources)
+    state_box: dict[str, Any] = {
+        "bar_idx": -1,
+        "remaining": ZERO,
+        "prev_wanted_cb": False,
+        "cb_seen": False,
+        "prev_eff_cap": ZERO,
+        "prev_has_long_px": False,
+        "prev_has_short_px": False,
+        "prev_qty": ZERO,
+        "prev_filled": ZERO,
+        "prev_stop": None,
+        "prev_open_side": 0,
+    }
+
+    def record_stream() -> Iterator[Record]:
+        for raw_row in bundle.records:
+            bar_idx = bundle.source_to_bar_index[raw_row.source]
+            if state_box["prev_wanted_cb"] and not state_box["cb_seen"]:
+                # Callback was skipped on a non-terminal, solvent sub-bar record only when
+                # lifecycle.py left self.triggered=True after protect() ran (consuming up to
+                # prev_eff_cap if that record exposed a protective price for prev_qty's side).
+                pq = state_box["prev_qty"]
+                side_had_px = (pq > 0 and state_box["prev_has_long_px"]) or (
+                    pq < 0 and state_box["prev_has_short_px"]
+                )
+                cap_used = min(abs(pq), state_box["prev_eff_cap"]) if side_had_px else ZERO
+                if cap_used > 0:
+                    state_box["prev_qty"] = pq - cap_used if pq > 0 else pq + cap_used
+                    if bar_idx == state_box["bar_idx"]:
+                        state_box["remaining"] = max(ZERO, state_box["remaining"] - cap_used)
+
+            if bar_idx != state_box["bar_idx"]:
+                state_box["bar_idx"] = bar_idx
+                state_box["remaining"] = bundle.bar_budgets_by_index[bar_idx]
+
+            rem = state_box["remaining"]
+            orig_cap = raw_row.value.capacity
+            eff_cap = min(orig_cap, rem) if orig_cap > 0 else ZERO
+            obs = replace(raw_row.value, capacity=eff_cap) if eff_cap != orig_cap else raw_row.value
+            wants_cb = not raw_row.terminal and (
+                raw_row.allow_decision
+                or eff_cap > 0
+                or obs.rate is not None
+                or obs.protective_low is not None
+                or obs.protective_high is not None
+            )
+            state_box["prev_wanted_cb"] = wants_cb
+            state_box["cb_seen"] = False
+            state_box["prev_eff_cap"] = eff_cap
+            state_box["prev_has_long_px"] = obs.protective_low is not None or obs.trade is not None
+            state_box["prev_has_short_px"] = (
+                obs.protective_high is not None or obs.trade is not None
+            )
+            if obs is raw_row.value and raw_row.allow_decision == wants_cb:
+                yield raw_row
+            else:
+                yield replace(raw_row, value=obs, allow_decision=wants_cb)
+
+    @exact
+    def budget_observer_policy(row: Record, state: State) -> tuple[Intent | Cancel, ...]:
+        state_box["cb_seen"] = True
+        prev_qty: Decimal = state_box["prev_qty"]
+        prev_filled: Decimal = state_box["prev_filled"]
+        prev_stop: Decimal | None = state_box["prev_stop"]
+        prev_open_side: int = state_box["prev_open_side"]
+
+        dq = state.quantity - prev_qty
+        d_filled = state.filled - prev_filled
+
+        if d_filled > 0 and row.value.trade is not None and row.value.allow_discretionary:
+            open_side = (
+                1
+                if state.quantity > 0
+                else -1
+                if state.quantity < 0
+                else prev_open_side
+                if prev_open_side != 0
+                else (1 if dq > 0 else -1)
+            )
+            stop_ref = state.stop if state.stop is not None else prev_stop
+            if stop_ref is not None:
+                exec_px, _ = execution.quote(row.value.trade, open_side)
+                dist = abs(exec_px - stop_ref)
+                q_open = (d_filled / dist) if dist > 0 else abs(dq)
+                # Quantize to nearest exact lot to remove any 40th-digit division rounding.
+                q_open = (q_open / terms.lot).to_integral_value() * terms.lot
+                q_exit = max(ZERO, q_open - open_side * dq)
+                consumed = q_open + q_exit
+            else:
+                consumed = abs(dq)
+        else:
+            consumed = abs(dq)
+
+        if consumed > 0:
+            state_box["remaining"] = max(ZERO, state_box["remaining"] - consumed)
+
+        actions: tuple[Intent | Cancel, ...] = ()
+        if row.source in decision_source_set:
+            raw_actions = user_policy(row, state)
+            actions = tuple(raw_actions) if raw_actions else ()
+
+        # Track post-action risk basis reset (mirrors lifecycle._Account.submit lines 285-288).
+        next_filled = state.filled
+        next_stop = state.stop
+        next_side = (
+            1
+            if state.quantity > 0
+            else -1
+            if state.quantity < 0
+            else next((o.side for o in state.orders if o.intent.stop is not None), prev_open_side)
+        )
+        if state.quantity == 0 and not state.orders:
+            for act in actions:
+                if isinstance(act, Intent) and act.stop is not None:
+                    next_filled = ZERO
+                    next_stop = act.stop
+                    next_side = 1 if act.delta > 0 else -1
+                    break
+
+        state_box["prev_qty"] = state.quantity
+        state_box["prev_filled"] = next_filled
+        state_box["prev_stop"] = next_stop
+        state_box["prev_open_side"] = next_side
+        return actions
+
+    return replay(
+        record_stream(),
+        budget_observer_policy,
+        cash=initial_cash,
+        terms=terms,
+        execution=execution,
+        funding_times=bundle.funding_times,
+        scenario=scenario,
+    )
+
+
+def make_passive_buy_hold_policy(
+    *,
+    study_id: str,
+    policy_id: str,
+    terms: Terms,
+    cost_spec: ExecutionCostSpec,
+    schedule: InstrumentFilterSchedule | None = None,
+) -> Callable[
+    [BarReplayBundle],
+    tuple[Callable[[Record, State], tuple[Intent | Cancel, ...]], list[OpportunityLogEntry]],
+]:
+    """Executable 1.0x unlevered perpetual buy-and-hold account comparator (ADV-02).
+
+    Enters 1.0x long at the first evaluation bar and holds through all historical funding
+    settlements until terminal flatten before cutoff, paying the exact same taker fee,
+    spread proxy, slippage, and terminal costs as Candidate and Control.
+    """
+    execution = cost_spec.to_lifecycle_execution()
+
+    def factory(
+        bundle: BarReplayBundle,
+    ) -> tuple[Callable[[Record, State], tuple[Intent | Cancel, ...]], list[OpportunityLogEntry]]:
+        opp_log: list[OpportunityLogEntry] = []
+        entered = False
+
+        @exact
+        def policy(row: Record, state: State) -> tuple[Intent | Cancel, ...]:
+            nonlocal entered
+            if entered:
+                return ()
+            ctx = bundle.context_by_source.get(row.source)
+            if ctx is None or not ctx.in_eval_window or ctx.is_warmup:
+                return ()
+            entered = True
+            # Compute max affordable 1.0x unlevered lot size leaving room for entry impact + fee.
+            quote_px, fee_per_coin = execution.quote(ctx.perp_close, 1)
+            eff_cost_per_coin = quote_px + fee_per_coin
+            raw_qty = (state.nav / eff_cost_per_coin) if eff_cost_per_coin > 0 else ZERO
+            # Protective floor at 1 effective tick (>0); unlevered 1x position cannot breach 5% MM
+            # unless asset loses >95%, while preserving exact lifecycle ex-ante stop semantics.
+            stop_px, qty = apply_effective_order_filter(
+                instrument=bundle.instrument,
+                ts_ms=ctx.available_ms,
+                raw_stop=terms.tick,
+                raw_qty=raw_qty,
+                ref_price=ctx.perp_close,
+                side=1,
+                base_terms=terms,
+                schedule=schedule,
+            )
+            ep_id = f"passive_bh:{ctx.close_ms}:L"
+            if qty <= 0 or ctx.mark_close <= stop_px:
+                opp_log.append(
+                    OpportunityLogEntry(
+                        episode_id=ep_id,
+                        study_id=study_id,
+                        policy_id=policy_id,
+                        direction=1,
+                        origin_time_ms=ctx.close_ms,
+                        decision_time_ms=ctx.available_ms,
+                        disposition="REJECTED_MARGIN",
+                        notes="below_min_lot_or_notional",
+                    )
+                )
+                return ()
+            key = f"{policy_id}:bh1"
+            opp_log.append(
+                OpportunityLogEntry(
+                    episode_id=ep_id,
+                    study_id=study_id,
+                    policy_id=policy_id,
+                    direction=1,
+                    origin_time_ms=ctx.close_ms,
+                    decision_time_ms=ctx.available_ms,
+                    disposition="FILLED",
+                    entry_order_key=key,
+                    planned_stop=stop_px,
+                )
+            )
+            return (Intent(key, qty, stop_px),)
+
+        return policy, opp_log
+
+    return factory
+
+
+@exact
 def evaluate_replay(
     bundle: BarReplayBundle,
     policy_factory: Callable[
@@ -1804,20 +2298,21 @@ def evaluate_replay(
     terms: Terms,
     cost_spec: ExecutionCostSpec,
     scenario: Scenario,
+    retain_steps: bool = True,
 ) -> ReplayEvaluation:
-    """Run one fresh independent lifecycle replay and compute full verified accounting."""
+    """Run one fresh independent lifecycle replay with shared bar budget & verified accounting."""
     policy_fn, opp_log = policy_factory(bundle)
     execution = cost_spec.to_lifecycle_execution()
-    steps = replay(
-        bundle.records,
+    steps = _run_shared_budget_replay(
+        bundle,
         policy_fn,
-        cash=initial_cash,
+        initial_cash=initial_cash,
         terms=terms,
         execution=execution,
-        funding_times=bundle.funding_times,
         scenario=scenario,
     )
     verify_conservation(steps, initial_cash)
+    capacity_audit = verify_per_bar_capacity_conservation(bundle, steps)
 
     all_postings = [p for s in steps for p in s.postings]
     gross, spread_c, slip_c, gap_c, fee_c, fund_p = _decompose_posting_costs(
@@ -1826,7 +2321,6 @@ def evaluate_replay(
     final_nav = steps[-1].state.nav
     total_net_pnl = final_nav - initial_cash
     reconstructed_pnl = gross - spread_c - slip_c - gap_c - fee_c + fund_p
-    # When insolvent with non-zero qty, final_nav includes mark value; otherwise exact match.
     conservation_err = (
         abs(total_net_pnl - reconstructed_pnl) if steps[-1].state.quantity == 0 else ZERO
     )
@@ -1836,7 +2330,6 @@ def evaluate_replay(
         )
     conservation_err = ZERO
 
-    # Capital-time, occupancy, average exposure, and mark-gap exposure audit.
     total_eval_ms = max(1, bundle.eval_end_ms - bundle.eval_start_ms)
     occupied_ms = 0
     weighted_exposure = ZERO
@@ -1849,7 +2342,6 @@ def evaluate_replay(
     for step in steps:
         t_ms = step.record.time_ms
         if prev_t is not None and prev_state is not None:
-            # Check if an open position or live order crossed any mark gap window!
             if prev_state.quantity != 0 or prev_state.orders:
                 for g_open, g_close in bundle.mark_gap_windows:
                     if prev_t <= g_open and t_ms >= g_close:
@@ -1904,6 +2396,7 @@ def evaluate_replay(
         scenario=scenario,
         cost_scenario=cost_spec.name,
         latency_activation_ms=terms.activation_ms,
+        intrabar_probe_order=bundle.intrabar_probe_order,
         quality_labels_seen=quality_labels,
         risk_basis_definition="EX_ANTE_PLANNED_DECISION_QUOTE_TO_STOP",
         initial_cash=initial_cash,
@@ -1940,9 +2433,14 @@ def evaluate_replay(
         insolvent=steps[-1].state.insolvent,
         terminal_flattened=terminal_flattened,
         mark_gap_exposure_unresolved=mark_gap_unresolved,
+        capacity_audit=capacity_audit,
         daily_returns=daily_returns,
     )
-    return ReplayEvaluation(steps=steps, episodes=episodes, account=metrics)
+    return ReplayEvaluation(
+        steps=steps if retain_steps else (),
+        episodes=episodes,
+        account=metrics,
+    )
 
 
 @exact
@@ -1957,9 +2455,9 @@ def compare_study_runs(
     cost_spec: ExecutionCostSpec,
     scenario: Scenario,
     include_passive_buy_hold: bool = False,
+    retain_comparator_steps: bool = False,
 ) -> StudyComparisonReport:
     """Build both conditional/common-state comparison and complete account comparator."""
-    # Cash comparator over exact same calendar.
     cash_eval = evaluate_replay(
         bundle,
         lambda _b: (lambda _r, _s: (), []),
@@ -1969,6 +2467,7 @@ def compare_study_runs(
         terms=terms,
         cost_spec=cost_spec,
         scenario=scenario,
+        retain_steps=retain_comparator_steps,
     )
 
     cand_by_id = {e.episode_id: e for e in candidate_eval.episodes}
@@ -2039,8 +2538,26 @@ def compare_study_runs(
         control_disposition_counts=MappingProxyType(ctrl_disp),
     )
 
-    passive_ret: Decimal | None = None
+    passive_account: AccountMetrics | None = None
+    passive_price_only_ret: Decimal | None = None
     if include_passive_buy_hold:
+        passive_eval = evaluate_replay(
+            bundle,
+            make_passive_buy_hold_policy(
+                study_id=study_id,
+                policy_id=f"PASSIVE_{bundle.instrument}_1X_BUY_HOLD",
+                terms=terms,
+                cost_spec=cost_spec,
+            ),
+            study_id=study_id,
+            policy_id=f"PASSIVE_{bundle.instrument}_1X_BUY_HOLD",
+            initial_cash=initial_cash,
+            terms=terms,
+            cost_spec=cost_spec,
+            scenario=scenario,
+            retain_steps=retain_comparator_steps,
+        )
+        passive_account = passive_eval.account
         eval_ctx = [
             bundle.context_by_source[s]
             for s in bundle.decision_sources
@@ -2050,7 +2567,7 @@ def compare_study_runs(
             start_px = eval_ctx[0].perp_close
             end_px = bundle.records[-1].value.mark
             if start_px > 0:
-                passive_ret = (end_px / start_px) - D(1)
+                passive_price_only_ret = (end_px / start_px) - D(1)
 
     return StudyComparisonReport(
         study_id=study_id,
@@ -2062,7 +2579,8 @@ def compare_study_runs(
         - control_eval.account.total_net_pnl,
         account_delta_compounded_return=candidate_eval.account.compounded_return
         - control_eval.account.compounded_return,
-        passive_buy_hold_return=passive_ret,
+        passive_buy_hold_account=passive_account,
+        passive_price_only_reference_return=passive_price_only_ret,
     )
 
 
