@@ -1,21 +1,21 @@
 # QUANT — Model and Resource Routing
 
-**Status:** Permanent R4.3 routing, R4.2 WEB Worker route, and R5 resource admission. Routing selects a suitable executor; it does not authorize execution. Owner revisions through 2026-12-08 are incorporated.
+**Status:** Current R4.3 executor routing (Owner revision 2026-12-14), R4.2 WEB Worker route, and R5 resource admission. Routing selects an executor; it does not authorize execution.
 
 ## 1. Executor routing — R4.3
 
-Codex, AGY-A, and AGY-B are peer T3 execution routes. Target approximately 1:1:1 long-run allocation of substantive workload, not rigid task-count quotas. Sol WEB and Neon WEB are coequal Controllers; small WEB Controller/Worker review tasks are outside the T3 allocation.
+Choose Codex or AGY by task fit, verified capability, continuity and resource availability. Sol WEB and Neon WEB remain coequal Controllers; this policy does not replace their WEB model or QA roles.
 
-Choose on task fit, verified capability, continuity, active load, account availability, and recent cumulative workload. No permanent Codex-first, AGY-first, engineering-only, or research-only preference. Astra is reserved for genuinely difficult architecture, statistical methodology, or consequential blockers, not routine work. Gemini 4 Neon is the sustained-reasoning route; Orchestrator Neon may suit bounded/mixed-intensity work but is provider-managed and may not expose the same independent effort control. Codex GPT-6.2 Sol and Astra use their provider-supported reasoning-effort options. High is the normal sustained Controller effort; use Medium or lower for bounded deterministic work when quality is preserved. Do not impose blanket XHigh. Verify the current provider model and effort catalog before dispatch.
+- **Codex:** Use GPT-6.3 Astra only. Choose a supported reasoning effort for the task before the first request; Astra is not reserved for architecture. Do not silently substitute another Codex model.
+- **AGY:** Use one account at a time. Start with AGY-A; switch to AGY-B only after AGY-A quota is confirmed exhausted. Do not alternate, split a batch across accounts, or use AGY-B to avoid a temporary concurrency limit, transient outage, or unverified quota state. If neither account can run, report the blocker. This replaces the former three-way workload allocation and AGY account rotation.
+- **Thread identity:** Keep the model and reasoning effort fixed for the life of every thread, including follow-ups and retries. If either must change, use a new, separately authorized thread with a compact handoff. Account fallback is for new threads; do not migrate an existing thread or interrupt in-flight work.
 
 ### Parallel batch rules
 
 1. **Stagger every parallel launch.** Dispatch one task; once its first model request is observable, dispatch the next. Do not wait for completion. If start telemetry is unavailable, use a short practical gap rather than simultaneous launch. Do not introduce material idle time or delay urgent work for speculative cache savings.
-2. **Group AGY work by account within a batch.** When a batch contains multiple AGY tasks, prefer one eligible account (AGY-A or AGY-B) for those tasks if concurrency capacity, quota, rate limits, availability, and task isolation permit. This keeps provider/account scope aligned but does not guarantee cross-session cache hits.
-3. **Rebalance across batches.** Preserve the approximate 1:1:1 long-run Codex/AGY-A/AGY-B workload target across successive batches. A batch may use Codex plus multiple AGY-A tasks; a later batch can use AGY-B for its AGY work. Select a single AGY task by fit, continuity, load, and recent allocation.
-4. Split AGY tasks across A/B only when the preferred account lacks capacity, is rate-limited/unavailable, isolation or continuity requires it, or the Owner directs it. Never assume cache sharing between the separate accounts.
-5. Do not sacrifice correctness, opposite-family QA, exclusive write sets, or R5 admission for numerical balance. Do not silently reroute a running task. Material rerouting requires an amended Owner-approved task decision.
-6. Provide a compact assignment table: task, executor/account, requested effort, independent reviewer, estimated workload class, selection reason, and material imbalance. Workload estimates are not measured token consumption.
+2. Use only the currently eligible AGY account and its available capacity. Do not dispatch AGY-A and AGY-B in parallel. Never assume cross-account cache sharing.
+3. Preserve correctness, opposite-family QA, exclusive write sets, and R5 admission. Material rerouting still requires an amended Owner-approved task decision.
+4. Provide a compact assignment table: task, executor/account, model, requested effort, independent reviewer, workload class and selection reason. Workload estimates are not measured token consumption.
 
 ### Independent QA routing
 
@@ -35,7 +35,7 @@ The Owner may authorize a separate GPT-6.2 WEB Engineering Worker conversation f
 | Product, strategy, architecture planning | Sol and Neon as coequal Controllers | Name one accountable Controller |
 | Formal WEB QA | Opposite-family WEB Controller | Direct source/evidence review |
 | Bounded docs, static inspection, small scripts | WEB Worker or suitable T3 Light task | Medium default for WEB Worker |
-| Complex implementation, multi-file engineering, long tests, native integration | Codex / AGY-A / AGY-B | R4.3 balance and opposite-family QA |
+| Complex implementation, multi-file engineering, long tests, native integration | Codex GPT-6.3 Astra or the single eligible AGY account | R4.3 routing and opposite-family QA |
 | Critical deployment or maintenance | Exact Owner-authorized executor | R5 Critical and task-specific grant |
 
 Core and Research use separate branches and write sets; do not route an offline Research build into the production release or runtime state. Static documentation, inspection, and design/preflight are normally R5 Light. An isolated one-shot Gateway smoke test is R5 Ordinary. Critical release maintenance is R5 Critical. The exact task contract may classify a task more precisely but cannot silently relax R5 defaults.
@@ -44,8 +44,8 @@ Core and Research use separate branches and write sets; do not route an offline 
 
 - Verify current provider catalog, account availability, and supported effort before dispatch. Never infer current availability from historical sessions or pass an unsupported thought/effort parameter to a provider-managed route.
 - Record requested model/effort separately from provider-reported or independently verified executed identity. If telemetry is absent, record UNKNOWN.
-- Reuse a thread only when project, provider, model, baseline, worktree, permissions, pending tasks, and write sets remain compatible. Follow ROLE_AND_DELIVERABLE_CONTRACT for thread lifecycle and cache boundaries.
-- Owner quota/effort overrides are conversation-local unless explicitly made permanent. Do not propagate temporary adjustments through memory, handoffs, bootstrap files, or future-wave defaults.
+- Reuse a thread only when project, provider, model, reasoning effort, account, baseline, worktree, permissions, pending tasks, and write sets remain compatible. Follow ROLE_AND_DELIVERABLE_CONTRACT for thread lifecycle and cache boundaries.
+- Owner quota/effort overrides are conversation-local unless explicitly made permanent. A new effort choice applies only to a new thread, never as an in-thread switch. Do not propagate temporary adjustments into standing defaults.
 - A temporary quota preference does not authorize dispatch, change an approved executor, or reduce tests, evidence, QA, resource gates, or safety boundaries. Do not invent remaining quota or claim savings without provider evidence.
 - Do not claim a prefix-cache hit without provider telemetry. Cache reuse is not a guaranteed property of T3/ACP thread reuse.
 

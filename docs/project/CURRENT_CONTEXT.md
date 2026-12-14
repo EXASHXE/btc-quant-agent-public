@@ -32,7 +32,7 @@ Default symbols are `BTCUSDT`, `ETHUSDT`, `SOLUSDT`; `HYPEUSDT` and `LINKUSDT` a
 
 ## Roles and execution defaults
 
-Sol WEB and Neon WEB are coequal Controllers; each family has Infrastructure and Strategy Research [bootstraps](../INDEX.md#choose-a-role-bootstrap). Name one accountable Controller per task. Default is `READ_ONLY_AUDIT_AND_PLANNING` / `NO_AUTO_DISPATCH`. Verify actual executed model family before opposite-family independent QA; Workers cannot self-accept or dispatch follow-on work. Apply R4.3/R5 routing (`MODEL_AND_RESOURCE_ROUTING.md`) targeting ~1:1:1 long-run substantive workload across Codex, AGY-A, and AGY-B with staggered batch launches.
+Sol WEB and Neon WEB are coequal Controllers; each family has Infrastructure and Strategy Research [bootstraps](../INDEX.md#choose-a-role-bootstrap). Name one accountable Controller per task. Default is `READ_ONLY_AUDIT_AND_PLANNING` / `NO_AUTO_DISPATCH`. Verify actual executed model family before opposite-family independent QA; Workers cannot self-accept or dispatch follow-on work. Apply [R4.3/R5 routing](../governance/MODEL_AND_RESOURCE_ROUTING.md): fixed model and reasoning effort per thread; Codex GPT-6.3 Astra only; AGY-A first and AGY-B only after quota exhaustion, one AGY account at a time. Keep staggered batch launches.
 
 ## Read next
 

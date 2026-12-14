@@ -456,3 +456,7 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 
 - The Owner directed within-group parallel execution for pending DEV comparisons, with the already-running A-ETH kept on its original path. The Controller proposed one heavy group, at most four workers, one numerical thread per worker, equivalent ordered outputs and refreshed grants for unused runs. This direction does not make the original serial grants valid for parallel execution. No new parallel run or expanded grant scope is established here.
 - Neon independently accepted the S2-INT cleanup at `c49baa3` offline; Sol independently accepted S2-F R2 at `93c54be` offline only. The original S1-A receipt was located and verified; that alone does not clear B's remaining checks.
+
+## 2026-12-14 — Fixed thread identity and quota-first AGY routing
+
+- Owner directed fixed model and reasoning effort for each thread, Codex GPT-6.3 Astra only, and one AGY account at a time: AGY-A first, AGY-B only after AGY-A quota exhaustion. This supersedes the 1:1:1 workload target and A/B rotation. It does not change running threads, WEB Controller roles, independent QA, resource admission or task authorization.
