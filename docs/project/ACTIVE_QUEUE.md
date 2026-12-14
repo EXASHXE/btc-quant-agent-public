@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-14 (UTC+08), Research 2.2 V1.2 planning revision; infrastructure status retained from last reconciled checkpoint. Sole live queue. Entries do not independently grant execution.
+**As of:** 2026-12-15 (UTC+08), Research 2.2 V1.2 planning review reconciled; infrastructure status retained from last reconciled checkpoint. Sole live queue. Entries do not independently grant execution.
 
 ## P0 — Production Runtime & Operational Follow-Through
 
@@ -23,15 +23,16 @@
 
 ## P1 — Strategy Research 2.2 V1.2
 
-**PLANNED / NOT DISPATCHED.** [Blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [Task specifications and recommended routing](S2_HYBRID_ML_PLAN.md) · [Evidence](PROJECT_STATE.md). The immediate decision is whether a learned plan adds executable ETH value beyond filtering alone. The Owner requested documents and planning only.
+**PLANNING REVIEW RECONCILED / NOT DISPATCHED.** [Blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [Task specifications and recommended routing](S2_HYBRID_ML_PLAN.md) · [Evidence](PROJECT_STATE.md). The immediate decision is whether a learned plan adds executable ETH value beyond filtering alone. Neon supplied a favorable planning review of `bec7301`; Sol concurs on the next steps. Prepare H1/H2 and H5-A task contracts on one shared interface. No execution has started.
 
 | Priority and task | Next useful deliverable | Dependency |
 |---|---|---|
-| P0 · R22-S2-H1 | Common ETH origins, feasible action labels and net risk/cost outcomes | S1 at `254da442` and reviewed S2-INT `c49baa3`. Reuse serial replay. |
-| P0 · R22-S2-H2 | Conditional value, downside and explicit no-trade policy with simple controls | Develop alongside H1 on the shared example. Fit only under empirical scope. |
+| P0 · R22-S2-H1 | Common ETH origins, feasible action labels and net risk/cost outcomes | Shared schema and partial-fill fixture; S1 `254da442`, S2-INT `c49baa3`. Astra High. |
+| P0 · R22-S2-H2 | Conditional value, downside and explicit no-trade policy with simple controls | Astra High, stagger alongside H1 on disjoint write sets. One combined Neon WEB QA; real fits in H3. |
 | P0 · R22-S2-H3 | First chronological DEV report on action lift, independent accounts and net value versus cash | H1 + H2 and a new bounded grant. Combine integration and evidence. |
 | P1 · R22-S2-H4 | Joint bracket and size comparison at matched risk, then feasible allocation | Use H3 diagnostics to choose the next decision worth pricing. |
-| P1 · R22-S2-H5 | Mechanism and feature ablations, then a native learned challenger | G feature design may overlap H1/H2. Each additional source depends on its own readiness. |
+| P1 · R22-S2-H5-A | Light G-T/G-V causal feature adaptation and synthetic checks | AGY-A Neon High (quota rule applies), Sol WEB QA; can overlap H1/H2 after shared interface. Not a pilot dependency. |
+| P1 · R22-S2-H5-B | Mechanism and feature ablations, then a native learned challenger | H3 diagnostics and source-specific readiness; Neon High, Sol WEB QA. |
 | S3 | Freeze and confirm a supported candidate through one independent route | Candidate evidence and separate authorization. L3 remains sealed. |
 
 ### Existing work and disposition

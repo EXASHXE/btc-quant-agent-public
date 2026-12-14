@@ -1,6 +1,6 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-14 (UTC+08), Research 2.2 V1.2 planning revision and INFRA-2.0 Gate G0 approved. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot:** 2026-12-15 (UTC+08), Research 2.2 V1.2 planning review reconciled and INFRA-2.0 Gate G0 approved. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
@@ -19,7 +19,7 @@ Default symbols are `BTCUSDT`, `ETHUSDT`, `SOLUSDT`; `HYPEUSDT` and `LINKUSDT` a
 - Immutable accounting: legacy `M_global=34`, `M_2.0=1` (single-use `F5_B_96H` L2 result `L2_FAIL / NO_STRATEGY_CHANGE`), 36 discrete + 12 continuous prior configurations, and WP4 continuation ledger (`seq 2–313`, `m_delta=0`, `M_2.0=1`) preserved read-only. Closed identities (`F5_B_96H`, H33/H34, R21 F1) remain closed.
 - Registry policy remains `v0.3.12`, `OPPORTUNITY_ONLY`, zero qualified Direction engines (last documented state, not live runtime reverified). No machine registry mutation.
 
-- The [first proposed DEV comparison](S2_HYBRID_ML_PLAN.md) combines H1 ETH labels, H2 decision learning and H3 account evidence. It needs no A–G completion sweep. Planning only. No work has been dispatched under this revision.
+- The [first proposed DEV comparison](S2_HYBRID_ML_PLAN.md) combines H1 ETH labels, H2 decision learning and H3 account evidence. H1/H2 use a shared state/action interface, disjoint write sets and one combined Neon WEB review; H5-A may prepare G trend/volatility features in parallel, with H5-B empirical ablation after H3. H4 expands brackets and sizing based on H3 diagnostics, not a mandatory positive H3 result. Neon supplied a favorable planning review on `bec7301`; Sol concurs. No A–G completion sweep is required. Task contracts remain to be prepared; no work has been dispatched under this revision.
 
 ## Infrastructure 2.0 checkpoint
 
