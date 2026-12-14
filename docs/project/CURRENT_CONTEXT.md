@@ -23,7 +23,7 @@ Default symbols are `BTCUSDT`, `ETHUSDT`, `SOLUSDT`; `HYPEUSDT` and `LINKUSDT` a
 
 ## Infrastructure 2.0 checkpoint
 
-[INFRA-2.0 Gate G0](../architecture/INFRA20_CONTRACTS.md) approves the target: pure-stdlib Core, separate API/SSE and Web/Android Terminal, private push and bounded advisory, with execution simulation only. Direct WEB API candidate `b241a22` and preview-only Web Terminal `88520e3` are delivered offline and pending independent Neon QA and integration. UI Lab R4.2 reports a new Daybreak light-theme option for Owner review, separate from WP-2. Installed Feishu/Hermes fallback remains in place until separately qualified cutover.
+[INFRA-2.0 Gate G0](../architecture/INFRA20_CONTRACTS.md) approves the pure-stdlib Core, separate API/SSE and Web/Android Terminal, private push and bounded advisory, with execution simulation only. API candidate `b241a22` and preview-only Web Terminal `88520e3` await independent Neon QA and integration. In UI Lab R4.2, the Owner favors Daybreak and Ouroboros; Direct WEB reports both refined for contrast, glass and stable account-panel sizing. This is a fixture preview, not WP-2 or a release. Feishu/Hermes remains the installed fallback.
 
 ## Non-negotiable invariants
 

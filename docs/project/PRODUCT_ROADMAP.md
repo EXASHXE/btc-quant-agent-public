@@ -41,7 +41,7 @@ Use the [Research 2.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md). V1.2 prior
 
 During transition, continue the existing Feishu/Hermes workflow until Android delivery and fallback/rollback are verified on the target device and the Owner approves cutover. Keep the same deterministic opportunity semantics in both surfaces. Infrastructure 2.0 owns transport, presentation and runtime compatibility; [Research 2.2](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) owns offline evidence and strategy qualification. Integration uses the additive StrategyPluginV2 boundary (deferred until a confirmed candidate requires it); no automatic promotion or live execution.
 
-**Terminal visual direction:** Keep A+C: a premium finance framework with familiar exchange components and full dark/light themes. For the Daybreak option, the Owner prefers warm parchment and ivory over a green-dominant base, jade for interaction and restrained gold ornament. Keep gain/loss cues distinct and readable without color alone. Color references are not mandated tokens. Neither this direction nor the earlier preview establishes warm-build delivery, WP-2 integration or release.
+**Terminal visual direction:** Keep A+C: a premium finance framework with familiar exchange components and full dark/light themes. The Owner prefers refining Daybreak (warm parchment, ivory, jade interaction and restrained gold) and Ouroboros (muted dark jade). Prioritize contrast and layered glass without obscuring data. Keep the daily realized P&L calendar and adjacent desktop metric panels equal in height while preserving comfortable mobile touch targets. Gain/loss cues must remain distinct and readable without color alone. This is a UI Lab direction, not a release decision.
 
 ## 6. Execution and change control
 

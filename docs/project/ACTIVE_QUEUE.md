@@ -18,7 +18,7 @@
 | Gate G0 | Owner-approved [INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md). | WP-0 design gate closed; keep implementation and cutover approvals separate. |
 | Phase I-1 API/SSE/ntfy (`PKG-INFRA20-P1-API-PUSH`) | Direct WEB Worker delivered local candidate `b241a22` on `5488078`; handoff reports 40 offline tests passed. No T3 execution or production deployment. | Independent Neon QA, including preview contract compatibility and notification evidence. Keep provider ACK distinct from device receipt and human action. |
 | Phase I-1 Web Terminal (WP-2) | Direct WEB Worker delivered preview-only `88520e3`; 21 offline tests and 8 desktop/mobile browser checks passed. | Neon exact-head QA and separately authorized WP-1 integration. Verify durable evidence handoff and real account data coverage; fixture P&L is not account evidence. |
-| Terminal design exploration (UI Lab) | Daybreak light preview reported; Owner requested warm parchment and ivory, with jade interaction and restrained gold. | Verify warm revision and visual acceptance separately from WP-2, Android and cutover. |
+| Terminal design exploration (UI Lab) | Owner favors Daybreak and Ouroboros. Direct WEB reports warm Daybreak and a two-theme polish pass: improved contrast, layered glass and equal-height desktop P&L panels. | Compare the refined previews; verify final Owner visual acceptance, independent QA, WP-2 integration and physical Android separately. |
 | AI, simulation, StrategyPluginV2 and Android cutover | WP-3 through WP-6 remain planned at this checkpoint. | Follow each package's prerequisites and exact task approval. Retain the legacy bridge until device qualification and Owner-approved cutover. |
 
 ## P1 — Strategy Research 2.2 V1.2
