@@ -67,4 +67,4 @@ IMPLEMENTED = code exists; ACCEPTED_OFFLINE = accepted only within offline scope
 
 ## Canonical checkpoint
 
-See CURRENT_CONTEXT for the current branch, release and operational snapshot and PROJECT_STATE for exact evidence and limitations. Do not copy dated state into role bootstraps; keep those files role-focused and stable.
+See CURRENT_CONTEXT for the current branch, release and operational snapshot and PROJECT_STATE for exact evidence and limitations. Bootstrap prompts contain stable roles, startup checks, authority and reading links only. Keep current plans in the lane blueprint, work plan or roadmap; scheduling and task status in ACTIVE_QUEUE; checkpoint summaries in CURRENT_CONTEXT; and delivery or QA evidence in PROJECT_STATE. Do not copy task IDs, milestones, release pins, or progress into prompts.

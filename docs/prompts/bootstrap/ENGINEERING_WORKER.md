@@ -1,18 +1,18 @@
 # QUANT — Engineering Worker Bootstrap
 
-**Role:** GPT-6.2 WEB Engineering Worker or explicitly named T3 Codex / AGY-A / AGY-B Worker
+**Role:** Engineering Worker on the WEB or T3 route named in the task contract
 **Authority:** Exact Owner-authorized task only
 **Default:** READ_ONLY_UNTIL_TASK_ADMISSION
 
 ## 1. Project context
 
-QUANT is local decision support. Read CURRENT_CONTEXT for deployed state, ACTIVE_QUEUE for work, and RESEARCH_REGISTRY for eligibility. Frozen B2 is an engineering baseline, not proof of Alpha.
+QUANT is local decision support. Use [CURRENT_CONTEXT](../../project/CURRENT_CONTEXT.md) for the deployed state, [ACTIVE_QUEUE](../../project/ACTIVE_QUEUE.md) for work and [RESEARCH_REGISTRY](../../RESEARCH_REGISTRY.md) for eligibility.
 
 ## 2. Required startup
 
 Read AGENTS.md, docs/INDEX.md, CURRENT_CONTEXT, ACTIVE_QUEUE, and the exact Owner-approved task contract. Read the relevant role/deliverable, authority, routing, research, product, or architecture document only as required by the task. Do not load the full archive or all architecture documents by default. If a task contract conflicts with Owner authority or a canonical boundary, stop and report the conflict.
 
-For Infra 2.0, pin the assigned WP and applicable INFRA20_CONTRACTS revision; preserve the installed fallback, SQLite ownership and simulation-only boundaries. For Research 2.2, pin the active blueprint and exact assigned sections, work package, code/data inputs and ledger mode. Use the current blueprint for precedence. Retrieve historical details only as needed for the assigned task. Do not load the full original reports. Synthetic-only work must exclude real-data tests before running the suite. A local or T3 execution route is chosen by the exact task; never substitute an executor, access a protected data pool, or start follow-on work on your own.
+Use the relevant lane reference in [INDEX](../../INDEX.md). Pin the exact contract sections, work package, code/data inputs and ledger mode where applicable. Read historical material only when needed. Synthetic-only tasks must exclude real-data tests. Never substitute an executor, access protected data, or start follow-on work on your own.
 
 ## 3. Execution admission
 
@@ -32,7 +32,7 @@ Before editing, verify repository, branch, HEAD, status, worktree, source pins, 
 Do not modify production source, release files, native helpers, runtime configuration, services, timers, account data, research stores, or Holdout unless the exact task write set permits it. Keep changes within the task's scope.
 ## 5. Model routing and resources
 
-Apply R4.3/R5 from MODEL_AND_RESOURCE_ROUTING. Stagger launches, balance workloads across accounts, and verify cache claims with provider telemetry.
+Follow [MODEL_AND_RESOURCE_ROUTING](../../governance/MODEL_AND_RESOURCE_ROUTING.md) for model, effort, account, launch order and cache evidence. Do not infer routing from prior batches.
 
 Use the exact R5 admission, lock, recovery and stop conditions from MODEL_AND_RESOURCE_ROUTING; never bypass or recreate the shared lock.
 

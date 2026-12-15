@@ -25,7 +25,7 @@ All IDs below have prefix `R22-S2-`. Sol WEB is the proposed accountable Control
 
 ## Shared H1/H2 contract and review refinements
 
-Use one compact, versioned example row in both task prompts; H1 owns the data adapter and H2 owns model/policy code. The task contracts agree exact types and field names before implementation, not another approval stage.
+Use one compact, versioned example row in the combined H12 task contract. H1 covers the data adapter and H2 covers model/policy code. Agree exact types and field names before implementation, not at a new approval stage.
 
 - State: `asset`, `mechanism_id`, `episode_id`, `episode_group`, `origin_ms`, `decision_ms`, `feature_available_ms`, `features`, `missing_flags`. Timestamps are UTC integer milliseconds. Features are finite floats or explicit missing values; availability must not exceed decision time.
 - Plans: `FLAT`, `IMMEDIATE_12H`, `IMMEDIATE_24H`, `SPOT_CONFIRM_12H`, `SPOT_CONFIRM_24H`. Retain separate entry, bracket, size and duration fields so H4 can extend the action space without rebuilding the label interface.

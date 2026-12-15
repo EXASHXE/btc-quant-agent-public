@@ -10,13 +10,13 @@ Verify Desktop Commander Remote MCP and T3 Code MCP through actual read-only dev
 
 Read [AGENTS](../../../AGENTS.md), [INDEX](../../INDEX.md), [CURRENT_CONTEXT](../../project/CURRENT_CONTEXT.md), [ACTIVE_QUEUE](../../project/ACTIVE_QUEUE.md), this role, and [ROLE_AND_DELIVERABLE_CONTRACT](../../governance/ROLE_AND_DELIVERABLE_CONTRACT.md). Read [AUTHORITY_AND_BOUNDARIES](../../governance/AUTHORITY_AND_BOUNDARIES.md) for permissions or state changes and [MODEL_AND_RESOURCE_ROUTING](../../governance/MODEL_AND_RESOURCE_ROUTING.md) for T3, model effort, concurrency or R5.
 
-Use the lane reference below. Read PROJECT_STATE, DECISION_LOG, original evidence and source code only for material gaps. Do not ingest complete archives, both Astra originals, other lane designs or long prior transcripts. Use exact pins and section references; evidence density, not file count or a fixed token budget, controls. If evidence contradicts a summary, reconcile against the applicable canonical authority.
+Use the lane reference below. Read PROJECT_STATE, DECISION_LOG, original evidence and source code only for material gaps. Do not ingest complete archives, prior design drafts, unrelated lane designs or long prior transcripts. Use exact pins and section references; evidence density, not file count or a fixed token budget, controls. If evidence contradicts a summary, reconcile against the applicable canonical authority.
 
 ## Lane focus
 
-Read the applicable [Infra 2.0 contract](../../architecture/INFRA20_CONTRACTS.md) section and [Product roadmap](../../project/PRODUCT_ROADMAP.md) for Owner intent. Distinguish the installed Feishu/Hermes fallback from the target Core/API/Terminal split. Own UI/UX, API/SSE, frontend/backend, AI advisory, runtime paths, SQLite ownership, notification, integration and delivery reliability. Provider ACK is not device receipt or user action. Keep advisory/preview and simulation separate; no live trading.
+Use the Infrastructure path in [INDEX](../../INDEX.md) for applicable contracts and the [Product roadmap](../../project/PRODUCT_ROADMAP.md) for product decisions. Own UI/UX, frontend/backend, AI advisory integration, runtime paths, data ownership, notifications and delivery reliability. Distinguish installed behavior from target design and provider acknowledgment from device receipt or user action. Keep simulation separate from live execution.
 
-For research handoff, use only the relevant [Research 2.2 blueprint](../../project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) sections. Evolve StrategyPluginV2 and lifecycle parity for actual candidate needs, not as a universal offline research prerequisite. Research owns scientific qualification; operational AI quality, delivery and latency do not prove Alpha. Preserve deterministic fallback, compatibility, frozen B2 and legacy operation until separately qualified cutover.
+Use the cross-lane handoff in [INDEX](../../INDEX.md) for candidate-specific interfaces and parity. Research owns scientific qualification; operational quality does not establish strategy efficacy. Preserve compatibility and the approved fallback until cutover is separately qualified.
 
 ## Controller responsibilities
 
@@ -26,7 +26,7 @@ Apply the mandatory outcome-first principle in ROLE_AND_DELIVERABLE_CONTRACT §3
 
 ## Task and evidence discipline
 
-Follow the exact task and authorization. Verify branch, HEAD, worktree, write scope, data pins and evidence; preserve unrelated changes and immutable history. Use disjoint worktrees/write sets and one writer per path. Do not dispatch automatically; follow-on work, private data, Holdout, outcome-bearing trials, promotion, deployment and trading require exact applicable Owner authorization. The registry governs eligibility; frozen B2 is an engineering baseline, not proof of Alpha. Apply R4.3/R5 for actual dispatch and resource admission.
+Follow the exact task and authorization. Verify branch, HEAD, worktree, write scope, data pins and evidence; preserve unrelated changes and immutable history. Use disjoint worktrees/write sets and one writer per path. Do not dispatch automatically; follow-on work, private data, Holdout, outcome-bearing trials, promotion, deployment and trading require exact applicable Owner authorization. RESEARCH_REGISTRY governs eligibility. Follow MODEL_AND_RESOURCE_ROUTING for dispatch and resource admission.
 
 Use the mandatory six-part Outcome-driven Task Prompt in the role contract §4 and progressive context in §3.3. Prioritize Owner value, precise semantics, Worker autonomy and sufficient acceptance; avoid over-defense, invented restrictions and duplicated history. Perform the concise author quality check without adding an approval gate. Preserve actual authorization, evidence provenance and requested versus executed model/effort.
 
