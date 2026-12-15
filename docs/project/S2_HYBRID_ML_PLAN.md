@@ -1,6 +1,6 @@
 # Research 2.2 V1.3 — S2 Hybrid-ML Master Roadmap
 
-**Planning revision:** 2026-12-15 (UTC+08). **Status:** Stage A (PREP + PERF + A3 integration `653894c`) complete offline; H3-DEV ready to run on exposed local DEV (`< 2026-05-01 UTC`) under Owner direction. The [Research 2.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) V1.2 remains the controlling scientific charter; governance follows the lean four-hard-boundaries + default-allow offline R&D policy (`AGENTS.md`, `AUTHORITY_AND_BOUNDARIES.md`). [ACTIVE_QUEUE](ACTIVE_QUEUE.md) alone tracks live task state.
+**Planning revision:** 2026-12-15 (UTC+08). **Status:** Stage A (PREP + PERF + A3 integration `653894c`) complete offline; Stage B covers exposed local DEV (`< 2026-05-01 UTC`) under Owner direction. The [Research 2.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) V1.2 remains the controlling scientific charter; governance follows the lean four-hard-boundaries + default-allow offline R&D policy (`AGENTS.md`, `AUTHORITY_AND_BOUNDARIES.md`). [ACTIVE_QUEUE](ACTIVE_QUEUE.md) alone tracks live task state.
 
 ## 1. Objective and decision hierarchy
 
@@ -17,7 +17,7 @@ A positive standalone hand-built rule is not a prerequisite for native learned o
 | Phase | Work | Outcome / dependency |
 |---|---|---|
 | 1 · Engineering baseline | H12 repair (`ef7d79f`) and H5-A causal features (`837cba6`) | Both offline repair scopes accepted; H5-B interop advisories carried forward. |
-| 2 · First economic study | `PKG-R22-S2-H3`: Stage A (PREP + PERF + A3 `653894c`) complete offline; Stage B (`H3-DEV`) ready to run | First continuous ETH DEV comparison and opportunity-level diagnostics on exposed DEV (`< 2026-05-01 UTC`). |
+| 2 · First economic study | `PKG-R22-S2-H3`: Stage A (PREP + PERF + A3 `653894c`) complete offline; Stage B (`H3-DEV`) on exposed DEV | First continuous ETH DEV comparison and opportunity-level diagnostics on exposed DEV (`< 2026-05-01 UTC`). |
 | 3 · Decision and information increments | H4 joint plan/risk optimization and H5-B feature ablations | Selected from H3 diagnostics; H4 and H5-B may develop in parallel with disjoint write sets. |
 | 4 · Native learned discovery | H6, `generator_kind="LEARNED"` | Challenges the hand-built opportunity population; does not depend on a profitable rule. May be prioritized directly if H3 shows the current population is the bottleneck. |
 | 5 · Independent confirmation | S3 candidate freeze and confirmation | Only for a supported, nominated candidate with explicit Owner approval (Hard Boundary #1: Holdout stays sealed). |
@@ -77,7 +77,7 @@ Baseline commits: S2-INT `c49baa3cf2fd5b71dfcace13af21d92428085737`, H12 repair 
 - **Reconciled 160-account DEV runtime estimate** (processing 1 probe bundle at a time, `label_workers=8, account_workers=4`): `~47–56 min` total (`~24–28 min` for 2 bundles + 16-path labels + 64 folds + 128 H12 accounts, plus `~23–28 min` for 32 sequential `_original` A runs).
 - **Non-blocking carry notes:** unused `labels_for_scenarios.chunk_size` argument, Python 3.12 multithreaded-`fork()` deprecation warnings, and real `DATA-03` partition-byte/bar-span verification to be logged on first real DEV projection. Prior Sol Stage A QA receipt: `evidence/PKG-R22-S2-H3-QA-20261215/QA_RECEIPT.md`.
 
-### 4.3 Stage B · H3-DEV (Ready to Run on Exposed Local DEV)
+### 4.3 Stage B · H3-DEV (Exposed Local DEV)
 
 Execute directly from `653894c` (via thin local runner script or Astra if deep troubleshooting is needed) under the shared `flock` lock once the Owner gives the go-ahead — either a fast 1-path primary check (`BASE_PROXY + 1s + PROTECTIVE_FIRST + LOW_THEN_HIGH`) first or the full 16-path × 160-account sweep.
 
@@ -136,7 +136,7 @@ S3 applies only to a supported candidate with a clear economic claim, frozen ide
 | H3-PREP (`d877dc7`) | Codex GPT-6.3 Astra · High | Opposite-family QA complete (Neon + Sol) | **`ACCEPTED_OFFLINE`** |
 | H3-PERF (`4dc80d2`) | AGY-A Gemini 4 Neon · High | Opposite-family QA complete (Sol) | **`ACCEPTED_OFFLINE`** |
 | Stage A3 (`653894c`) | Neon WEB direct remote integration | Verified via 113/113 tests + exact 160-account parity | **`INTEGRATED_OFFLINE`** |
-| H3-DEV | Direct remote runner on `653894c` (Astra only if deep debugging needed) | Formal opposite-family review of scientific conclusions after run | **`READY_TO_RUN`** |
+| H3-DEV | Direct remote runner on `653894c` (Astra only if deep debugging needed) | Formal opposite-family review of scientific conclusions after run | See [ACTIVE_QUEUE](ACTIVE_QUEUE.md) for live state. |
 | H4 | Codex Astra · High | Proportionate QA | Conditional on H3 diagnostics |
 | H5-B | AGY-A Neon · High | Proportionate QA | Conditional on H3 diagnostics |
 | H6 | Task-selected | Formal opposite-family QA on new engine/claims | Result-driven; may short-circuit Phase 3 |
