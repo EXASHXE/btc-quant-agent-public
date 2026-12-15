@@ -37,6 +37,7 @@ from typing import Any
 from .._common import ZERO, ResearchError
 from ..records import LookaheadError
 from .s2_h5_contracts import (
+    DEV_CUTOFF_MS,
     G_SOURCE_PIN_COMMIT,
     H5_CONTRACT_VERSION,
     H5_FEATURE_NAMES,
@@ -46,7 +47,9 @@ from .s2_h5_contracts import (
     H5FeatureOutput,
     ObservedBar,
     normalize_timestamp_ms,
+    resolve_effective_cutoff_ms,
     validate_bar_numeric_payload,
+    validate_h5_output_bounds,
     validate_h12_row,
 )
 
@@ -299,25 +302,37 @@ def compute_h5_features(
     (strict prefix invariance).
     """
     cfg = config or H5FeatureConfig()
+    effective_cutoff = resolve_effective_cutoff_ms(cfg.max_allowed_ms)
     if not isinstance(asset, str) or asset not in cfg.allowed_assets:
         raise ResearchError(f"Unsupported asset {asset!r}; allowed={cfg.allowed_assets}")
     dec_ms = normalize_timestamp_ms(
-        decision_ms, time_unit="ms", name="decision_ms", max_allowed_ms=cfg.max_allowed_ms
+        decision_ms, time_unit="ms", name="decision_ms", max_allowed_ms=effective_cutoff
     )
+    if dec_ms >= DEV_CUTOFF_MS or dec_ms >= effective_cutoff:
+        raise LookaheadError(
+            f"decision_ms ({dec_ms}) reaches or exceeds cutoff ({effective_cutoff})"
+        )
 
     bars_input_total = len(bars)
     excluded_future_close = 0
     excluded_delayed_avail = 0
     excluded_other_asset = 0
 
-    # Stage 1: Parse clocks/units, enforce Holdout cutoff, apply strict causal horizon FIRST.
+    # Stage 1: Parse clocks/units, enforce global Holdout & effective cutoff, apply strict causal horizon FIRST.
     causal_grouped: dict[tuple[str, int], list[ObservedBar]] = defaultdict(list)
     for raw in bars:
         bar = raw if isinstance(raw, ObservedBar) else ObservedBar.from_mapping(raw)
-        if bar.close_ms >= cfg.max_allowed_ms or bar.available_ms >= cfg.max_allowed_ms:
+        if (
+            bar.open_ms >= DEV_CUTOFF_MS
+            or bar.close_ms >= DEV_CUTOFF_MS
+            or bar.available_ms >= DEV_CUTOFF_MS
+            or bar.open_ms >= effective_cutoff
+            or bar.close_ms >= effective_cutoff
+            or bar.available_ms >= effective_cutoff
+        ):
             raise LookaheadError(
-                f"ObservedBar reaches or exceeds Holdout/max cutoff ({cfg.max_allowed_ms}): "
-                f"close_ms={bar.close_ms}, available_ms={bar.available_ms}"
+                f"ObservedBar reaches or exceeds Holdout/max cutoff ({effective_cutoff}): "
+                f"open_ms={bar.open_ms}, close_ms={bar.close_ms}, available_ms={bar.available_ms}"
             )
         if bar.instrument != asset:
             excluded_other_asset += 1
@@ -409,7 +424,13 @@ def compute_h5_features(
         if clean is None:
             return
         if avail_ms > dec_ms:
-            raise LookaheadError(f"Feature {name!r} availability {avail_ms} exceeds decision_ms {dec_ms}")
+            raise LookaheadError(
+                f"Feature {name!r} availability {avail_ms} exceeds decision_ms {dec_ms}"
+            )
+        if avail_ms >= DEV_CUTOFF_MS or avail_ms >= effective_cutoff:
+            raise LookaheadError(
+                f"Feature {name!r} availability {avail_ms} reaches or exceeds cutoff ({effective_cutoff})"
+            )
         features[name] = clean
         per_avail[name] = avail_ms
 
@@ -454,7 +475,11 @@ def compute_h5_features(
     if len(h1) >= cfg.ema_1h_period:
         ema_1h_series = _ema(closes_1h, cfg.ema_1h_period)
         if atr_1h is not None:
-            _set("g_v_coil_ema_dist_1h_atr", abs(closes_1h[-1] - ema_1h_series[-1]) / atr_1h, avail_1h_all)
+            _set(
+                "g_v_coil_ema_dist_1h_atr",
+                abs(closes_1h[-1] - ema_1h_series[-1]) / atr_1h,
+                avail_1h_all,
+            )
             if len(ema_1h_series) >= 1 + cfg.ema_1h_slope_lookback:
                 slope1 = ema_1h_series[-1] - ema_1h_series[-(1 + cfg.ema_1h_slope_lookback)]
                 _set("g_t_ema_slope_1h_atr", slope1 / atr_1h, avail_1h_all)
@@ -498,7 +523,9 @@ def compute_h5_features(
             rv_s = _realized_vol_float(prefix_closes, cfg.rv_short_1h_period)
             rv_l = _realized_vol_float(prefix_closes, cfg.rv_long_1h_period)
             rv_ok = (rv_l > 0.0) and ((rv_s / rv_l) <= cfg.comp_rv_ratio_max)
-            bb_r = _percentile_rank_last(bb_series[: idx - cfg.bb_1h_period + 2], cfg.bb_rank_1h_window)
+            bb_r = _percentile_rank_last(
+                bb_series[: idx - cfg.bb_1h_period + 2], cfg.bb_rank_1h_window
+            )
             ema_k = ema_1h_series[idx - cfg.ema_1h_period + 1]
             near_eq = abs(closes_1h[idx] - ema_k) <= cfg.coil_ema_max_atr_1h * atr_k
             if (rv_ok or bb_r <= cfg.comp_bb_rank_max) and near_eq:
@@ -517,7 +544,9 @@ def compute_h5_features(
         if atr_15m_val > ZERO:
             atr_15m = atr_15m_val
             last_15m = perp_15m[-1]
-            _set("g_v_expand_range_15m_atr", (last_15m.high - last_15m.low) / atr_15m, avail_15m_all)
+            _set(
+                "g_v_expand_range_15m_atr", (last_15m.high - last_15m.low) / atr_15m, avail_15m_all
+            )
             if len(m15) >= cfg.pause_15m_bars:
                 pause_slice = perp_15m[-cfg.pause_15m_bars :]
                 mean_pause_range = sum((b.high - b.low for b in pause_slice), ZERO) / Decimal(
@@ -528,7 +557,9 @@ def compute_h5_features(
     if len(m15) >= max(cfg.pause_15m_bars, cfg.qvol_15m_median_period):
         qvol_span = max(cfg.pause_15m_bars, cfg.qvol_15m_median_period)
         qvol_avail = max(b.available_ms for b in perp_15m[-qvol_span:])
-        med_qvol = _median_decimal([b.quote_volume for b in perp_15m[-cfg.qvol_15m_median_period :]])
+        med_qvol = _median_decimal(
+            [b.quote_volume for b in perp_15m[-cfg.qvol_15m_median_period :]]
+        )
         if med_qvol > ZERO:
             mean_pause_qvol = sum(
                 (b.quote_volume for b in perp_15m[-cfg.pause_15m_bars :]), ZERO
@@ -567,7 +598,9 @@ def compute_h5_features(
             )
 
             if len(m15) >= cfg.impulse_15m_bars + cfg.pause_15m_bars:
-                impulse_slice = m15[-(cfg.impulse_15m_bars + cfg.pause_15m_bars) : -cfg.pause_15m_bars]
+                impulse_slice = m15[
+                    -(cfg.impulse_15m_bars + cfg.pause_15m_bars) : -cfg.pause_15m_bars
+                ]
                 if all(b.spot_complete and b.spot is not None for b in impulse_slice):
                     imp_basis_mean = sum(
                         (
@@ -591,6 +624,14 @@ def compute_h5_features(
     missing_flags = {name: (features[name] is None) for name in H5_FEATURE_NAMES}
     included_avails = [av for av in per_avail.values() if av is not None]
     max_included_avail = max(included_avails) if included_avails else None
+    if max_included_avail is not None and (
+        max_included_avail > dec_ms
+        or max_included_avail >= effective_cutoff
+        or max_included_avail >= DEV_CUTOFF_MS
+    ):
+        raise LookaheadError(
+            f"H5 feature_available_ms ({max_included_avail}) violates causal/cutoff bound"
+        )
 
     diagnostics = H5FeatureDiagnostics(
         contract_version=H5_CONTRACT_VERSION,
@@ -630,7 +671,8 @@ def compute_h5_features_for_row(
 ) -> H5FeatureOutput:
     """Validate an ``H12-v1`` row mapping and compute H5-A causal features at its decision clock."""
     cfg = config or H5FeatureConfig()
-    identity = validate_h12_row(row, max_allowed_ms=cfg.max_allowed_ms)
+    effective_cutoff = resolve_effective_cutoff_ms(cfg.max_allowed_ms)
+    identity = validate_h12_row(row, max_allowed_ms=effective_cutoff)
     return compute_h5_features(identity.asset, identity.decision_ms, bars, config=cfg)
 
 
@@ -645,19 +687,22 @@ def join_h5_features_to_row(
 
     Joins by ``(asset, decision_ms)`` identity without modifying the original row, origin
     population, action feasibility, or any outcome labels present on the mapping.
+    Independently validates both ``row`` and ``h5_output`` against the immutable global
+    ``DEV_CUTOFF_MS`` and any stricter ``max_allowed_ms``.
     """
-    identity = validate_h12_row(
-        row,
-        max_allowed_ms=max_allowed_ms if max_allowed_ms is not None else h5_output.decision_ms + 1,
+    effective_cutoff = resolve_effective_cutoff_ms(max_allowed_ms)
+    identity = validate_h12_row(row, max_allowed_ms=effective_cutoff)
+    h5_decision_ms, h5_feat_avail_ms = validate_h5_output_bounds(
+        h5_output, max_allowed_ms=effective_cutoff
     )
     if identity.asset != h5_output.asset:
         raise ResearchError(
             f"Row join asset mismatch: row.asset={identity.asset!r} != h5.asset={h5_output.asset!r}"
         )
-    if identity.decision_ms != h5_output.decision_ms:
+    if identity.decision_ms != h5_decision_ms:
         raise ResearchError(
             f"Row join decision_ms mismatch: row.decision_ms={identity.decision_ms} != "
-            f"h5.decision_ms={h5_output.decision_ms}"
+            f"h5.decision_ms={h5_decision_ms}"
         )
 
     base_features = dict(row["features"])
@@ -665,18 +710,24 @@ def join_h5_features_to_row(
     if not allow_overwrite:
         overlap = sorted(set(base_features).intersection(h5_output.features))
         if overlap:
-            raise ResearchError(f"H5 feature join key collision with existing row features: {overlap}")
+            raise ResearchError(
+                f"H5 feature join key collision with existing row features: {overlap}"
+            )
 
     merged_features = {**base_features, **h5_output.features}
     merged_missing = {**base_missing, **h5_output.missing_flags}
     merged_avail = (
-        max(identity.feature_available_ms, h5_output.feature_available_ms)
-        if h5_output.feature_available_ms is not None
+        max(identity.feature_available_ms, h5_feat_avail_ms)
+        if h5_feat_avail_ms is not None
         else identity.feature_available_ms
     )
     if merged_avail > identity.decision_ms:
         raise LookaheadError(
             f"Joined feature_available_ms ({merged_avail}) exceeds decision_ms ({identity.decision_ms})"
+        )
+    if merged_avail >= effective_cutoff or merged_avail >= DEV_CUTOFF_MS:
+        raise LookaheadError(
+            f"Joined feature_available_ms ({merged_avail}) reaches or exceeds cutoff ({effective_cutoff})"
         )
 
     new_row: dict[str, Any] = {}
@@ -707,10 +758,11 @@ def adapt_h12_rows_with_h5(
     on episode holdings, action feasibility, or future outcomes).
     """
     cfg = config or H5FeatureConfig()
+    effective_cutoff = resolve_effective_cutoff_ms(cfg.max_allowed_ms)
     cache: dict[tuple[str, int], H5FeatureOutput] = {}
     enriched: list[dict[str, Any]] = []
     for row in rows:
-        identity = validate_h12_row(row, max_allowed_ms=cfg.max_allowed_ms)
+        identity = validate_h12_row(row, max_allowed_ms=effective_cutoff)
         key = (identity.asset, identity.decision_ms)
         if key not in cache:
             cache[key] = compute_h5_features(identity.asset, identity.decision_ms, bars, config=cfg)
@@ -719,7 +771,7 @@ def adapt_h12_rows_with_h5(
                 row,
                 cache[key],
                 allow_overwrite=allow_overwrite,
-                max_allowed_ms=cfg.max_allowed_ms,
+                max_allowed_ms=effective_cutoff,
             )
         )
     return enriched

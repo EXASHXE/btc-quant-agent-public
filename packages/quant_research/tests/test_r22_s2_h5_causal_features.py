@@ -10,6 +10,7 @@ import copy
 import itertools
 import math
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,10 +28,15 @@ from quant_research.r22.s2_h5_contracts import (
     MS_5M,
     MS_15M,
     H5FeatureConfig,
+    H5FeatureDiagnostics,
+    H5FeatureOutput,
     ObservedBar,
     build_feature_manifest,
     manifest_as_dict,
     normalize_timestamp_ms,
+    resolve_effective_cutoff_ms,
+    validate_h5_output_bounds,
+    validate_h12_row,
 )
 from quant_research.r22.s2_h5_features import (
     adapt_h12_rows_with_h5,
@@ -175,11 +181,15 @@ def test_shared_invented_row_valid_output_and_completed_bar_only() -> None:
 
     # Completed canonical 15m bar [0, 900_000]: perp open=2000 close=2012, spot open=2000 close=2010.
     # Forming 15m bar [900_000, 1_200_000] and future bars MUST NOT leak.
-    expected_basis_bps = float(Decimal("10000") * (Decimal("2012") - Decimal("2010")) / Decimal("2010"))
+    expected_basis_bps = float(
+        Decimal("10000") * (Decimal("2012") - Decimal("2010")) / Decimal("2010")
+    )
     expected_ret_diff_bps = float(
         Decimal("10000") * (Decimal("12") / Decimal("2000") - Decimal("10") / Decimal("2000"))
     )
-    assert h5.features["g_t_basis_15m_bps"] == pytest.approx(expected_basis_bps, rel=1e-12, abs=1e-12)
+    assert h5.features["g_t_basis_15m_bps"] == pytest.approx(
+        expected_basis_bps, rel=1e-12, abs=1e-12
+    )
     assert h5.missing_flags["g_t_basis_15m_bps"] is False
     assert h5.features["g_v_perp_spot_ret_diff_15m_bps"] == pytest.approx(
         expected_ret_diff_bps, rel=1e-12, abs=1e-12
@@ -254,8 +264,16 @@ def test_zero_dependency_on_future_outcomes_partial_fills_or_holdings() -> None:
     h5_unfilled = compute_h5_features_for_row(row_unfilled, bars)
 
     assert dict(h5_base.features) == dict(h5_partial.features) == dict(h5_unfilled.features)
-    assert dict(h5_base.missing_flags) == dict(h5_partial.missing_flags) == dict(h5_unfilled.missing_flags)
-    assert h5_base.feature_available_ms == h5_partial.feature_available_ms == h5_unfilled.feature_available_ms
+    assert (
+        dict(h5_base.missing_flags)
+        == dict(h5_partial.missing_flags)
+        == dict(h5_unfilled.missing_flags)
+    )
+    assert (
+        h5_base.feature_available_ms
+        == h5_partial.feature_available_ms
+        == h5_unfilled.feature_available_ms
+    )
 
     # Joined row preserves outcome_record and feasible_plans without mutating original.
     joined_partial = join_h5_features_to_row(row_partial_fill, h5_partial)
@@ -279,7 +297,10 @@ def test_exact_causal_feature_parity_with_pinned_g_primitives(mode: str) -> None
 
     # All 17 features warmed up and finite.
     assert all(h5.missing_flags[name] is False for name in H5_FEATURE_NAMES)
-    assert all(h5.features[name] is not None and math.isfinite(h5.features[name]) for name in H5_FEATURE_NAMES)
+    assert all(
+        h5.features[name] is not None and math.isfinite(h5.features[name])
+        for name in H5_FEATURE_NAMES
+    )
     assert h5.feature_available_ms == decision_ms
 
     m15 = _ref_resample(bars, decision_ms, MS_15M)
@@ -298,7 +319,9 @@ def test_exact_causal_feature_parity_with_pinned_g_primitives(mode: str) -> None
     closes_1h = [b["close"] for b in h1]
     atr_1h = _ref_wilder_atr(h1, cfg.atr_1h_period)
     ema_1h = _ref_ema(closes_1h, cfg.ema_1h_period)
-    rv_ratio = _ref_rv(closes_1h, cfg.rv_short_1h_period) / _ref_rv(closes_1h, cfg.rv_long_1h_period)
+    rv_ratio = _ref_rv(closes_1h, cfg.rv_short_1h_period) / _ref_rv(
+        closes_1h, cfg.rv_long_1h_period
+    )
     bb_series = _ref_bb_width(closes_1h, cfg.bb_1h_period)
     bb_tail = bb_series[-cfg.bb_rank_1h_window :]
     bb_rank = sum(1 for x in bb_tail if x <= bb_tail[-1]) / len(bb_tail)
@@ -330,26 +353,41 @@ def test_exact_causal_feature_parity_with_pinned_g_primitives(mode: str) -> None
     atr_15m = _ref_wilder_atr(m15, cfg.atr_15m_period)
     pause_slice = m15[-cfg.pause_15m_bars :]
     impulse_slice = m15[-(cfg.impulse_15m_bars + cfg.pause_15m_bars) : -cfg.pause_15m_bars]
-    mean_pause_range = sum((b["high"] - b["low"] for b in pause_slice), ZERO) / Decimal(len(pause_slice))
+    mean_pause_range = sum((b["high"] - b["low"] for b in pause_slice), ZERO) / Decimal(
+        len(pause_slice)
+    )
     med_qvol = _ref_median([b["quote_volume"] for b in m15[-cfg.qvol_15m_median_period :]])
-    mean_pause_qvol = sum((b["quote_volume"] for b in pause_slice), ZERO) / Decimal(len(pause_slice))
-    curr_basis = Decimal("10000") * (m15[-1]["close"] - m15[-1]["spot_close"]) / m15[-1]["spot_close"]
+    mean_pause_qvol = sum((b["quote_volume"] for b in pause_slice), ZERO) / Decimal(
+        len(pause_slice)
+    )
+    curr_basis = (
+        Decimal("10000") * (m15[-1]["close"] - m15[-1]["spot_close"]) / m15[-1]["spot_close"]
+    )
     imp_basis = sum(
-        (Decimal("10000") * (b["close"] - b["spot_close"]) / b["spot_close"] for b in impulse_slice),
+        (
+            Decimal("10000") * (b["close"] - b["spot_close"]) / b["spot_close"]
+            for b in impulse_slice
+        ),
         ZERO,
     ) / Decimal(len(impulse_slice))
     box_slice = m15[-cfg.box_15m_bars :]
     box_width = max(b["high"] for b in box_slice) - min(b["low"] for b in box_slice)
-    tickets = [b["quote_volume"] / Decimal(b["trade_count"]) for b in m15[-cfg.ticket_15m_median_period :]]
+    tickets = [
+        b["quote_volume"] / Decimal(b["trade_count"]) for b in m15[-cfg.ticket_15m_median_period :]
+    ]
     ticket_rel = tickets[-1] / _ref_median(tickets)
     perp_ret = (m15[-1]["close"] - m15[-1]["open"]) / m15[-1]["open"]
     spot_ret = (m15[-1]["spot_close"] - m15[-1]["spot_open"]) / m15[-1]["spot_open"]
 
     expected = {
         "g_t_er_4h": float(_ref_kaufman_er(closes_4h, cfg.er_4h_period)),
-        "g_t_ema_slope_4h_atr": float((ema_4h[-1] - ema_4h[-(1 + cfg.ema_4h_slope_lookback)]) / atr_4h),
+        "g_t_ema_slope_4h_atr": float(
+            (ema_4h[-1] - ema_4h[-(1 + cfg.ema_4h_slope_lookback)]) / atr_4h
+        ),
         "g_t_ema_stretch_4h_atr": float((closes_4h[-1] - ema_4h[-1]) / atr_4h),
-        "g_t_ema_slope_1h_atr": float((ema_1h[-1] - ema_1h[-(1 + cfg.ema_1h_slope_lookback)]) / atr_1h),
+        "g_t_ema_slope_1h_atr": float(
+            (ema_1h[-1] - ema_1h[-(1 + cfg.ema_1h_slope_lookback)]) / atr_1h
+        ),
         "g_t_shock_tr_ratio_4h": float(tr_4h / atr_4h),
         "g_t_pause_range_rel_15m": float(mean_pause_range / atr_15m),
         "g_t_pause_qvol_rel_15m": float(mean_pause_qvol / med_qvol),
@@ -365,13 +403,21 @@ def test_exact_causal_feature_parity_with_pinned_g_primitives(mode: str) -> None
         "g_v_perp_spot_ret_diff_15m_bps": float(Decimal("10000") * (perp_ret - spot_ret)),
     }
     for name, exp_val in expected.items():
-        assert h5.features[name] == pytest.approx(exp_val, rel=1e-12, abs=1e-12), f"Mismatch for {name}"
+        assert h5.features[name] == pytest.approx(exp_val, rel=1e-12, abs=1e-12), (
+            f"Mismatch for {name}"
+        )
 
     if mode == "COMPRESSION_SQUEEZE":
-        assert h5.features["g_v_comp_streak_1h"] is not None and h5.features["g_v_comp_streak_1h"] >= 3.0
+        assert (
+            h5.features["g_v_comp_streak_1h"] is not None
+            and h5.features["g_v_comp_streak_1h"] >= 3.0
+        )
     else:
         assert h5.features["g_t_er_4h"] is not None and h5.features["g_t_er_4h"] > 0.3
-        assert h5.features["g_t_pause_range_rel_15m"] is not None and h5.features["g_t_pause_range_rel_15m"] < 0.85
+        assert (
+            h5.features["g_t_pause_range_rel_15m"] is not None
+            and h5.features["g_t_pause_range_rel_15m"] < 0.85
+        )
 
 
 def test_features_compute_even_when_g_thresholds_fail() -> None:
@@ -446,9 +492,15 @@ def test_prefix_invariance_under_future_perturbations() -> None:
     out_extended = compute_h5_features("ETHUSDT", decision_ms, extended_bars)
     out_corrupt_future = compute_h5_features("ETHUSDT", decision_ms, corrupt_future)
 
-    assert dict(out_prefix.features) == dict(out_extended.features) == dict(out_corrupt_future.features)
-    assert dict(out_prefix.missing_flags) == dict(out_extended.missing_flags) == dict(
-        out_corrupt_future.missing_flags
+    assert (
+        dict(out_prefix.features)
+        == dict(out_extended.features)
+        == dict(out_corrupt_future.features)
+    )
+    assert (
+        dict(out_prefix.missing_flags)
+        == dict(out_extended.missing_flags)
+        == dict(out_corrupt_future.missing_flags)
     )
     assert (
         out_prefix.feature_available_ms
@@ -471,7 +523,9 @@ def test_availability_cutoff_delayed_events_and_no_extra_bar_lag() -> None:
     one_bar_earlier = compute_h5_features("ETHUSDT", decision_ms - MS_5M, bars)
     assert one_bar_earlier.diagnostics.completed_4h_contiguous == 24
     assert one_bar_earlier.feature_available_ms == decision_ms - MS_15M
-    assert one_bar_earlier.features["g_t_basis_15m_bps"] != at_boundary.features["g_t_basis_15m_bps"]
+    assert (
+        one_bar_earlier.features["g_t_basis_15m_bps"] != at_boundary.features["g_t_basis_15m_bps"]
+    )
 
     # (c) Delayed latest bar (close_ms == decision_ms, available_ms == decision_ms + 1): strictly excluded.
     delayed_latest = [
@@ -504,7 +558,11 @@ def test_availability_cutoff_delayed_events_and_no_extra_bar_lag() -> None:
             source=b.source,
             open_ms=b.open_ms,
             close_ms=b.close_ms,
-            available_ms=(decision_ms + 10_000 if (b.source == "perp" and b.close_ms == gap_target_close) else b.available_ms),
+            available_ms=(
+                decision_ms + 10_000
+                if (b.source == "perp" and b.close_ms == gap_target_close)
+                else b.available_ms
+            ),
             open=b.open,
             high=b.high,
             low=b.low,
@@ -529,7 +587,11 @@ def test_availability_cutoff_delayed_events_and_no_extra_bar_lag() -> None:
             source=b.source,
             open_ms=b.open_ms,
             close_ms=b.close_ms,
-            available_ms=(decision_ms + 25_000 if (b.source == "spot" and b.close_ms == decision_ms) else b.available_ms),
+            available_ms=(
+                decision_ms + 25_000
+                if (b.source == "spot" and b.close_ms == decision_ms)
+                else b.available_ms
+            ),
             open=b.open,
             high=b.high,
             low=b.low,
@@ -589,7 +651,11 @@ def test_spot_missingness_preserves_perp_only_features() -> None:
     )
     h5 = compute_h5_features("ETHUSDT", decision_ms, bars)
 
-    spot_features = {"g_t_basis_15m_bps", "g_t_basis_delta_15m_bps", "g_v_perp_spot_ret_diff_15m_bps"}
+    spot_features = {
+        "g_t_basis_15m_bps",
+        "g_t_basis_delta_15m_bps",
+        "g_v_perp_spot_ret_diff_15m_bps",
+    }
     for name in H5_FEATURE_NAMES:
         if name in spot_features:
             assert h5.features[name] is None
@@ -633,15 +699,36 @@ def test_distinguish_legitimate_zero_from_missing_and_zero_denominators() -> Non
     out_flat = compute_h5_features("ETHUSDT", decision_ms, flat_bars)
 
     assert out_flat.features["g_t_er_4h"] == 0.0 and out_flat.missing_flags["g_t_er_4h"] is False
-    assert out_flat.features["g_t_basis_15m_bps"] == 0.0 and out_flat.missing_flags["g_t_basis_15m_bps"] is False
-    assert out_flat.features["g_t_basis_delta_15m_bps"] == 0.0 and out_flat.missing_flags["g_t_basis_delta_15m_bps"] is False
-    assert out_flat.features["g_v_perp_spot_ret_diff_15m_bps"] == 0.0 and out_flat.missing_flags["g_v_perp_spot_ret_diff_15m_bps"] is False
-    assert out_flat.features["g_t_pause_qvol_rel_15m"] == 0.0 and out_flat.missing_flags["g_t_pause_qvol_rel_15m"] is False
+    assert (
+        out_flat.features["g_t_basis_15m_bps"] == 0.0
+        and out_flat.missing_flags["g_t_basis_15m_bps"] is False
+    )
+    assert (
+        out_flat.features["g_t_basis_delta_15m_bps"] == 0.0
+        and out_flat.missing_flags["g_t_basis_delta_15m_bps"] is False
+    )
+    assert (
+        out_flat.features["g_v_perp_spot_ret_diff_15m_bps"] == 0.0
+        and out_flat.missing_flags["g_v_perp_spot_ret_diff_15m_bps"] is False
+    )
+    assert (
+        out_flat.features["g_t_pause_qvol_rel_15m"] == 0.0
+        and out_flat.missing_flags["g_t_pause_qvol_rel_15m"] is False
+    )
 
     # Undefined denominators MUST be missing (None + True), never 0.0 or 999.0.
-    assert out_flat.features["g_v_rv_ratio_1h"] is None and out_flat.missing_flags["g_v_rv_ratio_1h"] is True
-    assert out_flat.features["g_t_ema_slope_4h_atr"] is None and out_flat.missing_flags["g_t_ema_slope_4h_atr"] is True
-    assert out_flat.features["g_v_comp_streak_1h"] is None and out_flat.missing_flags["g_v_comp_streak_1h"] is True
+    assert (
+        out_flat.features["g_v_rv_ratio_1h"] is None
+        and out_flat.missing_flags["g_v_rv_ratio_1h"] is True
+    )
+    assert (
+        out_flat.features["g_t_ema_slope_4h_atr"] is None
+        and out_flat.missing_flags["g_t_ema_slope_4h_atr"] is True
+    )
+    assert (
+        out_flat.features["g_v_comp_streak_1h"] is None
+        and out_flat.missing_flags["g_v_comp_streak_1h"] is True
+    )
 
     # Case B: Legitimate zero rv_ratio (rv_short == 0, rv_long > 0), zero EMA slopes/stretch/coil
     # (constant closes with nonzero wicks so ATR > 0), and zero comp_streak (not compressed).
@@ -748,7 +835,9 @@ def test_distinguish_legitimate_zero_from_missing_and_zero_denominators() -> Non
             close=b.close,
             volume=b.volume,
             quote_volume=b.quote_volume,
-            trade_count=(0 if (b.source == "perp" and b.close_ms > trend_dec - MS_15M) else b.trade_count),
+            trade_count=(
+                0 if (b.source == "perp" and b.close_ms > trend_dec - MS_15M) else b.trade_count
+            ),
         )
         for b in trend_bars
     ]
@@ -767,7 +856,11 @@ def test_units_normalization_and_invalid_unit_rejection() -> None:
             if unit == "s":
                 op, cl, av = b.open_ms // 1000, b.close_ms // 1000, b.available_ms // 1000
             else:
-                op, cl, av = b.open_ms * int(scale), b.close_ms * int(scale), b.available_ms * int(scale)
+                op, cl, av = (
+                    b.open_ms * int(scale),
+                    b.close_ms * int(scale),
+                    b.available_ms * int(scale),
+                )
             converted.append(
                 {
                     "instrument": b.instrument,
@@ -850,7 +943,9 @@ def test_nonfinite_and_duplicate_policies() -> None:
 
     strict_cfg = H5FeatureConfig(duplicate_policy="REJECT_CONFLICTING")
     with pytest.raises(ResearchError):
-        compute_h5_features("ETHUSDT", decision_ms, list(bars) + [conflicting_spot], config=strict_cfg)
+        compute_h5_features(
+            "ETHUSDT", decision_ms, list(bars) + [conflicting_spot], config=strict_cfg
+        )
 
     # Nonfinite NaN/Inf in spot masks only spot features; never produces NaN/Inf.
     nan_spot_bars = [
@@ -992,7 +1087,10 @@ def test_immutability_stable_names_row_join_identity_and_batch_adapter() -> None
     assert batch_in == batch_snap
     assert len(batch_out) == 2
     assert [r["episode_id"] for r in batch_out] == ["E1", "E2"]
-    assert batch_out[0]["features"]["g_t_basis_15m_bps"] == batch_out[1]["features"]["g_t_basis_15m_bps"]
+    assert (
+        batch_out[0]["features"]["g_t_basis_15m_bps"]
+        == batch_out[1]["features"]["g_t_basis_15m_bps"]
+    )
 
 
 def test_s1b_market_record_adapter_interoperability() -> None:
@@ -1096,4 +1194,316 @@ def test_manifest_verification_bundle_and_h5b_handoff_contract() -> None:
     b1 = build_h5a_verification_bundle()
     b2 = build_h5a_verification_bundle()
     assert b1["bundle_sha256"] == b2["bundle_sha256"]
-    assert b1["shared_invented_row_case"]["input_row"]["episode_id"] == SHARED_INVENTED_H12_ROW["episode_id"]
+    assert (
+        b1["shared_invented_row_case"]["input_row"]["episode_id"]
+        == SHARED_INVENTED_H12_ROW["episode_id"]
+    )
+
+
+# ---------------------------------------------------------------------------
+# 6. F-H5A-04 — Immutable global Holdout cutoff & custom stricter cutoff tests
+# ---------------------------------------------------------------------------
+
+
+def _mk_pre_cutoff_15m_bars(end_ms: int) -> list[ObservedBar]:
+    """Build 3 contiguous synthetic 5m perp+spot bars closing at ``end_ms`` (a 15m boundary)."""
+    bars: list[ObservedBar] = []
+    start_ms = end_ms - MS_15M
+    for idx in range(3):
+        op = start_ms + idx * MS_5M
+        cl = op + MS_5M
+        bars.append(
+            ObservedBar(
+                instrument="ETHUSDT",
+                source="perp",
+                open_ms=op,
+                close_ms=cl,
+                available_ms=cl,
+                open=Decimal("2000") + Decimal(idx),
+                high=Decimal("2005") + Decimal(idx),
+                low=Decimal("1998") + Decimal(idx),
+                close=Decimal("2002") + Decimal(idx),
+                volume=Decimal("100"),
+                quote_volume=Decimal("200000"),
+                trade_count=100,
+            )
+        )
+        bars.append(
+            ObservedBar(
+                instrument="ETHUSDT",
+                source="spot",
+                open_ms=op,
+                close_ms=cl,
+                available_ms=cl,
+                open=Decimal("1999") + Decimal(idx),
+                high=Decimal("2004") + Decimal(idx),
+                low=Decimal("1997") + Decimal(idx),
+                close=Decimal("2001") + Decimal(idx),
+                volume=Decimal("90"),
+                quote_volume=Decimal("180000"),
+                trade_count=90,
+            )
+        )
+    return bars
+
+
+def _mk_dummy_diagnostics() -> H5FeatureDiagnostics:
+    return H5FeatureDiagnostics(
+        contract_version=H5_CONTRACT_VERSION,
+        g_source_pin=G_SOURCE_PIN_COMMIT,
+        bars_input_total=0,
+        bars_excluded_future_close=0,
+        bars_excluded_delayed_available=0,
+        bars_excluded_other_asset=0,
+        duplicate_exact_deduped=0,
+        duplicate_conflicting_masked=0,
+        nonfinite_or_invalid_perp_masked=0,
+        nonfinite_or_invalid_spot_masked=0,
+        gap_resets=0,
+        completed_5m_contiguous=0,
+        completed_15m_contiguous=0,
+        completed_1h_contiguous=0,
+        completed_4h_contiguous=0,
+    )
+
+
+def test_f_h5a_04_config_max_allowed_ms_cannot_widen_global_dev_cutoff() -> None:
+    # Widening by even 1 ms MUST fail closed with ResearchError.
+    with pytest.raises(ResearchError):
+        H5FeatureConfig(max_allowed_ms=DEV_CUTOFF_MS + 1)
+    with pytest.raises(ResearchError):
+        resolve_effective_cutoff_ms(DEV_CUTOFF_MS + 1)
+    with pytest.raises(ResearchError):
+        normalize_timestamp_ms(1_300_000, max_allowed_ms=DEV_CUTOFF_MS + 1)
+    with pytest.raises(ResearchError):
+        validate_h12_row(make_shared_invented_row(), max_allowed_ms=DEV_CUTOFF_MS + 1)
+
+    # Exact global DEV_CUTOFF_MS is accepted and works for legal pre-cutoff synthetic data.
+    cfg_exact = H5FeatureConfig(max_allowed_ms=DEV_CUTOFF_MS)
+    assert cfg_exact.max_allowed_ms == DEV_CUTOFF_MS
+    legal_end_ms = DEV_CUTOFF_MS - MS_15M
+    legal_bars = _mk_pre_cutoff_15m_bars(legal_end_ms)
+    out = compute_h5_features("ETHUSDT", legal_end_ms, legal_bars, config=cfg_exact)
+    assert out.decision_ms == legal_end_ms < DEV_CUTOFF_MS
+    assert out.feature_available_ms == legal_end_ms < DEV_CUTOFF_MS
+    assert out.features["g_t_basis_15m_bps"] is not None
+    assert out.missing_flags["g_t_basis_15m_bps"] is False
+    for av in out.per_feature_available_ms.values():
+        assert av is None or av < DEV_CUTOFF_MS
+
+
+def test_f_h5a_04_stricter_custom_cutoff_accepted_and_enforced() -> None:
+    custom_cutoff = 1_704_100_000_000  # strictly earlier than DEV_CUTOFF_MS
+    assert custom_cutoff < DEV_CUTOFF_MS
+    cfg_strict = H5FeatureConfig(max_allowed_ms=custom_cutoff)
+    assert cfg_strict.max_allowed_ms == custom_cutoff
+
+    legal_end_ms = (custom_cutoff // MS_15M) * MS_15M - MS_15M
+    legal_bars = _mk_pre_cutoff_15m_bars(legal_end_ms)
+    out_ok = compute_h5_features("ETHUSDT", legal_end_ms, legal_bars, config=cfg_strict)
+    assert out_ok.feature_available_ms == legal_end_ms < custom_cutoff
+
+    # decision_ms == custom_cutoff rejected.
+    with pytest.raises(LookaheadError):
+        compute_h5_features("ETHUSDT", custom_cutoff, legal_bars, config=cfg_strict)
+
+    # bar.close_ms == custom_cutoff rejected even when decision_ms < custom_cutoff.
+    cutoff_bar = ObservedBar(
+        instrument="ETHUSDT",
+        source="perp",
+        open_ms=custom_cutoff - MS_5M,
+        close_ms=custom_cutoff,
+        available_ms=custom_cutoff,
+        open=Decimal("2000"),
+        high=Decimal("2005"),
+        low=Decimal("1995"),
+        close=Decimal("2001"),
+    )
+    with pytest.raises(LookaheadError):
+        compute_h5_features("ETHUSDT", legal_end_ms, [*legal_bars, cutoff_bar], config=cfg_strict)
+
+    # Stricter custom cutoff enforced in join_h5_features_to_row as well.
+    row_at_legal = make_shared_invented_row()
+    row_at_legal["origin_ms"] = legal_end_ms - MS_5M
+    row_at_legal["decision_ms"] = legal_end_ms
+    row_at_legal["feature_available_ms"] = legal_end_ms
+    joined_ok = join_h5_features_to_row(row_at_legal, out_ok, max_allowed_ms=custom_cutoff)
+    assert joined_ok["feature_available_ms"] == legal_end_ms < custom_cutoff
+
+    # Tightening join cutoff to legal_end_ms rejects out_ok (exclusive bound).
+    with pytest.raises(LookaheadError):
+        join_h5_features_to_row(row_at_legal, out_ok, max_allowed_ms=legal_end_ms)
+
+
+def test_f_h5a_04_independent_runtime_enforcement_for_decision_and_bars() -> None:
+    # decision_ms == DEV_CUTOFF_MS rejected at all entrypoints.
+    with pytest.raises(LookaheadError):
+        compute_h5_features("ETHUSDT", DEV_CUTOFF_MS, [])
+
+    holdout_row = make_shared_invented_row()
+    holdout_row["origin_ms"] = DEV_CUTOFF_MS - MS_5M
+    holdout_row["decision_ms"] = DEV_CUTOFF_MS
+    holdout_row["feature_available_ms"] = DEV_CUTOFF_MS - MS_5M
+    with pytest.raises(LookaheadError):
+        compute_h5_features_for_row(holdout_row, [])
+    with pytest.raises(LookaheadError):
+        adapt_h12_rows_with_h5([holdout_row], [])
+
+    # bar.close_ms == DEV_CUTOFF_MS rejected even when decision_ms < DEV_CUTOFF_MS.
+    bar_at_cutoff = ObservedBar(
+        instrument="ETHUSDT",
+        source="perp",
+        open_ms=DEV_CUTOFF_MS - MS_5M,
+        close_ms=DEV_CUTOFF_MS,
+        available_ms=DEV_CUTOFF_MS,
+        open=Decimal("2000"),
+        high=Decimal("2005"),
+        low=Decimal("1995"),
+        close=Decimal("2001"),
+    )
+    with pytest.raises(LookaheadError):
+        compute_h5_features("ETHUSDT", DEV_CUTOFF_MS - MS_5M, [bar_at_cutoff])
+
+    # Tampered config bypassing __post_init__ MUST still fail closed in runtime paths.
+    tampered_cfg = H5FeatureConfig()
+    object.__setattr__(tampered_cfg, "max_allowed_ms", DEV_CUTOFF_MS + MS_5M + 1)
+    with pytest.raises(ResearchError):
+        compute_h5_features("ETHUSDT", DEV_CUTOFF_MS, [bar_at_cutoff], config=tampered_cfg)
+    with pytest.raises(ResearchError):
+        compute_h5_features("ETHUSDT", DEV_CUTOFF_MS - MS_5M, [bar_at_cutoff], config=tampered_cfg)
+    with pytest.raises(ResearchError):
+        compute_h5_features_for_row(holdout_row, [bar_at_cutoff], config=tampered_cfg)
+    with pytest.raises(ResearchError):
+        adapt_h12_rows_with_h5([holdout_row], [bar_at_cutoff], config=tampered_cfg)
+
+
+def test_f_h5a_04_output_and_join_boundaries_reject_holdout_and_external_bypasses() -> None:
+    empty_feats: dict[str, float | None] = {name: None for name in H5_FEATURE_NAMES}
+    all_missing: dict[str, bool] = {name: True for name in H5_FEATURE_NAMES}
+    none_avails: dict[str, int | None] = {name: None for name in H5_FEATURE_NAMES}
+    diag = _mk_dummy_diagnostics()
+
+    # Valid all-missing output keeps None availability (does not invent availability).
+    valid_empty = H5FeatureOutput(
+        asset="ETHUSDT",
+        decision_ms=DEV_CUTOFF_MS - MS_5M,
+        features=empty_feats,
+        missing_flags=all_missing,
+        feature_available_ms=None,
+        per_feature_available_ms=none_avails,
+        config_digest=H5FeatureConfig().digest(),
+        diagnostics=diag,
+    )
+    assert valid_empty.feature_available_ms is None
+
+    # Invented feature_available_ms when all features are None is rejected.
+    with pytest.raises(ResearchError):
+        H5FeatureOutput(
+            asset="ETHUSDT",
+            decision_ms=DEV_CUTOFF_MS - MS_5M,
+            features=empty_feats,
+            missing_flags=all_missing,
+            feature_available_ms=DEV_CUTOFF_MS - MS_5M,
+            per_feature_available_ms=none_avails,
+            config_digest=H5FeatureConfig().digest(),
+            diagnostics=diag,
+        )
+
+    # Constructed H5FeatureOutput with decision_ms == DEV_CUTOFF_MS rejected.
+    with pytest.raises(LookaheadError):
+        H5FeatureOutput(
+            asset="ETHUSDT",
+            decision_ms=DEV_CUTOFF_MS,
+            features=empty_feats,
+            missing_flags=all_missing,
+            feature_available_ms=None,
+            per_feature_available_ms=none_avails,
+            config_digest=H5FeatureConfig().digest(),
+            diagnostics=diag,
+        )
+
+    # Constructed H5FeatureOutput with feature_available_ms / per_feature_available_ms >= DEV_CUTOFF_MS rejected.
+    one_present_feats = dict(empty_feats)
+    one_present_feats["g_t_basis_15m_bps"] = 5.0
+    one_present_flags = dict(all_missing)
+    one_present_flags["g_t_basis_15m_bps"] = False
+    holdout_per_avails = dict(none_avails)
+    holdout_per_avails["g_t_basis_15m_bps"] = DEV_CUTOFF_MS
+
+    with pytest.raises(LookaheadError):
+        H5FeatureOutput(
+            asset="ETHUSDT",
+            decision_ms=DEV_CUTOFF_MS - 1,
+            features=one_present_feats,
+            missing_flags=one_present_flags,
+            feature_available_ms=DEV_CUTOFF_MS,
+            per_feature_available_ms=holdout_per_avails,
+            config_digest=H5FeatureConfig().digest(),
+            diagnostics=diag,
+        )
+
+    # External / duck-typed output injecting Holdout availability into join_h5_features_to_row is rejected.
+    row_near_cutoff = make_shared_invented_row()
+    row_near_cutoff["origin_ms"] = DEV_CUTOFF_MS - MS_15M
+    row_near_cutoff["decision_ms"] = DEV_CUTOFF_MS - 1
+    row_near_cutoff["feature_available_ms"] = DEV_CUTOFF_MS - MS_5M
+
+    fake_holdout_output = SimpleNamespace(
+        asset="ETHUSDT",
+        decision_ms=DEV_CUTOFF_MS - 1,
+        features=one_present_feats,
+        missing_flags=one_present_flags,
+        feature_available_ms=DEV_CUTOFF_MS,
+        per_feature_available_ms=holdout_per_avails,
+    )
+    with pytest.raises(LookaheadError):
+        validate_h5_output_bounds(fake_holdout_output)
+    with pytest.raises(LookaheadError):
+        join_h5_features_to_row(row_near_cutoff, fake_holdout_output)  # type: ignore[arg-type]
+
+    # External / duck-typed output hiding Holdout per-feature availability behind a legal aggregate is rejected.
+    fake_sneaky_per_avail = SimpleNamespace(
+        asset="ETHUSDT",
+        decision_ms=DEV_CUTOFF_MS - 1,
+        features=one_present_feats,
+        missing_flags=one_present_flags,
+        feature_available_ms=DEV_CUTOFF_MS - MS_5M,
+        per_feature_available_ms=holdout_per_avails,
+    )
+    with pytest.raises(LookaheadError):
+        join_h5_features_to_row(row_near_cutoff, fake_sneaky_per_avail)  # type: ignore[arg-type]
+
+    # External / duck-typed output with decision_ms == DEV_CUTOFF_MS cannot widen join_h5_features_to_row.
+    fake_holdout_decision = SimpleNamespace(
+        asset="ETHUSDT",
+        decision_ms=DEV_CUTOFF_MS,
+        features=empty_feats,
+        missing_flags=all_missing,
+        feature_available_ms=None,
+        per_feature_available_ms=none_avails,
+    )
+    holdout_row = make_shared_invented_row()
+    holdout_row["origin_ms"] = DEV_CUTOFF_MS - MS_5M
+    holdout_row["decision_ms"] = DEV_CUTOFF_MS
+    holdout_row["feature_available_ms"] = DEV_CUTOFF_MS - MS_5M
+    with pytest.raises(LookaheadError):
+        join_h5_features_to_row(holdout_row, fake_holdout_decision)  # type: ignore[arg-type]
+
+    # Passing max_allowed_ms > DEV_CUTOFF_MS to join_h5_features_to_row fails closed with ResearchError.
+    legal_out = compute_h5_features(
+        "ETHUSDT", DEV_CUTOFF_MS - MS_15M, _mk_pre_cutoff_15m_bars(DEV_CUTOFF_MS - MS_15M)
+    )
+    legal_row = make_shared_invented_row()
+    legal_row["origin_ms"] = DEV_CUTOFF_MS - 2 * MS_15M
+    legal_row["decision_ms"] = DEV_CUTOFF_MS - MS_15M
+    legal_row["feature_available_ms"] = DEV_CUTOFF_MS - MS_15M
+    with pytest.raises(ResearchError):
+        join_h5_features_to_row(legal_row, legal_out, max_allowed_ms=DEV_CUTOFF_MS + 1)
+
+    # Tampered real H5FeatureOutput mutated via object.__setattr__ is still rejected at join boundary.
+    tampered_out = compute_h5_features(
+        "ETHUSDT", DEV_CUTOFF_MS - MS_15M, _mk_pre_cutoff_15m_bars(DEV_CUTOFF_MS - MS_15M)
+    )
+    object.__setattr__(tampered_out, "feature_available_ms", DEV_CUTOFF_MS)
+    with pytest.raises(LookaheadError):
+        join_h5_features_to_row(legal_row, tampered_out)

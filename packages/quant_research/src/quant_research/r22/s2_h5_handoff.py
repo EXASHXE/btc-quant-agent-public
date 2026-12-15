@@ -127,11 +127,59 @@ def build_shared_row_lookback_bars(
     bars: list[ObservedBar] = []
     specs = [
         # (open_ms, close_ms, avail_ms, p_o, p_h, p_l, p_c, s_o, s_h, s_l, s_c)
-        (0, 300_000, 300_000, "2000.00", "2006.00", "1998.00", "2004.00", "2000.00", "2005.50", "1998.00", "2003.50"),
-        (300_000, 600_000, 600_000, "2004.00", "2010.00", "2002.00", "2008.00", "2003.50", "2009.00", "2001.50", "2007.00"),
-        (600_000, 900_000, 900_000, "2008.00", "2014.00", "2006.00", "2012.00", "2007.00", "2012.50", "2005.50", "2010.00"),
+        (
+            0,
+            300_000,
+            300_000,
+            "2000.00",
+            "2006.00",
+            "1998.00",
+            "2004.00",
+            "2000.00",
+            "2005.50",
+            "1998.00",
+            "2003.50",
+        ),
+        (
+            300_000,
+            600_000,
+            600_000,
+            "2004.00",
+            "2010.00",
+            "2002.00",
+            "2008.00",
+            "2003.50",
+            "2009.00",
+            "2001.50",
+            "2007.00",
+        ),
+        (
+            600_000,
+            900_000,
+            900_000,
+            "2008.00",
+            "2014.00",
+            "2006.00",
+            "2012.00",
+            "2007.00",
+            "2012.50",
+            "2005.50",
+            "2010.00",
+        ),
         # Completed 5m bar inside forming 15m [900_000, 1_800_000)
-        (900_000, 1_200_000, 1_200_000, "2012.00", "2050.00", "1950.00", "2040.00", "2010.00", "2045.00", "1955.00", "2035.00"),
+        (
+            900_000,
+            1_200_000,
+            1_200_000,
+            "2012.00",
+            "2050.00",
+            "1950.00",
+            "2040.00",
+            "2010.00",
+            "2045.00",
+            "1955.00",
+            "2035.00",
+        ),
     ]
     for open_ms, close_ms, avail_ms, po, ph, pl, pc, so, sh, sl, sc in specs:
         bars.append(
@@ -448,12 +496,18 @@ def build_h5a_verification_bundle(config: H5FeatureConfig | None = None) -> dict
     """Build a deterministic synthetic evidence bundle for H5-A verification and hashing."""
     cfg = config or H5FeatureConfig()
     shared_row = make_shared_invented_row()
-    shared_bars = build_shared_row_lookback_bars(include_spot=True, include_delayed_future_bars=True)
+    shared_bars = build_shared_row_lookback_bars(
+        include_spot=True, include_delayed_future_bars=True
+    )
     shared_h5 = compute_h5_features_for_row(shared_row, shared_bars, config=cfg)
-    shared_joined = join_h5_features_to_row(shared_row, shared_h5, max_allowed_ms=cfg.max_allowed_ms)
+    shared_joined = join_h5_features_to_row(
+        shared_row, shared_h5, max_allowed_ms=cfg.max_allowed_ms
+    )
 
     missing_h5 = compute_h5_features_for_row(shared_row, [], config=cfg)
-    missing_joined = join_h5_features_to_row(shared_row, missing_h5, max_allowed_ms=cfg.max_allowed_ms)
+    missing_joined = join_h5_features_to_row(
+        shared_row, missing_h5, max_allowed_ms=cfg.max_allowed_ms
+    )
 
     full_bars, full_decision_ms = build_full_warmup_eth_fixture(
         num_4h_bars=25, mode="TREND_PAUSE", include_spot=True, extra_future_5m_bars=6

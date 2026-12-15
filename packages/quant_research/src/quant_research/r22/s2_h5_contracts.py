@@ -93,6 +93,23 @@ H5_GV_FEATURE_NAMES: tuple[str, ...] = (
 H5_FEATURE_NAMES: tuple[str, ...] = H5_GT_FEATURE_NAMES + H5_GV_FEATURE_NAMES
 
 
+def resolve_effective_cutoff_ms(max_allowed_ms: int | None = DEV_CUTOFF_MS) -> int:
+    """Resolve an exclusive cutoff guaranteed never to widen global ``DEV_CUTOFF_MS``.
+
+    Callers may pass ``None`` (defaults to ``DEV_CUTOFF_MS``), ``DEV_CUTOFF_MS``,
+    or a stricter earlier UTC ms cutoff. Any ``max_allowed_ms > DEV_CUTOFF_MS``
+    fails closed with ``ResearchError``.
+    """
+    if max_allowed_ms is None:
+        return DEV_CUTOFF_MS
+    cutoff = timestamp(max_allowed_ms)
+    if cutoff > DEV_CUTOFF_MS:
+        raise ResearchError(
+            f"max_allowed_ms ({cutoff}) cannot exceed global DEV_CUTOFF_MS ({DEV_CUTOFF_MS})"
+        )
+    return min(cutoff, DEV_CUTOFF_MS)
+
+
 def normalize_timestamp_ms(
     value: Any,
     *,
@@ -103,14 +120,20 @@ def normalize_timestamp_ms(
     """Normalize an explicit-unit UTC epoch timestamp into integer milliseconds.
 
     Supports ``ms``, ``s``, ``us``, and ``ns`` (rejecting booleans, floats, strings,
-    sub-millisecond truncation ambiguity, negatives, and timestamps >= ``max_allowed_ms``).
+    sub-millisecond truncation ambiguity, negatives, and timestamps >= ``max_allowed_ms``
+    or global ``DEV_CUTOFF_MS`` when bounded).
     """
+    effective_cutoff = (
+        resolve_effective_cutoff_ms(max_allowed_ms) if max_allowed_ms is not None else None
+    )
     if time_unit not in SUPPORTED_TIME_UNITS:
         raise ResearchError(
             f"Unsupported time_unit {time_unit!r} for {name}; expected one of {SUPPORTED_TIME_UNITS}"
         )
     if type(value) is not int:
-        raise ResearchError(f"{name} must be an integer in unit {time_unit!r}, got {type(value).__name__}")
+        raise ResearchError(
+            f"{name} must be an integer in unit {time_unit!r}, got {type(value).__name__}"
+        )
     if value < 0:
         raise ResearchError(f"{name} must be non-negative, got {value}")
 
@@ -128,10 +151,8 @@ def normalize_timestamp_ms(
         ts_ms = value // 1_000_000
 
     ts_ms = timestamp(ts_ms)
-    if max_allowed_ms is not None and ts_ms >= max_allowed_ms:
-        raise LookaheadError(
-            f"{name} ({ts_ms}) reaches or exceeds cutoff ({max_allowed_ms})"
-        )
+    if effective_cutoff is not None and (ts_ms >= DEV_CUTOFF_MS or ts_ms >= effective_cutoff):
+        raise LookaheadError(f"{name} ({ts_ms}) reaches or exceeds cutoff ({effective_cutoff})")
     return ts_ms
 
 
@@ -263,15 +284,12 @@ class H5FeatureConfig:
         object.__setattr__(self, "coil_ema_max_atr_1h", coil)
         if self.duplicate_policy not in ("MASK_CONFLICTING", "REJECT_CONFLICTING"):
             raise ResearchError(f"Unsupported duplicate_policy: {self.duplicate_policy!r}")
-        timestamp(self.max_allowed_ms)
+        resolve_effective_cutoff_ms(self.max_allowed_ms)
         if not self.allowed_assets:
             raise ResearchError("allowed_assets must be non-empty")
 
     def digest(self) -> str:
-        raw = {
-            k: (list(v) if isinstance(v, tuple) else str(v))
-            for k, v in asdict(self).items()
-        }
+        raw = {k: (list(v) if isinstance(v, tuple) else str(v)) for k, v in asdict(self).items()}
         return hashlib.sha256(
             json.dumps(raw, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
@@ -333,7 +351,17 @@ class ObservedBar:
             raise ResearchError(f"Expected bar mapping, got {type(raw).__name__}")
         missing = [
             k
-            for k in ("instrument", "source", "open_ms", "close_ms", "available_ms", "open", "high", "low", "close")
+            for k in (
+                "instrument",
+                "source",
+                "open_ms",
+                "close_ms",
+                "available_ms",
+                "open",
+                "high",
+                "low",
+                "close",
+            )
             if k not in raw
         ]
         if missing:
@@ -477,22 +505,30 @@ def validate_h12_row(
         if not isinstance(val, str) or not val.strip():
             raise ResearchError(f"H12 row {text_key!r} must be a non-empty string")
 
+    effective_cutoff = resolve_effective_cutoff_ms(max_allowed_ms)
+
     origin_ms = normalize_timestamp_ms(
-        row["origin_ms"], time_unit="ms", name="origin_ms", max_allowed_ms=max_allowed_ms
+        row["origin_ms"], time_unit="ms", name="origin_ms", max_allowed_ms=effective_cutoff
     )
     decision_ms = normalize_timestamp_ms(
-        row["decision_ms"], time_unit="ms", name="decision_ms", max_allowed_ms=max_allowed_ms
+        row["decision_ms"], time_unit="ms", name="decision_ms", max_allowed_ms=effective_cutoff
     )
     feature_available_ms = normalize_timestamp_ms(
         row["feature_available_ms"],
         time_unit="ms",
         name="feature_available_ms",
-        max_allowed_ms=max_allowed_ms,
+        max_allowed_ms=effective_cutoff,
     )
-    if origin_ms > decision_ms:
+    if (
+        origin_ms >= DEV_CUTOFF_MS
+        or decision_ms >= DEV_CUTOFF_MS
+        or feature_available_ms >= DEV_CUTOFF_MS
+    ):
         raise LookaheadError(
-            f"H12 row origin_ms ({origin_ms}) exceeds decision_ms ({decision_ms})"
+            f"H12 row timestamp reaches or exceeds global DEV_CUTOFF_MS ({DEV_CUTOFF_MS})"
         )
+    if origin_ms > decision_ms:
+        raise LookaheadError(f"H12 row origin_ms ({origin_ms}) exceeds decision_ms ({decision_ms})")
     if feature_available_ms > decision_ms:
         raise LookaheadError(
             f"H12 row feature_available_ms ({feature_available_ms}) exceeds decision_ms ({decision_ms})"
@@ -588,6 +624,138 @@ class H5FeatureDiagnostics:
         return asdict(self)
 
 
+def validate_h5_output_bounds(
+    output: Any,
+    *,
+    max_allowed_ms: int | None = DEV_CUTOFF_MS,
+) -> tuple[int, int | None]:
+    """Validate an H5 feature output's schema, causality, and immutable Holdout bounds.
+
+    Enforces that ``decision_ms``, ``feature_available_ms``, and every non-missing
+    ``per_feature_available_ms`` entry are strictly ``< min(max_allowed_ms, DEV_CUTOFF_MS)``
+    and ``<= decision_ms``. Rejects invented availability for missing features and rejects
+    external/tampered outputs attempting to inject Holdout-or-later availability.
+    """
+    effective_cutoff = resolve_effective_cutoff_ms(max_allowed_ms)
+    for attr in (
+        "asset",
+        "decision_ms",
+        "features",
+        "missing_flags",
+        "feature_available_ms",
+        "per_feature_available_ms",
+    ):
+        if not hasattr(output, attr):
+            raise ResearchError(f"H5 output missing required attribute {attr!r}")
+
+    asset = output.asset
+    if not isinstance(asset, str) or not asset.strip():
+        raise ResearchError("H5 output asset must be a non-empty string")
+
+    decision_ms = normalize_timestamp_ms(
+        output.decision_ms, time_unit="ms", name="decision_ms", max_allowed_ms=effective_cutoff
+    )
+    if decision_ms >= DEV_CUTOFF_MS or decision_ms >= effective_cutoff:
+        raise LookaheadError(
+            f"H5 output decision_ms ({decision_ms}) reaches or exceeds cutoff ({effective_cutoff})"
+        )
+
+    features = output.features
+    missing_flags = output.missing_flags
+    per_feature_available_ms = output.per_feature_available_ms
+    if (
+        not isinstance(features, Mapping)
+        or not isinstance(missing_flags, Mapping)
+        or not isinstance(per_feature_available_ms, Mapping)
+    ):
+        raise ResearchError(
+            "H5 output features, missing_flags, and per_feature_available_ms must be mappings"
+        )
+    if tuple(features.keys()) != H5_FEATURE_NAMES:
+        raise ResearchError(
+            "H5FeatureOutput feature keys must match canonical H5_FEATURE_NAMES order"
+        )
+    if tuple(missing_flags.keys()) != H5_FEATURE_NAMES:
+        raise ResearchError(
+            "H5FeatureOutput missing_flags keys must match canonical H5_FEATURE_NAMES order"
+        )
+    if tuple(per_feature_available_ms.keys()) != H5_FEATURE_NAMES:
+        raise ResearchError(
+            "H5FeatureOutput per_feature_available_ms keys must match H5_FEATURE_NAMES"
+        )
+
+    included_avails: list[int] = []
+    for name in H5_FEATURE_NAMES:
+        val = features[name]
+        flag = missing_flags[name]
+        per_avail = per_feature_available_ms[name]
+        if not isinstance(flag, bool):
+            raise ResearchError(f"missing_flags[{name!r}] must be bool")
+        if val is None:
+            if not flag:
+                raise ResearchError(f"Missing feature {name!r} must have missing_flags=True")
+            if per_avail is not None:
+                raise ResearchError(
+                    f"Missing feature {name!r} must have per_feature_available_ms=None, got {per_avail!r}"
+                )
+        else:
+            if flag:
+                raise ResearchError(f"Present feature {name!r} must have missing_flags=False")
+            if isinstance(val, bool) or not isinstance(val, float) or not math.isfinite(val):
+                raise ResearchError(f"Feature {name!r} must be finite float, got {val!r}")
+            if per_avail is None:
+                raise ResearchError(
+                    f"Present feature {name!r} must have integer per_feature_available_ms"
+                )
+            avail_ms = normalize_timestamp_ms(
+                per_avail,
+                time_unit="ms",
+                name=f"per_feature_available_ms[{name!r}]",
+                max_allowed_ms=effective_cutoff,
+            )
+            if avail_ms > decision_ms:
+                raise LookaheadError(
+                    f"H5 per_feature_available_ms[{name!r}] ({avail_ms}) > decision_ms ({decision_ms})"
+                )
+            if avail_ms >= DEV_CUTOFF_MS or avail_ms >= effective_cutoff:
+                raise LookaheadError(
+                    f"H5 per_feature_available_ms[{name!r}] ({avail_ms}) reaches or exceeds cutoff ({effective_cutoff})"
+                )
+            included_avails.append(avail_ms)
+
+    raw_feat_avail = output.feature_available_ms
+    if not included_avails:
+        if raw_feat_avail is not None:
+            raise ResearchError(
+                f"H5 feature_available_ms must be None when all features are missing, got {raw_feat_avail!r}"
+            )
+        return decision_ms, None
+
+    if raw_feat_avail is None:
+        raise ResearchError("H5 feature_available_ms cannot be None when features are present")
+    feat_avail_ms = normalize_timestamp_ms(
+        raw_feat_avail,
+        time_unit="ms",
+        name="feature_available_ms",
+        max_allowed_ms=effective_cutoff,
+    )
+    if feat_avail_ms > decision_ms:
+        raise LookaheadError(
+            f"H5 feature_available_ms ({feat_avail_ms}) > decision_ms ({decision_ms})"
+        )
+    if feat_avail_ms >= DEV_CUTOFF_MS or feat_avail_ms >= effective_cutoff:
+        raise LookaheadError(
+            f"H5 feature_available_ms ({feat_avail_ms}) reaches or exceeds cutoff ({effective_cutoff})"
+        )
+    expected_max_avail = max(included_avails)
+    if feat_avail_ms != expected_max_avail:
+        raise ResearchError(
+            f"H5 feature_available_ms ({feat_avail_ms}) must equal max per_feature_available_ms "
+            f"({expected_max_avail})"
+        )
+    return decision_ms, feat_avail_ms
+
+
 @dataclass(frozen=True, slots=True)
 class H5FeatureOutput:
     """Immutable H5-A causal feature payload for one ``(asset, decision_ms)`` point."""
@@ -602,29 +770,7 @@ class H5FeatureOutput:
     diagnostics: H5FeatureDiagnostics
 
     def __post_init__(self) -> None:
-        if tuple(self.features.keys()) != H5_FEATURE_NAMES:
-            raise ResearchError("H5FeatureOutput feature keys must match canonical H5_FEATURE_NAMES order")
-        if tuple(self.missing_flags.keys()) != H5_FEATURE_NAMES:
-            raise ResearchError("H5FeatureOutput missing_flags keys must match canonical H5_FEATURE_NAMES order")
-        if tuple(self.per_feature_available_ms.keys()) != H5_FEATURE_NAMES:
-            raise ResearchError("H5FeatureOutput per_feature_available_ms keys must match H5_FEATURE_NAMES")
-        if self.feature_available_ms is not None and self.feature_available_ms > self.decision_ms:
-            raise LookaheadError(
-                f"H5 feature_available_ms ({self.feature_available_ms}) > decision_ms ({self.decision_ms})"
-            )
-        for name in H5_FEATURE_NAMES:
-            val = self.features[name]
-            flag = self.missing_flags[name]
-            if not isinstance(flag, bool):
-                raise ResearchError(f"missing_flags[{name!r}] must be bool")
-            if val is None:
-                if not flag:
-                    raise ResearchError(f"Missing feature {name!r} must have missing_flags=True")
-            else:
-                if flag:
-                    raise ResearchError(f"Present feature {name!r} must have missing_flags=False")
-                if isinstance(val, bool) or not isinstance(val, float) or not math.isfinite(val):
-                    raise ResearchError(f"Feature {name!r} must be finite float, got {val!r}")
+        validate_h5_output_bounds(self, max_allowed_ms=DEV_CUTOFF_MS)
         object.__setattr__(self, "features", MappingProxyType(dict(self.features)))
         object.__setattr__(self, "missing_flags", MappingProxyType(dict(self.missing_flags)))
         object.__setattr__(
