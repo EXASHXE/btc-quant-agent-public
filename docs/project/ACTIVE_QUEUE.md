@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-15 (UTC+08), Research 2.2 V1.2 planning review reconciled; infrastructure status retained from last reconciled checkpoint. Sole live queue. Entries do not independently grant execution.
+**As of:** 2026-12-15 (UTC+08), Research 2.2 S2 work plan V1.3 reconciled; Phase 1 offline repairs closed; Phase 2 Stage A candidates delivered; independent QA pending. Sole live queue. Entries do not independently grant execution.
 
 ## P0 — Production Runtime & Operational Follow-Through
 
@@ -21,35 +21,43 @@
 | Terminal design exploration (UI Lab) | Owner broadly liked the mobile preview and requested closer relic texture, themed tap feedback and darker variants. Direct WEB reports an updated offline mobile fixture. | Verify physical Android feedback and final visuals. Keep third-party texture local pending redistribution rights; no WP-2 integration or cutover. |
 | AI, simulation, StrategyPluginV2 and Android cutover | WP-3 through WP-6 remain planned at this checkpoint. | Follow each package's prerequisites and exact task approval. Retain the legacy bridge until device qualification and Owner-approved cutover. |
 
-## P1 — Strategy Research 2.2 V1.2
+## P1 — Strategy Research 2.2 V1.3
 
-**REPAIRS DELIVERED / OFFLINE REVIEW RECONCILED.** [Blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [Task specifications](S2_HYBRID_ML_PLAN.md) · [Evidence](PROJECT_STATE.md). H12 and H5-A were repaired in their original threads. H3 is not dispatched.
+**PHASE 1 OFFLINE ENGINEERING CLOSED.** [Blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [V1.3 work plan](S2_HYBRID_ML_PLAN.md) · [Evidence](PROJECT_STATE.md). H12 and H5-A repair exact heads have opposite-family offline acceptance. H3 is one logical package; bounded offline/synthetic Stage A PREP/PERF are Owner-authorized parallel workstreams, Stage B DEV remains separately unauthorized.
 
-| Priority and task | Next useful deliverable | Dependency |
+| Priority and task | Current state | Next valid action |
 |---|---|---|
-| P0 · R22-S2-H12 | Astra repair `ef7d79f`; Sol reproduced 91 offline checks and issued a scoped offline acceptance in its Controller review. | Verify Neon opposite-family exact-head acceptance; the earlier Neon findings do not accept the repaired head. |
-| P0 · R22-S2-H3 | First continuous ETH DEV comparison; not authorized or dispatched. | Close H12 exact-head review, pin DATA-03 timing and economic comparators, precommit parameters and obtain a separate exact grant. H5-A is not a prerequisite. |
-| P1 · R22-S2-H4 | Joint bracket and size comparison at matched risk, then feasible allocation | Use H3 diagnostics to choose the next decision worth pricing. |
-| P1 · R22-S2-H5-A | Sol WEB reported opposite-family **ACCEPTED_OFFLINE** for Neon repair `837cba6` (98 offline checks and 34/34 synthetic feature matches). | Carry the row adapter, streaming performance and DATA-03 timing checks into H5-B; no empirical value or integration established. |
-| P1 · R22-S2-H5-B | Mechanism and feature ablations, then a native learned challenger | H3 diagnostics and source-specific readiness; Neon High, Sol WEB QA. |
-| S3 | Freeze and confirm a supported candidate through one independent route | Candidate evidence and separate authorization. L3 remains sealed. |
+| P0 · `PKG-R22-S2-H3-PREP` | WORKER_DELIVERED at `d877dc7`; opposite-family QA pending. | Neon WEB reviews the exact head: study runner, DATA-03 metadata contract, Oracle and extension seams. Integrate only after the candidate reviews. |
+| P0 · `PKG-R22-S2-H3-PERF` | WORKER_DELIVERED at `4dc80d2`; opposite-family QA pending. | Sol WEB reviews the exact head: synthetic benchmark, replay parity, scaling and memory limits. Integrate only after the candidate reviews. |
+| P0 · `PKG-R22-S2-H3-DEV` | NOT_AUTHORIZED / NOT_RUN. | After PREP and PERF handoffs plus opposite-family QA, submit an exact outcome-bearing DEV grant to the Owner. No prior grant transfers. |
+| P1 · `PKG-R22-S2-H4` | Consolidated bracket/target/horizon and sizing research; conditional on H3 diagnostics. | Select the next informative contrast; report matched-risk decision value separately from size/leverage/exposure attribution. |
+| P1 · `PKG-R22-S2-H5-B` | Feature information ablations plus H5 streaming adapter; conditional on H3 diagnostics and H5-A parity. | Resolve H12/H5 namespace and all-missing availability; implement single-pass extraction; prove synthetic parity against H5-A `837cba6` before real ablations; verify DATA-03 bar-span semantics. |
+| P1 · `PKG-R22-S2-H6` | Native ML opportunity discovery (`generator_kind="LEARNED"`); proposed, not dispatched. | Use H3 Oracle/population diagnostics to prioritize when hand-built opportunities have a weak ceiling or omit useful states. Does not require a profitable hand-built rule. |
+| S3 | Independent candidate confirmation; not started. | Only for a supported frozen candidate with its own exact authorization; Holdout remains sealed. |
+
+### Phase 1 exact-head dispositions
+
+- H12 repair `ef7d79f9fc54dadd8a590b4a937430d41e825bc8` (parent `b9612d2059ba6a4c6a50977f1aa7a127030a749b`, base `c49baa3cf2fd5b71dfcace13af21d92428085737`): Neon opposite-family receipt `QA-NEON-R22-S2-H12-REPAIR-20261215`, `ACCEPTED_OFFLINE`; 91/91 affected offline checks reported reproduced. F-H12-01/02 closed; F-H12-03 and F-H5A-01/02/03 carried to H5-B.
+- H5-A repair `837cba6277e7783f8d3915351d3e6d0b85c238f2` (parent `53e62e595472addc78d3af6ec929f7c836dbf7f0`, same base): Sol opposite-family `ACCEPTED_OFFLINE`; 98/98 offline checks and 34/34 synthetic feature parity. Neon same-family audit `AUDIT-NEON-R22-S2-H5A-REPAIR-20261215`, `VERIFIED_CORROBORATED_SAME_FAMILY`. F-H5A-04/05 closed; F-H5A-01/02/03 remain H5-B advisories.
 
 ### Existing work and disposition
 
-These are selective follow-ups. None gates the first ETH pilot. Preserve all completed and failed attempts. No prior empirical grant transfers to a new study.
+These are selective follow-ups. None gates the first ETH pilot. Preserve completed and failed attempts. No prior empirical grant transfers to H3.
 
 | Lane | Disposition | Economic reason or remaining question |
 |---|---|---|
 | S1-A/B and S2-INT | Reuse scoped offline capabilities. No blanket requalification or foundation merge. | Add evidence only for a changed execution or data assumption. |
 | A-ETH | Keep the 144 comparisons and negative absolute result. Reuse origins and the spot/perpetual contrast. | Test whether state-dependent choice captures more than the fixed filter. No retrospective reranking. |
-| A-ETH-LOSS and A-BTC | Defer standalone runs. Revisit spot-loss exit or BTC retest only if they distinguish competing plans or provide useful replication. | The unconsumed runs stay paused. Scheduler `6c1fa6f` needs Neon acceptance and unused grants need exact reissue before parallel use. |
-| B | Keep `B-HOLD-01`. Reuse learning concepts separately. | Before B execution, resolve pending reduction/cancel handling and split pre-settlement exits on the actual path, verify independently and obtain an exact grant. |
-| C and F | Keep C data-only. Suspend F outcomes. | Resolve duplicate/missing UTC partitions and active/silent Mark gaps, require Sol Binder review of `29c9570` or successor before use. Proceed only for an identifiable flow hypothesis. |
-| D | Preserve failed zero-OI attempt as inconclusive. | Qualify availability and gaps without inventing OI. Test continuation versus reversal only with supported data and fresh authority. |
-| E | Reconcile the 16 accounts once for formal disposition. Recommend STOP / NO_NOMINATION. | Near-total loss and negative base gross value. Retain the common-origin method and negative control. No parameter rescue. |
-| G-T/G-V | Reuse causal trend and compression features first. Defer separate strategy builds. | Test incremental value over ETH inputs. Historical G execution still needs its own reviewed binding and authority. |
+| A-ETH-LOSS and A-BTC | Defer standalone runs. | Revisit only if they distinguish competing plans or provide useful replication; unused grants do not transfer. |
+| B | Keep `B-HOLD-01`. Reuse learning concepts separately. | Resolve pending reduction/cancel handling and split pre-settlement exits on the actual path before any new authorization. |
+| C and F | Keep C data-only. Suspend F outcomes. | Resolve duplicate/missing UTC partitions and active/silent Mark gaps before any identifiable flow hypothesis. |
+| D | Preserve failed zero-OI attempt as inconclusive. | Qualify availability and gaps without inventing OI. |
+| E | Preserve the negative 16-account result and pending formal disposition. | No parameter rescue or silent rerun. |
+| G-T/G-V | Reuse the 17 H5-A causal features as optional pre-decision context. | H5-B tests incremental value on the same ETH origins; no separate strategy build by default. |
 
-Closed historical research programs remain archived read-only: Research 2.1 (`NO_NOMINATION / STOP`, `K=0`, WP1–WP4 accepted offline on `4a9de232`, WP5 deferred), Research 2.0 (`F5_B_96H` L2 failed, `M_2.0=1`; DATA-05 paused), and Research 1.0 (`M_global=34`; Stage 2B default-off). Preserve all prior evidence and immutable ledgers (`seq 2–313`, `m_delta=0`). No new trials, Holdout access, data acquisition or production change is authorized by this queue.
+H4 and H5-B may develop in parallel after H3 diagnostics using disjoint worktrees/write sets. Their heavy empirical runs must still serialize under R5. A weak or predominantly FLAT H3 Oracle may prioritize H6 or a separately justified population replication rather than mechanically running both H4 and H5-B.
+
+Closed historical research programs remain archived read-only: Research 2.1 (`NO_NOMINATION / STOP`, `K=0`), Research 2.0 (`F5_B_96H` L2 failed, `M_2.0=1`; DATA-05 paused), and Research 1.0 (`M_global=34`; Stage 2B default-off). Preserve prior evidence and immutable ledgers (`seq 2–313`, `m_delta=0`). No new trial, Holdout access, data acquisition, or production change is authorized by this queue.
 
 ## Queue discipline
 

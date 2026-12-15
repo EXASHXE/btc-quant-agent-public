@@ -1,64 +1,168 @@
-# Research 2.2 V1.2 · S2 Hybrid-ML work plan
+# Research 2.2 V1.3 — S2 Hybrid-ML Master Roadmap
 
-**Planning review reconciled · 2026-12-15 (UTC+08).** The [blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) sets scientific policy. [ACTIVE_QUEUE](ACTIVE_QUEUE.md) alone tracks status. These are recommended work packages. No task, data access or experiment starts here.
+**Planning revision:** 2026-12-15 (UTC+08). **Status:** Owner-authorized bounded offline/synthetic Stage A task preparation and delegation; no H3 DEV grant. The [Research 2.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) V1.2 remains the controlling scientific charter. This V1.3 work plan consolidates the S2 roadmap, task dependencies, performance work, and result-driven follow-ons. [ACTIVE_QUEUE](ACTIVE_QUEUE.md) alone tracks live task state.
 
-## First economic question
+## 1. Objective and decision hierarchy
 
-At the first executable ETH recovery decision, does selecting a plan with current spot, perpetual and volatility information add net value over cash, the same fixed plans and a simple trade filter? A-ETH beat the perpetual-only control in 128 of 144 overlapping scenarios yet earned a median −3.73% after costs. Selection could eliminate losses, delay could destroy the move, or neither could help. Test those explanations together. The historical result is motivation only.
+Maximize useful net account value from per-opportunity decisions. Separate three claims:
 
-Use the reviewed serial S2-INT implementation at `c49baa3cf2fd5b71dfcace13af21d92428085737` as the proposed reference, including its S1 lifecycle, market projections, A adapter and account reports. Propose a new study identity for the interaction of contemporaneous spot acceptance, entry delay and holding time on pinned local DATA-03 inputs. Document the independent spot information relative to closed trials. Changing the learner alone cannot reopen a family. Pin the derived candidate and actual data in the future task. Reuse B's chronological fitting and grouping ideas without invoking B's held execution path. No scheduler, new data purchase, new replay engine or full A–G closeout is needed.
+1. **Prediction:** can the model estimate conditional plan outcomes and downside on information available at decision time?
+2. **Decision:** does selecting among feasible plans improve choices over cash, fixed plans, and a simpler take/skip filter on the same opportunity population?
+3. **Account value:** does the policy improve executable continuous-account economics after fills, costs, financing, capital competition, risk limits, and compounding?
 
-## Work packages and parallelism
+A positive standalone hand-built rule is not a prerequisite for native learned opportunity discovery. Frozen B2 remains an engineering baseline, not evidence of Alpha. Research qualification, deployment, and trading remain separate decisions.
 
-All IDs below have prefix `R22-S2-`. Sol WEB is the proposed accountable Controller for each package. Model recommendations use [R4.3/R5](../governance/MODEL_AND_RESOURCE_ROUTING.md). Astra means Codex GPT-6.3 Astra. Neon means AGY-A Gemini 4 Neon, subject to availability and the standing quota rule. The reviewer column names the independent WEB reviewer for that worker's contribution.
+## 2. Roadmap and package structure
 
-| ID | Decision and technical work | Deliverable and dependency | Worker / effort | Reviewer | R5 |
-|---|---|---|---|---|---|
-| H1 | Recover all causal ETH opportunities and price feasible plans with A's execution semantics. Own the opportunity adapter and label replay. | A shared row example, label builder, coverage and cash reconciliation. Starts from the reference above. | Astra High for clock and lifecycle correctness | Neon WEB | Light design, Ordinary replay |
-| H2 | Learn plan values, downside and abstention. Own fitting, calibration and the policy function. | A fitted-policy interface, simple controls and synthetic choice cases. Start alongside H1 on the example row. Real fits occur in H3. | Astra High for statistical identification and decision design | Neon WEB | Light design, Ordinary fits |
-| H3 | Test the complete frozen choice rule against executable peers. Own the thin study entrypoint and comparison report. | One bounded ETH DEV comparison using H1 and H2. Prepare the comparison while they develop. Outcome access requires the exact new grant. | Astra High for integrated account attribution | Neon WEB | Ordinary |
-| H4 | Identify the incremental value of joint stop, target, horizon and size selection. | Matched-risk and sized policies with incremental account attribution. Use H3 support, error and cost evidence to choose the next informative contrast. | Astra High for coupled risk decisions | Neon WEB | Ordinary |
-| H5-A | Adapt existing G-T/G-V trend and compression features to the common ETH pre-decision state. | Causal feature mapping, missingness and synthetic interface checks; may start alongside H1/H2 after agreeing the shared row. No separate strategy build. | Neon High | Sol WEB | Light |
-| H5-B | Test information increments on the same origins or a distinct opportunity population. | One-at-a-time economic ablations after H3; native B, D and F paths depend on their own readiness. | Neon High | Sol WEB | Ordinary empirical work |
+| Phase | Work | Outcome / dependency |
+|---|---|---|
+| 1 · Engineering baseline | H12 repair and H5-A causal features | Both offline repair scopes are accepted; H5-B interop advisories remain open. |
+| 2 · First economic study | `PKG-R22-S2-H3`: Stage A PREP + PERF in parallel; Stage B DEV separately authorized | First continuous ETH DEV comparison and opportunity-level diagnostics. |
+| 3 · Decision and information increments | H4 joint plan/risk optimization and H5-B feature ablations | Selected from H3 diagnostics; H4 and H5-B may develop in parallel with disjoint write sets. |
+| 4 · Native learned discovery | H6, `generator_kind="LEARNED"` | Challenges the hand-built opportunity population; does not depend on a profitable rule. May be prioritized directly if H3 shows the current population is the bottleneck. |
+| 5 · Independent confirmation | S3 candidate freeze and confirmation | Only a supported, explicitly nominated candidate with a separate authorization. |
 
-**First batch and next decision.** H1 and H2 remain distinct deliverables but were assigned together as H12 to Astra under one shared interface and one Neon WEB review. H5-A was assigned separately to Neon with a disjoint write set and Sol WEB review. See ACTIVE_QUEUE for exact heads and status. H3 is a separate bounded economic task and requires its own authorization; do not treat H5-A as a prerequisite. Preserve causal timing, cash conservation, action feasibility, continuous account competition and existing R5 admission. The previous A-specific fork amendment does not extend to these tasks.
+H3 is one logical research package with distinct preparation and empirical authorization. H3-PREP and H3-PERF are parallel Stage A workstreams, not two empirical studies. H3-DEV is Stage B and cannot inherit permission from either Stage A task.
 
-## Shared H1/H2 contract and review refinements
+## 3. Phase 1 · Accepted engineering baseline
 
-Use one compact, versioned example row in the combined H12 task contract. H1 covers the data adapter and H2 covers model/policy code. Agree exact types and field names before implementation, not at a new approval stage.
+### H12 — Hybrid-ML states, labels, fitting, and account replay
 
-- State: `asset`, `mechanism_id`, `episode_id`, `episode_group`, `origin_ms`, `decision_ms`, `feature_available_ms`, `features`, `missing_flags`. Timestamps are UTC integer milliseconds. Features are finite floats or explicit missing values; availability must not exceed decision time.
-- Plans: `FLAT`, `IMMEDIATE_12H`, `IMMEDIATE_24H`, `SPOT_CONFIRM_12H`, `SPOT_CONFIRM_24H`. Retain separate entry, bracket, size and duration fields so H4 can extend the action space without rebuilding the label interface.
-- Outcome records: `plan_id`, `scenario_id`, `status`, `activation_ms`, `expiry_ms`, `maturity_ms`, `filled_qty`, `planned_risk`, `filled_risk`, `peak_risk`, `fees`, `impact`, `funding`, `net_usdt`, `net_r`, `capital_time`, `exit_reason`, `unsupported_reason`. Use Decimal (canonical decimal strings in serialized records) for exact price, quantity, money and accounting; use floats only at the model boundary. Future outcomes never enter decision features. Genuine flat/nonfill outcomes are zero; unsupported outcomes are unknown, not zero.
-- Synthetic contract check: a planned quantity of 2 units with a fill of 0.75 and cancellation of the residual 1.25 must preserve protection on 0.75, risk and reservation accounting, and partial-fill status. H1 and H2 share the same invented state and outcome fixture. No historical labels are implied.
-- Purge using the maximum possible maturity across the plans, including setup expiry, order activation/TTL, the 288-bar post-fill horizon and applicable terminal execution/residual resolution. If a finite supported maturity cannot be established, exclude the affected origin from training at that boundary and preserve the reason.
-- Stream or reduce replay outputs rather than retaining full multi-year Step tuples. Preserve continuous account and pending-order state across chunks and refits. A 1,400 MiB working RSS target is an optimization guide, not a new hard gate; use existing R5 admission, measure actual RSS and adapt only where necessary. Do not substitute independent period accounts for continuous OOS accounts.
+- Repair head: `ef7d79f9fc54dadd8a590b4a937430d41e825bc8`.
+- Parent: `b9612d2059ba6a4c6a50977f1aa7a127030a749b`; shared S2-INT base: `c49baa3cf2fd5b71dfcace13af21d92428085737`.
+- Opposite-family formal QA supplied by Neon WEB: `QA-NEON-R22-S2-H12-REPAIR-20261215`, **`ACCEPTED_OFFLINE`** at the exact repair head. Reported reproduction: 91/91 affected offline tests; Ruff check and format clean; `SOURCE_GAP` and truncated-wait adversarial probes passed; zero non-loopback markers.
+- `F-H12-01` and `F-H12-02` are closed. `F-H12-03` (feature namespace and all-missing availability interop) is carried to H5-B.
 
-## H1 · One event population and five choices
+### H5-A — Causal G-T / G-V feature adapter
 
-1. **Population.** Extract setup formation and invalidation independently of account holdings. Keep setup time and a separate decision time at the first still-valid, completed 5m perpetual recovery confirmation, before applying the spot gate. Use the registered A anchors, direction, expiry and information availability. When a fresh setup arrives, record it even if the prior plan is still working. A policy’s account must respect the resulting competition. Log invalidated and expired setups separately from actionable decisions. Keep missing spot flags, declines, unfilled orders and overlapping moves. Repeated timestamps for one move share an episode group.
-2. **Actions.** At that decision choose flat or one of four plans. Cross entry at the next feasible activation with entering at the first feasible activation once the original perpetual and spot conditions are satisfied, including the initial decision bar if both already hold; otherwise wait for a later eligible completed bar before setup expiry. Do not impose an extra bar when confirmation is already available. This separates the spot gate from artificial delay. Each entry rule pairs with either 144 or 288 completed 5m bars as the maximum hold after fill. Expire an untriggered wait on invalidation or setup expiry. Once submitted, apply the declared order and cancellation rules, including any fill race. These 12h and 24h contrasts test time efficiency against A's existing 24h horizon. Keep A's protective stop, target convention, filters, latency, cost and planned risk rules common. Precommit the plan and let its orders work. The waiting rule cannot see whether confirmation will arrive.
-3. **Reusable rows.** One shared state per origin, keyed by asset, mechanism, episode, feature availability and decision time. Attach one record per action and execution scenario with terms, activation and expiry, feasibility, fill status/quantity, fees, impact, funding, planned/filled/peak risk, net USDT, net R, adverse excursion, holding and capital time, exit reason, maturity and missingness. Keep future fields outside model inputs. Reuse immutable state and source projections. Store only needed columns and representative traces.
-4. **Attribution.** Price each plan from the same feasible flat starting state and risk budget. Compare net USDT per common ex-ante budget even when a delayed order changes size. Keep the action's own planned R separately. Flat and genuine nonfills have zero trading P&L. Measure missed alternatives and reserved time. Preserve unsupported paths as unknown. Never infer fills from a price touch or substitute a future best action as a training class. Original A summaries lack the required alternative paths.
+- Repair head: `837cba6277e7783f8d3915351d3e6d0b85c238f2`.
+- Parent: `53e62e595472addc78d3af6ec929f7c836dbf7f0`; shared S2-INT base: `c49baa3cf2fd5b71dfcace13af21d92428085737`.
+- Opposite-family Sol WEB QA: **`ACCEPTED_OFFLINE`** (98/98 affected offline tests and 34/34 synthetic feature comparisons against pinned G source). Neon WEB supplied same-family corroboration `AUDIT-NEON-R22-S2-H5A-REPAIR-20261215`, `VERIFIED_CORROBORATED_SAME_FAMILY`, including matching bundle hash `697410e96be05112167022273a12db58be5376bcc03df559aa2be0e983ff187d`.
+- `F-H5A-04` and `F-H5A-05` are closed. `F-H12-03` and H5-A advisories `F-H5A-01` (H12 interop), `F-H5A-02` (streaming scale), and `F-H5A-03` (DATA-03 bar-span semantics) remain H5-B carry items. Offline acceptance does not establish empirical information value or real DATA-03 compatibility.
 
-## H2 · Predict only what changes the plan
+These are offline engineering acceptances only. They do not establish H3 efficacy, strategy eligibility, a DEV grant, Holdout access, or deployment permission.
 
-Start with distance to the frozen anchors, trend and pullback strength normalized by trailing volatility, spot acceptance and participation, known liquidity and time to scheduled funding. Retain a perpetual-only ablation. No future settlement rate, eventual fill or end-of-trade state enters the features.
+## 4. Phase 2 · `PKG-R22-S2-H3`
 
-Start with pooled ridge estimates of net value including nonfills and regularized quantile regression for the lower tail. Include plan indicators and a small set of state-by-plan interactions. Weight common moves so that repeated observations and extra feasible actions do not dominate. Check the probability of a fill, tail coverage and calibration by action on later data. Keep zero outcomes in the unconditional distribution. If using a two-part model, weight conditional outcomes by fill probability exactly once. Estimate direct paired action differences when they are more stable. Prefer the simple model until a more flexible learner improves decisions.
+### 4.1 Shared study question and baseline
 
-Choose the feasible plan with highest expected net value inside the declared downside and capital budget. Flat has value zero and wins nonpositive scores and unresolved ties. Fix the risk rule, treatment of missing inputs and any practical cost margin before reveal. Downside must affect feasibility or sizing. Record which choices it changes. Avoid deducting fees twice. Capital already priced through actual account displacement must not be charged again in reported P&L.
+At each eligible ETH recovery decision, does choosing among the five frozen actions using causal perpetual, spot, and volatility information add net value over cash, fixed executable plans, and a simple take/skip filter?
 
-## H3 · First real DEV readout
+Use the reviewed serial S2-INT implementation at `c49baa3cf2fd5b71dfcace13af21d92428085737`, H12 repair `ef7d79f9fc54dadd8a590b4a937430d41e825bc8`, and H5-A repair `837cba6277e7783f8d3915351d3e6d0b85c238f2` as exact code references. The H3 baseline uses H12 features; the optional H5 feature hook is reserved but disabled for the primary H3 comparison. Pin actual DATA-03 manifest, projection, and source hashes in the task contract after direct inspection; do not infer them from summaries.
 
-- **One proposed pilot.** ETHUSDT only. December 2021 is leading history. Seed training with 2022. Use expanding chronological fits at January 1 of 2023, 2024, 2025 and 2026, with continuous out-of-sample accounts from January 2023 through the April 2026 end of DEV. Admit an origin to training only once every compared plan has matured, using the maximum supported maturity window defined above for the purge. Fit transforms and any calibration on training data. Group related opportunities by move. Carry open positions across refits under their original plans. Preserve the exclusive May 2026 cutoff. All dates are exposed DEV.
-- **One predeclared comparison.** Use A's executable proxy terms. Propose base costs and 1s activation as primary, then test adverse costs and 300s activation separately to isolate friction and delay. Include their joint stress. Preserve both funding priorities and both intrabar extremes. Share invariant inputs. Isolate labels, fits and accounts by scenario. Name the reference ordering, desired economic improvement and risk trade-off before any new outcomes. Preserve every scenario, including ranking reversals. The alternatives are actions within one policy. Record any separately selectable strategy, model or rule and the actual trial treatment in the grant.
-- **Controls.** Run cash, each fixed plan, the original spot and perpetual policies, a filter that can only take or skip the reference immediate 24h plan, and the joint selector. Deduplicate identical controls after verifying their equivalence. Pick the fixed comparison policy on mature training data only and carry it forward to the next fold. A same-risk or activity-matched peer helps separate timing skill from less exposure. Use contemporaneous accounts on identical dates. The old nine independent A slices cannot serve as the new account comparator.
-- **Decisive output.** Report paired net value per origin, action disagreements and skipped value. Separately replay fresh accounts with pending reservations, partial fills, financing, missed opportunities, risk limits and compounding. Show net growth versus cash and incremental net USDT versus the locked fixed peer and filter, drawdown, recovery, downside, turnover, cost breakdown and capital-days. Give uncertainty by independent time or episode blocks, concentration and adverse-case break-even costs. Include unsupported shares and the direction of plausible censoring bias.
-- **Decision.** Expand timing or horizon only when disagreements improve executable account economics at comparable risk. If filtering explains the gain, keep the filter. If the advantage only reduces a losing strategy's losses, retain the factor for a distinct test and withhold nomination. If friction erases the gain, identify the cost or fill assumption that would change the choice. If no defensible edge remains, close the comparison and change the information source. Do not tune repeatedly on the same reveal.
+### 4.2 Stage A · PREP and PERF (parallel)
 
-## H4 and H5 · Where to spend the next unit of research
+The Owner authorized bounded offline/synthetic Stage A preparation and directed Neon WEB to draft and dispatch the two task contracts. This does not authorize outcome-bearing historical labels, DEV model fits, or account outcomes. The task contracts must retain the six-part Outcome-driven Task Prompt standard in `ROLE_AND_DELIVERABLE_CONTRACT` §4 and bind exact worktrees, write sets, source pins, requested/executed model identity, R5 class, tests, evidence, and handoff. This roadmap update does not itself perform either dispatch.
 
-**H4.** Even a negative H3 account may justify a new contrast if a supported state shows a specific failure in exit or sizing. Add a small economically distinct bracket family, such as structural invalidation versus a volatility-scaled protective distance with a paired target. Compare complete entry/bracket/horizon plans at matched initial risk. Then price feasible quantities against the conditional loss tail, margin, liquidity and current commitments. Recompute actual partial fills, costs and financing at each size. Compare the joint policy with the same selector at fixed risk and volatility sizing. Attribute gains from exposure separately. No frequent reoptimization of live positions is required.
+| Workstream | Executor / effort | Accountable Controller | Independent QA | Main write scope |
+|---|---|---|---|---|
+| H3-PREP | Codex GPT-6.3 Astra · High | Neon WEB (task drafting/dispatch) | Neon WEB exact-scope review | New H3 study modules, runner, fold/cache orchestration, comparison/report code, and (if needed) H12 plan/model interface; do not edit H12 replay hot paths. |
+| H3-PERF | AGY-A Gemini 4 Neon · High (AGY-B only after verified AGY-A quota exhaustion) | Neon WEB | Sol WEB | H12 replay hot paths, optimized replay primitives, and benchmark tests; do not edit H3 runner, fold/cache orchestration, or shared model/contract paths. |
 
-**H5-A / H5-B.** Prepare G-T trend persistence and G-V volatility compression as pre-decision context in H5-A (light, independently reviewable, may overlap H1/H2). H5-B tests the economic increment after H3. Test their incremental value on the same ETH rows before building separate strategies. B can later challenge the hand-built population with independently generated long, short and flat opportunities once its lifecycle hold clears. Add D positioning or F flow only where timing and coverage support an identifiable comparison. Use BTC as a distinct replication question when warranted. Defer a portfolio router until competing opportunities show useful standalone or complementary account value.
+Use separate worktrees and disjoint write sets. Agree the minimal shared interfaces before implementation. If a shared path becomes necessary, use one writer and a reviewed handoff rather than concurrent edits. Astra and Neon may perform light design/code work concurrently; full-scale heavy benchmark runs must obey the single R5 heavy-workload lock and must not overlap another heavy workload.
+
+#### Stage A1 · H3-PREP deliverables
+
+1. **DATA-03 contract:** verify permitted manifest/projection metadata, symbol and interval coverage, UTC event/availability semantics, bar close spans, funding/mark joins, gaps, and source lineage. Record exact hashes and unresolved semantics. No outcome-bearing historical label generation, model fit, or account replay in PREP. Any data access beyond existing non-outcome authority must be requested explicitly.
+2. **Study entrypoint:** compose population, paired labels, chronological purge/fits, fixed controls, policy decisions, continuous OOS accounts, and compact evidence/report output. Reuse H12 lifecycle and accounting; do not build a second replay engine.
+3. **Population and actions:** preserve the common ETH recovery population and the five actions `FLAT`, `IMMEDIATE_12H`, `IMMEDIATE_24H`, `SPOT_CONFIRM_12H`, `SPOT_CONFIRM_24H`. Keep decision-time features separate from future outcomes; retain invalidations, expiries, missing spot, nonfills, overlaps, and episode grouping.
+4. **Folds:** seed training with 2022; expanding fits at 2023-01-01, 2024-01-01, 2025-01-01, and 2026-01-01 UTC. Continuous OOS accounts span 2023-01-01 through 2026-05-01 UTC. Purge each fold on maximum supported maturity across all compared plans. Carry open positions and pending orders across refits under their original plan.
+5. **Execution scenarios:** predeclare 16 paths as `2 cost regimes × 2 activation latencies × 2 funding priorities × 2 intrabar extreme orderings`. Primary is base costs / 1s activation; separately report adverse-cost and 300s-latency stresses and their joint stress. Fit, labels, and accounts remain scenario-specific; share invariant projections.
+6. **Controls:** cash; each fixed plan; original spot and perpetual policies; a take/skip filter restricted to the reference immediate-24h plan; and the joint selector. Deduplicate only after verifying exact equivalence. Select any fixed peer on mature training data only and carry it forward. Include a same-risk or activity-matched comparison where needed to separate timing skill from exposure.
+7. **Oracle diagnostic:** reuse the five-plan paired labels to report the complete-case, hindsight best-of-five opportunity-level net outcome (including modeled fees, impact, and funding) on the same ETH recovery population. Report FLAT share, coverage, unsupported share, concentration, and episode overlap. This is a descriptive opportunity ceiling, not a feasible policy, training target, or account return; never replace unsupported outcomes with zero. It should require no second label replay. The task contract must state its trial-accounting treatment under the Registry rather than silently assume a zero increment.
+8. **Extension seams:** expose a small immutable plan-catalog interface for later H4 brackets/targets/sizing, while validating the exact five-plan H3 catalog for this study. Reserve an optional external-feature injection hook for H5-B. Bridge H5-A `g_t_*` / `g_v_*` names into H12's namespaced extension contract and preserve `available_ms=None` when all extension features are missing. Keep the hook disabled in the primary H3 comparison. Do not build a general plugin framework.
+9. **Economics and reporting:** report prediction, decision, and account value separately. Include paired net value per origin, disagreements and skipped value; then continuous account net growth versus cash/fixed/filter peers, drawdown, recovery, downside, turnover, fees/impact/funding, capital-days, risk and compounding. Show uncertainty by independent time/episode blocks, concentration, adverse-case break-even costs, unsupported shares, and plausible censoring direction.
+
+#### Stage A2 · H3-PERF deliverables
+
+The purpose is to minimize total H3 DEV wall time without changing labels, fills, accounting, causal timing, or the scientific claim.
+
+1. **Baseline profile:** profile the complete synthetic pipeline by stage (market bundle/projection, population, time-window selection, plan replay, label materialization, fitting, continuous account replay, and report serialization). Record the exact code/config/environment pins and baseline wall time, CPU, process-group peak RSS, memory pressure, and throughput.
+2. **Scale workload:** use deterministic, outcome-free synthetic data spanning approximately 4.4 years of ETH 5m perpetual and spot bars (roughly 0.9–0.93 million combined bars), with representative mark/funding series, gaps, overlaps, market regimes, and low/medium/high opportunity densities. Exercise all 16 execution paths, five actions, and the expected thousands-of-origins workload. Scale and density are benchmark inputs, not claims about the actual DATA-03 opportunity count.
+3. **Profile before optimizing:** inspect `s2_h12_replay.labels()` and `_window()` first. The current label path calls `account()` for each non-FLAT plan per episode; measure the cost of repeated plan replay, window handling, allocation, indexing, I/O, and memory before assuming the bottleneck. Prioritize algorithmic reuse and avoidable reconstruction before adding worker processes.
+4. **Algorithmic and streaming improvements:** consider a chronological single-pass/rolling-index design, reusable immutable projections and tape indexes, bounded decision-window reuse, reduced object churn, and streaming/reduction of replay results. Preserve exact lifecycle semantics and Decimal accounting; do not approximate away execution details.
+5. **Cross-fold reuse:** H3-PREP owns study-level fold/cache orchestration; H3-PERF supplies efficient replay primitives and benchmarks it. Generate each scenario's immutable per-origin labels once per exact data/code/config key, then reuse them for the four fold-specific maturity purges and fits. The cache key must bind code HEAD, DATA-03 manifest/projection hashes (for future real runs), scenario, plan catalog, and relevant execution config. Each fold still performs its own purge, fit, calibration, and OOS policy/account run. Do not cache across changed pins or silently reuse stale outputs.
+6. **Parallelism:** parallelize only independent origin/episode label work and independent scenario/model jobs where profiling shows benefit. Preserve serial ordering and state continuity within each continuous account; never split an account into independently reset chunks. Benchmark worker counts 1/2/4/8 first; test higher counts only when measured throughput, memory headroom, and R5 admission support them. Avoid nested process/thread oversubscription.
+7. **Chunking and memory:** bound in-flight origins and retained outcomes; reuse read-only data; avoid full multi-year Step tuples when reduced sufficient outputs are enough. Preserve representative traces for audit and debugging. Chunk boundaries must not reset pending orders, fills, funding, positions, cash, or account state.
+8. **Benchmark report:** compare baseline and optimized implementations for wall time, origins/sec, plan replays/sec, CPU utilization, process-group peak RSS, SwapFree/PSI/OOM observations, scaling efficiency, and numerical parity. Recommend the fastest stable worker count, chunk size, cache strategy, and expected H3 DEV runtime. Treat 1,400 MiB working RSS as an optimization guide, not a hard cap.
+9. **Correctness:** run deterministic synthetic parity against the accepted H12 baseline across lifecycle edge cases, partial fills, funding timing, latency, terminal waits, scenario ordering, and continuous account state. No speedup is accepted if outcomes, accounting, causal availability, or report semantics change.
+10. **R5:** classify and admit the full-scale benchmark under the existing R5 Ordinary rules and live host-configured exclusive heavy lock. One heavy worker group at a time. Recheck admission before batches; record memory/swap/PSI and OOM evidence. Do not change WSL memory/swap settings, kill unrelated processes, bypass/recreate the lock, or treat transient pressure as an invented stop condition. Apply the actual R5 thresholds and recovery rules in `MODEL_AND_RESOURCE_ROUTING.md`.
+
+#### Stage A3 · Integration and Stage A acceptance
+
+- Integrate the H3 runner and accepted performance implementation through explicit handoffs and one writer per path. Preserve both exact parents and source hashes.
+- Reproduce the benchmark from a clean worktree; report baseline-versus-optimized throughput and RSS with exact commands and evidence files.
+- Confirm optimized H12 outputs match the accepted reference on deterministic synthetic fixtures; confirm cache invalidation and fold-specific purge behavior.
+- Confirm H3 primary five-plan behavior is unchanged, optional H4/H5 seams are inert by default, and no H5 features leak into the primary H3 fit.
+- Confirm DATA-03 timestamp and projection semantics are pinned or clearly unresolved for the DEV grant; do not infer real-data compatibility from synthetic bars.
+- Neon independently reviews Astra H3-PREP; Sol independently reviews Neon H3-PERF. A mixed integration review records which exact paths and claims each reviewer covered.
+- Stage A completion makes H3 DEV ready to request; it does not authorize outcome-bearing execution.
+
+### 4.3 Stage B · H3-DEV (separate Owner grant)
+
+Only after Stage A is complete and the exact H3-DEV grant is issued may the worker materialize DEV labels, fit models, reveal outcomes, or run continuous accounts. The grant must bind the study identity, exact code and DATA-03 pins, symbols, exposed DEV window, folds, 16 scenarios, plan/control catalog, parameters, cost and latency assumptions, trial-accounting treatment, resource class, and expected outputs. No prior A-ETH or other grant transfers.
+
+- ETHUSDT only for the first pilot. Leading history begins 2021-12-01 UTC; 2022 seeds training. OOS accounts run continuously from 2023-01-01 through the exclusive 2026-05-01 UTC cutoff. All of this is exposed DEV, not independent Holdout.
+- Holdout `>= 2026-05-01 UTC` remains sealed and unread. No private account data, live venue operation, order submission, deployment, or trading.
+- Preserve exact event-time and availability-time semantics; use the DATA-03 pins verified in PREP. Unsupported outcomes remain unknown, not zero. Preserve partial fills, funding, fees, impact, residual orders, account competition, and continuous state.
+- Report L1 prediction, L2 decision, and L3 account value as distinct evidence layers. A valid negative or inconclusive result completes the study if execution and evidence are correct; profitability is not an execution-QA requirement.
+- Interpret the Oracle diagnostic as a population/plan-space ceiling only. Weak or predominantly FLAT Oracle outcomes can prioritize H6 Native ML or a separately justified population replication rather than mechanically starting H4 and H5-B. Strong Oracle with weak learned selection points to model/features; positive matched-risk selection but poor sized account outcomes points to H4; cost/latency reversals point to execution economics.
+
+## 5. Phase 3 · H4 and H5-B (result-driven, parallelizable)
+
+### H4 · Joint plan, protection, duration, and sizing
+
+Merge the former H4-A and H4-B into one coherent task. Use H3's error, support, cost, and Oracle diagnostics to select a small set of economically distinct contrasts:
+
+- Extend the plan catalog with structural-invalidation versus volatility-scaled protection, paired targets, and meaningful holding horizons.
+- First compare complete entry/bracket/target/horizon plans at matched initial risk.
+- Then evaluate feasible quantity/sizing against conditional loss tails, margin, liquidity, partial fills, funding, and current account commitments.
+- Attribute matched-risk decision value separately from incremental size/leverage/exposure value. Compare the same selector at fixed risk and volatility sizing. Preserve planned, filled, incremental, and peak committed risk plus capital-time.
+- A negative H3 account does not automatically veto H4 if diagnostics identify a specific exit or sizing failure. Do not perform frequent live-position reoptimization or treat greater exposure as Alpha.
+
+### H5-B · Feature information increments and streaming adapter
+
+H5-B combines the economic ablation of H5-A's 17 causal G-T/G-V features with the single-pass streaming implementation and thin H12 bridge:
+
+- Resolve H12/H5 interop: H12 extension names require a namespace; H5-A exposes `g_t_*` / `g_v_*`; all-missing feature availability can be `None`. Preserve causal per-feature availability and missing flags without inventing timestamps.
+- Replace per-origin full-history H5 recomputation with a chronological single-pass/rolling feature extraction where profiling supports it. Bound memory and preserve deterministic ordering.
+- Before real ablations, verify synthetic numerical parity against exact H5-A repair head `837cba6277e7783f8d3915351d3e6d0b85c238f2` (and its pinned G source `94cf0960a3398071d4d12af98362f0bca91bae5c`).
+- Verify DATA-03 `MarketRecord` bar-span semantics against raw Binance kline timestamps, including the 299,999ms versus 300,000ms boundary; do not relax validation without source evidence.
+- Run one-at-a-time feature-group and full 17-feature ablations on the same H3 origins and folds, with identical outcomes, controls, costs, and accounts. Report incremental prediction, decision, and account value. Do not build separate strategies unless a distinct population hypothesis warrants it.
+- H5-B may run in parallel with H4 after H3 diagnostics and task-specific grants, using disjoint worktrees/write sets. Heavy empirical runs still serialize under R5.
+
+## 6. Phase 4 · H6 Native ML opportunity discovery
+
+H6 is a separate research task, not a subtask of H5-B. It introduces `generator_kind="LEARNED"` to discover opportunities and actions directly from causal market state, including Long / Short / Flat, rather than only selecting plans after a hand-built Setup. It does not require a profitable rule first.
+
+Use H3's Oracle and population diagnostics to prioritize H6 when the hand-built recovery population has a weak hindsight ceiling, is predominantly FLAT, or omits economically useful states. Preserve a distinct mechanism identity, causal discovery protocol, economic comparators, and exact DEV authorization. Do not silently reopen closed strategy identities or treat a different learner alone as a new mechanism.
+
+## 7. Phase 5 · S3 independent confirmation and replication
+
+S3 is considered only for a supported candidate with a clear economic claim, frozen identity, candidate-specific feature/decision/position/order contract, and independent confirmation route. A successful DEV result is not deployment or trading approval. BTC/SOL work is a separate replication question selected for information value, not an automatic expansion of the first ETH pilot. Keep the registry and Holdout authority unchanged until separately authorized.
+
+## 8. Shared scientific, accounting, and resource invariants
+
+- Decision features use only information available at decision time. Keep event time and `available_ms` distinct; future fills, settlements, and end-of-trade states never enter model inputs.
+- Use one common opportunity population and paired feasible outcomes. Genuine FLAT/nonfill outcomes are zero trading P&L; unsupported outcomes are unknown and remain explicitly counted.
+- Use Decimal for prices, quantities, money, and canonical accounting; floats only at model boundaries. Preserve cash conservation, partial-fill protection, residual-order handling, fees, impact, funding, and account competition.
+- Purge training on the maximum supported maturity of all compared plans. Fit transforms/calibration on training data only. Group overlapping origins by move so repeated observations do not dominate.
+- Keep the continuous OOS account and pending state across chunks, folds, and refits. Independent accounts may run separately by policy/scenario; a single account's chronological state is not parallelized by resetting chunks.
+- Preserve `M_global=34`, `M_2.0=1`, closed identities, and the immutable R2.1 ledger. The H3 grant must explicitly state trial-accounting treatment under the Registry. Do not assume that a new model, scenario, diagnostic, or rerun has zero accounting impact.
+- DEV `[2021-12-01, 2026-05-01)` is exposed; Holdout `>= 2026-05-01 UTC` remains sealed. Registry `v0.3.12 / OPPORTUNITY_ONLY` remains unchanged unless separately authorized.
+- `TRADE_MODE=DISABLED`; `TRADE_API_KEY=NOT_CONFIGURED`. No deployment, registry promotion, private-account read, live order, or trading follows from this plan.
+- Apply existing R4.3/R5 routing and resource admission. Keep requested and executed model/effort separate; one AGY account at a time (AGY-A first, AGY-B only after verified AGY-A quota exhaustion). Stagger task dispatches and do not claim cache hits without telemetry.
+
+## 9. Ownership, QA, and next actions
+
+| Task | Worker | Requested effort | Independent QA | State after this plan update |
+|---|---|---|---|---|
+| H3-PREP | Codex GPT-6.3 Astra | High | Neon WEB | See [ACTIVE_QUEUE](ACTIVE_QUEUE.md) for delivery and QA state. |
+| H3-PERF | AGY-A Gemini 4 Neon | High | Sol WEB | See [ACTIVE_QUEUE](ACTIVE_QUEUE.md) for delivery and QA state. |
+| H3-DEV | Codex GPT-6.3 Astra | High | Neon WEB | NOT_AUTHORIZED; requires exact separate Owner grant. |
+| H4 | Astra | High | Neon WEB | Conditional on H3 diagnostics and separate task authorization. |
+| H5-B | Neon (AGY-A first) | High | Sol WEB | Conditional on H3 diagnostics and separate task authorization. |
+| H6 | To be selected by task-specific routing | High as appropriate | Opposite-family WEB | Result-driven proposal; not dispatched. |
+| S3 | Exact candidate-specific route | Per confirmation plan | Independent route | Not started; separate authorization. |
+
+**Execution order:** Neon WEB owns the two Stage A contracts and dispatch. Review each exact candidate with its opposite-family reviewer before Stage A3 integration. See [ACTIVE_QUEUE](ACTIVE_QUEUE.md) for the live queue. Submit the exact H3-DEV grant for Owner review only after the required handoffs and QA; do not start DEV automatically.
