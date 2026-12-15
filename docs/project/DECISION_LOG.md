@@ -509,3 +509,9 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 ## 2026-12-15 — H3-DEV completed and no nomination
 
 - Sol WEB's read-only review recorded a valid negative DEV result at `653894c`, with 16 scenarios completed, partial reproducibility, and no Joint Selector nomination. Output hashes matched; exact runner and retry provenance and final ledger disposition remain open. The review did not authorize strategy promotion, Holdout access, Registry changes, deployment or trading.
+
+## 2026-12-16 — S2 V1.4 discovery priorities
+
+- On Owner direction, reconcile Neon WEB's proposed V1.4 and Sol WEB's H3 review into the [S2 plan](S2_HYBRID_ML_PLAN.md). Retain the V1.2 scientific charter and align its operating language with the four-boundary policy. H6 native discovery and bounded H3 attribution can start independently. Mechanism screens share inputs and H4 follows identifiable value.
+- The [independent evidence audit](PROJECT_STATE.md#h3-dev-evidence-and-v14-audit) confirms the negative result. Correct the account denominator and path-equivalence claim. Treat Q10 collapse, overfitting and exact retry equivalence as unproven. Preserve the earlier attempt and prior accounting. Exploratory DEV uses lightweight logs. Full candidate stress, independent scientific QA and S3 remain distinct from screening.
+- Documentation only. No study, fit, backtest, dispatch, promotion, registry change, Holdout access, runtime change or publication took place.

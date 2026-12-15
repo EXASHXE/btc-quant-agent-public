@@ -1,6 +1,6 @@
 # QUANT — Current Context
 
-**Snapshot:** 2026-12-15 (UTC+08), Governance slimmed to four hard boundaries + default-allow offline R&D (`98bd6a1`); Research 2.2 H3 Stage A (PREP + PERF + A3 integration `653894c`) complete offline and ready for exposed DEV execution; INFRA-2.0 Gate G0 approved. **Purpose:** compact startup context. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot · 2026-12-16 (UTC+08).** Research 2.2 S2 V1.4 follows the negative H3-DEV result. Local offline R&D follows the four-boundary policy. Infrastructure status remains at its prior checkpoint. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
@@ -12,13 +12,13 @@ Default symbols are `BTCUSDT`, `ETHUSDT`, `SOLUSDT`; `HYPEUSDT` and `LINKUSDT` a
 
 ## Strategy Research 2.2 — current baseline
 
-- [Research 2.2 blueprint V1.2](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) remains the scientific charter; [S2 work plan V1.3](S2_HYBRID_ML_PLAN.md) is the consolidated execution roadmap. The main objective is per-opportunity Hybrid-ML net account value. Stage A (PREP + PERF + A3) is integrated offline; H3-DEV finished on exposed local DEV (`< 2026-05-01 UTC`). H4/H5-B are result-driven; H6 Native ML remains open without requiring a profitable hand-built rule.
+- The [V1.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) remains the scientific charter. The [V1.4 plan](S2_HYBRID_ML_PLAN.md) prioritizes native clock-driven H6 and independent H3-DIAG attribution in parallel, with mechanism screens and targeted H4 work. Default to cached BASE and ADVERSE discovery at 1s. Escalate specific uncertainties where they affect economics.
 - Stage 1 is `ACCEPTED_OFFLINE`: synthetic lifecycle replay and bounded non-outcome DATA-03/04 qualification passed independent review and 94 integrated checks. Local foundation `254da442` retains WP1 Decimal oracle parity. Shared DEV `[2021-12-01, 2026-05-01)` UTC remains exposed; no empirical efficacy was established.
 - Stage 2: isolated integration `c49baa3` is independently accepted offline. A-ETH and S2-E completed bounded DEV replays without demonstrating positive net value for their tested rules. D and F are blocked on data quality; S2-G has no historical result. Scheduler `6c1fa6f` and F Binder `29c9570` remain pending review.
 - Closed Research 2.1 baseline: archived at `docs/archive/legacy/project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md`. R2.1 DEV closed at `NO_NOMINATION / STOP` (`K=0`, `QA-NEON-R21-WP4-DEV-20261213`); WP5 deferred.
 - Immutable accounting: legacy `M_global=34`, `M_2.0=1` (single-use `F5_B_96H` L2 result `L2_FAIL / NO_STRATEGY_CHANGE`), 36 discrete + 12 continuous prior configurations, and WP4 continuation ledger (`seq 2–313`, `m_delta=0`, `M_2.0=1`) preserved read-only. Closed identities (`F5_B_96H`, H33/H34, R21 F1) remain closed.
 - Registry policy remains `v0.3.12`, `OPPORTUNITY_ONLY`, zero qualified Direction engines (last documented state, not live runtime reverified). No machine registry mutation.
-- **Phase 1 & Phase 2 Stage A complete offline:** H12 repair `ef7d79f9` (`QA-NEON-R22-S2-H12-REPAIR-20261215`) and H5-A repair `837cba6` (Sol `ACCEPTED_OFFLINE`, Neon corroboration `AUDIT-NEON-R22-S2-H5A-REPAIR-20261215`) are closed. `H3-PREP` (`d877dc7`, Neon `QA-NEON-R22-S2-H3-PREP-20261215` + Sol `QA_RECEIPT.md`) and `H3-PERF` (`4dc80d2`, Sol `QA_RECEIPT.md`) are `ACCEPTED_OFFLINE`. **Stage A3 integration** landed locally on `feat/r22-s2-h3-stage-a3` at **`653894c`** (merge parent `a7f14f5`, 113/113 offline tests under exclusive R5 lock, exact 16-scenario × 160-account byte-match parity). H3-DEV finished 16/16 scenarios. Sol WEB's read-only QA found a valid negative result, partial reproducibility, and no selector nomination.
+- **H3-DEV completed, no nomination.** A3 `653894c` produced 160 account configurations across 16 paths. The ETH selector lost in every path. Primary net return was −7.52% and paired timing lift was −0.45 USDT per origin versus ACTIVITY_MATCHED. [Audit and limitations](PROJECT_STATE.md#h3-dev-evidence-and-v14-audit) distinguish measured outcomes from modeling hypotheses.
 
 ## Infrastructure 2.0 checkpoint
 
@@ -33,12 +33,12 @@ Default symbols are `BTCUSDT`, `ETHUSDT`, `SOLUSDT`; `HYPEUSDT` and `LINKUSDT` a
 
 ## Roles and execution defaults
 
-Sol WEB and Neon WEB are coequal Controllers with Infrastructure and Strategy Research [bootstraps](../INDEX.md#choose-a-role-bootstrap). Governance defaults to allowing local offline R&D (code edits, branch integration, local commits, tests, benchmarks, and exposed DEV `< 2026-05-01 UTC` backtests) directly under Owner conversation direction — no formal grant JSONs or multi-stage approval forms. Reserve formal opposite-family independent QA for major scientific claims, core engines, strategy nominations, or production cutovers. Apply [R4.3/R5 routing](../governance/MODEL_AND_RESOURCE_ROUTING.md): fixed model/effort per T3 thread (`gpt-6.3-astra` for Codex; `AGY-A` first for AGY), idle-first exact-base worktree alignment, and exclusive `flock` serialization for heavy 8 GB WSL workloads.
+Sol WEB and Neon WEB are coequal Controllers with Infrastructure and Strategy Research [bootstraps](../INDEX.md#choose-a-role-bootstrap). Governance defaults to allowing local offline R&D (code edits, branch integration, local commits, tests, benchmarks, and exposed DEV `< 2026-05-01 UTC` backtests) directly under Owner conversation direction — no formal grant JSONs or multi-stage approval forms. Exploratory screens use focused checks and a short log. Reserve formal opposite-family scientific QA for supported candidates ahead of independent confirmation. Production review remains separate. Apply [R4.3/R5 routing](../governance/MODEL_AND_RESOURCE_ROUTING.md): fixed model/effort per T3 thread (`gpt-6.3-astra` for Codex; `AGY-A` first for AGY), idle-first exact-base worktree alignment, and exclusive `flock` serialization for heavy 8 GB WSL workloads.
 
 ## Read next
 
 - [Active queue](ACTIVE_QUEUE.md) for live task state and immediate next actions.
-- [Research 2.2 Blueprint (V1.2)](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) for scientific policy and [S2 work plan (V1.3)](S2_HYBRID_ML_PLAN.md) for the consolidated task roadmap.
+- [Research 2.2 Blueprint (V1.2)](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) for scientific policy and [S2 work plan (V1.4)](S2_HYBRID_ML_PLAN.md) for the consolidated task roadmap.
 - [Runtime data consolidation](../architecture/RUNTIME_DATA_CONSOLIDATION.md) for the deployed 9-domain SQLite topology.
 - [Project state](PROJECT_STATE.md) for detailed evidence lineage and limitations.
 - [Research registry](../RESEARCH_REGISTRY.md) for formal research eligibility.
