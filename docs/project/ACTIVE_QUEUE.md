@@ -18,20 +18,19 @@
 | Gate G0 | Owner-approved [INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md). | WP-0 design gate closed; keep implementation and cutover approvals separate. |
 | Phase I-1 API/SSE/ntfy (`PKG-INFRA20-P1-API-PUSH`) | Direct WEB Worker delivered local candidate `b241a22` on `5488078`; handoff reports 40 offline tests passed. No T3 execution or production deployment. | Independent Neon QA, including preview contract compatibility and notification evidence. Keep provider ACK distinct from device receipt and human action. |
 | Phase I-1 Web Terminal (WP-2) | Direct WEB Worker delivered preview-only `88520e3`; 21 offline tests and 8 desktop/mobile browser checks passed. | Neon exact-head QA and separately authorized WP-1 integration. Verify durable evidence handoff and real account data coverage; fixture P&L is not account evidence. |
-| Terminal design exploration (UI Lab) | Owner favors Daybreak and Ouroboros. Direct WEB reports warm Daybreak and a two-theme polish pass: improved contrast, layered glass and equal-height desktop P&L panels. | Compare the refined previews; verify final Owner visual acceptance, independent QA, WP-2 integration and physical Android separately. |
+| Terminal design exploration (UI Lab) | Owner broadly liked the mobile preview and requested closer relic texture, themed tap feedback and darker variants. Direct WEB reports an updated offline mobile fixture. | Verify physical Android feedback and final visuals. Keep third-party texture local pending redistribution rights; no WP-2 integration or cutover. |
 | AI, simulation, StrategyPluginV2 and Android cutover | WP-3 through WP-6 remain planned at this checkpoint. | Follow each package's prerequisites and exact task approval. Retain the legacy bridge until device qualification and Owner-approved cutover. |
 
 ## P1 — Strategy Research 2.2 V1.2
 
-**PLANNING REVIEW RECONCILED / NOT DISPATCHED.** [Blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [Task specifications and recommended routing](S2_HYBRID_ML_PLAN.md) · [Evidence](PROJECT_STATE.md). The immediate decision is whether a learned plan adds executable ETH value beyond filtering alone. Neon supplied a favorable planning review of `bec7301`; Sol concurs on the next steps. Prepare H1/H2 and H5-A task contracts on one shared interface. No execution has started.
+**OFFLINE WORKER DELIVERY / QA PENDING.** [Blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [Task specifications](S2_HYBRID_ML_PLAN.md) · [Evidence](PROJECT_STATE.md). The Owner authorized one combined H1/H2 task (H12) and one parallel H5-A task. Both are delivered offline from exact `c49baa3`; H3 is not dispatched.
 
 | Priority and task | Next useful deliverable | Dependency |
 |---|---|---|
-| P0 · R22-S2-H1 | Common ETH origins, feasible action labels and net risk/cost outcomes | Shared schema and partial-fill fixture; S1 `254da442`, S2-INT `c49baa3`. Astra High. |
-| P0 · R22-S2-H2 | Conditional value, downside and explicit no-trade policy with simple controls | Astra High, stagger alongside H1 on disjoint write sets. One combined Neon WEB QA; real fits in H3. |
-| P0 · R22-S2-H3 | First chronological DEV report on action lift, independent accounts and net value versus cash | H1 + H2 and a new bounded grant. Combine integration and evidence. |
+| P0 · R22-S2-H12 | `WORKER_DELIVERED` at `b9612d2`; Astra reports 86 offline tests for causal ETH labels, conditional choice and synthetic account replay. | Neon WEB exact-head independent QA; verify shared schema, cost accounting and maturity before H3. |
+| P0 · R22-S2-H3 | First continuous ETH DEV comparison of decision and net account value. | H12 independent QA and a separate exact grant. H5-A is not a prerequisite. |
 | P1 · R22-S2-H4 | Joint bracket and size comparison at matched risk, then feasible allocation | Use H3 diagnostics to choose the next decision worth pricing. |
-| P1 · R22-S2-H5-A | Light G-T/G-V causal feature adaptation and synthetic checks | AGY-A Neon High (quota rule applies), Sol WEB QA; can overlap H1/H2 after shared interface. Not a pilot dependency. |
+| P1 · R22-S2-H5-A | `WORKER_DELIVERED` at `53e62e5`; AGY-A Neon delivered 17 G-T/G-V features and a synthetic H12-v1 adapter. | Sol WEB exact-head independent QA; no empirical feature value or integration established. |
 | P1 · R22-S2-H5-B | Mechanism and feature ablations, then a native learned challenger | H3 diagnostics and source-specific readiness; Neon High, Sol WEB QA. |
 | S3 | Freeze and confirm a supported candidate through one independent route | Candidate evidence and separate authorization. L3 remains sealed. |
 

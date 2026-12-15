@@ -476,3 +476,7 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 
 - Neon WEB supplied a favorable planning review on docs `bec7301`. Sol WEB concurs with proceeding to H1/H2 contract preparation. Preserve the five-plan ETH pilot, clarify already-confirmed spot entry, share the row and partial-fill fixture, purge on maximum possible plan maturity and retain continuous account state with lean replay. Use H5-A for light G-T/G-V feature adaptation in parallel where useful; H5-B covers subsequent economic ablations. H4 responds to economic diagnostics even when H3 is negative.
 - The [S2 work plan](S2_HYBRID_ML_PLAN.md) and [active queue](ACTIVE_QUEUE.md) carry the operational details. No new architecture, version, research execution or independent implementation acceptance is implied. Existing A-G results, paused tasks and production boundaries are preserved.
+
+## 2026-12-15 — First V1.2 offline dispatch
+
+- Owner authorized one combined H1/H2 task for Astra and one separate H5-A feature task for Neon. Both delivered offline. Independent exact-head QA and separate H3 authority remain necessary; no historical experiment or production change follows.

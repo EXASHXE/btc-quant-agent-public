@@ -19,7 +19,7 @@ Default symbols are `BTCUSDT`, `ETHUSDT`, `SOLUSDT`; `HYPEUSDT` and `LINKUSDT` a
 - Immutable accounting: legacy `M_global=34`, `M_2.0=1` (single-use `F5_B_96H` L2 result `L2_FAIL / NO_STRATEGY_CHANGE`), 36 discrete + 12 continuous prior configurations, and WP4 continuation ledger (`seq 2–313`, `m_delta=0`, `M_2.0=1`) preserved read-only. Closed identities (`F5_B_96H`, H33/H34, R21 F1) remain closed.
 - Registry policy remains `v0.3.12`, `OPPORTUNITY_ONLY`, zero qualified Direction engines (last documented state, not live runtime reverified). No machine registry mutation.
 
-- The [first proposed DEV comparison](S2_HYBRID_ML_PLAN.md) combines H1 ETH labels, H2 decision learning and H3 account evidence. H1/H2 use a shared state/action interface, disjoint write sets and one combined Neon WEB review; H5-A may prepare G trend/volatility features in parallel, with H5-B empirical ablation after H3. H4 expands brackets and sizing based on H3 diagnostics, not a mandatory positive H3 result. Neon supplied a favorable planning review on `bec7301`; Sol concurs. No A–G completion sweep is required. Task contracts remain to be prepared; no work has been dispatched under this revision.
+- The [first proposed DEV comparison](S2_HYBRID_ML_PLAN.md) builds on delivered offline candidates H12 `b9612d2` (merged H1/H2 task, Neon QA pending) and optional H5-A `53e62e5` (Sol QA pending). H3 is the first empirical ETH test and is not dispatched. No A–G completion sweep is required.
 
 ## Infrastructure 2.0 checkpoint
 
