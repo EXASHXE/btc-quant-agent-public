@@ -535,10 +535,22 @@ def account(
                 or state.insolvent
                 or (work.activation is not None and not state.quantity and not state.orders)
             ):
+                unresolved = _label and (row.terminal or now > path.bound(work.episode))
+                if row.terminal and not _label and work.activation is None:
+                    # Lifecycle has already expired orders and flattened this step.
+                    # Check commitments immediately before terminal processing.
+                    if (
+                        work.plan.entry == "SPOT_CONFIRM"
+                        and not previous.orders
+                        and not previous.quantity
+                        and not work.filled
+                        and state.cash == work.cash
+                    ):
+                        work.reason = "TRUNCATED_WAIT"
+                    else:
+                        unresolved = True
                 finish(work, now, state.cash)
-                if (row.terminal and (_label or work.activation is None)) or (
-                    _label and now > path.bound(work.episode)
-                ):
+                if unresolved:
                     problem = "UNRESOLVED_TERMINAL"
                     results[key] = results[key].unknown(problem)
                 current = None
@@ -607,6 +619,8 @@ def _window(bundle, start, end):
     tape = bundle.records
     i = bisect_left(tape, start, key=lambda r: r.available_ms)
     j = bisect_right(tape, end, key=lambda r: r.available_ms)
+    if i >= j:
+        raise ResearchError("Missing decision window")
     # Preserve every observation through the bound. Use the next real trade as
     # a lifecycle terminator only. Still-working labels are unknown there.
     while j < len(tape):
@@ -614,15 +628,16 @@ def _window(bundle, start, end):
         if tape[j - 1].value.trade is not None:
             break
     rows = tape[i:j]
-    if not rows:
-        raise ResearchError("Missing decision window")
     last = rows[-1]
     if not last.terminal:
         rows = (*rows[:-1], replace(last, terminal=True, allow_decision=False))
     return replace(
         bundle,
         records=rows,
-        funding_times=times[bisect_left(times, start) : bisect_right(times, last.time_ms)],
+        # Availability selects observations, but settlements use event time.
+        funding_times=times[
+            bisect_left(times, rows[0].time_ms) : bisect_right(times, last.time_ms)
+        ],
         mark_gap_windows=tuple(
             (a, b) for a, b in bundle.mark_gap_windows if a <= end and b >= start
         ),

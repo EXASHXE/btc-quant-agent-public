@@ -28,7 +28,7 @@ from quant_research.r22.s2_h12_model import (
     purge,
     select,
 )
-from quant_research.r22.s2_h12_replay import Path, account, labels
+from quant_research.r22.s2_h12_replay import Path, _window, account, labels
 from quant_research.r22.s2_h12_states import BAR, Episode, State, population
 
 T = 1_300_000
@@ -258,6 +258,74 @@ def test_nonfill_waits_unknown_and_costs():
     assert paired(r, IMM, "FLAT") is None
     assert json.loads(get(r).serialize())["outcome"]["net_usdt"] is None
     assert get(row(replace(tape(), unpriceable_funding_times=(T + 1234,)))).net_usdt is None
+
+
+def test_terminal_wait_preserves_account_but_not_training_label():
+    b = tape()
+    wait = replace(episode(2, T + 3 * BAR), resolution="TRUNCATED", resolved_ms=None)
+    prior = account(b, [E1], PATH, fixed(WAIT))
+    a = account(b, [E1, wait], PATH, fixed(WAIT))
+    assert a.report["unsupported"] is None
+    for key in ("final_nav", "net_return", "max_drawdown", "trade_stats", "capital_usdt_ms"):
+        assert a.report[key] == prior.report[key] is not None
+    v = a.outcomes["E2"]
+    assert (v.status, v.exit_reason, v.activation_ms) == ("NONFILL", "TRUNCATED_WAIT", None)
+    assert v.net_usdt == v.filled_qty == v.peak_risk == v.capital_time == 0
+
+    label = row(b, wait)
+    assert label.max_maturity_ms is None
+    assert get(label, WAIT).unsupported_reason == "UNRESOLVED_TERMINAL"
+    assert get(label, WAIT).net_usdt is None
+
+
+def test_terminal_wait_after_activation_keeps_partial_fill_and_terminal_costs():
+    b = tape(target=100)
+    a = account(b, [E1], PATH, fixed(WAIT))
+    v = a.outcomes["E1"]
+    assert (v.status, v.exit_reason, v.filled_qty) == ("PARTIAL", "TERMINAL", D(".75"))
+    assert v.fees > 0 and v.net_usdt == a.report["final_nav"] - D(10000) < 0
+    assert get(row(b), WAIT).unsupported_reason == "UNRESOLVED_TERMINAL"
+
+
+@pytest.mark.parametrize("lag", [0, 100])
+def test_window_funding_at_first_event_settles_once(lag):
+    b = tape()
+    first = b.records[0]
+    start = T + lag
+    decision = replace(
+        first,
+        available_ms=start,
+        value=replace(first.value, rate=D(".002"), sequence="FUNDING_FIRST"),
+    )
+    contexts = dict(b.context_by_source)
+    contexts[first.source] = replace(contexts[first.source], available_ms=start)
+    b = replace(
+        b,
+        records=(decision, *b.records[1:]),
+        observation_lag_ms=lag,
+        context_by_source=contexts,
+        funding_times=(T, *b.funding_times),
+    )
+    path = replace(PATH, lag_ms=lag)
+    e = episode(1, start)
+    window = _window(b, start, path.bound(e))
+    assert window.records[0].time_ms == start - lag
+    steps = []
+    a = account(window, [e], path, fixed(IMM), observe=steps.append, _label=True)
+    settlements = [
+        (p.time_ms, p.funding) for s in steps for p in s.postings if p.phase == "FUNDING"
+    ]
+    assert settlements == [(T, ZERO), (T + BAR + 5000, D("-.075"))]
+    assert window.funding_times == b.funding_times
+    assert a.outcomes["E1"] == get(row(b, e, path))
+
+
+def test_empty_window_cannot_use_a_later_trade_as_its_only_record():
+    b = tape()
+    with pytest.raises(ResearchError, match="Missing decision window"):
+        _window(b, T + 1, T + 499)
+    with pytest.raises(ResearchError, match="Missing decision window"):
+        _window(b, b.eval_end_ms, b.eval_end_ms + BAR)
 
 
 def test_delayed_confirmation_resizes_at_same_budget():
