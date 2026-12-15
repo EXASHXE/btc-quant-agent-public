@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of:** 2026-12-15 (UTC+08), Governance slimmed to four hard boundaries + default-allow offline R&D (`98bd6a1`); Research 2.2 H3 Stage A (PREP + PERF + A3 integration `653894c`) complete offline; H3-DEV running on exposed local DEV. Sole live queue. Local offline R&D runs directly under Owner direction; the four hard boundaries (Holdout, live/prod, private data, external push) remain gated.
+**As of:** 2026-12-15 (UTC+08), Governance slimmed to four hard boundaries + default-allow offline R&D (`98bd6a1`); Research 2.2 H3 Stage A (PREP + PERF + A3 integration `653894c`) complete offline; H3-DEV completed with a negative result and partial reproducibility. Sole live queue. Local offline R&D runs directly under Owner direction; the four hard boundaries (Holdout, live/prod, private data, external push) remain gated.
 
 ## P0 — Production Runtime & Operational Follow-Through
 
@@ -23,14 +23,14 @@
 
 ## P1 — Strategy Research 2.2 V1.3
 
-**STAGE A (PREP + PERF + A3) COMPLETE OFFLINE.** [Blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [V1.3 work plan](S2_HYBRID_ML_PLAN.md) · [Evidence](PROJECT_STATE.md). Phase 1 (`H12`, `H5-A`) and Phase 2 Stage A (`H3-PREP`, `H3-PERF`, `Stage A3`) are integrated locally at `653894c`. H3-DEV has started on exposed local DEV. At the 19:00 UTC+08 checkpoint the first 8 of 16 scenarios had completed; the second batch was running.
+**STAGE A (PREP + PERF + A3) COMPLETE OFFLINE.** [Blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [V1.3 work plan](S2_HYBRID_ML_PLAN.md) · [Evidence](PROJECT_STATE.md). Phase 1 (`H12`, `H5-A`) and Phase 2 Stage A (`H3-PREP`, `H3-PERF`, `Stage A3`) are integrated locally at `653894c`. H3-DEV finished all 16 scenarios on exposed local DEV. Sol WEB's scoped review found no positive account value and no nomination.
 
 | Priority and task | Current state | Next valid action |
 |---|---|---|
 | P0 · `PKG-R22-S2-H3-PREP` | **`ACCEPTED_OFFLINE`** at `d877dc7799e1bae074b780b2dc9be98b783afa69` (Neon `QA-NEON-R22-S2-H3-PREP-20261215` + Sol `QA_RECEIPT.md`; GPT-6.3 Astra). | Merged into Stage A3 (`653894c`). |
 | P0 · `PKG-R22-S2-H3-PERF` | **`ACCEPTED_OFFLINE`** at `4dc80d28c5aadc072166771a0f55ce60a57f6f8e` (Sol `QA_RECEIPT.md`; AGY-A Gemini 4 Neon High). | Merged into Stage A3 (`653894c`). |
 | P0 · Stage A3 integration | **`INTEGRATED_OFFLINE`** on `feat/r22-s2-h3-stage-a3` at **`653894cf65cf37224ef430defbcc3d56edddc1e1`** (merge parent `a7f14f5`). Wired grouped `labels_for_scenarios` + shared `TapeIndex`, `account_fast`, and bounded `<=4` independent-account workers (`MAX_ACCOUNT_WORKERS=4`, strictly sequential per account). Verified 113/113 affected offline tests under exclusive R5 lock and exact 16-scenario × 160-account byte-match parity. | Use `653894c` directly as the H3-DEV baseline (reconciled 160-account estimate: `~47–56 min` full 16 paths; `~24–28 min` H12 core + `~23–28 min` 32 original-A runs). |
-| P0 · `PKG-R22-S2-H3-DEV` | **`RUNNING`** locally from `653894c`; 8/16 scenarios completed at checkpoint. T3 has no matching H3-DEV run in the scoped query. | Wait for the full 16-scenario report and evidence seal; then independently review L1/L2/L3 and Oracle conclusions. Do not infer efficacy from partial artifacts. |
+| P0 · `PKG-R22-S2-H3-DEV` | Completed at `653894c`; negative DEV, no nomination and partial reproducibility per Sol WEB read-only QA. | Reconcile retry projection provenance, runner custody and ledger disposition. Frozen ranking and abstention diagnostics are proposed; no new experiment is implied. |
 | P1 · `PKG-R22-S2-H4` | Consolidated bracket/target/horizon and sizing research; conditional on H3 diagnostics. | Select the next informative contrast from H3 diagnostics; report matched-risk decision value separately from size/leverage/exposure attribution. |
 | P1 · `PKG-R22-S2-H5-B` | Feature information ablations plus H5 streaming adapter; conditional on H3 diagnostics and H5-A parity. | Resolve H12/H5 namespace and all-missing availability; implement single-pass extraction; prove synthetic parity against H5-A `837cba6` before real ablations; verify DATA-03 bar-span semantics. |
 | P1 · `PKG-R22-S2-H6` | Native ML opportunity discovery (`generator_kind="LEARNED"`); ready to prioritize if H3 Oracle ceiling is weak. | Use H3 Oracle/population diagnostics to prioritize directly if hand-built opportunities are the bottleneck. Does not require a profitable hand-built rule. |
