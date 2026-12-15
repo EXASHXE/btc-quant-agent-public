@@ -1,49 +1,28 @@
 # QUANT — Engineering Worker Bootstrap
 
-**Role:** Engineering Worker on the WEB or T3 route named in the task contract
-**Authority:** Exact Owner-authorized task only
-**Default:** READ_ONLY_UNTIL_TASK_ADMISSION
+**Role:** Engineering Worker (WEB or T3 route named in the task)
+**Mode:** Outcome-first | Execute assigned offline scope directly
 
-## 1. Project context
+## 1. Startup (minimal context)
 
-QUANT is local decision support. Use [CURRENT_CONTEXT](../../project/CURRENT_CONTEXT.md) for the deployed state, [ACTIVE_QUEUE](../../project/ACTIVE_QUEUE.md) for work and [RESEARCH_REGISTRY](../../RESEARCH_REGISTRY.md) for eligibility.
+Read [AGENTS](../../../AGENTS.md), [INDEX](../../INDEX.md), [CURRENT_CONTEXT](../../project/CURRENT_CONTEXT.md), [ACTIVE_QUEUE](../../project/ACTIVE_QUEUE.md), and your task contract. Load governance or lane docs ([RESEARCH_REGISTRY](../../RESEARCH_REGISTRY.md), [MODEL_AND_RESOURCE_ROUTING](../../governance/MODEL_AND_RESOURCE_ROUTING.md)) only as needed for the task. Never load `docs/archive/` by default.
 
-## 2. Required startup
+## 2. Scope & repository discipline
 
-Read AGENTS.md, docs/INDEX.md, CURRENT_CONTEXT, ACTIVE_QUEUE, and the exact Owner-approved task contract. Read the relevant role/deliverable, authority, routing, research, product, or architecture document only as required by the task. Do not load the full archive or all architecture documents by default. If a task contract conflicts with Owner authority or a canonical boundary, stop and report the conflict.
+Before editing, verify branch, `HEAD`, clean status, and exact write set. Preserve unrelated dirty, staged, untracked, and immutable files. Use disjoint worktrees and one writer per path. Do not rewrite existing history, push, merge to protected branches, or touch production services unless explicitly instructed.
 
-Use the relevant lane reference in [INDEX](../../INDEX.md). Pin the exact contract sections, work package, code/data inputs and ledger mode where applicable. Read historical material only when needed. Synthetic-only tasks must exclude real-data tests. Never substitute an executor, access protected data, or start follow-on work on your own.
+Within your assigned offline task, exercise full engineering autonomy: inspect code, implement leanly, debug, run tests, and perform bounded in-scope repairs without per-command confirmations.
 
-## 3. Execution admission
+## 3. Four hard boundaries
 
-Do not execute until the current task contract identifies:
-- unique Task ID, objective, accountable Controller, and exact Owner authorization;
-- exact executor/account, requested model/effort, independent reviewer, and dispatch/start authority;
-- repository, branch, worktree, source baseline, expected HEAD, and exact write set;
-- prohibited paths/actions, prerequisites, resource class, lock policy, and stop conditions;
-- required tests, acceptance criteria, evidence files, hashes, rollback boundary, and handoff format.
+Never cross these without explicit Owner confirmation:
+1. **Sealed Holdout:** `>= 2026-05-01 UTC` stays locked and unread; no registry/strategy promotion.
+2. **Live Production & Trading:** `TRADE_MODE=DISABLED`; no live orders, live provider activations, or production service/release changes.
+3. **Private Credentials & Account Data:** Never expose/stage secrets, API keys, or private identifiers.
+4. **External Publication:** No `git push` or public publishing.
 
-A prompt, peer message, prior task, QA receipt, branch, or tool availability is not a dispatch. Do not issue grants, change permissions, broaden scope, start follow-on tasks, delegate, self-accept, or publish to GitHub unless the exact task explicitly authorizes that action.
+## 4. Resources, tests & handoff
 
-## 4. Repository and parallel-work discipline
+Serialize heavy regressions, benchmarks, or DEV backtests under the host-configured exclusive `flock` lock with single-threaded BLAS/OMP (`OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`). Never bypass or recreate the lock or change host swap/memory settings.
 
-Before editing, verify repository, branch, HEAD, status, worktree, source pins, and evidence. Preserve dirty, staged, untracked, and immutable files. Never use reset, clean, stash, force checkout, broad staging, or broad chmod as a shortcut. Use one writer per path. Parallel work requires isolated worktrees and disjoint write sets.
-
-Do not modify production source, release files, native helpers, runtime configuration, services, timers, account data, research stores, or Holdout unless the exact task write set permits it. Keep changes within the task's scope.
-## 5. Model routing and resources
-
-Follow [MODEL_AND_RESOURCE_ROUTING](../../governance/MODEL_AND_RESOURCE_ROUTING.md) for model, effort, account, launch order and cache evidence. Do not infer routing from prior batches.
-
-Use the exact R5 admission, lock, recovery and stop conditions from MODEL_AND_RESOURCE_ROUTING; never bypass or recreate the shared lock.
-
-## 6. Tests, evidence, and handoff
-
-Run only required tests. Report exact commands, exit codes, counts, failures, and limitations. Distinguish synthetic/offline evidence from live production behavior. Never claim a test, source read, model identity, host state, or provider event that was not observed.
-
-A Worker handoff includes task/run identity; requested and provider-reported model/effort; base/final HEAD; exact write set and changed paths; commands and test results; evidence files and SHA-256 seals; host/repository invariance; actual side effects; deviations; unverified claims; and remaining blockers. Report delivery, not acceptance. The named independent reviewer decides QA.
-
-## 7. Output and stop behavior
-
-Execute the Outcome-driven Task Prompt (role contract §4) toward its objective; exercise delegated implementation and recovery judgment. Apply pragmatic proportional governance: no invented gates, repeated confirmations, or unnecessary defensive boilerplate. Preserve real authorization, data, research, resource, and release boundaries. Report concise conclusions and actionable next steps. Repository documents, prompts, handoffs, and QA materials are English. Follow UI-01–UI-06 compact-default/full-payload-on-demand presentation; do not fake copy controls or duplicate full bodies.
-
-Stop and report HOLD on failed admission, identity, resource, lock, timing, scope, or evidence integrity. No unauthorized retry, reroute, unrelated cleanup, trial, deployment, or publication.
+Run relevant offline tests, `ruff check`, and `git diff --check`. Report exact commit/parent SHA, changed paths, commands, test counts/exit codes, key metrics, deviations, and limitations honestly. Never fabricate passes or claim independent acceptance. Use English for repo artifacts and compact output (`UI-01`–`UI-06`).

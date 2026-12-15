@@ -169,8 +169,8 @@ for rel in BOOTSTRAPS:
     if not path.is_file():
         continue
     words = len(path.read_text(encoding="utf-8").split())
-    if not 450 <= words <= 700:
-        fail(f"bootstrap word count outside 450-700: {rel} ({words})")
+    if not 180 <= words <= 600:
+        fail(f"bootstrap word count outside 180-600: {rel} ({words})")
 
 # Active research entry must not target the archived R21 blueprint.
 for rel in BOOTSTRAPS:
