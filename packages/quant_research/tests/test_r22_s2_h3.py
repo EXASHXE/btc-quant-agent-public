@@ -433,3 +433,47 @@ def test_metadata_rejects_unpinned_before_loading(tmp_path):
     (tmp_path / "inventory_v1.json").write_text("{}")
     with pytest.raises(ResearchError, match="Pin mismatch"):
         verify_metadata(tmp_path, tmp_path)
+
+
+def test_stage_a3_fast_grouped_labels_and_parallel_accounts_exact_parity():
+    ref_cache = {}
+    baseline = study.run_study(
+        tape,
+        PINS,
+        paths=PATHS,
+        cache=ref_cache,
+        use_fast_replay=False,
+        label_workers=1,
+        account_workers=1,
+    )
+    fast_cache = {}
+    integrated = study.run_study(
+        tape,
+        PINS,
+        paths=PATHS,
+        cache=fast_cache,
+        use_fast_replay=True,
+        label_workers=2,
+        account_workers=4,
+    )
+    assert study.serialize(baseline) == study.serialize(integrated)
+    assert len(integrated["scenarios"]) == 16
+    assert sum(len(s["L3"]["accounts"]) for s in integrated["scenarios"]) == 160
+    # Second invocation with populated cache hits all 16 cached label batches cleanly.
+    cached_again = study.run_study(
+        tape,
+        PINS,
+        paths=PATHS,
+        cache=fast_cache,
+        use_fast_replay=True,
+        label_workers=2,
+        account_workers=2,
+    )
+    assert all(s["cache_hit"] for s in cached_again["scenarios"])
+    for kwargs in (
+        {"label_workers": 0},
+        {"account_workers": 0},
+        {"account_workers": 5},
+    ):
+        with pytest.raises(ResearchError):
+            study.run_study(tape, PINS, paths=PATHS[:1], **kwargs)

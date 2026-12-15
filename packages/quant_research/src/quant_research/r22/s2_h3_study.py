@@ -1,6 +1,8 @@
 """ETH expanding study over supplied projections only. No historical reader or grant."""
 
+import gc
 import json
+import multiprocessing
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable, Iterable
@@ -10,6 +12,7 @@ from typing import NamedTuple
 
 from .._common import DAY, ZERO, D, ResearchError, digest, exact
 from . import s2_h3_report as report
+from . import s2_h12_perf as perf
 from . import s2_h12_replay as replay
 from .market import DEV_CUTOFF_MS, DEV_START_MS
 from .replay_adapter import BarReplayBundle, evaluate_replay
@@ -19,8 +22,10 @@ from .s2_h12_model import ACTIONS, REFERENCE, fit, select
 from .s2_h12_states import BAR, Episode, population
 
 OOS = FOLDS[0]
+MAX_ACCOUNT_WORKERS = 4
 LabelBuilder = Callable[[BarReplayBundle, tuple[Episode, ...], replay.Path], Iterable[replay.Label]]
 ORIGINALS = {"A_SPOT": "SPOT_CONFIRM_24H", "A_PERP": REFERENCE}
+_ORIGINAL_REPLAY_ACCOUNT = replay.account
 
 
 class CacheKey(NamedTuple):
@@ -185,21 +190,35 @@ def _turnover(step):
     return sum((abs(p.delta) * p.price for p in step.postings if p.delta), ZERO)
 
 
-def _account(bundle, episodes, path, name, choices):
+def _account(bundle, episodes, path, name, choices, *, oos_index=None, use_fast_replay=True):
     turnover = ZERO
 
     def observe(step):
         nonlocal turnover
         turnover += _turnover(step)
 
-    acc = replay.account(
-        bundle,
-        episodes,
-        path,
-        lambda state, _: choices[state.episode_id],
-        name=name,
-        observe=observe,
-    )
+    def choose(state, _):
+        return choices[state.episode_id]
+
+    if use_fast_replay and replay.account is _ORIGINAL_REPLAY_ACCOUNT:
+        acc = perf.account_fast(
+            bundle,
+            episodes,
+            path,
+            choose,
+            index=oos_index,
+            name=name,
+            observe=observe,
+        )
+    else:
+        acc = replay.account(
+            bundle,
+            episodes,
+            path,
+            choose,
+            name=name,
+            observe=observe,
+        )
     unknown = sum(bool(v.unsupported_reason) for v in acc.outcomes.values())
     # Keep actual observation bounds distinct from the declared OOS calendar.
     row = acc.report
@@ -219,6 +238,88 @@ def _account(bundle, episodes, path, name, choices):
     if row["fills_per_day"] is not None:
         row["fills_per_day"] = row["trade_stats"]["fills"] / days
     return report.economics(row, turnover, unknown, len(acc.choices))
+
+
+_FORK_ACC_BUNDLE: BarReplayBundle | None = None
+_FORK_ACC_INDEX: perf.TapeIndex | None = None
+_FORK_ACC_DECISIONS: tuple[Episode, ...] = ()
+_FORK_ACC_PATH: replay.Path | None = None
+_FORK_ACC_CHOICES: dict[str, dict[str, str]] = {}
+_FORK_ACC_FAST: bool = True
+
+
+def _run_account_worker(name: str):
+    assert _FORK_ACC_BUNDLE is not None and _FORK_ACC_PATH is not None
+    return name, _account(
+        _FORK_ACC_BUNDLE,
+        _FORK_ACC_DECISIONS,
+        _FORK_ACC_PATH,
+        name,
+        _FORK_ACC_CHOICES[name],
+        oos_index=_FORK_ACC_INDEX,
+        use_fast_replay=_FORK_ACC_FAST,
+    )
+
+
+def _run_h12_accounts(
+    oos,
+    oos_index,
+    decisions,
+    path,
+    h12_choices: dict[str, dict[str, str]],
+    *,
+    account_workers: int,
+    use_fast_replay: bool,
+):
+    """Run independent H12 accounts sequentially per account, optionally across <=4 workers."""
+    names = tuple(h12_choices)
+    if account_workers == 1 or len(names) <= 1 or replay.account is not _ORIGINAL_REPLAY_ACCOUNT:
+        return {
+            name: _account(
+                oos,
+                decisions,
+                path,
+                name,
+                h12_choices[name],
+                oos_index=oos_index,
+                use_fast_replay=use_fast_replay,
+            )
+            for name in names
+        }
+
+    eff_workers = min(account_workers, MAX_ACCOUNT_WORKERS, len(names))
+    global _FORK_ACC_BUNDLE, _FORK_ACC_INDEX, _FORK_ACC_DECISIONS
+    global _FORK_ACC_PATH, _FORK_ACC_CHOICES, _FORK_ACC_FAST
+    _FORK_ACC_BUNDLE = oos
+    _FORK_ACC_INDEX = oos_index
+    _FORK_ACC_DECISIONS = decisions
+    _FORK_ACC_PATH = path
+    _FORK_ACC_CHOICES = h12_choices
+    _FORK_ACC_FAST = use_fast_replay
+    gc.collect()
+    gc.freeze()
+    pool = None
+    try:
+        ctx = multiprocessing.get_context("fork")
+        pool = ctx.Pool(processes=eff_workers, initializer=perf._worker_init_single_thread)
+        results_by_name = dict(pool.imap_unordered(_run_account_worker, names, chunksize=1))
+        pool.close()
+        pool.join()
+        pool = None
+    except BaseException:
+        if pool is not None:
+            pool.terminate()
+            pool.join()
+        raise
+    finally:
+        gc.unfreeze()
+        _FORK_ACC_BUNDLE = None
+        _FORK_ACC_INDEX = None
+        _FORK_ACC_DECISIONS = ()
+        _FORK_ACC_PATH = None
+        _FORK_ACC_CHOICES = {}
+        _FORK_ACC_FAST = True
+    return {name: results_by_name[name] for name in names}
 
 
 def _original(bundle, path, name):
@@ -287,17 +388,32 @@ def _original(bundle, path, name):
 
 
 @exact
-def _scenario(projection, rows, path, limits, external):
+def _scenario(
+    projection,
+    rows,
+    path,
+    limits,
+    external,
+    *,
+    oos_index=None,
+    account_workers=1,
+    use_fast_replay=True,
+):
     episodes, oos, original = projection
     decisions = tuple(e for e in episodes if e.state and e.state.decision_ms >= OOS)
     choices, forecasts, folds = _policies(rows, path.scenario_id, limits, external)
     test = tuple(r for r in rows if r.state.decision_ms >= OOS)
     joint = choices["JOINT_SELECTOR"]
-    accounts = {
-        name: _account(oos, decisions, path, name, actions)
-        for name, actions in choices.items()
-        if name != "ACTIVITY_MATCHED"
-    }
+    h12_choices = {name: actions for name, actions in choices.items() if name != "ACTIVITY_MATCHED"}
+    accounts = _run_h12_accounts(
+        oos,
+        oos_index,
+        decisions,
+        path,
+        h12_choices,
+        account_workers=account_workers,
+        use_fast_replay=use_fast_replay,
+    )
     for name in ORIGINALS:
         accounts[name] = _original(original, path, name)
     return dict(
@@ -315,6 +431,9 @@ def _scenario(projection, rows, path, limits, external):
     )
 
 
+_ORIGINAL_SCENARIO = _scenario
+
+
 def run_study(
     bundles: Callable[[str], BarReplayBundle],
     pins: Pins,
@@ -323,16 +442,29 @@ def run_study(
     catalog=H3,
     limits=LIMITS,
     cache=None,
-    label_builder: LabelBuilder = replay.labels,
+    label_builder: LabelBuilder | None = None,
     external=None,
     enable_external=False,
+    label_workers: int = 1,
+    account_workers: int = 1,
+    use_fast_replay: bool = True,
 ):
     """Build each probe tape once. Caller pins bind the exact source and tape construction.
+
+    By default (``use_fast_replay=True`` and ``label_builder is None``), uses grouped
+    ``s2_h12_perf.labels_for_scenarios`` with a shared ``TapeIndex`` per probe bundle,
+    and executes continuous OOS H12 accounts via ``account_fast`` (strictly sequential
+    per account, optionally parallelized across up to ``MAX_ACCOUNT_WORKERS=4``
+    independent accounts).
 
     The optional external callback receives only State and returns (plain mapping, clock).
     Enabling it identifies a separate ablation, never the primary H3 comparison.
     """
     catalog.require_h3()
+    if type(label_workers) is not int or label_workers < 1:
+        raise ResearchError("label_workers must be a positive integer")
+    if type(account_workers) is not int or not 1 <= account_workers <= MAX_ACCOUNT_WORKERS:
+        raise ResearchError(f"account_workers must be an integer in 1..{MAX_ACCOUNT_WORKERS}")
     paths = tuple(scenarios() if paths is None else paths)
     if not paths:
         raise ResearchError("Empty study")
@@ -358,14 +490,50 @@ def run_study(
         }
     )
     results = []
+    oos_index_cache: dict[int, perf.TapeIndex] = {}
     for path, projection, key, rows, hit in scenario_batches(
-        bundles, pins, paths, catalog, config_digest, cache, label_builder
+        bundles,
+        pins,
+        paths,
+        catalog,
+        config_digest,
+        cache,
+        label_builder,
+        label_workers=label_workers,
+        use_fast_replay=use_fast_replay,
     ):
-        result = _scenario(projection, rows, path, limits, external if enable_external else None)
+        oos = projection[1]
+        oos_index = None
+        if use_fast_replay and replay.account is _ORIGINAL_REPLAY_ACCOUNT:
+            oid = id(oos)
+            if oid not in oos_index_cache:
+                oos_index_cache.clear()
+                oos_index_cache[oid] = perf.prepare_tape_index(oos)
+            oos_index = oos_index_cache[oid]
+        if _scenario is _ORIGINAL_SCENARIO:
+            result = _scenario(
+                projection,
+                rows,
+                path,
+                limits,
+                external if enable_external else None,
+                oos_index=oos_index,
+                account_workers=account_workers,
+                use_fast_replay=use_fast_replay,
+            )
+        else:
+            result = _scenario(
+                projection,
+                rows,
+                path,
+                limits,
+                external if enable_external else None,
+            )
         result.update(cache_hit=hit, cache_key=key._asdict())
         results.append(result)
         common = projection[0]
         del projection
+    oos_index_cache.clear()
     return {
         "study": "H5_ABLATION" if enable_external else "H3",
         "pins": asdict(pins),
@@ -382,9 +550,22 @@ def run_study(
     }
 
 
-def scenario_batches(bundles, pins, paths, catalog, config_digest, cache, label_builder):
+def scenario_batches(
+    bundles,
+    pins,
+    paths,
+    catalog,
+    config_digest,
+    cache,
+    label_builder=None,
+    *,
+    label_workers: int = 1,
+    use_fast_replay: bool = True,
+):
     """Common population and cache seam. H4 supplies catalog-aware labels and analysis."""
     common = None
+    use_grouped_perf = label_builder is None and use_fast_replay and catalog == H3
+    fallback_builder = replay.labels if label_builder is None else label_builder
     for probes in dict.fromkeys(p.probes for p in paths):
         bundle = bundles(probes)
         group = [p for p in paths if p.probes == probes]
@@ -393,8 +574,8 @@ def scenario_batches(bundles, pins, paths, catalog, config_digest, cache, label_
         if common is not None and episodes != common:
             raise ResearchError("Scenario-dependent population")
         common = episodes
-        for path in group:
-            key = CacheKey(
+        keys_by_scen = {
+            path.scenario_id: CacheKey(
                 pins.code_head,
                 pins.data_manifest_sha256,
                 pins.projection_pin,
@@ -402,12 +583,39 @@ def scenario_batches(bundles, pins, paths, catalog, config_digest, cache, label_
                 catalog.digest,
                 config_digest,
             )
+            for path in group
+        }
+        batched_labels: dict[str, tuple[replay.Label, ...]] | None = None
+        if use_grouped_perf:
+            missed_paths = [
+                path
+                for path in group
+                if cache is None or keys_by_scen[path.scenario_id] not in cache
+            ]
+            if missed_paths:
+                full_index = perf.prepare_tape_index(bundle)
+                batched_labels = perf.labels_for_scenarios(
+                    {probes: bundle},
+                    episodes,
+                    missed_paths,
+                    indexes_by_probe={probes: full_index},
+                    workers=label_workers,
+                )
+                del full_index
+        for path in group:
+            key = keys_by_scen[path.scenario_id]
+            if batched_labels is not None and path.scenario_id in batched_labels:
+
+                def builder(_b, _e, p, _m=batched_labels):
+                    return _m[p.scenario_id]
+            else:
+                builder = fallback_builder
             # With no caller-owned cache, release each batch after its four fits.
             rows, hit = cached_labels(
-                {} if cache is None else cache, key, bundle, episodes, path, label_builder, catalog
+                {} if cache is None else cache, key, bundle, episodes, path, builder, catalog
             )
             yield path, projection, key, rows, hit
-        del projection, bundle
+        del batched_labels, projection, bundle
 
 
 def serialize(result):
