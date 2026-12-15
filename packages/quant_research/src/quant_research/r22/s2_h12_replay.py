@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from functools import lru_cache
 from types import MappingProxyType
 
 from .._common import DAY, ZERO, ResearchError, digest, encode, exact
@@ -21,6 +23,16 @@ from .replay_adapter import (
 )
 from .s2_bar_studies import DEFAULT_INITIAL_CASH, EthRecoveryConfig
 from .s2_h12_states import BAR, SCHEMA, Episode, State
+
+
+@lru_cache(maxsize=256)
+def _path_scenario_id(path: Path) -> str:
+    return digest(path)
+
+
+@lru_cache(maxsize=64)
+def _execution_for_cost(cost: ExecutionCostSpec) -> life.Execution:
+    return cost.to_lifecycle_execution()
 
 
 @dataclass(frozen=True)
@@ -72,7 +84,10 @@ class Path:
 
     @property
     def scenario_id(self):
-        return digest(self)
+        try:
+            return _path_scenario_id(self)
+        except TypeError:
+            return digest(self)
 
     def bound(self, e):
         # Latest setup close, decision lag, entry activation, TTL rounded up to
@@ -153,7 +168,7 @@ class Label:
     exclusion: str | None
 
 
-def _order(b, e, path, nav):
+def _order(b, e, path, nav, execution=None):
     def filtered(qty):
         return apply_effective_order_filter(
             instrument=b.instrument,
@@ -167,7 +182,8 @@ def _order(b, e, path, nav):
         )
 
     stop, _ = filtered(path.terms.lot)
-    quote, _ = path.cost.to_lifecycle_execution().quote(b.perp_close, e.side)
+    exe = _execution_for_cost(path.cost) if execution is None else execution
+    quote, _ = exe.quote(b.perp_close, e.side)
     if (b.mark_close - stop) * e.side <= 0 or quote == stop:
         return stop, ZERO
     return filtered(
@@ -239,8 +255,12 @@ class _Working:
                     self.reason = "TARGET"
                 elif self.held >= self.plan.duration_bars:
                     self.reason = "TIME"
-        entry = next((o for o in account.orders if o.intent.stop is not None), None)
-        if entry:
+        entry = None
+        for o in account.orders:
+            if o.intent.stop is not None:
+                entry = o
+                break
+        if entry is not None:
             invalid = b.perp_low <= e.raw_stop if e.side > 0 else b.perp_high >= e.raw_stop
             if entry.cancel_ms is None and (
                 invalid
@@ -258,28 +278,38 @@ class _Working:
         return ()
 
     def book(self, step, previous):
+        prev_qty = previous.quantity
+        cash = self.cash
+        adverse = self.adverse
+        first = self.first
         for p in step.postings:
-            self.funding += p.funding
+            if p.funding:
+                self.funding += p.funding
             if p.delta:
                 self.gross -= p.delta * p.reference
                 self.impact += p.delta * (p.price - p.reference)
                 self.fees += p.fee
                 if p.phase == "OPEN":
                     self.filled += abs(p.delta)
-                    if self.first is None:
-                        self.first = p.time_ms
+                    if first is None:
+                        first = p.time_ms
+                        self.first = first
                 elif p.phase != "EXIT":
                     self.reason = p.phase
-            if self.first is not None or previous.quantity:
-                self.adverse = max(self.adverse, self.cash - p.nav)
-        for o in step.finished:
-            if o.intent.stop is not None and not self.filled:
-                self.reason = o.status
+            if first is not None or prev_qty:
+                diff = cash - p.nav
+                adverse = max(adverse, diff)
+        self.adverse = adverse
+        if step.finished:
+            for o in step.finished:
+                if o.intent.stop is not None and not self.filled:
+                    self.reason = o.status
+        state = step.state
         if self.activation is not None and self.reason != "REJECTED":
-            self.planned_risk = step.state.planned
-            self.filled_risk = step.state.filled
-            self.peak = step.state.peak
-        if step.state.protected != abs(step.state.quantity):
+            self.planned_risk = state.planned
+            self.filled_risk = state.filled
+            self.peak = state.peak
+        if state.stop is None and state.quantity:
             raise ResearchError("Unprotected residual")
 
     def outcome(self, scenario, now, cash, reason=None):
@@ -394,9 +424,15 @@ def account(
     current = previous = closing = None
     last_bar = last_time = -1
     remaining = dd = ZERO
-    peak = DEFAULT_INITIAL_CASH
+    peak = min_nav_since_peak = DEFAULT_INITIAL_CASH
     problem = None
     gaps = set()
+    execution = _execution_for_cost(path.cost)
+    src_to_bar = bundle.source_to_bar_index
+    bar_budgets = bundle.bar_budgets_by_index
+    ctx_map = bundle.context_by_source
+    risk_fraction = path.config.risk_fraction
+    lag_ms = path.lag_ms
 
     def finish(work, now, cash):
         nonlocal problem
@@ -416,27 +452,26 @@ def account(
     def records():
         nonlocal remaining, last_bar
         index = 0
-        for chunk in chunks if chunks is not None else (bundle.records,):
+        all_records = bundle.records
+        n_total = len(all_records)
+        for chunk in chunks if chunks is not None else (all_records,):
             for row in chunk:
-                if chunks is not None and (
-                    index >= len(bundle.records) or row != bundle.records[index]
-                ):
+                if chunks is not None and (index >= n_total or row != all_records[index]):
                     raise ResearchError("Chunks must partition one tape")
                 index += 1
-                idx = bundle.source_to_bar_index[row.source]
+                idx = src_to_bar[row.source]
                 if idx != last_bar:
                     last_bar = idx
-                    remaining = bundle.bar_budgets_by_index[idx]
-                cap = min(row.value.capacity, remaining)
-                if row.value.capacity != cap:
-                    row = replace(row, value=replace(row.value, capacity=cap))
+                    remaining = bar_budgets[idx]
+                if row.value.capacity > remaining:
+                    row = replace(row, value=replace(row.value, capacity=remaining))
                 yield row
 
     def policy(row, state):
         nonlocal current, closing
-        b = bundle.context_by_source[row.source]
+        b = ctx_map[row.source]
         now = row.available_ms
-        if now != b.available_ms or not b.close_ms <= now <= b.close_ms + path.lag_ms:
+        if now != b.available_ms or not b.close_ms <= now <= b.close_ms + lag_ms:
             raise ResearchError("Unbounded decision latency")
         actions = ()
         if current and b.gap_before:
@@ -450,56 +485,82 @@ def account(
                 if current.activation is None and current.reason:
                     finish(current, now, state.cash)
                     current = None
-        for e in scheduled.pop(now, ()):
-            key = e.episode_id
-            plan = PLANS[choose(e.state, scenario)]
-            choices[key] = plan.plan_id
-            if plan.plan_id == "FLAT":
-                results[key] = _Working(
-                    e, plan, state.cash, state.nav * path.config.risk_fraction
-                ).outcome(scenario, now, state.cash, "FLAT")
-            elif current or state.orders or state.quantity:
-                displaced.append(key)
-            else:
-                current = _Working(e, plan, state.cash, state.nav * path.config.risk_fraction)
-                actions = current.act(b, state, path)
-                if current.activation is None and current.reason:
-                    finish(current, now, state.cash)
-                    current = None
+        if scheduled and now in scheduled:
+            for e in scheduled.pop(now):
+                key = e.episode_id
+                plan = PLANS[choose(e.state, scenario)]
+                choices[key] = plan.plan_id
+                if plan.plan_id == "FLAT":
+                    results[key] = _Working(e, plan, state.cash, state.nav * risk_fraction).outcome(
+                        scenario, now, state.cash, "FLAT"
+                    )
+                elif current or state.orders or state.quantity:
+                    displaced.append(key)
+                else:
+                    current = _Working(e, plan, state.cash, state.nav * risk_fraction)
+                    actions = current.act(b, state, path)
+                    if current.activation is None and current.reason:
+                        finish(current, now, state.cash)
+                        current = None
         return actions
 
     def reduce(step):
-        nonlocal previous, last_time, remaining, current, closing, peak, dd, problem
+        nonlocal \
+            previous, \
+            last_time, \
+            remaining, \
+            current, \
+            closing, \
+            peak, \
+            min_nav_since_peak, \
+            dd, \
+            problem
         row, state = step.record, step.state
         now = row.available_ms
         if observe:
             observe(step)
-        for p in step.postings:
-            if p.phase in ("OPEN", "EXIT", "PROTECTIVE", "FORCED"):
-                remaining = max(ZERO, remaining - abs(p.delta))
-            peak = max(peak, p.nav)
-            dd = max(dd, 1 - p.nav / peak)
-        daily[now // DAY] = state.nav
-        if row.allow_decision and now in scheduled:
+        postings = step.postings
+        if _label:
+            if len(postings) > 1 or (postings and postings[0].phase != "MARK"):
+                for p in postings:
+                    if p.phase in ("OPEN", "EXIT", "PROTECTIVE", "FORCED"):
+                        remaining = max(ZERO, remaining - abs(p.delta))
+        else:
+            for p in postings:
+                if p.phase in ("OPEN", "EXIT", "PROTECTIVE", "FORCED"):
+                    remaining = max(ZERO, remaining - abs(p.delta))
+                nav = p.nav
+                if nav > peak:
+                    peak = nav
+                    min_nav_since_peak = nav
+                elif nav < min_nav_since_peak:
+                    min_nav_since_peak = nav
+                    cur_dd = 1 - nav / peak
+                    dd = max(dd, cur_dd)
+            daily[now // DAY] = state.nav
+        if row.allow_decision and scheduled and now in scheduled:
             # Lifecycle suppresses the policy while protection remains triggered.
             for e in scheduled.pop(now):
                 plan = PLANS[choose(e.state, scenario)]
                 choices[e.episode_id] = plan.plan_id
                 if plan.plan_id == "FLAT":
                     results[e.episode_id] = _Working(
-                        e, plan, state.cash, state.nav * path.config.risk_fraction
+                        e, plan, state.cash, state.nav * risk_fraction
                     ).outcome(scenario, now, state.cash, "FLAT")
                 else:
                     displaced.append(e.episode_id)
         old = closing[0] if closing else current
         if old and previous is not None:
             elapsed = now - last_time
-            until = min(
-                (o.cancel_ms for o in previous.orders if o.cancel_ms is not None), default=now
-            )
-            old.capital += previous.margin * elapsed + previous.reserved * (
-                min(now, until) - last_time
-            )
+            if previous.orders:
+                until = min(
+                    (o.cancel_ms for o in previous.orders if o.cancel_ms is not None), default=now
+                )
+                old.capital += previous.margin * elapsed + previous.reserved * (
+                    min(now, until) - last_time
+                )
+            else:
+                old.capital += previous.margin * elapsed
         if closing:
             work, snapshot = closing
             work.book(
@@ -561,7 +622,7 @@ def account(
         policy,
         cash=DEFAULT_INITIAL_CASH,
         terms=path.terms,
-        execution=path.cost.to_lifecycle_execution(),
+        execution=execution,
         funding_times=bundle.funding_times,
         scenario=path.priority,
         on_step=reduce,
@@ -656,15 +717,20 @@ def _flat(e, path):
 
 def labels(bundle, episodes, path):
     """Yield one paired row per decision. No account history or fitted policy."""
-    for e in episodes:
-        if e.state is None:
-            continue
-        bound = path.bound(e)
-        window = _window(bundle, e.state.decision_ms, bound)
-        outcomes = [_flat(e, path)]
-        for key in PLANS:
-            if key != "FLAT":
-                result = account(window, [e], path, lambda *_, plan=key: plan, _label=True)
-                outcomes.append(result.outcomes[e.episode_id])
-        reason = next((v.unsupported_reason for v in outcomes if v.unsupported_reason), None)
-        yield Label(e.state, tuple(outcomes), None if reason else bound, reason)
+    if isinstance(episodes, Sequence) and len(episodes) <= 4 and len(bundle.records) > 20_000:
+        for e in episodes:
+            if e.state is None:
+                continue
+            bound = path.bound(e)
+            window = _window(bundle, e.state.decision_ms, bound)
+            outcomes = [_flat(e, path)]
+            for key in PLANS:
+                if key != "FLAT":
+                    result = account(window, [e], path, lambda *_, plan=key: plan, _label=True)
+                    outcomes.append(result.outcomes[e.episode_id])
+            reason = next((v.unsupported_reason for v in outcomes if v.unsupported_reason), None)
+            yield Label(e.state, tuple(outcomes), None if reason else bound, reason)
+        return
+    from .s2_h12_perf import labels_fast
+
+    yield from labels_fast(bundle, episodes, path, workers=1)
