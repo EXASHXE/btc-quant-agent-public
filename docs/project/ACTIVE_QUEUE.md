@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of 2026-12-16 (UTC+08).** Sole live queue. H3-DEV completed negative. S2 V1.4 prioritizes native ML and a separate diagnosis. Planning only in this revision. Existing infrastructure work is unchanged.
+**As of 2026-12-16 (UTC+08).** Sole live queue. H3-DEV completed negative. S2 V1.4 (with Astra's 4H/12H/24H/48H 9-action patch) has launched three parallel offline DEV tracks (`PKG-R22-S2-H6`, `PKG-R22-S2-H3-DIAG-H5B`, `PKG-R22-S2-MECH-SCREENS`) on local base `feat/r22-s2-v14-base` (`904ca89`). Existing infrastructure work is unchanged.
 
 ## P0 — Production Runtime & Operational Follow-Through
 
@@ -28,13 +28,13 @@
 | Priority and track | Status | Next useful result |
 |---|---|---|
 | Closed · `PKG-R22-S2-H3-DEV` | Negative DEV at `653894c`. All 128 trading configurations lost, 32 stayed flat. No nomination. | Preserve the outputs. Keep retry provenance, runner custody and ledger notes off the discovery critical path. |
-| P0 primary · `PKG-R22-S2-H6` | Planned independently of H3-DIAG | First 4h long/short/flat comparison at 4h and 12h holds on ETH, then independent BTC and SOL as inputs allow. Compare to cash, matched activity and simple executable peers. |
-| P0 parallel · `H3-DIAG` + H5-B | Planned, limited to diagnosing the existing ETH sample | Reconcile 21 selections to 19 fills. Separate gate effects, shrinkage and H5-A information on shared rows. Return a reusable finding or retire the setup. |
-| P1 parallel · Mechanism screens | Planned alongside H6 | Price compression breakouts, extreme rejection and funding/basis dislocation against their closest peers. Reuse observations and labels where semantics match. |
-| P2 conditional · `PKG-R22-S2-H4` | On demand | Test a specific recoverable exit or size effect at equal risk. No speculative exit grid. |
+| P0 primary · `PKG-R22-S2-H6` | `IN_PROGRESS` (Codex Astra High; `feat/r22-s2-h6-native-ml-20261216` on `904ca89`) | 4h UTC 9-action (`FLAT` + long/short x 4H/12H/24H/48H) shared-48H-path Native ML on ETH, BTC and SOL independently; head-to-head vs `CASH`, time-block `ACTIVITY_MATCHED`, best fixed horizon, 5-action (4H/12H) and simple peers, plus `dV_{24->48}` and H5-A ablation. |
+| P0 parallel · `PKG-R22-S2-H3-DIAG-H5B` | `IN_PROGRESS` (AGY-A Neon High; `feat/r22-s2-h3-diag-h5b-20261216` on `904ca89`) | Single reference reconstruction of `653894c` reconciling 21 selections to 19 fills; AUD-P0-01 gate/utility ablation, AUD-P0-02 rank/shrinkage audit and H5-A (17 features, `837cba6`) ablation -> RETIRE or RETAIN verdict. |
+| P1 parallel · `PKG-R22-S2-MECH-SCREENS` | `IN_PROGRESS` (AGY-A Neon xHigh; `feat/r22-s2-mech-screens-20261216` on `904ca89`) | 4h UTC x 4H/12H/24H/48H paired screens for compression breakout, extreme rejection and basis/released-funding dislocation on ETH, BTC and SOL -> Keep-as-Feature / Keep-as-Rule / Drop matrix. |
+| P2 conditional · `PKG-R22-S2-H4` | `ON_DEMAND` | Test a specific recoverable exit or size effect at equal risk. No speculative exit grid. |
 | S3 · Confirmation | No candidate | Reserve full stress and formal opposite-family QA for supported candidates above CASH in the account and ACTIVITY_MATCHED on paired decisions. Freeze before independent confirmation. Holdout remains sealed. |
 
-Prepare H6 and H3-DIAG in parallel. If reconstruction would compete with the first native study, give H6 the heavy slot. The default screen uses two cost assumptions at 1s with one ordering, and targeted checks where ordering or latency matters.
+All three P0/P1 tracks run concurrently on disjoint write sets (`s2_h6_*`, `s2_h3_diag*`, `s2_mech_*`) over `904ca89` (merging `653894c` and `837cba6`), with heavy real-DEV runs serialized under the shared `flock` lock. Default screens use `BASE_PROXY` and `ADVERSE_PROXY` at 1s (`PROTECTIVE_FIRST`, `LOW_THEN_HIGH`) with targeted checks where ordering or latency matters.
 
 ### Existing work and disposition
 
