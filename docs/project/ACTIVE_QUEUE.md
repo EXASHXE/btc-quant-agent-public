@@ -23,14 +23,14 @@
 
 ## P1 — Strategy Research 2.2 V1.2
 
-**OFFLINE WORKER DELIVERY / QA PENDING.** [Blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [Task specifications](S2_HYBRID_ML_PLAN.md) · [Evidence](PROJECT_STATE.md). The Owner authorized one combined H1/H2 task (H12) and one parallel H5-A task. Both are delivered offline from exact `c49baa3`; H3 is not dispatched.
+**REPAIRS DELIVERED / OFFLINE REVIEW RECONCILED.** [Blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [Task specifications](S2_HYBRID_ML_PLAN.md) · [Evidence](PROJECT_STATE.md). H12 and H5-A were repaired in their original threads. H3 is not dispatched.
 
 | Priority and task | Next useful deliverable | Dependency |
 |---|---|---|
-| P0 · R22-S2-H12 | `WORKER_DELIVERED` at `b9612d2`; Astra reports 86 offline tests for causal ETH labels, conditional choice and synthetic account replay. | Neon WEB exact-head independent QA; verify shared schema, cost accounting and maturity before H3. |
-| P0 · R22-S2-H3 | First continuous ETH DEV comparison of decision and net account value. | H12 independent QA and a separate exact grant. H5-A is not a prerequisite. |
+| P0 · R22-S2-H12 | Astra repair `ef7d79f`; Sol reproduced 91 offline checks and issued a scoped offline acceptance in its Controller review. | Verify Neon opposite-family exact-head acceptance; the earlier Neon findings do not accept the repaired head. |
+| P0 · R22-S2-H3 | First continuous ETH DEV comparison; not authorized or dispatched. | Close H12 exact-head review, pin DATA-03 timing and economic comparators, precommit parameters and obtain a separate exact grant. H5-A is not a prerequisite. |
 | P1 · R22-S2-H4 | Joint bracket and size comparison at matched risk, then feasible allocation | Use H3 diagnostics to choose the next decision worth pricing. |
-| P1 · R22-S2-H5-A | `WORKER_DELIVERED` at `53e62e5`; AGY-A Neon delivered 17 G-T/G-V features and a synthetic H12-v1 adapter. | Sol WEB exact-head independent QA; no empirical feature value or integration established. |
+| P1 · R22-S2-H5-A | Sol WEB reported opposite-family **ACCEPTED_OFFLINE** for Neon repair `837cba6` (98 offline checks and 34/34 synthetic feature matches). | Carry the row adapter, streaming performance and DATA-03 timing checks into H5-B; no empirical value or integration established. |
 | P1 · R22-S2-H5-B | Mechanism and feature ablations, then a native learned challenger | H3 diagnostics and source-specific readiness; Neon High, Sol WEB QA. |
 | S3 | Freeze and confirm a supported candidate through one independent route | Candidate evidence and separate authorization. L3 remains sealed. |
 
