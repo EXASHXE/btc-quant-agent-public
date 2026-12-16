@@ -1,6 +1,6 @@
 # QUANT — Current Context
 
-**Snapshot · 2026-12-16 (UTC+08).** Research 2.2 S2 has closed V1.4 Round 1 with dual-Controller audits and advanced to **V1.5 (Joint Policy & Full-Lifecycle Optimization)** following Astra's adjudication (`PROCEED WITH REVISIONS`). On local base `68cdbcc`, PATH and EXIT have worker deliveries; H6R2 delivered Phase 1 only. Shared X0 is available, but H6R2 Phase 2 and independent QA remain unverified. `CASH` remains incumbent. Local offline R&D follows the four-boundary policy. Infrastructure status remains at its prior checkpoint. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot · 2026-12-17 (UTC+08).** Research 2.2 S2 has closed V1.4 Round 1 with dual-Controller audits and advanced to **V1.5 (Joint Policy & Full-Lifecycle Optimization)** following Astra's adjudication (`PROCEED WITH REVISIONS`). On local base `68cdbcc`, PATH and EXIT passed scoped Sol WEB opposite-family offline QA. H6R2 Phase 1 has same-family partial acceptance; Phase 2 is running against shared X0 without a verified final outcome. `CASH` remains incumbent. Local offline R&D follows the four-boundary policy. Infrastructure status remains at its prior checkpoint. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 

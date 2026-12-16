@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of 2026-12-16 (UTC+08).** Sole live queue. Research 2.2 S2 V1.4 Round 1 closed with dual-Controller audits (no nomination). Astra xHigh adjudicated **S2 V1.5 (Joint Policy & Full-Lifecycle Optimization)** as `PROCEED WITH REVISIONS`. Local base `feat/r22-s2-v15-base` (`68cdbcc`) is assembled; PATH and EXIT have worker deliveries; H6R2 delivered Phase 1 but has no verified Phase 2 outcome. Infrastructure is unchanged.
+**As of 2026-12-17 (UTC+08).** Sole live queue. Research 2.2 S2 V1.4 Round 1 closed with dual-Controller audits (no nomination). Astra xHigh adjudicated **S2 V1.5 (Joint Policy & Full-Lifecycle Optimization)** as `PROCEED WITH REVISIONS`. Local base `feat/r22-s2-v15-base` (`68cdbcc`) is assembled; PATH and EXIT passed scoped Sol WEB offline QA; H6R2 Phase 2 is running without a verified final outcome. Infrastructure is unchanged.
 
 ## P0 — Production Runtime & Operational Follow-Through
 
@@ -28,10 +28,10 @@
 | Priority and track | Status | Next useful result |
 |---|---|---|
 | Closed · V1.4 Round 1 (`08a894b`, `90645c4`, `788bde7`) | Dual-Controller audits closed (Sol + Neon); no nomination. `ETH_RECOVERY_V1` retired from active tuning (non-Registry; 48H tail observation preserved). `08a894b` + `788bde7` merged into local base `feat/r22-s2-v15-base` (`68cdbcc`). | Preserve Round-1 evidence and caches read-only; fix `P1-H6-01` and harmonize risk/controls in V1.5. |
-| P0 · `PKG-R22-V15-PATH` | `WORKER_DELIVERED` (`bcb5be1`, Neon xHigh); independent QA not verified. | Review exit-free path attribution and conditional equal-risk stop sensitivity. Diagnostic, not strategy qualification. |
-| P0 · `PKG-R22-V15-EXIT` | `WORKER_DELIVERED` (`9c864ac`, Neon xHigh); canonical X0 READY, 6/6 hashes verified; independent QA not verified. | Review shared cache contract and exploratory X0–X3 comparisons, including the unfiltered peer and both fixed and training-selected X0 baselines. |
-| P0 · `PKG-R22-V15-H6R2` | `PHASE_1_WORKER_DELIVERED` (`192b653`, Astra); X0 published after the handoff. No canonical-X0 consumer receipt or Phase 2 DEV results verified. | Verify the shared cache consumer contract and reconcile legacy parity findings before accepting final economics. |
-| P1 conditional · `PKG-R22-V15-CONT` | EXIT worker reports mature-training gate pass for ETH and BTC, fail for SOL, under both cost profiles; independent verification pending. No separate run verified. | Review the scoped gate before considering supervised one-step `X4`; a screen pass is not authorization or qualification. |
+| P0 · `PKG-R22-V15-PATH` | Sol WEB opposite-family `ACCEPTED_OFFLINE` on `bcb5be1` (20/20 targeted tests reported). | Use path attribution as diagnostic evidence, not strategy qualification. |
+| P0 · `PKG-R22-V15-EXIT` | Sol WEB opposite-family `ACCEPTED_OFFLINE` on `9c864ac` (21/21 targeted tests reported); canonical X0 READY. | Retain both entry arms and X0 baselines for JOINT. No full DEV reproduction or nomination. |
+| P0 · `PKG-R22-V15-H6R2` | Phase 1 `192b653`: Sol same-family `PARTIAL_ACCEPTANCE`. Phase 2 running in original T3 thread after local EXIT integration `0f75fba`. | Verify final exact-head X0 receipt, all six DEV grids and unified L3 metrics; opposite-family QA pending. |
+| P1 conditional · `PKG-R22-V15-CONT` | All-clock gate passed for ETH/BTC and failed for SOL under both costs. Sol reports separate M1 GV and unfiltered subsets passed on SOL. No standalone CONT run verified. | Keep conditional eligibility distinct from the all-clock screen; no X4 execution or qualification inferred. |
 | Closeout · `PKG-R22-V15-JOINT` | `PLANNED` (Codex Astra xHigh; write set `s2_v15_joint_*`) | Cross simple & learned entries with `X0` and winning adaptive exit on matched calendars; single cross-fitted refit if an exit survives; return simplest supported policy or `CASH`. |
 | S3 · Confirmation | No candidate | Reserve full 16-path stress, formal opposite-family QA and S3 freeze for survivors beating `CASH` and simple peers in L3 (positive adverse lead ex-best-week) and `CASH` + 19-shift `ACTIVITY_MATCHED` (> 1 weekly SE) in L2. Holdout remains sealed. |
 
