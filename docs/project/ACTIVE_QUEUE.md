@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of 2026-12-16 (UTC+08).** Sole live queue. Sol WEB reviewed V1.4 Round 1 with revisions; no nomination or full multi-year reproduction. Infrastructure is unchanged.
+**As of 2026-12-16 (UTC+08).** Sole live queue. Research 2.2 S2 V1.4 Round 1 closed with dual-Controller audits (no nomination). Astra xHigh adjudicated **S2 V1.5 (Joint Policy & Full-Lifecycle Optimization)** as `PROCEED WITH REVISIONS`. Local base `feat/r22-s2-v15-base` (`68cdbcc`) is assembled; V1.5 P0 workstreams are ready for dispatch. Infrastructure is unchanged.
 
 ## P0 — Production Runtime & Operational Follow-Through
 
@@ -21,20 +21,21 @@
 | Terminal design exploration (UI Lab) | Owner broadly liked the mobile preview and requested closer relic texture, themed tap feedback and darker variants. Direct WEB reports an updated offline mobile fixture. | Verify physical Android feedback and final visuals. Keep third-party texture local pending redistribution rights; no WP-2 cutover yet. |
 | AI, simulation, StrategyPluginV2 and Android cutover | WP-3 through WP-6 remain planned at this checkpoint. | Implement offline per roadmap; retain legacy Feishu/Hermes bridge until physical device qualification and Owner-approved cutover. |
 
-## P1 — Strategy Research 2.2 V1.4
+## P1 — Strategy Research 2.2 V1.5
 
-[V1.2 scientific charter](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [V1.4 work plan](S2_HYBRID_ML_PLAN.md) · [H3 audit](PROJECT_STATE.md#h3-dev-evidence-and-v14-audit)
+[V1.2 scientific charter](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [V1.5 work plan](S2_HYBRID_ML_PLAN.md) · [V1.5 adjudication](PROJECT_STATE.md#s2-v15-adjudication-and-local-base-assembly-2026-12-16) · [H3 audit](PROJECT_STATE.md#h3-dev-evidence-and-v14-audit)
 
 | Priority and track | Status | Next useful result |
 |---|---|---|
-| Closed · `PKG-R22-S2-H3-DEV` | Negative DEV at `653894c`. All 128 trading configurations lost, 32 stayed flat. No nomination. | Preserve the outputs. Keep retry provenance, runner custody and ledger notes off the discovery critical path. |
-| P0 · `PKG-R22-S2-H6` | `08a894b`: Sol same-family review, partial acceptance; no nomination. | Neon exact-head review remains open. Round 2 calibration and utility ablations are proposed, not dispatched. |
-| P0 · `PKG-R22-S2-H3-DIAG-H5B` | `90645c4`: Sol opposite-family review accepts exploratory delivery with revisions. | Preserve negative evidence. Retiring the tested ETH Recovery setup is a recommendation, not a Registry decision. |
-| P1 · `PKG-R22-S2-MECH-SCREENS` | `788bde7`: Sol opposite-family review, partial acceptance; no standalone nominee. | Scope the zero-rule result to the preselected 36 cells; comparable Q40 out-of-sample checks and grouped H6 feature ablations are proposals. |
-| P2 conditional · `PKG-R22-S2-H4` | `ON_DEMAND` | Test a specific recoverable exit or size effect at equal risk. No speculative exit grid. |
-| S3 · Confirmation | No candidate | Reserve full stress and formal opposite-family QA for supported candidates above CASH in the account and ACTIVITY_MATCHED on paired decisions. Freeze before independent confirmation. Holdout remains sealed. |
+| Closed · V1.4 Round 1 (`08a894b`, `90645c4`, `788bde7`) | Dual-Controller audits closed (Sol + Neon); no nomination. `ETH_RECOVERY_V1` retired from active tuning (non-Registry; 48H tail observation preserved). `08a894b` + `788bde7` merged into local base `feat/r22-s2-v15-base` (`68cdbcc`). | Preserve Round-1 evidence and caches read-only; fix `P1-H6-01` and harmonize risk/controls in V1.5. |
+| P0 · `PKG-R22-V15-PATH` | `READY_TO_DISPATCH` (AGY-A Neon High; base `68cdbcc`, write set `s2_v15_path_*`) | Exit-free 1/2/4/8/12/24/48H path screen (drift, MFE/MAE, giveback, stop damage vs early decay) across M1, M2, M3 and frozen BTC H5 signs. |
+| P0 · `PKG-R22-V15-EXIT` | `READY_TO_DISPATCH` (AGY-A Neon xHigh; base `68cdbcc`, write set `s2_v15_exec_*`, `s2_v15_exit_*`) | Unified `10k/1%` execution layer, canonical shared `X0` cache (`PKG-R22-V15-SHARED-X0-20261216`), 19-shift L2 nulls, `X0-X3` orthogonal exit contrasts on M1/BTC-M3/BTC-H5 + 2026 M1 drawdown attribution. |
+| P0 · `PKG-R22-V15-H6R2` | `READY_TO_DISPATCH` (Codex Astra High; base `68cdbcc`, write set `s2_v15_policy_*`) | Fix `P1-H6-01` (unpenalized intercept), calibrated incremental 12H/24H utility (with per-fold `rho` logging), and shared-backbone two-population fusion (`core + H5-A + M1/M2/M3 + 3 interactions`, Ridge vs constrained depth-2 GBDT) evaluated on canonical shared `X0`. |
+| P1 conditional · `PKG-R22-V15-CONT` | `GATED_ON_TRAINING_BUCKET_1SE` (Codex Astra xHigh; write set `s2_v15_cont_*`) | Supervised one-step `X4` continuation policy; start only if mature training `age x sign(open_R)` buckets exhibit both positive and negative one-step means > 1 SE. |
+| Closeout · `PKG-R22-V15-JOINT` | `PLANNED` (Codex Astra xHigh; write set `s2_v15_joint_*`) | Cross simple & learned entries with `X0` and winning adaptive exit on matched calendars; single cross-fitted refit if an exit survives; return simplest supported policy or `CASH`. |
+| S3 · Confirmation | No candidate | Reserve full 16-path stress, formal opposite-family QA and S3 freeze for survivors beating `CASH` and simple peers in L3 (positive adverse lead ex-best-week) and `CASH` + 19-shift `ACTIVITY_MATCHED` (> 1 weekly SE) in L2. Holdout remains sealed. |
 
-The three V1.4 Round 1 tracks used parallel workstreams on disjoint write sets (`s2_h6_*`, `s2_h3_diag*`, `s2_mech_*`) over `904ca89` (merging `653894c` and `837cba6`), with heavy real-DEV runs serialized under the shared `flock` lock. Default screens use `BASE_PROXY` and `ADVERSE_PROXY` at 1s (`PROTECTIVE_FIRST`, `LOW_THEN_HIGH`) with targeted checks where ordering or latency matters.
+All V1.5 P0 tracks branch cleanly from `feat/r22-s2-v15-base` (`68cdbcc`) on disjoint write sets, with heavy real-DEV runs serialized under the shared `flock` lock (`10,000 USDT / 1%` pre-order NAV risk, `BASE_PROXY` + paired `ADVERSE_PROXY`, 1s activation, prior-completed-bar 10% volume cap, `PROTECTIVE_FIRST`, `LOW_THEN_HIGH`).
 
 ### Existing work and disposition
 

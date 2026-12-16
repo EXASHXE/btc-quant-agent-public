@@ -29,7 +29,7 @@ Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) 
 | Lane | Read first | Use for |
 |---|---|---|
 | Infrastructure 2.0 | [INFRA20_CONTRACTS](architecture/INFRA20_CONTRACTS.md) and [Product roadmap](project/PRODUCT_ROADMAP.md) | G0/WP scope; API, Terminal, push, AI and cutover contracts. Compare the target with the installed legacy runtime in CURRENT_CONTEXT. |
-| Research 2.2 | [V1.2 blueprint](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md), [V1.4 S2 work plan](project/S2_HYBRID_ML_PLAN.md) and relevant [Registry](RESEARCH_REGISTRY.md) sections | Per-opportunity Hybrid-ML decisions, economic labels and mechanism comparisons, S3 confirmation and accounting. |
+| Research 2.2 | [V1.2 blueprint](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md), [V1.5 S2 work plan](project/S2_HYBRID_ML_PLAN.md) and relevant [Registry](RESEARCH_REGISTRY.md) sections | Joint policy and full-lifecycle optimization: exit-free path diagnostics, Entry x Exit contrasts, calibrated Hybrid-ML interactions, supervised continuation and S3 confirmation. |
 | Cross-lane handoff | [Strategy/runtime boundary](architecture/STRATEGY_RUNTIME_AND_RESEARCH.md#research-22-and-infra-20-handoff) and [StrategyPluginV2 contract](architecture/INFRA20_CONTRACTS.md#72-strategypluginv2-additive-abi-wp-5-b15) | Exchange exact source/data pins, schema, feature parity and acceptance evidence. A scientific result does not by itself enable a runtime strategy. |
 
 ## Authority map
@@ -41,7 +41,7 @@ Use the [Engineering Worker bootstrap](prompts/bootstrap/ENGINEERING_WORKER.md) 
 | Live tasks | [ACTIVE_QUEUE](project/ACTIVE_QUEUE.md) | Sole active queue and next valid actions |
 | Product decisions | [PRODUCT_ROADMAP](project/PRODUCT_ROADMAP.md) | Owner product baseline; never grants execution |
 | Research qualification | [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) and machine-readable registry | Sole research eligibility authority |
-| Strategy Research 2.2 blueprint | [STRATEGY_RESEARCH_2_2_BLUEPRINT](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) | V1.2 controls research design. The V1.4 S2 plan covers native discovery, H3 diagnostics, mechanism screens and conditional exit/sizing work. ACTIVE_QUEUE alone tracks live status. No execution or promotion authority. |
+| Strategy Research 2.2 blueprint | [STRATEGY_RESEARCH_2_2_BLUEPRINT](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) | V1.2 controls research design. The V1.5 S2 plan covers exit-free path screens, orthogonal dynamic exits (X0-X4), calibrated multi-mechanism Hybrid-ML and joint recombination. ACTIVE_QUEUE alone tracks live status. No execution or promotion authority. |
 | Runtime data consolidation | [RUNTIME_DATA_CONSOLIDATION](architecture/RUNTIME_DATA_CONSOLIDATION.md) | Deployed 9-domain production SQLite topology (`f0e8e9e`) and isolation boundaries |
 | Historical decisions | [DECISION_LOG](project/DECISION_LOG.md) | Append-only decisions, receipts, and evidence references |
 | Permissions | [AUTHORITY_AND_BOUNDARIES](governance/AUTHORITY_AND_BOUNDARIES.md) | Owner authority, API layers, hard boundaries |

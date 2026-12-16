@@ -1,6 +1,6 @@
 # QUANT — Current Context
 
-**Snapshot · 2026-12-16 (UTC+08).** Research 2.2 S2 V1.4 follows the negative H3-DEV result. Local offline R&D follows the four-boundary policy. Infrastructure status remains at its prior checkpoint. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
+**Snapshot · 2026-12-16 (UTC+08).** Research 2.2 S2 has closed V1.4 Round 1 with dual-Controller audits and advanced to **V1.5 (Joint Policy & Full-Lifecycle Optimization)** following Astra's adjudication (`PROCEED WITH REVISIONS`). Local base `feat/r22-s2-v15-base` (`68cdbcc`) is assembled and P0 tracks are ready to dispatch. `CASH` remains incumbent. Local offline R&D follows the four-boundary policy. Infrastructure status remains at its prior checkpoint. See PROJECT_STATE for evidence and ACTIVE_QUEUE for next actions.
 
 ## Project identity and baseline
 
@@ -12,8 +12,9 @@ Default symbols are `BTCUSDT`, `ETHUSDT`, `SOLUSDT`; `HYPEUSDT` and `LINKUSDT` a
 
 ## Strategy Research 2.2 — current baseline
 
-- The [V1.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) remains the scientific charter. The [V1.4 plan](S2_HYBRID_ML_PLAN.md) prioritizes native clock-driven H6 and independent H3-DIAG attribution in parallel, with mechanism screens and targeted H4 work. Default to cached BASE and ADVERSE discovery at 1s. Escalate specific uncertainties where they affect economics.
-- Sol WEB reviewed V1.4 Round 1 with revisions: reported 38/38 exact-head unit checks, not full historical reproduction. H3-DIAG/H5-B and mechanism screens received opposite-family scoped review; H6 review was same-family, with Neon review open. No nominee or Registry change.
+- The [V1.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) remains the scientific charter. The [V1.5 work plan](S2_HYBRID_ML_PLAN.md) upgrades S2 from isolated fixed-exit screens to **diagnose exit-free -> recombine features & dynamic exits (X0-X4) -> evaluate end-to-end on L3**, standardized on 10,000 USDT / 1% pre-order NAV risk and shared `BASE_PROXY` + `ADVERSE_PROXY` execution.
+- V1.4 Round 1 dual-Controller audits closed with no nomination or Registry change: Sol WEB reported 38/38 unit checks (`ACCEPT_WITH_REVISIONS`); Neon WEB closed opposite-family exact-head QA on H6 `08a894b` (`ACCEPTED_OFFLINE_WITH_FINDINGS`, confirming `P1-H6-01` penalized-intercept bias and 48H variance concentration) and corroborated H3-DIAG `90645c4` and MECH-SCREENS `788bde7` (38/38 offline tests reproduced).
+- Astra xHigh adjudicated V1.5 (`PKG-R22-V15-ADJUDICATION`, `PROCEED WITH REVISIONS`): independently confirmed `P1-H6-01`, completed H3 unstopped drift check (`ETH_RECOVERY_V1` retired from active tuning), specified `X0-X4` over existing `lifecycle.py` partial reductions without stop amendment, and defined calibrated incremental 12H/24H utility and shared-backbone two-population fusion. Clean local base `feat/r22-s2-v15-base` (`68cdbcc`, merging `08a894b` + `788bde7` over `904ca89`) is ready for P0 dispatch.
 - Stage 1 is `ACCEPTED_OFFLINE`: synthetic lifecycle replay and bounded non-outcome DATA-03/04 qualification passed independent review and 94 integrated checks. Local foundation `254da442` retains WP1 Decimal oracle parity. Shared DEV `[2021-12-01, 2026-05-01)` UTC remains exposed; no empirical efficacy was established.
 - Stage 2: isolated integration `c49baa3` is independently accepted offline. A-ETH and S2-E completed bounded DEV replays without demonstrating positive net value for their tested rules. D and F are blocked on data quality; S2-G has no historical result. Scheduler `6c1fa6f` and F Binder `29c9570` remain pending review.
 - Closed Research 2.1 baseline: archived at `docs/archive/legacy/project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md`. R2.1 DEV closed at `NO_NOMINATION / STOP` (`K=0`, `QA-NEON-R21-WP4-DEV-20261213`); WP5 deferred.
@@ -39,7 +40,7 @@ Sol WEB and Neon WEB are coequal Controllers with Infrastructure and Strategy Re
 ## Read next
 
 - [Active queue](ACTIVE_QUEUE.md) for live task state and immediate next actions.
-- [Research 2.2 Blueprint (V1.2)](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) for scientific policy and [S2 work plan (V1.4)](S2_HYBRID_ML_PLAN.md) for the consolidated task roadmap.
+- [Research 2.2 Blueprint (V1.2)](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) for scientific policy and [S2 work plan (V1.5)](S2_HYBRID_ML_PLAN.md) for the adjudicated joint-policy execution roadmap.
 - [Runtime data consolidation](../architecture/RUNTIME_DATA_CONSOLIDATION.md) for the deployed 9-domain SQLite topology.
 - [Project state](PROJECT_STATE.md) for detailed evidence lineage and limitations.
 - [Research registry](../RESEARCH_REGISTRY.md) for formal research eligibility.
