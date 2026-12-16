@@ -54,6 +54,12 @@ Test local information first on each supported asset (ETH, BTC, SOL independentl
 
 Use H4 only when a paired comparison identifies a plausible source of recoverable value. For example, test 2h/4h/6h exits on the same entries if payoff decays early. Test partial profit-taking only with executable residual protection and conserved capacity. Compare volatility and utility sizing at matched initial risk before changing leverage. Gross edge consumed by friction invites a break-even execution test first. Increasing exposure cannot repair negative unit economics.
 
+## Entry and exit interaction (discussion, not approved)
+
+The Owner raised whether the current screens conflate entry quality with the rest of the trading policy. Keep the H3 and H6 negative results for the specific entry, exit, sizing and execution combinations tested. They do not settle whether an entry signal is informative under another economically justified exit. Conversely, an informative component does not qualify an executable strategy. Round 1 H6 selected direction and maximum holding time at entry, with protective stops; it did not test adaptive management after entry.
+
+The Controller proposed keeping the frozen baseline and comparing a small, predeclared set of exit policies on the same entries, directions, risk budgets and cost assumptions. A same-entry comparison estimates the effect of changing exits; to test an entry-by-exit interaction, use the same exit alternatives across a small number of predeclared entry rules or regimes. Separate paired decision effects from net continuous-account results. Preserve the search history and avoid a broad parameter sweep. This discussion neither reopens a failed configuration nor changes the live queue, authorizes a study, or supersedes V1.4.
+
 ## From exploration to confirmation
 
 Within Owner-directed offline work, record one short `exploration_log.jsonl` entry per meaningful comparison or failed attempt. Include the question, source/code or cache reference, dates, decisions tried, control, result and next choice. No per-run grants, approval forms, experiment quotas, trade-frequency floors or formal review of every screen. Keep the search history and negative findings visible.
