@@ -13,6 +13,7 @@ Default symbols are `BTCUSDT`, `ETHUSDT`, `SOLUSDT`; `HYPEUSDT` and `LINKUSDT` a
 ## Strategy Research 2.2 — current baseline
 
 - The [V1.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) remains the scientific charter. The [V1.4 plan](S2_HYBRID_ML_PLAN.md) prioritizes native clock-driven H6 and independent H3-DIAG attribution in parallel, with mechanism screens and targeted H4 work. Default to cached BASE and ADVERSE discovery at 1s. Escalate specific uncertainties where they affect economics.
+- V1.4 Round 1 delivered H6 `08a894b`, H3-DIAG/H5-B `90645c4` and mechanism screens `788bde7` on `904ca89`. These are Worker-reported DEV results pending independent review; no nominated strategy or Registry change.
 - Stage 1 is `ACCEPTED_OFFLINE`: synthetic lifecycle replay and bounded non-outcome DATA-03/04 qualification passed independent review and 94 integrated checks. Local foundation `254da442` retains WP1 Decimal oracle parity. Shared DEV `[2021-12-01, 2026-05-01)` UTC remains exposed; no empirical efficacy was established.
 - Stage 2: isolated integration `c49baa3` is independently accepted offline. A-ETH and S2-E completed bounded DEV replays without demonstrating positive net value for their tested rules. D and F are blocked on data quality; S2-G has no historical result. Scheduler `6c1fa6f` and F Binder `29c9570` remain pending review.
 - Closed Research 2.1 baseline: archived at `docs/archive/legacy/project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md`. R2.1 DEV closed at `NO_NOMINATION / STOP` (`K=0`, `QA-NEON-R21-WP4-DEV-20261213`); WP5 deferred.

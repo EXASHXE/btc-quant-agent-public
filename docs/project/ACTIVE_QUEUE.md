@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of 2026-12-16 (UTC+08).** Sole live queue. H3-DEV completed negative. S2 V1.4 (with Astra's 4H/12H/24H/48H 9-action patch) has launched three parallel offline DEV tracks (`PKG-R22-S2-H6`, `PKG-R22-S2-H3-DIAG-H5B`, `PKG-R22-S2-MECH-SCREENS`) on local base `feat/r22-s2-v14-base` (`904ca89`). Existing infrastructure work is unchanged.
+**As of 2026-12-16 (UTC+08).** Sole live queue. H3-DEV was negative. The three S2 V1.4 Round 1 tracks delivered on local base `904ca89`. Their reported findings are exploratory; no independent QA or promotion is recorded here. Infrastructure is unchanged.
 
 ## P0 — Production Runtime & Operational Follow-Through
 
@@ -28,13 +28,13 @@
 | Priority and track | Status | Next useful result |
 |---|---|---|
 | Closed · `PKG-R22-S2-H3-DEV` | Negative DEV at `653894c`. All 128 trading configurations lost, 32 stayed flat. No nomination. | Preserve the outputs. Keep retry provenance, runner custody and ledger notes off the discovery critical path. |
-| P0 primary · `PKG-R22-S2-H6` | `IN_PROGRESS` (Codex Astra High; `feat/r22-s2-h6-native-ml-20261216` on `904ca89`) | 4h UTC 9-action (`FLAT` + long/short x 4H/12H/24H/48H) shared-48H-path Native ML on ETH, BTC and SOL independently; head-to-head vs `CASH`, time-block `ACTIVITY_MATCHED`, best fixed horizon, 5-action (4H/12H) and simple peers, plus `dV_{24->48}` and H5-A ablation. |
-| P0 parallel · `PKG-R22-S2-H3-DIAG-H5B` | `IN_PROGRESS` (AGY-A Neon High; `feat/r22-s2-h3-diag-h5b-20261216` on `904ca89`) | Single reference reconstruction of `653894c` reconciling 21 selections to 19 fills; AUD-P0-01 gate/utility ablation, AUD-P0-02 rank/shrinkage audit and H5-A (17 features, `837cba6`) ablation -> RETIRE or RETAIN verdict. |
-| P1 parallel · `PKG-R22-S2-MECH-SCREENS` | `IN_PROGRESS` (AGY-A Neon xHigh; `feat/r22-s2-mech-screens-20261216` on `904ca89`) | 4h UTC x 4H/12H/24H/48H paired screens for compression breakout, extreme rejection and basis/released-funding dislocation on ETH, BTC and SOL -> Keep-as-Feature / Keep-as-Rule / Drop matrix. |
+| P0 · `PKG-R22-S2-H6` | Worker delivered `08a894b` (T3: GPT-6.3 Astra); no nomination. | Review exact head, resource and parity limitations and the exploratory BTC 12-24H signal against peer and cost checks. |
+| P0 · `PKG-R22-S2-H3-DIAG-H5B` | Worker delivered `90645c4` (T3: Gemini 4 Neon High); ETH Recovery retirement recommended, not ratified. | Verify baseline reconciliation, Q10 ablation and H5-A findings at exact head. |
+| P1 · `PKG-R22-S2-MECH-SCREENS` | Worker delivered `788bde7` (T3: Gemini 4 Neon xHigh); 0 standalone rules reported. | Review the feature-only screen, comparison design and exact-head replay parity before any use. |
 | P2 conditional · `PKG-R22-S2-H4` | `ON_DEMAND` | Test a specific recoverable exit or size effect at equal risk. No speculative exit grid. |
 | S3 · Confirmation | No candidate | Reserve full stress and formal opposite-family QA for supported candidates above CASH in the account and ACTIVITY_MATCHED on paired decisions. Freeze before independent confirmation. Holdout remains sealed. |
 
-All three P0/P1 tracks run concurrently on disjoint write sets (`s2_h6_*`, `s2_h3_diag*`, `s2_mech_*`) over `904ca89` (merging `653894c` and `837cba6`), with heavy real-DEV runs serialized under the shared `flock` lock. Default screens use `BASE_PROXY` and `ADVERSE_PROXY` at 1s (`PROTECTIVE_FIRST`, `LOW_THEN_HIGH`) with targeted checks where ordering or latency matters.
+The three V1.4 Round 1 tracks used parallel workstreams on disjoint write sets (`s2_h6_*`, `s2_h3_diag*`, `s2_mech_*`) over `904ca89` (merging `653894c` and `837cba6`), with heavy real-DEV runs serialized under the shared `flock` lock. Default screens use `BASE_PROXY` and `ADVERSE_PROXY` at 1s (`PROTECTIVE_FIRST`, `LOW_THEN_HIGH`) with targeted checks where ordering or latency matters.
 
 ### Existing work and disposition
 

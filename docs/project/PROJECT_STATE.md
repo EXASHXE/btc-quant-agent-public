@@ -71,6 +71,16 @@
   - Accepted local DATA-03 (`inventory_v1.json` `904f968d...`) and DATA-04 R2 (`fc1db68`, `feature_store_manifest.json` `bc2a3cc4...`, 1,119 partitions / 2,815,152 rows store-wide, 795 Core-3 partitions / 2,006,925 rows, 65 causal features). DEV `[2021-12-01, 2026-05-01)` UTC is exposed; L3 `>= 2026-05-01 UTC` remains sealed.
   - Immutable trial accounting preserved intact: Research 1.0 `M_global=34` (`DSR_INCREMENT=+15`), Research 2.0 `M_2.0=1` (single-use `F5_B_96H` L2 LINK verification `L2_FAIL / NO_STRATEGY_CHANGE`, closed; 36 discrete + 12 continuous explored configurations), and Research 2.1 WP4 continuation shard (`seq 2–313`: 109 `EXPLORATION` + 203 `PARAM_COMPARE`, `m_delta=0`, `M_2.0=1`, chain digest `21707ffe...`). Closed identities (`F5_B_96H`, H33/H34, R21 F1, Trials #30/#32/#33/#34) remain closed.
 
+### S2 V1.4 Round 1 deliveries (2026-12-16)
+
+T3 completed all three runs. The exact local candidate heads and common direct parent `904ca89f07e47b1f40ddea4ef2e2811b185d5d68` were verified. Findings below are Worker reports, not independent QA, full reproduction, or authorization for follow-on work.
+
+- **H6 `08a894b464d6e98405aa0c8bfb8758bff16729cb` (GPT-6.3 Astra):** The 4H nine-action DEV run evaluated ETH, BTC and SOL independently. All reported ML account variants were negative; the nine-action base-feature menu underperformed the five-action menu on all three assets. BTC 12-24H direction remains an exploratory signal, not positive net account value. Worker reports 21 tests, 448 replay comparisons and 96 reconciled account ledgers. An additional replay sweep timed out awaiting the heavy lock.
+- **H3-DIAG/H5-B `90645c487b85761ff5c8fdaa77984401acfe80cd` (Gemini 4 Neon High):** Worker reports exact reference reconstruction (21 selections, 19 fills). Removing Q10 changed the primary account return from -7.52% to -37.55%; the capital constraint changed no decisions, and H5-A did not robustly rescue the setup. The Worker recommends retiring tested ETH Recovery; the recommendation is not a ratified disposition.
+- **Mechanism screens `788bde74c732756b10f85d63b0c1149f420fa6b3` (Gemini 4 Neon xHigh):** Worker reports 0 standalone rules, 19 feature-only cells and 17 drops across 36 cells, with 11 tests and 504 shared-path replay matches. Feature-only is an exploratory label, not independent evidence of incremental value.
+
+No promotion, Holdout release, Registry counter update or production change is established by these deliveries.
+
 ### H3-DEV evidence and V1.4 audit
 
 **2026-12-16 · Scope.** The independent planning review reconciled Sol's recorded disposition and the supplied Neon WEB proposal (`ACCEPT_WITH_REVISIONS`) against Stage A3 `653894cf65cf37224ef430defbcc3d56edddc1e1`, tree `1bc5acff6784888838ae07d0c0b2481a7153f517`, and private evidence `PKG-R22-S2-H3-DEV-20261215`. This was a read-only audit of source and stored outputs, without a fit, replay, raw-data recheck or transaction-ledger reconstruction. H3 is a valid negative DEV result for the tested selector. No nomination.
