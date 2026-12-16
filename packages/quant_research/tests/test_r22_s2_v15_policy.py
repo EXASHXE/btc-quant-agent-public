@@ -3,14 +3,14 @@
 import hashlib
 import json
 import os
-from decimal import Decimal
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from quant_research.r22.s2_h6_data import BAR, CLOCK, END, HOUR, PURGE, january
+from quant_research.r22.s2_h6_data import CLOCK, END, HOUR, PURGE, january
 from quant_research.r22.s2_h6_features import NAMES
 from quant_research.r22.s2_h6_paths import MENU
-from quant_research.r22.s2_v15_policy_account import Replay
+from quant_research.r22.s2_v15_policy_account import Replay, lead
 from quant_research.r22.s2_v15_policy_data import (
     ARMS,
     BREAK,
@@ -18,13 +18,15 @@ from quant_research.r22.s2_v15_policy_data import (
     DISLOC,
     GROUPS,
     REJECT,
+    SHARED,
     VERSION,
     design,
     load_x0,
     populations,
+    released,
 )
-from quant_research.r22.s2_v15_policy_evaluation import account, lead, shifts
-from quant_research.r22.s2_v15_policy_fit import charge, mature, select, targets
+from quant_research.r22.s2_v15_policy_evaluation import shifts
+from quant_research.r22.s2_v15_policy_fit import charge, mature, momentum, select, targets
 from quant_research.r22.s2_v15_policy_model import (
     DAY,
     GRID,
@@ -206,48 +208,66 @@ def test_shift_support_and_fold_isolation():
     assert np.all(rotated[:, keep] % 6 == np.broadcast_to(intent[keep], (19, 618)) % 6)
 
 
-def test_single_slot_risk_and_no_future_filter():
-    d = data()
+def test_momentum_unsupported_and_zero_flat():
+    assert momentum({"r24": np.array([-1.0, 0.0, np.nan, 1.0])}).tolist() == [6, 0, 0, 2]
+
+
+def test_exit_adapter(monkeypatch):
+    from quant_research.r22 import s2_v15_policy_account as adapter
+
+    d = data(6)
+    d["time"] += january(2023) - january(2022)
     d["valid"][0] = False
-    budgets = []
+    grid = SimpleNamespace(
+        time=d["time"],
+        prior_close=d["prior_close"],
+        atr_4h=d["atr_4h"],
+        atr_4h_dec=[1] * 6,
+        bar_idx=np.arange(6) * 48,
+    )
+    monkeypatch.setattr(adapter, "load_dev_tape", lambda asset: (None, None))
+    monkeypatch.setattr(adapter, "build_clock_grid_4h", lambda *a, **kw: grid)
 
-    def replay(i, a, cost, nav, risk):
-        budgets.append(risk)
-        return {
-            "resolution_ms": d["time"][i] + 5 * HOUR,
-            "net_usdt": risk,
-            "filled": True,
-            "unresolved_tail": False,
-            "mark_gap_flag": i == 0,
-            "turnover": 100,
-            "fees": 0,
-            "impact": 0,
-            "funding": 0,
-            "margin_hours": 1,
-        }
+    def execute(tape, signals, path, *, policy_name, start_ms, engine):
+        assert start_ms == january(2023) and engine == "fast"
+        assert [(s.bar_idx, s.side, s.exit_spec) for s in signals] == [
+            (0, 1, adapter.X0_12H),
+            (96, -1, adapter.X0_24H),
+            (144, -1, adapter.X0_12H),
+            (192, 1, adapter.X0_24H),
+        ]
+        return SimpleNamespace(
+            metrics={"max_drawdown": 0.34},
+            weekly_returns={1: 0.1, 2: -0.1, 3: 0.05},
+            mark_gap_exposed_trades=[1],
+            unresolved_tail_trades=0,
+        )
 
-    out = account(d, np.arange(4), np.full(4, 2), "BASE_PROXY", replay)
-    assert budgets == [100, 101] and out["nav"] == 10201
-    assert out["displaced"] == 2 and out["gap_episodes"] == 1
-    assert lead(out, {"nav": 10000, "weekly": {}})["ex_best_week_usdt"] == 0
+    monkeypatch.setattr(adapter, "run_l3_account", execute)
+    out = Replay("ETHUSDT", 0, d).account(np.arange(5), [2, 0, 7, 6, 3], "BASE_PROXY", "test")
+    assert out["mark_gap_exposed_trades"] == 1 and out["max_drawdown"] == 0.34
+    assert lead(out, {"weekly_returns": {1: 0, 2: 0, 3: 0}})["lbwo_return_lead"] == pytest.approx(
+        -0.055
+    )
 
 
-def test_native_replay_prior_volume_timing_and_funding():
-    d = data()
-    d["contract_ms"] = PURGE
-    n = 200
-    t = d["time"][0] + np.arange(-1, n - 1) * BAR
-    tape = {p + k: np.full(n, 100.0) for p in ("", "m_") for k in ("open", "low", "high", "close")}
-    tape.update(time=t, volume=np.full(n, 10000.0), ft=t[[4]], f_funding_rate=np.array([0.001]))
-    run = Replay("ETHUSDT", tape, d)
-    result = run(0, 2, "BASE_PROXY", Decimal(10000), Decimal(100))
-    assert result["filled"] and result["funding"] < 0
-    assert result["resolution_ms"] == t[146]
-    assert result["net_usdt"] == result["funding"] - result["fees"] - result["impact"]
-    tape["volume"][2] = 0
-    assert run(0, 2, "BASE_PROXY", Decimal(10000), Decimal(100)) == result
-    tape["volume"][1:3] = 0
-    assert not run(0, 2, "BASE_PROXY", Decimal(10000), Decimal(100))["filled"]
+@pytest.mark.skipif(os.getenv("H6R2_PARITY") != "1", reason="Requires locked shared DEV cache")
+@pytest.mark.parametrize("asset", ["ETHUSDT", "BTCUSDT", "SOLUSDT"])
+@pytest.mark.parametrize("hours", [0, 2])
+def test_shared_parity(asset, hours):
+    t, close, _ = released(asset, hours)
+    d = load_x0(SHARED, f"{asset}_{hours}h.npz", t, close)
+    replay = Replay(asset, hours, d)
+    check = replay.verify()
+    assert check["n"] == 64 and check["max_abs_error_r"] <= 1e-10
+    idx = np.flatnonzero(d["time"] >= january(2023))[:8]
+    for cost in ("BASE_PROXY", "ADVERSE_PROXY"):
+        out = replay.account(idx, np.full(len(idx), 2), cost, "sample")
+        assert out["initial_nav"] == 10000 and out["filled_trades"] > 0
+        assert out["displaced_signals"] > 0 and out["max_drawdown"] >= 0
+        assert np.prod(1 + np.array(list(out["weekly_returns"].values()))) - 1 == pytest.approx(
+            out["net_return"]
+        )
 
 
 @pytest.mark.skipif(os.getenv("H6R2_PARITY") != "1", reason="Requires locked local DEV cache")
@@ -315,21 +335,15 @@ def test_calendar_pipeline_smoke(tmp_path, monkeypatch):
     assert np.all(signals["H5/lower_gate"][idx % 2 == 0] == 0)
     assert np.all(signals["H5/lower"] == 2)
 
-    def replay(i, a, cost, nav, risk):
+    def account(idx, actions, cost, name):
         return {
-            "resolution_ms": int(d["time"][i] + 12 * HOUR),
-            "net_usdt": 1 if a == 2 else 0,
-            "filled": True,
-            "unresolved_tail": False,
-            "mark_gap_flag": False,
-            "turnover": 100,
-            "fees": 0,
-            "impact": 0,
-            "funding": 0,
-            "margin_hours": 1,
+            "weekly_returns": {1: 0.0, 2: 0.0},
+            "mark_gap_exposed_trades": 0,
+            "intended_signals": int(np.count_nonzero(actions)),
         }
 
+    replay = SimpleNamespace(account=account)
     results = runner.evaluate(d, f, idx, rho, signals, replay)
     assert results["H5/lower"]["BASE_PROXY"]["L2"]["shift_lift"]["7d"]["mean"] == pytest.approx(0)
-    assert results["H5/lower"]["BASE_PROXY"]["L3"]["displaced"] > 0
+    assert results["H5/lower"]["BASE_PROXY"]["L3"]["intended_signals"] == len(idx)
     json.dumps([results, folds], allow_nan=False)

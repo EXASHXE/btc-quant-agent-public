@@ -1,10 +1,8 @@
 """Three separate estimands. Only the last one uses NAV-sized execution."""
 
-from decimal import Decimal
-
 import numpy as np
 
-from .s2_h6_data import END, HOUR
+from .s2_h6_data import HOUR
 from .s2_h6_model import selected
 from .s2_h6_paths import MENU
 from .s2_v15_policy_fit import paired
@@ -113,79 +111,3 @@ def l2(d, idx, valid, actions, cost, rho, populations, peers):
             "net": contrast(t[keep], value[keep]),
         }
     return report
-
-
-def account(d, idx, actions, cost, reprice):
-    """Reprice an independent flat-to-flat X0 episode at each admitted clock.
-
-    reprice(index, action, cost, pre_order_nav, risk_budget) returns exact cash
-    postings aggregated by the parity-checked executor, plus resolution and occupancy.
-    Never consult the retrospective L2 validity or mark-gap masks for admission.
-    """
-    start = nav = peak = Decimal(10000)
-    busy = 0
-    displaced = fills = gaps = rejected = 0
-    weekly = {}
-    returns = []
-    drawdown = 0.0
-    last_peak = int(d["time"][idx[0]])
-    underwater = 0
-    totals = dict.fromkeys(("turnover", "funding", "margin_hours", "fees", "impact"), 0.0)
-    for i, action in zip(idx, actions, strict=True):
-        ts = int(d["time"][i])
-        if not action:
-            continue
-        if ts < busy:
-            displaced += 1
-            continue
-        risk = nav / 100
-        result = reprice(int(i), int(action), cost, nav, risk)
-        busy = int(result["resolution_ms"])
-        if busy < ts or busy >= END or result["unresolved_tail"]:
-            raise ValueError("Unresolved account episode")
-        pnl = Decimal(str(result["net_usdt"]))
-        if result["filled"]:
-            fills += 1
-            returns.append(float(pnl / risk))
-        else:
-            rejected += 1
-            if pnl:
-                raise ValueError("Nonfill changed cash")
-        gaps += int(result["mark_gap_flag"])
-        for field in totals:
-            totals[field] += float(result[field])
-        nav += pnl
-        if not nav.is_finite() or nav <= 0:
-            raise ValueError("Account insolvent")
-        week = busy // (7 * DAY)
-        weekly[week] = weekly.get(week, 0.0) + float(pnl)
-        if nav - pnl < peak or nav < peak:
-            underwater = max(underwater, busy - last_peak)
-        if nav >= peak:
-            last_peak = busy
-            peak = nav
-        drawdown = max(drawdown, float(1 - nav / peak))
-    return {
-        **totals,
-        "nav": float(nav),
-        "return": float(nav / start - 1),
-        "closed_drawdown": drawdown,
-        "underwater_days": underwater / DAY,
-        "fills": fills,
-        "nonfills": rejected,
-        "displaced": displaced,
-        "gap_episodes": gaps,
-        "worst_r": min(returns, default=None),
-        "net_r": sum(returns),
-        "weekly": weekly,
-        "additional_break_even_bp": float(nav - start) * 1e4 / totals["turnover"]
-        if totals["turnover"]
-        else None,
-    }
-
-
-def lead(a, b):
-    weeks = a["weekly"].keys() | b["weekly"].keys()
-    best = max([0.0] + [a["weekly"].get(w, 0.0) - b["weekly"].get(w, 0.0) for w in weeks])
-    diff = a["nav"] - b["nav"]
-    return {"usdt": diff, "ex_best_week_usdt": diff - best}

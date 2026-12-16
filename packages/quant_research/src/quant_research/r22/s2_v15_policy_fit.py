@@ -19,7 +19,8 @@ def mature(d, boundary):
 
 
 def momentum(f):
-    return np.where(f["r24"] > 0, 2, 6)
+    r = f["r24"]
+    return np.select([r > 0, r < 0], [2, 6], default=0)
 
 
 def charge(d, f, boundary):

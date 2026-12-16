@@ -7,8 +7,8 @@ import time
 
 import numpy as np
 
-from .s2_h6_data import ASSETS, END, ROOT
-from .s2_v15_policy_account import Replay
+from .s2_h6_data import ASSETS, END
+from .s2_v15_policy_account import Replay, lead
 from .s2_v15_policy_data import (
     ARMS,
     OUTPUT,
@@ -19,9 +19,8 @@ from .s2_v15_policy_data import (
     populations,
     released,
 )
-from .s2_v15_policy_evaluation import COSTS, account, l1, l2, lead
+from .s2_v15_policy_evaluation import COSTS, l1, l2
 from .s2_v15_policy_fit import fit_arm, mature, targets
-from .s2_v15_policy_parity import single
 
 
 def predictions(d, f, folder, stem):
@@ -32,6 +31,7 @@ def predictions(d, f, folder, stem):
     valid = mature(d, END)
     subsets = populations(f)
     for arm in ARMS:
+        print(f"{stem} {arm}", flush=True)
         fold_info[arm] = {}
         actions = {}
         for year, test, signals, estimates, info in fit_arm(d, f, arm):
@@ -90,13 +90,14 @@ def evaluate(d, f, idx, rho, signals, replay):
     peers = [k for k in signals if "/" not in k]
     results = {}
     for cost in COSTS:
+        print(f"{cost} EXIT accounts", flush=True)
         accounts = {}
         memo = {}
         for name, actions in signals.items():
             key = actions.tobytes()
             if key not in memo:
-                memo[key] = account(d, idx, actions, cost, replay)
-            accounts[name] = memo[key].copy()
+                memo[key] = replay.account(idx, actions, cost, name)
+            accounts[name] = {**memo[key], "policy": name}
         for name, actions in signals.items():
             compare = set(peers + parents(name))
             if "/" in name:
@@ -118,7 +119,7 @@ def evaluate(d, f, idx, rho, signals, replay):
         a2, a3 = adverse["L2"], adverse["L3"]
 
         row["parent_gains"] = {
-            k: a2["paired"][k]["7d"]["mean"] > 0 and a3["lead"][k]["usdt"] > 0
+            k: a2["paired"][k]["7d"]["mean"] > 0 and a3["lead"][k]["full_return_lead"] > 0
             for k in parents(name)
             if not np.array_equal(signals[k], signals[name])
             or not (rule.startswith("lower") and k.startswith(arm + "/ridge"))
@@ -127,7 +128,7 @@ def evaluate(d, f, idx, rho, signals, replay):
             v["L2"]["extensions"]["n"]
             and (
                 v["L2"]["extensions"]["increment_r"] <= v["L2"]["extensions"]["slot_charge"]
-                or v["L3"]["lead"][fixed]["usdt"] < 0
+                or v["L3"]["lead"][fixed]["full_return_lead"] < 0
             )
             for v in (row[c] for c in COSTS)
         )
@@ -139,12 +140,12 @@ def evaluate(d, f, idx, rho, signals, replay):
             and not row["drop_extension"]
             and lift["se"] is not None
             and lift["mean"] > lift["se"]
-            and all(a3["lead"][p]["ex_best_week_usdt"] > 0 for p in peers)
+            and all(a3["lead"][p]["lbwo_return_lead"] > 0 for p in peers)
             and all(
                 row[c]["L2"]["net"]["7d"]["mean"] > 0
                 and row[c]["L2"]["shift_lift"]["7d"]["mean"] > 0
-                and not row[c]["L3"]["gap_episodes"]
-                and all(row[c]["L3"]["lead"][p]["usdt"] > 0 for p in peers)
+                and not row[c]["L3"]["mark_gap_exposed_trades"]
+                and all(row[c]["L3"]["lead"][p]["full_return_lead"] > 0 for p in peers)
                 for c in COSTS
             )
         )
@@ -157,16 +158,18 @@ def write(path, value):
 
 def shard(asset, hours, folder):
     stem = f"{asset}_{hours}h"
+    print(f"{stem} parity and fits", flush=True)
     times, close, features = released(asset, hours)
     d = load_x0(SHARED, stem + ".npz", times, close)
     f = {k: v[: len(d["time"])] for k, v in features.items()}
-    replay = Replay(asset, single(ROOT / "cache" / asset, "tape-*.npz"), d)
-    replay.verify()
+    replay = Replay(asset, hours, d)
+    parity = replay.verify()
     idx, rho, signals, folds = predictions(d, f, folder, stem)
     write(folder / f"{stem}_folds.json", folds)
     result = evaluate(d, f, idx, rho, signals, replay)
     write(folder / f"{stem}_economics.json", result)
     return {
+        "parity": parity,
         "folds": f"{stem}_folds.json",
         "economics": f"{stem}_economics.json",
         "rho": {y: fold["charge"] for y, fold in folds["H5"].items()},
@@ -176,7 +179,7 @@ def shard(asset, hours, folder):
                     c: {
                         "net": r[c]["L2"]["net"]["7d"],
                         "lift": r[c]["L2"]["shift_lift"]["7d"],
-                        "return": r[c]["L3"]["return"],
+                        "return": r[c]["L3"]["net_return"],
                     }
                     for c in COSTS
                 },
@@ -203,29 +206,13 @@ def main():
     manifest()
     start = time.monotonic()
     report = {"contract": VERSION, "grids": {}}
-    lines = [
-        "# H6R2 exposed DEV",
-        "",
-        (
-            "L1 and jackknife columns are long/short × Y/Z. "
-            "Per-grid fold and economics files contain paired L2 and independent L3 detail."
-        ),
-        "",
-        "| Grid | Arm | BASE L2 R/clock | Adverse L2 | Adverse lift | Weekly SE | BASE L3 | Adverse L3 | Screen |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---|",
-    ]
     for asset in ASSETS:
         for hours in (0, 2):
             stem = f"{asset}_{hours}h"
             grid = shard(asset, hours, OUTPUT)
             report["grids"][stem] = grid
+            print(f"{stem} done {time.monotonic() - start:.1f}s", flush=True)
             for name, arm in grid["arms"].items():
-                base, adv = arm["BASE_PROXY"], arm["ADVERSE_PROXY"]
-                lines.append(
-                    f"| {stem} | {name} | {base['net']['mean']:.6f} | {adv['net']['mean']:.6f} | "
-                    f"{adv['lift']['mean']:.6f} | {adv['lift']['se']:.6f} | {base['return']:.2%} | "
-                    f"{adv['return']:.2%} | {arm['screen']} |"
-                )
                 if "/" in name:
                     log_once(
                         OUTPUT,
@@ -243,7 +230,9 @@ def main():
     report["runtime_s"] = time.monotonic() - start
     report["rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     write(OUTPUT / "h6r2_dev_report.json", report)
-    (OUTPUT / "SUMMARY.md").write_text("\n".join(lines) + "\n")
+    from .s2_v15_policy_summary import summarize
+
+    summarize(OUTPUT, report)
 
 
 if __name__ == "__main__":
