@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of 2026-12-16 (UTC+08).** Sole live queue. Research 2.2 S2 V1.4 Round 1 closed with dual-Controller audits (no nomination). Astra xHigh adjudicated **S2 V1.5 (Joint Policy & Full-Lifecycle Optimization)** as `PROCEED WITH REVISIONS`. Local base `feat/r22-s2-v15-base` (`68cdbcc`) is assembled; T3 shows all three V1.5 P0 workstreams running; no delivery yet. Infrastructure is unchanged.
+**As of 2026-12-16 (UTC+08).** Sole live queue. Research 2.2 S2 V1.4 Round 1 closed with dual-Controller audits (no nomination). Astra xHigh adjudicated **S2 V1.5 (Joint Policy & Full-Lifecycle Optimization)** as `PROCEED WITH REVISIONS`. Local base `feat/r22-s2-v15-base` (`68cdbcc`) is assembled; PATH and EXIT have worker deliveries; H6R2 delivered Phase 1 but has no verified Phase 2 outcome. Infrastructure is unchanged.
 
 ## P0 — Production Runtime & Operational Follow-Through
 
@@ -28,14 +28,14 @@
 | Priority and track | Status | Next useful result |
 |---|---|---|
 | Closed · V1.4 Round 1 (`08a894b`, `90645c4`, `788bde7`) | Dual-Controller audits closed (Sol + Neon); no nomination. `ETH_RECOVERY_V1` retired from active tuning (non-Registry; 48H tail observation preserved). `08a894b` + `788bde7` merged into local base `feat/r22-s2-v15-base` (`68cdbcc`). | Preserve Round-1 evidence and caches read-only; fix `P1-H6-01` and harmonize risk/controls in V1.5. |
-| P0 · `PKG-R22-V15-PATH` | `RUNNING` (T3; requested AGY-A Neon xHigh; base `68cdbcc`, write set `s2_v15_path_*`) | Exit-free 1/2/4/8/12/24/48H path screen (drift, MFE/MAE, giveback, stop damage vs early decay) across M1, M2, M3 and frozen BTC H5 signs. |
-| P0 · `PKG-R22-V15-EXIT` | `RUNNING` (T3; requested AGY-A Neon xHigh; base `68cdbcc`, write set `s2_v15_exec_*`, `s2_v15_exit_*`) | Unified `10k/1%` execution layer, canonical shared `X0` cache (`PKG-R22-V15-SHARED-X0-20261216`), 19-shift L2 nulls, `X0-X3` orthogonal exit contrasts on M1/BTC-M3/BTC-H5 + 2026 M1 drawdown attribution. |
-| P0 · `PKG-R22-V15-H6R2` | `RUNNING` (T3; requested Codex Astra High; base `68cdbcc`, write set `s2_v15_policy_*`) | Fix `P1-H6-01` (unpenalized intercept), calibrated incremental 12H/24H utility (with per-fold `rho` logging), and shared-backbone two-population fusion (`core + H5-A + M1/M2/M3 + 3 interactions`, Ridge vs constrained depth-2 GBDT) evaluated on canonical shared `X0`. Phase 1 can proceed on prior caches; Phase 2 awaits EXIT's canonical X0. |
-| P1 conditional · `PKG-R22-V15-CONT` | `GATED_ON_TRAINING_BUCKET_1SE` (Codex Astra xHigh; write set `s2_v15_cont_*`) | Supervised one-step `X4` continuation policy; start only if mature training `age x sign(open_R)` buckets exhibit both positive and negative one-step means > 1 SE. |
+| P0 · `PKG-R22-V15-PATH` | `WORKER_DELIVERED` (`bcb5be1`, Neon xHigh); independent QA not verified. | Review exit-free path attribution and conditional equal-risk stop sensitivity. Diagnostic, not strategy qualification. |
+| P0 · `PKG-R22-V15-EXIT` | `WORKER_DELIVERED` (`9c864ac`, Neon xHigh); canonical X0 READY, 6/6 hashes verified; independent QA not verified. | Review shared cache contract and exploratory X0–X3 comparisons, including the unfiltered peer and both fixed and training-selected X0 baselines. |
+| P0 · `PKG-R22-V15-H6R2` | `PHASE_1_WORKER_DELIVERED` (`192b653`, Astra); X0 published after the handoff. No canonical-X0 consumer receipt or Phase 2 DEV results verified. | Verify the shared cache consumer contract and reconcile legacy parity findings before accepting final economics. |
+| P1 conditional · `PKG-R22-V15-CONT` | EXIT worker reports mature-training gate pass for ETH and BTC, fail for SOL, under both cost profiles; independent verification pending. No separate run verified. | Review the scoped gate before considering supervised one-step `X4`; a screen pass is not authorization or qualification. |
 | Closeout · `PKG-R22-V15-JOINT` | `PLANNED` (Codex Astra xHigh; write set `s2_v15_joint_*`) | Cross simple & learned entries with `X0` and winning adaptive exit on matched calendars; single cross-fitted refit if an exit survives; return simplest supported policy or `CASH`. |
 | S3 · Confirmation | No candidate | Reserve full 16-path stress, formal opposite-family QA and S3 freeze for survivors beating `CASH` and simple peers in L3 (positive adverse lead ex-best-week) and `CASH` + 19-shift `ACTIVITY_MATCHED` (> 1 weekly SE) in L2. Holdout remains sealed. |
 
-All V1.5 P0 tracks branch cleanly from `feat/r22-s2-v15-base` (`68cdbcc`) on disjoint write sets, with heavy real-DEV runs serialized under the shared `flock` lock (`10,000 USDT / 1%` pre-order NAV risk, `BASE_PROXY` + paired `ADVERSE_PROXY`, 1s activation, prior-completed-bar 10% volume cap, `PROTECTIVE_FIRST`, `LOW_THEN_HIGH`).
+All V1.5 P0 deliveries branched from `feat/r22-s2-v15-base` (`68cdbcc`) on disjoint write sets, with heavy real-DEV runs serialized under the shared `flock` lock (`10,000 USDT / 1%` pre-order NAV risk, `BASE_PROXY` + paired `ADVERSE_PROXY`, 1s activation, prior-completed-bar 10% volume cap, `PROTECTIVE_FIRST`, `LOW_THEN_HIGH`).
 
 ### Existing work and disposition
 
