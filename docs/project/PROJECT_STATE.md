@@ -81,6 +81,15 @@ T3 completed all three runs. The exact local candidate heads and common direct p
 
 No promotion, Holdout release, Registry counter update or production change is established by these deliveries.
 
+### S2 V1.4 Round 1 scoped Controller review (2026-12-16)
+
+Sol WEB reported 38/38 unit checks (H6 21, H3-DIAG 6, mechanism 11) and Ruff on the three exact candidate heads. The historical runs were not fully rerun; empirical metrics and replay parity retain their Worker provenance. Overall `ACCEPT_WITH_REVISIONS` for exploratory DEV, not strategy acceptance.
+
+- **H6:** `PARTIAL_ACCEPTANCE` from a same-family reviewer; Neon exact-head review remains unverified. The action selector uses only predicted mean net return despite producing multiple forecasts. Calibration, 24H-to-48H value and risk/capital-time ablations were proposed, not dispatched.
+- **H3-DIAG/H5-B:** Opposite-family Sol review `ACCEPT_WITH_REVISIONS`. The observed Q10 and negative gross-return findings support the retirement recommendation for the tested setup only. Lack of demonstrated learnability does not imply absence of signal in ETH generally.
+- **Mechanism screens:** Opposite-family Sol review `PARTIAL_ACCEPTANCE`. The zero standalone-rule finding applies to the primary 36 cells, not all candidate arms. Q40 needs a matched peer review; cross-track account percentages and activity-matched statistics are not comparable without harmonizing risk and controls.
+- Report sealing and run provenance remain open, including H6's missing manifest hash and incomplete lock-limited sweep. No strategy promotion, Holdout access, Registry change or newly authorized round follows.
+
 ### H3-DEV evidence and V1.4 audit
 
 **2026-12-16 · Scope.** The independent planning review reconciled Sol's recorded disposition and the supplied Neon WEB proposal (`ACCEPT_WITH_REVISIONS`) against Stage A3 `653894cf65cf37224ef430defbcc3d56edddc1e1`, tree `1bc5acff6784888838ae07d0c0b2481a7153f517`, and private evidence `PKG-R22-S2-H3-DEV-20261215`. This was a read-only audit of source and stored outputs, without a fit, replay, raw-data recheck or transaction-ledger reconstruction. H3 is a valid negative DEV result for the tested selector. No nomination.

@@ -1,6 +1,6 @@
 # QUANT — Active Queue
 
-**As of 2026-12-16 (UTC+08).** Sole live queue. H3-DEV was negative. The three S2 V1.4 Round 1 tracks delivered on local base `904ca89`. Their reported findings are exploratory; no independent QA or promotion is recorded here. Infrastructure is unchanged.
+**As of 2026-12-16 (UTC+08).** Sole live queue. Sol WEB reviewed V1.4 Round 1 with revisions; no nomination or full multi-year reproduction. Infrastructure is unchanged.
 
 ## P0 — Production Runtime & Operational Follow-Through
 
@@ -28,9 +28,9 @@
 | Priority and track | Status | Next useful result |
 |---|---|---|
 | Closed · `PKG-R22-S2-H3-DEV` | Negative DEV at `653894c`. All 128 trading configurations lost, 32 stayed flat. No nomination. | Preserve the outputs. Keep retry provenance, runner custody and ledger notes off the discovery critical path. |
-| P0 · `PKG-R22-S2-H6` | Worker delivered `08a894b` (T3: GPT-6.3 Astra); no nomination. | Review exact head, resource and parity limitations and the exploratory BTC 12-24H signal against peer and cost checks. |
-| P0 · `PKG-R22-S2-H3-DIAG-H5B` | Worker delivered `90645c4` (T3: Gemini 4 Neon High); ETH Recovery retirement recommended, not ratified. | Verify baseline reconciliation, Q10 ablation and H5-A findings at exact head. |
-| P1 · `PKG-R22-S2-MECH-SCREENS` | Worker delivered `788bde7` (T3: Gemini 4 Neon xHigh); 0 standalone rules reported. | Review the feature-only screen, comparison design and exact-head replay parity before any use. |
+| P0 · `PKG-R22-S2-H6` | `08a894b`: Sol same-family review, partial acceptance; no nomination. | Neon exact-head review remains open. Round 2 calibration and utility ablations are proposed, not dispatched. |
+| P0 · `PKG-R22-S2-H3-DIAG-H5B` | `90645c4`: Sol opposite-family review accepts exploratory delivery with revisions. | Preserve negative evidence. Retiring the tested ETH Recovery setup is a recommendation, not a Registry decision. |
+| P1 · `PKG-R22-S2-MECH-SCREENS` | `788bde7`: Sol opposite-family review, partial acceptance; no standalone nominee. | Scope the zero-rule result to the preselected 36 cells; comparable Q40 out-of-sample checks and grouped H6 feature ablations are proposals. |
 | P2 conditional · `PKG-R22-S2-H4` | `ON_DEMAND` | Test a specific recoverable exit or size effect at equal risk. No speculative exit grid. |
 | S3 · Confirmation | No candidate | Reserve full stress and formal opposite-family QA for supported candidates above CASH in the account and ACTIVITY_MATCHED on paired decisions. Freeze before independent confirmation. Holdout remains sealed. |
 
