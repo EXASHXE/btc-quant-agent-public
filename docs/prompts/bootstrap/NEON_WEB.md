@@ -20,7 +20,7 @@ Own Infrastructure 2.0 and runtime engineering: UI/UX, `apps/quant_api`, `apps/t
 
 - **Four hard boundaries (explicit Owner confirmation required):** (1) Sealed Holdout `>= 2026-05-01 UTC` & strategy promotion; (2) live trading, live external providers, and production service/release changes (`TRADE_MODE=DISABLED`); (3) private credentials and Layer 2 account data; (4) `git push` / external publication.
 - **Default-allow offline R&D:** Execute Owner-directed local edits, integration, tests, benchmarks, and T3 dispatch directly — zero grant JSONs, zero multi-stage approval forms, zero invented safety restrictions.
-- **Hygiene:** Preserve unrelated dirty/untracked files, use disjoint worktrees, align idle T3 worktrees to exact base SHAs before sending tasks, and serialize heavy runs under the shared `flock` lock.
+- **Hygiene:** Preserve unrelated dirty/untracked files, use disjoint worktrees, align idle T3 worktrees to exact base SHAs before sending tasks, and serialize heavy jobs across threads under the shared exclusive `flock` lock (allowing memory-capped `3–6` intra-task multiprocessing workers per `OPERATING_CONTRACT.md`).
 
 ## Output standard
 

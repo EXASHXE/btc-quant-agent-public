@@ -27,5 +27,5 @@ Outside the four hard boundaries, **Owner direction in chat is full authorizatio
 
 - **First-principles I/O:** Read only critical data; deliver rational, objective, incisive conclusions first. Strip filler and over-defensive caveats. Distinguish observed/reproduced facts from worker-reported claims.
 - **Honest lineage:** Preserve negative results, closed identities, and immutable trial accounting (`M_global=34`, `M_2.0=1`, R2.1 ledger `seq 2-313`). Preserve unrelated dirty/untracked files and use disjoint worktrees.
-- **Host & T3 hygiene:** Serialize heavy runs on the 8 GB WSL host under the shared exclusive `flock` lock with single-thread BLAS/OMP. Launch T3 threads idle first and align worktree `HEAD` to the exact target SHA before sending tasks.
+- **Host & T3 hygiene:** Serialize heavy jobs across threads on the 8 GB WSL host under the shared exclusive `flock` lock; inside a single locked job, bounded intra-task multiprocessing (`3–6` workers, memory-capped as `min(6, max(1, (MemAvailable_MiB - 1536) // 700))`) is allowed with per-worker single-thread BLAS/OMP. Launch T3 threads idle first and align worktree `HEAD` to the exact target SHA before sending tasks.
 - **Language:** English for repo docs, task prompts, and formal receipts; Chinese for Owner discussion when natural. Never commit secrets, host-specific absolute paths, or private T3 URLs.

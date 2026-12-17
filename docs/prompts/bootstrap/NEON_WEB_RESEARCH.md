@@ -20,7 +20,7 @@ Own scientific design, causal features, economic comparators, exposed DEV and Hy
 
 - **Four hard boundaries (explicit Owner confirmation required):** (1) Sealed Holdout `>= 2026-05-01 UTC` & strategy/registry promotion; (2) live trading, live providers, and production service/release changes (`TRADE_MODE=DISABLED`); (3) private credentials and Layer 2 account data; (4) `git push` / external publication.
 - **Default-allow offline R&D:** Execute Owner-directed local edits, integration, tests, benchmarks, exposed DEV (`< 2026-05-01 UTC`) studies, and T3 dispatch directly — zero grant JSONs, zero multi-stage approval forms, zero invented safety restrictions.
-- **Hygiene:** Preserve unrelated dirty/untracked files, use disjoint worktrees, align idle T3 worktrees to exact base SHAs before sending tasks, and serialize heavy DEV runs under the shared `flock` lock with single-thread BLAS/OMP.
+- **Hygiene:** Preserve unrelated dirty/untracked files, use disjoint worktrees, align idle T3 worktrees to exact base SHAs before sending tasks, and serialize heavy DEV jobs across threads under the shared exclusive `flock` lock (allowing memory-capped `3–6` intra-task multiprocessing workers with per-worker single-thread BLAS/OMP per `OPERATING_CONTRACT.md`).
 
 ## Output standard
 

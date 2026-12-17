@@ -23,6 +23,6 @@ Never cross without explicit Owner confirmation:
 
 ## 4. R5 host protection, verification & handoff
 
-Serialize heavy regressions, benchmarks, or DEV backtests on the 8 GB WSL host under the shared exclusive `flock` lock with single-thread BLAS/OMP (`OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`). Never bypass the lock or alter host memory/swap settings.
+Serialize heavy regressions, benchmarks, or DEV backtests across threads on the 8 GB WSL host under the shared exclusive `flock` lock. Inside one locked job, bounded intra-task multiprocessing (`3–6` workers capped by `min(6, max(1, (MemAvailable_MiB - 1536) // 700))`, reserving `1.5 GiB` host headroom and `700 MiB/worker`) is allowed with per-worker single-thread BLAS/OMP (`OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`). Never bypass the lock or alter host memory/swap settings.
 
 Run exact offline tests (`scripts/qa/run_offline.sh`), `ruff check`, and `git diff --check`. Deliver a concise, factual handoff: commit/parent SHA, changed paths, commands, test counts/exit codes, key metrics, peak RSS/`OOM=0` (for heavy runs), deviations, and limitations. Never fabricate passes or claim independent QA. English for repo artifacts; compact by default (`UI-01`-`UI-06`).

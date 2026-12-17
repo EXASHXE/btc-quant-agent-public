@@ -57,7 +57,13 @@
 
 **R5 host protection (8 GB WSL):**
 - **Light** (docs, lint, small unit tests, static reads): No lock needed.
-- **Heavy** (full regressions, benchmarks, multi-year DEV backtests): Acquire the host exclusive `flock` lock (`flock -x -w 180`), require `MemAvailable >= 640 MiB` (if `< 1200 MiB`, require `SwapFree >= 512 MiB`), run one heavy group at a time with `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 ARROW_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1`. Record peak RSS and `OOM=0` for major runs; stop only on actual OOM or host hang.
+- **Heavy** (full regressions, benchmarks, multi-year DEV backtests):
+  - Acquire the host exclusive `flock` lock (`flock -x -w 180`) so only one heavy T3 job runs at a time across threads.
+  - Admission floor: `MemAvailable >= 640 MiB` (if `< 1200 MiB`, require `SwapFree >= 512 MiB`).
+  - **Bounded intra-task multiprocessing (3–6 workers):** Inside the single `flock`-held job, independent asset/stream/scenario shards may run concurrently via `ProcessPoolExecutor` up to a memory-gated cap: `max_workers = min(6, max(1, (MemAvailable_MiB - 1536) // 700))` (reserving `1.5 GiB` host headroom and `700 MiB` per worker; degrades cleanly to `1` worker when memory is tight; prefer `3–6` workers when headroom permits).
+  - **Per-worker thread pin:** Keep `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 ARROW_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1` in every worker process to avoid nested thread oversubscription.
+  - For exploratory sweeps, fast vectorized/`float64` screening paired with sampled or finalist exact `Decimal` `lifecycle.py` parity checks is preferred over redundant serial `Decimal` loops.
+  - Record worker count, peak RSS, and `OOM=0` for major runs; stop only on actual OOM or host hang. Never bypass the lock or alter host memory/swap settings.
 - **Critical** (production release/service changes): Exclusive `flock` + `MemAvailable >= 1200 MiB` + explicit Owner approval.
 
 ---
