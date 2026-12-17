@@ -2,19 +2,19 @@
 
 **As of 2026-12-17 (UTC+08).** Sole live task queue. All follow-on Feishu card, V6.11 UI, and Feishu/Hermes advisory tasks are **retired**; legacy `v1.3.0-runtime-f0e8e9e` stays frozen untouched until INFRA-2.0 Android cutover.
 
-## Strategy Research 2.2 (V1.5 Closeout -> S3 / V1.6 / Portfolio)
+## Strategy Research 2.2 · V2.0 (Dual-Horizon + Shared Margin + Feature 2.0 + Meta-ML)
 
-[V1.2 charter](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [S2 work plan](S2_HYBRID_ML_PLAN.md) · [Registry](../RESEARCH_REGISTRY.md)
+[V1.2 charter](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [V2.0 work plan](S2_HYBRID_ML_PLAN.md) · [Registry](../RESEARCH_REGISTRY.md)
 
 | Stage / Track | Status | Next action |
 |---|---|---|
-| P0 (`PATH bcb5be1`, `EXIT 9c864ac`, `H6R2 43ad406`, integrated `7e4ca6d`) | `ACCEPTED_OFFLINE` (closed) | Preserve read-only; `CASH` incumbent |
-| P0.5 · `PKG-R22-V15-RISK-REVALIDATION` (`e7880e6`) | `VERIFIED_CORROBORATED_SAME_FAMILY` (closed) | **`2.5% NAV / 5.0x`** (`V15_RISK_25_LEV_5`) adopted; `cache_25_5x` read-only |
-| P1 · `PKG-R22-V15-CONT` (`77617c1`) | `ACCEPTED_OFFLINE` (closed, Neon opposite-family QA) | **`X4` DROPPED** across ETH/BTC/SOL; `X3` retained as sole adaptive exit |
-| **Closeout · `PKG-R22-V15-JOINT` (`066ba5b`)** | **`ACCEPTED_OFFLINE`** (closed; Codex Astra xHigh on `77617c1`; Neon opposite-family QA: 35/35 tests, Ruff clean, 12/12 out + 17/17 in SHA-256, 10/10 independent L3 recomputations `0.0` diff, 2 advisories `P2-JOINT-01/02`) | Closed. Rule champions cleared screen on all 3 assets (`ETH Q40:X0@12H` / `Q40:X3`, `BTC Q40:X3`, `SOL Q40:X3`); trigger **`Astra Local`** audit & planning for S3 confirmation (including ETH `X3` vs `X0@12H` decision & 2026 synchronized drawdown stress) vs `V1.6` |
-| DEV follow-up · `PKG-R22-V15-SHORT-EXT-72H` | `RUNNING` in T3 (Neon xHigh requested; local starting head `066ba5b`; 2.5% NAV / 5x). ETH/BTC interim outputs present; SOL and final evidence pending at check. | Review the complete three-asset DEV bundle against the accepted JOINT baseline. No S3 entry, promotion or Holdout action inferred. |
-| Next · **S3 Confirmation** | `READY_FOR_DESIGN` (`Astra Local`) | Freeze exact S3 confirmation spec (ETH `Q40:X3` vs `X0@12H`, 16-path + concurrent 2026 drawdown stress, multiplicity accounting, candidate parity) before any Owner-gated Holdout reveal |
-| Next · **`V1.6` Adaptation & `Portfolio`** | `PLANNED` (post-`JOINT` QA) | `V1.6`: 3-architecture model comparison (independent vs pooled vs shared-backbone) + full-lifecycle adaptive parameters (including Hybrid/M2 follow-up); `Portfolio`: cross-asset ranking, dynamic capital allocation, and concurrent drawdown caps |
+| Closed V1.5 + 72H (`066ba5b` -> `3787ea5` -> **`25e8a76`**) | **`ACCEPTED_OFFLINE` / `ACCEPT_WITH_ADVISORIES`** (`V15-JOINT` Neon QA; `SHORT-EXT-72H` Astra Local opposite-family QA; `feat/r22-v20-base @ 25e8a76` fixes `P2-72H-01` `74h10m`, 95/95 tests) | Sleeve A frozen as **`ETH Q40:X3@24H`**, **`BTC Q40:X3_PROT@72H`**, **`SOL Q40:X3@24H`** (`SOL PROT@72H` single shared-account substitution test only). `CASH` remains incumbent. |
+| **Step 1 · `PKG-R22-V20-PORT-BASE`** | **`READY_TO_DISPATCH`** (`AGY Neon` on `25e8a76`) | Run single `10,000 USDT` shared-margin Sleeve A account: **`7.5%` total risk primary** vs **`5.0%` control** (`<= 5.0x` gross leverage), 1x `SOL PROT@72H` substitution, plus P1 1D slow-regime filter (strict 2023-2025 harmlessness gate). |
+| **Step 2 · `PKG-R22-V20-B-PATH`** | **`READY_TO_DISPATCH`** (`AGY Neon` on `25e8a76`, R5 3-6 workers) | Vectorized `3/5/7/10/14D` path screen (net of real funding, `DATA-03` + `DATA-04 1d`) for `B1` (cross-sectional RS: spread vs leg stop + pair composition), `B2` (spot-led active flow), `B3` (crowding: long/short split + carry control), `B4` (trend-efficiency control), plus 2026 downside conditional correlation vs Sleeve A. |
+| Step 3 · `PKG-R22-V20-B-L3` | `PLANNED` (post-`B-PATH`) | Full `lifecycle.py` L3 + shared-margin (`<= 10.0%` A+B total risk) test for `B-PATH` survivors only; enforce 14D/28D block SE `> 1`, `corr(rA, rB | rA<0) <= 0.30`, and `>= +10%` portfolio Ret/DD lift. |
+| Step 4 · `PKG-R22-V20-FE-ABLATION` | `PLANNED` (post-`PORT-BASE`) | One-Block-At-A-Time ablation of 3 orthogonal feature blocks (`F1` Spot-led/absorption, `F2` Crowding/carry, `F3` Relative value/breadth; 7 net-new features) on Sleeve A & passing Sleeve B; kill entire block on failure. |
+| Step 5 · `PKG-R22-V20-META` | `PLANNED` (post-`FE-ABLATION`) | Hybrid Meta-ML strictly on Sleeve A rule setups: 3-asset pooled L2 Logistic (`Y = 1[adv net R > 0]`) learnability pre-gate -> continuous sizing `w in [0.5, 1.25]` with **`mean(w) = 1.0`** anti-pseudo-leverage normalization. |
+| Step 6 · `PKG-R22-V20-STRESS-S3` | `PLANNED` (`Astra Local` audit + `AGY Neon` exec) | 16-path stress + parity on converged system (`A + passing B/Meta` or `A-only` shared portfolio). Sleeve A may enter `L4 Forward Shadow` early; reserve one-shot Sealed Holdout (`>= 2026-05-01 UTC`) reveal for final converged system. |
 
 ## Infrastructure 2.0 (Gate G0 -> Android Terminal Cutover)
 
@@ -30,4 +30,4 @@
 
 ## Execution rules
 
-Use disjoint write sets, align idle T3 worktrees to exact base SHAs before sending prompts, and serialize heavy jobs across threads under the shared exclusive `flock` lock (allowing bounded intra-task multiprocessing of `3–6` workers dynamically capped by `min(6, max(1, (MemAvailable_MiB - 1536) // 700))`, with per-worker single-thread BLAS/OMP: `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`). Default T3 worker: **`AGY Neon`**; use **`Astra`** only for extreme-difficulty tasks or explicit Owner request. See [OPERATING_CONTRACT](../governance/OPERATING_CONTRACT.md).
+Use disjoint write sets, align idle T3 worktrees to exact base SHAs (`25e8a76`) before sending prompts, and serialize heavy jobs across threads under the shared exclusive `flock` lock (allowing bounded intra-task multiprocessing of `3-6` workers dynamically capped by `min(6, max(1, (MemAvailable_MiB - 1536) // 700))`, with per-worker single-thread BLAS/OMP: `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`). Default T3 worker: **`AGY Neon`**; use **`Astra`** only for extreme-difficulty tasks or explicit Owner request. See [OPERATING_CONTRACT](../governance/OPERATING_CONTRACT.md).
