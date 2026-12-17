@@ -27,8 +27,8 @@ class PortfolioRiskSpec:
 
 
 TIERS = {
-    "PORT_AGG_75": PortfolioRiskSpec(D(".025"), D(".075"), D(".125"), D(".075")),
-    "PORT_NET_50": PortfolioRiskSpec(D(".025"), D(".075"), D(".125"), D(".05")),
+    "PORT_AGG_75": PortfolioRiskSpec(D(".025"), D(".075"), D(".10"), D(".075")),
+    "PORT_NET_50": PortfolioRiskSpec(D(".025"), D(".075"), D(".10"), D(".05")),
     "PORT_MOD_175": PortfolioRiskSpec(D(".0175"), D(".0525"), D(".0875"), D(".0525")),
     "PORT_GROSS_50": PortfolioRiskSpec(D(".025"), D(".05"), D(".10"), D(".05")),
 }
