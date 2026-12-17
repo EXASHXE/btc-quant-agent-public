@@ -28,5 +28,5 @@ Gate G0 ([INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md)) directs full
 
 ## Active roles & four hard boundaries
 
-- **Roles:** `Neon WEB Infra` & `Neon WEB Research` (Controllers) · `Astra Local` (`gpt-6.3-astra`, Architect for periodic audits/planning/design) · Local T3 Workers (**`AGY Neon` primary**; **`Astra`** only for extreme-difficulty tasks or explicit Owner request). See [OPERATING_CONTRACT](../governance/OPERATING_CONTRACT.md).
+- **Roles:** `Neon Local` (`AGY gemini-4-neon xhigh`, Primary Local Controller) · `Astra Local` (`gpt-6.3-astra`, Architect for periodic audits/planning/design) · `Neon WEB` (optional Web/mobile Controller) · Local T3 Workers (**`AGY Neon` primary**; **`Astra`** only for extreme-difficulty tasks or explicit Owner request). See [OPERATING_CONTRACT](../governance/OPERATING_CONTRACT.md).
 - **Four hard boundaries (explicit Owner confirmation required):** (1) Sealed Holdout `>= 2026-05-01 UTC` & strategy/Registry promotion; (2) live trading, live providers, and production runtime/service changes (`TRADE_MODE=DISABLED`); (3) private credentials and Layer 2 reads; (4) `git push` / external publication. Local offline R&D is default-allowed under Owner direction.

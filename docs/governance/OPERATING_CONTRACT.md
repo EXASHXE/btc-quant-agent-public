@@ -24,14 +24,14 @@
 
 ## 2. Active role topology & first-principles standard
 
-`Sol WEB` is retired following the Chat/Codex merger. Only three active control/architect roles plus local T3 execution workers remain:
+`Sol WEB` is retired following the Chat/Codex merger. Primary control and architecture run locally in T3 (`Neon Local` + `Astra Local`), with `Neon WEB` retained as an optional Web/mobile companion:
 
 | Role | Identity | Scope & mandate |
 |---|---|---|
 | **Owner** | Project owner | Sets direction, priorities, and approves the four hard boundaries |
-| **Neon WEB Infra** | Gemini 4 Neon WEB | Infrastructure Controller — UI/UX, API/SSE, Terminal, push, runtime, T3 dispatch, routine QA |
-| **Neon WEB Research** | Gemini 4 Neon WEB | Strategy Research Controller — scientific design, causal features, DEV studies, attribution, Codex/Astra QA, T3 dispatch |
-| **Astra Local** | Local Codex `gpt-6.3-astra` | **Architect** — periodic project audits, strategic planning, architectural/scientific design, and opposite-family review of Gemini/AGY major work (replaces `Sol WEB`) |
+| **Neon Local** | Local T3 `AGY` `gemini-4-neon` (`xhigh`) | **Primary Local Controller** — day-to-day Infra & Research execution, doc maintenance, T3 dispatch, and opposite-family QA of Codex/Astra deliverables |
+| **Astra Local** | Local Codex `gpt-6.3-astra` | **Architect** — periodic project audits, strategic planning, architectural/scientific design, and opposite-family review of Gemini/AGY major work |
+| **Neon WEB Infra / Research** | Gemini 4 Neon WEB | Optional Web/mobile Controllers — lightweight brainstorming, review, and remote dispatch |
 | **T3 Local Workers** | Local T3 agents | Execute bounded local code, test, benchmark, and DEV backtest tasks autonomously within scope |
 
 **Mandatory input/output discipline (all roles):**
@@ -47,7 +47,7 @@
 **Worker routing policy:**
 - **Primary T3 worker — AGY Neon (`antigravity / gemini-4-neon`):** Default executor for standard implementation, UI/API, tests, benchmarks, and routine DEV studies. Use one AGY account at a time (`AGY-A` first; switch to `AGY-B` only after `AGY-A` quota exhausts). Use `gemini-4-hydrogen` when fast mechanical checks suffice.
 - **Escalated T3 worker — Astra (`codex / gpt-6.3-astra`):** Reserve strictly for **extremely high-difficulty tasks** (complex mathematical/ML engines, deep root-cause refactors, high-stakes multi-module design/execution) or when **explicitly requested by the Owner**.
-- **Direct WEB execution:** For small bounded edits, integration glue, doc updates, or quick verification scripts, `Neon WEB` executes directly via Desktop Commander without spawning a T3 worker.
+- **Direct Controller execution:** For small bounded edits, integration glue, doc updates, or quick verification scripts, `Neon Local` (preferred) or `Neon WEB` executes directly without spawning a T3 worker.
 - **Thread discipline:** Keep model and reasoning effort fixed per thread. Stagger parallel launches (confirm each run starts before launching the next).
 
 **T3 exact-baseline alignment (for local/unpublished base commits):**
@@ -71,6 +71,6 @@
 ## 4. Proportionate QA & lean deliverables
 
 - **Routine work** (small fixes, integration glue, refactors, doc cleanups): Passing automated tests, parity checks, and clean diffs suffice.
-- **Formal opposite-family QA** (`Neon WEB` reviews `Codex/Astra`; `Astra Local` reviews `Gemini/AGY`): Reserve for **major scientific claims, S3 confirmation candidates, complex new core engines, production cutovers, or explicit Owner request**.
+- **Formal opposite-family QA** (`Neon Local` / `Neon WEB` reviews `Codex/Astra`; `Astra Local` reviews `Gemini/AGY`): Reserve for **major scientific claims, S3 confirmation candidates, complex new core engines, production cutovers, or explicit Owner request**.
 - **Task prompt (substantial T3 work):** State (1) objective & deliverables, (2) verified base SHA/branch/worktree & exact read-only inputs, (3) hard technical contract, (4) disjoint write set & autonomy, (5) verification commands & R5 lock, (6) four hard boundaries & handoff format.
 - **Worker handoff:** Exact commit/parent SHA, changed paths, commands/test counts/exit codes, key metrics, deviations, and limitations. Seal SHA-256 manifests for major empirical bundles only.

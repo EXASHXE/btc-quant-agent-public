@@ -17,9 +17,10 @@
 
 | Role | Runtime / Model | Primary responsibility | Bootstrap |
 |---|---|---|---|
-| **Neon WEB Infra** | Gemini 4 Neon WEB | Infrastructure Controller — UI/UX, API/SSE, Terminal, push, runtime, T3 dispatch | [NEON_WEB](prompts/bootstrap/NEON_WEB.md) |
-| **Neon WEB Research** | Gemini 4 Neon WEB | Strategy Research Controller — hypotheses, DEV studies, attribution, Codex QA, T3 dispatch | [NEON_WEB_RESEARCH](prompts/bootstrap/NEON_WEB_RESEARCH.md) |
-| **Astra Local** | Local Codex `gpt-6.3-astra` | Architect — periodic audits, planning, design, AGY/Gemini QA (replaces retired `Sol WEB`) | [ASTRA_LOCAL](prompts/bootstrap/ASTRA_LOCAL.md) |
+| **Neon Local** | Local T3 `AGY` `gemini-4-neon` (`xhigh`) | Primary Local Controller — Infra & Research orchestration, doc sync, direct local checks, Codex/Astra QA | [NEON_LOCAL](prompts/bootstrap/NEON_LOCAL.md) |
+| **Astra Local** | Local Codex `gpt-6.3-astra` | Architect — periodic audits, planning, design, AGY/Gemini QA | [ASTRA_LOCAL](prompts/bootstrap/ASTRA_LOCAL.md) |
+| **Neon WEB Infra** | Gemini 4 Neon WEB | Optional Web/Mobile Infrastructure Controller — UI/UX, API/SSE, Terminal, remote dispatch | [NEON_WEB](prompts/bootstrap/NEON_WEB.md) |
+| **Neon WEB Research** | Gemini 4 Neon WEB | Optional Web/Mobile Research Controller — hypotheses, attribution, remote dispatch | [NEON_WEB_RESEARCH](prompts/bootstrap/NEON_WEB_RESEARCH.md) |
 | **T3 Worker** | Local T3 (`AGY Neon` primary; `Astra` extreme-difficulty / Owner-explicit) | Bounded local code, tests, benchmarks, and DEV runs | [ENGINEERING_WORKER](prompts/bootstrap/ENGINEERING_WORKER.md) |
 
 ## Lane reading paths
@@ -27,7 +28,7 @@
 | Lane | Read first | Use for |
 |---|---|---|
 | **Infrastructure 2.0** | [INFRA20_CONTRACTS](architecture/INFRA20_CONTRACTS.md) and [PRODUCT_ROADMAP](project/PRODUCT_ROADMAP.md) | Gate G0 API/SSE, Terminal, `ntfy` push, AI Option C-lite, `TRADE-02` simulation, `StrategyPluginV2`, Android cutover |
-| **Research 2.2** | [STRATEGY_RESEARCH_2_2_BLUEPRINT](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md), [S2_HYBRID_ML_PLAN](project/S2_HYBRID_ML_PLAN.md), and [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) | Scientific charter, V1.5/V1.6/S3/Portfolio roadmap, eligibility and trial accounting |
+| **Research 2.2** | [STRATEGY_RESEARCH_2_2_BLUEPRINT](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md), [S2_HYBRID_ML_PLAN](project/S2_HYBRID_ML_PLAN.md), and [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) | Scientific charter, V2.0 dual-horizon/shared-margin/Meta-ML/S3 roadmap, eligibility and trial accounting |
 | **Current runtime** | [SYSTEM_OVERVIEW](architecture/SYSTEM_OVERVIEW.md) | Deployed 4-package Core Base, module inventory, 3-layer API, 9-domain SQLite topology, frozen B2/Hermes fallback |
 
 ## Authority map
@@ -37,7 +38,7 @@
 | Compact snapshot | [CURRENT_CONTEXT](project/CURRENT_CONTEXT.md) | Derived summary; canonical sources override if any conflict |
 | Live tasks | [ACTIVE_QUEUE](project/ACTIVE_QUEUE.md) | Sole live queue; does not grant hard-boundary actions |
 | Verified state & evidence | [PROJECT_STATE](project/PROJECT_STATE.md) | Exact SHAs, QA verdicts, accepted scope, and limitations |
-| Governance, roles & routing | [OPERATING_CONTRACT](governance/OPERATING_CONTRACT.md) | Four hard boundaries, 3-role topology, AGY Neon/Astra routing, R5 lock, proportionate QA |
+| Governance, roles & routing | [OPERATING_CONTRACT](governance/OPERATING_CONTRACT.md) | Four hard boundaries, local-first role topology (`Neon Local` + `Astra Local`), AGY Neon/Astra routing, R5 lock, proportionate QA |
 | Product baseline | [PRODUCT_ROADMAP](project/PRODUCT_ROADMAP.md) | Owner product decisions; no execution/live grant |
 | Research eligibility | [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) | Sole eligibility authority (`configs/research_registry.json`) |
 | Decision history | [DECISION_LOG](project/DECISION_LOG.md) | Append-only audit trail; never rewrite past entries |

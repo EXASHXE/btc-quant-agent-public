@@ -24,12 +24,14 @@ CANONICAL = [
     "docs/governance/OPERATING_CONTRACT.md",
     "docs/architecture/SYSTEM_OVERVIEW.md",
     "docs/architecture/INFRA20_CONTRACTS.md",
+    "docs/prompts/bootstrap/NEON_LOCAL.md",
     "docs/prompts/bootstrap/NEON_WEB.md",
     "docs/prompts/bootstrap/NEON_WEB_RESEARCH.md",
     "docs/prompts/bootstrap/ASTRA_LOCAL.md",
     "docs/prompts/bootstrap/ENGINEERING_WORKER.md",
 ]
 BOOTSTRAPS = [
+    "docs/prompts/bootstrap/NEON_LOCAL.md",
     "docs/prompts/bootstrap/NEON_WEB.md",
     "docs/prompts/bootstrap/NEON_WEB_RESEARCH.md",
     "docs/prompts/bootstrap/ASTRA_LOCAL.md",

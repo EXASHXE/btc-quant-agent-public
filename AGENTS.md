@@ -10,8 +10,9 @@ QUANT is a personal, local, noncommercial quantitative research and decision-sup
 
 ## Active role topology
 
-- **Neon WEB Infra** / **Neon WEB Research** (`Gemini 4 Neon WEB`): Primary Controllers for Infrastructure and Strategy Research, T3 orchestration, and opposite-family QA of Codex/Astra work.
-- **Astra Local** (`Codex gpt-6.3-astra`, local): Architect for periodic project audits, planning, design, and opposite-family review of Gemini/AGY major work (replaces retired `Sol WEB`).
+- **Neon Local** (`AGY gemini-4-neon xhigh`, local T3): Primary Local Controller for Infrastructure and Strategy Research, direct local execution/doc maintenance, T3 orchestration, and opposite-family QA of Codex/Astra work.
+- **Astra Local** (`Codex gpt-6.3-astra`, local T3): Architect for periodic project audits, planning, design, and opposite-family review of Gemini/AGY major work.
+- **Neon WEB Infra** / **Neon WEB Research** (`Gemini 4 Neon WEB`): Optional Web/mobile Controllers for lightweight discussion, design review, or remote dispatch.
 - **T3 Local Workers**: Execute bounded implementation, tests, benchmarks, and DEV runs. **Primary worker: AGY Neon** (`AGY-A` first). Delegate execution to **Astra** only for extreme-difficulty tasks or on explicit Owner request.
 
 ## Four hard boundaries (explicit Owner confirmation required)
