@@ -1,3 +1,5 @@
+> ARCHIVED HISTORICAL DOCUMENT — Consolidated into docs/governance/OPERATING_CONTRACT.md on 2026-12-17. Not current instructions.
+
 # QUANT — Model and Resource Routing
 
 **Status:** Practical R4.3 executor routing, T3 exact-baseline binding, and R5 host memory protection for the 8 GB WSL machine.

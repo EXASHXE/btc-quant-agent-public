@@ -1,3 +1,5 @@
+> ARCHIVED HISTORICAL DOCUMENT — Folded into docs/architecture/SYSTEM_OVERVIEW.md on 2026-12-17. Not current instructions.
+
 # Runtime Data-Domain Consolidation
 
 **Status:** `IMPLEMENTED_AND_DEPLOYED` (`main` & `origin/main` at `f0e8e9e`, installed release `v1.3.0-runtime-f0e8e9e`).  
@@ -32,10 +34,10 @@ Commit `f0e8e9e` (`feat(r5): consolidate 23 runtime SQLite stores into 9 domain 
 
 ## 4. INFRA-2.0 SQLite Concurrency & Domain Admission (`GATE_G0_OWNER_APPROVED`)
 
-Per [INFRA20_CONTRACTS](INFRA20_CONTRACTS.md) (`2026-12-12`), INFRA-2.0 preserves the deployed 9-domain baseline and adds strict single-writer isolation for the new `apps/quant_api` surface without collapsing trust boundaries:
+Per [INFRA20_CONTRACTS](../../../architecture/INFRA20_CONTRACTS.md) (`2026-12-12`), INFRA-2.0 preserves the deployed 9-domain baseline and adds strict single-writer isolation for the new `apps/quant_api` surface without collapsing trust boundaries:
 
 - **Preserve `DELETE` Journal Mode (`B16`):** Existing domains and `trade_store.py` retain `PRAGMA journal_mode=DELETE` and `require_delete_journal` contracts (`quant_transport/sqlite_util.py`). No blanket WAL conversion is permitted across existing domains.
-- **Zero Long-Lived SSE Locks:** `apps/quant_api` reads the 6 core operational/evidence/account domains (`decision`, `market_evidence`, `radar_ops`, `guardian_ticks`, `prospective_scorecard`, `account_context`) strictly via short `open_readonly_sqlite(..., query_only=ON)` snapshots and closes DB handles before streaming SSE frames. The bounded Phase I-1 exception adds read-only Workspace projections as specified in [the INFRA-2.0 contract](INFRA20_CONTRACTS.md#phase-i-1-workspace-compatibility-amendment); it changes neither store ownership nor the deployed domain count.
+- **Zero Long-Lived SSE Locks:** `apps/quant_api` reads the 6 core operational/evidence/account domains (`decision`, `market_evidence`, `radar_ops`, `guardian_ticks`, `prospective_scorecard`, `account_context`) strictly via short `open_readonly_sqlite(..., query_only=ON)` snapshots and closes DB handles before streaming SSE frames. The bounded Phase I-1 exception adds read-only Workspace projections as specified in [the INFRA-2.0 contract](../../../architecture/INFRA20_CONTRACTS.md#phase-i-1-workspace-compatibility-amendment); it changes neither store ownership nor the deployed domain count.
 - **Admitted Isolated INFRA-2.0 Domains:**
   - `terminal/terminal_app.sqlite` *(Phase I-1, app ID `0x51544150` v1)*: Exclusively owned by `apps/quant_api` for device token revocations, notification delivery receipts, AI sessions, extended trade memory, attribution snapshots, and kill-switch/allowlist metadata.
   - `execution/trade_execution.sqlite` *(Phase I-3, `DELETE` journal mode)*: Exclusively owned by `quant-execution-worker` for `TRADE-01`/`TRADE-02` intents, revisions, deadlines, claims, order legs, and reconciliation state; `apps/quant_api` holds read-only visibility only.

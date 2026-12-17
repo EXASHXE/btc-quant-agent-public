@@ -7,8 +7,7 @@ This archive contains superseded project documents, role definitions, prompts, r
 - Compact startup status: `docs/project/CURRENT_CONTEXT.md`
 - Detailed current status: `docs/project/PROJECT_STATE.md`
 - Current queue: `docs/project/ACTIVE_QUEUE.md`
-- Authority and safety boundaries: `docs/governance/AUTHORITY_AND_BOUNDARIES.md`
-- Role and output contract: `docs/governance/ROLE_AND_DELIVERABLE_CONTRACT.md`
+- Operating contract (boundaries, roles, routing & QA): `docs/governance/OPERATING_CONTRACT.md`
 - Canonical navigation: `docs/INDEX.md`
 
 The exact pre-V2 active documentation surface, including the two uncommitted 2026-12-08 governance updates, is preserved in `pre-v2-snapshot-20261208/` with a SHA-256 manifest. This snapshot is a rollback/reference copy, not current instructions.
@@ -54,3 +53,7 @@ Only retired-target hyperlinks in derived legacy editions were redirected to the
 ## Research 2.2 transition & stale-context cleanup — 2026-12-14
 
 Superseded `STRATEGY_RESEARCH_2_1_BLUEPRINT.md` was archived with the standard banner under `docs/archive/legacy/project/STRATEGY_RESEARCH_2_1_BLUEPRINT.md`. The full pre-cleanup active documentation snapshot (including historical pre-R5 `PROJECT_STATE.md` and dated RC3–v1.5 `MODULE_CATALOG.md` overlays) remains preserved verbatim in immutable Git history at commit `67eb5606a67cd0aba0d0de5b24e0bc297eb5ec46`. Sealed Astra Research 2.2 V1.0 (`46cd9221...`) and V1.1 (`ccebd101...`) originals stay in private evidence; `docs/project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md` is the sanitized English controlling baseline.
+
+## V2.1 role consolidation, docs slimming & Feishu retirement — 2026-12-17
+
+Retired `SOL_WEB.md`, `SOL_WEB_RESEARCH.md`, `docs/prompts/tasks/active/README.md`, the three split governance files (`AUTHORITY_AND_BOUNDARIES.md`, `ROLE_AND_DELIVERABLE_CONTRACT.md`, `MODEL_AND_RESOURCE_ROUTING.md`), `MODULE_CATALOG.md`, `RUNTIME_DATA_CONSOLIDATION.md`, `HERMES_INTEGRATION.md`, `TRADE_EXECUTION_CONTRACT.md`, and `STRATEGY_RUNTIME_AND_RESEARCH.md` under `docs/archive/legacy/` with rebased links. Consolidated active governance into `docs/governance/OPERATING_CONTRACT.md`, added `docs/prompts/bootstrap/ASTRA_LOCAL.md`, folded runtime/module/research boundaries into `docs/architecture/SYSTEM_OVERVIEW.md`, and removed all follow-on Feishu card workstreams. Full pre-slimming snapshot remains preserved in Git history at `021016c`.

@@ -53,7 +53,7 @@ The following sources govern this blueprint.
 | [Final Research 2.0 Charter](https://github.com/EXASHXE/btc-quant-agent-public/blob/f5f79dfd984e88fb3035360c9da31e4480639e02/docs/project/STRATEGY_RESEARCH_2_0_CHARTER.md) | `DIRECTLY_INSPECTED` — controlling methodology and locked invariants |
 | [Current context](../../../project/CURRENT_CONTEXT.md) and [active queue](../../../project/ACTIVE_QUEUE.md) | `DIRECTLY_INSPECTED` — current work admission and accepted baseline |
 | [Research Registry](../../../RESEARCH_REGISTRY.md) | `DIRECTLY_INSPECTED` — qualification policy and historical disposition |
-| [Authority](../../../governance/AUTHORITY_AND_BOUNDARIES.md), [deliverables](../../../governance/ROLE_AND_DELIVERABLE_CONTRACT.md), [resource routing](../../../governance/MODEL_AND_RESOURCE_ROUTING.md) | `DIRECTLY_INSPECTED` — governance and execution boundaries |
+| [Authority](../governance/AUTHORITY_AND_BOUNDARIES.md), [deliverables](../governance/ROLE_AND_DELIVERABLE_CONTRACT.md), [resource routing](../governance/MODEL_AND_RESOURCE_ROUTING.md) | `DIRECTLY_INSPECTED` — governance and execution boundaries |
 | Research source `ceb4b9d9575dc10c148e7f30df9b2b743119cfc8` | `DIRECTLY_INSPECTED` — targeted Git-object inspection and existing worktree identity |
 | Production source `f0e8e9e7138473aa1561b81641f090ffe613e560` | `DIRECTLY_INSPECTED` — production contracts, warmup configuration and transport limitations |
 | P-01 report (`evidence:PKG-R20-PRE0-BLIND-AUDIT/P01_BLIND_FEATURE_AUDIT_REPORT.md`) | Report inspected, 2/2 artifact checksums verified. Empirical audit results inherited from Neon |

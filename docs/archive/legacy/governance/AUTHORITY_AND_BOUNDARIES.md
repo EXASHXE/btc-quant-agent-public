@@ -1,3 +1,5 @@
+> ARCHIVED HISTORICAL DOCUMENT — Consolidated into docs/governance/OPERATING_CONTRACT.md on 2026-12-17. Not current instructions.
+
 # QUANT — Authority and Boundaries
 
 **Status:** Lean permission and safety contract. QUANT is a personal, local, noncommercial project. Governance enforces **four hard boundaries** and **defaults to allowing local offline R&D** under Owner conversation direction.

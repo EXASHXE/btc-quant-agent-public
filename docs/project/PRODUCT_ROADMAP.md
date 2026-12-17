@@ -1,48 +1,28 @@
-# QUANT — Owner Product Roadmap V2.1 (Current)
+# QUANT — Product Roadmap V2.2
 
-**Effective baseline:** Owner decisions through 2026-12-12 (UTC+08), including Gate G0 approval of INFRA-2.0 ([INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md)). This document governs product design and priority, not task dispatch or live-operation permission. PROJECT_STATE and ACTIVE_QUEUE govern observed status and current work.
+**Effective · 2026-12-17 (UTC+08).** Product baseline and priorities under Gate G0 ([INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md)) and Strategy Research 2.2 ([STRATEGY_RESEARCH_2_2_BLUEPRINT](STRATEGY_RESEARCH_2_2_BLUEPRINT.md)). Does not authorize live trading, deployment, or Holdout access; live work status lives in [ACTIVE_QUEUE](ACTIVE_QUEUE.md).
 
-## 1. Owner product decisions
+## 1. Product direction
 
-- **Fixed-R risk:** 2% default per trade, configurable 2–4%, hard ceiling 4%; aggregate portfolio risk 6% default, configurable 6–10%, hard ceiling 10%. These are risk budgets, not notional, margin, or leverage. Use account equity, protective-stop distance, fees, and correlation-aware portfolio checks. If required inputs are missing, return SIZING_UNAVAILABLE. No order execution is implied.
-- **Deterministic fallback:** An ordinarily admitted deterministic opportunity must not be lost because an LLM times out, fails, returns unusable output, or exhausts budget. Send deterministic Card A with LLM_UNAVAILABLE / DETERMINISTIC_FALLBACK. Critical position/risk alarms bypass the model. This does not bypass deterministic eligibility, freshness, authorized delivery, deduplication, or revocation. WATCH and NO_SETUP cannot be promoted to EXECUTABLE by a model.
-- **Model disclosure:** Authorized models may receive relevant non-private market information and sanitized account risk summaries, positions, open orders, and trade journals. Never disclose API keys, secrets, HMAC signatures, tokens, raw UID/email, or private identifiers. Redact at boundaries, including errors/logs. This product decision does not grant live provider activation, credential reads, or expanded account permissions.
-- **Portfolio and persistence:** Portfolio aggregates include all nonzero positions, including off-universe symbols. Protective-order reads include ordinary and conditional/Algo open orders. Durable watchlist state is independent of Event Bus TTL. Exchange observations, manual journal, and prospective scorecard remain distinct sources joined by stable IDs; do not merge their semantics or force one physical database.
+QUANT is a personal, local, noncommercial quantitative research and decision-support platform transitioning to **INFRA-2.0** (mobile-first Web -> native Capacitor Android terminal + loopback API/SSE + `ntfy` OS push + pluggable AI Option C-lite + simulation-first `TRADE-02`) paired with an eventually autonomous Research 2.2 strategy pipeline.
 
-## 2. Product baseline
+- **Feishu/Hermes retired from forward scope:** No further Feishu card, V6.11 UI, or Feishu/Hermes advisory development. Legacy `packages/quant_agent_bridge` stays frozen untouched as fallback during INFRA-2.0 bring-up and is archived read-only (`archive/infra-1.0-feishu-final`) upon Owner-approved Android cutover.
+- **Universe & timeframes:** Default `BTCUSDT`, `ETHUSDT`, `SOLUSDT`; `HYPEUSDT` and `LINKUSDT` opt-in. Reference stack: 1D / 4H / 1H / 15m / 5m.
 
-- Personal local Feishu decision-support workflow with deterministic cards and human-origin interaction; not an autonomous trading bot.
-- Production Core Base: quant_runtime, quant_transport, quant_core, quant_agent_bridge. Offline quant_research lives only on research/foundation against the Base ABI.
-- Default universe BTCUSDT, ETHUSDT, SOLUSDT; HYPEUSDT and LINKUSDT opt-in.
-- Timeframe stack: 1D background, 4H regime, 1H setup, 15m trigger, 5m/quote actionability.
-- Frozen B2 remains the deterministic engineering/decision baseline. S9 remains SHADOW_ONLY / DEFAULT_OFF. A research candidate cannot silently replace B2 or become production eligible.
+## 2. Core product decisions
 
-## 3. Current product priorities
+- **Fixed-R risk (manual/runtime):** 2% default per trade (configurable 2-4%, hard ceiling 4%); 6% aggregate portfolio risk (configurable 6-10%, hard ceiling 10%). Compute from account equity, protective stop distance, fees, and correlation checks; fail closed (`SIZING_UNAVAILABLE`) when inputs are missing. Automation defaults in `TRADE-02` remain separately bounded (`0.5%` Fixed-R simulation default).
+- **Deterministic authority & fallback:** Deterministic `quant_core` owns market state, eligibility, and protective alarms. Model timeouts/failures never drop an eligible deterministic opportunity or critical Guardian alert, and a model never promotes `WATCH` / `NO_SETUP` to `EXECUTABLE`.
+- **Privacy & persistence:** Authorized AI tools may inspect non-private market context and sanitized account/order/journal summaries, never API keys, secrets, tokens, or raw identifiers. Portfolio aggregates include all nonzero positions (including off-universe symbols); ordinary and Algo protective orders are both tracked; exchange observations, manual journal, and prospective scorecard stay distinct sources joined by stable IDs.
+- **Terminal visual direction:** Retain the A+C finance aesthetic with refined **Daybreak** (warm parchment/jade/gold light theme) and **Ouroboros** (muted dark jade theme), high contrast, non-color-dependent gain/loss cues, equalized desktop metric panels, and >= 44 px mobile touch targets.
 
-1. **V6.11 deterministic UI accepted live:** preserve frozen e7df491 and the Owner-approved production scope at c84ca11. The Owner directed separate Radar performance and AI Advisory V3 work after the production card check; track routine delivery and exact-head engineering QA separately.
-2. **V6.11 UI + AI integration:** preserve deterministic UI and fallback while qualifying the merged integration on Hermes. Manual Advisory V3 remains available within its existing scope; background automatic advisory and production original-card PATCH remain off. OPS-01 requires verified production original-card delivery. Qualify the Hermes version upgrade separately from QUANT plugin deployment.
-3. Mobile terminal: concise KPI-first overview, five-symbol selector, market/inspection/opportunity/risk navigation, real price history and progressive disclosure. Avoid reopening frozen design absent concrete issue or Owner request.
-4. Continue Hybrid ML as principal research-development lane on the delivered data foundation. No production promotion implied.
-5. **Runtime portability:** standardize paths and data contracts for repeatable install/update without moving current state now. Advance this in parallel with Hybrid ML; prioritize the minimal compatible slice, preserve history and isolation, and defer a broad migration.
+## 3. Priority tracks
 
-## 4. Research and strategy direction
+1. **Strategy Research 2.2 (`V15-JOINT` QA -> `S3` Confirmation / `V1.6` Adaptation -> `Portfolio`):** Qualify asset-specific policies (`BTC/ETH/SOL`) under realistic `2.5% NAV / 5.0x` execution, address synchronized multi-asset drawdowns, and gate runtime eligibility strictly via `RESEARCH_REGISTRY` and additive `StrategyPluginV2` only when a confirmed consumer exists.
+2. **INFRA-2.0 Core Surface (`WP-1` + `WP-2`):** Complete offline QA and integration of `apps/quant_api` (REST/SSE/`ntfy` push) with `apps/terminal` (real-account coverage + Daybreak/Ouroboros tokens).
+3. **INFRA-2.0 Intelligence, Simulation & Cutover (`WP-3`..`WP-6`):** Deliver Option C-lite 6-tool AI workbench (`WP-3`), simulation-only `TRADE-02` execution worker with mandatory `B09`/`B10`/`B12` safety fixes (`WP-4`), demand-driven `StrategyPluginV2` (`WP-5`), and Capacitor Android APK + legacy bridge archival (`WP-6`).
 
-Use the [Research 2.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md). V1.2 prioritizes choosing an economically useful plan for each opportunity, including whether to trade. Reuse S1 offline capabilities, measure decision and account gains in S2, and independently confirm promising candidates in S3. RESEARCH_REGISTRY and machine-readable eligibility govern qualification. No trial, data acquisition, shadow, Holdout, trade or deployment authorization follows from this roadmap.
+## 4. Operating boundaries
 
-## 5. Product and operating boundaries
-
-- PUBLIC_MARKET is bounded to exact approved public routes and budgets.
-- PRIVATE_USER_DATA is read-only, sanitized, and default-locked without its exact Owner grant.
-- TRADE remains disabled: no trade API key, order route, autonomous order placement, or live trading authority. Offline `TRADE-02` simulation-only timeout automation design is approved under Gate G0 (`TRADE_MODE=DISABLED` release default); live activation and real-account calibration remain separate explicit Owner decisions.
-- Holdout remains locked; F2-B is closed; no further empirical trial or registry promotion without a separate exact Owner authorization.
-- Offline implementation acceptance, model design, deterministic delivery, live provider behavior, mobile rendering, economic qualification, deployment, and trade activation are separate states.
-- **INFRA-2.0 Client & Architecture Transition (`GATE_G0_OWNER_APPROVED`):** Evolve from the legacy Feishu/Hermes bridge to a **3-package pure-stdlib Core Base** (`quant_runtime`, `quant_transport`, `quant_core`) paired with clean-slate `apps/quant_api` (private-network loopback REST/SSE gateway, OS push via self-hosted `ntfy`, pluggable AI Option C-lite, dedicated simulation execution worker) and `apps/terminal` (mobile-first Web -> **Capacitor Android** native APK), per [INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md). Legacy `packages/quant_agent_bridge/` remains frozen during transition and is retired/archived read-only (`archive/infra-1.0-feishu-final`) only after Owner-verified Android `ntfy` device qualification. No WeChat or permanent Feishu fallback is retained after cutover.
-- Second venue, richer macro intelligence, H4 promotion, and Stage 3 remain deferred until current product and scientific gates justify them.
-
-During transition, continue the existing Feishu/Hermes workflow until Android delivery and fallback/rollback are verified on the target device and the Owner approves cutover. Keep the same deterministic opportunity semantics in both surfaces. Infrastructure 2.0 owns transport, presentation and runtime compatibility; [Research 2.2](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) owns offline evidence and strategy qualification. Integration uses the additive StrategyPluginV2 boundary (deferred until a confirmed candidate requires it); no automatic promotion or live execution.
-
-**Terminal visual direction:** Keep A+C: a premium finance framework with familiar exchange components and full dark/light themes. The Owner prefers refining Daybreak (warm parchment, ivory, jade interaction and restrained gold) and Ouroboros (muted dark jade). Prioritize contrast and layered glass without obscuring data. Keep the daily realized P&L calendar and adjacent desktop metric panels equal in height while preserving comfortable mobile touch targets. Gain/loss cues must remain distinct and readable without color alone. This is a UI Lab direction, not a release decision.
-
-## 6. Execution and change control
-
-This roadmap does not dispatch work. Use ACTIVE_QUEUE for next tasks, ROLE_AND_DELIVERABLE_CONTRACT for task and QA requirements, AUTHORITY_AND_BOUNDARIES for permissions, MODEL_AND_RESOURCE_ROUTING for executor/resource selection, and the relevant architecture contract for implementation. Preserve accepted evidence and avoid re-auditing unchanged scope.
+- Layer 1 public market GETs stay route-allowlisted; Layer 2 private GETs stay default-locked; Layer 3 `TRADE_MODE=DISABLED` (`SIMULATION` testing only until explicit live arming).
+- Frozen B2 remains the deterministic baseline (`S9=DEFAULT_OFF`); Holdout `>= 2026-05-01 UTC` stays locked; second venue and live autonomy remain deferred until product and scientific gates justify them.

@@ -1,3 +1,5 @@
+> ARCHIVED HISTORICAL DOCUMENT — Superseded by INFRA-2.0 Gate G0; frozen Hermes/Feishu fallback summary kept in docs/architecture/SYSTEM_OVERVIEW.md (archived 2026-12-17). Not current instructions.
+
 # QUANT v1.0 — Native Hermes Integration
 
 This document describes how QUANT integrates with the native Hermes Agent Loop. Current runtime and acceptance status is owned by docs/project/PROJECT_STATE.md.
@@ -95,7 +97,7 @@ Use PROJECT_STATE and AUTHORITY_AND_BOUNDARIES for the current permission state 
 
 ## 8. Daily-Use MVP interface (II-B2 accepted offline)
 
-Persist Opportunity Watchlist by episode_id independently of Event Bus TTL. Authenticated details/track/skip/intended action/manual journal and natural-language queries must be idempotent and preserve provenance. Intended action is not an actual fill. Retrieve bounded personal trade memory on demand without automatic config changes. See [PRODUCT_ROADMAP](../project/PRODUCT_ROADMAP.md).
+Persist Opportunity Watchlist by episode_id independently of Event Bus TTL. Authenticated details/track/skip/intended action/manual journal and natural-language queries must be idempotent and preserve provenance. Intended action is not an actual fill. Retrieve bounded personal trade memory on demand without automatic config changes. See [PRODUCT_ROADMAP](../../../project/PRODUCT_ROADMAP.md).
 
 ## 9. Wave II-B delivered interfaces
 
@@ -105,7 +107,7 @@ B1 EventAdvisoryV2 adds structured numeric binding, adaptive routing and fixture
 
 P1-B at 766489c recorded a native Hermes FAST invocation, two genuine outbound Feishu acknowledgements and isolated handler drills on synthetic opportunity input. It did not prove a genuine naturally admitted opportunity or an external inbound user callback. P0 adds typed evidence, liquidity false-positive correction, token metering with UNKNOWN telemetry, signed card-bound callbacks and text commands through a shared handler, and durable AMBIGUOUS send handling. P1 adds recipient-bound private projections. Both are integrated offline at 69bd108.
 
-G2 at `d90b7810` is accepted offline and integrated into `feat/v1.2-consolidated`. It provides one native Hermes V2 adapter, signed Feishu gateway callback and text ingress, and independent deterministic Guardian cadence. Delivery distinguishes NOT_SENT, READY, AMBIGUOUS and SENT. Only acknowledged delivery can be SENT. The legacy V1/Stage8 readers and bounded rollback remain part of the release contract. The three-symbol default uses 39 nominal GETs and the opt-in five-symbol preset uses 63. New services and timers, Layer 2, Proactive AI, and S9 default off. Provider use, Feishu delivery, recurrence and service changes require applicable Owner grants. G3 requires authorized human round trips and recurring evidence. [Project State](../project/PROJECT_STATE.md)
+G2 at `d90b7810` is accepted offline and integrated into `feat/v1.2-consolidated`. It provides one native Hermes V2 adapter, signed Feishu gateway callback and text ingress, and independent deterministic Guardian cadence. Delivery distinguishes NOT_SENT, READY, AMBIGUOUS and SENT. Only acknowledged delivery can be SENT. The legacy V1/Stage8 readers and bounded rollback remain part of the release contract. The three-symbol default uses 39 nominal GETs and the opt-in five-symbol preset uses 63. New services and timers, Layer 2, Proactive AI, and S9 default off. Provider use, Feishu delivery, recurrence and service changes require applicable Owner grants. G3 requires authorized human round trips and recurring evidence. [Project State](../../../project/PROJECT_STATE.md)
 
 ## v1.2 installed and v1.3 advisory overlay
 

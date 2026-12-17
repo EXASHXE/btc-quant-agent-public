@@ -139,12 +139,12 @@ The original G0 pin is preserved in Git history. The later Owner-approved `PKG-I
 
 ## 8. Consolidated 7-Package Roadmap (`WP-0..WP-6`)
 
-| Package ID | Phase | Primary Scope | R4.3 Route / QA |
+| Package ID | Phase | Primary Scope | Worker Route / Independent QA |
 |---|---|---|---|
-| `PKG-INFRA20-G0-GOVERNANCE` | Gate G0 | Governance doc deltas + `INFRA20_CONTRACTS.md` | Neon WEB / Owner Approval |
-| `PKG-INFRA20-P1-API-PUSH` | Phase I-1 | Clean-slate `apps/quant_api` read-only API/SSE + `POST /v1/trade/preview` + `ntfy` Push | Codex / Neon QA |
-| `PKG-INFRA20-P1-TERMINAL` | Phase I-1 | Clean-slate `apps/terminal` mobile-first Web UI + Capacitor platform adapters | AGY-B / Sol QA |
-| `PKG-INFRA20-P2-AGENT-AI` | Phase I-2 | Option C-lite AI tools, 3-tier memory, bounded loop, optional MCP + AI/Attribution UI | AGY-A / Sol QA |
-| `PKG-INFRA20-P3-TRADE02` | Phase I-3 | `B09`/`B10`/`B12` fixes, `quant-execution-worker`, `FixtureExchange` faults + Sim UI | Codex / Neon QA |
-| `PKG-INFRA20-P3-STRATEGY-ABI` | Phase I-3 | Additive `StrategyPluginV2` ABI, `L4 Shadow`, demand-driven feature parity | AGY-A / Sol QA |
-| `PKG-INFRA20-P4-ANDROID-CUTOVER` | Phase I-4 | Capacitor Android APK, ops/backup rehearsal, Feishu-free workers + legacy Bridge archival | AGY-B / Sol QA |
+| `PKG-INFRA20-G0-GOVERNANCE` | Gate G0 | Governance doc deltas + `INFRA20_CONTRACTS.md` | `Neon WEB` / Owner Approval |
+| `PKG-INFRA20-P1-API-PUSH` | Phase I-1 | Clean-slate `apps/quant_api` read-only API/SSE + `POST /v1/trade/preview` + `ntfy` Push | `AGY Neon` (primary) / `Astra Local` QA |
+| `PKG-INFRA20-P1-TERMINAL` | Phase I-1 | Clean-slate `apps/terminal` mobile-first Web UI + Capacitor platform adapters | `AGY Neon` (primary) / `Astra Local` QA |
+| `PKG-INFRA20-P2-AGENT-AI` | Phase I-2 | Option C-lite AI tools, 3-tier memory, bounded loop, optional MCP + AI/Attribution UI | `AGY Neon` (primary) / `Astra Local` QA |
+| `PKG-INFRA20-P3-TRADE02` | Phase I-3 | `B09`/`B10`/`B12` fixes, `quant-execution-worker`, `FixtureExchange` faults + Sim UI | `Astra` (high-difficulty) / `Neon WEB` QA |
+| `PKG-INFRA20-P3-STRATEGY-ABI` | Phase I-3 | Additive `StrategyPluginV2` ABI, `L4 Shadow`, demand-driven feature parity | `AGY Neon` (primary) / `Astra Local` QA |
+| `PKG-INFRA20-P4-ANDROID-CUTOVER` | Phase I-4 | Capacitor Android APK, ops/backup rehearsal, Feishu-free workers + legacy Bridge archival | `AGY Neon` (primary) / `Astra Local` QA |

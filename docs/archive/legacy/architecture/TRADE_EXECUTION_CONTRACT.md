@@ -1,3 +1,5 @@
+> ARCHIVED HISTORICAL DOCUMENT — Superseded by docs/architecture/INFRA20_CONTRACTS.md §7 (archived 2026-12-17). Not current instructions.
+
 # QUANT v1.4 — Owner-Confirmed Trade Execution Contract (`TRADE-01`)
 
 **Contract ID:** `ARCH-TRADE01-OWNER-CONFIRMED-EXECUTION-V1`  
@@ -130,7 +132,7 @@ P1-B e0ed3b05 integrated and independently accepted offline; installed manifest 
 
 ## 8. INFRA-2.0 `TRADE-02` Extension — Controlled Timeout-Auto Execution (`PROPOSED_SIMULATION_ONLY / LIVE_DISABLED`)
 
-Approved at Gate G0 (`2026-12-12`, [INFRA20_CONTRACTS](INFRA20_CONTRACTS.md)) for **offline / `SIMULATION` engineering only** under `apps/quant_api/src/quant_api/execution/` and `quant_core/automation_policy.py` (preserving pure-stdlib `quant_core` and `quant_transport` while decoupling from legacy Feishu cards). Release default remains `TRADE_MODE=DISABLED`.
+Approved at Gate G0 (`2026-12-12`, [INFRA20_CONTRACTS](../../../architecture/INFRA20_CONTRACTS.md)) for **offline / `SIMULATION` engineering only** under `apps/quant_api/src/quant_api/execution/` and `quant_core/automation_policy.py` (preserving pure-stdlib `quant_core` and `quant_transport` while decoupling from legacy Feishu cards). Release default remains `TRADE_MODE=DISABLED`.
 
 1. **Mandatory `TRADE-01` Safety Fixes (`B09`, `B10`, `B12`):**
    - `B09` (Partial-Fill Cancel/Expire Protection): Derive residual exposure from cumulative confirmed `executed_qty > 0` regardless of terminal `CANCELED` or `EXPIRED` entry status before deciding protection submission/reconciliation.

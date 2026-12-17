@@ -1,3 +1,5 @@
+> ARCHIVED HISTORICAL DOCUMENT — Consolidated into docs/governance/OPERATING_CONTRACT.md on 2026-12-17. Not current instructions.
+
 # QUANT — Role and Deliverable Contract
 
 **Status:** Lean collaboration, QA, tasking, and output contract. Maximize useful outcomes, scientific validity, and delivery speed; eliminate defensive ceremony.

@@ -1,10 +1,12 @@
+> ARCHIVED HISTORICAL DOCUMENT — Folded into docs/architecture/SYSTEM_OVERVIEW.md and docs/RESEARCH_REGISTRY.md on 2026-12-17. Not current instructions.
+
 # QUANT v1.0 — Strategy Runtime and Quantitative Research
 
 This document describes strategy and research architecture. Current qualification and activation status is owned by PROJECT_STATE.md and RESEARCH_REGISTRY.md.
 
 ## Research 2.2 and INFRA-2.0 handoff
 
-The [Research 2.2 blueprint](../project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) governs prospective lifecycle discovery, exposed DEV and separate independent confirmation. The [Infra 2.0 contract](INFRA20_CONTRACTS.md#72-strategypluginv2-additive-abi-wp-5-b15) retains the approved additive StrategyPluginV2 inference seam. Evolve the lifecycle interface only when a real candidate needs it; do not make the full ABI or gateway a research prerequisite. Research supplies candidate identity, pins, feature availability, decision and execution requirements and scoped evidence. Infrastructure owns candidate-specific parity and isolated shadow; neither can authorize promotion alone. Frozen B2 remains intact.
+The [Research 2.2 blueprint](../../../project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) governs prospective lifecycle discovery, exposed DEV and separate independent confirmation. The [Infra 2.0 contract](../../../architecture/INFRA20_CONTRACTS.md#72-strategypluginv2-additive-abi-wp-5-b15) retains the approved additive StrategyPluginV2 inference seam. Evolve the lifecycle interface only when a real candidate needs it; do not make the full ABI or gateway a research prerequisite. Research supplies candidate identity, pins, feature availability, decision and execution requirements and scoped evidence. Infrastructure owns candidate-specific parity and isolated shadow; neither can authorize promotion alone. Frozen B2 remains intact.
 
 ## 1. Strategy runtime
 

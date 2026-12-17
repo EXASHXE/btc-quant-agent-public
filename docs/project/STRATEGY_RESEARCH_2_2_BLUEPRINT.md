@@ -49,7 +49,7 @@ S1-A and S1-B were integrated locally at `254da442` over `4a9de232`. Reuse the f
 
 **Accept per claim** as usable, usable under named scenarios, or unsupported with the smallest useful next probe. A supported 5m study can proceed while quote history remains unresolved. S1-B generates no trade outcomes or policy selections.
 
-**Working practice.** Under the [four hard boundaries](../../AGENTS.md), Owner direction suffices for exposed local DEV. Use focused checks and the offline QA runner for affected tests. Keep one heavy group under the shared lock per [R5](../governance/MODEL_AND_RESOURCE_ROUTING.md). Reserve formal opposite-family scientific QA for supported candidates before confirmation. Preserve the original scope of historical attempts.
+**Working practice.** Under the [four hard boundaries](../../AGENTS.md), Owner direction suffices for exposed local DEV. Use focused checks and the offline QA runner for affected tests. Keep one heavy group under the shared lock per [OPERATING_CONTRACT](../governance/OPERATING_CONTRACT.md). Reserve formal opposite-family scientific QA for supported candidates before confirmation. Preserve the original scope of historical attempts.
 
 ## 3. Resolve ambiguity without building a state tree
 
