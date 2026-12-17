@@ -1,6 +1,6 @@
 # QUANT Documentation Index — V2.1
 
-**Purpose:** Single authoritative source per topic; strict minimal-context loading. Reconciled checkpoint: 2026-12-17 (UTC+08).
+**Purpose:** Single authoritative source per topic; strict minimal-context loading. Reconciled checkpoint: 2026-12-18 (UTC+08).
 
 ## Startup path (load only what the task needs)
 
@@ -28,7 +28,7 @@
 | Lane | Read first | Use for |
 |---|---|---|
 | **Infrastructure 2.0** | [INFRA20_CONTRACTS](architecture/INFRA20_CONTRACTS.md) and [PRODUCT_ROADMAP](project/PRODUCT_ROADMAP.md) | Gate G0 API/SSE, Terminal, `ntfy` push, AI Option C-lite, `TRADE-02` simulation, `StrategyPluginV2`, Android cutover |
-| **Research 2.2** | [STRATEGY_RESEARCH_2_2_BLUEPRINT](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md), [S2_HYBRID_ML_PLAN](project/S2_HYBRID_ML_PLAN.md), and [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) | Scientific charter, V2.0 dual-horizon/shared-margin/Meta-ML/S3 roadmap, eligibility and trial accounting |
+| **Research 2.2** | [STRATEGY_RESEARCH_2_2_BLUEPRINT](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md), [S2_HYBRID_ML_PLAN](project/S2_HYBRID_ML_PLAN.md), and [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) | Scientific charter, V2.1 dual-track parallel R&D + execution/shadow lab roadmap, eligibility and trial accounting |
 | **Current runtime** | [SYSTEM_OVERVIEW](architecture/SYSTEM_OVERVIEW.md) | Deployed 4-package Core Base, module inventory, 3-layer API, 9-domain SQLite topology, frozen B2/Hermes fallback |
 
 ## Authority map

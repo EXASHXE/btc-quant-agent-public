@@ -2,19 +2,21 @@
 
 **As of 2026-12-18 (UTC+08).** Sole live task queue. All follow-on Feishu card, V6.11 UI, and Feishu/Hermes advisory tasks are **retired**; legacy `v1.3.0-runtime-f0e8e9e` stays frozen untouched until INFRA-2.0 Android cutover.
 
-## Strategy Research 2.2 · V2.0 (Dual-Horizon + Shared Margin + Feature 2.0 + Meta-ML)
+## Strategy Research 2.2 · V2.1 (Dual-Track Parallel R&D + Execution & Shadow Lab)
 
-[V1.2 charter](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [V2.0 work plan](S2_HYBRID_ML_PLAN.md) · [Registry](../RESEARCH_REGISTRY.md)
+[V1.2 charter](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) · [V2.1 work plan](S2_HYBRID_ML_PLAN.md) · [Registry](../RESEARCH_REGISTRY.md)
 
 | Stage / Track | Status | Next action |
 |---|---|---|
-| Closed V1.5 + 72H (`066ba5b` -> `3787ea5` -> **`25e8a76`**) | **`ACCEPTED_OFFLINE` / `ACCEPT_WITH_ADVISORIES`** (`V15-JOINT` Neon QA; `SHORT-EXT-72H` Astra Local opposite-family QA; `feat/r22-v20-base @ 25e8a76` fixes `P2-72H-01` `74h10m`, 95/95 tests) | Sleeve A frozen as **`ETH Q40:X3@24H`**, **`BTC Q40:X3_PROT@72H`**, **`SOL Q40:X3@24H`** (`SOL PROT@72H` single shared-account substitution test only). `CASH` remains incumbent. |
-| **Step 1 · `PKG-R22-V20-PORT-BASE`** | `ACCEPT_WITH_ADVISORIES` (`0bc03dc`; Neon Local opposite-family QA: 77/77 tests, 10/10 hashes). | P1 slow-regime filter failed all tiers. Fix the 12.5% AGG/NET combined-risk configuration to the 10% contract before any A+B reuse; the A-only replay did not use that limit. No tier ratified. |
-| **Step 2 · `PKG-R22-V20-B-PATH`** | Astra Local opposite-family `HOLD` for engine `123934f` (`P0-BPATH-01`); F1–F3 cache separately `ACCEPT_WITH_ADVISORIES`. | Before any engine reuse, correct funding mark selection and verify the repair independently. The cache verdict does not certify upstream causality. |
-| Step 3 · `PKG-R22-V20-B-L3` | `SKIP_V20_B_L3` upheld independently; no run verified. | Preserve the negative screen: 0/50 unique candidates passed the corrected dual-cost comparator gate. This does not rule out other medium-horizon mechanisms. |
-| Step 4 · `PKG-R22-V20-FE-ABLATION` | `PLANNED` (post-`PORT-BASE`) | One-Block-At-A-Time ablation of 3 orthogonal feature blocks (`F1` Spot-led/absorption, `F2` Crowding/carry, `F3` Relative value/breadth; 7 net-new features) on Sleeve A & passing Sleeve B; kill entire block on failure. |
-| Step 5 · `PKG-R22-V20-META` | `PLANNED` (post-`FE-ABLATION`) | Hybrid Meta-ML strictly on Sleeve A rule setups: 3-asset pooled L2 Logistic (`Y = 1[adv net R > 0]`) learnability pre-gate -> continuous sizing `w in [0.5, 1.25]` with **`mean(w) = 1.0`** anti-pseudo-leverage normalization. |
-| Step 6 · `PKG-R22-V20-STRESS-S3` | `PLANNED` (`Astra Local` audit + `AGY Neon` exec) | 16-path stress + parity on converged system (`A + passing B/Meta` or `A-only` shared portfolio). Sleeve A may enter `L4 Forward Shadow` early; reserve one-shot Sealed Holdout (`>= 2026-05-01 UTC`) reveal for final converged system. |
+| Closed V1.5 + 72H + V2.0 Wave 1 (`25e8a76`, `0bc03dc`, `123934f`) | `PORT-BASE @ 0bc03dc` `ACCEPT_WITH_ADVISORIES` (Neon QA; `KILL_P1` 0/4; fix `P1-PORT-01` 12.5% -> 10% cap); `B-PATH @ 123934f` engine `HOLD` (`P0-BPATH-01`), `SKIP_V20_B_L3` upheld 0/50, `F1-F3` cache `ACCEPT_WITH_ADVISORIES` | Preserve negative results (`P1`, legacy `B1-B4`); supersede legacy V2.0 `FE-ABLATION` / `mean(w)=1.0 META` with ratified V2.1 plan. `CASH` remains incumbent. |
+| **Design · `DESIGN-R22-V21-ASTRA`** | `READY_FOR_DISPATCH` (`Astra Local`) | Complete formal design specs for `ML-2 (Delta V_t)` + counterfactual path contract, redesigned `B1/B2` + `P0-BPATH-01` repair checklist, and offline `V21-EXEC-LAB` safety/telemetry architecture. |
+| **Wave 1 · `V21-A-PATH-DIAG`** | `READY_FOR_DISPATCH` (`AGY Neon`, base `25e8a76`) | Run MFE/MAE/giveback/early-divergence path economics + uncensored `24H/72H` counterfactual path dataset on all `889` DEV entries (`A1` & `ML-2` input). |
+| **Wave 1 · `V21-A-PORT`** | `READY_FOR_DISPATCH` (`AGY Neon`, over `0bc03dc`) | Fix `P1-PORT-01` (`10%` A+B cap) and run exact 5m Decimal shared-margin replay of `MOD_175/AGG_75 x Batch-Weight x DD-Throttle (15%/20%)` + conditional `SOL_SUB` vs equal-risk controls. |
+| **Wave 1 · `V21-B-ENGINE-FIX`** | `READY_FOR_DISPATCH` (`AGY Neon` -> `Astra` QA, over `123934f`) | Repair `P0-BPATH-01` off-boundary funding mark look-ahead across float/Decimal/pair-stop paths, align A/B stop parity, and enforce dual-cost peer gates. |
+| **Wave 1 · `V21-A-ML-ENTRY`** | `READY_FOR_DISPATCH` (`AGY Neon`, fast-kill screen) | Single-pass L2 Logistic entry screen strictly vs `Batch-Weight` baseline (`> 1` block SE OOS Brier/Log-loss, `>= 3/4` years Adv R lift, `<= 10%` right-tail decile loss); kill immediately on fail. |
+| **Wave 2 · `V21-A-ML-HOLD`** | `PLANNED` (post-`PATH-DIAG` & Astra spec) | Train & exact-replay `Delta V_t` post-entry position manager at `4H/8H/12H` vs frozen `X3` at matched risk (trade-grouped CV, zero `X4` repeat). |
+| **Wave 2 · `V21-B-REDESIGN`** | `PLANNED` (post-`B-ENGINE-FIX` & Astra spec) | Screen redesigned P0 `B1` (trend continuation + 14-tranche `7D_MOM@14D` control) and `B2` (stress/downtrend vs unconditional short/trend/CASH); `B3`/`B4` stay deferred P2. |
+| **Wave 2 · `V21-A-EXEC-MICRO` & `STRESS-S3`** | `PLANNED` (`AGY Neon` + `Astra` QA) | Conservative Maker-exit micro-sim (fill-through + adverse selection) + 16-path Stress & Parity on converged Sleeve A before Owner-gated Shadow / small-live (`>= 500-1,000 USDT`) launch. Sealed Holdout (`>= 2026-05-01 UTC`) remains locked. |
 
 ## Infrastructure 2.0 (Gate G0 -> Android Terminal Cutover)
 

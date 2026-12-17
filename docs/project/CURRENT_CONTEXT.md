@@ -14,13 +14,16 @@
 
 Default universe: `BTCUSDT`, `ETHUSDT`, `SOLUSDT` (`HYPEUSDT`, `LINKUSDT` opt-in). Timeframes: 1D / 4H / 1H / 15m / 5m.
 
-## Research 2.2 V2.0 summary
+## Research 2.2 V2.1 summary
 
-- **Closed V1.5 + 72H extension:** `V15-JOINT` (`066ba5b`, Neon opposite-family `ACCEPTED_OFFLINE`) and `SHORT-EXT-72H` (`3787ea5`, Astra Local opposite-family `ACCEPT_WITH_ADVISORIES`, Neon corroborated) closed with clean code base **`feat/r22-v20-base` (`25e8a76`)**.
-- **Frozen Sleeve A (`4H-72H`) baseline:** **`ETH Q40:X3@24H`**, **`BTC Q40:X3_PROT@72H`**, **`SOL Q40:X3@24H`** (`SOL X3_PROT@72H` retained as sole single-test substitution in `V20-PORT-BASE`; ETH `M2_FADE_REJ` and SOL bare `X3@72H` dropped).
-- **Approved R2.2 V2.0 architecture & risk budget:** Shared single-account `10,000 USDT` capital, **`2.5% NAV` per-trade risk**, **`<= 7.5% NAV` Sleeve A total committed risk** (with `5.0%` control), **`<= 10.0% NAV` Sleeve A+B combined risk**, **`<= 5.0x` gross notional leverage**. PORT-BASE (`0bc03dc`) passed opposite-family offline QA with advisories; Astra Local put the B-PATH engine (`123934f`) on `HOLD` for funding look-ahead but independently upheld `SKIP_V20_B_L3`. The proposed V2.1 roadmap is not ratified. See ACTIVE_QUEUE for next actions.
-- **Holdout & Shadow cadence:** Keep Sealed Holdout (`>= 2026-05-01 UTC`) untouched now; Sleeve A may enter `L4 Forward Shadow` after 16-path stress & parity; reserve one-shot Holdout reveal for the converged final system.
-- **Immutable accounting:** `M_global=34`, `M_2.0=1` (`F5_B_96H` closed), R2.1 WP4 ledger (`seq 2-313`, `m_delta=0`), closed identities (`F5_B_96H`, H33/H34, R21 F1), and Registry `v0.3.12` (`OPPORTUNITY_ONLY`, `0` qualified Direction engines) stay untouched.
+- **Closed V1.5 + 72H & V2.0 Wave 1:** `V15-JOINT` (`066ba5b`), `SHORT-EXT-72H` (`3787ea5` -> clean code base **`feat/r22-v20-base @ 25e8a76`**), `PORT-BASE` (`0bc03dc`, Neon opposite-family `ACCEPT_WITH_ADVISORIES`, `P1-PORT-01` 12.5% vs 10% cap to fix before A+B reuse, `KILL_P1` 0/4), and `B-PATH` (`123934f`, Astra opposite-family `HOLD` on engine for `P0-BPATH-01` funding mark look-ahead; `SKIP_V20_B_L3` upheld 0/50; `F1-F3` cache separately `ACCEPT_WITH_ADVISORIES`).
+- **Frozen Sleeve A (`4H-72H`) baseline:** **`ETH Q40:X3@24H`**, **`BTC Q40:X3_PROT@72H`**, **`SOL Q40:X3@24H`** (`SOL X3_PROT@72H` conditional substitution under throttled/moderate tiers only).
+- **Ratified R2.2 V2.1 architecture ([S2_HYBRID_ML_PLAN](S2_HYBRID_ML_PLAN.md)):** Dual-track parallel R&D + independent Execution & Shadow Lab (`TRADE_MODE=DISABLED`):
+  - **Lane A (`4H-72H`):** `A1` MFE/MAE/counterfactual path diagnostics (`V21-A-PATH-DIAG`), `A2` Hybrid ML (fast-kill `ML-1` screen strictly vs `Batch-Weight`; core `ML-2` post-entry `Delta V_t`; `ML-3` execution), `A3` shared-margin `MOD_175/AGG_75 x Batch-Weight x DD-Throttle` exact replay (`V21-A-PORT`, `<= 10.0%` A+B cap), and `A4` execution telemetry.
+  - **Lane B (`3D-14D`):** Repair `P0-BPATH-01` (`V21-B-ENGINE-FIX`) first, then redesigned P0 mechanisms (`B1` trend continuation + 14-tranche control; `B2` market stress/downtrend); `B3` funding/basis & `B4` universe expansion deferred to P2.
+  - **Execution & Shadow Lab (`V21-EXEC-LAB`):** Offline safety/telemetry design for future Owner-gated small live account (`>= 500-1,000 USDT` undistorted BTC lot floor) paired with identical-signal Shadow simulation.
+- **Holdout & Shadow cadence:** Keep Sealed Holdout (`>= 2026-05-01 UTC`) locked and segregated from forward telemetry; reserve one-shot Holdout reveal for the converged final system.
+- **Immutable accounting:** `M_global=34`, `M_2.0=1` (`F5_B_96H` closed), R2.1 WP4 ledger (`seq 2-313`, `m_delta=0`), closed identities (`F5_B_96H`, H33/H34, R21 F1, P1 filter, legacy B1-B4), and Registry `v0.3.12` (`OPPORTUNITY_ONLY`, `0` qualified Direction engines) stay untouched; track V2.1 families under `M_v21`.
 
 ## Infrastructure 2.0 summary
 
