@@ -561,3 +561,7 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 
 - Added `docs/prompts/bootstrap/NEON_LOCAL.md` with the same first-principles, zero-defensiveness, minimal-input / high-signal-output contract as `ASTRA_LOCAL.md`, positioning local T3 `AGY` (`gemini-4-neon`, `xhigh`) as Primary Local Controller (Infra & Research orchestration, direct local execution/doc sync, and Codex/Astra opposite-family QA), while retaining `Neon WEB` as an optional Web/mobile companion.
 - Updated `AGENTS.md`, `docs/INDEX.md`, `docs/governance/OPERATING_CONTRACT.md`, `docs/prompts/bootstrap/ASTRA_LOCAL.md`, `docs/project/CURRENT_CONTEXT.md`, and `scripts/validate_docs.py`; validated `validate_docs.py` PASS and committed locally without `git push`.
+
+## 2026-12-17 UTC — Research 2.2 Wave 1 independent B-PATH QA
+
+- `ARCH-QA-R22-V21-ASTRA`: `HOLD` on B-PATH engine `123934f` for `P0-BPATH-01`; `SKIP_V20_B_L3` independently upheld; F1–F3 cache separately `ACCEPT_WITH_ADVISORIES`. See [PROJECT_STATE](PROJECT_STATE.md). Recommendations did not ratify V2.1 or authorize dispatch.

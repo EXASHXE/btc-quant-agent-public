@@ -2,6 +2,8 @@
 
 **Updated · 2026-12-17 (UTC+08).** Active V2.0 execution roadmap under the [V1.2 scientific charter](STRATEGY_RESEARCH_2_2_BLUEPRINT.md), reconciled from `Astra Local` QA/design and `Neon WEB` / Owner review. Live queue: [ACTIVE_QUEUE](ACTIVE_QUEUE.md); verified evidence: [PROJECT_STATE](PROJECT_STATE.md). Local code base: **`feat/r22-v20-base` (`25e8a76`)**. `CASH` remains incumbent; Sealed Holdout (`>= 2026-05-01 UTC`) remains locked.
 
+**2026-12-18 review checkpoint (not a V2.1 approval).** Astra Local held the B-PATH engine while independently upholding `SKIP_V20_B_L3`; see [PROJECT_STATE](PROJECT_STATE.md). For Sleeve A, Astra proposes testing `MOD_175 × Batch-Weight` against an equal-risk control in the order engine before stress/parity. Its favorable fixed-fill revaluation is not a fresh replay. The exposed 2026 segment weakened even before costs, and maker exits lack fill evidence. Later discussion keeps new medium-horizon mechanisms and a narrowly scoped churn-hazard challenger open as research ideas, not prerequisites for A or approved tasks. V2.0 remains the planning baseline.
+
 ## 1. Completed V1.5 + 72H Baseline & Frozen Sleeve A
 
 | Stage | Pin & QA Verdict | Verified scientific takeaway |
