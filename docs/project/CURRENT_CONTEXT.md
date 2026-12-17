@@ -9,7 +9,7 @@
 | **Engineering Core** | `main` & `origin/main` | `5488078` | 4-package Core Base (`quant_runtime`, `quant_transport`, `quant_core`, `quant_agent_bridge`); 5 frozen B2/clock files intact |
 | **Installed Runtime** | `v1.3.0-runtime-f0e8e9e` | `f0e8e9e` | 9 consolidated domain SQLite stores; frozen legacy fallback only — **all follow-on Feishu card work retired** |
 | **Offline Research Base** | `research/foundation` | `254da442` | R2.2 S1 over accepted R2.1 `4a9de232` (R1.0 archived `2c370ae`) |
-| **Research 2.2 V1.5 Tip** | `feat/r22-v15-joint-20261217` | `066ba5b` | `V15-JOINT` `WORKER_DELIVERED` over accepted `CONT 77617c1` -> `RISK e7880e6` -> `P0 7e4ca6d`; pending Neon QA |
+| **Research 2.2 V1.5 Tip** | `feat/r22-v15-joint-20261217` | `066ba5b` | `V15-JOINT` **`ACCEPTED_OFFLINE`** (Neon opposite-family QA over `CONT 77617c1` -> `RISK e7880e6` -> `P0 7e4ca6d`); ready for `Astra Local` S3/V1.6 design |
 | **Infra 2.0 Candidates** | Isolated Phase I-1 branches | `b241a22` / `88520e3` | Clean-slate `apps/quant_api` & preview `apps/terminal` (Gate G0 approved); pending integration & QA |
 
 Default universe: `BTCUSDT`, `ETHUSDT`, `SOLUSDT` (`HYPEUSDT`, `LINKUSDT` opt-in). Timeframes: 1D / 4H / 1H / 15m / 5m.
@@ -18,7 +18,7 @@ Default universe: `BTCUSDT`, `ETHUSDT`, `SOLUSDT` (`HYPEUSDT`, `LINKUSDT` opt-in
 
 - **Approved risk baseline:** **`2.5% NAV / 5.0x` max leverage** (`V15_RISK_25_LEV_5`), validated in `PKG-R22-V15-RISK-REVALIDATION` (`e7880e6`, 0 PATH flips, 0% leverage-cap/capacity clipping, `CONT` gate 100% preserved).
 - **Closed stages:** P0 (`PATH bcb5be1`, `EXIT 9c864ac`, `H6R2 43ad406`, integrated `7e4ca6d`), `RISK-REVALIDATION` (`e7880e6`), and `CONT` (`77617c1`, Neon opposite-family `ACCEPTED_OFFLINE`: **DROP `X4`** across ETH/BTC/SOL; `X3` retained as sole adaptive exit alongside `X0` and `CASH`).
-- **Latest worker delivery (`PKG-R22-V15-JOINT`, `066ba5b`, unverified):** Reports all three assets clearing V1.5 economic screen via rule policies (`ETH Q40:X0@12H +36.2%`, `BTC Q40:X3 +33.5%`, `SOL Q40:X3 +22.7%` adverse L3; neither Native ML nor Hybrid superseded simple rules under parsimony), with 108/120 concurrent drawdown days in 2026 stub. Awaits Neon opposite-family QA before S3 confirmation / V1.6 planning.
+- **V1.5 closeout (`PKG-R22-V15-JOINT`, `066ba5b`, Neon opposite-family `ACCEPTED_OFFLINE`):** Verified 35/35 offline tests, Ruff clean, 12/12 output + 17/17 input SHA-256 hashes, strict `< 2026-05-01 UTC` bounds, and 10/10 independent L3 recomputations (`0.0` diff). All three assets cleared V1.5 screen via rule policies (`ETH Q40:X0@12H +36.2%` parsimony pick / `Q40:X3 +69.3%` highest edge, `BTC Q40:X3 +33.5%`, `SOL Q40:X3 +22.7%` adverse L3; neither Native ML nor Hybrid superseded simple rules); `108/120` concurrent drawdown days in 2026 stub (`P2-JOINT-01/02`). Ready for `Astra Local` S3 confirmation vs V1.6 audit.
 - **Immutable accounting:** `M_global=34`, `M_2.0=1` (`F5_B_96H` closed), R2.1 WP4 ledger (`seq 2-313`, `m_delta=0`), closed identities (`F5_B_96H`, H33/H34, R21 F1), and Registry `v0.3.12` (`OPPORTUNITY_ONLY`, `0` qualified Direction engines) stay untouched.
 
 ## Infrastructure 2.0 summary

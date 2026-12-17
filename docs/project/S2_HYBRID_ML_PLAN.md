@@ -16,7 +16,7 @@
 | P0 · `PATH`, `EXIT`, `H6R2` | `7e4ca6d` (`ACCEPTED_OFFLINE`, 61/61 tests) | Retained `1.5x ATR` hard stop; `X3` causal state invalidation led adaptive exits; fixed `P1-H6-01` & `P1-H6R2-01`; `0/54` fixed-exit ML policies passed (`CASH` incumbent) |
 | P0.5 · `RISK-REVALIDATION` | `e7880e6` (`VERIFIED_CORROBORATED_SAME_FAMILY`) | Verified `2.5% NAV / 5.0x` baseline: `0` PATH flips, `0%` leverage/capacity clipping, `CONT` gate 100% preserved, H6R2 `CASH` incumbent |
 | P1 · `CONT` (Q4 `X4`) | `77617c1` (`ACCEPTED_OFFLINE`, Neon opposite-family QA) | **DROPPED `X4`** across ETH/BTC/SOL (`ETH -10.6%`, `BTC +10.6%` / LBWO `-3.4%`, `SOL -30.4%` / `0` HOLDs vs `X3` `+69.3% / +33.5% / +22.7%`). `X3` retained as sole adaptive exit |
-| Closeout · `JOINT` | `066ba5b` (`WORKER_DELIVERED`, pending Neon QA) | Evaluated 3 entry paradigms (Rule-based vs Native ML vs Hybrid Meta-Policy) × `{X0, X3}` on uniform `7,284`-origin calendar. Worker reports rule champions clearing screen on all 3 assets (`ETH Q40:X0@12H`, `BTC Q40:X3`, `SOL Q40:X3`) with `108/120` concurrent 2026-stub drawdown days |
+| Closeout · `JOINT` | `066ba5b` (`ACCEPTED_OFFLINE`, Neon opposite-family QA) | Evaluated 3 entry paradigms (Rule-based vs Native ML vs Hybrid Meta-Policy) × `{X0, X3}` on uniform `7,284`-origin calendar (`35/35` tests, `10/10` independent L3 recomputations `0.0` diff). Rule champions cleared screen on all 3 assets (`ETH Q40:X0@12H` parsimony / `Q40:X3` dominant edge, `BTC Q40:X3`, `SOL Q40:X3`); `108/120` concurrent 2026-stub drawdown days |
 
 ## 3. Economic Promotion Bar & Parsimony Rule
 
