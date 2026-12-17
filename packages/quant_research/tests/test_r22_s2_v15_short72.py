@@ -423,7 +423,7 @@ def test_strict_72h_calendar_and_holdout_boundary():
     assert int(mask.sum()) == EXPECTED_OOS_72H_CLOCKS == 7278
     assert int(t[mask][0]) == OOS_START_MS
     assert int(t[mask][-1]) == LAST_OOS_72H_CLOCK_MS
-    assert PURGE_72H_MS == 72 * MS_1H + 2 * MS_1H + 10 * MS_5M == 269_400_000
+    assert PURGE_72H_MS == 72 * MS_1H + 2 * MS_1H + 2 * MS_5M == 267_000_000
     # Strict < 2026-05-01T00:00:00Z enforcement
     assert int(t[mask][-1]) + PURGE_72H_MS < DEV_CUTOFF_MS
     # Confirm next 4H clock (2026-04-28T00:00Z) would hit Holdout under 72H cap!

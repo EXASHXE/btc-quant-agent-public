@@ -66,7 +66,7 @@ COSTS: tuple[str, ...] = ("BASE_PROXY", "ADVERSE_PROXY")
 SIDES: tuple[int, ...] = (1, -1)
 
 # Strict 72H-safe purge: 72h cap + 2h outage/settlement margin + 10m entry/exit latency = 74h10m
-PURGE_72H_MS: int = 72 * MS_1H + 2 * MS_1H + 10 * MS_5M  # 269_400_000 ms
+PURGE_72H_MS: int = 72 * MS_1H + 2 * MS_1H + 2 * MS_5M  # 267_000_000 ms
 
 # Intact full-day OOS end for 72H cap: 2026-04-28T00:00:00Z exclusive
 # Last OOS 4H clock = 2026-04-27T20:00:00Z (1_777_320_000_000 ms).
@@ -266,7 +266,7 @@ def oos_72h_calendar_mask(times_ms: np.ndarray) -> np.ndarray:
     if (
         len(expected) != EXPECTED_OOS_72H_CLOCKS
         or int(expected[-1]) != LAST_OOS_72H_CLOCK_MS
-        or PURGE_72H_MS != 269_400_000
+        or PURGE_72H_MS != 267_000_000
         or not np.array_equal(t[mask], expected)
     ):
         raise ResearchError("Incomplete, shifted, or non-canonical 72H-safe OOS DEV calendar")
