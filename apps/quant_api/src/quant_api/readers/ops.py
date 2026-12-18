@@ -2,6 +2,11 @@
 
 from decimal import Decimal
 
+from quant_core.shadow_v2 import SHADOW_OBSERVATIONS_TABLE
+from quant_core.strategy_b2_adapter import B2_STRATEGY_SPEC
+from quant_transport.sqlite_util import sqlite_table_exists
+
+from ..agent.memory import StructuredMemory
 from ..config import DOMAINS
 from ..schemas import amount, envelope
 from . import READ_ERRORS, source
@@ -70,7 +75,39 @@ def transport_rate(config, now_ms):
         }
 
 
-def ops(config, now_ms):
+def active_strategy_manifests(config) -> list[dict]:
+    manifests: list[dict] = [
+        {
+            "strategy_id": B2_STRATEGY_SPEC.strategy_id,
+            "strategy_version": B2_STRATEGY_SPEC.version,
+            "spec_sha256": B2_STRATEGY_SPEC.spec_sha256,
+            "observation_mode": "ELIGIBLE",
+        }
+    ]
+    try:
+        with source(config, "prospective_scorecard") as db:
+            if sqlite_table_exists(db, SHADOW_OBSERVATIONS_TABLE):
+                rows = db.execute(
+                    f"""SELECT DISTINCT strategy_id, strategy_version, spec_sha256, artifact_sha256, observation_mode
+                        FROM {SHADOW_OBSERVATIONS_TABLE}
+                        ORDER BY strategy_id, strategy_version"""
+                ).fetchall()
+                for row in rows:
+                    manifests.append(
+                        {
+                            "strategy_id": row["strategy_id"],
+                            "strategy_version": row["strategy_version"],
+                            "spec_sha256": row["spec_sha256"],
+                            "artifact_sha256": row["artifact_sha256"],
+                            "observation_mode": row["observation_mode"],
+                        }
+                    )
+    except READ_ERRORS:
+        pass
+    return manifests
+
+
+def ops(config, now_ms, *, store=None):
     radar = heartbeat(config, "radar_ops", now_ms, config.market_ttl_ms)
     guardian = heartbeat(config, "guardian_ticks", now_ms, 120_000)
     try:
@@ -81,6 +118,21 @@ def ops(config, now_ms):
             ).fetchone()[0]
     except READ_ERRORS:
         count = None
+
+    ai_info = {"calls_last_hour": count, "tokens": None, "token_usage_source": "unknown", "cost": None}
+    if store is not None:
+        try:
+            usage = StructuredMemory(store).ai_usage_last_hour(now_ms)
+            ai_info["runs_last_hour"] = usage["runs_last_hour"]
+            ai_info["fallback_runs_last_hour"] = usage["fallback_runs_last_hour"]
+            ai_info["tokens"] = usage["tokens"]
+            ai_info["token_usage_source"] = usage["token_usage_source"]
+            ai_info["cost"] = usage["cost"]
+            if ai_info["calls_last_hour"] is None and usage["runs_last_hour"]:
+                ai_info["calls_last_hour"] = usage["runs_last_hour"]
+        except READ_ERRORS:
+            pass
+
     stamps = [h["as_of_ms"] for h in (radar, guardian) if h["as_of_ms"] is not None]
     state = (
         "UNAVAILABLE"
@@ -97,7 +149,8 @@ def ops(config, now_ms):
         guardian=guardian,
         transport=transport_rate(config, now_ms),
         databases=probes(config),
-        ai={"calls_last_hour": count, "tokens": None, "cost": None},
+        strategy_manifests=active_strategy_manifests(config),
+        ai=ai_info,
     )
 
 

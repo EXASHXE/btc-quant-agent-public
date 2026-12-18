@@ -1,4 +1,4 @@
-"""Verified causal market publication projections; no raw receipts on the wire."""
+"""Verified causal market publication projections; per-symbol fault isolation."""
 
 from decimal import Decimal
 
@@ -29,11 +29,15 @@ def markets(config, now_ms, symbols):
             return result
         verified = adapter._validated_publication(db, row)
         for symbol in symbols:
-            if symbol in verified[1][5]:
+            if symbol not in verified[1][5]:
+                continue
+            try:
                 # Use Core's receipt verification, not independent OHLC reconstruction.
                 market, _ = adapter._market(db, row, symbol, research=True, verified=verified)
                 if market.evaluated_ms <= now_ms:
                     result[symbol] = market
+            except READ_ERRORS:
+                continue
     return result
 
 
@@ -55,16 +59,23 @@ def _observation(market, name, fields, now_ms):
 
 
 def panorama(config, now_ms):
-    rows = []
     try:
         result = markets(config, now_ms, config.symbols)
-        for symbol in config.symbols:
-            market = result.get(symbol)
-            if market is None:
-                rows.append(envelope([STORE], symbol=symbol))
-                continue
+    except READ_ERRORS:
+        return envelope([STORE], symbols=[envelope([STORE], symbol=s) for s in config.symbols])
+
+    rows = []
+    for symbol in config.symbols:
+        market = result.get(symbol)
+        if market is None:
+            rows.append(envelope([STORE], symbol=symbol))
+            continue
+        # P2-API-01: Per-symbol isolation so one corrupted symbol degrades only its own row.
+        try:
             quote = _observation(market, "quote", ("bidPrice", "askPrice", "spread"), now_ms)
             mid = (Decimal(quote["bidPrice"]) + Decimal(quote["askPrice"])) / 2
+            if mid <= 0:
+                raise ValueError("NON_POSITIVE_MID_PRICE")
             quote["spread_bps"] = amount(Decimal(quote["spread"]) / mid * 10_000)
             mark = _observation(
                 market, "mark", ("markPrice", "indexPrice", "lastFundingRate"), now_ms
@@ -102,8 +113,9 @@ def panorama(config, now_ms):
             )
             row["provenance"] = _provenance(market)
             rows.append(row)
-    except READ_ERRORS:
-        return envelope([STORE], symbols=[envelope([STORE], symbol=s) for s in config.symbols])
+        except READ_ERRORS:
+            rows.append(envelope([STORE], symbol=symbol))
+
     stamps = [row["as_of_ms"] for row in rows if row["as_of_ms"] is not None]
     states = {r["freshness_status"] for r in rows}
     status = "UNAVAILABLE" if not stamps else "AVAILABLE" if states == {"AVAILABLE"} else "STALE"

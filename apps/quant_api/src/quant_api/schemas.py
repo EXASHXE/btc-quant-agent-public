@@ -70,20 +70,60 @@ class Target(StrictModel):
     fraction: StrictStr
 
 
+class ExitPolicyInput(StrictModel):
+    policy_kind: str = Field(pattern=r"^[A-Z][A-Z0-9_]{1,63}$")
+    has_fixed_tp: bool = False
+    hard_stop_required: bool = True
+    max_hold_bars: int | None = Field(default=None, ge=1, le=100_000)
+    summary: StrictStr | None = Field(default=None, max_length=240)
+
+
 class Preview(StrictModel):
-    intent_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    intent_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     revision: int = Field(default=1, ge=1)
     symbol: str = Field(pattern=r"^[A-Z0-9]{2,20}USDT$")
     side: Literal["BUY", "SELL"]
     action: Literal["OPEN_POSITION", "ADD_POSITION"] = "OPEN_POSITION"
-    order_type: Literal["MARKET", "LIMIT"]
+    order_type: Literal["MARKET", "LIMIT", "POST_ONLY_TTL"]
     quantity: StrictStr | None = None
     limit_price: StrictStr | None = None
     reference_price: StrictStr | None = None
     sl_price: StrictStr
-    tp_targets: list[Target] = Field(max_length=10)
+    tp_targets: list[Target] = Field(default_factory=list, max_length=10)
     rules: Rules
     risk_pct: StrictStr | None = None
     leverage: StrictStr | None = None
     maintenance_margin_rate: StrictStr | None = None
     use_account: bool = False
+    exit_policy: ExitPolicyInput | None = None
+    strategy_id: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]{2,63}$")
+    ttl_ms: int | None = Field(default=None, ge=1, le=86_400_000)
+    fallback_to_taker: bool = False
+
+
+class NotificationReceiptRequest(StrictModel):
+    dedupe_key: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    revision: int = Field(ge=1)
+    state: Literal["DEVICE_RECEIPT", "HUMAN_ACTION"]
+    evidence_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+
+
+class AIRunRequest(StrictModel):
+    prompt: StrictStr = Field(min_length=1, max_length=2000)
+    episode_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    symbol: str | None = Field(default=None, pattern=r"^[A-Z0-9]{2,20}USDT$")
+    stream: bool = True
+
+
+class PersonalMemoryRequest(StrictModel):
+    memory_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    category: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,23}$")
+    lesson: StrictStr = Field(min_length=1, max_length=600)
+    symbol: str | None = Field(default=None, pattern=r"^[A-Z0-9]{2,20}USDT$")
+    tags: list[StrictStr] = Field(default_factory=list, max_length=12)
+    error_pattern: StrictStr = Field(default="", max_length=300)
+    linked_episode_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    linked_journal_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    origin: Literal["OWNER_APPROVED", "REVIEW_CORRECTED"] = "OWNER_APPROVED"
+    expires_ms: int | None = Field(default=None, ge=1)
+    owner_approved: bool = False

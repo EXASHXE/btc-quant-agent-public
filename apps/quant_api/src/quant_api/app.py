@@ -1,8 +1,7 @@
-"""Loopback-only application factory and pure trade preview endpoint."""
+"""Loopback-only application factory, pure trade preview, push receipts, AI runs, and attribution."""
 
 import argparse
 import time
-from decimal import Decimal, localcontext
 from pathlib import Path
 
 from fastapi import FastAPI, Query, Request
@@ -11,21 +10,25 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.cors import CORSMiddleware
 
-from quant_core.portfolio_risk import InstrumentConstraints, OwnerRiskPolicy, size_position_fixed_r
-from quant_core.trade_planner import (
-    PositionContextV1,
-    SymbolTradingRulesV1,
-    normalize_price,
-    parse_decimal,
-    plan_trade,
-)
-
+from .agent.memory import StructuredMemory
+from .agent.runtime import AgentRuntime, AIProvider
+from .agent.tools import ToolBox
 from .auth import AuthError, authenticate
 from .config import FRAMES, ORIGINS, Config
-from .readers import market, opportunities, ops, risk
-from .schemas import Preview, amount, envelope
+from .preview import trade_preview
+from .push.notifier import OfflineNoopPushAdapter, PushAdapter, PushNotifier
+from .readers import attribution, market, opportunities, ops, risk
+from .schemas import (
+    AIRunRequest,
+    NotificationReceiptRequest,
+    PersonalMemoryRequest,
+    Preview,
+    envelope,
+)
 from .streams.sse import EventBuffer, events
 from .terminal_store import TerminalStore
+
+__all__ = ["OriginBoundary", "create_app", "main", "trade_preview"]
 
 
 class OriginBoundary:
@@ -55,176 +58,26 @@ class OriginBoundary:
         await self.app(scope, receive, vary)
 
 
-def _net_rr(plan, rules, reference):
-    if not plan.valid or not plan.legs or reference is None:
-        return None
-    entry = plan.legs[0]
-    ref = entry.price or normalize_price(reference, rules.tick_size)
-    targets = [leg for leg in plan.legs if leg.role == "TP"]
-    stop = next((leg for leg in plan.legs if leg.role == "SL"), None)
-    if stop is None or not targets or sum(t.quantity for t in targets) != entry.quantity:
-        return None
-    with localcontext() as ctx:
-        ctx.prec = 64
-        sign = 1 if entry.side == "BUY" else -1
-        entry_fee = plan.estimated_fee
-        profit = (
-            sum(
-                (
-                    sign * (t.stop_price - ref) * t.quantity
-                    - t.stop_price * t.quantity * rules.taker_fee_rate
-                    for t in targets
-                ),
-                Decimal(0),
-            )
-            - entry_fee
-        )
-        loss = (
-            sign * (ref - stop.stop_price) * entry.quantity
-            + entry_fee
-            + stop.stop_price * entry.quantity * rules.taker_fee_rate
-        )
-        return amount(profit / loss) if loss > 0 else None
-
-
-def trade_preview(config, now_ms, payload, scopes):
-    source = ["client_preview", "quant_core.trade_planner", "quant_core.portfolio_risk"]
-    if payload.symbol not in config.symbols:
-        return envelope(
-            source,
-            now_ms,
-            valid=False,
-            rejection_reasons=["SYMBOL_NOT_ENABLED"],
-            legs=[],
-            plan_sha256=None,
-            estimated_fee=None,
-            estimated_net_rr=None,
-        )
-    if payload.use_account and "private_read" not in scopes:
-        raise AuthError(403, "PRIVATE_READ_REQUIRED")
-    rules = SymbolTradingRulesV1(symbol=payload.symbol, **payload.rules.model_dump())
-    reference = parse_decimal(
-        payload.limit_price if payload.order_type == "LIMIT" else payload.reference_price
-    )
-    stop = parse_decimal(payload.sl_price)
-    quantity = parse_decimal(payload.quantity)
-    leverage = parse_decimal(payload.leverage)
-    # Risk inputs are fractions of equity, matching the Core ABI (e.g. 0.02).
-    policy = OwnerRiskPolicy(per_trade_risk_pct=parse_decimal(payload.risk_pct))
-    account = positions = orders = position = None
-    status = "UNAVAILABLE"
-    if payload.use_account:
-        status, _, account, positions, orders = risk.snapshot(config, now_ms)
-        source.append("account_context")
-        if status != "AVAILABLE":
-            return envelope(
-                source,
-                status=status,
-                valid=False,
-                rejection_reasons=["ACCOUNT_UNAVAILABLE"],
-                legs=[],
-                plan_sha256=None,
-                estimated_fee=None,
-                estimated_net_rr=None,
-            )
-    sizing = size_position_fixed_r(
-        account=account,
-        positions=positions,
-        open_orders=orders,
-        symbol=payload.symbol,
-        direction="LONG" if payload.side == "BUY" else "SHORT",
-        entry_price=normalize_price(reference, rules.tick_size) if reference is not None else None,
-        stop_price=normalize_price(stop, rules.tick_size) if stop is not None else None,
-        instrument=InstrumentConstraints(
-            step_size=rules.step_size,
-            tick_size=rules.tick_size,
-            min_qty=rules.min_qty,
-            min_notional=rules.min_notional,
-            max_qty=rules.max_qty,
-        ),
-        policy=policy,
-        now_ms=now_ms,
-        instrument_leverage=leverage,
-        maintenance_margin_rate=parse_decimal(payload.maintenance_margin_rate),
-    )
-    reasons = []
-    if reference is None or reference <= 0:
-        reasons.append("REFERENCE_PRICE_REQUIRED")
-    if leverage is not None and not 1 <= leverage <= policy.max_leverage_cap:
-        reasons.append("LEVERAGE_OUTSIDE_POLICY")
-    if payload.risk_pct is not None and not payload.use_account:
-        reasons.append("PRIVATE_ACCOUNT_REQUIRED_FOR_FIXED_R")
-    if quantity is None:
-        quantity = parse_decimal(sizing.quantity)
-        if quantity is None:
-            reasons.append(sizing.reason_code)
-    if account is not None:
-        equity = Decimal(account.total_equity_usdt)
-        matching = [p for p in positions if p.symbol == payload.symbol]
-        if payload.action == "ADD_POSITION" and len(matching) != 1:
-            reasons.append("POSITION_CONTEXT_REQUIRED")
-        pos = matching[0] if payload.action == "ADD_POSITION" and len(matching) == 1 else None
-        position = PositionContextV1(
-            symbol=payload.symbol,
-            position_qty=abs(Decimal(pos.position_qty)) if pos else Decimal(0),
-            position_side=("LONG" if Decimal(pos.position_qty) > 0 else "SHORT") if pos else None,
-            entry_price=pos.entry_price if pos else None,
-            mark_price=pos.mark_price if pos else None,
-            account_equity_usdt=equity if equity > 0 else None,
-            risk_unit_usdt=equity * policy.per_trade_risk_pct if equity > 0 else None,
-            position_mode="HEDGE" if pos and pos.side != "BOTH" else "ONE_WAY",
-        )
-        if sizing.status != "OK":
-            reasons.append(sizing.reason_code)
-        elif quantity is not None and quantity > Decimal(sizing.quantity):
-            reasons.append("QUANTITY_EXCEEDS_FIXED_R")
-    elif payload.action == "ADD_POSITION":
-        reasons.append("POSITION_CONTEXT_REQUIRED")
-    if quantity is None:
-        return envelope(
-            source,
-            now_ms,
-            valid=False,
-            rejection_reasons=list(dict.fromkeys(reasons)),
-            legs=[],
-            plan_sha256=None,
-            estimated_fee=None,
-            estimated_net_rr=None,
-            sizing=sizing.to_json_object(),
-        )
-    plan = plan_trade(
-        intent_id=payload.intent_id,
-        revision=payload.revision,
-        account_scope="preview",
-        symbol=payload.symbol,
-        action=payload.action,
-        side=payload.side,
-        order_type=payload.order_type,
-        quantity=quantity,
-        rules=rules,
-        price=payload.limit_price,
-        reference_price=reference,
-        sl_price=payload.sl_price,
-        tp_targets=[t.model_dump() for t in payload.tp_targets],
-        position=position,
-    )
-    data = plan.to_dict()
-    data["core_plan_valid"] = plan.valid
-    data["valid"] = plan.valid and not reasons
-    data["rejection_reasons"] = list(dict.fromkeys([*plan.rejection_reasons, *reasons]))
-    data["estimated_net_rr"] = _net_rr(plan, rules, reference) if data["valid"] else None
-    data["fee_basis"] = "CORE_ENTRY_FEE; NET_RR_INCLUDES_ASSUMED_TAKER_EXITS"
-    data["rules_source"] = "CLIENT_PROVIDED_UNVERIFIED"
-    data["sizing"] = sizing.to_json_object()
-    data["trade_mode"] = "DISABLED"
-    return envelope(source, now_ms, **data)
-
-
-def create_app(config: Config, *, now=None):
+def create_app(
+    config: Config,
+    *,
+    now=None,
+    push_adapter: PushAdapter | None = None,
+    max_critical_attempts: int = 3,
+    ai_provider: AIProvider | None = None,
+):
     app = FastAPI(title="QUANT API", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config = config
     app.state.now = now or (lambda: time.time_ns() // 1_000_000)
     app.state.store = TerminalStore(config.terminal_db)
+    app.state.notifier = PushNotifier(
+        app.state.store,
+        push_adapter or OfflineNoopPushAdapter(),
+        app.state.now,
+        max_critical_attempts=max_critical_attempts,
+    )
+    app.state.toolbox = ToolBox(config, app.state.store, app.state.now)
+    app.state.ai_runtime = AgentRuntime(app.state.toolbox, provider=ai_provider)
     app.state.events = EventBuffer()
     app.add_middleware(
         CORSMiddleware,
@@ -296,7 +149,50 @@ def create_app(config: Config, *, now=None):
     @app.get("/v1/ops")
     def get_ops(request: Request):
         authenticate(request, "public_read")
-        return ops.ops(config, app.state.now())
+        return ops.ops(config, app.state.now(), store=app.state.store)
+
+    @app.get("/v1/notifications")
+    def get_notifications(
+        request: Request,
+        unacknowledged_critical: bool = Query(False),
+        limit: int = Query(100, ge=1, le=500),
+    ):
+        authenticate(request, "public_read")
+        items = app.state.store.list_notifications(
+            unacknowledged_critical_only=unacknowledged_critical, limit=limit
+        )
+        return envelope(
+            ["terminal_app"],
+            app.state.now(),
+            notifications=items,
+            unacknowledged_critical_count=sum(1 for i in items if i["unacknowledged_critical"]),
+        )
+
+    @app.post("/v1/notifications/receipt")
+    def post_notification_receipt(request: Request, payload: NotificationReceiptRequest):
+        authenticate(request, "public_read")
+        try:
+            app.state.notifier.receipt(
+                payload.dedupe_key,
+                payload.revision,
+                payload.state,
+                payload.evidence_id,
+            )
+        except ValueError as exc:
+            code = str(exc) or "INVALID_RECEIPT"
+            status_code = 409 if code in ("RECEIPT_ORDER", "RECEIPT_CONFLICT") else 422
+            return JSONResponse(
+                envelope(["terminal_app"], app.state.now(), status="UNAVAILABLE", reason=code),
+                status_code=status_code,
+            )
+        return envelope(
+            ["terminal_app"],
+            app.state.now(),
+            dedupe_key=payload.dedupe_key,
+            revision=payload.revision,
+            state=payload.state,
+            receipts=list(app.state.store.receipts(payload.dedupe_key, payload.revision)),
+        )
 
     @app.post("/v1/trade/preview")
     def preview(request: Request, payload: Preview):
@@ -314,9 +210,100 @@ def create_app(config: Config, *, now=None):
                     plan_sha256=None,
                     estimated_fee=None,
                     estimated_net_rr=None,
+                    trade_mode="DISABLED",
                 ),
                 status_code=422,
             )
+
+    @app.post("/v1/ai/runs")
+    def post_ai_run(request: Request, payload: AIRunRequest):
+        scopes = authenticate(request, "ai_advisory")
+        result, sse_events = app.state.ai_runtime.run(
+            prompt=payload.prompt,
+            scopes=scopes,
+            episode_id=payload.episode_id,
+            symbol=payload.symbol,
+        )
+        if payload.stream:
+            return StreamingResponse(
+                app.state.ai_runtime.stream_sse(sse_events),
+                media_type="text/event-stream",
+                headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
+            )
+        return result
+
+    @app.get("/v1/ai/memory")
+    def get_ai_memory(
+        request: Request,
+        symbol: str | None = Query(None),
+        keywords: str = Query(""),
+        limit: int = Query(20, ge=1, le=50),
+    ):
+        authenticate(request, "ai_advisory")
+        items = StructuredMemory(app.state.store).retrieve_personal_memory(
+            now_ms=app.state.now(),
+            keywords=keywords,
+            symbol=symbol,
+            limit=limit,
+            fenced=False,
+        )
+        return envelope(["terminal_app"], app.state.now(), memories=items)
+
+    @app.post("/v1/ai/memory")
+    def post_ai_memory(request: Request, payload: PersonalMemoryRequest):
+        scopes = authenticate(request, "ai_advisory")
+        if "private_read" not in scopes:
+            raise AuthError(403, "PRIVATE_READ_REQUIRED")
+        if not payload.owner_approved:
+            return JSONResponse(
+                envelope(
+                    ["terminal_app"],
+                    app.state.now(),
+                    status="UNAVAILABLE",
+                    reason="OWNER_APPROVAL_REQUIRED",
+                ),
+                status_code=403,
+            )
+        try:
+            saved = StructuredMemory(app.state.store).save_personal_memory(
+                memory_id=payload.memory_id,
+                category=payload.category,
+                lesson=payload.lesson,
+                now_ms=app.state.now(),
+                owner_approved=payload.owner_approved,
+                symbol=payload.symbol,
+                tags=payload.tags,
+                error_pattern=payload.error_pattern,
+                linked_episode_id=payload.linked_episode_id,
+                linked_journal_id=payload.linked_journal_id,
+                origin=payload.origin,
+                expires_ms=payload.expires_ms,
+            )
+        except ValueError as exc:
+            return JSONResponse(
+                envelope(["terminal_app"], app.state.now(), status="UNAVAILABLE", reason=str(exc)),
+                status_code=422,
+            )
+        return envelope(["terminal_app"], app.state.now(), memory=saved)
+
+    @app.get("/v1/attribution")
+    def get_attribution(
+        request: Request,
+        symbol: str | None = Query(None),
+        episode_id: str | None = Query(None),
+    ):
+        authenticate(request, "private_read")
+        if symbol is not None and symbol not in config.symbols:
+            return JSONResponse(envelope([], reason="INVALID_SYMBOL"), status_code=422)
+        if episode_id is not None and len(episode_id) > 128:
+            return JSONResponse(envelope([], reason="INVALID_EPISODE"), status_code=422)
+        return attribution.attribution(
+            config,
+            app.state.store,
+            app.state.now(),
+            symbol=symbol,
+            episode_id=episode_id,
+        )
 
     @app.get("/v1/events")
     async def stream(request: Request):

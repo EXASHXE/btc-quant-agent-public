@@ -1,4 +1,4 @@
-"""Channel-independent notification claims and evidence transitions."""
+"""Channel-independent notification claims, bounded critical retries, and evidence transitions."""
 
 import re
 import threading
@@ -35,6 +35,7 @@ _CODE_CHANNEL = {
     "DISARM": Severity.INFO,
 }
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_EPISODE_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SYMBOL = re.compile(r"[A-Z0-9]{2,20}USDT")
 _FORBIDDEN = re.compile(
     r"(?i)(balance|pnl|profit|secret|credential|api[_-]?key|bearer|token|password|sk[-_]|/|\\)"
@@ -44,6 +45,17 @@ _FORBIDDEN = re.compile(
 def opaque(value):
     if not isinstance(value, str) or not _OPAQUE.fullmatch(value) or _FORBIDDEN.search(value):
         raise ValueError("UNSAFE_PUSH_REFERENCE")
+    return value
+
+
+def safe_episode_id(value):
+    if (
+        not isinstance(value, str)
+        or not _EPISODE_ID.fullmatch(value)
+        or ".." in value
+        or _FORBIDDEN.search(value)
+    ):
+        raise ValueError("UNSAFE_PUSH_EPISODE")
     return value
 
 
@@ -69,8 +81,8 @@ class Notification:
             or self.expiry_ms <= 0
         ):
             raise ValueError("INVALID_NOTIFICATION_REVISION_OR_EXPIRY")
-        if self.episode_id is not None and not re.fullmatch(r"[a-f0-9]{64}", self.episode_id):
-            raise ValueError("UNSAFE_PUSH_EPISODE")
+        if self.episode_id is not None:
+            safe_episode_id(self.episode_id)
         if self.symbol is not None and (
             self.symbol not in SYMBOLS + OPT_IN
             or not _SYMBOL.fullmatch(self.symbol)
@@ -105,9 +117,25 @@ class PushAdapter(Protocol):
     def send(self, notification: Notification) -> str | None: ...
 
 
+class OfflineNoopPushAdapter:
+    """Offline-safe default push adapter when no private ntfy transport is configured."""
+
+    def send(self, notification: Notification) -> str | None:
+        del notification
+        return None
+
+
 class PushNotifier:
-    def __init__(self, store: TerminalStore, adapter: PushAdapter, now):
+    def __init__(
+        self,
+        store: TerminalStore,
+        adapter: PushAdapter,
+        now,
+        *,
+        max_critical_attempts: int = 3,
+    ):
         self.store, self.adapter, self.now = store, adapter, now
+        self.max_critical_attempts = max_critical_attempts
         self._lock = threading.Lock()
 
     def notify(self, notification):
@@ -121,6 +149,7 @@ class PushNotifier:
                 notification.expiry_ms,
                 notification.severity,
                 now_ms,
+                max_critical_attempts=self.max_critical_attempts,
             )
             if claim != "ATTEMPTED":
                 return claim
@@ -156,4 +185,6 @@ class PushNotifier:
     def receipt(self, key, revision, state, evidence_id):
         if state not in ("DEVICE_RECEIPT", "HUMAN_ACTION"):
             raise ValueError("INVALID_EXTERNAL_RECEIPT")
+        if type(revision) is not int or revision < 1:
+            raise ValueError("INVALID_RECEIPT")
         self.store.record(opaque(key), revision, state, self.now(), opaque(evidence_id))

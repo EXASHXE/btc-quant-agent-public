@@ -1,4 +1,4 @@
-"""Terminal-owned short transactions, token hashes and delivery evidence."""
+"""Terminal-owned short transactions, token hashes, receipts, and structured AI storage."""
 
 import hashlib
 import secrets
@@ -20,6 +20,56 @@ DDL = (
     """CREATE TABLE IF NOT EXISTS receipts (dedupe_key TEXT NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('ATTEMPTED','PROVIDER_ACK','DEVICE_RECEIPT','HUMAN_ACTION')),
        observed_ms INTEGER NOT NULL, evidence_id TEXT, PRIMARY KEY(dedupe_key,revision,state),
        FOREIGN KEY(dedupe_key,revision) REFERENCES notifications(dedupe_key,revision))""",
+    """CREATE TABLE IF NOT EXISTS notification_retries (
+       dedupe_key TEXT NOT NULL,
+       revision INTEGER NOT NULL,
+       attempts INTEGER NOT NULL DEFAULT 1 CHECK(attempts >= 1),
+       last_attempt_ms INTEGER NOT NULL,
+       PRIMARY KEY(dedupe_key,revision),
+       FOREIGN KEY(dedupe_key,revision) REFERENCES notifications(dedupe_key,revision))""",
+    """CREATE TABLE IF NOT EXISTS ai_episode_context (
+       episode_id TEXT NOT NULL,
+       revision INTEGER NOT NULL CHECK(revision >= 1),
+       symbol TEXT,
+       context_json TEXT NOT NULL,
+       updated_ms INTEGER NOT NULL,
+       expires_ms INTEGER NOT NULL,
+       PRIMARY KEY(episode_id,revision))""",
+    """CREATE TABLE IF NOT EXISTS ai_personal_memory (
+       memory_id TEXT PRIMARY KEY,
+       category TEXT NOT NULL,
+       symbol TEXT,
+       tags_json TEXT NOT NULL,
+       lesson TEXT NOT NULL,
+       error_pattern TEXT NOT NULL,
+       linked_episode_id TEXT,
+       linked_journal_id TEXT,
+       origin TEXT NOT NULL CHECK(origin IN ('OWNER_APPROVED','REVIEW_CORRECTED')),
+       approved_by_owner INTEGER NOT NULL CHECK(approved_by_owner = 1),
+       created_ms INTEGER NOT NULL,
+       updated_ms INTEGER NOT NULL,
+       expires_ms INTEGER,
+       revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
+       search_text TEXT NOT NULL,
+       search_tags TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS ai_runs (
+       run_id TEXT PRIMARY KEY,
+       created_ms INTEGER NOT NULL,
+       prompt_sha256 TEXT NOT NULL,
+       provider TEXT NOT NULL,
+       model TEXT NOT NULL,
+       status TEXT NOT NULL,
+       tool_rounds INTEGER NOT NULL CHECK(tool_rounds >= 0),
+       tool_calls INTEGER NOT NULL CHECK(tool_calls >= 0),
+       token_usage_source TEXT NOT NULL CHECK(token_usage_source IN ('provider','estimated','unknown')),
+       prompt_tokens INTEGER,
+       completion_tokens INTEGER,
+       total_tokens INTEGER,
+       estimated_cost_usdt TEXT,
+       fallback_used INTEGER NOT NULL CHECK(fallback_used IN (0,1)),
+       linked_episode_id TEXT,
+       symbol TEXT,
+       advisory_summary_json TEXT NOT NULL)""",
 )
 
 
@@ -99,13 +149,65 @@ class TerminalStore:
         with self.write() as db:
             db.execute("UPDATE devices SET revoked=1 WHERE device_id=?", (device_id,))
 
-    def claim_notification(self, key, revision, expiry_ms, severity, now_ms):
+    def claim_notification(
+        self,
+        key,
+        revision,
+        expiry_ms,
+        severity,
+        now_ms,
+        *,
+        max_critical_attempts: int = 3,
+    ):
+        if type(max_critical_attempts) is not int or not 1 <= max_critical_attempts <= 10:
+            raise ValueError("INVALID_RETRY_BOUND")
         with self.write() as db:
             newest = db.execute(
                 "SELECT max(revision) FROM notifications WHERE dedupe_key=?", (key,)
             ).fetchone()[0]
-            if newest is not None and newest >= revision:
-                return "DEDUPLICATED" if newest == revision else "SUPERSEDED"
+            if newest is not None and newest > revision:
+                return "SUPERSEDED"
+            if newest == revision:
+                existing = db.execute(
+                    "SELECT expiry_ms, severity FROM notifications WHERE dedupe_key=? AND revision=?",
+                    (key, revision),
+                ).fetchone()
+                # P1-API-02: Allow bounded retry of unexpired CRITICAL notifications
+                # that remained at ATTEMPTED without PROVIDER_ACK.
+                if existing is not None and existing[1] == "CRITICAL" and severity == "CRITICAL":
+                    acked = db.execute(
+                        """SELECT 1 FROM receipts
+                           WHERE dedupe_key=? AND revision=? AND state='PROVIDER_ACK'""",
+                        (key, revision),
+                    ).fetchone()
+                    if acked is None:
+                        if existing[0] <= now_ms:
+                            return "EXPIRED"
+                        attempted = db.execute(
+                            """SELECT 1 FROM receipts
+                               WHERE dedupe_key=? AND revision=? AND state='ATTEMPTED'""",
+                            (key, revision),
+                        ).fetchone()
+                        if attempted is None:
+                            return "EXPIRED"
+                        retry_row = db.execute(
+                            """SELECT attempts FROM notification_retries
+                               WHERE dedupe_key=? AND revision=?""",
+                            (key, revision),
+                        ).fetchone()
+                        attempts = int(retry_row[0]) if retry_row is not None else 1
+                        if attempts >= max_critical_attempts:
+                            return "RETRY_EXHAUSTED"
+                        db.execute(
+                            """INSERT INTO notification_retries(dedupe_key,revision,attempts,last_attempt_ms)
+                               VALUES (?,?,?,?)
+                               ON CONFLICT(dedupe_key,revision) DO UPDATE SET
+                                 attempts=excluded.attempts,
+                                 last_attempt_ms=excluded.last_attempt_ms""",
+                            (key, revision, attempts + 1, now_ms),
+                        )
+                        return "ATTEMPTED"
+                return "DEDUPLICATED"
             db.execute(
                 "INSERT INTO notifications VALUES (?,?,?,?)", (key, revision, expiry_ms, severity)
             )
@@ -114,6 +216,10 @@ class TerminalStore:
                 return "EXPIRED"
             db.execute(
                 "INSERT INTO receipts VALUES (?,?,?,?,?)", (key, revision, STATES[0], now_ms, None)
+            )
+            db.execute(
+                "INSERT INTO notification_retries(dedupe_key,revision,attempts,last_attempt_ms) VALUES (?,?,?,?)",
+                (key, revision, 1, now_ms),
             )
         return "ATTEMPTED"
 
@@ -147,3 +253,60 @@ class TerminalStore:
                 "SELECT state FROM receipts WHERE dedupe_key=? AND revision=?", (key, revision)
             ).fetchall()
         return tuple(s for s in STATES if (s,) in rows)
+
+    def notification_attempts(self, key, revision) -> int:
+        with self.read() as db:
+            row = db.execute(
+                "SELECT attempts FROM notification_retries WHERE dedupe_key=? AND revision=?",
+                (key, revision),
+            ).fetchone()
+        return int(row[0]) if row is not None else 0
+
+    def list_notifications(
+        self, *, unacknowledged_critical_only: bool = False, limit: int = 100
+    ) -> list[dict]:
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ValueError("INVALID_NOTIFICATION_LIMIT")
+        with self.read() as db:
+            rows = db.execute(
+                """SELECT n.dedupe_key, n.revision, n.expiry_ms, n.severity,
+                          coalesce(r.attempts, 0) AS attempts
+                   FROM notifications n
+                   LEFT JOIN notification_retries r
+                     ON r.dedupe_key = n.dedupe_key AND r.revision = n.revision
+                   ORDER BY n.expiry_ms DESC, n.revision DESC
+                   LIMIT ?""",
+                (limit,),
+            ).fetchall()
+            receipt_rows = db.execute(
+                "SELECT dedupe_key, revision, state, observed_ms FROM receipts"
+            ).fetchall()
+
+        receipt_map: dict[tuple[str, int], dict[str, int]] = {}
+        for dkey, rev, state, obs_ms in receipt_rows:
+            receipt_map.setdefault((dkey, rev), {})[state] = obs_ms
+
+        items: list[dict] = []
+        for dkey, rev, expiry_ms, severity, attempts in rows:
+            obs_by_state = receipt_map.get((dkey, rev), {})
+            ordered_states = [s for s in STATES if s in obs_by_state]
+            acked = "HUMAN_ACTION" in obs_by_state
+            unack_crit = severity == "CRITICAL" and not acked
+            if unacknowledged_critical_only and not unack_crit:
+                continue
+            items.append(
+                {
+                    "dedupe_key": dkey,
+                    "revision": rev,
+                    "expiry_ms": expiry_ms,
+                    "severity": severity,
+                    "attempts": attempts,
+                    "states": ordered_states,
+                    "receipt_timestamps_ms": {s: obs_by_state[s] for s in ordered_states},
+                    "latest_state": ordered_states[-1] if ordered_states else "EXPIRED",
+                    "last_observed_ms": max(obs_by_state.values(), default=None),
+                    "acknowledged": acked,
+                    "unacknowledged_critical": unack_crit,
+                }
+            )
+        return items

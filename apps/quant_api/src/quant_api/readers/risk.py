@@ -23,23 +23,23 @@ from . import READ_ERRORS, source
 STORE = "account_context"
 
 
-def snapshot(config, now_ms):
+def snapshot_with_digest(config, now_ms):
     if not config.private_approval_sha256:
-        return "UNAVAILABLE", None, None, None, None
+        return "UNAVAILABLE", None, None, None, None, None
     if not config.private_approval_not_before_ms <= now_ms < config.private_approval_expires_ms:
-        return "REVOKED", None, None, None, None
+        return "REVOKED", None, None, None, None, None
     try:
         with source(config, STORE) as db:
             row = db.execute("""SELECT approval_sha256,captured_ms,captured_mono_ms,boot,payload,sha256
                                FROM account_snapshot WHERE id=1 AND length(payload)<=1048576""").fetchone()
             if row is None:
-                return "UNAVAILABLE", None, None, None, None
+                return "UNAVAILABLE", None, None, None, None, None
             if not hmac.compare_digest(row["approval_sha256"], config.private_approval_sha256):
-                return "REVOKED", None, None, None, None
+                return "REVOKED", None, None, None, None, None
             if db.execute("PRAGMA user_version").fetchone()[0] == 2:
                 capture = db.execute("SELECT status FROM capture_status WHERE id=1").fetchone()
                 if capture is None or capture["status"] != "AVAILABLE":
-                    return "UNAVAILABLE", None, None, None, None
+                    return "UNAVAILABLE", None, None, None, None, None
             guard = db.execute(
                 "SELECT halt,wall_until_ms,wall_at_ms FROM wire_guard WHERE id=1"
             ).fetchone()
@@ -48,7 +48,7 @@ def snapshot(config, now_ms):
                 or guard["halt"] is not None
                 or (guard["wall_until_ms"] is not None and now_ms < guard["wall_until_ms"])
             ):
-                return "UNAVAILABLE", None, None, None, None
+                return "UNAVAILABLE", None, None, None, None, None
             pin = _snapshot_pin(
                 row["approval_sha256"],
                 row["captured_ms"],
@@ -59,6 +59,7 @@ def snapshot(config, now_ms):
             if not hmac.compare_digest(pin, row["sha256"]):
                 raise ValueError("ACCOUNT_DIGEST")
             stamp = row["captured_ms"]
+            snapshot_sha256 = row["sha256"]
             data = json.loads(row["payload"])
             if encode(data) != row["payload"] or stamp < config.private_approval_not_before_ms:
                 raise ValueError("ACCOUNT_CANONICAL_OR_WINDOW")
@@ -118,15 +119,41 @@ def snapshot(config, now_ms):
         )
         if status == "STALE":
             account = replace(account, freshness="STALE")
-        return status, stamp, account, positions, orders
+        return status, stamp, snapshot_sha256, account, positions, orders
     except READ_ERRORS:
-        return "UNAVAILABLE", None, None, None, None
+        return "UNAVAILABLE", None, None, None, None, None
+
+
+def snapshot(config, now_ms):
+    state, stamp, _digest, account, positions, orders = snapshot_with_digest(config, now_ms)
+    return state, stamp, account, positions, orders
+
+
+def _derive_account_state(state: str, positions_data: list[dict], statuses: tuple[str, str]) -> str:
+    if state in ("UNAVAILABLE", "REVOKED"):
+        return "HALTED"
+    if state == "STALE":
+        return "RECOVERY_REQUIRED"
+    if any(p["protection_status"] in ("UNPROTECTED", "PARTIAL_PROTECTION") for p in positions_data):
+        return "REDUCE_ONLY"
+    if positions_data and any(s != "OK" for s in statuses):
+        return "RECOVERY_REQUIRED"
+    return "READY"
 
 
 def risk(config, now_ms):
-    state, stamp, account, positions, orders = snapshot(config, now_ms)
+    state, stamp, _digest, account, positions, orders = snapshot_with_digest(config, now_ms)
     if account is None:
-        return envelope([STORE], status=state, account=None, positions=None, fixed_r=None)
+        return envelope(
+            [STORE],
+            status=state,
+            account=None,
+            positions=None,
+            fixed_r=None,
+            account_state="HALTED",
+            active_risk_locks=[],
+            daily_loss_utilization={"status": "UNAVAILABLE", "used_pct": None, "limit_pct": None},
+        )
     statuses = (
         orders.source_statuses(now_ms, config.account_ttl_ms)
         if orders
@@ -160,10 +187,21 @@ def risk(config, now_ms):
             }
         )
     equity = Decimal(account.total_equity_usdt)
+    account_state = _derive_account_state(state, data, statuses)
+    active_risk_locks = []
+    if account_state == "REDUCE_ONLY":
+        active_risk_locks.append({"lock_type": "UNPROTECTED_POSITION_GUARD", "scope": "ACCOUNT"})
     return envelope(
         [STORE],
         stamp,
         status=state,
+        account_state=account_state,
+        active_risk_locks=active_risk_locks,
+        daily_loss_utilization={
+            "status": "UNAVAILABLE",
+            "used_pct": None,
+            "limit_pct": None,
+        },
         positions=data,
         account={
             key: amount(getattr(account, key))

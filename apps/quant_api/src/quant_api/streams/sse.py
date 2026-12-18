@@ -8,9 +8,11 @@ from collections import deque
 
 from fastapi import Request
 
+from quant_core.shadow_v2 import SHADOW_OBSERVATIONS_TABLE
+
 from ..auth import AuthError, authenticate
 from ..readers import READ_ERRORS, source
-from ..readers.risk import snapshot
+from ..readers.risk import snapshot_with_digest
 from ..schemas import envelope
 
 
@@ -56,10 +58,21 @@ class EventBuffer:
                     "SELECT visible_ms,sha256 FROM publications ORDER BY visible_ms DESC,scan DESC LIMIT 1",
                 ),
             ),
+            # P1-API-03: Include prospective_scorecard shadow V2 lane updates.
             "opportunities_changed": (
                 _pin(config, "decision", "SELECT seq,sha FROM events ORDER BY seq DESC LIMIT 1"),
                 _pin(config, "workspace_state", "SELECT max(updated_utc),count(*) FROM watchlist"),
                 _pin(config, "radar_ops", "SELECT count(*),max(created_utc) FROM candidate_events"),
+                _pin(
+                    config,
+                    "prospective_scorecard",
+                    f"SELECT count(*),max(cycle_ms),max(revision) FROM {SHADOW_OBSERVATIONS_TABLE}",
+                ),
+                _pin(
+                    config,
+                    "prospective_scorecard",
+                    "SELECT count(*),max(created_utc) FROM prospective_signals_and_outcomes",
+                ),
             ),
             "ops_changed": (
                 _pin(
@@ -87,8 +100,9 @@ class EventBuffer:
             ),
         }
         if private:
-            state, stamp, _, _, _ = snapshot(config, now_ms)
-            pins["risk_changed"] = (state, stamp)
+            # P2-API-02: Include account_snapshot.sha256 so same-ms updates never drop invalidations.
+            state, stamp, digest_sha, _, _, _ = snapshot_with_digest(config, now_ms)
+            pins["risk_changed"] = (state, stamp, digest_sha)
         channel = self._channels[private]
         old = channel["pins"]
         channel["pins"] = pins
