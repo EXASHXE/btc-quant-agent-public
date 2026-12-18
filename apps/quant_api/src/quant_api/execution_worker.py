@@ -178,6 +178,10 @@ class ExecutionWorker:
         for rec in self.fixture.open_order_records():
             cid = str(rec["client_order_id"])
             meta = self._order_meta.get(cid, {})
+            local_ord = self._engine.orders.get(cid)
+            default_ikind = (
+                local_ord.intent_kind.value if local_ord is not None else IntentKind.ENTRY.value
+            )
             k_state = OrderState(str(rec["kernel_state"]))
             if rec["is_algo"]:
                 otype = (
@@ -188,13 +192,13 @@ class ExecutionWorker:
                 ikind = IntentKind.PROTECTIVE_STOP
             elif rec["order_type"] == "MARKET":
                 otype = OrderType.MARKET
-                ikind = IntentKind(meta.get("intent_kind", IntentKind.ENTRY.value))
+                ikind = IntentKind(meta.get("intent_kind", default_ikind))
             elif rec["time_in_force"] == "GTX":
                 otype = OrderType.LIMIT_POST_ONLY
-                ikind = IntentKind(meta.get("intent_kind", IntentKind.ENTRY.value))
+                ikind = IntentKind(meta.get("intent_kind", default_ikind))
             else:
                 otype = OrderType.LIMIT
-                ikind = IntentKind(meta.get("intent_kind", IntentKind.ENTRY.value))
+                ikind = IntentKind(meta.get("intent_kind", default_ikind))
             open_orders.append(
                 ObservedOrderSnapshot(
                     client_order_id=cid,
@@ -275,21 +279,38 @@ class ExecutionWorker:
             or self._engine.ledger.order_events
             or self._engine.ledger.fill_events
             or self._engine.ledger.risk_state_events
+            or self._engine.ledger.reconciliation_events
         )
-        observed = self._build_observed_snapshot(now_ns)
         if has_history:
-            res = self._engine.recover_from_restart(
-                self._engine.ledger,
-                observed,
-                now_ns=now_ns,
-                marks=self._current_marks(),
+            self._engine._rebuild_state_from_ledger()
+            self._engine._invalidate_unsubmitted_entry_reservations(
+                reason="PROCESS_RESTART_EXPIRED", all_intents=True
             )
+            self._engine._escalate_inflight_submitted_orders_in_memory(
+                reason="RESTART_IN_FLIGHT_UNCONFIRMED"
+            )
+            self._engine.connection_known = False
+            self._engine.unresolved_reconciliation = True
+            if self._engine.account_state == AccountState.DISABLED:
+                self._engine._transition_account(
+                    AccountState.BOOTSTRAP, reason="RESTART_FROM_SQLITE"
+                )
+            if self._engine.sticky_halt_reasons:
+                if self._engine.account_state != AccountState.HALTED:
+                    self._engine._transition_account(
+                        AccountState.HALTED, reason="RESTORED_STICKY_HALT"
+                    )
+            elif self._engine.account_state == AccountState.BOOTSTRAP:
+                self._engine._transition_account(
+                    AccountState.RECOVERY_REQUIRED, reason="PENDING_EXEC08_RECOVERY"
+                )
+            observed = self._build_observed_snapshot(now_ns)
+            res = self._engine.run_restart_recovery(observed)
         else:
-            self._engine.bootstrap(now_ns=now_ns, connection_epoch=self.fixture.connection_epoch)
-            res = self._engine.reconcile(
-                observed,
-                now_ns=now_ns,
-                marks=self._current_marks(),
+            observed = self._build_observed_snapshot(now_ns)
+            res = self._engine.bootstrap_and_reconcile(
+                checkpoint_ns=now_ns,
+                observed_snapshot=observed,
             )
         self._sync_kill_switch_and_daily_loss()
         self._handle_overdue_pending_actions()
@@ -350,7 +371,7 @@ class ExecutionWorker:
                 "required_protection_qty": amount(
                     self._engine.required_protection_qty.get(sym, ZERO)
                 ),
-                "protection_covered_qty": amount(self._engine.protection_covered_qty(sym)),
+                "protection_covered_qty": amount(self._engine.confirmed_protection_qty(sym)),
             }
             for sym, qty in sorted(self._engine.positions.items())
             if qty != ZERO
@@ -472,7 +493,7 @@ class ExecutionWorker:
             t_ns = t_ms * NS_PER_MS
             parsed_marks = {k: parse_decimal(v, name=f"mark[{k}]") for k, v in marks.items()}
             self._engine.last_marks.update(parsed_marks)
-            self._engine.check_utc_day_rollover(now_ns=t_ns, marks=parsed_marks)
+            self._engine.on_utc_midnight_rollover(new_day_ns=t_ns, marks=parsed_marks)
             nav = self._engine.marked_nav(parsed_marks)
             assessment = evaluate_utc_daily_loss(
                 day_start_nav=self._engine.day_start_nav,
@@ -480,7 +501,8 @@ class ExecutionWorker:
                 external_cashflows_today=self._engine.external_cashflows_today,
                 policy=self.policy,
             )
-            triggered = self._engine.check_daily_loss_kill_switch(now_ns=t_ns, marks=parsed_marks)
+            ks_codes = self._engine.evaluate_kill_switches(marks=parsed_marks, now_ns=t_ns)
+            triggered = bool(ks_codes) or self._engine.daily_loss_triggered
             flattened = 0
             if assessment.tier == DailyLossTier.D2:
                 flattened = self._flatten_all_positions_locked(now_ms=t_ms, reason="DAILY_LOSS_D2")
@@ -502,7 +524,9 @@ class ExecutionWorker:
     def recover_on_restart(self) -> RecoveryResult:
         """Reload persisted ledger from SQLite and execute full 7-step EXEC-08 recovery."""
         with self._lock:
+            prev_marks = dict(self._engine.last_marks)
             self._engine = self._build_engine()
+            self._engine.last_marks.update(prev_marks)
             return self._bootstrap_or_recover()
 
     def execute_command(
@@ -632,8 +656,11 @@ class ExecutionWorker:
         obs_mode = str(payload.get("observation_mode") or "ELIGIBLE")
         gov_ceiling = str(payload.get("governance_ceiling") or "ELIGIBLE")
 
-        nav = self._engine.marked_nav({**self._current_marks(), symbol: current_px})
-        held_risk_usdt = self._engine.held_gross_risk() + self._engine.pending_gross_risk()
+        eval_marks = {**self._current_marks(), symbol: current_px}
+        nav = self._engine.marked_nav(eval_marks)
+        _, held_gross, _, _ = self._engine.held_exposures(eval_marks)
+        _, pending_gross, _, _ = self._engine.pending_entry_reservations()
+        held_risk_usdt = held_gross + pending_gross
         cur_risk_frac = (held_risk_usdt / nav) if nav > ZERO else Decimal("1")
         active_pos_count = sum(1 for q in self._engine.positions.values() if q != ZERO)
 
@@ -722,12 +749,12 @@ class ExecutionWorker:
             ttl_ms=payload.get("ttl_ms"),
         )
         now_ns = now_ms * NS_PER_MS
-        admission = self._engine.admit_order(
-            signal,
+        admission = self._engine.admit_and_reserve_order(
+            signal=signal,
             filter_spec=filter_spec,
             now_ns=now_ns,
             order_px=f_price,
-            marks={**self._current_marks(), symbol: current_px},
+            marks=eval_marks,
         )
         if not admission.admitted or admission.order_request is None or admission.client_order_id is None:
             return {
@@ -760,7 +787,9 @@ class ExecutionWorker:
         )
         ack = self.fixture.submit(fixture_req, ttl_ms=payload.get("ttl_ms"), now_ms=now_ms)
         if ack.status is TradeOrderState.REJECTED:
-            self._engine.record_reject(cid, reject_ns=now_ns, reason=ack.error_code or "REJECTED")
+            self._engine.on_order_reject(
+                cid, event_ns=now_ns, reason=ack.error_code or "REJECTED"
+            )
             return {
                 "accepted": False,
                 "status": "REJECTED",
@@ -769,7 +798,9 @@ class ExecutionWorker:
                 "account_state": self._engine.account_state.value,
             }
         if ack.status is TradeOrderState.UNKNOWN:
-            self._engine.mark_submit_unknown(cid, now_ns=now_ns, reason=ack.error_code or "UNKNOWN")
+            self._engine.on_submit_unknown(
+                cid, event_ns=now_ns, reason=ack.error_code or "UNKNOWN"
+            )
             return {
                 "accepted": True,
                 "status": "SUBMIT_UNKNOWN",
@@ -777,7 +808,7 @@ class ExecutionWorker:
                 "account_state": self._engine.account_state.value,
             }
 
-        self._engine.record_ack(cid, ack_ns=now_ns, exchange_event_ns=now_ns)
+        self._engine.on_order_ack(cid, ack_ns=now_ns, exchange_event_ns=now_ns)
 
         filled_info: dict[str, Any] | None = None
         protection_cid: str | None = None
@@ -816,7 +847,7 @@ class ExecutionWorker:
                     exchange_event_ns=now_ns,
                     receive_ns=now_ns,
                 )
-                booking = self._engine.book_fill(obs_fill, now_ns=now_ns)
+                booking = self._engine.on_fill(obs_fill, receive_ns=now_ns, processing_ns=now_ns)
 
                 # EXEC-05 / B09: Immediately attach mandatory SL-before-TP protection on first fill.
                 protection_cid = self._attach_protective_stop_locked(
@@ -938,8 +969,8 @@ class ExecutionWorker:
             data_domain=DataDomain.SYNTHETIC_EXECUTION,
             parent_intent_id=parent_intent_id,
         )
-        sl_adm = self._engine.admit_order(
-            stop_signal,
+        sl_adm = self._engine.admit_and_reserve_order(
+            signal=stop_signal,
             filter_spec=filter_spec,
             now_ns=now_ns,
             marks=self._current_marks(),
@@ -971,9 +1002,11 @@ class ExecutionWorker:
         )
         sl_ack = self.fixture.submit(sl_req, now_ms=now_ms)
         if sl_ack.status is TradeOrderState.ACKNOWLEDGED:
-            self._engine.record_ack(sl_cid, ack_ns=now_ns, exchange_event_ns=now_ns)
+            self._engine.on_order_ack(sl_cid, ack_ns=now_ns, exchange_event_ns=now_ns)
             return sl_cid
-        self._engine.record_reject(sl_cid, reject_ns=now_ns, reason=sl_ack.error_code or "SL_REJECT")
+        self._engine.on_order_reject(
+            sl_cid, event_ns=now_ns, reason=sl_ack.error_code or "SL_REJECT"
+        )
         self._emit_push(
             severity=Severity.CRITICAL,
             code="GUARDIAN_MISSING_STOP",
@@ -1046,7 +1079,7 @@ class ExecutionWorker:
             ack.status, cancel_pending=self.fixture.is_cancel_pending(cid)
         )
         if ack.status is TradeOrderState.CANCELED:
-            self._engine.confirm_cancel(cid, cancel_ack_ns=now_ns, exchange_event_ns=now_ns)
+            self._engine.on_cancel_ack(cid, cancel_ack_ns=now_ns, exchange_event_ns=now_ns)
             return {
                 "accepted": True,
                 "status": "CANCELED",
@@ -1090,6 +1123,27 @@ class ExecutionWorker:
 
     def _flatten_all_positions_locked(self, *, now_ms: int, reason: str) -> int:
         now_ns = now_ms * NS_PER_MS
+        # If halted ONLY by manual owner Kill Switch (zero integrity/durability faults),
+        # temporarily enter REDUCE_ONLY via clean EXEC-08 reconcile to execute reduce-only flatten,
+        # then restore HALTED afterward. Never bypass non-manual halts!
+        restore_manual_halt = False
+        if self._engine.account_state == AccountState.HALTED:
+            if (
+                self._engine.sticky_halt_reasons == {"MANUAL_KILL_SWITCH"}
+                and not self._engine.ledger.persistence_uncertain
+            ):
+                restore_manual_halt = True
+                self._engine.sticky_halt_reasons.discard("MANUAL_KILL_SWITCH")
+                self._engine._transition_account(
+                    AccountState.DISABLED, reason="OWNER_FLATTEN_MANUAL_HALT_STEP"
+                )
+                observed = self._build_observed_snapshot(now_ns)
+                self._engine.bootstrap_and_reconcile(
+                    checkpoint_ns=now_ns, observed_snapshot=observed
+                )
+            else:
+                return 0
+
         # First cancel any working ENTRY orders.
         for o in list(self._engine.orders.values()):
             if o.intent_kind == IntentKind.ENTRY and o.state in (
@@ -1099,7 +1153,7 @@ class ExecutionWorker:
                 self._engine.request_cancel(o.client_order_id, cancel_request_ns=now_ns)
                 c_ack = self.fixture.cancel(o.symbol, o.client_order_id, is_algo=False)
                 if c_ack.status is TradeOrderState.CANCELED:
-                    self._engine.confirm_cancel(
+                    self._engine.on_cancel_ack(
                         o.client_order_id, cancel_ack_ns=now_ns, exchange_event_ns=now_ns
                     )
 
@@ -1133,8 +1187,8 @@ class ExecutionWorker:
                 reduce_only=True,
                 data_domain=DataDomain.SYNTHETIC_EXECUTION,
             )
-            adm = self._engine.admit_order(
-                flatten_sig,
+            adm = self._engine.admit_and_reserve_order(
+                signal=flatten_sig,
                 filter_spec=filter_spec,
                 now_ns=now_ns,
                 marks=marks,
@@ -1159,10 +1213,10 @@ class ExecutionWorker:
             )
             f_ack = self.fixture.submit(f_req, now_ms=now_ms)
             if f_ack.status is TradeOrderState.ACKNOWLEDGED:
-                self._engine.record_ack(cid, ack_ns=now_ns, exchange_event_ns=now_ns)
+                self._engine.on_order_ack(cid, ack_ns=now_ns, exchange_event_ns=now_ns)
                 self.fixture.fill(sym, cid, adm.order_request.qty, px, fill_ms=now_ms, liquidity_role="TAKER")
                 last_fill = self.fixture.fills()[-1]
-                self._engine.book_fill(
+                self._engine.on_fill(
                     ObservedFillRecord(
                         fill_id=last_fill.fill_id,
                         client_order_id=cid,
@@ -1181,7 +1235,8 @@ class ExecutionWorker:
                         exchange_event_ns=now_ns,
                         receive_ns=now_ns,
                     ),
-                    now_ns=now_ns,
+                    receive_ns=now_ns,
+                    processing_ns=now_ns,
                 )
                 # Cancel now-obsolete protective stops on flat symbol.
                 for sl_cid in list(self._engine.active_protection_by_symbol.get(sym, [])):
@@ -1190,7 +1245,7 @@ class ExecutionWorker:
                         self._engine.request_cancel(sl_cid, cancel_request_ns=now_ns)
                         c_sl = self.fixture.cancel(sym, sl_cid, is_algo=True)
                         if c_sl.status is TradeOrderState.CANCELED:
-                            self._engine.confirm_cancel(
+                            self._engine.on_cancel_ack(
                                 sl_cid, cancel_ack_ns=now_ns, exchange_event_ns=now_ns
                             )
                 flattened += 1
@@ -1199,6 +1254,12 @@ class ExecutionWorker:
                     code="FILL",
                     dedupe_key=f"flatten_{last_fill.fill_id}",
                     symbol=sym,
+                )
+        if restore_manual_halt:
+            self._engine.sticky_halt_reasons.add("MANUAL_KILL_SWITCH")
+            if self._engine.account_state != AccountState.HALTED:
+                self._engine._transition_account(
+                    AccountState.HALTED, reason="RESTORE_MANUAL_KILL_SWITCH_AFTER_FLATTEN"
                 )
         del reason
         return flattened
@@ -1231,7 +1292,7 @@ class ExecutionWorker:
                 self._engine.request_cancel(o.client_order_id, cancel_request_ns=now_ns)
                 c_ack = self.fixture.cancel(o.symbol, o.client_order_id, is_algo=False)
                 if c_ack.status is TradeOrderState.CANCELED:
-                    self._engine.confirm_cancel(
+                    self._engine.on_cancel_ack(
                         o.client_order_id, cancel_ack_ns=now_ns, exchange_event_ns=now_ns
                     )
         self._engine.activate_risk_lock(
@@ -1240,7 +1301,7 @@ class ExecutionWorker:
             reason=reason,
             detail=f"command={command_id}",
         )
-        self._engine.trigger_kill_switch_halt(
+        self._engine._trigger_halt(
             now_ns=now_ns,
             reason="MANUAL_KILL_SWITCH",
             detail=reason,
@@ -1271,12 +1332,15 @@ class ExecutionWorker:
             reason=reason,
         )
         self._engine.sticky_halt_reasons.discard("MANUAL_KILL_SWITCH")
+        observed = self._build_observed_snapshot(now_ns)
         if self._engine.account_state == AccountState.HALTED and not self._engine.sticky_halt_reasons:
             # Explicit owner recovery path from HALTED -> DISABLED -> BOOTSTRAP -> RECONCILING -> READY.
             self._engine._transition_account(AccountState.DISABLED, reason="OWNER_DISARM_RESET")
-            self._engine.bootstrap(now_ns=now_ns, connection_epoch=self.fixture.connection_epoch)
-        observed = self._build_observed_snapshot(now_ns)
-        recon = self._engine.reconcile(observed, now_ns=now_ns, marks=self._current_marks())
+            recon = self._engine.bootstrap_and_reconcile(
+                checkpoint_ns=now_ns, observed_snapshot=observed
+            )
+        else:
+            recon = self._engine.run_restart_recovery(observed)
         self._kill_switch_armed = False
         push_status = self._emit_push(
             severity=Severity.INFO,
@@ -1298,7 +1362,7 @@ class ExecutionWorker:
         del command_id, payload
         now_ns = now_ms * NS_PER_MS
         observed = self._build_observed_snapshot(now_ns)
-        recon = self._engine.reconcile(observed, now_ns=now_ns, marks=self._current_marks())
+        recon = self._engine.run_restart_recovery(observed)
         moved = self._handle_overdue_pending_actions()
         if not recon.zero_diff:
             self._emit_push(

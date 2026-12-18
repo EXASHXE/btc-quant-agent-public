@@ -224,10 +224,11 @@ def evaluate_utc_daily_loss(
     day_start_nav: Decimal | str | int,
     current_nav: Decimal | str | int,
     external_cashflows_today: Decimal | str | int = ZERO,
-    policy: AutomationPolicy = AutomationPolicy(),
+    policy: AutomationPolicy | None = None,
     risk_unit_usdt: Decimal | str | int | None = None,
 ) -> DailyLossAssessment:
     """Evaluate UTC daily-loss tier D0/D1/D2 net of external cashflows."""
+    policy = policy or AutomationPolicy()
     start = parse_decimal(day_start_nav, name="day_start_nav")
     curr = parse_decimal(current_nav, name="current_nav")
     ext = parse_decimal(external_cashflows_today, name="external_cashflows_today")
