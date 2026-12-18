@@ -841,6 +841,8 @@ class ExecutionEventLedger:
         self._last_order_seq: dict[str, int] = {}
         self._append_timeline: list[tuple[str, int | None, int | None]] = []
         self._discarded_torn_records: int = 0
+        self._persistence_uncertain: bool = False
+        self._persistence_error: str | None = None
 
         if self._jsonl_path is not None:
             self._jsonl_path.parent.mkdir(parents=True, exist_ok=True)
@@ -885,29 +887,57 @@ class ExecutionEventLedger:
     def discarded_torn_records(self) -> int:
         return self._discarded_torn_records
 
+    @property
+    def persistence_uncertain(self) -> bool:
+        return self._persistence_uncertain
+
+    @property
+    def persistence_error(self) -> str | None:
+        return self._persistence_error
+
     def _fsync_fh(self, fh: Any) -> None:
         fh.flush()
         if hasattr(fh, "fileno"):
-            try:
-                os.fsync(fh.fileno())
-            except OSError:
-                pass
+            os.fsync(fh.fileno())
+
+    def _write_and_sync_payload(self, payload: str) -> None:
+        if self._jsonl_path is None:
+            return
+        if self._persistence_uncertain:
+            raise OSError(
+                f"P0-01: Ledger persistence uncertain; refusing further writes ({self._persistence_error})"
+            )
+        pre_size = self._jsonl_path.stat().st_size if self._jsonl_path.exists() else 0
+        fsync_started = False
+        try:
+            with self._jsonl_path.open("a", encoding="utf-8") as fh:
+                fh.write(payload)
+                fsync_started = True
+                self._fsync_fh(fh)
+        except Exception as write_exc:
+            rollback_error: BaseException | None = None
+            if self._jsonl_path.exists():
+                try:
+                    with self._jsonl_path.open("r+b") as fh:
+                        fh.truncate(pre_size)
+                        self._fsync_fh(fh)
+                except OSError as rb_exc:
+                    rollback_error = rb_exc
+            if fsync_started or rollback_error is not None:
+                self._persistence_uncertain = True
+                detail = f"{type(write_exc).__name__}: {write_exc}"
+                if rollback_error is not None:
+                    detail += (
+                        f"; rollback_failed={type(rollback_error).__name__}: {rollback_error}"
+                    )
+                self._persistence_error = detail
+            raise
 
     def _persist(self, stream: str, event: Any) -> None:
         if self._jsonl_path is None:
             return
         line = canonical_json({"event_stream": stream, "payload": event}) + "\n"
-        pre_size = self._jsonl_path.stat().st_size if self._jsonl_path.exists() else 0
-        try:
-            with self._jsonl_path.open("a", encoding="utf-8") as fh:
-                fh.write(line)
-                self._fsync_fh(fh)
-        except Exception:
-            if self._jsonl_path.exists():
-                with self._jsonl_path.open("r+b") as fh:
-                    fh.truncate(pre_size)
-                    self._fsync_fh(fh)
-            raise
+        self._write_and_sync_payload(line)
 
     def _persist_batch(self, records: Sequence[tuple[str, Any]]) -> None:
         if self._jsonl_path is None or not records:
@@ -933,17 +963,7 @@ class ExecutionEventLedger:
             + "\n"
             for idx, (stream, ev) in enumerate(records)
         )
-        pre_size = self._jsonl_path.stat().st_size if self._jsonl_path.exists() else 0
-        try:
-            with self._jsonl_path.open("a", encoding="utf-8") as fh:
-                fh.write(payload)
-                self._fsync_fh(fh)
-        except Exception:
-            if self._jsonl_path.exists():
-                with self._jsonl_path.open("r+b") as fh:
-                    fh.truncate(pre_size)
-                    self._fsync_fh(fh)
-            raise
+        self._write_and_sync_payload(payload)
 
     def _record_timeline(
         self,
@@ -1129,6 +1149,41 @@ class ExecutionEventLedger:
             self._risk_state_events.append(ev)
             r_proc = ev.processing_ns if ev.processing_ns is not None else ev.event_ns
             self._record_timeline("risk_state_events", receive_ns=None, processing_ns=r_proc)
+
+    def append_disconnect_transaction(
+        self,
+        *,
+        risk_event: RiskStateEvent,
+        order_events: Sequence[OrderEvent] = (),
+    ) -> None:
+        """Atomically persist DISCONNECT risk event and in-flight SUBMIT_UNKNOWN escalations (P0-04)."""
+        if not isinstance(risk_event, RiskStateEvent):
+            raise ExecLabError("Expected RiskStateEvent")
+        sim_seq = dict(self._last_order_seq)
+        for oe in order_events:
+            if not isinstance(oe, OrderEvent):
+                raise ExecLabError("Expected OrderEvent")
+            prev = sim_seq.get(oe.client_order_id, -1)
+            if oe.event_seq <= prev:
+                raise ExecLabError(
+                    f"Non-monotonic event_seq for {oe.client_order_id}: {oe.event_seq} <= {prev}"
+                )
+            sim_seq[oe.client_order_id] = oe.event_seq
+
+        batch: list[tuple[str, Any]] = [("risk_state_events", risk_event)]
+        batch.extend(("order_events", oe) for oe in order_events)
+        self._persist_batch(batch)
+
+        self._risk_state_events.append(risk_event)
+        r_proc = (
+            risk_event.processing_ns if risk_event.processing_ns is not None else risk_event.event_ns
+        )
+        self._record_timeline("risk_state_events", receive_ns=None, processing_ns=r_proc)
+        for oe in order_events:
+            self._last_order_seq[oe.client_order_id] = oe.event_seq
+            self._order_events.append(oe)
+            o_proc = oe.processing_ns if oe.processing_ns is not None else oe.local_utc_ns
+            self._record_timeline("order_events", receive_ns=oe.receive_ns, processing_ns=o_proc)
 
     def get_intent(self, intent_id: str) -> IntentEvent | None:
         return self._intents_by_id.get(intent_id)
@@ -1531,11 +1586,18 @@ class ExecutionEventLedger:
         ledger._discarded_torn_records = discarded_torn_records
         if committed_end < len(raw_bytes):
             try:
-                with jsonl_path.open("r+b") as fh:
-                    fh.truncate(committed_end)
-                    ledger._fsync_fh(fh)
+                fh = jsonl_path.open("r+b")
             except PermissionError:
-                pass
+                fh = None
+            if fh is not None:
+                try:
+                    with fh:
+                        fh.truncate(committed_end)
+                        ledger._fsync_fh(fh)
+                except OSError as exc:
+                    ledger._persistence_uncertain = True
+                    ledger._persistence_error = f"from_jsonl truncate/fsync failed: {exc}"
+                    raise
         ledger._jsonl_path = jsonl_path
         return ledger
 

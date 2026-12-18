@@ -1,13 +1,15 @@
-"""Regression and interaction tests for PKG-V21-EXEC-LAB-SAFETY-FIX (R1 & R2 Astra A1-QA)."""
+"""Regression and interaction tests for PKG-V21-EXEC-LAB-SAFETY-FIX (R1, R2 & R3 Astra A1-QA)."""
 
 from __future__ import annotations
 
 import ast
+import errno
 import json
 import sys
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from quant_research.r22.exec_lab import (
@@ -2014,3 +2016,344 @@ def test_r2_core_modules_pure_stdlib_zero_heavy_deps_zero_network_urls() -> None
                     top = node.module.split(".")[0]
                     assert top in stdlib, f"{mod_name} imports non-stdlib module {top!r}"
                     assert top not in forbidden_modules, f"{mod_name} imports forbidden {top!r}"
+
+
+# ---------------------------------------------------------------------------
+# R3 Permanent Regressions: Astra A1-R2 Two Residual P0 Counterexamples
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("with_disconnect", [False, True])
+@pytest.mark.parametrize("resolution_path", ["late_fill", "late_ack", "late_reject", "late_cancel"])
+def test_r3_p0_04_crash_after_submit_before_ack_blocks_until_authoritative_resolution(
+    tmp_path: Path,
+    with_disconnect: bool,
+    resolution_path: str,
+) -> None:
+    """Close Astra R2 P0-EXEC-04/EXEC-07 (`sent` & `sent_disconnect`): crash after SUBMIT_SENT
+    before ACK must escalate to SUBMIT_UNKNOWN, hold reservations, block new risk & retries on
+    absent snapshot, and resolve cleanly across late ACK, fill, reject, and cancel/expire paths."""
+    jsonl_path = tmp_path / f"r3_p04_{with_disconnect}_{resolution_path}.jsonl"
+    eng, sink = _boot(jsonl_path=jsonl_path)
+    adm = eng.admit_and_reserve_order(
+        signal=_sig("r3_inflight", risk_usdt=Decimal("250")),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 1_000,
+    )
+    assert adm.admitted and adm.client_order_id and adm.order_request
+    coid = adm.client_order_id
+    eng.mark_submitted(coid, submit_ns=T0_NS + 1_500)
+    if with_disconnect:
+        eng.on_disconnect(event_ns=T0_NS + 1_900)
+        assert eng.orders[coid].state == OrderState.SUBMIT_UNKNOWN
+
+    # Crash before ACK; venue has not received request yet (empty snapshot)
+    reloaded = ExecutionSafetyEngine.restore_from_jsonl(eng.config, jsonl_path)
+    assert reloaded.orders[coid].state == OrderState.SUBMIT_UNKNOWN
+    assert reloaded.orders[coid].submit_ns == T0_NS + 1_500
+    assert reloaded.pending_entry_reservations()[1] == Decimal("248.9760")
+
+    rec1 = reloaded.run_restart_recovery(sink.query_account_snapshot(checkpoint_ns=T0_NS + 3_000))
+    assert rec1.zero_diff is False
+    assert rec1.final_account_state == AccountState.RECOVERY_REQUIRED
+    assert rec1.unresolved_unknown_orders == (coid,)
+    assert reloaded.pending_entry_reservations()[1] == Decimal("248.9760")
+
+    # Repeated empty-snapshot recovery must stay RECOVERY_REQUIRED without duplicate SUBMIT_UNKNOWN rows
+    unknown_events_before = sum(
+        1
+        for oe in reloaded.ledger.order_events
+        if oe.client_order_id == coid and oe.order_state == OrderState.SUBMIT_UNKNOWN.value
+    )
+    assert unknown_events_before == 1
+    rec1b = reloaded.run_restart_recovery(sink.query_account_snapshot(checkpoint_ns=T0_NS + 3_500))
+    assert rec1b.zero_diff is False
+    assert rec1b.final_account_state == AccountState.RECOVERY_REQUIRED
+    unknown_events_after = sum(
+        1
+        for oe in reloaded.ledger.order_events
+        if oe.client_order_id == coid and oe.order_state == OrderState.SUBMIT_UNKNOWN.value
+    )
+    assert unknown_events_after == 1
+
+    # Fresh unrelated ETH entry AND BTC retry must BOTH be blocked
+    fresh_eth = reloaded.admit_and_reserve_order(
+        signal=_sig(
+            "r3_eth_fresh",
+            symbol="ETHUSDT",
+            ref_px=Decimal("2800"),
+            stop_px=Decimal("2720"),
+            risk_usdt=Decimal("250"),
+        ),
+        filter_spec=ETH_FLT,
+        now_ns=T0_NS + 4_000,
+    )
+    assert fresh_eth.admitted is False
+    assert fresh_eth.reject_code == RejectCode.STATE_BLOCKED
+    ok_retry, _ = reloaded.validate_order_submission(
+        coid, submit_ns=T0_NS + 5_000, is_retry=True
+    )
+    assert ok_retry is False
+    with pytest.raises(StateMachineViolationError):
+        reloaded.mark_submitted(coid, submit_ns=T0_NS + 5_000, is_retry=True)
+
+    # Authoritative resolution paths after absent snapshot
+    if resolution_path == "late_fill":
+        sink.submit_order(adm.order_request)
+        fill = sink.execute_fill(
+            client_order_id=coid,
+            fill_ns=T0_NS + 6_000,
+            fill_px=Decimal("95000"),
+            fill_qty=Decimal("0.010"),
+            liquidity_role=LiquidityRole.MAKER,
+            arrival_mid=Decimal("95000"),
+        )
+        res = reloaded.on_fill(fill, receive_ns=T0_NS + 6_500)
+        assert res.booked is True
+        assert reloaded.positions["BTCUSDT"] == Decimal("0.010")
+        assert reloaded.orders[coid].state == OrderState.PARTIAL
+        # Snapshot reflects partial fill + remaining open order -> uncovered protection -> REDUCE_ONLY
+        rec2 = reloaded.run_restart_recovery(
+            sink.query_account_snapshot(checkpoint_ns=T0_NS + 7_000)
+        )
+        assert rec2.unresolved_unknown_orders == ()
+        assert rec2.final_account_state == AccountState.REDUCE_ONLY
+        assert rec2.uncovered_protection_qty == Decimal("0.010")
+        assert reloaded.verify_ledger_conservation(now_ns=T0_NS + 7_500).conserved
+    elif resolution_path == "late_ack":
+        ack = sink.submit_order(adm.order_request)
+        reloaded.on_order_ack(
+            coid,
+            ack_ns=T0_NS + 6_000,
+            exchange_event_ns=ack["exchange_event_ns"],
+        )
+        assert reloaded.orders[coid].state == OrderState.ACKNOWLEDGED
+        rec2 = reloaded.run_restart_recovery(
+            sink.query_account_snapshot(checkpoint_ns=T0_NS + 7_000)
+        )
+        assert rec2.zero_diff is True
+        assert rec2.final_account_state == AccountState.READY
+    elif resolution_path == "late_reject":
+        rej = sink.submit_order(adm.order_request, reject_reason="POST_ONLY_REJECT")
+        reloaded.on_order_reject(
+            coid,
+            event_ns=T0_NS + 6_000,
+            reason="POST_ONLY_REJECT",
+            exchange_event_ns=rej["exchange_event_ns"],
+        )
+        assert reloaded.orders[coid].state == OrderState.REJECTED
+        rec2 = reloaded.run_restart_recovery(
+            sink.query_account_snapshot(checkpoint_ns=T0_NS + 7_000)
+        )
+        assert rec2.zero_diff is True
+        assert rec2.final_account_state == AccountState.READY
+        assert reloaded.pending_entry_reservations()[1] == ZERO
+    else:
+        sink.submit_order(adm.order_request)
+        canc = sink.cancel_order(coid, cancel_ns=T0_NS + 5_800, expired=True)
+        reloaded.on_cancel_ack(
+            coid,
+            cancel_ack_ns=T0_NS + 6_000,
+            exchange_event_ns=canc["exchange_event_ns"],
+            expired=True,
+        )
+        assert reloaded.orders[coid].state == OrderState.EXPIRED
+        rec2 = reloaded.run_restart_recovery(
+            sink.query_account_snapshot(checkpoint_ns=T0_NS + 7_000)
+        )
+        assert rec2.zero_diff is True
+        assert rec2.final_account_state == AccountState.READY
+        assert reloaded.pending_entry_reservations()[1] == ZERO
+
+
+def test_r3_p0_01_fsync_eio_propagates_and_fails_closed_across_lifecycle(
+    tmp_path: Path,
+) -> None:
+    """Close Astra R2 P0-EXEC-01/EXEC-02 (`admit_sync` & `fill_sync`): os.fsync EIO must NEVER
+    be silently swallowed; admission, submit, fill, recovery, torn-tail recovery, and failed
+    rollback must propagate OSError, fail closed, and replay actual fills strictly once."""
+    # 1. EIO on admission fsync -> propagates OSError, zero order created, engine HALTED
+    p_adm = tmp_path / "eio_admit.jsonl"
+    e_adm, _ = _boot(jsonl_path=p_adm)
+    pre_adm_size = p_adm.stat().st_size
+    with (
+        patch("os.fsync", side_effect=OSError(errno.EIO, "synthetic sync failure")) as sync_m,
+        pytest.raises(OSError) as exc_info,
+    ):
+        e_adm.admit_and_reserve_order(
+            signal=_sig("eio_adm", risk_usdt=Decimal("250")),
+            filter_spec=BTC_FLT,
+            now_ns=T0_NS + 1_000,
+        )
+    assert exc_info.value.errno == errno.EIO
+    assert sync_m.call_count >= 1
+    assert len(e_adm.orders) == 0
+    assert p_adm.stat().st_size == pre_adm_size
+    assert e_adm.ledger.persistence_uncertain is True
+    assert e_adm.account_state == AccountState.HALTED
+    assert e_adm.connection_known is False
+    # Subsequent admission refuses without writing
+    blocked_adm = e_adm.admit_and_reserve_order(
+        signal=_sig("eio_adm_after"), filter_spec=BTC_FLT, now_ns=T0_NS + 2_000
+    )
+    assert blocked_adm.admitted is False
+    assert blocked_adm.reject_code == RejectCode.STATE_BLOCKED
+
+    # 2. EIO on mark_submitted fsync -> propagates OSError, submit_ns reverted, HALTED, retry blocked
+    p_sub = tmp_path / "eio_submit.jsonl"
+    e_sub, _ = _boot(jsonl_path=p_sub)
+    adm_sub = e_sub.admit_and_reserve_order(
+        signal=_sig("eio_sub", risk_usdt=Decimal("250")),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 1_000,
+    )
+    assert adm_sub.admitted and adm_sub.client_order_id
+    coid_sub = adm_sub.client_order_id
+    pre_sub_size = p_sub.stat().st_size
+    with (
+        patch("os.fsync", side_effect=OSError(errno.EIO, "synthetic submit sync failure")),
+        pytest.raises(OSError) as exc_sub,
+    ):
+        e_sub.mark_submitted(coid_sub, submit_ns=T0_NS + 2_000)
+    assert exc_sub.value.errno == errno.EIO
+    assert e_sub.orders[coid_sub].submit_ns is None
+    assert e_sub.orders[coid_sub].reservation_invalidated is True
+    assert e_sub.account_state == AccountState.HALTED
+    assert e_sub.ledger.persistence_uncertain is True
+    assert p_sub.stat().st_size == pre_sub_size
+    ok_sub, _ = e_sub.validate_order_submission(coid_sub, submit_ns=T0_NS + 3_000)
+    assert ok_sub is False
+
+    # 3. EIO on fill fsync (clean rollback truncate) -> propagates OSError, HALTED, zero in-memory
+    # mutation, and after disk recovers restart reconciliation replays actual fill strictly once!
+    p_fill = tmp_path / "eio_fill.jsonl"
+    e_fill, s_fill = _boot(jsonl_path=p_fill)
+    adm_f = e_fill.admit_and_reserve_order(
+        signal=_sig("eio_fill", risk_usdt=Decimal("250")),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 1_000,
+    )
+    assert adm_f.admitted and adm_f.client_order_id and adm_f.order_request
+    coid_f = adm_f.client_order_id
+    e_fill.mark_submitted(coid_f, submit_ns=T0_NS + 1_500)
+    ack_f = s_fill.submit_order(adm_f.order_request)
+    e_fill.on_order_ack(
+        coid_f, ack_ns=T0_NS + 2_000, exchange_event_ns=ack_f["exchange_event_ns"]
+    )
+    real_fill = s_fill.execute_fill(
+        client_order_id=coid_f,
+        fill_ns=T0_NS + 3_500,
+        fill_px=Decimal("95000"),
+        fill_qty=Decimal("0.010"),
+        liquidity_role=LiquidityRole.MAKER,
+        arrival_mid=Decimal("95000"),
+    )
+    pre_fill_size = p_fill.stat().st_size
+    with (
+        patch("os.fsync", side_effect=OSError(errno.EIO, "synthetic fill sync failure")),
+        pytest.raises(OSError) as exc_fill,
+    ):
+        e_fill.on_fill(real_fill)
+    assert exc_fill.value.errno == errno.EIO
+    assert e_fill.account_state == AccountState.HALTED
+    assert e_fill.ledger.persistence_uncertain is True
+    assert e_fill.cash == Decimal("10000")
+    assert e_fill.positions.get("BTCUSDT", ZERO) == ZERO
+    assert p_fill.stat().st_size == pre_fill_size
+
+    # Storage recovers -> restart + reconciliation books the real fill strictly once
+    r_fill = ExecutionSafetyEngine.restore_from_jsonl(e_fill.config, p_fill)
+    rec_f1 = r_fill.run_restart_recovery(
+        s_fill.query_account_snapshot(checkpoint_ns=T0_NS + 5_000)
+    )
+    assert rec_f1.late_fills_booked == 1
+    assert rec_f1.duplicate_fills_skipped == 0
+    assert r_fill.cash == s_fill.cash == Decimal("9049.8100")
+    assert r_fill.positions["BTCUSDT"] == Decimal("0.010")
+    assert r_fill.verify_ledger_conservation(now_ns=T0_NS + 5_500).conserved
+    # Second restart + recovery skips fill as duplicate (exact once!)
+    r_fill2 = ExecutionSafetyEngine.restore_from_jsonl(e_fill.config, p_fill)
+    rec_f2 = r_fill2.run_restart_recovery(
+        s_fill.query_account_snapshot(checkpoint_ns=T0_NS + 6_000)
+    )
+    assert rec_f2.late_fills_booked == 0
+    assert rec_f2.duplicate_fills_skipped == 1
+    assert r_fill2.cash == s_fill.cash
+    assert len(r_fill2.ledger.fill_events) == 1
+
+    # 4. EIO on fill fsync WITH failed rollback (r+b truncate also fails, leaving bytes on disk)
+    # -> live engine still propagates OSError & HALTS; restart restores committed fill strictly once!
+    p_rb = tmp_path / "eio_fill_failed_rollback.jsonl"
+    e_rb, s_rb = _boot(jsonl_path=p_rb)
+    adm_rb = e_rb.admit_and_reserve_order(
+        signal=_sig("eio_fill_rb", risk_usdt=Decimal("250")),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 1_000,
+    )
+    assert adm_rb.admitted and adm_rb.client_order_id and adm_rb.order_request
+    coid_rb = adm_rb.client_order_id
+    e_rb.mark_submitted(coid_rb, submit_ns=T0_NS + 1_500)
+    ack_rb = s_rb.submit_order(adm_rb.order_request)
+    e_rb.on_order_ack(
+        coid_rb, ack_ns=T0_NS + 2_000, exchange_event_ns=ack_rb["exchange_event_ns"]
+    )
+    real_fill_rb = s_rb.execute_fill(
+        client_order_id=coid_rb,
+        fill_ns=T0_NS + 3_500,
+        fill_px=Decimal("95000"),
+        fill_qty=Decimal("0.010"),
+        liquidity_role=LiquidityRole.MAKER,
+        arrival_mid=Decimal("95000"),
+    )
+    orig_open = Path.open
+
+    def _fail_rollback_open(self_path: Path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if self_path == p_rb and args and args[0] == "r+b":
+            raise OSError(errno.EIO, "rollback truncate open failed")
+        return orig_open(self_path, *args, **kwargs)
+
+    with (
+        patch.object(Path, "open", _fail_rollback_open),
+        patch("os.fsync", side_effect=OSError(errno.EIO, "primary fill sync failure")),
+        pytest.raises(OSError) as exc_rb,
+    ):
+        e_rb.on_fill(real_fill_rb)
+    assert exc_rb.value.errno == errno.EIO
+    assert e_rb.account_state == AccountState.HALTED
+    assert e_rb.ledger.persistence_uncertain is True
+    assert e_rb.ledger.persistence_error is not None
+    assert "rollback_failed" in e_rb.ledger.persistence_error
+    # Restart after disk recovers replays the committed fill strictly once (zero double-book!)
+    r_rb = ExecutionSafetyEngine.restore_from_jsonl(e_rb.config, p_rb)
+    assert r_rb.cash == s_rb.cash == Decimal("9049.8100")
+    assert r_rb.positions["BTCUSDT"] == Decimal("0.010")
+    rec_rb = r_rb.run_restart_recovery(s_rb.query_account_snapshot(checkpoint_ns=T0_NS + 5_000))
+    assert rec_rb.late_fills_booked == 0
+    assert rec_rb.duplicate_fills_skipped == 1
+    assert len(r_rb.ledger.fill_events) == 1
+    assert r_rb.verify_ledger_conservation(now_ns=T0_NS + 5_500).conserved
+
+    # 5. EIO on run_restart_recovery ReconciliationEvent fsync -> MUST NOT enter READY!
+    p_rec = tmp_path / "eio_recovery.jsonl"
+    e_rec, s_rec = _boot(jsonl_path=p_rec)
+    r_rec = ExecutionSafetyEngine.restore_from_jsonl(e_rec.config, p_rec)
+    with (
+        patch("os.fsync", side_effect=OSError(errno.EIO, "reconcile sync failure")),
+        pytest.raises(OSError) as exc_rec,
+    ):
+        r_rec.run_restart_recovery(s_rec.query_account_snapshot(checkpoint_ns=T0_NS + 5_000))
+    assert exc_rec.value.errno == errno.EIO
+    assert r_rec.account_state == AccountState.HALTED
+    assert r_rec.connection_known is False
+    assert r_rec.unresolved_reconciliation is True
+    assert r_rec.ledger.persistence_uncertain is True
+
+    # 6. EIO on from_jsonl torn-tail truncate fsync -> propagates OSError cleanly
+    p_torn = tmp_path / "eio_torn.jsonl"
+    p_torn.write_bytes(p_rec.read_bytes() + b'{"event_stream":"order_events","truncated":true')
+    with (
+        patch("os.fsync", side_effect=OSError(errno.EIO, "torn truncate sync failure")),
+        pytest.raises(OSError) as exc_torn,
+    ):
+        ExecutionEventLedger.from_jsonl(p_torn)
+    assert exc_torn.value.errno == errno.EIO

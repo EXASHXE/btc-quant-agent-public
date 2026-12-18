@@ -475,23 +475,27 @@ class ExecutionSafetyEngine:
         if persist:
             ev_id = self._peek_event_id("rsk")
             mono_ns = self._peek_monotonic_ns()
-            self.ledger.append_risk_state(
-                RiskStateEvent(
-                    event_id=ev_id,
-                    event_ns=now_ns,
-                    event_kind="RISK_LOCK_SET",
-                    lock_name=lock_name,
-                    reason=reason,
-                    detail=detail,
-                    day_start_nav=self.day_start_nav,
-                    external_cashflows_total=self.external_cashflows_total,
-                    external_cashflows_today=self.external_cashflows_today,
-                    local_monotonic_ns=mono_ns,
-                    processing_ns=proc_ns,
-                    utc_day=self.last_utc_day,
-                    connection_epoch=self.connection_epoch,
+            try:
+                self.ledger.append_risk_state(
+                    RiskStateEvent(
+                        event_id=ev_id,
+                        event_ns=now_ns,
+                        event_kind="RISK_LOCK_SET",
+                        lock_name=lock_name,
+                        reason=reason,
+                        detail=detail,
+                        day_start_nav=self.day_start_nav,
+                        external_cashflows_total=self.external_cashflows_total,
+                        external_cashflows_today=self.external_cashflows_today,
+                        local_monotonic_ns=mono_ns,
+                        processing_ns=proc_ns,
+                        utc_day=self.last_utc_day,
+                        connection_epoch=self.connection_epoch,
+                    )
                 )
-            )
+            except Exception:
+                self._fail_closed_on_persistence_uncertainty(now_ns=now_ns)
+                raise
             self._event_counter += 1
             self._monotonic_ns = mono_ns
         self._last_processing_ns = proc_ns
@@ -519,22 +523,26 @@ class ExecutionSafetyEngine:
         if persist:
             ev_id = self._peek_event_id("rsk")
             mono_ns = self._peek_monotonic_ns()
-            self.ledger.append_risk_state(
-                RiskStateEvent(
-                    event_id=ev_id,
-                    event_ns=now_ns,
-                    event_kind="RISK_LOCK_CLEARED",
-                    lock_name=lock_name,
-                    reason=reason,
-                    day_start_nav=self.day_start_nav,
-                    external_cashflows_total=self.external_cashflows_total,
-                    external_cashflows_today=self.external_cashflows_today,
-                    local_monotonic_ns=mono_ns,
-                    processing_ns=proc_ns,
-                    utc_day=self.last_utc_day,
-                    connection_epoch=self.connection_epoch,
+            try:
+                self.ledger.append_risk_state(
+                    RiskStateEvent(
+                        event_id=ev_id,
+                        event_ns=now_ns,
+                        event_kind="RISK_LOCK_CLEARED",
+                        lock_name=lock_name,
+                        reason=reason,
+                        day_start_nav=self.day_start_nav,
+                        external_cashflows_total=self.external_cashflows_total,
+                        external_cashflows_today=self.external_cashflows_today,
+                        local_monotonic_ns=mono_ns,
+                        processing_ns=proc_ns,
+                        utc_day=self.last_utc_day,
+                        connection_epoch=self.connection_epoch,
+                    )
                 )
-            )
+            except Exception:
+                self._fail_closed_on_persistence_uncertainty(now_ns=now_ns)
+                raise
             self._event_counter += 1
             self._monotonic_ns = mono_ns
         self._last_processing_ns = proc_ns
@@ -566,23 +574,27 @@ class ExecutionSafetyEngine:
         new_ext_today = self.external_cashflows_today + amt
         ev_id = self._peek_event_id("rsk")
         mono_ns = self._peek_monotonic_ns()
-        inserted = self.ledger.append_risk_state(
-            RiskStateEvent(
-                event_id=ev_id,
-                event_ns=now_ns,
-                event_kind="EXTERNAL_CASHFLOW",
-                reason=reason,
-                amount=amt,
-                day_start_nav=self.day_start_nav,
-                external_cashflows_total=new_ext_total,
-                external_cashflows_today=new_ext_today,
-                local_monotonic_ns=mono_ns,
-                processing_ns=proc_ns,
-                utc_day=self.last_utc_day,
-                connection_epoch=self.connection_epoch,
-                cashflow_id=cashflow_id,
+        try:
+            inserted = self.ledger.append_risk_state(
+                RiskStateEvent(
+                    event_id=ev_id,
+                    event_ns=now_ns,
+                    event_kind="EXTERNAL_CASHFLOW",
+                    reason=reason,
+                    amount=amt,
+                    day_start_nav=self.day_start_nav,
+                    external_cashflows_total=new_ext_total,
+                    external_cashflows_today=new_ext_today,
+                    local_monotonic_ns=mono_ns,
+                    processing_ns=proc_ns,
+                    utc_day=self.last_utc_day,
+                    connection_epoch=self.connection_epoch,
+                    cashflow_id=cashflow_id,
+                )
             )
-        )
+        except Exception:
+            self._fail_closed_on_persistence_uncertainty(now_ns=now_ns)
+            raise
         if not inserted:
             return False
         self._event_counter += 1
@@ -611,6 +623,39 @@ class ExecutionSafetyEngine:
                 order.reservation_invalidated = True
                 if not order.reservation_invalidated_reason:
                     order.reservation_invalidated_reason = reason
+
+    def _escalate_inflight_submitted_orders_in_memory(self, *, reason: str) -> list[ManagedOrder]:
+        """P0-04 / EXEC-07: Treat sent-but-unconfirmed RESERVED orders as SUBMIT_UNKNOWN."""
+        escalated: list[ManagedOrder] = []
+        for order in sorted(self.orders.values(), key=lambda o: o.client_order_id):
+            if order.state == OrderState.RESERVED and order.submit_ns is not None:
+                order.state = OrderState.SUBMIT_UNKNOWN
+                if not order.fallback_reason:
+                    order.fallback_reason = reason
+                escalated.append(order)
+        return escalated
+
+    def _fail_closed_on_persistence_uncertainty(self, *, now_ns: int | None = None) -> None:
+        """Fail closed in-memory (zero disk writes) when ledger durability is uncertain (P0-01)."""
+        if not self.ledger.persistence_uncertain:
+            return
+        self.connection_known = False
+        self.unresolved_reconciliation = True
+        self.sticky_halt_reasons.add("PERSISTENCE_DURABILITY_FAILURE")
+        self._invalidate_unsubmitted_entry_reservations(
+            reason="PERSISTENCE_DURABILITY_FAILURE", all_intents=True
+        )
+        if self.account_state != AccountState.HALTED:
+            self._transition_account(AccountState.HALTED, reason="PERSISTENCE_DURABILITY_FAILURE")
+        self.kill_switch_events.append(
+            {
+                "kind": "HALTED",
+                "reason": "PERSISTENCE_DURABILITY_FAILURE",
+                "detail": self.ledger.persistence_error or "Ledger durability uncertain",
+                "event_ns": now_ns if now_ns is not None else self._last_processing_ns,
+                "account_state": self.account_state.value,
+            }
+        )
 
     # --- Internal Utilities ---
 
@@ -733,7 +778,11 @@ class ExecutionSafetyEngine:
             receive_ns=recv_ns,
             processing_ns=proc_ns,
         )
-        self.ledger.append_order(event)
+        try:
+            self.ledger.append_order(event)
+        except Exception:
+            self._fail_closed_on_persistence_uncertainty(now_ns=proc_ns)
+            raise
         order.state = target
         self._event_counter += 1
         self._monotonic_ns = mono_ns
@@ -1257,10 +1306,14 @@ class ExecutionSafetyEngine:
             )
             next_seq += 1
 
-        self.ledger.append_admission_transaction(
-            intent_event=intent_event,
-            order_events=pending_events,
-        )
+        try:
+            self.ledger.append_admission_transaction(
+                intent_event=intent_event,
+                order_events=pending_events,
+            )
+        except Exception:
+            self._fail_closed_on_persistence_uncertainty(now_ns=now_ns)
+            raise
         self._event_counter = sim_counter
         self._monotonic_ns = sim_mono
         self._last_processing_ns = proc_ns
@@ -1331,42 +1384,47 @@ class ExecutionSafetyEngine:
             *,
             sizing: SizingEvaluation | None = None,
         ) -> OrderAdmissionResult:
-            self.ledger.append_intent(
-                IntentEvent(
-                    run_id=self.config.run_id,
-                    strategy_hash=signal.strategy_hash,
-                    config_hash=self.config.config_hash,
-                    signal_id=signal.signal_id,
-                    pair_id=resolved_pair,
-                    parent_intent_id=signal.parent_intent_id,
-                    intent_id=resolved_intent,
-                    sink=self.config.sink.value,
-                    symbol=signal.symbol,
-                    side=signal.side,
-                    intent_kind=signal.intent_kind.value,
-                    origin_ms=signal.origin_ms,
-                    decision_ns=signal.decision_ns or now_ns,
-                    feature_asof_ms=signal.feature_asof_ms or signal.origin_ms,
-                    decision_bid=signal.decision_bid,
-                    decision_ask=signal.decision_ask,
-                    decision_mid=signal.decision_mid,
-                    decision_mark=eff_mark,
-                    pre_nav=nav,
-                    requested_risk=req_risk,
-                    granted_risk=grant_risk,
-                    raw_qty=sizing.raw_qty if sizing else signal.target_qty,
-                    rounded_qty=sizing.rounded_qty if sizing else ZERO,
-                    expected_notional=sizing.expected_notional if sizing else ZERO,
-                    stop_px=sizing.stop_px if sizing else signal.stop_px,
-                    order_type=signal.order_type.value,
-                    tif=signal.tif.value,
-                    reduce_only=signal.reduce_only,
-                    filter_version=flt_ver,
-                    term_basis=term_basis,
-                    admission_status=AdmissionStatus.REJECTED.value,
-                    reject_code=code.value,
-                )
-            )
+            if not self.ledger.persistence_uncertain:
+                try:
+                    self.ledger.append_intent(
+                        IntentEvent(
+                            run_id=self.config.run_id,
+                            strategy_hash=signal.strategy_hash,
+                            config_hash=self.config.config_hash,
+                            signal_id=signal.signal_id,
+                            pair_id=resolved_pair,
+                            parent_intent_id=signal.parent_intent_id,
+                            intent_id=resolved_intent,
+                            sink=self.config.sink.value,
+                            symbol=signal.symbol,
+                            side=signal.side,
+                            intent_kind=signal.intent_kind.value,
+                            origin_ms=signal.origin_ms,
+                            decision_ns=signal.decision_ns or now_ns,
+                            feature_asof_ms=signal.feature_asof_ms or signal.origin_ms,
+                            decision_bid=signal.decision_bid,
+                            decision_ask=signal.decision_ask,
+                            decision_mid=signal.decision_mid,
+                            decision_mark=eff_mark,
+                            pre_nav=nav,
+                            requested_risk=req_risk,
+                            granted_risk=grant_risk,
+                            raw_qty=sizing.raw_qty if sizing else signal.target_qty,
+                            rounded_qty=sizing.rounded_qty if sizing else ZERO,
+                            expected_notional=sizing.expected_notional if sizing else ZERO,
+                            stop_px=sizing.stop_px if sizing else signal.stop_px,
+                            order_type=signal.order_type.value,
+                            tif=signal.tif.value,
+                            reduce_only=signal.reduce_only,
+                            filter_version=flt_ver,
+                            term_basis=term_basis,
+                            admission_status=AdmissionStatus.REJECTED.value,
+                            reject_code=code.value,
+                        )
+                    )
+                except Exception:
+                    self._fail_closed_on_persistence_uncertainty(now_ns=now_ns)
+                    raise
             return OrderAdmissionResult(
                 admitted=False,
                 reject_code=code,
@@ -1375,6 +1433,13 @@ class ExecutionSafetyEngine:
                 order_request=None,
                 sizing=sizing,
                 detail=detail,
+            )
+
+        if self.ledger.persistence_uncertain:
+            self._fail_closed_on_persistence_uncertainty(now_ns=now_ns)
+            return _reject(
+                RejectCode.STATE_BLOCKED,
+                "P0-01: Ledger persistence uncertain; order admission blocked (HALTED)",
             )
 
         # Replacement safety check (EXEC-01 & EXEC-05)
@@ -1770,6 +1835,12 @@ class ExecutionSafetyEngine:
     ) -> tuple[bool, str]:
         """P0-04: Re-validate connectivity, account state, risk locks, protection & reservation before submit."""
         validate_utc_ns(submit_ns, name="submit_ns")
+        if self.ledger.persistence_uncertain:
+            self._fail_closed_on_persistence_uncertainty(now_ns=submit_ns)
+            return (
+                False,
+                "P0-01: Ledger persistence uncertain; submission blocked (HALTED)",
+            )
         order = self.orders.get(client_order_id)
         if order is None:
             return False, f"EXEC-02: Cannot submit unpersisted order {client_order_id!r}"
@@ -2011,6 +2082,9 @@ class ExecutionSafetyEngine:
         except Exception:
             order.retry_count = prev_retry
             order.submit_ns = prev_submit_ns
+            if self.ledger.persistence_uncertain:
+                order.reservation_invalidated = True
+                order.reservation_invalidated_reason = "PERSISTENCE_DURABILITY_FAILURE"
             raise
 
     def on_submit_unknown(
@@ -2620,10 +2694,14 @@ class ExecutionSafetyEngine:
         )
 
         # --- Phase 3: Atomic commit (ledger transaction first, then in-memory state) ---
-        committed = self.ledger.append_fill_transaction(
-            order_events=pending_order_events,
-            fill_event=fill_event,
-        )
+        try:
+            committed = self.ledger.append_fill_transaction(
+                order_events=pending_order_events,
+                fill_event=fill_event,
+            )
+        except Exception:
+            self._fail_closed_on_persistence_uncertainty(now_ns=proc_ns)
+            raise
         if not committed:
             self.duplicate_fills_ignored += 1
             return FillBookingResult(
@@ -2714,7 +2792,11 @@ class ExecutionSafetyEngine:
             observed_funding=record.observed_funding,
             funding_delta=delta,
         )
-        inserted = self.ledger.append_funding(ev)
+        try:
+            inserted = self.ledger.append_funding(ev)
+        except Exception:
+            self._fail_closed_on_persistence_uncertainty(now_ns=record.settlement_ns)
+            raise
         if not inserted:
             return False
         self.cash += record.observed_funding
@@ -2732,27 +2814,31 @@ class ExecutionSafetyEngine:
         self._invalidate_unsubmitted_entry_reservations(reason=f"HALTED:{reason}", all_intents=True)
         if self.account_state != AccountState.HALTED:
             self._transition_account(AccountState.HALTED, reason=reason)
-        if not already_sticky:
+        if not already_sticky and not self.ledger.persistence_uncertain:
             proc_ns = self._resolve_processing_ns(now_ns, advance=False)
             ev_id = self._peek_event_id("rsk")
             mono_ns = self._peek_monotonic_ns()
-            self.ledger.append_risk_state(
-                RiskStateEvent(
-                    event_id=ev_id,
-                    event_ns=now_ns,
-                    event_kind="STICKY_HALT_SET",
-                    lock_name=reason,
-                    reason=reason,
-                    detail=detail,
-                    day_start_nav=self.day_start_nav,
-                    external_cashflows_total=self.external_cashflows_total,
-                    external_cashflows_today=self.external_cashflows_today,
-                    local_monotonic_ns=mono_ns,
-                    processing_ns=proc_ns,
-                    utc_day=self.last_utc_day,
-                    connection_epoch=self.connection_epoch,
+            try:
+                self.ledger.append_risk_state(
+                    RiskStateEvent(
+                        event_id=ev_id,
+                        event_ns=now_ns,
+                        event_kind="STICKY_HALT_SET",
+                        lock_name=reason,
+                        reason=reason,
+                        detail=detail,
+                        day_start_nav=self.day_start_nav,
+                        external_cashflows_total=self.external_cashflows_total,
+                        external_cashflows_today=self.external_cashflows_today,
+                        local_monotonic_ns=mono_ns,
+                        processing_ns=proc_ns,
+                        utc_day=self.last_utc_day,
+                        connection_epoch=self.connection_epoch,
+                    )
                 )
-            )
+            except Exception:
+                self._fail_closed_on_persistence_uncertainty(now_ns=now_ns)
+                raise
             self._event_counter += 1
             self._monotonic_ns = mono_ns
             self._last_processing_ns = proc_ns
@@ -2767,35 +2853,91 @@ class ExecutionSafetyEngine:
         )
 
     def on_disconnect(self, *, event_ns: int, reason: str = "WS_DISCONNECT") -> None:
-        """EXEC-07 / P0-04: Persist disconnect epoch & invalidation durably and enter RECOVERY_REQUIRED."""
+        """EXEC-07 / P0-04: Persist disconnect epoch & escalate in-flight unconfirmed orders to SUBMIT_UNKNOWN."""
         validate_utc_ns(event_ns, name="event_ns")
         proc_ns = self._resolve_processing_ns(event_ns, advance=False)
         next_epoch = self.connection_epoch + 1
-        ev_id = self._peek_event_id("rsk")
-        mono_ns = self._peek_monotonic_ns()
-        self.ledger.append_risk_state(
-            RiskStateEvent(
-                event_id=ev_id,
-                event_ns=event_ns,
-                event_kind="DISCONNECT",
-                lock_name=reason,
-                reason=reason,
-                detail=f"connection_epoch={next_epoch}",
-                day_start_nav=self.day_start_nav,
-                external_cashflows_total=self.external_cashflows_total,
-                external_cashflows_today=self.external_cashflows_today,
-                local_monotonic_ns=mono_ns,
-                processing_ns=proc_ns,
-                utc_day=self.last_utc_day,
-                connection_epoch=next_epoch,
-            )
+        sim_counter = self._event_counter + 1
+        sim_mono = self._monotonic_ns + 1_000
+        ev_id = f"rsk_{self.config.sink.value.lower()}_{sim_counter:06d}"
+        disc_event = RiskStateEvent(
+            event_id=ev_id,
+            event_ns=event_ns,
+            event_kind="DISCONNECT",
+            lock_name=reason,
+            reason=reason,
+            detail=f"connection_epoch={next_epoch}",
+            day_start_nav=self.day_start_nav,
+            external_cashflows_total=self.external_cashflows_total,
+            external_cashflows_today=self.external_cashflows_today,
+            local_monotonic_ns=sim_mono,
+            processing_ns=proc_ns,
+            utc_day=self.last_utc_day,
+            connection_epoch=next_epoch,
         )
-        self._event_counter += 1
-        self._monotonic_ns = mono_ns
+
+        inflight_orders: list[ManagedOrder] = [
+            o
+            for o in sorted(self.orders.values(), key=lambda x: x.client_order_id)
+            if o.state == OrderState.RESERVED and o.submit_ns is not None
+        ]
+        inflight_events: list[OrderEvent] = []
+        for ord_obj in inflight_orders:
+            sim_counter += 1
+            sim_mono += 1_000
+            fb_reason = ord_obj.fallback_reason or f"DISCONNECT_IN_FLIGHT:{reason}"
+            inflight_events.append(
+                OrderEvent(
+                    event_id=f"oe_{self.config.sink.value.lower()}_{sim_counter:06d}",
+                    intent_id=ord_obj.intent_id,
+                    client_order_id=ord_obj.client_order_id,
+                    child_seq=ord_obj.child_seq,
+                    event_seq=self.ledger.next_order_event_seq(ord_obj.client_order_id),
+                    event_type="SUBMIT_UNKNOWN",
+                    order_state=OrderState.SUBMIT_UNKNOWN.value,
+                    local_monotonic_ns=sim_mono,
+                    local_utc_ns=proc_ns,
+                    exchange_event_ns=None,
+                    submit_ns=ord_obj.submit_ns,
+                    ack_ns=ord_obj.ack_ns,
+                    cancel_request_ns=ord_obj.cancel_request_ns,
+                    cancel_ack_ns=ord_obj.cancel_ack_ns,
+                    order_px=ord_obj.order_px,
+                    original_qty=ord_obj.original_qty,
+                    remaining_qty=ord_obj.remaining_qty,
+                    cumulative_filled_qty=ord_obj.cumulative_filled_qty,
+                    post_only=ord_obj.post_only,
+                    reduce_only=ord_obj.reduce_only,
+                    ttl_ms=ord_obj.ttl_ms,
+                    fallback_reason=fb_reason,
+                    retry_count=ord_obj.retry_count,
+                    clock_uncertainty_ms=self.config.clock_uncertainty_ms,
+                    connection_epoch=next_epoch,
+                    replaces_order_id=ord_obj.replaces_order_id,
+                    receive_ns=event_ns,
+                    processing_ns=proc_ns,
+                )
+            )
+
+        try:
+            self.ledger.append_disconnect_transaction(
+                risk_event=disc_event,
+                order_events=inflight_events,
+            )
+        except Exception:
+            self._fail_closed_on_persistence_uncertainty(now_ns=event_ns)
+            raise
+
+        self._event_counter = sim_counter
+        self._monotonic_ns = sim_mono
         self._last_processing_ns = proc_ns
         self.connection_known = False
         self.unresolved_reconciliation = True
         self.connection_epoch = next_epoch
+        for ord_obj in inflight_orders:
+            ord_obj.state = OrderState.SUBMIT_UNKNOWN
+            if not ord_obj.fallback_reason:
+                ord_obj.fallback_reason = f"DISCONNECT_IN_FLIGHT:{reason}"
         self._invalidate_unsubmitted_entry_reservations(
             reason=f"DISCONNECT:{reason}", all_intents=True
         )
@@ -2808,6 +2950,7 @@ class ExecutionSafetyEngine:
                 "connection_epoch": self.connection_epoch,
                 "event_ns": event_ns,
                 "account_state": self.account_state.value,
+                "escalated_inflight_orders": [o.client_order_id for o in inflight_orders],
             }
         )
 
@@ -3171,7 +3314,11 @@ class ExecutionSafetyEngine:
                 connection_epoch=self.connection_epoch,
             )
         )
-        self.ledger.append_risk_state_transaction(tx_events)
+        try:
+            self.ledger.append_risk_state_transaction(tx_events)
+        except Exception:
+            self._fail_closed_on_persistence_uncertainty(now_ns=new_day_ns)
+            raise
 
         # 4. Commit in-memory state after durable persistence succeeds
         self._event_counter = sim_counter
@@ -3215,9 +3362,14 @@ class ExecutionSafetyEngine:
         ledger = ExecutionEventLedger.from_jsonl(jsonl_path)
         engine = cls(config, ledger=ledger)
         engine._rebuild_state_from_ledger()
-        # P0-04: Never resurrect unsubmitted pre-restart reservations (keep in-flight/uncertain reserved!)
+        # P0-04 / EXEC-07: Never resurrect unsubmitted pre-restart reservations, and treat any
+        # submitted-but-unconfirmed (RESERVED with submit_ns) orders as SUBMIT_UNKNOWN until
+        # authoritative exchange resolution (preserving full risk reservation & blocking new risk/retry).
         engine._invalidate_unsubmitted_entry_reservations(
             reason="PROCESS_RESTART_EXPIRED", all_intents=True
+        )
+        engine._escalate_inflight_submitted_orders_in_memory(
+            reason="RESTART_IN_FLIGHT_UNCONFIRMED"
         )
         engine.connection_known = False
         engine.unresolved_reconciliation = True
@@ -3698,7 +3850,35 @@ class ExecutionSafetyEngine:
             )
         )
 
-        # Step 6: Keep unconfirmed SUBMIT_UNKNOWN orders in SUBMIT_UNKNOWN (NEVER assume failed!)
+        # Step 6: Escalate & persist any still-unconfirmed in-flight submissions as SUBMIT_UNKNOWN,
+        # and keep all SUBMIT_UNKNOWN orders unresolved (NEVER assume failed!)
+        latest_persisted_state: dict[str, str] = {}
+        for oe in self.ledger.order_events:
+            latest_persisted_state[oe.client_order_id] = oe.order_state
+        for coid in sorted(self.orders):
+            ord_obj = self.orders[coid]
+            if ord_obj.state == OrderState.RESERVED and ord_obj.submit_ns is not None:
+                if not ord_obj.fallback_reason:
+                    ord_obj.fallback_reason = "RECONCILE_IN_FLIGHT_UNCONFIRMED"
+                self._transition_order(
+                    ord_obj,
+                    OrderState.SUBMIT_UNKNOWN,
+                    event_type="SUBMIT_UNKNOWN",
+                    local_utc_ns=checkpoint_ns,
+                )
+            elif (
+                ord_obj.state == OrderState.SUBMIT_UNKNOWN
+                and latest_persisted_state.get(coid) != OrderState.SUBMIT_UNKNOWN.value
+            ):
+                if not ord_obj.fallback_reason:
+                    ord_obj.fallback_reason = "RESTART_IN_FLIGHT_UNCONFIRMED"
+                self._transition_order(
+                    ord_obj,
+                    OrderState.SUBMIT_UNKNOWN,
+                    event_type="SUBMIT_UNKNOWN",
+                    local_utc_ns=checkpoint_ns,
+                )
+
         unknown_ids = self.submit_unknown_order_ids()
         steps.append(
             RecoveryStepResult(
@@ -3776,6 +3956,11 @@ class ExecutionSafetyEngine:
             and ordering_final_ok
         )
 
+        next_connection_known = self.connection_known
+        next_unresolved_reconciliation = self.unresolved_reconciliation
+        target_account_state: AccountState | None = None
+        target_account_reason: str | None = None
+
         if (
             not conservation_ok
             or cash_diff != ZERO
@@ -3804,6 +3989,8 @@ class ExecutionSafetyEngine:
                     now_ns=checkpoint_ns,
                     detail=f"Local clock/ordering audit failed: {ordering_after}",
                 )
+            next_connection_known = False
+            next_unresolved_reconciliation = True
             resolved = False
             resolution_ns = None
         elif prot_diff_qty > ZERO:
@@ -3812,45 +3999,46 @@ class ExecutionSafetyEngine:
             # When snapshot exchange state is otherwise reconciled (only protection is uncovered),
             # connectivity is known so REDUCE_ONLY can submit protective stops / emergency reduce.
             if position_diff_qty == ZERO and open_order_diff_count == 0 and len(unknown_ids) == 0:
-                self.connection_known = True
+                next_connection_known = True
             if self.account_state != AccountState.REDUCE_ONLY:
-                self._transition_account(
-                    AccountState.REDUCE_ONLY, reason="EXEC08_UNCOVERED_PROTECTION"
-                )
+                target_account_state = AccountState.REDUCE_ONLY
+                target_account_reason = "EXEC08_UNCOVERED_PROTECTION"
             resolved = False
             resolution_ns = None
         elif position_diff_qty != ZERO or open_order_diff_count > 0 or len(unknown_ids) > 0:
             severity = ReconciliationSeverity.CRITICAL
             action = ReconciliationAction.ENTER_RECOVERY_REQUIRED
             if self.account_state != AccountState.RECOVERY_REQUIRED:
-                self._transition_account(
-                    AccountState.RECOVERY_REQUIRED,
-                    reason="EXEC08_UNRESOLVED_DIFF_OR_UNKNOWN",
-                )
+                target_account_state = AccountState.RECOVERY_REQUIRED
+                target_account_reason = "EXEC08_UNRESOLVED_DIFF_OR_UNKNOWN"
             resolved = False
             resolution_ns = None
         else:
             # Account reconciliation succeeded with zero diffs; decouple from persisted risk locks (P0-03)!
-            self.connection_known = True
-            self.unresolved_reconciliation = False
+            next_connection_known = True
+            next_unresolved_reconciliation = False
             resolved = True
             resolution_ns = checkpoint_ns
             if self.has_active_risk_locks():
                 severity = ReconciliationSeverity.WARNING
                 action = ReconciliationAction.ENTER_REDUCE_ONLY
                 if self.account_state != AccountState.REDUCE_ONLY:
-                    self._transition_account(
-                        AccountState.REDUCE_ONLY,
-                        reason=f"EXEC08_ZERO_DIFF_RISK_LOCK_PRESERVED:{','.join(sorted(self.active_risk_locks))}",
+                    target_account_state = AccountState.REDUCE_ONLY
+                    target_account_reason = (
+                        f"EXEC08_ZERO_DIFF_RISK_LOCK_PRESERVED:"
+                        f"{','.join(sorted(self.active_risk_locks))}"
                     )
             else:
                 severity = ReconciliationSeverity.INFO
                 action = ReconciliationAction.RESUME_READY
                 if self.account_state != AccountState.READY:
-                    self._transition_account(AccountState.READY, reason="EXEC08_ZERO_DIFF_READY")
+                    target_account_state = AccountState.READY
+                    target_account_reason = "EXEC08_ZERO_DIFF_READY"
 
+        # P0-01: Durably persist ReconciliationEvent BEFORE advancing account_state / connection_known!
+        recon_id = self._peek_event_id("rec")
         recon_event = ReconciliationEvent(
-            reconcile_id=self._next_event_id("rec"),
+            reconcile_id=recon_id,
             checkpoint_ns=checkpoint_ns,
             connection_epoch=self.connection_epoch,
             local_state_hash=self.local_state_hash(),
@@ -3865,7 +4053,16 @@ class ExecutionSafetyEngine:
             resolved=resolved,
             resolution_ns=resolution_ns,
         )
-        self.ledger.append_reconciliation(recon_event)
+        try:
+            self.ledger.append_reconciliation(recon_event)
+        except Exception:
+            self._fail_closed_on_persistence_uncertainty(now_ns=checkpoint_ns)
+            raise
+        self._event_counter += 1
+        self.connection_known = next_connection_known
+        self.unresolved_reconciliation = next_unresolved_reconciliation
+        if target_account_state is not None and target_account_reason is not None:
+            self._transition_account(target_account_state, reason=target_account_reason)
 
         steps.append(
             RecoveryStepResult(
