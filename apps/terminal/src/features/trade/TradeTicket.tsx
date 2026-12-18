@@ -8,9 +8,11 @@ import {
   type ExitPolicyInput,
   type PreviewInput,
   type Snapshot,
+  type TradeMode,
   type Wire,
 } from '../../contracts';
 import { ApiError, type DataClient } from '../../platform/apiClient';
+import { verifyExplicitConfirmation } from '../../platform/confirmAction';
 import { Fields, LaneBadge, Panel, Source } from '../../components/Primitives';
 
 const required = [
@@ -44,11 +46,15 @@ export function TradeTicket({
   opportunity,
   risk,
   fixture = false,
+  tradeMode = 'DISABLED',
+  onRefresh,
 }: {
   client: DataClient;
   opportunity: Wire;
   risk: Snapshot;
   fixture?: boolean;
+  tradeMode?: TradeMode;
+  onRefresh?: () => Promise<void>;
 }) {
   const g = obj(opportunity.geometry);
   const exitMeta = obj(opportunity.exit_policy);
@@ -79,6 +85,9 @@ export function TradeTicket({
   const [maintenance, setMaintenance] = useState('');
   const [result, setResult] = useState<Snapshot>(unavailable());
   const [pending, setPending] = useState(false);
+  const [simConfirmed, setSimConfirmed] = useState(false);
+  const [cmdBusy, setCmdBusy] = useState(false);
+  const [cmdFeedback, setCmdFeedback] = useState('');
 
   const accountAvailable = risk.freshness_status === 'AVAILABLE' && !!risk.account;
   const fixed = mode === 'fixed';
@@ -202,13 +211,68 @@ export function TradeTicket({
     };
   }, [client, input, ready]);
 
+  const isShadow = opportunity.observation_mode === 'SHADOW_OBSERVATION';
+  const simCommandEnabled = tradeMode === 'SIMULATION' && !!client.submitCommand && !isShadow;
+
+  const dispatchSimCommand = async (cmdType: 'CONFIRM' | 'SNOOZE') => {
+    if (!client.submitCommand) return;
+    const guard = verifyExplicitConfirmation({
+      commandType: cmdType,
+      summary: `${cmdType} ${text(opportunity.symbol)}`,
+      explicitlyConfirmed: cmdType === 'CONFIRM' ? simConfirmed : true,
+    });
+    if (!guard.confirmed) {
+      setCmdFeedback(`需显式勾选确认框: ${guard.reason}`);
+      return;
+    }
+    setCmdBusy(true);
+    setCmdFeedback('');
+    try {
+      const res = await client.submitCommand({
+        idempotency_key: guard.idempotencyKey,
+        command_type: cmdType,
+        confirm: cmdType === 'CONFIRM' ? true : false,
+        intent_id: intent,
+        episode_id: text(opportunity.episode_id),
+        revision: typeof opportunity.revision === 'number' ? opportunity.revision : 1,
+        plan_sha256: typeof result.plan_sha256 === 'string' ? result.plan_sha256 : undefined,
+        symbol: text(opportunity.symbol),
+        side: opportunity.direction === 'SHORT' ? 'SELL' : 'BUY',
+        order_type: order,
+        quantity: quantity || undefined,
+        entry_price: entry || undefined,
+        stop_price: sl || undefined,
+        current_price: entry || undefined,
+        leverage,
+        margin_mode: 'ISOLATED',
+        strategy_id: typeof opportunity.strategy_id === 'string' ? opportunity.strategy_id : 'B2_TREND_SETUP_V1',
+        observation_mode: isShadow ? 'SHADOW_OBSERVATION' : 'ELIGIBLE',
+        ttl_ms: order === 'POST_ONLY_TTL' ? 30000 : undefined,
+      });
+      const rObj = obj(res.result);
+      setCmdFeedback(
+        rObj.accepted === true
+          ? `SIMULATION ${cmdType} 已处理 (${text(rObj.status)} · ${text(rObj.client_order_id ?? res.command_id)})`
+          : `命令被拒: ${text(rObj.reason ?? res.reason ?? 'REJECTED')}`
+      );
+      setSimConfirmed(false);
+      await onRefresh?.();
+    } catch (e) {
+      setCmdFeedback(e instanceof Error ? e.message : 'COMMAND_FAILED');
+    } finally {
+      setCmdBusy(false);
+    }
+  };
+
   return (
     <Panel
-      title="参数检视 · PREVIEW ONLY"
+      title={tradeMode === 'SIMULATION' ? '参数检视与模拟执行 · SIMULATION' : '参数检视 · PREVIEW ONLY'}
       extra={
         <div className="split">
           {opportunity.observation_mode ? <LaneBadge mode={opportunity.observation_mode} /> : null}
-          <span className="status stale">TRADE DISABLED</span>
+          <span className={'status ' + (tradeMode === 'SIMULATION' ? 'available' : 'stale')}>
+            {tradeMode === 'SIMULATION' ? 'SIMULATION SANDBOX' : 'TRADE DISABLED'}
+          </span>
         </div>
       }
     >
@@ -420,6 +484,41 @@ export function TradeTicket({
           </>
         )}
       </div>
+      {simCommandEnabled && (
+        <div className="preview-output" data-testid="sim-command-panel">
+          <h3>模拟执行命令 (POST /v1/commands · SIMULATION ONLY)</h3>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              aria-label="显式确认模拟执行"
+              checked={simConfirmed}
+              onChange={(e) => setSimConfirmed(e.target.checked)}
+            />
+            确认在 SIMULATION 沙盒执行（自动附带 SL 保护腿；实盘通道保持锁定）
+          </label>
+          <div className="split">
+            <button
+              className="primary"
+              disabled={!simConfirmed || cmdBusy || !validDecimal(entry) || !validDecimal(sl)}
+              onClick={() => void dispatchSimCommand('CONFIRM')}
+            >
+              模拟确认执行 (CONFIRM)
+            </button>
+            <button
+              className="secondary"
+              disabled={cmdBusy}
+              onClick={() => void dispatchSimCommand('SNOOZE')}
+            >
+              延后提醒 (SNOOZE)
+            </button>
+          </div>
+          {cmdFeedback && (
+            <p className="alert" role="status">
+              {cmdFeedback}
+            </p>
+          )}
+        </div>
+      )}
     </Panel>
   );
 }

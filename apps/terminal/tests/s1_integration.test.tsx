@@ -114,13 +114,13 @@ describe('optional-TP dynamic exit and POST_ONLY_TTL preview ticket', () => {
 });
 
 describe('4-state push receipt UI, AI streaming, attribution, and R4.2 calendar', () => {
-  it('never fabricates DEVICE_RECEIPT in web UI and enables HUMAN_ACTION only after DEVICE_RECEIPT', async () => {
+  it('never fabricates DEVICE_RECEIPT in web UI and allows direct HUMAN_ACTION (S1-04)', async () => {
     const f = new FixtureClient();
     const notifs = await f.get('/v1/notifications');
     const ops = await f.get('/v1/ops');
     const health = await f.get('/v1/health');
     const onRefresh = vi.fn(async () => {});
-    const { rerender } = render(
+    render(
       <Ops
         health={health}
         ops={ops}
@@ -133,35 +133,17 @@ describe('4-state push receipt UI, AI streaming, attribution, and R4.2 calendar'
     );
     // Web UI MUST NOT expose a fake DEVICE_RECEIPT button
     expect(screen.queryByRole('button', { name: '记录设备回执' })).toBeNull();
-    expect(screen.getByText('等待设备推送回执')).toBeTruthy();
+    expect(screen.getByText(/设备回执待到达/)).toBeTruthy();
+    // S1-04: Direct HUMAN_ACTION is enabled without waiting for DEVICE_RECEIPT
     const humanBtn = screen.getByRole('button', { name: '人工确认' });
-    expect((humanBtn as HTMLButtonElement).disabled).toBe(true);
-
-    // Once external device channel records DEVICE_RECEIPT, HUMAN_ACTION becomes enabled
-    const first = (notifs.notifications as { dedupe_key: string; revision: number }[])[0];
-    await f.ackReceipt({
-      dedupe_key: first.dedupe_key,
-      revision: first.revision,
-      state: 'DEVICE_RECEIPT',
-      evidence_id: 'device-push-1',
-    });
-    const updated = await f.get('/v1/notifications');
-    rerender(
-      <Ops
-        health={health}
-        ops={ops}
-        incidents={unavailable()}
-        pushPermission="granted"
-        notifications={updated}
-        client={f}
-        onRefresh={onRefresh}
-      />
-    );
-    const humanBtn2 = screen.getByRole('button', { name: '人工确认' });
-    expect((humanBtn2 as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(humanBtn2);
+    expect((humanBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(humanBtn);
     await waitFor(() => expect(screen.getByText(/已记录人工确认/)).toBeTruthy());
     expect(onRefresh).toHaveBeenCalledTimes(1);
+    // DEVICE_RECEIPT was NOT fabricated
+    const after = await f.get('/v1/notifications');
+    const first = (after.notifications as { states: string[] }[])[0];
+    expect(first.states).toEqual(['ATTEMPTED', 'PROVIDER_ACK', 'HUMAN_ACTION']);
   });
 
   it('streams AI runs over SSE via ApiClient and displays separated attribution components', async () => {
@@ -202,7 +184,7 @@ describe('4-state push receipt UI, AI streaming, attribution, and R4.2 calendar'
     const attr = await fixture.get('/v1/attribution');
 
     render(<AiAttribution client={client} attribution={attr} episode="fixture-0" fixture={false} />);
-    expect(screen.getByText('DEFERRED_INFRA2')).toBeTruthy();
+    expect(screen.getByTestId('execution-lift-card').textContent).toContain('3.12 bps');
     expect(screen.getByText('fixture-shadow-v2-0')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /发起 AI 研判/ }));

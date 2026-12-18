@@ -98,7 +98,7 @@ export function AiAttribution({
       <Panel
         title="Option C-Lite 策略无关 AI 顾问"
         className="ai-surface"
-        extra={<span className="badge">≤3 Rounds · ≤6 Tools · Untrusted Data Fenced</span>}
+        extra={<span className="badge">≤3 Rounds · ≤6 Read/Draft Tools</span>}
       >
         <div className="ai-form">
           <div className="ticket-grid">
@@ -196,9 +196,22 @@ export function AiAttribution({
                 <Metric label="Shadow V2 Variant" value={shadow.count ?? 0} kind="text" />
                 <small>状态: {text(shadow.status)}</small>
               </div>
-              <div className="leg">
-                <Metric label="Execution Lift" value={lift.observed_minus_shadow_bps ?? 'null'} kind="text" />
-                <small>{text(lift.status ?? 'DEFERRED_INFRA2')}</small>
+              <div className="leg" data-testid="execution-lift-card">
+                <Metric
+                  label="Execution Lift (Obs - Shadow)"
+                  value={
+                    lift.observed_minus_shadow_bps !== undefined && lift.observed_minus_shadow_bps !== null
+                      ? `${text(lift.observed_minus_shadow_bps)} bps`
+                      : '—'
+                  }
+                  kind="text"
+                />
+                <small>
+                  {text(lift.status ?? 'UNAVAILABLE')} · n={text(lift.sample_count ?? 0)}
+                  {lift.total_execution_lift_usdt !== undefined && lift.total_execution_lift_usdt !== null
+                    ? ` · ${text(lift.total_execution_lift_usdt)} USDT`
+                    : ''}
+                </small>
               </div>
               <div className="leg">
                 <Metric label="Manual Journal Tweaks" value={manual.count ?? 0} kind="text" />

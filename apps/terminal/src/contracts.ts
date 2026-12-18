@@ -58,6 +58,46 @@ export interface PreviewInput {
   fallback_to_taker?: boolean;
 }
 
+export type CommandType =
+  | 'CONFIRM'
+  | 'TWEAK'
+  | 'CANCEL'
+  | 'SNOOZE'
+  | 'FLATTEN_REDUCE_ONLY'
+  | 'ARM_KILL_SWITCH'
+  | 'DISARM_KILL_SWITCH'
+  | 'TRIGGER_RECONCILE';
+
+export interface CommandInput {
+  command_version?: 'INFRA20_CMD_V1';
+  idempotency_key: string;
+  command_type: CommandType;
+  confirm?: boolean;
+  reason?: string;
+  intent_id?: string;
+  episode_id?: string;
+  revision?: number;
+  plan_sha256?: string;
+  client_order_id?: string;
+  symbol?: string;
+  side?: 'BUY' | 'SELL';
+  order_type?: 'LIMIT' | 'MARKET' | 'POST_ONLY_TTL';
+  quantity?: string;
+  entry_price?: string;
+  stop_price?: string;
+  current_price?: string;
+  leverage?: string;
+  margin_mode?: 'ISOLATED' | 'CROSS';
+  strategy_id?: string;
+  observation_mode?: 'ELIGIBLE' | 'SHADOW_OBSERVATION';
+  governance_ceiling?: 'ELIGIBLE' | 'SHADOW_ONLY';
+  requested_risk_fraction?: string;
+  ttl_ms?: number;
+  fallback_to_taker?: boolean;
+  snooze_until_ms?: number;
+  simulate_fill?: boolean;
+}
+
 export interface NotificationReceiptInput {
   dedupe_key: string;
   revision: number;

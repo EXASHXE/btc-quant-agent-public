@@ -26,6 +26,7 @@ export function Ops({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const r = obj(ops.radar);
   const g = obj(ops.guardian);
+  const ew = obj(ops.execution_worker);
   const t = obj(ops.transport);
   const ai = obj(ops.ai);
   const manifests = list(ops.strategy_manifests);
@@ -75,7 +76,8 @@ export function Ops({
             rows={[
               ['Liveness', health.liveness, 'text'],
               ['Build pin', health.build_pin, 'text'],
-              ['Trade mode', `${text(health.trade_mode ?? 'DISABLED')} · PHASE I SUBMIT DISABLED`, 'text'],
+              ['Auth mode', health.auth_mode ?? 'LOCAL_LOOPBACK', 'text'],
+              ['Trade mode', text(health.trade_mode ?? 'DISABLED'), 'text'],
               ['通知权限', pushPermission, 'text'],
             ]}
           />
@@ -99,6 +101,16 @@ export function Ops({
             rows={[
               ['Tick state', g.tick_state, 'text'],
               ['Cycles', g.cycles, 'text'],
+            ]}
+          />
+          <div className="split">
+            <b>Execution Worker</b>
+            <Status value={ew.freshness_status} />
+          </div>
+          <Fields
+            rows={[
+              ['Account state', ew.account_state ?? ew.tick_state, 'text'],
+              ['Trade mode', ew.trade_mode, 'text'],
             ]}
           />
         </Panel>
@@ -126,9 +138,11 @@ export function Ops({
             const dkey = text(n.dedupe_key);
             const rev = typeof n.revision === 'number' ? n.revision : 1;
             const states = Array.isArray(n.states) ? (n.states as string[]) : [];
+            const hasAttempted = states.includes('ATTEMPTED');
             const hasProv = states.includes('PROVIDER_ACK');
             const hasDev = states.includes('DEVICE_RECEIPT');
             const hasHuman = states.includes('HUMAN_ACTION');
+            const canHumanAck = (hasAttempted || hasProv || hasDev) && !hasHuman;
             return (
               <div className="receipt-card" key={`${dkey}:${rev}`}>
                 <div className="split">
@@ -150,12 +164,12 @@ export function Ops({
                   <small>到期 {stamp(n.expiry_ms)} · 尝试 {text(n.attempts)}</small>
                   {client?.ackReceipt && (
                     <div className="split">
-                      {hasProv && !hasDev && (
-                        <span className="badge">等待设备推送回执</span>
+                      {!hasDev && (
+                        <span className="badge">设备回执待到达 (可直连人工确认)</span>
                       )}
                       <button
                         className="secondary"
-                        disabled={!hasDev || hasHuman || busyKey !== null}
+                        disabled={!canHumanAck || busyKey !== null}
                         onClick={() => void sendReceipt(dkey, rev, 'HUMAN_ACTION')}
                       >
                         人工确认

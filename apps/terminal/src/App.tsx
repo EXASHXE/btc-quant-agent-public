@@ -13,10 +13,10 @@ import {
   type TradeMode,
 } from './contracts';
 import { ApiClient, ApiError, validateBase, type DataClient } from './platform/apiClient';
-import { WebLifecycle } from './platform/appLifecycle';
+import { createAppLifecycle } from './platform/appLifecycle';
 import { FixtureClient } from './platform/fixture';
-import { WebPushClient } from './platform/pushClient';
-import { MemorySecureStorage } from './platform/secureStorage';
+import { createPushClient } from './platform/pushClient';
+import { createSecureStorage, MemorySecureStorage, type SecureStorage } from './platform/secureStorage';
 import { Icon, Status } from './components/Primitives';
 import { AiAttribution } from './features/ai/AiAttribution';
 import { Ops } from './features/ops/Ops';
@@ -41,6 +41,7 @@ type State = {
   opps: Snapshot;
   detail: Snapshot;
   risk: Snapshot;
+  execution: Snapshot;
   incidents: Snapshot;
   ops: Snapshot;
   notifications: Snapshot;
@@ -54,18 +55,19 @@ const empty = (s: Freshness = 'UNAVAILABLE'): State => ({
   opps: unavailable(s),
   detail: unavailable(s),
   risk: unavailable(s),
+  execution: unavailable(s),
   incidents: unavailable(s),
   ops: unavailable(s),
   notifications: unavailable(s),
   attribution: unavailable(s),
 });
 
-const push = new WebPushClient();
+const push = createPushClient();
 
 interface Session {
   client: DataClient;
   fixture: boolean;
-  storage: MemorySecureStorage;
+  storage: SecureStorage;
   id: number;
 }
 
@@ -151,6 +153,7 @@ export function TerminalSession({
       opps: '/v1/opportunities',
       detail: current.episode ? '/v1/opportunities/' + encodeURIComponent(current.episode) : null,
       risk: '/v1/risk',
+      execution: '/v1/execution',
       incidents: '/v1/incidents',
       ops: '/v1/ops',
       notifications: '/v1/notifications',
@@ -213,10 +216,17 @@ export function TerminalSession({
           if (!c.signal.aborted) onStatus('OFFLINE');
         });
     }
-    const lifecycle = new WebLifecycle();
+    const lifecycle = createAppLifecycle();
     const off = lifecycle.onResume(() => {
       void refresh();
     });
+    const offNativePush = push.subscribeDeviceReceipts
+      ? push.subscribeDeviceReceipts((receipt) => {
+          if (client.ackReceipt) {
+            void client.ackReceipt(receipt).then(() => refresh());
+          }
+        })
+      : () => {};
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') void refresh();
     }, 30000);
@@ -226,6 +236,7 @@ export function TerminalSession({
       abort.current?.abort();
       clearInterval(interval);
       off();
+      offNativePush();
     };
   }, [client, refresh, clearAuth]);
 
@@ -362,9 +373,20 @@ export function TerminalSession({
               episode={episode}
               onEpisode={openEpisode}
               fixture={fixture}
+              tradeMode={tradeMode}
+              onRefresh={refresh}
             />
           ) : tab === 'risk' ? (
-            <Account risk={data.risk} incidents={data.incidents} fixture={fixture} hide={hide} />
+            <Account
+              risk={data.risk}
+              execution={data.execution}
+              incidents={data.incidents}
+              fixture={fixture}
+              hide={hide}
+              tradeMode={tradeMode}
+              client={client}
+              onRefresh={refresh}
+            />
           ) : (
             <>
               <div className="segments" role="tablist" aria-label="AI 与系统子视图">
@@ -448,7 +470,7 @@ export function App() {
   const connect = async () => {
     try {
       const url = validateBase(base);
-      const storage = new MemorySecureStorage();
+      const storage = createSecureStorage();
       await storage.setToken(token);
       const client = new ApiClient(url, storage);
       await session.storage.clear();
@@ -493,16 +515,19 @@ export function App() {
                 关闭
               </button>
             </div>
-            <p className="note">Bearer 仅存在本次页面内存。请通过私有 HTTPS 或本机 loopback 访问 API。</p>
+            <p className="note">
+              本机 loopback (127.0.0.1 / localhost) 可留空 Token 免密直连；远程私有 HTTPS 或已配置个人口令时请填写 Bearer Token。
+            </p>
             <label>
               API_BASE_URL
               <input value={base} onChange={(e) => setBase(e.target.value)} autoComplete="off" />
             </label>
             <label>
-              Bearer Token
+              Bearer Token（本机 loopback 可选）
               <input
                 type="password"
                 autoComplete="off"
+                placeholder="留空即 LOCAL_LOOPBACK 直连"
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 spellCheck={false}

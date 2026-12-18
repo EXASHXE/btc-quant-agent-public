@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { decimal, list, obj, stamp, text, visible, type Snapshot } from '../../contracts';
+import { decimal, list, obj, stamp, text, visible, type Snapshot, type TradeMode } from '../../contracts';
 import type { DataClient } from '../../platform/apiClient';
 import { Empty, Fields, LaneBadge, Panel, Source, Status } from '../../components/Primitives';
 import { TradeTicket } from './TradeTicket';
@@ -12,6 +12,8 @@ export function Opportunities({
   episode,
   onEpisode,
   fixture,
+  tradeMode = 'DISABLED',
+  onRefresh,
 }: {
   client: DataClient;
   data: Snapshot;
@@ -20,6 +22,8 @@ export function Opportunities({
   episode: string | null;
   onEpisode: (s: string) => void;
   fixture: boolean;
+  tradeMode?: TradeMode;
+  onRefresh?: () => Promise<void>;
 }) {
   const [dirFilter, setDirFilter] = useState<'ALL' | 'LONG' | 'SHORT'>('ALL');
   const [laneFilter, setLaneFilter] = useState<'ALL' | 'ELIGIBLE' | 'SHADOW'>('ALL');
@@ -193,6 +197,8 @@ export function Opportunities({
                 opportunity={selected}
                 risk={risk}
                 fixture={fixture}
+                tradeMode={tradeMode}
+                onRefresh={onRefresh}
               />
             </>
           ) : (

@@ -4,6 +4,7 @@ import {
   unavailable,
   type AiRunInput,
   type AiStreamEvent,
+  type CommandInput,
   type Freshness,
   type NotificationReceiptInput,
   type PreviewInput,
@@ -170,10 +171,18 @@ export class FixtureClient implements DataClient {
   private receiptStates = new Map<string, string[]>([
     ['fixture-crit-stop:1', ['ATTEMPTED', 'PROVIDER_ACK']],
   ]);
+  private killSwitchArmed = false;
+  private accountState = 'READY';
 
   async get(path: string): Promise<Snapshot> {
     if (path === '/v1/health') {
-      return e({ trade_mode: 'DISABLED', build_pin: 'FIXTURE', liveness: 'OK', databases: db });
+      return e({
+        trade_mode: 'DISABLED',
+        auth_mode: 'LOCAL_LOOPBACK',
+        build_pin: 'FIXTURE',
+        liveness: 'OK',
+        databases: { ...db, trade_execution: { status: 'AVAILABLE', size_bytes: 4096, read_only: true } },
+      });
     }
     if (path === '/v1/market') {
       return e({
@@ -191,9 +200,19 @@ export class FixtureClient implements DataClient {
     if (path === '/v1/opportunities') return e({ opportunities });
     if (path === '/v1/risk') {
       return e({
-        account_state: 'READY',
-        active_risk_locks: [],
-        daily_loss_utilization: { status: 'UNAVAILABLE', used_pct: null, limit_pct: null },
+        account_state: this.accountState,
+        kill_switch_armed: this.killSwitchArmed,
+        active_risk_locks: this.killSwitchArmed
+          ? [{ lock_type: 'MANUAL_REDUCE_ONLY', reason: 'FIXTURE_KILL_SWITCH' }]
+          : [],
+        daily_loss_utilization: {
+          status: 'AVAILABLE',
+          tier: 'D0',
+          used_pct: '12.5',
+          limit_pct: '3.5',
+          day_start_nav_usdt: '15984.60',
+          current_nav_usdt: '15914.60',
+        },
         account: {
           total_equity_usdt: '15984.60',
           available_margin_usdt: '12785.23',
@@ -207,6 +226,34 @@ export class FixtureClient implements DataClient {
           portfolio_budget_usdt: '959.076',
           remaining_portfolio_budget_usdt: '639.384',
           remaining_budget_status: 'FIXTURE',
+        },
+      });
+    }
+    if (path === '/v1/execution') {
+      return e({
+        trade_mode: 'DISABLED',
+        worker_state: {
+          trade_mode: 'DISABLED',
+          account_state: this.accountState,
+          kill_switch_armed: this.killSwitchArmed,
+          daily_loss_tier: 'D0',
+          daily_loss_used_pct: '12.5',
+          daily_loss_limit_pct: '3.5',
+          positions: [],
+          open_orders: [],
+          active_risk_locks: this.killSwitchArmed
+            ? [{ lock_type: 'MANUAL_REDUCE_ONLY', reason: 'FIXTURE_KILL_SWITCH' }]
+            : [],
+        },
+        fills: [],
+        commands: [],
+        execution_lift: {
+          status: 'AVAILABLE',
+          observed_minus_shadow_bps: '3.12',
+          total_execution_lift_usdt: '4.85',
+          sample_count: 2,
+          double_count_guard_passed: true,
+          records: [],
         },
       });
     }
@@ -228,8 +275,9 @@ export class FixtureClient implements DataClient {
       return e({
         radar: e({ tick_state: 'OK', cycles: 21 }),
         guardian: e({ tick_state: 'OK', cycles: 14 }),
+        execution_worker: e({ tick_state: this.accountState, account_state: this.accountState, trade_mode: 'DISABLED' }),
         transport: { rate: '0.02', runs: 50, failures: 1, window_ms: 3600000 },
-        databases: db,
+        databases: { ...db, trade_execution: { status: 'AVAILABLE', size_bytes: 4096, read_only: true } },
         strategy_manifests: [
           { strategy_id: 'B2_TREND_SETUP_V1', strategy_version: '1', spec_sha256: 'b'.repeat(64), observation_mode: 'ELIGIBLE' },
           { strategy_id: 'MOCK_SHADOW_V2', strategy_version: '2.0.0', spec_sha256: 'd'.repeat(64), observation_mode: 'SHADOW_OBSERVATION' },
@@ -264,7 +312,24 @@ export class FixtureClient implements DataClient {
         components: {
           prospective_baseline: { status: 'AVAILABLE', count: 3, records: [{ sample_id: 'fixture-base-1', symbol: 'BTCUSDT', strategy_id: 'B2_TREND_SETUP_V1', outcome_status: 'PENDING' }] },
           shadow_v2_variant: { status: 'AVAILABLE', count: 1, records: [{ observation_id: 'fixture-sh-1', episode_id: 'fixture-shadow-v2-0', symbol: 'BTCUSDT', strategy_id: 'MOCK_SHADOW_V2', outcome_status: 'PENDING' }] },
-          execution_lift: { status: 'DEFERRED_INFRA2', observed_minus_shadow_bps: null, sample_count: 0 },
+          execution_lift: {
+            status: 'AVAILABLE',
+            observed_minus_shadow_bps: '3.12',
+            total_execution_lift_usdt: '4.85',
+            sample_count: 2,
+            double_count_guard_passed: true,
+            records: [
+              {
+                pair_id: 'pair_fixture_01',
+                symbol: 'BTCUSDT',
+                episode_id: 'fixture-0',
+                observed_net_pnl_usdt: '14.20',
+                shadow_net_pnl_usdt: '11.40',
+                execution_lift_usdt: '2.80',
+                observed_minus_shadow_bps: '2.84',
+              },
+            ],
+          },
           manual_journal_tweaks: { status: 'UNAVAILABLE', count: 0, records: [] },
           ai_advice: { status: 'UNAVAILABLE', count: 0, records: [] },
           exchange_history: { status: 'UNAVAILABLE', trade_count: 0, realized_pnl_by_asset: {}, fees_by_asset: {}, funding_by_asset: {}, trades: [] },
@@ -343,12 +408,36 @@ export class FixtureClient implements DataClient {
   async ackReceipt(input: NotificationReceiptInput): Promise<Snapshot> {
     const k = `${input.dedupe_key}:${input.revision}`;
     const cur = this.receiptStates.get(k) || ['ATTEMPTED', 'PROVIDER_ACK'];
-    if (input.state === 'HUMAN_ACTION' && !cur.includes('DEVICE_RECEIPT')) {
+    // S1-04: Direct HUMAN_ACTION is permitted after ATTEMPTED|PROVIDER_ACK|DEVICE_RECEIPT
+    // without ever fabricating DEVICE_RECEIPT.
+    if (input.state === 'DEVICE_RECEIPT' && !cur.includes('PROVIDER_ACK')) {
       return unavailable('UNAVAILABLE', 'RECEIPT_ORDER');
     }
     if (!cur.includes(input.state)) cur.push(input.state);
     this.receiptStates.set(k, cur);
     return e({ dedupe_key: input.dedupe_key, revision: input.revision, state: input.state, receipts: [...cur] });
+  }
+
+  async submitCommand(input: CommandInput): Promise<Snapshot> {
+    const highImpact = ['CONFIRM', 'FLATTEN_REDUCE_ONLY', 'ARM_KILL_SWITCH', 'DISARM_KILL_SWITCH'];
+    if (highImpact.includes(input.command_type) && !input.confirm) {
+      return unavailable('UNAVAILABLE', 'EXPLICIT_CONFIRMATION_REQUIRED');
+    }
+    if (input.command_type === 'ARM_KILL_SWITCH') {
+      this.killSwitchArmed = true;
+      this.accountState = 'HALTED';
+    } else if (input.command_type === 'DISARM_KILL_SWITCH') {
+      this.killSwitchArmed = false;
+      this.accountState = 'READY';
+    }
+    return e({
+      command_id: 'fixture-cmd-1',
+      idempotency_key: input.idempotency_key,
+      command_type: input.command_type,
+      command_status: 'PROCESSED',
+      result: { accepted: true, status: input.command_type, account_state: this.accountState },
+      trade_mode: 'SIMULATION',
+    });
   }
 
   async runAi(input: AiRunInput, onEvent?: (ev: AiStreamEvent) => void): Promise<Snapshot> {

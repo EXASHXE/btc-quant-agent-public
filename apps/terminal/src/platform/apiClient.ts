@@ -4,6 +4,7 @@ import {
   unavailable,
   type AiRunInput,
   type AiStreamEvent,
+  type CommandInput,
   type Connection,
   type Freshness,
   type NotificationReceiptInput,
@@ -15,6 +16,7 @@ import type { SecureStorage } from './secureStorage';
 export interface DataClient {
   get(path: string, signal?: AbortSignal): Promise<Snapshot>;
   preview(input: PreviewInput, signal?: AbortSignal): Promise<Snapshot>;
+  submitCommand?(input: CommandInput, signal?: AbortSignal): Promise<Snapshot>;
   ackReceipt?(input: NotificationReceiptInput, signal?: AbortSignal): Promise<Snapshot>;
   runAi?(
     input: AiRunInput,
@@ -92,7 +94,7 @@ export class SseParser {
 }
 
 const validGet =
-  /^\/v1\/(health|market|bars\?[^#]+|opportunities(?:\/[A-Za-z0-9_.%:-]+)?|risk|incidents|ops|notifications(?:\?unacknowledged_critical=(?:true|false))?|attribution(?:\?[^#]+)?|ai\/memory(?:\?[^#]+)?)$/;
+  /^\/v1\/(health|market|bars\?[^#]+|opportunities(?:\/[A-Za-z0-9_.%:-]+)?|risk|execution|incidents|ops|notifications(?:\?unacknowledged_critical=(?:true|false))?|attribution(?:\?[^#]+)?|ai\/memory(?:\?[^#]+)?)$/;
 
 function isValidQueryRoute(path: string): boolean {
   if (!path.includes('?')) return true;
@@ -157,19 +159,35 @@ export class ApiClient implements DataClient {
     this.base = validateBase(base);
   }
 
+  private isLoopback(): boolean {
+    const u = new URL(this.base);
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname);
+  }
+
   private async headers(auth: boolean) {
     const h = new Headers({ Accept: 'application/json' });
     if (auth) {
       const token = await this.storage.getToken();
-      if (!token) throw new ApiError(unavailable('UNAVAILABLE', 'BEARER_REQUIRED'), 401);
-      h.set('Authorization', 'Bearer ' + token);
+      if (token) {
+        h.set('Authorization', 'Bearer ' + token);
+      } else if (!this.isLoopback()) {
+        throw new ApiError(unavailable('UNAVAILABLE', 'BEARER_REQUIRED'), 401);
+      }
     }
     return h;
   }
 
-  private async json(path: string, signal?: AbortSignal, body?: unknown): Promise<Snapshot> {
+  private async json(
+    path: string,
+    signal?: AbortSignal,
+    body?: unknown,
+    extraHeaders?: Record<string, string>
+  ): Promise<Snapshot> {
     const headers = await this.headers(path !== '/v1/health');
     if (body !== undefined) headers.set('Content-Type', 'application/json');
+    if (extraHeaders) {
+      for (const [k, v] of Object.entries(extraHeaders)) headers.set(k, v);
+    }
     const timeout = AbortSignal.timeout(15000);
     const r = await this.fetcher(this.base + path, {
       method: body !== undefined ? 'POST' : 'GET',
@@ -202,6 +220,15 @@ export class ApiClient implements DataClient {
 
   preview(input: PreviewInput, signal?: AbortSignal) {
     return this.json('/v1/trade/preview', signal, input);
+  }
+
+  submitCommand(input: CommandInput, signal?: AbortSignal) {
+    return this.json(
+      '/v1/commands',
+      signal,
+      { command_version: 'INFRA20_CMD_V1', ...input },
+      { 'X-Idempotency-Key': input.idempotency_key }
+    );
   }
 
   ackReceipt(input: NotificationReceiptInput, signal?: AbortSignal) {

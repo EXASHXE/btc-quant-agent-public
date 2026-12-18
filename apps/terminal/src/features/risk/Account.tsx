@@ -1,5 +1,19 @@
 import { useState } from 'react';
-import { decimal, list, obj, sign, sumDecimals, text, visible, type Snapshot } from '../../contracts';
+import {
+  decimal,
+  list,
+  obj,
+  sign,
+  sumDecimals,
+  text,
+  unavailable,
+  visible,
+  type CommandType,
+  type Snapshot,
+  type TradeMode,
+} from '../../contracts';
+import type { DataClient } from '../../platform/apiClient';
+import { verifyExplicitConfirmation } from '../../platform/confirmAction';
 import { Positions } from '../../components/Positions';
 import { Empty, Fields, Metric, Panel, Source } from '../../components/Primitives';
 
@@ -160,20 +174,73 @@ function PerformanceStage({ fixture, hide }: { fixture: boolean; hide: boolean }
 
 export function Account({
   risk,
+  execution = unavailable(),
   incidents,
   fixture,
   hide,
+  tradeMode = 'DISABLED',
+  client,
+  onRefresh,
 }: {
   risk: Snapshot;
+  execution?: Snapshot;
   incidents: Snapshot;
   fixture: boolean;
   hide: boolean;
+  tradeMode?: TradeMode;
+  client?: DataClient;
+  onRefresh?: () => Promise<void>;
 }) {
   const [guardian, setGuardian] = useState(false);
+  const [confirmKill, setConfirmKill] = useState(false);
+  const [cmdBusy, setCmdBusy] = useState(false);
+  const [cmdFeedback, setCmdFeedback] = useState('');
   const data = obj(risk.account);
   const r = obj(risk.fixed_r);
   const p = obj(risk.protection_sources);
   const dailyLoss = obj(risk.daily_loss_utilization);
+  const execWs = obj(execution.worker_state);
+  const riskLocks = list(risk.active_risk_locks);
+  const killArmed = risk.kill_switch_armed === true || execWs.kill_switch_armed === true;
+  const dailyTier = text(dailyLoss.tier ?? execWs.daily_loss_tier ?? 'D0');
+  const dailyUsedNum = Number(dailyLoss.used_pct ?? execWs.daily_loss_used_pct ?? 0);
+  const dailyUsedPct = Number.isFinite(dailyUsedNum) ? Math.max(0, Math.min(100, dailyUsedNum)) : 0;
+
+  const fireRiskCommand = async (cmdType: CommandType) => {
+    if (!client?.submitCommand) return;
+    const highImpact = cmdType !== 'TRIGGER_RECONCILE';
+    const guard = verifyExplicitConfirmation({
+      commandType: cmdType,
+      summary: cmdType,
+      explicitlyConfirmed: highImpact ? confirmKill : true,
+    });
+    if (!guard.confirmed) {
+      setCmdFeedback(`需先勾选安全确认: ${guard.reason}`);
+      return;
+    }
+    setCmdBusy(true);
+    setCmdFeedback('');
+    try {
+      const res = await client.submitCommand({
+        idempotency_key: guard.idempotencyKey,
+        command_type: cmdType,
+        confirm: highImpact,
+        reason: `terminal_${cmdType.toLowerCase()}`,
+      });
+      const rObj = obj(res.result);
+      setCmdFeedback(
+        rObj.accepted === true
+          ? `已执行 ${cmdType}: ${text(rObj.status)} (${text(rObj.account_state ?? rObj.final_account_state ?? 'OK')})`
+          : `命令被拒: ${text(rObj.reason ?? res.reason ?? 'REJECTED')}`
+      );
+      setConfirmKill(false);
+      await onRefresh?.();
+    } catch (e) {
+      setCmdFeedback(e instanceof Error ? e.message : 'RISK_COMMAND_FAILED');
+    } finally {
+      setCmdBusy(false);
+    }
+  };
   const m = (v: unknown) => (hide ? '••••' : decimal(v));
   const pnl =
     Array.isArray(risk.positions) && list(risk.positions).length === risk.positions.length
@@ -227,8 +294,98 @@ export function Account({
               <Metric label="可用保证金" value={m(data.available_margin_usdt)} kind="text" />
               <Metric label="总敞口" value={m(data.gross_exposure_usdt)} kind="text" />
               <Metric label="有效杠杆" value={m(data.effective_leverage)} kind="text" />
-              <Metric label="UTC 日亏损额度" value={dailyLoss.used_pct ?? dailyLoss.status ?? 'UNAVAILABLE'} kind="text" />
+              <Metric
+                label="UTC 日亏损额度"
+                value={
+                  dailyLoss.used_pct !== undefined && dailyLoss.used_pct !== null
+                    ? `${dailyTier} · ${text(dailyLoss.used_pct)}%`
+                    : text(dailyLoss.status ?? 'UNAVAILABLE')
+                }
+                kind="text"
+              />
             </div>
+          </Panel>
+          <Panel
+            title="风险锁、UTC 日亏损仪表盘与紧急控制 (Risk Locks & Kill Switch)"
+            extra={
+              <span className={'badge ' + (killArmed || dailyTier !== 'D0' ? 'critical' : 'eligible')}>
+                {killArmed ? 'KILL SWITCH ARMED' : `DAILY LOSS ${dailyTier}`}
+              </span>
+            }
+          >
+            <div className="metrics-grid" data-testid="daily-loss-meter">
+              <Metric label="UTC 日亏损档位" value={dailyTier} kind="text" />
+              <Metric label="已用日亏损比例" value={`${text(dailyLoss.used_pct ?? '0')}%`} kind="text" />
+              <Metric label="D1 限额" value={`${text(dailyLoss.limit_pct ?? '3.5')}%`} kind="text" />
+              <Metric label="活跃风险锁" value={riskLocks.length} kind="text" />
+            </div>
+            <progress
+              className="risk-gauge"
+              max={100}
+              value={dailyUsedPct}
+              aria-label="UTC 日亏损额度使用率"
+            />
+            {riskLocks.length > 0 && (
+              <div className="leg">
+                {riskLocks.map((lock, idx) => (
+                  <div className="split" key={idx}>
+                    <b>{text(lock.lock_type)}</b>
+                    <span>{text(lock.reason ?? lock.scope)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {client?.submitCommand && tradeMode === 'SIMULATION' && (
+              <div className="preview-output" data-testid="kill-switch-controls">
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    aria-label="显式确认高危风控操作"
+                    checked={confirmKill}
+                    onChange={(e) => setConfirmKill(e.target.checked)}
+                  />
+                  确认执行高危风控指令 (Kill Switch / 减仓平仓)
+                </label>
+                <div className="split">
+                  {killArmed ? (
+                    <button
+                      className="primary"
+                      disabled={!confirmKill || cmdBusy}
+                      onClick={() => void fireRiskCommand('DISARM_KILL_SWITCH')}
+                    >
+                      解除 Kill Switch (DISARM)
+                    </button>
+                  ) : (
+                    <button
+                      className="primary"
+                      disabled={!confirmKill || cmdBusy}
+                      onClick={() => void fireRiskCommand('ARM_KILL_SWITCH')}
+                    >
+                      触发 Kill Switch (ARM)
+                    </button>
+                  )}
+                  <button
+                    className="secondary"
+                    disabled={!confirmKill || cmdBusy}
+                    onClick={() => void fireRiskCommand('FLATTEN_REDUCE_ONLY')}
+                  >
+                    全部减仓平仓 (FLATTEN)
+                  </button>
+                  <button
+                    className="secondary"
+                    disabled={cmdBusy}
+                    onClick={() => void fireRiskCommand('TRIGGER_RECONCILE')}
+                  >
+                    触发 EXEC-08 对账 (RECONCILE)
+                  </button>
+                </div>
+                {cmdFeedback && (
+                  <p className="alert" role="status">
+                    {cmdFeedback}
+                  </p>
+                )}
+              </div>
+            )}
           </Panel>
           <div className="account-grid">
             <Panel title="收益表现与日历" className="perf-main">
