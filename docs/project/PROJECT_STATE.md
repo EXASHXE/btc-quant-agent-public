@@ -11,6 +11,7 @@
   - `apps/terminal` (`88520e3` on `5488078`): `WORKER_DELIVERED` preview-only (21 tests + 8 browser checks reported); live-API integration, strategy-agnostic de-coupling, and R4.2 UI port folded into `INFRA-1`.
   - UI Lab R4.2 (`ui-lab/evidence/PKG-INFRA20-UI-R42-TOTK-POLISH/`, preview `QUANT-R42-TOTK-Mobile-v3.html`): `OWNER_CONFIRMED_DISPLAY_BASELINE` (Daybreak / Ouroboros); functional port into `INFRA-1` and physical Android APK qualification into `INFRA-2`.
   - **INFRA-1 accepted baseline `7176a3a4dd498d08e6d9fa5c7474f4c1a05f14af`** (`feat/infra20-s1-core-surface`, R2 fix over Sol QA **`HOLD`** head `951804f9f923279f402a29a3e743b1edaac2f065`): **`ACCEPT_WITH_ADVISORIES`**. R1 Sol WEB QA (`evidence/QA-INFRA20-S1-SOL-20261218/`) passed `55/55` Python, `27/27` Terminal, `5/5` frozen digests, and flagged 3 P0 (`S1-01..03`) + 5 P1 (`S1-04..08`) + 2 advisories. R2 (`7176a3a`, 17 files) closed all 3 P0, 3 P1 (`S1-05..07`), and both advisories, verified offline by Neon WEB (`59/59` Python, `27/27` Terminal, `ruff`/`tsc`/`eslint`/`vite build`, `5/5` frozen digests, 10/10 `probe.py` counterexamples blocked) and accepted via Sol cross-family incremental code/diff/frozen/`ruff` review (incremental review scope; full independent test rerun not repeated). Remaining partial items (`S1-04` physical device receipt authenticity, `S1-08` runtime producer->`PushNotifier` wiring) are explicitly deferred into `INFRA-2`. Evidence: `evidence/PKG-INFRA20-S1-CORE-SURFACE-20261218/` & `evidence/QA-INFRA20-S1-SOL-20261218/`. No impact on Research `A1`/`J1` or production runtime (`TRADE_MODE=DISABLED`).
+  - **INFRA-2 independent repair QA:** `QA-INFRA20-S2-ASTRA` audited exact `0f05e497a0a5ed94cd9b039162d6c6e39aadb133` over `366f257`; `KEEP_HOLD` despite 69/69 offline Python tests, 5/5 frozen files, 4/4 core files and 3/3 receipt hashes. `P0-S2-03`: interrupted ledger persistence can leave a completed command receipt inconsistent with recovered worker state. `P1-S2-04`: newer commands can indefinitely starve an older stop command. J1 kernel acceptance stands; no verified APK or physical-device receipt. Evidence: `QA-INFRA20-S2-ASTRA-20261218/`.
 
 ## 2. Strategy Research 2.2 · Current Best Candidate & Verified Findings
 
@@ -96,6 +97,10 @@ All paths are relative to the local private evidence root (`evidence/`). Superse
 ## 3. Invariants & Immutable Trial Accounting
 
 `HOLDOUT=LOCKED (>= 2026-05-01 UTC)` · `B2=FROZEN` · `S9=DEFAULT_OFF` · `F2-B=CLOSED` · `TRADE_MODE=DISABLED` · `TRADE_API_KEY=NOT_CONFIGURED` · `RESEARCH_REGISTRY=v0.3.12 (OPPORTUNITY_ONLY, 0 qualified Direction engines)` · `M_global=34` · `M_2.0=1` · R2.1 WP4 `seq 2-313` (`m_delta=0`) · `M_v21=10` (prior `+4`: `V21_B1`, `V21_B2`, `V21_ML2_LOGISTIC`, `V21_ML2_TREE`; B-ALPHA `+6`: `D`, `R`, `F`, `E`, `Xfast`, `Xwait`; `H` & conditional exit `+0`; W1 `ML-1` pre-screen recorded separately).
+
+### Stage 2: unified replay and causal Maker-exit bounds
+
+- **AC-ENGINE `d8d9c4abe94d86083c7fd852c80061ac39ba0534` over `92ee85f`:** Neon delivered `PKG-R22-AC-ENGINE-20261218/` (5/5 sealed files). Frozen `P` BASE and ADVERSE each matched 871/871 trades with zero NAV diff. C1 observed zero `k0` fills; positive optimistic Maker-exit economics did not survive conservative queue/adverse-selection/zero-fill bounds, so `CONDITIONAL_KEEP_TAKER` applies to Stage 4. Maker entry was not evaluated by this verdict. Controller same-family corroboration reported 75/75 tests; opposite-family exact-head acceptance is not yet verified. No strategy or deployment change.
 
 ### Stage 1 closeout: execution kernel accepted (`J1` unlocked) & Alpha screen completed
 

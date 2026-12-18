@@ -583,3 +583,7 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 - **Context & Evidence Consolidation (V2.2):** Reconciled `AGENTS.md`, `INDEX.md`, `CURRENT_CONTEXT.md`, `ACTIVE_QUEUE.md`, `PROJECT_STATE.md` (with structured Research Evidence Index), `S2_HYBRID_ML_PLAN.md` (minimal three-line planning brief for Lines A/B/C without pre-deciding Astra Local parameters), `STRATEGY_RESEARCH_2_2_BLUEPRINT.md`, `RESEARCH_REGISTRY.md`, `PRODUCT_ROADMAP.md`, and `OPERATING_CONTRACT.md` into a 4-tier loading architecture with single-source authority. Losslessly archived 9 verified zero-reference superseded R2.2 intermediate staging bundles under `archive/evidence/r22-intermediates-20261218/`. All four hard boundaries, `CASH` incumbent, sealed Holdout (`>= 2026-05-01 UTC`), `TRADE_MODE=DISABLED`, and immutable trial accounting remain untouched; local commit only, zero `git push`.
 
 - `QA-R22-V21-A1-ASTRA-R2`: Astra retained `KEEP_HOLD` on `564cc8c`; R3 `0dab1f0` requires independent reconciliation. J1 remains locked at this checkpoint.
+
+## 2026-12-18 — J1 kernel acceptance and independent INFRA-2 integration hold
+
+- Astra R3 accepted the EXEC-LAB kernel at `0dab1f0` (`ACCEPT_LIFT_HOLD`), unlocking J1 for offline integration. The later `QA-INFRA20-S2-ASTRA` holds the distinct INFRA-2 integration head `0f05e49` on command durability and starvation. See [PROJECT_STATE](PROJECT_STATE.md).
