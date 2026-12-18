@@ -55,7 +55,7 @@ Wave 1 proved two structural facts on exposed DEV (`2023-01-01 .. 2026-04-27`, `
 ## 5. Independent Execution & Shadow Lab (`V21-EXEC-LAB`)
 
 - **Core design:** Run one frozen Sleeve A baseline signal simultaneously into a **small live account** and a **parallel Shadow simulator** to measure real fees, Maker fill rate, adverse selection, latency, and stop reliability (`~20-27` trades/month -> fast execution calibration, NOT short-horizon alpha proof).
-- **Minimum Undistorted Account Floor (verified from Binance USD-M filters on 2025-2026 prices):** `BTCUSDT` (`lot = 0.001 BTC ~= $95`, `MIN_NOTIONAL = 100 USDT`) forces a minimum legal order of `0.002 BTC (~$190)` whenever BTC `< $100k` (`~$5.20` risk at p90 `2.73%` stop). Therefore minimum viable live lab equity is **`>= 500 USDT`** for unhalved `MOD_175`, and **`>= 800-1,000 USDT`** if `Batch-Weight` (`0.875%` isolated risk) is active, to prevent `> 25%` BTC lot-quantization distortion.
+- **Offline minimum-account sensitivity:** Test the pinned BTC 50 USDT minimum-notional proxy and a 100 USDT sensitivity, with the stated lot size and stop assumptions. The 500–1,000 USDT ranges are scenario estimates, not a verified live minimum or a budget decision. Live filters and rounding must be verified separately before any separately authorized use.
 - **Hard Boundary Enforcement:** `V21-EXEC-LAB` Wave 1 delivers **offline architecture, safety state machine, and telemetry schema ONLY**. Live order engineering stays decoupled from research strategies; `TRADE_MODE` remains `DISABLED`, zero credentials are wired, and forward live telemetry remains strictly segregated from Sealed Holdout (`>= 2026-05-01 UTC`).
 
 ## 6. Two-Wave Parallel Execution Cadence & Governance

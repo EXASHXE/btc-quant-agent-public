@@ -9,14 +9,11 @@
 | Stage / Track | Status | Next action |
 |---|---|---|
 | Closed V1.5 + 72H + V2.0 Wave 1 (`25e8a76`, `0bc03dc`, `123934f`) | `PORT-BASE @ 0bc03dc` `ACCEPT_WITH_ADVISORIES` (Neon QA; `KILL_P1` 0/4; fix `P1-PORT-01` 12.5% -> 10% cap); `B-PATH @ 123934f` engine `HOLD` (`P0-BPATH-01`), `SKIP_V20_B_L3` upheld 0/50, `F1-F3` cache `ACCEPT_WITH_ADVISORIES` | Preserve negative results (`P1`, legacy `B1-B4`); supersede legacy V2.0 `FE-ABLATION` / `mean(w)=1.0 META` with ratified V2.1 plan. `CASH` remains incumbent. |
-| **Design · `DESIGN-R22-V21-ASTRA`** | `READY_FOR_DISPATCH` (`Astra Local`) | Complete formal design specs for `ML-2 (Delta V_t)` + counterfactual path contract, redesigned `B1/B2` + `P0-BPATH-01` repair checklist, and offline `V21-EXEC-LAB` safety/telemetry architecture. |
-| **Wave 1 · `V21-A-PATH-DIAG`** | `READY_FOR_DISPATCH` (`AGY Neon`, base `25e8a76`) | Run MFE/MAE/giveback/early-divergence path economics + uncensored `24H/72H` counterfactual path dataset on all `889` DEV entries (`A1` & `ML-2` input). |
-| **Wave 1 · `V21-A-PORT`** | `READY_FOR_DISPATCH` (`AGY Neon`, over `0bc03dc`) | Fix `P1-PORT-01` (`10%` A+B cap) and run exact 5m Decimal shared-margin replay of `MOD_175/AGG_75 x Batch-Weight x DD-Throttle (15%/20%)` + conditional `SOL_SUB` vs equal-risk controls. |
-| **Wave 1 · `V21-B-ENGINE-FIX`** | `READY_FOR_DISPATCH` (`AGY Neon` -> `Astra` QA, over `123934f`) | Repair `P0-BPATH-01` off-boundary funding mark look-ahead across float/Decimal/pair-stop paths, align A/B stop parity, and enforce dual-cost peer gates. |
-| **Wave 1 · `V21-A-ML-ENTRY`** | `READY_FOR_DISPATCH` (`AGY Neon`, fast-kill screen) | Single-pass L2 Logistic entry screen strictly vs `Batch-Weight` baseline (`> 1` block SE OOS Brier/Log-loss, `>= 3/4` years Adv R lift, `<= 10%` right-tail decile loss); kill immediately on fail. |
-| **Wave 2 · `V21-A-ML-HOLD`** | `PLANNED` (post-`PATH-DIAG` & Astra spec) | Train & exact-replay `Delta V_t` post-entry position manager at `4H/8H/12H` vs frozen `X3` at matched risk (trade-grouped CV, zero `X4` repeat). |
-| **Wave 2 · `V21-B-REDESIGN`** | `PLANNED` (post-`B-ENGINE-FIX` & Astra spec) | Screen redesigned P0 `B1` (trend continuation + 14-tranche `7D_MOM@14D` control) and `B2` (stress/downtrend vs unconditional short/trend/CASH); `B3`/`B4` stay deferred P2. |
-| **Wave 2 · `V21-A-EXEC-MICRO` & `STRESS-S3`** | `PLANNED` (`AGY Neon` + `Astra` QA) | Conservative Maker-exit micro-sim (fill-through + adverse selection) + 16-path Stress & Parity on converged Sleeve A before Owner-gated Shadow / small-live (`>= 500-1,000 USDT`) launch. Sealed Holdout (`>= 2026-05-01 UTC`) remains locked. |
+| **Design · `DESIGN-R22-V21-ASTRA`** | `DESIGN_READY` (Astra Local, offline only) | Formal A/ML-2, B-engine/redesign and Execution Lab contracts delivered. |
+| **`PKG-V21-A-WAVE1` · A-PORT / PATH-DIAG / ML-1** | `WORKER_DELIVERED` (`d763011`, 8/8 artifacts matched); independent QA deferred. | Worker retained Batch-Weight, rejected standalone DD-Throttle and ML-1, and delivered path data. Review exact head before accepting a portfolio or claiming ML-2 value. |
+| **`PKG-V21-B-WAVE1` · B-ENGINE-FIX / B-REDESIGN** | `WORKER_DELIVERED` (`8477ee8`, 4/4 artifacts matched); independent QA deferred. | Funding/stop/peer-gate repair candidate delivered. Redesigned B1/B2 failed the screen; worker recorded `SKIP_V21_B_L3`. No shared A+B replay or promotion. |
+| **`PKG-V21-A-WAVE2` · ML-2 / Maker micro-sim / STRESS-S3** | `BLOCKED` (T3 quota failure; no verified delivery) | Await a verified successful rerun. Keep the offline design distinct from accepted stress evidence. |
+| **`PKG-V21-EXEC-LAB` · Offline execution/Shadow telemetry** | `BLOCKED` (T3 quota failure; no verified delivery) | Await a verified successful rerun. No live activation or forward telemetry verified. |
 
 ## Infrastructure 2.0 (Gate G0 -> Android Terminal Cutover)
 
