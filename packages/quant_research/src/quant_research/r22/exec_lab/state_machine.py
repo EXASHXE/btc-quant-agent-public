@@ -21,6 +21,7 @@ from typing import Any
 
 from .contracts import (
     ACTIVE_RESERVATION_ORDER_STATES,
+    NS_PER_MS,
     REDUCE_ONLY_INTENT_KINDS,
     TERMINAL_ORDER_STATES,
     ZERO,
@@ -33,11 +34,13 @@ from .contracts import (
     ObservedAccountSnapshot,
     ObservedFillRecord,
     ObservedFundingRecord,
+    ObservedOrderSnapshot,
     OrderState,
     OrderType,
     ReconciliationAction,
     ReconciliationSeverity,
     RejectCode,
+    RiskLockKind,
     SignalIntent,
     SinkOrderRequest,
     StateMachineViolationError,
@@ -70,8 +73,10 @@ from .ledger import (
     FillEvent,
     FundingEvent,
     IntentEvent,
+    LedgerAccountingSnapshot,
     OrderEvent,
     ReconciliationEvent,
+    RiskStateEvent,
     compute_realized_slippage_bps,
 )
 
@@ -280,6 +285,27 @@ class ManagedOrder:
     cancel_ack_ns: int | None = None
     fallback_reason: str | None = None
     replaces_order_id: str | None = None
+    reserved_ns: int = 0
+    reserved_connection_epoch: int = 0
+    reservation_invalidated: bool = False
+    reservation_invalidated_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerConservationReport:
+    """Independent cash, fee, funding, position & order fill conservation report (P0-01)."""
+
+    conserved: bool
+    cash_diff: Decimal
+    fee_diff: Decimal
+    funding_diff: Decimal
+    position_diff_qty: Decimal
+    order_fill_diff_qty: Decimal
+    orphan_fill_count: int
+    reconstructed: LedgerAccountingSnapshot
+
+    def as_dict(self) -> dict[str, Any]:
+        return canonical_jsonable(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -379,16 +405,152 @@ class ExecutionSafetyEngine:
         self.active_protection_by_symbol: dict[str, list[str]] = {}
         self.orders: dict[str, ManagedOrder] = {}
 
-        self.daily_loss_triggered: bool = False
+        self.active_risk_locks: dict[str, dict[str, Any]] = {}
         self.sustained_mtm_breach_count: int = 0
         self.sticky_halt_reasons: set[str] = set()
         self.emergency_intents: list[dict[str, Any]] = []
         self.kill_switch_events: list[dict[str, Any]] = []
+        self.last_reconcile_order_mismatches: list[str] = []
 
         self.duplicate_acks_ignored: int = 0
         self.duplicate_fills_ignored: int = 0
         self._event_counter: int = 0
         self._monotonic_ns: int = 1_000_000_000
+        self._last_processing_ns: int = 0
+
+    @property
+    def daily_loss_triggered(self) -> bool:
+        return RiskLockKind.DAILY_LOSS_LIMIT.value in self.active_risk_locks
+
+    @daily_loss_triggered.setter
+    def daily_loss_triggered(self, active: bool) -> None:
+        lock_key = RiskLockKind.DAILY_LOSS_LIMIT.value
+        if active:
+            if lock_key not in self.active_risk_locks:
+                self.activate_risk_lock(
+                    lock_key,
+                    now_ns=self._last_processing_ns,
+                    reason="DAILY_LOSS_LIMIT_SET",
+                )
+        else:
+            if lock_key in self.active_risk_locks:
+                self.clear_risk_lock(
+                    lock_key,
+                    now_ns=self._last_processing_ns,
+                    reason="DAILY_LOSS_LIMIT_CLEARED",
+                )
+
+    def has_active_risk_locks(self) -> bool:
+        """Return True whenever any persisted risk restriction lock is active (P0-03)."""
+        return bool(self.active_risk_locks)
+
+    def activate_risk_lock(
+        self,
+        lock_name: str,
+        *,
+        now_ns: int,
+        reason: str,
+        detail: str = "",
+        persist: bool = True,
+    ) -> None:
+        """Activate and persist a risk restriction lock decoupled from reconciliation state."""
+        validate_utc_ns(now_ns, name="now_ns")
+        proc_ns = self._resolve_processing_ns(now_ns)
+        self.active_risk_locks[lock_name] = {
+            "lock_name": lock_name,
+            "reason": reason,
+            "detail": detail,
+            "triggered_ns": now_ns,
+            "processing_ns": proc_ns,
+        }
+        if persist:
+            self.ledger.append_risk_state(
+                RiskStateEvent(
+                    event_id=self._next_event_id("rsk"),
+                    event_ns=now_ns,
+                    event_kind="RISK_LOCK_SET",
+                    lock_name=lock_name,
+                    reason=reason,
+                    detail=detail,
+                    day_start_nav=self.day_start_nav,
+                    external_cashflows_total=self.external_cashflows_total,
+                    external_cashflows_today=self.external_cashflows_today,
+                    local_monotonic_ns=self._next_monotonic_ns(),
+                    processing_ns=proc_ns,
+                )
+            )
+
+    def clear_risk_lock(
+        self,
+        lock_name: str,
+        *,
+        now_ns: int,
+        reason: str,
+        persist: bool = True,
+    ) -> bool:
+        """Explicitly clear a persisted risk restriction lock."""
+        validate_utc_ns(now_ns, name="now_ns")
+        if lock_name not in self.active_risk_locks:
+            return False
+        proc_ns = self._resolve_processing_ns(now_ns)
+        self.active_risk_locks.pop(lock_name, None)
+        if persist:
+            self.ledger.append_risk_state(
+                RiskStateEvent(
+                    event_id=self._next_event_id("rsk"),
+                    event_ns=now_ns,
+                    event_kind="RISK_LOCK_CLEARED",
+                    lock_name=lock_name,
+                    reason=reason,
+                    day_start_nav=self.day_start_nav,
+                    external_cashflows_total=self.external_cashflows_total,
+                    external_cashflows_today=self.external_cashflows_today,
+                    local_monotonic_ns=self._next_monotonic_ns(),
+                    processing_ns=proc_ns,
+                )
+            )
+        return True
+
+    @exact_decimal
+    def record_external_cashflow(
+        self,
+        amount: Decimal,
+        *,
+        now_ns: int,
+        reason: str = "EXTERNAL_CASHFLOW",
+    ) -> None:
+        """Record and persist an external cashflow adjustment for restart durability."""
+        validate_utc_ns(now_ns, name="now_ns")
+        amt = parse_decimal(amount, name="amount")
+        proc_ns = self._resolve_processing_ns(now_ns)
+        self.cash += amt
+        self.external_cashflows_total += amt
+        self.external_cashflows_today += amt
+        self.ledger.append_risk_state(
+            RiskStateEvent(
+                event_id=self._next_event_id("rsk"),
+                event_ns=now_ns,
+                event_kind="EXTERNAL_CASHFLOW",
+                reason=reason,
+                amount=amt,
+                day_start_nav=self.day_start_nav,
+                external_cashflows_total=self.external_cashflows_total,
+                external_cashflows_today=self.external_cashflows_today,
+                local_monotonic_ns=self._next_monotonic_ns(),
+                processing_ns=proc_ns,
+            )
+        )
+
+    def _invalidate_unsubmitted_entry_reservations(self, *, reason: str) -> None:
+        """Invalidate unsubmitted RESERVED entry orders upon disconnect or risk state change."""
+        for order in self.orders.values():
+            if (
+                order.intent_kind == IntentKind.ENTRY
+                and order.state == OrderState.RESERVED
+                and order.submit_ns is None
+            ):
+                order.reservation_invalidated = True
+                order.reservation_invalidated_reason = reason
 
     # --- Internal Utilities ---
 
@@ -399,6 +561,29 @@ class ExecutionSafetyEngine:
     def _next_monotonic_ns(self) -> int:
         self._monotonic_ns += 1_000
         return self._monotonic_ns
+
+    def _resolve_processing_ns(
+        self,
+        requested_ns: int,
+        *,
+        explicit_processing_ns: int | None = None,
+        advance: bool = True,
+    ) -> int:
+        """Guarantee monotonically non-decreasing local UTC processing time (P1-02)."""
+        validate_utc_ns(requested_ns, name="requested_ns")
+        if explicit_processing_ns is not None:
+            validate_utc_ns(explicit_processing_ns, name="processing_ns")
+            if explicit_processing_ns < self._last_processing_ns:
+                raise StateMachineViolationError(
+                    f"Non-monotonic local processing_ns: {explicit_processing_ns} < "
+                    f"{self._last_processing_ns}"
+                )
+            proc_ns = explicit_processing_ns
+        else:
+            proc_ns = max(requested_ns, self._last_processing_ns)
+        if advance:
+            self._last_processing_ns = proc_ns
+        return proc_ns
 
     def _transition_account(self, target: AccountState, *, reason: str) -> None:
         if target == self.account_state:
@@ -421,8 +606,12 @@ class ExecutionSafetyEngine:
         event_type: str,
         local_utc_ns: int,
         exchange_event_ns: int | None = None,
+        receive_ns: int | None = None,
+        processing_ns: int | None = None,
     ) -> OrderEvent:
         validate_utc_ns(local_utc_ns, name="local_utc_ns")
+        if receive_ns is not None:
+            validate_utc_ns(receive_ns, name="receive_ns")
         if target != order.state:
             allowed = ALLOWED_ORDER_TRANSITIONS[order.state]
             if target not in allowed:
@@ -431,6 +620,10 @@ class ExecutionSafetyEngine:
                     f"{order.state.value} -> {target.value} ({event_type})"
                 )
             order.state = target
+        proc_ns = self._resolve_processing_ns(
+            local_utc_ns, explicit_processing_ns=processing_ns, advance=True
+        )
+        recv_ns = receive_ns if receive_ns is not None else local_utc_ns
         event = OrderEvent(
             event_id=self._next_event_id("oe"),
             intent_id=order.intent_id,
@@ -440,7 +633,7 @@ class ExecutionSafetyEngine:
             event_type=event_type,
             order_state=order.state.value,
             local_monotonic_ns=self._next_monotonic_ns(),
-            local_utc_ns=local_utc_ns,
+            local_utc_ns=proc_ns,
             exchange_event_ns=exchange_event_ns,
             submit_ns=order.submit_ns,
             ack_ns=order.ack_ns,
@@ -458,6 +651,8 @@ class ExecutionSafetyEngine:
             clock_uncertainty_ms=self.config.clock_uncertainty_ms,
             connection_epoch=self.connection_epoch,
             replaces_order_id=order.replaces_order_id,
+            receive_ns=recv_ns,
+            processing_ns=proc_ns,
         )
         self.ledger.append_order(event)
         return event
@@ -480,8 +675,90 @@ class ExecutionSafetyEngine:
         return nav
 
     @exact_decimal
+    def reconstruct_accounting_from_ledger(self) -> LedgerAccountingSnapshot:
+        """Independently rebuild cash, fees, funding, positions & order fills from immutable ledger."""
+        return self.ledger.reconstruct_accounting(
+            self.config.initial_cash,
+            external_cashflows_total=self.external_cashflows_total,
+        )
+
+    @exact_decimal
+    def verify_ledger_conservation(
+        self,
+        *,
+        now_ns: int,
+        halt_on_violation: bool = True,
+    ) -> LedgerConservationReport:
+        """Independently verify cash, fees, funding, positions & order fills against immutable ledger."""
+        validate_utc_ns(now_ns, name="now_ns")
+        recon = self.reconstruct_accounting_from_ledger()
+        cash_diff = self.cash - recon.reconstructed_cash
+        fee_diff = self.total_fees_usdt - recon.total_fees_usdt
+        funding_diff = self.total_funding_usdt - recon.total_funding_usdt
+
+        all_syms = set(self.positions) | set(recon.positions)
+        position_diff_qty = ZERO
+        for sym in all_syms:
+            position_diff_qty += abs(self.positions.get(sym, ZERO) - recon.positions.get(sym, ZERO))
+
+        all_coids = set(self.orders) | set(recon.order_filled_qty)
+        order_fill_diff_qty = ZERO
+        for coid in all_coids:
+            ord_obj = self.orders.get(coid)
+            loc_filled = ord_obj.cumulative_filled_qty if ord_obj is not None else ZERO
+            rec_filled = recon.order_filled_qty.get(coid, ZERO)
+            order_fill_diff_qty += abs(loc_filled - rec_filled)
+            if ord_obj is not None and (
+                ord_obj.cumulative_filled_qty + ord_obj.remaining_qty != ord_obj.original_qty
+            ):
+                order_fill_diff_qty += abs(
+                    ord_obj.original_qty - (ord_obj.cumulative_filled_qty + ord_obj.remaining_qty)
+                )
+
+        conserved = (
+            cash_diff == ZERO
+            and fee_diff == ZERO
+            and funding_diff == ZERO
+            and position_diff_qty == ZERO
+            and order_fill_diff_qty == ZERO
+            and recon.orphan_fill_count == 0
+        )
+        if not conserved and halt_on_violation:
+            self._trigger_halt(
+                reason="LEDGER_NON_CONSERVATION",
+                now_ns=now_ns,
+                detail=(
+                    f"Independent ledger conservation violated: cash_diff={cash_diff}, "
+                    f"fee_diff={fee_diff}, funding_diff={funding_diff}, "
+                    f"position_diff_qty={position_diff_qty}, "
+                    f"order_fill_diff_qty={order_fill_diff_qty}, "
+                    f"orphan_fills={recon.orphan_fill_count}"
+                ),
+            )
+        return LedgerConservationReport(
+            conserved=conserved,
+            cash_diff=cash_diff,
+            fee_diff=fee_diff,
+            funding_diff=funding_diff,
+            position_diff_qty=position_diff_qty,
+            order_fill_diff_qty=order_fill_diff_qty,
+            orphan_fill_count=recon.orphan_fill_count,
+            reconstructed=recon,
+        )
+
+    @exact_decimal
     def expected_cash_from_ledger(self) -> Decimal:
-        """Exact conservation oracle: initial + external + trade_cashflow - fees + funding."""
+        """Exact conservation oracle derived from immutable fill & funding ledger events."""
+        # Legacy synthetic unit-test mocks may inject a position/trade_cashflow without any orders
+        # or intents; when any order or immutable ledger fill/funding exists (or flat), strictly
+        # derive expected cash from the independent append-only ledger reconstruction.
+        if (
+            self.orders
+            or self.ledger.fill_events
+            or self.ledger.funding_events
+            or not any(q != ZERO for q in self.positions.values())
+        ):
+            return self.reconstruct_accounting_from_ledger().reconstructed_cash
         return (
             self.config.initial_cash
             + self.external_cashflows_total
@@ -495,7 +772,14 @@ class ExecutionSafetyEngine:
         return self.cash - self.expected_cash_from_ledger()
 
     def verify_cash_conservation(self, *, now_ns: int) -> bool:
-        """Halt immediately if cash conservation is ever broken."""
+        """Halt immediately if cash or ledger conservation is ever broken."""
+        if (
+            self.orders
+            or self.ledger.fill_events
+            or self.ledger.funding_events
+            or not any(q != ZERO for q in self.positions.values())
+        ):
+            return self.verify_ledger_conservation(now_ns=now_ns, halt_on_violation=True).conserved
         diff = self.cash_conservation_diff()
         if diff != ZERO:
             self._trigger_halt(
@@ -508,15 +792,25 @@ class ExecutionSafetyEngine:
 
     @exact_decimal
     def confirmed_protection_qty(self, symbol: str) -> Decimal:
-        """Total quantity covered by ACKNOWLEDGED/PARTIAL reduce-only protective stops on ``symbol``."""
+        """Total quantity covered by valid ACKNOWLEDGED/PARTIAL reduce-only protective stops on ``symbol``."""
+        pos = self.positions.get(symbol, ZERO)
+        expected_side = (-1 if pos > ZERO else 1) if pos != ZERO else None
         coids = self.active_protection_by_symbol.get(symbol, [])
         total = ZERO
         for coid in coids:
             order = self.orders.get(coid)
-            if order is not None and order.state in {
-                OrderState.ACKNOWLEDGED,
-                OrderState.PARTIAL,
-            }:
+            if (
+                order is not None
+                and order.state in {OrderState.ACKNOWLEDGED, OrderState.PARTIAL}
+                and order.symbol == symbol
+                and order.intent_kind == IntentKind.PROTECTIVE_STOP
+                and order.reduce_only
+                and order.order_type in {OrderType.STOP_MARKET, OrderType.STOP_LIMIT}
+                and order.stop_px is not None
+                and order.stop_px > ZERO
+                and order.remaining_qty > ZERO
+                and (expected_side is None or order.side == expected_side)
+            ):
                 total += order.remaining_qty
         return total
 
@@ -563,6 +857,8 @@ class ExecutionSafetyEngine:
                 continue
             if o.state not in ACTIVE_RESERVATION_ORDER_STATES:
                 continue
+            if o.reservation_invalidated and o.submit_ns is None:
+                continue
             rem = o.remaining_qty
             if rem <= ZERO:
                 continue
@@ -606,7 +902,7 @@ class ExecutionSafetyEngine:
         return held_a, held_gross, held_notional, held_margin
 
     def local_state_hash(self) -> str:
-        """Deterministic state hash matching ObservedAccountSnapshot hashing."""
+        """Deterministic state hash matching ObservedAccountSnapshot field-for-field."""
         norm_pos = {sym: str(qty) for sym, qty in sorted(self.positions.items()) if qty != ZERO}
         open_orders = sorted(
             (
@@ -614,8 +910,14 @@ class ExecutionSafetyEngine:
                     "client_order_id": o.client_order_id,
                     "symbol": o.symbol,
                     "side": o.side,
+                    "order_type": o.order_type.value,
+                    "reduce_only": o.reduce_only,
+                    "intent_kind": o.intent_kind.value,
                     "order_state": o.state.value,
+                    "original_qty": str(o.original_qty),
+                    "cumulative_filled_qty": str(o.cumulative_filled_qty),
                     "remaining_qty": str(o.remaining_qty),
+                    "stop_px": str(o.stop_px) if o.stop_px is not None else None,
                 }
                 for o in self.orders.values()
                 if o.state
@@ -650,8 +952,14 @@ class ExecutionSafetyEngine:
                     "client_order_id": o.client_order_id,
                     "symbol": o.symbol,
                     "side": o.side,
+                    "order_type": o.order_type.value if o.order_type is not None else None,
+                    "reduce_only": o.reduce_only,
+                    "intent_kind": o.intent_kind.value,
                     "order_state": o.order_state.value,
+                    "original_qty": str(o.original_qty),
+                    "cumulative_filled_qty": str(o.cumulative_filled_qty),
                     "remaining_qty": str(o.remaining_qty),
+                    "stop_px": str(o.stop_px) if o.stop_px is not None else None,
                 }
                 for o in snapshot.open_orders
                 if o.order_state not in TERMINAL_ORDER_STATES
@@ -834,6 +1142,22 @@ class ExecutionSafetyEngine:
                     RejectCode.REDUCE_ONLY_VIOLATION,
                     f"EXEC-06: {signal.intent_kind.value} must set reduce_only=True",
                 )
+            if (
+                self.account_state
+                not in {
+                    AccountState.READY,
+                    AccountState.ACTIVE,
+                    AccountState.DEGRADED,
+                    AccountState.REDUCE_ONLY,
+                }
+                or not self.connection_known
+                or bool(self.sticky_halt_reasons)
+            ):
+                return _reject(
+                    RejectCode.STATE_BLOCKED,
+                    f"Reduce-only admission blocked (state={self.account_state.value}, "
+                    f"conn_known={self.connection_known})",
+                )
             pos = self.positions.get(signal.symbol, ZERO)
             if pos == ZERO:
                 return _reject(
@@ -928,6 +1252,8 @@ class ExecutionSafetyEngine:
                 state=OrderState.CREATED,
                 fallback_reason=fallback_reason,
                 replaces_order_id=replaces_order_id,
+                reserved_ns=now_ns,
+                reserved_connection_epoch=self.connection_epoch,
             )
             self.orders[coid] = order
             self._transition_order(
@@ -967,7 +1293,7 @@ class ExecutionSafetyEngine:
                 detail="ADMITTED_REDUCE_ONLY",
             )
 
-        # --- ENTRY Admission Guards (EXEC-05, EXEC-07, Spec 3.4 & 3.5) ---
+        # --- ENTRY Admission Guards (EXEC-05, EXEC-07, P0-03, Spec 3.4 & 3.5) ---
         if self.has_uncovered_protection():
             return _reject(
                 RejectCode.PROTECTION_UNCONFIRMED,
@@ -978,12 +1304,15 @@ class ExecutionSafetyEngine:
             or not self.connection_known
             or self.unresolved_reconciliation
             or self.has_submit_unknown_orders()
+            or self.has_active_risk_locks()
+            or bool(self.sticky_halt_reasons)
         ):
             return _reject(
                 RejectCode.STATE_BLOCKED,
                 f"EXEC-07: Entry blocked (state={self.account_state.value}, "
                 f"conn_known={self.connection_known}, unres_recon={self.unresolved_reconciliation}, "
-                f"unknown_orders={len(self.submit_unknown_order_ids())})",
+                f"unknown_orders={len(self.submit_unknown_order_ids())}, "
+                f"risk_locks={sorted(self.active_risk_locks)})",
             )
 
         held_a, held_gross, held_notional, held_margin = self.held_exposures()
@@ -998,6 +1327,8 @@ class ExecutionSafetyEngine:
             requested_risk_usdt=req_risk,
             granted_risk_usdt=grant_risk,
             filter_spec=filter_spec,
+            target_qty=signal.target_qty,
+            order_px=order_px,
             constraints=SizingConstraints(
                 sleeve=signal.sleeve,
                 held_sleeve_a_risk_usdt=held_a,
@@ -1100,6 +1431,8 @@ class ExecutionSafetyEngine:
             state=OrderState.CREATED,
             fallback_reason=fallback_reason,
             replaces_order_id=replaces_order_id,
+            reserved_ns=now_ns,
+            reserved_connection_epoch=self.connection_epoch,
         )
         self.orders[coid] = order
         self._transition_order(order, OrderState.CREATED, event_type="CREATED", local_utc_ns=now_ns)
@@ -1140,6 +1473,199 @@ class ExecutionSafetyEngine:
 
     # --- Order Submit, Retry, Unknown, ACK, Cancel, Fill, Reject ---
 
+    @exact_decimal
+    def validate_order_submission(
+        self,
+        client_order_id: str,
+        *,
+        submit_ns: int,
+        is_retry: bool = False,
+    ) -> tuple[bool, str]:
+        """P0-04: Re-validate connectivity, account state, risk locks, protection & reservation before submit."""
+        validate_utc_ns(submit_ns, name="submit_ns")
+        order = self.orders.get(client_order_id)
+        if order is None:
+            return False, f"EXEC-02: Cannot submit unpersisted order {client_order_id!r}"
+        if order.state == OrderState.SUBMIT_UNKNOWN:
+            return (
+                False,
+                (
+                    f"SUBMIT_UNKNOWN order {client_order_id} must NEVER be auto-resent as failed; "
+                    "reconcile against observed account state first"
+                ),
+            )
+        if order.state != OrderState.RESERVED:
+            return (
+                False,
+                (
+                    f"EXEC-02: Order {client_order_id} must be RESERVED before submit, "
+                    f"found {order.state.value}"
+                ),
+            )
+        intent = self.ledger.get_intent(order.intent_id)
+        if intent is None or intent.admission_status != AdmissionStatus.ADMITTED.value:
+            return (
+                False,
+                f"EXEC-02: Intent {order.intent_id} was not persisted/admitted prior to submit",
+            )
+        if order.reservation_invalidated:
+            return (
+                False,
+                (
+                    f"P0-04: Reservation invalidated for {client_order_id} "
+                    f"(reason={order.reservation_invalidated_reason})"
+                ),
+            )
+        if order.remaining_qty <= ZERO or order.remaining_qty != order.original_qty:
+            return (
+                False,
+                (
+                    f"P0-04: Invalid reservation qty for {client_order_id} "
+                    f"(rem={order.remaining_qty}, orig={order.original_qty})"
+                ),
+            )
+        if order.reserved_ns > 0 and submit_ns < order.reserved_ns:
+            return (
+                False,
+                f"P0-04: submit_ns ({submit_ns}) precedes reserved_ns ({order.reserved_ns})",
+            )
+        if not self.connection_known:
+            return (
+                False,
+                (
+                    f"P0-04: Submission blocked while connection_known=False "
+                    f"(state={self.account_state.value})"
+                ),
+            )
+        if order.reserved_connection_epoch != self.connection_epoch:
+            return (
+                False,
+                (
+                    f"P0-04: Stale reservation from connection_epoch={order.reserved_connection_epoch} "
+                    f"!= current epoch={self.connection_epoch}"
+                ),
+            )
+        if self.sticky_halt_reasons or self.account_state in {
+            AccountState.DISABLED,
+            AccountState.HALTED,
+            AccountState.BOOTSTRAP,
+            AccountState.RECONCILING,
+            AccountState.RECOVERY_REQUIRED,
+        }:
+            return (
+                False,
+                (
+                    f"P0-04: Account state {self.account_state.value} "
+                    f"(sticky_halts={sorted(self.sticky_halt_reasons)}) blocks submission"
+                ),
+            )
+
+        if order.reduce_only and order.intent_kind in REDUCE_ONLY_INTENT_KINDS:
+            if self.account_state not in {
+                AccountState.READY,
+                AccountState.ACTIVE,
+                AccountState.DEGRADED,
+                AccountState.REDUCE_ONLY,
+            }:
+                return (
+                    False,
+                    f"P0-04: Reduce-only submit blocked in state {self.account_state.value}",
+                )
+            pos = self.positions.get(order.symbol, ZERO)
+            if pos == ZERO:
+                return (
+                    False,
+                    f"P0-04: Reduce-only order {client_order_id} invalid on flat symbol {order.symbol}",
+                )
+            expected_side = -1 if pos > ZERO else 1
+            if order.side != expected_side or order.original_qty > abs(pos):
+                return (
+                    False,
+                    f"P0-04: Reduce-only order {client_order_id} side/qty would flip position {pos}",
+                )
+            return True, "OK_REDUCE_ONLY"
+
+        # New-risk (ENTRY) submit-phase re-validation
+        if self.account_state not in {AccountState.READY, AccountState.ACTIVE}:
+            return (
+                False,
+                f"P0-04: New-risk submission blocked in account state {self.account_state.value}",
+            )
+        if self.unresolved_reconciliation or self.has_submit_unknown_orders():
+            return (
+                False,
+                (
+                    f"P0-04: Unresolved reconciliation or SUBMIT_UNKNOWN orders block submission "
+                    f"(unres={self.unresolved_reconciliation}, unknown={len(self.submit_unknown_order_ids())})"
+                ),
+            )
+        if self.has_active_risk_locks():
+            return (
+                False,
+                f"P0-04: Active risk locks {sorted(self.active_risk_locks)} block new-risk submission",
+            )
+        if self.has_uncovered_protection():
+            return (
+                False,
+                (
+                    f"P0-04: Uncovered protection qty={self.total_uncovered_protection_qty()} "
+                    "blocks new-risk submission"
+                ),
+            )
+        if (
+            order.ttl_ms is not None
+            and order.reserved_ns > 0
+            and submit_ns > order.reserved_ns + order.ttl_ms * NS_PER_MS
+        ):
+            return (
+                False,
+                (
+                    f"P0-04: Reservation TTL expired for {client_order_id} "
+                    f"(submit_ns={submit_ns} > reserved_ns+ttl={order.reserved_ns + order.ttl_ms * NS_PER_MS})"
+                ),
+            )
+
+        # Re-verify live portfolio caps including this reserved order
+        nav = self.marked_nav()
+        if nav <= ZERO:
+            return False, f"P0-04: Non-positive NAV={nav} blocks submission"
+        held_a, held_gross, held_notional, held_margin = self.held_exposures()
+        pend_a, pend_gross, pend_notional, pend_margin = self.pending_entry_reservations()
+        if (
+            order.sleeve == "A"
+            and (held_a + pend_a) > nav * self.config.sleeve_a_gross_cap_fraction
+        ):
+            return (
+                False,
+                (
+                    f"P0-04: Sleeve A risk {held_a + pend_a} exceeds live cap "
+                    f"{nav * self.config.sleeve_a_gross_cap_fraction}"
+                ),
+            )
+        if (held_gross + pend_gross) > nav * self.config.combined_ab_gross_cap_fraction:
+            return (
+                False,
+                (
+                    f"P0-04: Combined A+B risk {held_gross + pend_gross} exceeds live cap "
+                    f"{nav * self.config.combined_ab_gross_cap_fraction}"
+                ),
+            )
+        if (held_notional + pend_notional) / nav > self.config.max_gross_leverage:
+            return (
+                False,
+                (
+                    f"P0-04: Projected gross leverage {(held_notional + pend_notional) / nav} "
+                    f"exceeds cap {self.config.max_gross_leverage}"
+                ),
+            )
+        if (held_margin + pend_margin) > nav:
+            return (
+                False,
+                f"P0-04: Margin used+reserved {held_margin + pend_margin} exceeds NAV {nav}",
+            )
+
+        return True, "OK"
+
     def mark_submitted(
         self,
         client_order_id: str,
@@ -1147,27 +1673,13 @@ class ExecutionSafetyEngine:
         submit_ns: int,
         is_retry: bool = False,
     ) -> OrderEvent:
-        """Record order submission (EXEC-01 retry reuse; EXEC-02 requires RESERVED first)."""
-        validate_utc_ns(submit_ns, name="submit_ns")
-        order = self.orders.get(client_order_id)
-        if order is None:
-            raise StateMachineViolationError(
-                f"EXEC-02: Cannot submit unpersisted order {client_order_id!r}"
-            )
-        if order.state == OrderState.SUBMIT_UNKNOWN:
-            raise StateMachineViolationError(
-                f"SUBMIT_UNKNOWN order {client_order_id} must NEVER be auto-resent as failed; "
-                "reconcile against observed account state first"
-            )
-        if order.state != OrderState.RESERVED:
-            raise StateMachineViolationError(
-                f"EXEC-02: Order {client_order_id} must be RESERVED before submit, "
-                f"found {order.state.value}"
-            )
-        if self.ledger.get_intent(order.intent_id) is None:
-            raise StateMachineViolationError(
-                f"EXEC-02: Intent {order.intent_id} was not persisted prior to submit"
-            )
+        """Record order submission after full P0-04 submit-phase risk & connectivity validation."""
+        ok, reason = self.validate_order_submission(
+            client_order_id, submit_ns=submit_ns, is_retry=is_retry
+        )
+        if not ok:
+            raise StateMachineViolationError(reason)
+        order = self.orders[client_order_id]
         if is_retry:
             order.retry_count += 1
         order.submit_ns = submit_ns
@@ -1198,6 +1710,7 @@ class ExecutionSafetyEngine:
             local_utc_ns=event_ns,
         )
         self.unresolved_reconciliation = True
+        self._invalidate_unsubmitted_entry_reservations(reason=f"SUBMIT_UNKNOWN:{reason}")
         if self.account_state != AccountState.HALTED:
             self._transition_account(
                 AccountState.RECOVERY_REQUIRED, reason=f"SUBMIT_UNKNOWN:{reason}"
@@ -1219,6 +1732,8 @@ class ExecutionSafetyEngine:
         *,
         ack_ns: int,
         exchange_event_ns: int,
+        receive_ns: int | None = None,
+        processing_ns: int | None = None,
     ) -> OrderEvent:
         """Process ACK idempotently (duplicate ACKs do not corrupt state)."""
         validate_utc_ns(ack_ns, name="ack_ns")
@@ -1227,6 +1742,7 @@ class ExecutionSafetyEngine:
         if order is None:
             raise StateMachineViolationError(f"Unknown client_order_id on ACK: {client_order_id!r}")
 
+        recv_ns = receive_ns if receive_ns is not None else ack_ns
         # Idempotent duplicate ACK handling
         if order.state in {
             OrderState.ACKNOWLEDGED,
@@ -1244,6 +1760,8 @@ class ExecutionSafetyEngine:
                 event_type="DUPLICATE_ACK",
                 local_utc_ns=ack_ns,
                 exchange_event_ns=exchange_event_ns,
+                receive_ns=recv_ns,
+                processing_ns=processing_ns,
             )
 
         order.ack_ns = ack_ns
@@ -1253,6 +1771,8 @@ class ExecutionSafetyEngine:
             event_type="ACK",
             local_utc_ns=ack_ns,
             exchange_event_ns=exchange_event_ns,
+            receive_ns=recv_ns,
+            processing_ns=processing_ns,
         )
         if order.intent_kind == IntentKind.PROTECTIVE_STOP:
             prot_list = self.active_protection_by_symbol.setdefault(order.symbol, [])
@@ -1290,6 +1810,9 @@ class ExecutionSafetyEngine:
         if order.intent_kind == IntentKind.PROTECTIVE_STOP:
             uncovered = self.uncovered_protection_qty(order.symbol)
             if uncovered > ZERO:
+                self._invalidate_unsubmitted_entry_reservations(
+                    reason=f"PROTECTION_UPDATE_FAILURE:{reason}"
+                )
                 if self.account_state not in {AccountState.HALTED, AccountState.REDUCE_ONLY}:
                     self._transition_account(
                         AccountState.REDUCE_ONLY,
@@ -1428,8 +1951,19 @@ class ExecutionSafetyEngine:
         fill: ObservedFillRecord,
         *,
         protective_gap_bps: Decimal | None = None,
+        receive_ns: int | None = None,
+        processing_ns: int | None = None,
     ) -> FillBookingResult:
-        """Book a fill idempotently (`EXEC-03`), enforcing `EXEC-05` protection & `EXEC-06` reduce-only."""
+        """Book a fill atomically & idempotently (P0-01 / EXEC-03 / EXEC-05 / EXEC-06 / P1-02).
+
+        All identity, quantity, reduce-only, timestamp, and state-legality validations execute
+        BEFORE any mutation to cash, positions, orders, or the append-only ledger.
+        Legitimate out-of-order fills (fill-before-ACK on submitted RESERVED / SUBMIT_UNKNOWN
+        orders, and late fills after CANCELED / EXPIRED) are handled idempotently and atomically.
+        """
+        if not isinstance(fill.fill_id, str) or not fill.fill_id:
+            raise ExecLabError("FillEvent fill_id must be non-empty")
+
         order = self.orders.get(fill.client_order_id)
         if order is None:
             raise StateMachineViolationError(
@@ -1453,16 +1987,73 @@ class ExecutionSafetyEngine:
                 account_state=self.account_state,
             )
 
+        # --- Phase 1: Full pre-mutation validation (ZERO state mutated on any failure) ---
+        if fill.symbol != order.symbol:
+            raise StateMachineViolationError(
+                f"Fill {fill.fill_id} symbol mismatch for {order.client_order_id}: "
+                f"fill.symbol={fill.symbol!r} != order.symbol={order.symbol!r}"
+            )
+        if fill.side != order.side:
+            raise StateMachineViolationError(
+                f"Fill {fill.fill_id} side mismatch for {order.client_order_id}: "
+                f"fill.side={fill.side!r} != order.side={order.side!r}"
+            )
+        if fill.aggressor_side not in (-1, 0, 1):
+            raise ExecLabError(
+                f"Invalid aggressor_side on fill {fill.fill_id}: {fill.aggressor_side!r}"
+            )
+
+        exch_ns = (
+            validate_utc_ns(fill.exchange_event_ns, name="exchange_event_ns")
+            if fill.exchange_event_ns is not None
+            else validate_utc_ns(fill.fill_ns, name="fill_ns")
+        )
+        raw_recv_ns = (
+            receive_ns
+            if receive_ns is not None
+            else (fill.receive_ns if fill.receive_ns is not None else fill.fill_ns)
+        )
+        recv_ns = validate_utc_ns(raw_recv_ns, name="receive_ns")
+        proc_ns = self._resolve_processing_ns(
+            recv_ns, explicit_processing_ns=processing_ns, advance=False
+        )
+
         fill_qty = parse_decimal(fill.fill_qty, name="fill_qty")
         fill_px = parse_decimal(fill.fill_px, name="fill_px")
         fee_usdt = parse_decimal(fill.fee_usdt, name="fee_usdt")
-        if fill_qty <= ZERO or fill_px <= ZERO:
-            raise ExecLabError("Fill qty and price must be strictly positive")
+        fee_amount = parse_decimal(fill.fee_amount, name="fee_amount")
+        arrival_mid = parse_decimal(fill.arrival_mid, name="arrival_mid")
+        ref_px = parse_decimal(
+            fill.reference_px if fill.reference_px is not None else order.reference_px,
+            name="reference_px",
+        )
+        if fill_qty <= ZERO or fill_px <= ZERO or arrival_mid <= ZERO or ref_px <= ZERO:
+            raise ExecLabError(
+                "Fill qty, fill_px, arrival_mid, and reference_px must be strictly positive"
+            )
+
+        # Classify order state legality BEFORE mutating anything
+        if order.state in {
+            OrderState.ACKNOWLEDGED,
+            OrderState.PARTIAL,
+            OrderState.CANCEL_PENDING,
+            OrderState.SUBMIT_UNKNOWN,
+        }:
+            fill_path = "NORMAL"
+        elif order.state == OrderState.RESERVED and order.submit_ns is not None:
+            fill_path = "FILL_BEFORE_ACK"
+        elif order.state in {OrderState.CANCELED, OrderState.EXPIRED}:
+            fill_path = "LATE_FILL_AFTER_CANCEL"
+        else:
+            raise StateMachineViolationError(
+                f"Illegal order state for fill {fill.fill_id} on {order.client_order_id}: "
+                f"{order.state.value} (submit_ns={order.submit_ns})"
+            )
 
         if fill_qty > order.remaining_qty:
             self._trigger_halt(
                 reason="OVERFILL_OR_UNCONFIRMABLE_RESIDUAL",
-                now_ns=fill.fill_ns,
+                now_ns=proc_ns,
                 detail=f"Fill {fill.fill_id} qty={fill_qty} exceeds remaining_qty={order.remaining_qty}",
             )
             raise StateMachineViolationError(
@@ -1481,7 +2072,7 @@ class ExecutionSafetyEngine:
         ):
             self._trigger_halt(
                 reason="REDUCE_ONLY_POSITION_FLIP",
-                now_ns=fill.fill_ns,
+                now_ns=proc_ns,
                 detail=f"EXEC-06: Reduce-only fill {fill.fill_id} flipped {order.symbol} from {prev_pos} to {new_pos}",
             )
             raise StateMachineViolationError(
@@ -1489,9 +2080,195 @@ class ExecutionSafetyEngine:
                 f"from {prev_pos} to {new_pos}"
             )
 
-        # Book exact Decimal cash & position mutation
-        order.cumulative_filled_qty += fill_qty
-        order.remaining_qty -= fill_qty
+        # --- Phase 2: Pre-compute next state & pre-construct ALL immutable ledger events ---
+        new_cum = order.cumulative_filled_qty + fill_qty
+        new_rem = order.remaining_qty - fill_qty
+        new_ack_ns = (
+            order.ack_ns
+            if order.ack_ns is not None
+            else (proc_ns if fill_path == "FILL_BEFORE_ACK" else None)
+        )
+        if fill_path == "LATE_FILL_AFTER_CANCEL":
+            next_order_state = order.state
+            fill_event_type = "LATE_FILL_AFTER_CANCEL"
+        else:
+            next_order_state = OrderState.FILLED if new_rem == ZERO else OrderState.PARTIAL
+            fill_event_type = "FILLED" if next_order_state == OrderState.FILLED else "PARTIAL_FILL"
+
+        # Compute post-fill confirmed protection coverage without mutating live structures yet
+        expected_prot_side = (-1 if new_pos > ZERO else 1) if new_pos != ZERO else None
+        sim_prot_list = list(self.active_protection_by_symbol.get(order.symbol, []))
+        if order.intent_kind == IntentKind.PROTECTIVE_STOP:
+            if (
+                next_order_state in {OrderState.ACKNOWLEDGED, OrderState.PARTIAL}
+                and order.client_order_id not in sim_prot_list
+            ):
+                sim_prot_list.append(order.client_order_id)
+            elif next_order_state == OrderState.FILLED and order.client_order_id in sim_prot_list:
+                sim_prot_list.remove(order.client_order_id)
+
+        sim_cov_qty = ZERO
+        for coid in sim_prot_list:
+            prot_ord = self.orders.get(coid)
+            if prot_ord is None:
+                continue
+            p_state = next_order_state if coid == order.client_order_id else prot_ord.state
+            p_rem = new_rem if coid == order.client_order_id else prot_ord.remaining_qty
+            if (
+                p_state in {OrderState.ACKNOWLEDGED, OrderState.PARTIAL}
+                and prot_ord.symbol == order.symbol
+                and prot_ord.intent_kind == IntentKind.PROTECTIVE_STOP
+                and prot_ord.reduce_only
+                and prot_ord.order_type in {OrderType.STOP_MARKET, OrderType.STOP_LIMIT}
+                and prot_ord.stop_px is not None
+                and prot_ord.stop_px > ZERO
+                and p_rem > ZERO
+                and (expected_prot_side is None or prot_ord.side == expected_prot_side)
+            ):
+                sim_cov_qty += p_rem
+
+        slip_bps = compute_realized_slippage_bps(order.side, fill_px, ref_px)
+        next_seq = self.ledger.next_order_event_seq(order.client_order_id)
+        sim_counter = self._event_counter
+        sim_mono = self._monotonic_ns
+
+        def _alloc_eid(prefix: str) -> str:
+            nonlocal sim_counter
+            sim_counter += 1
+            return f"{prefix}_{self.config.sink.value.lower()}_{sim_counter:06d}"
+
+        def _alloc_mono() -> int:
+            nonlocal sim_mono
+            sim_mono += 1_000
+            return sim_mono
+
+        pending_order_events: list[OrderEvent] = []
+        if fill_path == "FILL_BEFORE_ACK":
+            pending_order_events.append(
+                OrderEvent(
+                    event_id=_alloc_eid("oe"),
+                    intent_id=order.intent_id,
+                    client_order_id=order.client_order_id,
+                    child_seq=order.child_seq,
+                    event_seq=next_seq,
+                    event_type="OUT_OF_ORDER_IMPLICIT_ACK",
+                    order_state=OrderState.ACKNOWLEDGED.value,
+                    local_monotonic_ns=_alloc_mono(),
+                    local_utc_ns=proc_ns,
+                    exchange_event_ns=exch_ns,
+                    submit_ns=order.submit_ns,
+                    ack_ns=new_ack_ns,
+                    cancel_request_ns=order.cancel_request_ns,
+                    cancel_ack_ns=order.cancel_ack_ns,
+                    order_px=order.order_px,
+                    original_qty=order.original_qty,
+                    remaining_qty=order.remaining_qty,
+                    cumulative_filled_qty=order.cumulative_filled_qty,
+                    post_only=order.post_only,
+                    reduce_only=order.reduce_only,
+                    ttl_ms=order.ttl_ms,
+                    fallback_reason=order.fallback_reason,
+                    retry_count=order.retry_count,
+                    clock_uncertainty_ms=self.config.clock_uncertainty_ms,
+                    connection_epoch=self.connection_epoch,
+                    replaces_order_id=order.replaces_order_id,
+                    receive_ns=recv_ns,
+                    processing_ns=proc_ns,
+                )
+            )
+            next_seq += 1
+
+        pending_order_events.append(
+            OrderEvent(
+                event_id=_alloc_eid("oe"),
+                intent_id=order.intent_id,
+                client_order_id=order.client_order_id,
+                child_seq=order.child_seq,
+                event_seq=next_seq,
+                event_type=fill_event_type,
+                order_state=next_order_state.value,
+                local_monotonic_ns=_alloc_mono(),
+                local_utc_ns=proc_ns,
+                exchange_event_ns=exch_ns,
+                submit_ns=order.submit_ns,
+                ack_ns=new_ack_ns,
+                cancel_request_ns=order.cancel_request_ns,
+                cancel_ack_ns=order.cancel_ack_ns,
+                order_px=order.order_px,
+                original_qty=order.original_qty,
+                remaining_qty=new_rem,
+                cumulative_filled_qty=new_cum,
+                post_only=order.post_only,
+                reduce_only=order.reduce_only,
+                ttl_ms=order.ttl_ms,
+                fallback_reason=order.fallback_reason,
+                retry_count=order.retry_count,
+                clock_uncertainty_ms=self.config.clock_uncertainty_ms,
+                connection_epoch=self.connection_epoch,
+                replaces_order_id=order.replaces_order_id,
+                receive_ns=recv_ns,
+                processing_ns=proc_ns,
+            )
+        )
+
+        fill_event = FillEvent(
+            fill_id=fill.fill_id,
+            intent_id=order.intent_id,
+            client_order_id=order.client_order_id,
+            pair_id=order.pair_id,
+            fill_ns=fill.fill_ns,
+            fill_px=fill_px,
+            fill_qty=fill_qty,
+            aggressor_side=fill.aggressor_side,
+            liquidity_role=fill.liquidity_role.value,
+            fee_amount=fee_amount,
+            fee_asset=fill.fee_asset,
+            fee_usdt=fee_usdt,
+            arrival_mid=arrival_mid,
+            pre_fill_mid=fill.pre_fill_mid,
+            bid_px=fill.bid_px,
+            ask_px=fill.ask_px,
+            bid_depth=fill.bid_depth,
+            ask_depth=fill.ask_depth,
+            reference_px=ref_px,
+            shadow_fill_px=fill.shadow_fill_px,
+            slippage_bps=slip_bps,
+            protective_gap_bps=protective_gap_bps,
+            remaining_position_qty=new_pos,
+            protection_covered_qty=sim_cov_qty,
+            exchange_event_ns=exch_ns,
+            receive_ns=recv_ns,
+            processing_ns=proc_ns,
+        )
+
+        # --- Phase 3: Atomic commit (ledger transaction first, then in-memory state) ---
+        committed = self.ledger.append_fill_transaction(
+            order_events=pending_order_events,
+            fill_event=fill_event,
+        )
+        if not committed:
+            self.duplicate_fills_ignored += 1
+            return FillBookingResult(
+                booked=False,
+                duplicate=True,
+                fill_id=fill.fill_id,
+                symbol=order.symbol,
+                remaining_position_qty=prev_pos,
+                protection_covered_qty=self.confirmed_protection_qty(order.symbol),
+                uncovered_protection_qty=self.uncovered_protection_qty(order.symbol),
+                order_state=order.state,
+                account_state=self.account_state,
+            )
+
+        self._event_counter = sim_counter
+        self._monotonic_ns = sim_mono
+        self._last_processing_ns = proc_ns
+
+        order.ack_ns = new_ack_ns
+        order.cumulative_filled_qty = new_cum
+        order.remaining_qty = new_rem
+        order.state = next_order_state
+
         self.positions[order.symbol] = new_pos
         self.last_marks.setdefault(order.symbol, fill_px)
         self.cash -= signed_delta * fill_px + fee_usdt
@@ -1509,53 +2286,27 @@ class ExecutionSafetyEngine:
             self.position_unit_risk.pop(order.symbol, None)
             self.position_stop_px.pop(order.symbol, None)
 
-        target_state = OrderState.FILLED if order.remaining_qty == ZERO else OrderState.PARTIAL
-        self._transition_order(
-            order,
-            target_state,
-            event_type="FILLED" if target_state == OrderState.FILLED else "PARTIAL_FILL",
-            local_utc_ns=fill.fill_ns,
-            exchange_event_ns=fill.fill_ns,
-        )
+        if order.intent_kind == IntentKind.PROTECTIVE_STOP:
+            self.active_protection_by_symbol[order.symbol] = sim_prot_list
 
-        if order.intent_kind == IntentKind.PROTECTIVE_STOP and target_state == OrderState.FILLED:
-            prot_list = self.active_protection_by_symbol.get(order.symbol, [])
-            if order.client_order_id in prot_list:
-                prot_list.remove(order.client_order_id)
+        if fill_path == "FILL_BEFORE_ACK" and self.account_state == AccountState.READY:
+            self._transition_account(AccountState.ACTIVE, reason="OUT_OF_ORDER_FILL_ACTIVE")
+        elif fill_path == "LATE_FILL_AFTER_CANCEL":
+            self.unresolved_reconciliation = True
+            self._invalidate_unsubmitted_entry_reservations(reason="LATE_FILL_AFTER_CANCEL")
+            if self.account_state not in {
+                AccountState.HALTED,
+                AccountState.RECONCILING,
+                AccountState.RECOVERY_REQUIRED,
+            }:
+                self._transition_account(
+                    AccountState.RECOVERY_REQUIRED, reason="LATE_FILL_AFTER_CANCEL"
+                )
 
-        ref_px = fill.reference_px if fill.reference_px is not None else order.reference_px
-        slip_bps = compute_realized_slippage_bps(order.side, fill_px, ref_px)
+        # --- Phase 4: Independent ledger conservation check ---
+        self.verify_ledger_conservation(now_ns=proc_ns, halt_on_violation=True)
+
         cov_qty = self.confirmed_protection_qty(order.symbol)
-
-        fill_event = FillEvent(
-            fill_id=fill.fill_id,
-            intent_id=order.intent_id,
-            client_order_id=order.client_order_id,
-            pair_id=order.pair_id,
-            fill_ns=fill.fill_ns,
-            fill_px=fill_px,
-            fill_qty=fill_qty,
-            aggressor_side=fill.aggressor_side,
-            liquidity_role=fill.liquidity_role.value,
-            fee_amount=fill.fee_amount,
-            fee_asset=fill.fee_asset,
-            fee_usdt=fee_usdt,
-            arrival_mid=fill.arrival_mid,
-            pre_fill_mid=fill.pre_fill_mid,
-            bid_px=fill.bid_px,
-            ask_px=fill.ask_px,
-            bid_depth=fill.bid_depth,
-            ask_depth=fill.ask_depth,
-            reference_px=ref_px,
-            shadow_fill_px=fill.shadow_fill_px,
-            slippage_bps=slip_bps,
-            protective_gap_bps=protective_gap_bps,
-            remaining_position_qty=new_pos,
-            protection_covered_qty=cov_qty,
-        )
-        self.ledger.append_fill(fill_event)
-        self.verify_cash_conservation(now_ns=fill.fill_ns)
-
         return FillBookingResult(
             booked=True,
             duplicate=False,
@@ -1590,15 +2341,36 @@ class ExecutionSafetyEngine:
             return False
         self.cash += record.observed_funding
         self.total_funding_usdt += record.observed_funding
-        self.verify_cash_conservation(now_ns=record.settlement_ns)
+        proc_ns = self._resolve_processing_ns(record.settlement_ns)
+        self.verify_ledger_conservation(now_ns=proc_ns, halt_on_violation=True)
         return True
 
     # --- Kill Switches, Disconnect, Halt & UTC Midnight Rollover (Spec 3.4) ---
 
     def _trigger_halt(self, *, reason: str, now_ns: int, detail: str) -> None:
+        validate_utc_ns(now_ns, name="now_ns")
+        already_sticky = reason in self.sticky_halt_reasons
         self.sticky_halt_reasons.add(reason)
+        self._invalidate_unsubmitted_entry_reservations(reason=f"HALTED:{reason}")
         if self.account_state != AccountState.HALTED:
             self._transition_account(AccountState.HALTED, reason=reason)
+        if not already_sticky:
+            proc_ns = self._resolve_processing_ns(now_ns)
+            self.ledger.append_risk_state(
+                RiskStateEvent(
+                    event_id=self._next_event_id("rsk"),
+                    event_ns=now_ns,
+                    event_kind="STICKY_HALT_SET",
+                    lock_name=reason,
+                    reason=reason,
+                    detail=detail,
+                    day_start_nav=self.day_start_nav,
+                    external_cashflows_total=self.external_cashflows_total,
+                    external_cashflows_today=self.external_cashflows_today,
+                    local_monotonic_ns=self._next_monotonic_ns(),
+                    processing_ns=proc_ns,
+                )
+            )
         self.kill_switch_events.append(
             {
                 "kind": "HALTED",
@@ -1610,11 +2382,12 @@ class ExecutionSafetyEngine:
         )
 
     def on_disconnect(self, *, event_ns: int, reason: str = "WS_DISCONNECT") -> None:
-        """EXEC-07: Disconnect blocks all new risk and enters ``RECOVERY_REQUIRED``."""
+        """EXEC-07 / P0-04: Disconnect blocks all new risk, invalidates unsubmitted reservations & enters RECOVERY_REQUIRED."""
         validate_utc_ns(event_ns, name="event_ns")
         self.connection_known = False
         self.unresolved_reconciliation = True
         self.connection_epoch += 1
+        self._invalidate_unsubmitted_entry_reservations(reason=f"DISCONNECT:{reason}")
         if self.account_state != AccountState.HALTED:
             self._transition_account(AccountState.RECOVERY_REQUIRED, reason=reason)
         self.kill_switch_events.append(
@@ -1678,12 +2451,18 @@ class ExecutionSafetyEngine:
         nav = self.marked_nav(marks)
 
         # 2. UTC daily loss >= 3.5% (adjusted for external cashflows)
-        #    -> REDUCE_ONLY + cancel open new-risk orders + emit simulated flatten intents
+        #    -> persistent DAILY_LOSS_LIMIT risk lock + REDUCE_ONLY + cancel open new-risk orders + flatten intents
         if self.day_start_nav > ZERO:
             adjusted_daily_pnl = nav - (self.day_start_nav + self.external_cashflows_today)
             daily_loss_frac = -adjusted_daily_pnl / self.day_start_nav
             if daily_loss_frac >= self.config.daily_loss_limit_fraction:
-                self.daily_loss_triggered = True
+                self.activate_risk_lock(
+                    RiskLockKind.DAILY_LOSS_LIMIT.value,
+                    now_ns=now_ns,
+                    reason=f"DAILY_LOSS_LIMIT:{daily_loss_frac:.6f}",
+                    detail=f"nav={nav}, day_start_nav={self.day_start_nav}, ext_today={self.external_cashflows_today}",
+                )
+                self._invalidate_unsubmitted_entry_reservations(reason="DAILY_LOSS_LIMIT_3_5PCT")
                 triggered.append("DAILY_LOSS_LIMIT_3_5PCT")
                 if self.account_state not in {AccountState.HALTED, AccountState.REDUCE_ONLY}:
                     self._transition_account(
@@ -1726,7 +2505,7 @@ class ExecutionSafetyEngine:
                     }
                 )
 
-        # 3. Sustained MTM cap breach -> block new risk + record + emit reduce
+        # 3. Sustained MTM cap breach -> persistent risk lock + block new risk + record + emit reduce
         if nav > ZERO:
             held_a, held_gross, held_notional, _ = self.held_exposures(marks)
             mtm_lev = held_notional / nav
@@ -1740,6 +2519,15 @@ class ExecutionSafetyEngine:
             if breached:
                 self.sustained_mtm_breach_count += 1
                 if self.sustained_mtm_breach_count >= self.config.sustained_mtm_breach_limit:
+                    self.activate_risk_lock(
+                        RiskLockKind.SUSTAINED_MTM_CAP_BREACH.value,
+                        now_ns=now_ns,
+                        reason="SUSTAINED_MTM_CAP_BREACH",
+                        detail=f"lev={mtm_lev}, a={mtm_a_frac}, comb={mtm_comb_frac}",
+                    )
+                    self._invalidate_unsubmitted_entry_reservations(
+                        reason="SUSTAINED_MTM_CAP_BREACH"
+                    )
                     triggered.append("SUSTAINED_MTM_CAP_BREACH")
                     if self.account_state not in {AccountState.HALTED, AccountState.REDUCE_ONLY}:
                         self._transition_account(
@@ -1781,6 +2569,7 @@ class ExecutionSafetyEngine:
             AccountState.RECOVERY_REQUIRED,
         }:
             triggered.append("UNCOVERED_PROTECTION")
+            self._invalidate_unsubmitted_entry_reservations(reason="UNCOVERED_PROTECTION")
             self._transition_account(AccountState.REDUCE_ONLY, reason="UNCOVERED_PROTECTION")
 
         return triggered
@@ -1797,8 +2586,7 @@ class ExecutionSafetyEngine:
         validate_utc_ns(new_day_ns, name="new_day_ns")
         ext = parse_decimal(external_cashflow, name="external_cashflow")
         if ext != ZERO:
-            self.cash += ext
-            self.external_cashflows_total += ext
+            self.record_external_cashflow(ext, now_ns=new_day_ns, reason="UTC_MIDNIGHT_CASHFLOW")
         self.external_cashflows_today = ZERO
         new_nav = self.marked_nav(marks)
         self.day_start_nav = new_nav
@@ -1812,13 +2600,46 @@ class ExecutionSafetyEngine:
             preserved_block_reasons.append("SUBMIT_UNKNOWN_ORDERS")
         if self.unresolved_reconciliation or not self.connection_known:
             preserved_block_reasons.append("UNRESOLVED_RECONCILIATION")
+        other_locks = sorted(
+            k for k in self.active_risk_locks if k != RiskLockKind.DAILY_LOSS_LIMIT.value
+        )
+        preserved_block_reasons.extend(other_locks)
 
         cleared_daily_loss = False
+        dl_lock = self.active_risk_locks.get(RiskLockKind.DAILY_LOSS_LIMIT.value)
+        day_ns = 86_400_000_000_000
+        same_utc_day = (
+            dl_lock is not None
+            and int(dl_lock.get("triggered_ns", 0)) > 0
+            and (new_day_ns // day_ns) <= (int(dl_lock["triggered_ns"]) // day_ns)
+        )
+        if same_utc_day:
+            preserved_block_reasons.append("SAME_UTC_DAY_DAILY_LOSS_LOCK")
         if not preserved_block_reasons and self.daily_loss_triggered:
-            self.daily_loss_triggered = False
+            self.clear_risk_lock(
+                RiskLockKind.DAILY_LOSS_LIMIT.value,
+                now_ns=new_day_ns,
+                reason="UTC_MIDNIGHT_DAILY_LOSS_RESET",
+            )
             cleared_daily_loss = True
-            if self.account_state == AccountState.REDUCE_ONLY:
+            if self.account_state == AccountState.REDUCE_ONLY and not self.has_active_risk_locks():
                 self._transition_account(AccountState.READY, reason="UTC_MIDNIGHT_DAILY_LOSS_RESET")
+
+        proc_ns = self._resolve_processing_ns(new_day_ns)
+        self.ledger.append_risk_state(
+            RiskStateEvent(
+                event_id=self._next_event_id("rsk"),
+                event_ns=new_day_ns,
+                event_kind="UTC_MIDNIGHT_ROLLOVER",
+                reason="UTC_MIDNIGHT_ROLLOVER",
+                detail=f"cleared_daily_loss={cleared_daily_loss}",
+                day_start_nav=self.day_start_nav,
+                external_cashflows_total=self.external_cashflows_total,
+                external_cashflows_today=self.external_cashflows_today,
+                local_monotonic_ns=self._next_monotonic_ns(),
+                processing_ns=proc_ns,
+            )
+        )
 
         return {
             "new_day_ns": new_day_ns,
@@ -1836,23 +2657,31 @@ class ExecutionSafetyEngine:
         config: SafetyEngineConfig,
         jsonl_path: Path,
     ) -> ExecutionSafetyEngine:
-        """Instantiate a fresh engine restored from append-only JSONL in ``RECOVERY_REQUIRED``."""
+        """Instantiate a fresh engine restored from append-only JSONL, preserving risk locks & sticky halts."""
         ledger = ExecutionEventLedger.from_jsonl(jsonl_path)
         engine = cls(config, ledger=ledger)
         engine._rebuild_state_from_ledger()
         engine.connection_known = False
         engine.unresolved_reconciliation = True
         engine._transition_account(AccountState.BOOTSTRAP, reason="RESTART_FROM_JSONL")
-        engine._transition_account(AccountState.RECOVERY_REQUIRED, reason="PENDING_EXEC08_RECOVERY")
+        if engine.sticky_halt_reasons:
+            engine._transition_account(AccountState.HALTED, reason="RESTORED_STICKY_HALT")
+        else:
+            engine._transition_account(
+                AccountState.RECOVERY_REQUIRED, reason="PENDING_EXEC08_RECOVERY"
+            )
         return engine
 
     @exact_decimal
     def _rebuild_state_from_ledger(self) -> None:
-        """Reconstruct local orders, positions, cash, fees, funding, and protection from ledger."""
+        """Reconstruct local orders, positions, cash, fees, funding, protection & risk locks from ledger."""
         self.cash = self.config.initial_cash
         self.total_signed_trade_cashflow = ZERO
         self.total_fees_usdt = ZERO
         self.total_funding_usdt = ZERO
+        self.external_cashflows_total = ZERO
+        self.external_cashflows_today = ZERO
+        self.day_start_nav = self.config.initial_cash
         self.positions.clear()
         self.position_unit_risk.clear()
         self.position_stop_px.clear()
@@ -1860,10 +2689,15 @@ class ExecutionSafetyEngine:
         self.required_protection_qty.clear()
         self.active_protection_by_symbol.clear()
         self.orders.clear()
+        self.active_risk_locks.clear()
+        self.sticky_halt_reasons.clear()
 
         intents_by_id = {ie.intent_id: ie for ie in self.ledger.intent_events}
 
         for oe in self.ledger.order_events:
+            self._monotonic_ns = max(self._monotonic_ns, oe.local_monotonic_ns)
+            proc = oe.processing_ns if oe.processing_ns is not None else oe.local_utc_ns
+            self._last_processing_ns = max(self._last_processing_ns, proc)
             intent = intents_by_id.get(oe.intent_id)
             if intent is None:
                 continue
@@ -1906,6 +2740,8 @@ class ExecutionSafetyEngine:
                     cancel_ack_ns=oe.cancel_ack_ns,
                     fallback_reason=oe.fallback_reason,
                     replaces_order_id=oe.replaces_order_id,
+                    reserved_ns=oe.local_utc_ns if oe.event_type == "RESERVED" else 0,
+                    reserved_connection_epoch=oe.connection_epoch,
                 )
                 self.orders[oe.client_order_id] = order
             else:
@@ -1918,6 +2754,9 @@ class ExecutionSafetyEngine:
                 order.cancel_request_ns = oe.cancel_request_ns
                 order.cancel_ack_ns = oe.cancel_ack_ns
                 order.fallback_reason = oe.fallback_reason
+                if oe.event_type == "RESERVED":
+                    order.reserved_ns = oe.local_utc_ns
+                    order.reserved_connection_epoch = oe.connection_epoch
 
         for coid, order in self.orders.items():
             if order.intent_kind == IntentKind.PROTECTIVE_STOP and order.state in {
@@ -1927,6 +2766,8 @@ class ExecutionSafetyEngine:
                 self.active_protection_by_symbol.setdefault(order.symbol, []).append(coid)
 
         for fe in self.ledger.fill_events:
+            f_proc = fe.processing_ns if fe.processing_ns is not None else fe.fill_ns
+            self._last_processing_ns = max(self._last_processing_ns, f_proc)
             order = self.orders.get(fe.client_order_id)
             if order is None:
                 continue
@@ -1942,10 +2783,149 @@ class ExecutionSafetyEngine:
                     self.position_stop_px[order.symbol] = order.stop_px
                 self.position_sleeve[order.symbol] = order.sleeve
             self.required_protection_qty[order.symbol] = abs(self.positions[order.symbol])
+            if self.positions[order.symbol] == ZERO:
+                self.position_unit_risk.pop(order.symbol, None)
+                self.position_stop_px.pop(order.symbol, None)
 
         for fun in self.ledger.funding_events:
+            self._last_processing_ns = max(self._last_processing_ns, fun.settlement_ns)
             self.cash += fun.observed_funding
             self.total_funding_usdt += fun.observed_funding
+
+        # P0-03: Replay durable risk state events (risk locks, sticky halts, rollovers, external cashflows)
+        for rse in self.ledger.risk_state_events:
+            if rse.local_monotonic_ns is not None:
+                self._monotonic_ns = max(self._monotonic_ns, rse.local_monotonic_ns)
+            r_proc = rse.processing_ns if rse.processing_ns is not None else rse.event_ns
+            self._last_processing_ns = max(self._last_processing_ns, r_proc)
+            if rse.day_start_nav is not None:
+                self.day_start_nav = rse.day_start_nav
+            if rse.event_kind == "RISK_LOCK_SET" and rse.lock_name:
+                self.active_risk_locks[rse.lock_name] = {
+                    "lock_name": rse.lock_name,
+                    "reason": rse.reason,
+                    "detail": rse.detail,
+                    "triggered_ns": rse.event_ns,
+                    "processing_ns": r_proc,
+                }
+            elif rse.event_kind == "RISK_LOCK_CLEARED" and rse.lock_name:
+                self.active_risk_locks.pop(rse.lock_name, None)
+            elif rse.event_kind == "STICKY_HALT_SET" and rse.lock_name:
+                self.sticky_halt_reasons.add(rse.lock_name)
+            elif rse.event_kind == "EXTERNAL_CASHFLOW":
+                self.cash += rse.amount
+                self.external_cashflows_total += rse.amount
+                self.external_cashflows_today += rse.amount
+            elif rse.event_kind == "UTC_MIDNIGHT_ROLLOVER":
+                self.external_cashflows_today = ZERO
+                if rse.day_start_nav is not None:
+                    self.day_start_nav = rse.day_start_nav
+
+    @staticmethod
+    def _compare_open_order(local_ord: ManagedOrder, obs_ord: ObservedOrderSnapshot) -> list[str]:
+        """P0-02: Field-by-field open order verification (symbol, side, type, reduce-only, qtys, stop_px)."""
+        mismatches: list[str] = []
+        coid = local_ord.client_order_id
+        if obs_ord.symbol != local_ord.symbol:
+            mismatches.append(f"{coid}:symbol({obs_ord.symbol}!={local_ord.symbol})")
+        if obs_ord.side != local_ord.side:
+            mismatches.append(f"{coid}:side({obs_ord.side}!={local_ord.side})")
+        if obs_ord.order_type is None or obs_ord.order_type != local_ord.order_type:
+            mismatches.append(f"{coid}:order_type({obs_ord.order_type}!={local_ord.order_type})")
+        if obs_ord.reduce_only != local_ord.reduce_only:
+            mismatches.append(f"{coid}:reduce_only({obs_ord.reduce_only}!={local_ord.reduce_only})")
+        if obs_ord.intent_kind != local_ord.intent_kind:
+            mismatches.append(f"{coid}:intent_kind({obs_ord.intent_kind}!={local_ord.intent_kind})")
+        if obs_ord.order_state != local_ord.state:
+            mismatches.append(f"{coid}:order_state({obs_ord.order_state}!={local_ord.state})")
+        if obs_ord.original_qty != local_ord.original_qty:
+            mismatches.append(
+                f"{coid}:original_qty({obs_ord.original_qty}!={local_ord.original_qty})"
+            )
+        if obs_ord.cumulative_filled_qty != local_ord.cumulative_filled_qty:
+            mismatches.append(
+                f"{coid}:cumulative_filled_qty({obs_ord.cumulative_filled_qty}!={local_ord.cumulative_filled_qty})"
+            )
+        if obs_ord.remaining_qty != local_ord.remaining_qty:
+            mismatches.append(
+                f"{coid}:remaining_qty({obs_ord.remaining_qty}!={local_ord.remaining_qty})"
+            )
+        if (
+            obs_ord.original_qty <= ZERO
+            or obs_ord.cumulative_filled_qty < ZERO
+            or obs_ord.remaining_qty < ZERO
+            or obs_ord.cumulative_filled_qty + obs_ord.remaining_qty != obs_ord.original_qty
+        ):
+            mismatches.append(
+                f"{coid}:qty_equation(orig={obs_ord.original_qty},cum={obs_ord.cumulative_filled_qty},rem={obs_ord.remaining_qty})"
+            )
+        if obs_ord.stop_px != local_ord.stop_px:
+            mismatches.append(f"{coid}:stop_px({obs_ord.stop_px}!={local_ord.stop_px})")
+        if local_ord.intent_kind == IntentKind.PROTECTIVE_STOP and (
+            obs_ord.stop_px is None or obs_ord.stop_px <= ZERO
+        ):
+            mismatches.append(f"{coid}:missing_or_invalid_stop_px({obs_ord.stop_px})")
+        return mismatches
+
+    @exact_decimal
+    def _compute_observed_protection_coverage(
+        self,
+        observed: ObservedAccountSnapshot,
+    ) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+        """P0-02: Compute protection coverage strictly from actually observed valid protective orders."""
+        covered_by_sym: dict[str, Decimal] = {}
+        uncovered_by_sym: dict[str, Decimal] = {}
+        all_syms = set(self.positions) | set(observed.positions)
+        for sym in sorted(all_syms):
+            loc_pos = self.positions.get(sym, ZERO)
+            obs_pos = parse_decimal(observed.positions.get(sym, ZERO), name=f"obs_pos[{sym}]")
+            if loc_pos == ZERO and obs_pos == ZERO:
+                continue
+            ref_pos = obs_pos if obs_pos != ZERO else loc_pos
+            expected_side = -1 if ref_pos > ZERO else 1
+            req_qty = max(abs(loc_pos), abs(obs_pos))
+            expected_stop = self.position_stop_px.get(sym)
+
+            valid_cov = ZERO
+            for obs_ord in observed.open_orders:
+                if obs_ord.order_state not in {OrderState.ACKNOWLEDGED, OrderState.PARTIAL}:
+                    continue
+                if obs_ord.symbol != sym:
+                    continue
+                if obs_ord.side != expected_side:
+                    continue
+                if not obs_ord.reduce_only:
+                    continue
+                if obs_ord.intent_kind != IntentKind.PROTECTIVE_STOP:
+                    continue
+                if obs_ord.order_type not in {OrderType.STOP_MARKET, OrderType.STOP_LIMIT}:
+                    continue
+                if obs_ord.stop_px is None or obs_ord.stop_px <= ZERO:
+                    continue
+                if (
+                    obs_ord.original_qty <= ZERO
+                    or obs_ord.cumulative_filled_qty < ZERO
+                    or obs_ord.remaining_qty <= ZERO
+                    or obs_ord.cumulative_filled_qty + obs_ord.remaining_qty != obs_ord.original_qty
+                ):
+                    continue
+                local_ord = self.orders.get(obs_ord.client_order_id)
+                if local_ord is not None and (
+                    local_ord.symbol != obs_ord.symbol
+                    or local_ord.side != obs_ord.side
+                    or local_ord.intent_kind != obs_ord.intent_kind
+                    or local_ord.order_type != obs_ord.order_type
+                    or not local_ord.reduce_only
+                    or local_ord.stop_px != obs_ord.stop_px
+                ):
+                    continue
+                if expected_stop is not None and obs_ord.stop_px != expected_stop:
+                    continue
+                valid_cov += obs_ord.remaining_qty
+
+            covered_by_sym[sym] = valid_cov
+            uncovered_by_sym[sym] = max(ZERO, req_qty - valid_cov)
+        return covered_by_sym, uncovered_by_sym
 
     @exact_decimal
     def run_restart_recovery(
@@ -1955,6 +2935,7 @@ class ExecutionSafetyEngine:
         """Execute the exact 7-step Astra EXEC-08 restart & disconnect recovery sequence."""
         steps: list[RecoveryStepResult] = []
         checkpoint_ns = validate_utc_ns(observed.checkpoint_ns, name="checkpoint_ns")
+        self.last_reconcile_order_mismatches = []
 
         # Step 1: Block new risk
         self.unresolved_reconciliation = True
@@ -2006,12 +2987,20 @@ class ExecutionSafetyEngine:
         obs_by_coid = {
             o.client_order_id: o for o in (*observed.open_orders, *observed.terminal_orders)
         }
-        # First acknowledge any RESERVED/SUBMIT_UNKNOWN order confirmed on exchange
+        # First acknowledge any RESERVED/SUBMIT_UNKNOWN order confirmed on exchange (identity-checked!)
         for coid, obs_ord in obs_by_coid.items():
             local_ord = self.orders.get(coid)
             if local_ord is None:
                 continue
             if local_ord.state in {OrderState.RESERVED, OrderState.SUBMIT_UNKNOWN}:
+                identity_ok = (
+                    obs_ord.symbol == local_ord.symbol
+                    and obs_ord.side == local_ord.side
+                    and obs_ord.reduce_only == local_ord.reduce_only
+                    and (obs_ord.order_type is None or obs_ord.order_type == local_ord.order_type)
+                )
+                if not identity_ok:
+                    continue
                 if obs_ord.order_state in {
                     OrderState.ACKNOWLEDGED,
                     OrderState.PARTIAL,
@@ -2022,6 +3011,7 @@ class ExecutionSafetyEngine:
                         coid,
                         ack_ns=checkpoint_ns,
                         exchange_event_ns=obs_ord.exchange_event_ns,
+                        receive_ns=checkpoint_ns,
                     )
                 elif obs_ord.order_state == OrderState.REJECTED:
                     self.on_order_reject(
@@ -2038,10 +3028,10 @@ class ExecutionSafetyEngine:
                         expired=(obs_ord.order_state == OrderState.EXPIRED),
                     )
 
-        # Dedup & book late fills (EXEC-03)
+        # Dedup & book late fills (EXEC-03 / P0-01)
         for fill in sorted(observed.fills, key=lambda f: (f.fill_ns, f.fill_id)):
             if fill.client_order_id in self.orders:
-                res = self.on_fill(fill)
+                res = self.on_fill(fill, receive_ns=checkpoint_ns)
                 if res.booked:
                     late_fills_booked += 1
                 elif res.duplicate:
@@ -2079,14 +3069,20 @@ class ExecutionSafetyEngine:
             )
         )
 
-        # Step 5: Verify protection coverage on all open positions
-        prot_diff_qty = self.total_uncovered_protection_qty()
+        # Step 5: Verify protection coverage on all open positions from ACTUAL observed valid orders (P0-02)
+        _, obs_uncovered_by_sym = self._compute_observed_protection_coverage(observed)
+        obs_prot_diff_qty = sum(obs_uncovered_by_sym.values(), ZERO)
+        local_prot_diff_qty = self.total_uncovered_protection_qty()
+        prot_diff_qty = max(obs_prot_diff_qty, local_prot_diff_qty)
         steps.append(
             RecoveryStepResult(
                 step_number=5,
                 step_name="VERIFY_PROTECTION_COVERAGE",
                 passed=(prot_diff_qty == ZERO),
-                detail=f"uncovered_protection_qty={prot_diff_qty}",
+                detail=(
+                    f"uncovered_protection_qty={prot_diff_qty} "
+                    f"(observed={obs_prot_diff_qty}, local={local_prot_diff_qty})"
+                ),
             )
         )
 
@@ -2101,7 +3097,7 @@ class ExecutionSafetyEngine:
             )
         )
 
-        # Step 7: Compute exact diffs, emit ReconciliationEvent, enter READY only on zero diffs
+        # Step 7: Field-by-field open-order & accounting diff; decouple reconciliation from risk locks (P0-02 / P0-03)
         all_syms = set(self.positions) | set(observed.positions)
         position_diff_qty = ZERO
         for sym in all_syms:
@@ -2109,8 +3105,8 @@ class ExecutionSafetyEngine:
             obs_q = parse_decimal(observed.positions.get(sym, ZERO), name=f"obs_pos[{sym}]")
             position_diff_qty += abs(loc_q - obs_q)
 
-        local_open_ids = {
-            coid
+        local_open_map = {
+            coid: o
             for coid, o in self.orders.items()
             if o.state
             in {
@@ -2120,18 +3116,37 @@ class ExecutionSafetyEngine:
                 OrderState.SUBMIT_UNKNOWN,
             }
         }
-        obs_open_ids = {
-            o.client_order_id
+        obs_open_map = {
+            o.client_order_id: o
             for o in observed.open_orders
             if o.order_state not in TERMINAL_ORDER_STATES
         }
-        open_order_diff_count = len(local_open_ids ^ obs_open_ids)
+        order_mismatches: list[str] = []
+        open_order_diff_count = 0
+        for coid in sorted(set(local_open_map) | set(obs_open_map)):
+            loc_o = local_open_map.get(coid)
+            obs_o = obs_open_map.get(coid)
+            if loc_o is None:
+                open_order_diff_count += 1
+                order_mismatches.append(f"{coid}:unexpected_observed_open_order")
+            elif obs_o is None:
+                open_order_diff_count += 1
+                order_mismatches.append(f"{coid}:missing_on_exchange")
+            else:
+                field_diffs = self._compare_open_order(loc_o, obs_o)
+                if field_diffs:
+                    open_order_diff_count += 1
+                    order_mismatches.extend(field_diffs)
+        self.last_reconcile_order_mismatches = order_mismatches
 
         cash_diff = self.cash - parse_decimal(observed.cash, name="observed.cash")
         fee_diff = self.total_fees_usdt - parse_decimal(
             observed.total_fees_usdt, name="observed.total_fees_usdt"
         )
-        conservation_ok = self.verify_cash_conservation(now_ns=checkpoint_ns)
+        conservation_report = self.verify_ledger_conservation(
+            now_ns=checkpoint_ns, halt_on_violation=True
+        )
+        conservation_ok = conservation_report.conserved
 
         zero_diff = (
             position_diff_qty == ZERO
@@ -2145,7 +3160,13 @@ class ExecutionSafetyEngine:
             and lineage.lineage_complete
         )
 
-        if not conservation_ok or cash_diff != ZERO or fee_diff != ZERO or self.sticky_halt_reasons:
+        if (
+            not conservation_ok
+            or cash_diff != ZERO
+            or fee_diff != ZERO
+            or self.sticky_halt_reasons
+            or not lineage.lineage_complete
+        ):
             severity = ReconciliationSeverity.FATAL
             action = ReconciliationAction.HALT
             if cash_diff != ZERO or fee_diff != ZERO:
@@ -2154,11 +3175,21 @@ class ExecutionSafetyEngine:
                     now_ns=checkpoint_ns,
                     detail=f"cash_diff={cash_diff}, fee_diff={fee_diff}",
                 )
+            elif not lineage.lineage_complete:
+                self._trigger_halt(
+                    reason="RECONCILE_LINEAGE_CORRUPTION",
+                    now_ns=checkpoint_ns,
+                    detail="Ledger lineage incomplete during EXEC-08 recovery",
+                )
             resolved = False
             resolution_ns = None
         elif prot_diff_qty > ZERO:
             severity = ReconciliationSeverity.CRITICAL
             action = ReconciliationAction.ENTER_REDUCE_ONLY
+            # When snapshot exchange state is otherwise reconciled (only protection is uncovered),
+            # connectivity is known so REDUCE_ONLY can submit protective stops / emergency reduce.
+            if position_diff_qty == ZERO and open_order_diff_count == 0 and len(unknown_ids) == 0:
+                self.connection_known = True
             if self.account_state != AccountState.REDUCE_ONLY:
                 self._transition_account(
                     AccountState.REDUCE_ONLY, reason="EXEC08_UNCOVERED_PROTECTION"
@@ -2176,14 +3207,24 @@ class ExecutionSafetyEngine:
             resolved = False
             resolution_ns = None
         else:
-            severity = ReconciliationSeverity.INFO
-            action = ReconciliationAction.RESUME_READY
+            # Account reconciliation succeeded with zero diffs; decouple from persisted risk locks (P0-03)!
             self.connection_known = True
             self.unresolved_reconciliation = False
-            if self.account_state != AccountState.READY:
-                self._transition_account(AccountState.READY, reason="EXEC08_ZERO_DIFF_READY")
             resolved = True
             resolution_ns = checkpoint_ns
+            if self.has_active_risk_locks():
+                severity = ReconciliationSeverity.WARNING
+                action = ReconciliationAction.ENTER_REDUCE_ONLY
+                if self.account_state != AccountState.REDUCE_ONLY:
+                    self._transition_account(
+                        AccountState.REDUCE_ONLY,
+                        reason=f"EXEC08_ZERO_DIFF_RISK_LOCK_PRESERVED:{','.join(sorted(self.active_risk_locks))}",
+                    )
+            else:
+                severity = ReconciliationSeverity.INFO
+                action = ReconciliationAction.RESUME_READY
+                if self.account_state != AccountState.READY:
+                    self._transition_account(AccountState.READY, reason="EXEC08_ZERO_DIFF_READY")
 
         recon_event = ReconciliationEvent(
             reconcile_id=self._next_event_id("rec"),
@@ -2211,7 +3252,8 @@ class ExecutionSafetyEngine:
                 detail=(
                     f"zero_diff={zero_diff}, final_state={self.account_state.value}, "
                     f"pos_diff={position_diff_qty}, open_ord_diff={open_order_diff_count}, "
-                    f"cash_diff={cash_diff}, fee_diff={fee_diff}, prot_diff={prot_diff_qty}"
+                    f"cash_diff={cash_diff}, fee_diff={fee_diff}, prot_diff={prot_diff_qty}, "
+                    f"active_risk_locks={sorted(self.active_risk_locks)}"
                 ),
             )
         )

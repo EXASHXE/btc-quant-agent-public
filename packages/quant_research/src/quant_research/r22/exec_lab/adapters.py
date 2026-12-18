@@ -9,9 +9,10 @@ Strictly offline (``TRADE_MODE=DISABLED``):
 
 from __future__ import annotations
 
+import heapq
 import tempfile
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -141,6 +142,8 @@ class SimulatedExchangeSink(ExecutionSink):
                 reduce_only=request.reduce_only,
                 intent_kind=request.intent_kind,
                 exchange_event_ns=ev_ns,
+                order_type=request.order_type,
+                stop_px=request.stop_price,
             )
             self.terminal_orders[request.client_order_id] = snap
             return {
@@ -162,6 +165,8 @@ class SimulatedExchangeSink(ExecutionSink):
             reduce_only=request.reduce_only,
             intent_kind=request.intent_kind,
             exchange_event_ns=ev_ns,
+            order_type=request.order_type,
+            stop_px=request.stop_price,
         )
         self.open_orders[request.client_order_id] = snap
         return {
@@ -199,6 +204,8 @@ class SimulatedExchangeSink(ExecutionSink):
             reduce_only=snap.reduce_only,
             intent_kind=snap.intent_kind,
             exchange_event_ns=cancel_ns,
+            order_type=snap.order_type,
+            stop_px=snap.stop_px,
         )
         self.terminal_orders[client_order_id] = updated
         return {
@@ -261,6 +268,8 @@ class SimulatedExchangeSink(ExecutionSink):
             reduce_only=snap.reduce_only,
             intent_kind=snap.intent_kind,
             exchange_event_ns=fill_ns,
+            order_type=snap.order_type,
+            stop_px=snap.stop_px,
         )
         if new_state == OrderState.FILLED:
             self.open_orders.pop(client_order_id)
@@ -292,6 +301,7 @@ class SimulatedExchangeSink(ExecutionSink):
             ask_depth=ask_depth,
             reference_px=reference_px if reference_px is not None else arrival_mid,
             shadow_fill_px=shadow_fill_px,
+            exchange_event_ns=fill_ns,
         )
         self.fills.append(rec)
         return rec
@@ -308,6 +318,9 @@ class SimulatedExchangeSink(ExecutionSink):
         mark_available_ns: int,
         funding_drift_usdt: Decimal = ZERO,
     ) -> ObservedFundingRecord:
+        for existing in self.funding_settlements:
+            if existing.settlement_id == settlement_id:
+                return existing
         pos = self.positions.get(symbol, ZERO)
         rate = parse_decimal(funding_rate, name="funding_rate")
         mk = parse_decimal(mark_px, name="mark_px")
@@ -506,6 +519,9 @@ class DualSinkExecutionLab:
         self.total_post_only_requested_notional: Decimal = ZERO
         self.episode_reports: list[PairedEpisodeReport] = []
         self.reconciliation_checkpoints: list[dict[str, Any]] = []
+        self.overlapping_episode_pairs_processed: int = 0
+        self._active_prot_by_sink_sym: dict[tuple[str, str], str] = {}
+        self._prot_seq_by_sink_sig: dict[tuple[str, str], int] = {}
         self.assert_state_isolation()
 
     def assert_state_isolation(self) -> bool:
@@ -658,656 +674,1006 @@ class DualSinkExecutionLab:
         return as_300s
 
     @exact_decimal
-    def execute_paired_episode(self, ep: PairedDemoEpisode) -> PairedEpisodeReport | None:
-        """Atomically pair one ``SignalIntent`` and execute independently in Live and Shadow."""
-        bundle: PairedIntentBundle = emit_paired_intent_bundle(ep.signal, child_seq=0)
-        flt = resolve_effective_filter(ep.signal.symbol, ep.signal.origin_ms)
-        if flt is None:
-            flt = PINNED_PROXY_TERMINAL_FILTERS[ep.signal.symbol]
-
-        t_dec_ns = ep.signal.origin_ms * NS_PER_MS
-        t_fill_ns = t_dec_ns + 5_000_000_000
-        t_exit_ns = ep.resolution_ms * NS_PER_MS
-        ref_px = ep.signal.decision_reference_px
-
-        # Compute independent NAV-based risk budgets on each isolated engine (EXEC-09)
-        shd_nav = self.shadow_engine.marked_nav({ep.signal.symbol: ref_px})
-        live_nav = self.live_engine.marked_nav({ep.signal.symbol: ref_px})
-        shd_budget = min(ep.signal.requested_risk_usdt, shd_nav * self.risk_fraction)
-        live_budget = min(ep.signal.requested_risk_usdt, live_nav * self.risk_fraction)
-
-        # --- 1. SHADOW_SIM Execution (Clean Benchmark Reference) ---
-        shd_cash_before = self.shadow_engine.cash
-        shd_fees_before = self.shadow_engine.total_fees_usdt
-        shd_fund_before = self.shadow_engine.total_funding_usdt
-
-        shd_adm = self.shadow_engine.admit_and_reserve_order(
-            signal=ep.signal,
-            filter_spec=flt,
-            now_ns=t_dec_ns,
-            pair_id=bundle.pair_id,
-            intent_id=bundle.shadow_plan.intent_id,
-            child_seq=0,
-            granted_risk_usdt=shd_budget,
+    def _sync_symbol_protection(
+        self,
+        *,
+        sink_name: str,
+        engine: ExecutionSafetyEngine,
+        sink: SimulatedExchangeSink,
+        base_signal: SignalIntent,
+        pair_id: str,
+        parent_intent_id: str,
+        flt: EffectiveFilterSpec,
+        now_ns: int,
+    ) -> str | None:
+        """Maintain EXEC-05 zero-naked-gap protective stop coverage for ``base_signal.symbol``."""
+        sym = base_signal.symbol
+        key = (sink_name, sym)
+        pos = engine.positions.get(sym, ZERO)
+        target_cov = abs(pos)
+        old_prot_id = self._active_prot_by_sink_sym.get(key)
+        old_ord = engine.orders.get(old_prot_id) if old_prot_id is not None else None
+        old_active = (
+            old_prot_id
+            if (
+                old_ord is not None
+                and old_ord.state in {OrderState.ACKNOWLEDGED, OrderState.PARTIAL}
+                and old_ord.remaining_qty > ZERO
+            )
+            else None
         )
-        if not shd_adm.admitted or shd_adm.order_request is None or shd_adm.client_order_id is None:
+
+        if target_cov == ZERO:
+            if old_active is not None:
+                engine.request_cancel(old_active, cancel_request_ns=now_ns + 1_000_000)
+                c_ack = sink.cancel_order(old_active, cancel_ns=now_ns + 2_000_000)
+                engine.on_cancel_ack(
+                    old_active,
+                    cancel_ack_ns=now_ns + 3_000_000,
+                    exchange_event_ns=c_ack["exchange_event_ns"],
+                )
+            self._active_prot_by_sink_sym.pop(key, None)
             return None
 
-        self.shadow_engine.mark_submitted(shd_adm.client_order_id, submit_ns=t_dec_ns + 1_000_000)
-        shd_ack = self.shadow_sink.submit_order(shd_adm.order_request)
-        self.shadow_engine.on_order_ack(
-            shd_adm.client_order_id,
-            ack_ns=shd_ack["exchange_event_ns"] + 1_000_000,
-            exchange_event_ns=shd_ack["exchange_event_ns"],
-        )
-        shd_qty = shd_adm.order_request.qty
-        shd_entry_fill = self.shadow_sink.execute_fill(
-            client_order_id=shd_adm.client_order_id,
-            fill_ns=t_fill_ns,
-            fill_px=ep.shadow_entry_px,
-            fill_qty=shd_qty,
-            liquidity_role=LiquidityRole.TAKER,
-            arrival_mid=ref_px,
-            reference_px=ref_px,
-            shadow_fill_px=ep.shadow_entry_px,
-        )
-        self.shadow_engine.on_fill(shd_entry_fill)
-        shd_prot_id = self._place_and_ack_protection(
-            engine=self.shadow_engine,
-            sink=self.shadow_sink,
-            base_signal=ep.signal,
-            pair_id=bundle.pair_id,
-            parent_intent_id=bundle.shadow_plan.intent_id,
-            flt=flt,
-            qty=shd_qty,
-            child_seq=0,
-            now_ns=t_fill_ns + 1_000_000,
-        )
-
-        # Optional funding settlement on Shadow
-        if ep.funding_rate is not None and ep.funding_settlement_ms is not None:
-            f_ns = ep.funding_settlement_ms * NS_PER_MS
-            shd_fun = self.shadow_sink.settle_funding(
-                settlement_id=f"fun_shd_{bundle.pair_id}",
-                symbol=ep.signal.symbol,
-                settlement_ns=f_ns,
-                funding_rate=ep.funding_rate,
-                mark_px=ep.shadow_entry_px,
-                mark_available_ns=f_ns - 1_000_000,
-            )
-            self.shadow_engine.on_funding_settlement(shd_fun)
-
-        # Exit on Shadow (protective stop or discretionary exit)
-        if ep.exit_reason == "PROTECTIVE":
-            shd_exit_fill = self.shadow_sink.execute_fill(
-                client_order_id=shd_prot_id,
-                fill_ns=t_exit_ns,
-                fill_px=ep.shadow_exit_px,
-                fill_qty=shd_qty,
-                liquidity_role=LiquidityRole.TAKER,
-                arrival_mid=ep.shadow_exit_px,
-                reference_px=ep.shadow_exit_px,
-                shadow_fill_px=ep.shadow_exit_px,
-            )
-            self.shadow_engine.on_fill(shd_exit_fill, protective_gap_bps=ZERO)
-        else:
-            shd_exit_sig = SignalIntent(
-                strategy_hash=ep.signal.strategy_hash,
-                signal_id=ep.signal.signal_id,
-                symbol=ep.signal.symbol,
-                side=-ep.signal.side,
-                origin_ms=ep.signal.origin_ms,
-                feature_asof_ms=ep.signal.feature_asof_ms,
-                decision_ns=t_exit_ns - 5_000_000,
-                decision_reference_px=ep.shadow_exit_px,
-                decision_mark=ep.shadow_exit_px,
-                requested_risk_usdt=ZERO,
-                target_qty=shd_qty,
-                stop_px=ZERO,
-                exit_policy_id=ep.signal.exit_policy_id,
-                sizing_policy_hash=ep.signal.sizing_policy_hash,
-                intent_kind=IntentKind.EXIT,
-                order_type=OrderType.MARKET,
-                tif=TimeInForce.IOC,
-                reduce_only=True,
-                data_domain=ep.signal.data_domain,
-                parent_intent_id=bundle.shadow_plan.intent_id,
-            )
-            shd_ex_adm = self.shadow_engine.admit_and_reserve_order(
-                signal=shd_exit_sig,
-                filter_spec=flt,
-                now_ns=t_exit_ns - 5_000_000,
-                pair_id=bundle.pair_id,
-                child_seq=0,
-            )
-            assert shd_ex_adm.admitted and shd_ex_adm.order_request and shd_ex_adm.client_order_id
-            self.shadow_engine.mark_submitted(
-                shd_ex_adm.client_order_id, submit_ns=t_exit_ns - 4_000_000
-            )
-            ex_ack = self.shadow_sink.submit_order(shd_ex_adm.order_request)
-            self.shadow_engine.on_order_ack(
-                shd_ex_adm.client_order_id,
-                ack_ns=ex_ack["exchange_event_ns"] + 500_000,
-                exchange_event_ns=ex_ack["exchange_event_ns"],
-            )
-            shd_exit_fill = self.shadow_sink.execute_fill(
-                client_order_id=shd_ex_adm.client_order_id,
-                fill_ns=t_exit_ns,
-                fill_px=ep.shadow_exit_px,
-                fill_qty=shd_qty,
-                liquidity_role=LiquidityRole.TAKER,
-                arrival_mid=ep.shadow_exit_px,
-                reference_px=ep.shadow_exit_px,
-                shadow_fill_px=ep.shadow_exit_px,
-            )
-            self.shadow_engine.on_fill(shd_exit_fill)
-            # Now flat -> cancel redundant protective stop cleanly (EXEC-05)
-            self.shadow_engine.request_cancel(shd_prot_id, cancel_request_ns=t_exit_ns + 1_000_000)
-            c_ack = self.shadow_sink.cancel_order(shd_prot_id, cancel_ns=t_exit_ns + 2_000_000)
-            self.shadow_engine.on_cancel_ack(
-                shd_prot_id,
-                cancel_ack_ns=t_exit_ns + 3_000_000,
-                exchange_event_ns=c_ack["exchange_event_ns"],
-            )
-
-        shd_fees_delta = self.shadow_engine.total_fees_usdt - shd_fees_before
-        shd_fund_delta = self.shadow_engine.total_funding_usdt - shd_fund_before
-        shd_net_delta = self.shadow_engine.cash - shd_cash_before
-        shd_gross_delta = shd_net_delta + shd_fees_delta - shd_fund_delta
-
-        # --- 2. SYNTHETIC_LIVE Execution (Maker / Partial+Fallback / GTX-Reject / Stop Gap) ---
-        live_cash_before = self.live_engine.cash
-        live_fees_before = self.live_engine.total_fees_usdt
-        live_fund_before = self.live_engine.total_funding_usdt
-
-        live_adm = self.live_engine.admit_and_reserve_order(
-            signal=ep.signal,
-            filter_spec=flt,
-            now_ns=t_dec_ns,
-            pair_id=bundle.pair_id,
-            intent_id=bundle.synthetic_live_plan.intent_id,
-            child_seq=0,
-            granted_risk_usdt=live_budget,
-        )
+        expected_side = -1 if pos > ZERO else 1
         if (
-            not live_adm.admitted
-            or live_adm.order_request is None
-            or live_adm.client_order_id is None
+            old_active is not None
+            and old_ord is not None
+            and old_ord.remaining_qty == target_cov
+            and old_ord.side == expected_side
         ):
-            return None
+            return old_active
 
-        live_req_qty = live_adm.order_request.qty
-        self.total_post_only_requested_notional += live_req_qty * ref_px
-        live_entry_fills: list[ObservedFillRecord] = []
-        active_prot_id: str | None = None
-        prot_seq = 0
+        # Place & ACK replacement stop covering full open position BEFORE canceling old stop!
+        sig_key = (sink_name, base_signal.signal_id)
+        next_seq = self._prot_seq_by_sink_sig.get(sig_key, -1) + 1
+        if old_active is not None and old_ord is not None:
+            next_seq = max(next_seq, old_ord.child_seq + 1)
+        self._prot_seq_by_sink_sig[sig_key] = next_seq
 
-        self.live_engine.mark_submitted(live_adm.client_order_id, submit_ns=t_dec_ns + 1_000_000)
-        maker_px = ref_px * (
-            ONE - Decimal(ep.signal.side) * ep.live_maker_price_improve_bps / BPS_SCALE
+        stop_px = engine.position_stop_px.get(sym, base_signal.stop_px)
+        prot_base = SignalIntent(
+            strategy_hash=base_signal.strategy_hash,
+            signal_id=base_signal.signal_id,
+            symbol=sym,
+            side=-expected_side,
+            origin_ms=base_signal.origin_ms,
+            feature_asof_ms=base_signal.feature_asof_ms,
+            decision_ns=now_ns,
+            decision_reference_px=base_signal.decision_reference_px,
+            decision_mark=base_signal.decision_mark or base_signal.decision_reference_px,
+            requested_risk_usdt=ZERO,
+            target_qty=target_cov,
+            stop_px=stop_px,
+            exit_policy_id=base_signal.exit_policy_id,
+            sizing_policy_hash=base_signal.sizing_policy_hash,
+            intent_kind=base_signal.intent_kind,
+            order_type=base_signal.order_type,
+            tif=base_signal.tif,
+            reduce_only=False,
+            data_domain=base_signal.data_domain,
+            parent_intent_id=parent_intent_id,
         )
-        fallback_px = ref_px * (
-            ONE + Decimal(ep.signal.side) * ep.live_fallback_slippage_bps / BPS_SCALE
+        new_prot_id = self._place_and_ack_protection(
+            engine=engine,
+            sink=sink,
+            base_signal=prot_base,
+            pair_id=pair_id,
+            parent_intent_id=parent_intent_id,
+            flt=flt,
+            qty=target_cov,
+            child_seq=next_seq,
+            now_ns=now_ns,
+            replaces_order_id=old_active,
         )
+        self._active_prot_by_sink_sym[key] = new_prot_id
 
-        if ep.live_entry_mode == "MAKER_PARTIAL_FALLBACK":
-            raw_part = live_req_qty * ep.live_maker_fraction
-            cand_maker = (raw_part // flt.lot_step) * flt.lot_step
-            cand_rem = live_req_qty - cand_maker
-            can_split = (
-                cand_maker >= flt.min_qty
-                and cand_rem >= flt.min_qty
-                and cand_rem * ref_px >= flt.min_notional
+        if old_active is not None:
+            engine.request_cancel(old_active, cancel_request_ns=now_ns + 4_000_000)
+            oc_ack = sink.cancel_order(old_active, cancel_ns=now_ns + 5_000_000)
+            engine.on_cancel_ack(
+                old_active,
+                cancel_ack_ns=now_ns + 6_000_000,
+                exchange_event_ns=oc_ack["exchange_event_ns"],
             )
-            effective_entry_mode = "MAKER_PARTIAL_FALLBACK" if can_split else "MAKER_FULL"
-        else:
-            effective_entry_mode = ep.live_entry_mode
+        return new_prot_id
 
-        if effective_entry_mode == "MAKER_FULL":
-            ack = self.live_sink.submit_order(live_adm.order_request)
-            self.live_engine.on_order_ack(
-                live_adm.client_order_id,
-                ack_ns=ack["exchange_event_ns"] + 1_000_000,
-                exchange_event_ns=ack["exchange_event_ns"],
+    @exact_decimal
+    def execute_paired_episodes(
+        self,
+        episodes: Sequence[PairedDemoEpisode],
+        *,
+        checkpoints: Sequence[tuple[int, str]] = (),
+    ) -> list[PairedEpisodeReport]:
+        """P1-02: Execute paired episodes & checkpoints on a unified chronological event stream.
+
+        Interleaves entries, fills, TTL fallbacks, funding settlements, exits, and reconciliation
+        checkpoints strictly in chronological order so overlapping trades share real-time portfolio
+        risk/margin/NAV state and local processing timestamps stay strictly monotonic.
+        """
+        if not episodes:
+            for cp_ns, cp_label in sorted(checkpoints, key=lambda x: x[0]):
+                self.reconcile_both(checkpoint_ns=cp_ns, label=cp_label)
+            return []
+
+        ordered_eps = list(episodes)
+        # Count chronological overlaps across input episodes
+        for i in range(len(ordered_eps)):
+            for j in range(i + 1, len(ordered_eps)):
+                a, b = ordered_eps[i], ordered_eps[j]
+                if a.signal.origin_ms < b.resolution_ms and b.signal.origin_ms < a.resolution_ms:
+                    self.overlapping_episode_pairs_processed += 1
+
+        @dataclass
+        class _EpisodeState:
+            idx: int
+            ep: PairedDemoEpisode
+            bundle: PairedIntentBundle
+            flt: EffectiveFilterSpec
+            ref_px: Decimal
+            t_dec_ns: int
+            t_fill_ns: int
+            t_exit_ns: int
+            admitted: bool = False
+            shd_entry_coid: str | None = None
+            shd_qty: Decimal = ZERO
+            shd_entry_fills: list[ObservedFillRecord] = None  # type: ignore[assignment]
+            shd_exit_fills: list[ObservedFillRecord] = None  # type: ignore[assignment]
+            shd_funding: Decimal = ZERO
+            shd_open_qty: Decimal = ZERO
+            live_entry_coid: str | None = None
+            live_req_qty: Decimal = ZERO
+            live_budget: Decimal = ZERO
+            effective_entry_mode: str = "MAKER_FULL"
+            live_maker_qty: Decimal = ZERO
+            live_rem_qty: Decimal = ZERO
+            live_q_stop: Decimal = ZERO
+            live_q_unit: Decimal = ZERO
+            live_entry_fills: list[ObservedFillRecord] = None  # type: ignore[assignment]
+            live_exit_fills: list[ObservedFillRecord] = None  # type: ignore[assignment]
+            live_funding: Decimal = ZERO
+            live_open_qty: Decimal = ZERO
+            live_prot_gap_bps: Decimal | None = None
+            as_diag_bps: Decimal | None = None
+
+            def __post_init__(self) -> None:
+                self.shd_entry_fills = []
+                self.shd_exit_fills = []
+                self.live_entry_fills = []
+                self.live_exit_fills = []
+
+        states: dict[int, _EpisodeState] = {}
+        active_by_sym: dict[str, list[_EpisodeState]] = defaultdict(list)
+        # Heap items: (scheduled_ns, priority, ep_idx, tie_seq, event_kind, payload)
+        heap: list[tuple[int, int, int, int, str, Any]] = []
+        tie_seq = 0
+
+        def _push(ts_ns: int, priority: int, ep_idx: int, kind: str, payload: Any = None) -> None:
+            nonlocal tie_seq
+            tie_seq += 1
+            heapq.heappush(heap, (ts_ns, priority, ep_idx, tie_seq, kind, payload))
+
+        for idx, ep in enumerate(ordered_eps):
+            t_dec_ns = ep.signal.origin_ms * NS_PER_MS
+            t_exit_ns = ep.resolution_ms * NS_PER_MS
+            t_fill_ns = min(
+                t_dec_ns + 5_000_000_000, max(t_dec_ns + 20_000_000, t_exit_ns - 60_000_000)
             )
-            f_maker = self.live_sink.execute_fill(
-                client_order_id=live_adm.client_order_id,
-                fill_ns=t_fill_ns,
-                fill_px=maker_px,
-                fill_qty=live_req_qty,
-                liquidity_role=LiquidityRole.MAKER,
-                arrival_mid=ref_px,
-                reference_px=ref_px,
-                shadow_fill_px=ep.shadow_entry_px,
-            )
-            self.live_engine.on_fill(f_maker)
-            live_entry_fills.append(f_maker)
-            active_prot_id = self._place_and_ack_protection(
-                engine=self.live_engine,
-                sink=self.live_sink,
-                base_signal=ep.signal,
-                pair_id=bundle.pair_id,
-                parent_intent_id=bundle.synthetic_live_plan.intent_id,
+            flt = resolve_effective_filter(ep.signal.symbol, ep.signal.origin_ms)
+            if flt is None:
+                flt = PINNED_PROXY_TERMINAL_FILTERS[ep.signal.symbol]
+            bundle = emit_paired_intent_bundle(ep.signal, child_seq=0)
+            states[idx] = _EpisodeState(
+                idx=idx,
+                ep=ep,
+                bundle=bundle,
                 flt=flt,
-                qty=live_req_qty,
-                child_seq=prot_seq,
-                now_ns=t_fill_ns + 1_000_000,
+                ref_px=ep.signal.decision_reference_px,
+                t_dec_ns=t_dec_ns,
+                t_fill_ns=t_fill_ns,
+                t_exit_ns=t_exit_ns,
             )
-            self.maker_outcomes.append(
-                MakerOrderOutcome(
-                    requested_qty=live_req_qty,
-                    maker_filled_qty=live_req_qty,
-                    reference_px=ref_px,
+            _push(t_dec_ns, 10, idx, "ENTRY_START")
+
+        for cp_ns, cp_label in checkpoints:
+            _push(cp_ns, 50, -1, "CHECKPOINT", cp_label)
+
+        batch_reports: list[PairedEpisodeReport] = []
+
+        while heap:
+            ev_ns, _prio, ep_idx, _seq, kind, payload = heapq.heappop(heap)
+
+            if kind == "CHECKPOINT":
+                self.reconcile_both(checkpoint_ns=ev_ns, label=str(payload))
+                continue
+
+            st = states[ep_idx]
+            ep = st.ep
+            sym = ep.signal.symbol
+            ref_px = st.ref_px
+            flt = st.flt
+            bundle = st.bundle
+
+            if kind == "ENTRY_START":
+                # Independent NAV-based risk budgets on each isolated engine (EXEC-09)
+                shd_nav = self.shadow_engine.marked_nav({sym: ref_px})
+                live_nav = self.live_engine.marked_nav({sym: ref_px})
+                shd_budget = min(ep.signal.requested_risk_usdt, shd_nav * self.risk_fraction)
+                live_budget = min(ep.signal.requested_risk_usdt, live_nav * self.risk_fraction)
+                st.live_budget = live_budget
+
+                shd_adm = self.shadow_engine.admit_and_reserve_order(
+                    signal=ep.signal,
+                    filter_spec=flt,
+                    now_ns=ev_ns,
+                    pair_id=bundle.pair_id,
+                    intent_id=bundle.shadow_plan.intent_id,
+                    child_seq=0,
+                    granted_risk_usdt=shd_budget,
                 )
-            )
-        elif effective_entry_mode == "MAKER_PARTIAL_FALLBACK":
-            ack = self.live_sink.submit_order(live_adm.order_request)
-            self.live_engine.on_order_ack(
-                live_adm.client_order_id,
-                ack_ns=ack["exchange_event_ns"] + 1_000_000,
-                exchange_event_ns=ack["exchange_event_ns"],
-            )
-            # Floor partial maker leg onto lot step (already verified splittable above)
-            raw_part = live_req_qty * ep.live_maker_fraction
-            maker_qty = (raw_part // flt.lot_step) * flt.lot_step
-            rem_qty = live_req_qty - maker_qty
-            q_stop = (
-                live_adm.sizing.stop_px
-                if live_adm.sizing and live_adm.sizing.stop_px
-                else ep.signal.stop_px
-            )
-            q_unit = live_adm.sizing.unit_risk if live_adm.sizing else abs(ref_px - q_stop)
-            f_part = self.live_sink.execute_fill(
-                client_order_id=live_adm.client_order_id,
-                fill_ns=t_fill_ns,
-                fill_px=maker_px,
-                fill_qty=maker_qty,
-                liquidity_role=LiquidityRole.MAKER,
-                arrival_mid=ref_px,
-                reference_px=ref_px,
-                shadow_fill_px=ep.shadow_entry_px,
-            )
-            self.live_engine.on_fill(f_part)
-            live_entry_fills.append(f_part)
-            # EXEC-05: Immediately protect first partial fill!
-            active_prot_id = self._place_and_ack_protection(
-                engine=self.live_engine,
-                sink=self.live_sink,
-                base_signal=ep.signal,
-                pair_id=bundle.pair_id,
-                parent_intent_id=bundle.synthetic_live_plan.intent_id,
-                flt=flt,
-                qty=maker_qty,
-                child_seq=prot_seq,
-                now_ns=t_fill_ns + 1_000_000,
-            )
-            # TTL timeout -> cancel remaining post-only qty -> replacement taker fallback (EXEC-01)
-            t_ttl_ns = t_fill_ns + 30_000_000_000
-            self.live_engine.request_cancel(live_adm.client_order_id, cancel_request_ns=t_ttl_ns)
-            c_ack = self.live_sink.cancel_order(
-                live_adm.client_order_id, cancel_ns=t_ttl_ns + 1_000_000
-            )
-            self.live_engine.on_cancel_ack(
-                live_adm.client_order_id,
-                cancel_ack_ns=t_ttl_ns + 2_000_000,
-                exchange_event_ns=c_ack["exchange_event_ns"],
-            )
-            fb_sig = SignalIntent(
-                strategy_hash=ep.signal.strategy_hash,
-                signal_id=ep.signal.signal_id,
-                symbol=ep.signal.symbol,
-                side=ep.signal.side,
-                origin_ms=ep.signal.origin_ms,
-                feature_asof_ms=ep.signal.feature_asof_ms,
-                decision_ns=t_ttl_ns + 3_000_000,
-                decision_reference_px=ref_px,
-                decision_mark=ref_px,
-                requested_risk_usdt=rem_qty * q_unit,
-                target_qty=rem_qty,
-                stop_px=q_stop,
-                exit_policy_id=ep.signal.exit_policy_id,
-                sizing_policy_hash=ep.signal.sizing_policy_hash,
-                intent_kind=IntentKind.ENTRY,
-                order_type=OrderType.MARKET,
-                tif=TimeInForce.IOC,
-                reduce_only=False,
-                data_domain=ep.signal.data_domain,
-                parent_intent_id=bundle.synthetic_live_plan.intent_id,
-            )
-            fb_adm = self.live_engine.admit_and_reserve_order(
-                signal=fb_sig,
-                filter_spec=flt,
-                now_ns=t_ttl_ns + 3_000_000,
-                pair_id=bundle.pair_id,
-                child_seq=1,
-                replaces_order_id=live_adm.client_order_id,
-                fallback_reason="TTL_TIMEOUT_TAKER_FALLBACK",
-            )
-            if fb_adm.admitted and fb_adm.order_request and fb_adm.client_order_id:
+                if (
+                    not shd_adm.admitted
+                    or shd_adm.order_request is None
+                    or shd_adm.client_order_id is None
+                ):
+                    continue
+
+                live_adm = self.live_engine.admit_and_reserve_order(
+                    signal=ep.signal,
+                    filter_spec=flt,
+                    now_ns=ev_ns,
+                    pair_id=bundle.pair_id,
+                    intent_id=bundle.synthetic_live_plan.intent_id,
+                    child_seq=0,
+                    granted_risk_usdt=live_budget,
+                )
+                if (
+                    not live_adm.admitted
+                    or live_adm.order_request is None
+                    or live_adm.client_order_id is None
+                ):
+                    # Cancel/reject unused shadow reservation cleanly so sinks stay paired
+                    self.shadow_engine.on_order_reject(
+                        shd_adm.client_order_id,
+                        event_ns=ev_ns + 500_000,
+                        reason="PAIRED_LIVE_REJECTED",
+                    )
+                    continue
+
+                st.admitted = True
+                st.shd_entry_coid = shd_adm.client_order_id
+                st.shd_qty = shd_adm.order_request.qty
+                st.live_entry_coid = live_adm.client_order_id
+                st.live_req_qty = live_adm.order_request.qty
+                st.live_q_stop = (
+                    live_adm.sizing.stop_px
+                    if live_adm.sizing and live_adm.sizing.stop_px
+                    else ep.signal.stop_px
+                )
+                st.live_q_unit = (
+                    live_adm.sizing.unit_risk if live_adm.sizing else abs(ref_px - st.live_q_stop)
+                )
+                self.total_post_only_requested_notional += st.live_req_qty * ref_px
+
+                # Submit & ACK Shadow entry
+                self.shadow_engine.mark_submitted(
+                    shd_adm.client_order_id, submit_ns=ev_ns + 1_000_000
+                )
+                shd_ack = self.shadow_sink.submit_order(shd_adm.order_request)
+                self.shadow_engine.on_order_ack(
+                    shd_adm.client_order_id,
+                    ack_ns=shd_ack["exchange_event_ns"] + 1_000_000,
+                    exchange_event_ns=shd_ack["exchange_event_ns"],
+                )
+
+                # Determine Live entry mode and submit post-only order
+                if ep.live_entry_mode == "MAKER_PARTIAL_FALLBACK":
+                    raw_part = st.live_req_qty * ep.live_maker_fraction
+                    cand_maker = (raw_part // flt.lot_step) * flt.lot_step
+                    cand_rem = st.live_req_qty - cand_maker
+                    can_split = (
+                        cand_maker >= flt.min_qty
+                        and cand_rem >= flt.min_qty
+                        and cand_rem * ref_px >= flt.min_notional
+                    )
+                    if can_split:
+                        st.effective_entry_mode = "MAKER_PARTIAL_FALLBACK"
+                        st.live_maker_qty = cand_maker
+                        st.live_rem_qty = cand_rem
+                    else:
+                        st.effective_entry_mode = "MAKER_FULL"
+                else:
+                    st.effective_entry_mode = ep.live_entry_mode
+
                 self.live_engine.mark_submitted(
-                    fb_adm.client_order_id, submit_ns=t_ttl_ns + 4_000_000
+                    live_adm.client_order_id, submit_ns=ev_ns + 1_000_000
                 )
-                fb_ack = self.live_sink.submit_order(fb_adm.order_request)
-                self.live_engine.on_order_ack(
-                    fb_adm.client_order_id,
-                    ack_ns=fb_ack["exchange_event_ns"] + 500_000,
-                    exchange_event_ns=fb_ack["exchange_event_ns"],
+                if st.effective_entry_mode == "POST_ONLY_REJECT_FALLBACK":
+                    rej = self.live_sink.submit_order(
+                        live_adm.order_request, reject_reason="GTX_POST_ONLY_WOULD_CROSS"
+                    )
+                    self.live_engine.on_order_reject(
+                        live_adm.client_order_id,
+                        event_ns=rej["exchange_event_ns"] + 500_000,
+                        reason="GTX_POST_ONLY_WOULD_CROSS",
+                        exchange_event_ns=rej["exchange_event_ns"],
+                    )
+                else:
+                    ack = self.live_sink.submit_order(live_adm.order_request)
+                    self.live_engine.on_order_ack(
+                        live_adm.client_order_id,
+                        ack_ns=ack["exchange_event_ns"] + 1_000_000,
+                        exchange_event_ns=ack["exchange_event_ns"],
+                    )
+
+                _push(st.t_fill_ns, 20, ep_idx, "ENTRY_FILL")
+                continue
+
+            if kind == "ENTRY_FILL":
+                assert st.shd_entry_coid is not None and st.live_entry_coid is not None
+                maker_px = ref_px * (
+                    ONE - Decimal(ep.signal.side) * ep.live_maker_price_improve_bps / BPS_SCALE
                 )
-                f_fb = self.live_sink.execute_fill(
-                    client_order_id=fb_adm.client_order_id,
-                    fill_ns=t_ttl_ns + 10_000_000,
-                    fill_px=fallback_px,
-                    fill_qty=fb_adm.order_request.qty,
+                fallback_px = ref_px * (
+                    ONE + Decimal(ep.signal.side) * ep.live_fallback_slippage_bps / BPS_SCALE
+                )
+
+                # Shadow entry fill + EXEC-05 protection
+                shd_entry_fill = self.shadow_sink.execute_fill(
+                    client_order_id=st.shd_entry_coid,
+                    fill_ns=ev_ns,
+                    fill_px=ep.shadow_entry_px,
+                    fill_qty=st.shd_qty,
                     liquidity_role=LiquidityRole.TAKER,
                     arrival_mid=ref_px,
                     reference_px=ref_px,
                     shadow_fill_px=ep.shadow_entry_px,
                 )
-                self.live_engine.on_fill(f_fb)
-                live_entry_fills.append(f_fb)
-                self.timeout_fallback_legs.append(
-                    TimeoutFallbackLeg(
-                        qty_fb=f_fb.fill_qty,
-                        side=ep.signal.side,
-                        fill_px_fb=f_fb.fill_px,
-                        reference_px_0=ref_px,
-                        fee_fb_usdt=f_fb.fee_usdt,
-                    )
-                )
-                # EXEC-05: Confirm replacement full-qty protective stop BEFORE canceling old stop!
-                old_prot_id = active_prot_id
-                prot_seq += 1
-                total_pos = abs(self.live_engine.positions[ep.signal.symbol])
-                active_prot_id = self._place_and_ack_protection(
-                    engine=self.live_engine,
-                    sink=self.live_sink,
+                self.shadow_engine.on_fill(shd_entry_fill, receive_ns=ev_ns)
+                st.shd_entry_fills.append(shd_entry_fill)
+                st.shd_open_qty += shd_entry_fill.fill_qty
+                self._sync_symbol_protection(
+                    sink_name="shadow",
+                    engine=self.shadow_engine,
+                    sink=self.shadow_sink,
                     base_signal=ep.signal,
                     pair_id=bundle.pair_id,
-                    parent_intent_id=bundle.synthetic_live_plan.intent_id,
+                    parent_intent_id=bundle.shadow_plan.intent_id,
                     flt=flt,
-                    qty=total_pos,
-                    child_seq=prot_seq,
-                    now_ns=t_ttl_ns + 11_000_000,
-                    replaces_order_id=old_prot_id,
+                    now_ns=ev_ns + 1_000_000,
                 )
-                self.live_engine.request_cancel(
-                    old_prot_id, cancel_request_ns=t_ttl_ns + 15_000_000
+
+                # Live entry fill + EXEC-05 protection
+                if st.effective_entry_mode == "MAKER_FULL":
+                    f_maker = self.live_sink.execute_fill(
+                        client_order_id=st.live_entry_coid,
+                        fill_ns=ev_ns,
+                        fill_px=maker_px,
+                        fill_qty=st.live_req_qty,
+                        liquidity_role=LiquidityRole.MAKER,
+                        arrival_mid=ref_px,
+                        reference_px=ref_px,
+                        shadow_fill_px=ep.shadow_entry_px,
+                    )
+                    self.live_engine.on_fill(f_maker, receive_ns=ev_ns)
+                    st.live_entry_fills.append(f_maker)
+                    st.live_open_qty += f_maker.fill_qty
+                    self._sync_symbol_protection(
+                        sink_name="live",
+                        engine=self.live_engine,
+                        sink=self.live_sink,
+                        base_signal=ep.signal,
+                        pair_id=bundle.pair_id,
+                        parent_intent_id=bundle.synthetic_live_plan.intent_id,
+                        flt=flt,
+                        now_ns=ev_ns + 1_000_000,
+                    )
+                    val = self._record_markouts(
+                        engine=self.live_engine,
+                        fill=f_maker,
+                        source=ep.markout_source,
+                        drifts_bps=ep.markout_drifts_bps,
+                    )
+                    if val is not None:
+                        st.as_diag_bps = val
+                    self.maker_outcomes.append(
+                        MakerOrderOutcome(
+                            requested_qty=st.live_req_qty,
+                            maker_filled_qty=st.live_req_qty,
+                            reference_px=ref_px,
+                        )
+                    )
+                elif st.effective_entry_mode == "MAKER_PARTIAL_FALLBACK":
+                    f_part = self.live_sink.execute_fill(
+                        client_order_id=st.live_entry_coid,
+                        fill_ns=ev_ns,
+                        fill_px=maker_px,
+                        fill_qty=st.live_maker_qty,
+                        liquidity_role=LiquidityRole.MAKER,
+                        arrival_mid=ref_px,
+                        reference_px=ref_px,
+                        shadow_fill_px=ep.shadow_entry_px,
+                    )
+                    self.live_engine.on_fill(f_part, receive_ns=ev_ns)
+                    st.live_entry_fills.append(f_part)
+                    st.live_open_qty += f_part.fill_qty
+                    self._sync_symbol_protection(
+                        sink_name="live",
+                        engine=self.live_engine,
+                        sink=self.live_sink,
+                        base_signal=ep.signal,
+                        pair_id=bundle.pair_id,
+                        parent_intent_id=bundle.synthetic_live_plan.intent_id,
+                        flt=flt,
+                        now_ns=ev_ns + 1_000_000,
+                    )
+                    val = self._record_markouts(
+                        engine=self.live_engine,
+                        fill=f_part,
+                        source=ep.markout_source,
+                        drifts_bps=ep.markout_drifts_bps,
+                    )
+                    if val is not None:
+                        st.as_diag_bps = val
+                    t_ttl_ns = min(ev_ns + 30_000_000_000, st.t_exit_ns - 30_000_000)
+                    _push(t_ttl_ns, 25, ep_idx, "TTL_FALLBACK")
+                else:
+                    # POST_ONLY_REJECT_FALLBACK
+                    fb_sig = SignalIntent(
+                        strategy_hash=ep.signal.strategy_hash,
+                        signal_id=ep.signal.signal_id,
+                        symbol=sym,
+                        side=ep.signal.side,
+                        origin_ms=ep.signal.origin_ms,
+                        feature_asof_ms=ep.signal.feature_asof_ms,
+                        decision_ns=ev_ns - 2_000_000,
+                        decision_reference_px=ref_px,
+                        decision_mark=ref_px,
+                        requested_risk_usdt=st.live_budget,
+                        target_qty=st.live_req_qty,
+                        stop_px=ep.signal.stop_px,
+                        exit_policy_id=ep.signal.exit_policy_id,
+                        sizing_policy_hash=ep.signal.sizing_policy_hash,
+                        intent_kind=IntentKind.ENTRY,
+                        order_type=OrderType.MARKET,
+                        tif=TimeInForce.IOC,
+                        reduce_only=False,
+                        data_domain=ep.signal.data_domain,
+                        parent_intent_id=bundle.synthetic_live_plan.intent_id,
+                    )
+                    fb_adm = self.live_engine.admit_and_reserve_order(
+                        signal=fb_sig,
+                        filter_spec=flt,
+                        now_ns=ev_ns - 2_000_000,
+                        pair_id=bundle.pair_id,
+                        child_seq=1,
+                        granted_risk_usdt=st.live_budget,
+                        replaces_order_id=st.live_entry_coid,
+                        fallback_reason="POST_ONLY_REJECT_FALLBACK",
+                    )
+                    assert fb_adm.admitted and fb_adm.order_request and fb_adm.client_order_id
+                    self.live_engine.mark_submitted(
+                        fb_adm.client_order_id, submit_ns=ev_ns - 1_000_000
+                    )
+                    fb_ack = self.live_sink.submit_order(fb_adm.order_request)
+                    self.live_engine.on_order_ack(
+                        fb_adm.client_order_id,
+                        ack_ns=fb_ack["exchange_event_ns"] + 500_000,
+                        exchange_event_ns=fb_ack["exchange_event_ns"],
+                    )
+                    f_fb = self.live_sink.execute_fill(
+                        client_order_id=fb_adm.client_order_id,
+                        fill_ns=ev_ns,
+                        fill_px=fallback_px,
+                        fill_qty=fb_adm.order_request.qty,
+                        liquidity_role=LiquidityRole.TAKER,
+                        arrival_mid=ref_px,
+                        reference_px=ref_px,
+                        shadow_fill_px=ep.shadow_entry_px,
+                    )
+                    self.live_engine.on_fill(f_fb, receive_ns=ev_ns)
+                    st.live_entry_fills.append(f_fb)
+                    st.live_open_qty += f_fb.fill_qty
+                    self.timeout_fallback_legs.append(
+                        TimeoutFallbackLeg(
+                            qty_fb=f_fb.fill_qty,
+                            side=ep.signal.side,
+                            fill_px_fb=f_fb.fill_px,
+                            reference_px_0=ref_px,
+                            fee_fb_usdt=f_fb.fee_usdt,
+                        )
+                    )
+                    self._sync_symbol_protection(
+                        sink_name="live",
+                        engine=self.live_engine,
+                        sink=self.live_sink,
+                        base_signal=ep.signal,
+                        pair_id=bundle.pair_id,
+                        parent_intent_id=bundle.synthetic_live_plan.intent_id,
+                        flt=flt,
+                        now_ns=ev_ns + 1_000_000,
+                    )
+                    val = self._record_markouts(
+                        engine=self.live_engine,
+                        fill=f_fb,
+                        source=ep.markout_source,
+                        drifts_bps=ep.markout_drifts_bps,
+                    )
+                    if val is not None:
+                        st.as_diag_bps = val
+                    self.maker_outcomes.append(
+                        MakerOrderOutcome(
+                            requested_qty=st.live_req_qty,
+                            maker_filled_qty=ZERO,
+                            reference_px=ref_px,
+                            rejected_post_only=True,
+                            timed_out_to_fallback=True,
+                        )
+                    )
+
+                active_by_sym[sym].append(st)
+                if ep.funding_rate is not None and ep.funding_settlement_ms is not None:
+                    f_ns = ep.funding_settlement_ms * NS_PER_MS
+                    if ev_ns < f_ns < st.t_exit_ns:
+                        _push(f_ns, 30, ep_idx, "FUNDING")
+                _push(st.t_exit_ns, 40, ep_idx, "EXIT")
+                continue
+
+            if kind == "TTL_FALLBACK":
+                assert st.live_entry_coid is not None
+                fallback_px = ref_px * (
+                    ONE + Decimal(ep.signal.side) * ep.live_fallback_slippage_bps / BPS_SCALE
                 )
-                oc_ack = self.live_sink.cancel_order(old_prot_id, cancel_ns=t_ttl_ns + 16_000_000)
+                self.live_engine.request_cancel(st.live_entry_coid, cancel_request_ns=ev_ns)
+                c_ack = self.live_sink.cancel_order(st.live_entry_coid, cancel_ns=ev_ns + 1_000_000)
                 self.live_engine.on_cancel_ack(
-                    old_prot_id,
-                    cancel_ack_ns=t_ttl_ns + 17_000_000,
-                    exchange_event_ns=oc_ack["exchange_event_ns"],
+                    st.live_entry_coid,
+                    cancel_ack_ns=ev_ns + 2_000_000,
+                    exchange_event_ns=c_ack["exchange_event_ns"],
                 )
-            self.maker_outcomes.append(
-                MakerOrderOutcome(
-                    requested_qty=live_req_qty,
-                    maker_filled_qty=maker_qty,
-                    reference_px=ref_px,
-                    timed_out_to_fallback=True,
-                )
-            )
-        else:
-            # POST_ONLY_REJECT_FALLBACK: GTX rejected -> EXEC-01 replacement taker order
-            rej = self.live_sink.submit_order(
-                live_adm.order_request, reject_reason="GTX_POST_ONLY_WOULD_CROSS"
-            )
-            self.live_engine.on_order_reject(
-                live_adm.client_order_id,
-                event_ns=rej["exchange_event_ns"] + 500_000,
-                reason="GTX_POST_ONLY_WOULD_CROSS",
-                exchange_event_ns=rej["exchange_event_ns"],
-            )
-            fb_sig = SignalIntent(
-                strategy_hash=ep.signal.strategy_hash,
-                signal_id=ep.signal.signal_id,
-                symbol=ep.signal.symbol,
-                side=ep.signal.side,
-                origin_ms=ep.signal.origin_ms,
-                feature_asof_ms=ep.signal.feature_asof_ms,
-                decision_ns=t_fill_ns - 2_000_000,
-                decision_reference_px=ref_px,
-                decision_mark=ref_px,
-                requested_risk_usdt=live_budget,
-                target_qty=live_req_qty,
-                stop_px=ep.signal.stop_px,
-                exit_policy_id=ep.signal.exit_policy_id,
-                sizing_policy_hash=ep.signal.sizing_policy_hash,
-                intent_kind=IntentKind.ENTRY,
-                order_type=OrderType.MARKET,
-                tif=TimeInForce.IOC,
-                reduce_only=False,
-                data_domain=ep.signal.data_domain,
-                parent_intent_id=bundle.synthetic_live_plan.intent_id,
-            )
-            fb_adm = self.live_engine.admit_and_reserve_order(
-                signal=fb_sig,
-                filter_spec=flt,
-                now_ns=t_fill_ns - 2_000_000,
-                pair_id=bundle.pair_id,
-                child_seq=1,
-                granted_risk_usdt=live_budget,
-                replaces_order_id=live_adm.client_order_id,
-                fallback_reason="POST_ONLY_REJECT_FALLBACK",
-            )
-            assert fb_adm.admitted and fb_adm.order_request and fb_adm.client_order_id
-            self.live_engine.mark_submitted(fb_adm.client_order_id, submit_ns=t_fill_ns - 1_000_000)
-            fb_ack = self.live_sink.submit_order(fb_adm.order_request)
-            self.live_engine.on_order_ack(
-                fb_adm.client_order_id,
-                ack_ns=fb_ack["exchange_event_ns"] + 500_000,
-                exchange_event_ns=fb_ack["exchange_event_ns"],
-            )
-            f_fb = self.live_sink.execute_fill(
-                client_order_id=fb_adm.client_order_id,
-                fill_ns=t_fill_ns,
-                fill_px=fallback_px,
-                fill_qty=fb_adm.order_request.qty,
-                liquidity_role=LiquidityRole.TAKER,
-                arrival_mid=ref_px,
-                reference_px=ref_px,
-                shadow_fill_px=ep.shadow_entry_px,
-            )
-            self.live_engine.on_fill(f_fb)
-            live_entry_fills.append(f_fb)
-            self.timeout_fallback_legs.append(
-                TimeoutFallbackLeg(
-                    qty_fb=f_fb.fill_qty,
+                fb_sig = SignalIntent(
+                    strategy_hash=ep.signal.strategy_hash,
+                    signal_id=ep.signal.signal_id,
+                    symbol=sym,
                     side=ep.signal.side,
-                    fill_px_fb=f_fb.fill_px,
-                    reference_px_0=ref_px,
-                    fee_fb_usdt=f_fb.fee_usdt,
+                    origin_ms=ep.signal.origin_ms,
+                    feature_asof_ms=ep.signal.feature_asof_ms,
+                    decision_ns=ev_ns + 3_000_000,
+                    decision_reference_px=ref_px,
+                    decision_mark=ref_px,
+                    requested_risk_usdt=st.live_rem_qty * st.live_q_unit,
+                    target_qty=st.live_rem_qty,
+                    stop_px=st.live_q_stop,
+                    exit_policy_id=ep.signal.exit_policy_id,
+                    sizing_policy_hash=ep.signal.sizing_policy_hash,
+                    intent_kind=IntentKind.ENTRY,
+                    order_type=OrderType.MARKET,
+                    tif=TimeInForce.IOC,
+                    reduce_only=False,
+                    data_domain=ep.signal.data_domain,
+                    parent_intent_id=bundle.synthetic_live_plan.intent_id,
                 )
-            )
-            active_prot_id = self._place_and_ack_protection(
-                engine=self.live_engine,
-                sink=self.live_sink,
-                base_signal=ep.signal,
-                pair_id=bundle.pair_id,
-                parent_intent_id=bundle.synthetic_live_plan.intent_id,
-                flt=flt,
-                qty=f_fb.fill_qty,
-                child_seq=prot_seq,
-                now_ns=t_fill_ns + 1_000_000,
-            )
-            self.maker_outcomes.append(
-                MakerOrderOutcome(
-                    requested_qty=live_req_qty,
-                    maker_filled_qty=ZERO,
-                    reference_px=ref_px,
-                    rejected_post_only=True,
-                    timed_out_to_fallback=True,
+                fb_adm = self.live_engine.admit_and_reserve_order(
+                    signal=fb_sig,
+                    filter_spec=flt,
+                    now_ns=ev_ns + 3_000_000,
+                    pair_id=bundle.pair_id,
+                    child_seq=1,
+                    replaces_order_id=st.live_entry_coid,
+                    fallback_reason="TTL_TIMEOUT_TAKER_FALLBACK",
                 )
-            )
+                if fb_adm.admitted and fb_adm.order_request and fb_adm.client_order_id:
+                    self.live_engine.mark_submitted(
+                        fb_adm.client_order_id, submit_ns=ev_ns + 4_000_000
+                    )
+                    fb_ack = self.live_sink.submit_order(fb_adm.order_request)
+                    self.live_engine.on_order_ack(
+                        fb_adm.client_order_id,
+                        ack_ns=fb_ack["exchange_event_ns"] + 500_000,
+                        exchange_event_ns=fb_ack["exchange_event_ns"],
+                    )
+                    f_fb = self.live_sink.execute_fill(
+                        client_order_id=fb_adm.client_order_id,
+                        fill_ns=ev_ns + 10_000_000,
+                        fill_px=fallback_px,
+                        fill_qty=fb_adm.order_request.qty,
+                        liquidity_role=LiquidityRole.TAKER,
+                        arrival_mid=ref_px,
+                        reference_px=ref_px,
+                        shadow_fill_px=ep.shadow_entry_px,
+                    )
+                    self.live_engine.on_fill(f_fb, receive_ns=ev_ns + 10_000_000)
+                    st.live_entry_fills.append(f_fb)
+                    st.live_open_qty += f_fb.fill_qty
+                    self.timeout_fallback_legs.append(
+                        TimeoutFallbackLeg(
+                            qty_fb=f_fb.fill_qty,
+                            side=ep.signal.side,
+                            fill_px_fb=f_fb.fill_px,
+                            reference_px_0=ref_px,
+                            fee_fb_usdt=f_fb.fee_usdt,
+                        )
+                    )
+                    val = self._record_markouts(
+                        engine=self.live_engine,
+                        fill=f_fb,
+                        source=ep.markout_source,
+                        drifts_bps=ep.markout_drifts_bps,
+                    )
+                    if val is not None:
+                        st.as_diag_bps = val
+                    # EXEC-05: Confirm replacement full-qty protective stop BEFORE canceling old stop
+                    self._sync_symbol_protection(
+                        sink_name="live",
+                        engine=self.live_engine,
+                        sink=self.live_sink,
+                        base_signal=ep.signal,
+                        pair_id=bundle.pair_id,
+                        parent_intent_id=bundle.synthetic_live_plan.intent_id,
+                        flt=flt,
+                        now_ns=ev_ns + 11_000_000,
+                    )
+                self.maker_outcomes.append(
+                    MakerOrderOutcome(
+                        requested_qty=st.live_req_qty,
+                        maker_filled_qty=st.live_maker_qty,
+                        reference_px=ref_px,
+                        timed_out_to_fallback=True,
+                    )
+                )
+                continue
 
-        # Record post-fill markout diagnostics on Live entry fills (NEVER subtracted from PnL)
-        as_diag_bps: Decimal | None = None
-        for f_ent in live_entry_fills:
-            val = self._record_markouts(
-                engine=self.live_engine,
-                fill=f_ent,
-                source=ep.markout_source,
-                drifts_bps=ep.markout_drifts_bps,
-            )
-            if val is not None:
-                as_diag_bps = val
+            if kind == "FUNDING":
+                assert ep.funding_rate is not None
+                open_list = [x for x in active_by_sym.get(sym, []) if x.shd_open_qty > ZERO]
+                if not open_list:
+                    continue
+                # Deduplicate funding at same (symbol, settlement_ns) across simultaneous same-symbol episodes
+                shd_sid = f"fun_shd_{sym}_{ev_ns}"
+                live_sid = f"fun_live_{sym}_{ev_ns}"
+                shd_fun = self.shadow_sink.settle_funding(
+                    settlement_id=shd_sid,
+                    symbol=sym,
+                    settlement_ns=ev_ns,
+                    funding_rate=ep.funding_rate,
+                    mark_px=ep.shadow_entry_px,
+                    mark_available_ns=ev_ns - 1_000_000,
+                )
+                if self.shadow_engine.on_funding_settlement(shd_fun):
+                    tot_shd_signed = sum(
+                        (Decimal(x.ep.signal.side) * x.shd_open_qty for x in open_list), ZERO
+                    )
+                    if len(open_list) == 1 or tot_shd_signed == ZERO:
+                        st.shd_funding += shd_fun.observed_funding
+                    else:
+                        allocated = ZERO
+                        for idx_o, o_st in enumerate(open_list):
+                            if idx_o == len(open_list) - 1:
+                                share = shd_fun.observed_funding - allocated
+                            else:
+                                share = (
+                                    shd_fun.observed_funding
+                                    * (Decimal(o_st.ep.signal.side) * o_st.shd_open_qty)
+                                    / tot_shd_signed
+                                )
+                                allocated += share
+                            o_st.shd_funding += share
 
-        # Optional funding settlement on SyntheticLive
-        if ep.funding_rate is not None and ep.funding_settlement_ms is not None:
-            f_ns = ep.funding_settlement_ms * NS_PER_MS
-            live_fun = self.live_sink.settle_funding(
-                settlement_id=f"fun_live_{bundle.pair_id}",
-                symbol=ep.signal.symbol,
-                settlement_ns=f_ns,
-                funding_rate=ep.funding_rate,
-                mark_px=ep.shadow_entry_px,
-                mark_available_ns=f_ns - 1_000_000,
-            )
-            self.live_engine.on_funding_settlement(live_fun)
+                live_fun = self.live_sink.settle_funding(
+                    settlement_id=live_sid,
+                    symbol=sym,
+                    settlement_ns=ev_ns,
+                    funding_rate=ep.funding_rate,
+                    mark_px=ep.shadow_entry_px,
+                    mark_available_ns=ev_ns - 1_000_000,
+                )
+                if self.live_engine.on_funding_settlement(live_fun):
+                    tot_live_signed = sum(
+                        (Decimal(x.ep.signal.side) * x.live_open_qty for x in open_list), ZERO
+                    )
+                    if len(open_list) == 1 or tot_live_signed == ZERO:
+                        st.live_funding += live_fun.observed_funding
+                    else:
+                        allocated = ZERO
+                        for idx_o, o_st in enumerate(open_list):
+                            if idx_o == len(open_list) - 1:
+                                share = live_fun.observed_funding - allocated
+                            else:
+                                share = (
+                                    live_fun.observed_funding
+                                    * (Decimal(o_st.ep.signal.side) * o_st.live_open_qty)
+                                    / tot_live_signed
+                                )
+                                allocated += share
+                            o_st.live_funding += share
+                continue
 
-        # Exit on SyntheticLive
-        live_open_qty = abs(self.live_engine.positions[ep.signal.symbol])
-        exit_side = -ep.signal.side
-        live_prot_gap_bps: Decimal | None = None
-        assert active_prot_id is not None
+            if kind == "EXIT":
+                exit_side = -ep.signal.side
+                # --- Shadow Exit ---
+                shd_prot_id = self._active_prot_by_sink_sym.get(("shadow", sym))
+                if ep.exit_reason == "PROTECTIVE" and shd_prot_id is not None:
+                    shd_exit_fill = self.shadow_sink.execute_fill(
+                        client_order_id=shd_prot_id,
+                        fill_ns=ev_ns,
+                        fill_px=ep.shadow_exit_px,
+                        fill_qty=st.shd_open_qty,
+                        liquidity_role=LiquidityRole.TAKER,
+                        arrival_mid=ep.shadow_exit_px,
+                        reference_px=ep.shadow_exit_px,
+                        shadow_fill_px=ep.shadow_exit_px,
+                    )
+                    self.shadow_engine.on_fill(
+                        shd_exit_fill, protective_gap_bps=ZERO, receive_ns=ev_ns
+                    )
+                    st.shd_exit_fills.append(shd_exit_fill)
+                    st.shd_open_qty = ZERO
+                    self._sync_symbol_protection(
+                        sink_name="shadow",
+                        engine=self.shadow_engine,
+                        sink=self.shadow_sink,
+                        base_signal=ep.signal,
+                        pair_id=bundle.pair_id,
+                        parent_intent_id=bundle.shadow_plan.intent_id,
+                        flt=flt,
+                        now_ns=ev_ns + 1_000_000,
+                    )
+                else:
+                    shd_exit_sig = SignalIntent(
+                        strategy_hash=ep.signal.strategy_hash,
+                        signal_id=ep.signal.signal_id,
+                        symbol=sym,
+                        side=exit_side,
+                        origin_ms=ep.signal.origin_ms,
+                        feature_asof_ms=ep.signal.feature_asof_ms,
+                        decision_ns=ev_ns - 5_000_000,
+                        decision_reference_px=ep.shadow_exit_px,
+                        decision_mark=ep.shadow_exit_px,
+                        requested_risk_usdt=ZERO,
+                        target_qty=st.shd_open_qty,
+                        stop_px=ZERO,
+                        exit_policy_id=ep.signal.exit_policy_id,
+                        sizing_policy_hash=ep.signal.sizing_policy_hash,
+                        intent_kind=IntentKind.EXIT,
+                        order_type=OrderType.MARKET,
+                        tif=TimeInForce.IOC,
+                        reduce_only=True,
+                        data_domain=ep.signal.data_domain,
+                        parent_intent_id=bundle.shadow_plan.intent_id,
+                    )
+                    shd_ex_adm = self.shadow_engine.admit_and_reserve_order(
+                        signal=shd_exit_sig,
+                        filter_spec=flt,
+                        now_ns=ev_ns - 5_000_000,
+                        pair_id=bundle.pair_id,
+                        child_seq=0,
+                    )
+                    assert (
+                        shd_ex_adm.admitted
+                        and shd_ex_adm.order_request
+                        and shd_ex_adm.client_order_id
+                    )
+                    self.shadow_engine.mark_submitted(
+                        shd_ex_adm.client_order_id, submit_ns=ev_ns - 4_000_000
+                    )
+                    ex_ack = self.shadow_sink.submit_order(shd_ex_adm.order_request)
+                    self.shadow_engine.on_order_ack(
+                        shd_ex_adm.client_order_id,
+                        ack_ns=ex_ack["exchange_event_ns"] + 500_000,
+                        exchange_event_ns=ex_ack["exchange_event_ns"],
+                    )
+                    shd_exit_fill = self.shadow_sink.execute_fill(
+                        client_order_id=shd_ex_adm.client_order_id,
+                        fill_ns=ev_ns,
+                        fill_px=ep.shadow_exit_px,
+                        fill_qty=st.shd_open_qty,
+                        liquidity_role=LiquidityRole.TAKER,
+                        arrival_mid=ep.shadow_exit_px,
+                        reference_px=ep.shadow_exit_px,
+                        shadow_fill_px=ep.shadow_exit_px,
+                    )
+                    self.shadow_engine.on_fill(shd_exit_fill, receive_ns=ev_ns)
+                    st.shd_exit_fills.append(shd_exit_fill)
+                    st.shd_open_qty = ZERO
+                    self._sync_symbol_protection(
+                        sink_name="shadow",
+                        engine=self.shadow_engine,
+                        sink=self.shadow_sink,
+                        base_signal=ep.signal,
+                        pair_id=bundle.pair_id,
+                        parent_intent_id=bundle.shadow_plan.intent_id,
+                        flt=flt,
+                        now_ns=ev_ns + 1_000_000,
+                    )
 
-        if ep.exit_reason == "PROTECTIVE" or ep.live_exit_mode == "PROTECTIVE_STOP":
-            # Protective stop fill with explicit protective gap vs Shadow stop fill
-            live_exit_px = ep.shadow_exit_px * (
-                ONE + Decimal(exit_side) * ep.protective_gap_bps / BPS_SCALE
-            )
-            live_prot_gap_bps = compute_protective_gap_bps(
-                exit_side, live_exit_px, ep.shadow_exit_px
-            )
-            live_exit_fill = self.live_sink.execute_fill(
-                client_order_id=active_prot_id,
-                fill_ns=t_exit_ns,
-                fill_px=live_exit_px,
-                fill_qty=live_open_qty,
-                liquidity_role=LiquidityRole.TAKER,
-                arrival_mid=ep.shadow_exit_px,
-                reference_px=ep.shadow_exit_px,
-                shadow_fill_px=ep.shadow_exit_px,
-            )
-            self.live_engine.on_fill(live_exit_fill, protective_gap_bps=live_prot_gap_bps)
-        else:
-            is_maker_exit = ep.live_exit_mode == "MAKER_FULL"
-            live_exit_px = ep.shadow_exit_px * (
-                ONE + Decimal(exit_side) * ep.live_exit_slippage_bps / BPS_SCALE
-            )
-            live_exit_sig = SignalIntent(
-                strategy_hash=ep.signal.strategy_hash,
-                signal_id=ep.signal.signal_id,
-                symbol=ep.signal.symbol,
-                side=exit_side,
-                origin_ms=ep.signal.origin_ms,
-                feature_asof_ms=ep.signal.feature_asof_ms,
-                decision_ns=t_exit_ns - 5_000_000,
-                decision_reference_px=ep.shadow_exit_px,
-                decision_mark=ep.shadow_exit_px,
-                requested_risk_usdt=ZERO,
-                target_qty=live_open_qty,
-                stop_px=ZERO,
-                exit_policy_id=ep.signal.exit_policy_id,
-                sizing_policy_hash=ep.signal.sizing_policy_hash,
-                intent_kind=IntentKind.EXIT,
-                order_type=OrderType.LIMIT_POST_ONLY if is_maker_exit else OrderType.MARKET,
-                tif=TimeInForce.GTX if is_maker_exit else TimeInForce.IOC,
-                reduce_only=True,
-                data_domain=ep.signal.data_domain,
-                parent_intent_id=bundle.synthetic_live_plan.intent_id,
-            )
-            ex_adm = self.live_engine.admit_and_reserve_order(
-                signal=live_exit_sig,
-                filter_spec=flt,
-                now_ns=t_exit_ns - 5_000_000,
-                pair_id=bundle.pair_id,
-                child_seq=0,
-            )
-            assert ex_adm.admitted and ex_adm.order_request and ex_adm.client_order_id
-            self.live_engine.mark_submitted(ex_adm.client_order_id, submit_ns=t_exit_ns - 4_000_000)
-            ex_ack = self.live_sink.submit_order(ex_adm.order_request)
-            self.live_engine.on_order_ack(
-                ex_adm.client_order_id,
-                ack_ns=ex_ack["exchange_event_ns"] + 500_000,
-                exchange_event_ns=ex_ack["exchange_event_ns"],
-            )
-            live_exit_fill = self.live_sink.execute_fill(
-                client_order_id=ex_adm.client_order_id,
-                fill_ns=t_exit_ns,
-                fill_px=live_exit_px,
-                fill_qty=live_open_qty,
-                liquidity_role=LiquidityRole.MAKER if is_maker_exit else LiquidityRole.TAKER,
-                arrival_mid=ep.shadow_exit_px,
-                reference_px=ep.shadow_exit_px,
-                shadow_fill_px=ep.shadow_exit_px,
-            )
-            self.live_engine.on_fill(live_exit_fill)
-            # Flat -> cancel redundant protective stop cleanly (EXEC-05)
-            self.live_engine.request_cancel(active_prot_id, cancel_request_ns=t_exit_ns + 1_000_000)
-            pc_ack = self.live_sink.cancel_order(active_prot_id, cancel_ns=t_exit_ns + 2_000_000)
-            self.live_engine.on_cancel_ack(
-                active_prot_id,
-                cancel_ack_ns=t_exit_ns + 3_000_000,
-                exchange_event_ns=pc_ack["exchange_event_ns"],
-            )
+                # --- Live Exit ---
+                live_prot_id = self._active_prot_by_sink_sym.get(("live", sym))
+                if (
+                    ep.exit_reason == "PROTECTIVE" or ep.live_exit_mode == "PROTECTIVE_STOP"
+                ) and live_prot_id is not None:
+                    live_exit_px = ep.shadow_exit_px * (
+                        ONE + Decimal(exit_side) * ep.protective_gap_bps / BPS_SCALE
+                    )
+                    st.live_prot_gap_bps = compute_protective_gap_bps(
+                        exit_side, live_exit_px, ep.shadow_exit_px
+                    )
+                    live_exit_fill = self.live_sink.execute_fill(
+                        client_order_id=live_prot_id,
+                        fill_ns=ev_ns,
+                        fill_px=live_exit_px,
+                        fill_qty=st.live_open_qty,
+                        liquidity_role=LiquidityRole.TAKER,
+                        arrival_mid=ep.shadow_exit_px,
+                        reference_px=ep.shadow_exit_px,
+                        shadow_fill_px=ep.shadow_exit_px,
+                    )
+                    self.live_engine.on_fill(
+                        live_exit_fill,
+                        protective_gap_bps=st.live_prot_gap_bps,
+                        receive_ns=ev_ns,
+                    )
+                    st.live_exit_fills.append(live_exit_fill)
+                    st.live_open_qty = ZERO
+                    self._sync_symbol_protection(
+                        sink_name="live",
+                        engine=self.live_engine,
+                        sink=self.live_sink,
+                        base_signal=ep.signal,
+                        pair_id=bundle.pair_id,
+                        parent_intent_id=bundle.synthetic_live_plan.intent_id,
+                        flt=flt,
+                        now_ns=ev_ns + 1_000_000,
+                    )
+                else:
+                    is_maker_exit = ep.live_exit_mode == "MAKER_FULL"
+                    live_exit_px = ep.shadow_exit_px * (
+                        ONE + Decimal(exit_side) * ep.live_exit_slippage_bps / BPS_SCALE
+                    )
+                    live_exit_sig = SignalIntent(
+                        strategy_hash=ep.signal.strategy_hash,
+                        signal_id=ep.signal.signal_id,
+                        symbol=sym,
+                        side=exit_side,
+                        origin_ms=ep.signal.origin_ms,
+                        feature_asof_ms=ep.signal.feature_asof_ms,
+                        decision_ns=ev_ns - 5_000_000,
+                        decision_reference_px=ep.shadow_exit_px,
+                        decision_mark=ep.shadow_exit_px,
+                        requested_risk_usdt=ZERO,
+                        target_qty=st.live_open_qty,
+                        stop_px=ZERO,
+                        exit_policy_id=ep.signal.exit_policy_id,
+                        sizing_policy_hash=ep.signal.sizing_policy_hash,
+                        intent_kind=IntentKind.EXIT,
+                        order_type=OrderType.LIMIT_POST_ONLY if is_maker_exit else OrderType.MARKET,
+                        tif=TimeInForce.GTX if is_maker_exit else TimeInForce.IOC,
+                        reduce_only=True,
+                        data_domain=ep.signal.data_domain,
+                        parent_intent_id=bundle.synthetic_live_plan.intent_id,
+                    )
+                    ex_adm = self.live_engine.admit_and_reserve_order(
+                        signal=live_exit_sig,
+                        filter_spec=flt,
+                        now_ns=ev_ns - 5_000_000,
+                        pair_id=bundle.pair_id,
+                        child_seq=0,
+                    )
+                    assert ex_adm.admitted and ex_adm.order_request and ex_adm.client_order_id
+                    self.live_engine.mark_submitted(
+                        ex_adm.client_order_id, submit_ns=ev_ns - 4_000_000
+                    )
+                    ex_ack = self.live_sink.submit_order(ex_adm.order_request)
+                    self.live_engine.on_order_ack(
+                        ex_adm.client_order_id,
+                        ack_ns=ex_ack["exchange_event_ns"] + 500_000,
+                        exchange_event_ns=ex_ack["exchange_event_ns"],
+                    )
+                    live_exit_fill = self.live_sink.execute_fill(
+                        client_order_id=ex_adm.client_order_id,
+                        fill_ns=ev_ns,
+                        fill_px=live_exit_px,
+                        fill_qty=st.live_open_qty,
+                        liquidity_role=LiquidityRole.MAKER
+                        if is_maker_exit
+                        else LiquidityRole.TAKER,
+                        arrival_mid=ep.shadow_exit_px,
+                        reference_px=ep.shadow_exit_px,
+                        shadow_fill_px=ep.shadow_exit_px,
+                    )
+                    self.live_engine.on_fill(live_exit_fill, receive_ns=ev_ns)
+                    st.live_exit_fills.append(live_exit_fill)
+                    st.live_open_qty = ZERO
+                    self._sync_symbol_protection(
+                        sink_name="live",
+                        engine=self.live_engine,
+                        sink=self.live_sink,
+                        base_signal=ep.signal,
+                        pair_id=bundle.pair_id,
+                        parent_intent_id=bundle.synthetic_live_plan.intent_id,
+                        flt=flt,
+                        now_ns=ev_ns + 1_000_000,
+                    )
 
-        live_fees_delta = self.live_engine.total_fees_usdt - live_fees_before
-        live_fund_delta = self.live_engine.total_funding_usdt - live_fund_before
-        live_net_delta = self.live_engine.cash - live_cash_before
-        live_gross_delta = live_net_delta + live_fees_delta - live_fund_delta
+                if st in active_by_sym[sym]:
+                    active_by_sym[sym].remove(st)
 
-        live_entry_qty = sum((f.fill_qty for f in live_entry_fills), ZERO)
-        live_entry_vwap = (
-            sum((f.fill_px * f.fill_qty for f in live_entry_fills), ZERO) / live_entry_qty
-        )
+                # Exact per-episode PnL attribution (immune to overlapping trades!)
+                shd_all = (*st.shd_entry_fills, *st.shd_exit_fills)
+                shd_gross = sum((-Decimal(f.side) * f.fill_qty * f.fill_px for f in shd_all), ZERO)
+                shd_fees = sum((f.fee_usdt for f in shd_all), ZERO)
 
-        lift = compute_execution_lift(
-            observed=PairedPnLDecomposition(
-                pair_id=bundle.pair_id,
-                sink=ExecutionSinkKind.SYNTHETIC_LIVE.value,
-                gross_price_pnl_usdt=live_gross_delta,
-                fees_usdt=live_fees_delta,
-                funding_usdt=live_fund_delta,
-                adverse_selection_diagnostic_bps=as_diag_bps,
-            ),
-            shadow=PairedPnLDecomposition(
-                pair_id=bundle.pair_id,
-                sink=ExecutionSinkKind.SHADOW_SIM.value,
-                gross_price_pnl_usdt=shd_gross_delta,
-                fees_usdt=shd_fees_delta,
-                funding_usdt=shd_fund_delta,
-                adverse_selection_diagnostic_bps=None,
-            ),
-        )
+                live_all = (*st.live_entry_fills, *st.live_exit_fills)
+                live_gross = sum(
+                    (-Decimal(f.side) * f.fill_qty * f.fill_px for f in live_all), ZERO
+                )
+                live_fees = sum((f.fee_usdt for f in live_all), ZERO)
 
-        report = PairedEpisodeReport(
-            pair_id=bundle.pair_id,
-            signal_id=bundle.signal_id,
-            symbol=ep.signal.symbol,
-            side=ep.signal.side,
-            origin_ms=ep.signal.origin_ms,
-            exit_reason=ep.exit_reason,
-            live_entry_mode=ep.live_entry_mode,
-            live_exit_mode=ep.live_exit_mode,
-            shadow_qty=shd_qty,
-            live_qty=live_entry_qty,
-            shadow_entry_vwap=ep.shadow_entry_px,
-            live_entry_vwap=live_entry_vwap,
-            shadow_exit_vwap=ep.shadow_exit_px,
-            live_exit_vwap=live_exit_fill.fill_px,
-            live_entry_slippage_bps=compute_realized_slippage_bps(
-                ep.signal.side, live_entry_vwap, ref_px
-            ),
-            shadow_entry_slippage_bps=compute_realized_slippage_bps(
-                ep.signal.side, ep.shadow_entry_px, ref_px
-            ),
-            live_protective_gap_bps=live_prot_gap_bps,
-            execution_lift=lift,
-            markout_source=ep.markout_source,
-        )
-        self.episode_reports.append(report)
-        return report
+                live_entry_qty = sum((f.fill_qty for f in st.live_entry_fills), ZERO)
+                live_entry_vwap = (
+                    sum((f.fill_px * f.fill_qty for f in st.live_entry_fills), ZERO)
+                    / live_entry_qty
+                )
+                live_exit_qty = sum((f.fill_qty for f in st.live_exit_fills), ZERO)
+                live_exit_vwap = (
+                    sum((f.fill_px * f.fill_qty for f in st.live_exit_fills), ZERO) / live_exit_qty
+                )
+
+                lift = compute_execution_lift(
+                    observed=PairedPnLDecomposition(
+                        pair_id=bundle.pair_id,
+                        sink=ExecutionSinkKind.SYNTHETIC_LIVE.value,
+                        gross_price_pnl_usdt=live_gross,
+                        fees_usdt=live_fees,
+                        funding_usdt=st.live_funding,
+                        adverse_selection_diagnostic_bps=st.as_diag_bps,
+                    ),
+                    shadow=PairedPnLDecomposition(
+                        pair_id=bundle.pair_id,
+                        sink=ExecutionSinkKind.SHADOW_SIM.value,
+                        gross_price_pnl_usdt=shd_gross,
+                        fees_usdt=shd_fees,
+                        funding_usdt=st.shd_funding,
+                        adverse_selection_diagnostic_bps=None,
+                    ),
+                )
+
+                report = PairedEpisodeReport(
+                    pair_id=bundle.pair_id,
+                    signal_id=bundle.signal_id,
+                    symbol=sym,
+                    side=ep.signal.side,
+                    origin_ms=ep.signal.origin_ms,
+                    exit_reason=ep.exit_reason,
+                    live_entry_mode=ep.live_entry_mode,
+                    live_exit_mode=ep.live_exit_mode,
+                    shadow_qty=st.shd_qty,
+                    live_qty=live_entry_qty,
+                    shadow_entry_vwap=ep.shadow_entry_px,
+                    live_entry_vwap=live_entry_vwap,
+                    shadow_exit_vwap=ep.shadow_exit_px,
+                    live_exit_vwap=live_exit_vwap,
+                    live_entry_slippage_bps=compute_realized_slippage_bps(
+                        ep.signal.side, live_entry_vwap, ref_px
+                    ),
+                    shadow_entry_slippage_bps=compute_realized_slippage_bps(
+                        ep.signal.side, ep.shadow_entry_px, ref_px
+                    ),
+                    live_protective_gap_bps=st.live_prot_gap_bps,
+                    execution_lift=lift,
+                    markout_source=ep.markout_source,
+                )
+                batch_reports.append(report)
+                self.episode_reports.append(report)
+
+        batch_reports.sort(key=lambda r: (r.origin_ms, r.signal_id))
+        self.episode_reports.sort(key=lambda r: (r.origin_ms, r.signal_id))
+        return batch_reports
+
+    @exact_decimal
+    def execute_paired_episode(self, ep: PairedDemoEpisode) -> PairedEpisodeReport | None:
+        """Atomically pair one ``SignalIntent`` and execute independently in Live and Shadow."""
+        reports = self.execute_paired_episodes([ep])
+        return reports[0] if reports else None
 
     @exact_decimal
     def summarize_report(self) -> dict[str, Any]:
@@ -1374,9 +1740,17 @@ class DualSinkExecutionLab:
         all_double_count_ok = all(
             r.execution_lift.double_count_guard_passed for r in self.episode_reports
         )
-        # Verify exact ledger cash conservation vs episode sum
+        # Verify exact ledger cash conservation vs episode sum + independent ledger reconstruction
         live_ledger_net = self.live_engine.cash - self.initial_cash
         shadow_ledger_net = self.shadow_engine.cash - self.initial_cash
+        live_cons = self.live_engine.verify_ledger_conservation(
+            now_ns=self.live_engine._last_processing_ns, halt_on_violation=False
+        )
+        shadow_cons = self.shadow_engine.verify_ledger_conservation(
+            now_ns=self.shadow_engine._last_processing_ns, halt_on_violation=False
+        )
+        live_ordering = self.live_engine.ledger.verify_event_ordering()
+        shadow_ordering = self.shadow_engine.ledger.verify_event_ordering()
 
         return {
             "schema": "r22.v21.exec_lab.paired_execution_report.v1",
@@ -1384,6 +1758,7 @@ class DualSinkExecutionLab:
             "trade_mode": TradeMode.DISABLED.value,
             "holdout_cutoff_ms": DEV_CUTOFF_MS,
             "paired_episodes_count": n,
+            "overlapping_episode_pairs_processed": self.overlapping_episode_pairs_processed,
             "symbols_covered": sorted({r.symbol for r in self.episode_reports}),
             "min_origin_ms": min((r.origin_ms for r in self.episode_reports), default=None),
             "max_origin_ms": max((r.origin_ms for r in self.episode_reports), default=None),
@@ -1409,11 +1784,26 @@ class DualSinkExecutionLab:
                 "shadow_ledger_net_pnl_usdt": str(shadow_ledger_net),
                 "live_cash_conservation_diff": str(self.live_engine.cash_conservation_diff()),
                 "shadow_cash_conservation_diff": str(self.shadow_engine.cash_conservation_diff()),
+                "independent_ledger_conservation_passed": (
+                    live_cons.conserved and shadow_cons.conserved
+                ),
+                "live_independent_conservation": live_cons.as_dict(),
+                "shadow_independent_conservation": shadow_cons.as_dict(),
                 "exact_lift_reconciles": (
                     total_live_net - total_shadow_net == total_lift
                     and live_ledger_net == total_live_net
                     and shadow_ledger_net == total_shadow_net
+                    and live_cons.conserved
+                    and shadow_cons.conserved
                     and all_double_count_ok
+                ),
+            },
+            "event_ordering_audit": {
+                "synthetic_live": live_ordering,
+                "shadow_sim": shadow_ordering,
+                "all_local_processing_monotonic": (
+                    live_ordering["local_processing_monotonic"]
+                    and shadow_ordering["local_processing_monotonic"]
                 ),
             },
             "lineage_audit": {

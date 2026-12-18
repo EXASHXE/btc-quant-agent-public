@@ -145,6 +145,8 @@ class OrderEvent:
     clock_uncertainty_ms: Decimal
     connection_epoch: int
     replaces_order_id: str | None = None
+    receive_ns: int | None = None
+    processing_ns: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.child_seq) is not int or self.child_seq < 0:
@@ -163,6 +165,8 @@ class OrderEvent:
             "ack_ns",
             "cancel_request_ns",
             "cancel_ack_ns",
+            "receive_ns",
+            "processing_ns",
         ):
             object.__setattr__(self, attr, _opt_ns(getattr(self, attr), attr))
         object.__setattr__(self, "order_px", _opt_dec(self.order_px, "order_px"))
@@ -203,11 +207,16 @@ class FillEvent:
     protective_gap_bps: Decimal | None
     remaining_position_qty: Decimal
     protection_covered_qty: Decimal
+    exchange_event_ns: int | None = None
+    receive_ns: int | None = None
+    processing_ns: int | None = None
 
     def __post_init__(self) -> None:
         if not self.fill_id:
             raise ExecLabError("FillEvent fill_id must be non-empty")
         validate_utc_ns(self.fill_ns, name="fill_ns")
+        for attr in ("exchange_event_ns", "receive_ns", "processing_ns"):
+            object.__setattr__(self, attr, _opt_ns(getattr(self, attr), attr))
         if self.aggressor_side not in (-1, 0, 1):
             raise ExecLabError(f"aggressor_side must be -1, 0, or +1, got {self.aggressor_side!r}")
         for attr in (
@@ -234,6 +243,8 @@ class FillEvent:
             object.__setattr__(self, attr, _opt_dec(getattr(self, attr), attr))
         if self.fill_px <= ZERO or self.fill_qty <= ZERO:
             raise ExecLabError("FillEvent fill_px and fill_qty must be strictly positive")
+        if self.arrival_mid <= ZERO or self.reference_px <= ZERO:
+            raise ExecLabError("FillEvent arrival_mid and reference_px must be strictly positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -708,6 +719,54 @@ def compute_execution_lift(
 
 
 @dataclass(frozen=True, slots=True)
+class RiskStateEvent:
+    """Durable risk-lock, sticky-halt, rollover, and external-cashflow event (P0-03)."""
+
+    event_id: str
+    event_ns: int
+    event_kind: str
+    lock_name: str | None = None
+    reason: str = ""
+    detail: str = ""
+    amount: Decimal = ZERO
+    day_start_nav: Decimal | None = None
+    external_cashflows_total: Decimal | None = None
+    external_cashflows_today: Decimal | None = None
+    local_monotonic_ns: int | None = None
+    processing_ns: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.event_id or not self.event_kind:
+            raise ExecLabError("RiskStateEvent event_id and event_kind must be non-empty")
+        validate_utc_ns(self.event_ns, name="event_ns")
+        object.__setattr__(self, "amount", parse_decimal(self.amount, name="amount"))
+        for attr in ("day_start_nav", "external_cashflows_total", "external_cashflows_today"):
+            object.__setattr__(self, attr, _opt_dec(getattr(self, attr), attr))
+        for attr in ("local_monotonic_ns", "processing_ns"):
+            object.__setattr__(self, attr, _opt_ns(getattr(self, attr), attr))
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerAccountingSnapshot:
+    """Independently reconstructed accounting state from immutable ledger events (P0-01)."""
+
+    initial_cash: Decimal
+    external_cashflows_total: Decimal
+    reconstructed_cash: Decimal
+    signed_trade_cashflow: Decimal
+    total_fees_usdt: Decimal
+    total_funding_usdt: Decimal
+    positions: dict[str, Decimal]
+    order_filled_qty: dict[str, Decimal]
+    fill_count: int
+    funding_count: int
+    orphan_fill_count: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return canonical_jsonable(self)
+
+
+@dataclass(frozen=True, slots=True)
 class LineageAuditReport:
     """Verification report for full ``signal_id -> intent_id -> order_id -> fill_id`` lineage."""
 
@@ -738,6 +797,11 @@ _EVENT_CLASSES: dict[str, type[Any]] = {
     "reconciliation_events": ReconciliationEvent,
 }
 
+_ALL_PERSISTED_EVENT_CLASSES: dict[str, type[Any]] = {
+    **_EVENT_CLASSES,
+    "risk_state_events": RiskStateEvent,
+}
+
 
 class ExecutionEventLedger:
     """Append-only event ledger for all 6 Spec 3.2 telemetry streams with JSONL durability."""
@@ -750,6 +814,7 @@ class ExecutionEventLedger:
         self._markout_events: list[MarkoutEvent] = []
         self._funding_events: list[FundingEvent] = []
         self._reconciliation_events: list[ReconciliationEvent] = []
+        self._risk_state_events: list[RiskStateEvent] = []
 
         self._intents_by_id: dict[str, IntentEvent] = {}
         self._seen_fill_ids: set[str] = set()
@@ -784,6 +849,10 @@ class ExecutionEventLedger:
         return tuple(self._reconciliation_events)
 
     @property
+    def risk_state_events(self) -> tuple[RiskStateEvent, ...]:
+        return tuple(self._risk_state_events)
+
+    @property
     def seen_fill_ids(self) -> frozenset[str]:
         return frozenset(self._seen_fill_ids)
 
@@ -794,14 +863,31 @@ class ExecutionEventLedger:
         with self._jsonl_path.open("a", encoding="utf-8") as fh:
             fh.write(line)
 
+    def _persist_batch(self, records: Sequence[tuple[str, Any]]) -> None:
+        if self._jsonl_path is None or not records:
+            return
+        payload = "".join(
+            canonical_json({"event_stream": stream, "payload": ev}) + "\n" for stream, ev in records
+        )
+        pre_size = self._jsonl_path.stat().st_size if self._jsonl_path.exists() else 0
+        try:
+            with self._jsonl_path.open("a", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+        except Exception:
+            if self._jsonl_path.exists():
+                with self._jsonl_path.open("r+b") as fh:
+                    fh.truncate(pre_size)
+            raise
+
     def append_intent(self, event: IntentEvent) -> None:
         if not isinstance(event, IntentEvent):
             raise ExecLabError("Expected IntentEvent")
         if event.intent_id in self._intents_by_id:
             raise ExecLabError(f"Duplicate intent_id in append-only ledger: {event.intent_id}")
+        self._persist("intent_events", event)
         self._intent_events.append(event)
         self._intents_by_id[event.intent_id] = event
-        self._persist("intent_events", event)
 
     def append_order(self, event: OrderEvent) -> None:
         if not isinstance(event, OrderEvent):
@@ -812,9 +898,9 @@ class ExecutionEventLedger:
                 f"Non-monotonic event_seq for {event.client_order_id}: "
                 f"{event.event_seq} <= {prev_seq}"
             )
+        self._persist("order_events", event)
         self._last_order_seq[event.client_order_id] = event.event_seq
         self._order_events.append(event)
-        self._persist("order_events", event)
 
     def append_fill(self, event: FillEvent) -> bool:
         """Append ``FillEvent`` idempotently (EXEC-03: returns False if ``fill_id`` already seen)."""
@@ -822,16 +908,49 @@ class ExecutionEventLedger:
             raise ExecLabError("Expected FillEvent")
         if event.fill_id in self._seen_fill_ids:
             return False
+        self._persist("fill_events", event)
         self._seen_fill_ids.add(event.fill_id)
         self._fill_events.append(event)
-        self._persist("fill_events", event)
+        return True
+
+    def append_fill_transaction(
+        self,
+        *,
+        order_events: Sequence[OrderEvent],
+        fill_event: FillEvent,
+    ) -> bool:
+        """Atomically persist order state transition(s) and ``FillEvent`` together (P0-01)."""
+        if not isinstance(fill_event, FillEvent):
+            raise ExecLabError("Expected FillEvent")
+        if fill_event.fill_id in self._seen_fill_ids:
+            return False
+        sim_seq = dict(self._last_order_seq)
+        for oe in order_events:
+            if not isinstance(oe, OrderEvent):
+                raise ExecLabError("Expected OrderEvent")
+            prev = sim_seq.get(oe.client_order_id, -1)
+            if oe.event_seq <= prev:
+                raise ExecLabError(
+                    f"Non-monotonic event_seq for {oe.client_order_id}: {oe.event_seq} <= {prev}"
+                )
+            sim_seq[oe.client_order_id] = oe.event_seq
+
+        batch: list[tuple[str, Any]] = [("order_events", oe) for oe in order_events]
+        batch.append(("fill_events", fill_event))
+        self._persist_batch(batch)
+
+        for oe in order_events:
+            self._last_order_seq[oe.client_order_id] = oe.event_seq
+            self._order_events.append(oe)
+        self._seen_fill_ids.add(fill_event.fill_id)
+        self._fill_events.append(fill_event)
         return True
 
     def append_markout(self, event: MarkoutEvent) -> None:
         if not isinstance(event, MarkoutEvent):
             raise ExecLabError("Expected MarkoutEvent")
-        self._markout_events.append(event)
         self._persist("markout_events", event)
+        self._markout_events.append(event)
 
     def append_funding(self, event: FundingEvent) -> bool:
         """Append ``FundingEvent`` idempotently by ``settlement_id``."""
@@ -839,16 +958,22 @@ class ExecutionEventLedger:
             raise ExecLabError("Expected FundingEvent")
         if event.settlement_id in self._seen_settlement_ids:
             return False
+        self._persist("funding_events", event)
         self._seen_settlement_ids.add(event.settlement_id)
         self._funding_events.append(event)
-        self._persist("funding_events", event)
         return True
 
     def append_reconciliation(self, event: ReconciliationEvent) -> None:
         if not isinstance(event, ReconciliationEvent):
             raise ExecLabError("Expected ReconciliationEvent")
-        self._reconciliation_events.append(event)
         self._persist("reconciliation_events", event)
+        self._reconciliation_events.append(event)
+
+    def append_risk_state(self, event: RiskStateEvent) -> None:
+        if not isinstance(event, RiskStateEvent):
+            raise ExecLabError("Expected RiskStateEvent")
+        self._persist("risk_state_events", event)
+        self._risk_state_events.append(event)
 
     def get_intent(self, intent_id: str) -> IntentEvent | None:
         return self._intents_by_id.get(intent_id)
@@ -857,17 +982,119 @@ class ExecutionEventLedger:
         return self._last_order_seq.get(client_order_id, -1) + 1
 
     def digest(self) -> str:
-        """Deterministic SHA-256 over all 6 append-only streams."""
-        return sha256_canonical(
-            {
-                "intent_events": self._intent_events,
-                "order_events": self._order_events,
-                "fill_events": self._fill_events,
-                "markout_events": self._markout_events,
-                "funding_events": self._funding_events,
-                "reconciliation_events": self._reconciliation_events,
-            }
+        """Deterministic SHA-256 over all append-only streams."""
+        payload: dict[str, Any] = {
+            "intent_events": self._intent_events,
+            "order_events": self._order_events,
+            "fill_events": self._fill_events,
+            "markout_events": self._markout_events,
+            "funding_events": self._funding_events,
+            "reconciliation_events": self._reconciliation_events,
+        }
+        if self._risk_state_events:
+            payload["risk_state_events"] = self._risk_state_events
+        return sha256_canonical(payload)
+
+    @exact_decimal
+    def reconstruct_accounting(
+        self,
+        initial_cash: Decimal,
+        *,
+        external_cashflows_total: Decimal | None = None,
+    ) -> LedgerAccountingSnapshot:
+        """Independently reconstruct cash, fees, funding, positions & order fills from immutable events."""
+        init_c = parse_decimal(initial_cash, name="initial_cash")
+        if external_cashflows_total is not None:
+            ext_total = parse_decimal(external_cashflows_total, name="external_cashflows_total")
+        else:
+            ext_total = sum(
+                (
+                    ev.amount
+                    for ev in self._risk_state_events
+                    if ev.event_kind == "EXTERNAL_CASHFLOW"
+                ),
+                ZERO,
+            )
+
+        signed_trade_cashflow = ZERO
+        total_fees = ZERO
+        total_funding = ZERO
+        positions: dict[str, Decimal] = {}
+        order_filled_qty: dict[str, Decimal] = {}
+        orphan_fills = 0
+
+        for fe in self._fill_events:
+            intent = self._intents_by_id.get(fe.intent_id)
+            if intent is None:
+                orphan_fills += 1
+                continue
+            signed_delta = Decimal(intent.side) * fe.fill_qty
+            positions[intent.symbol] = positions.get(intent.symbol, ZERO) + signed_delta
+            signed_trade_cashflow -= signed_delta * fe.fill_px
+            total_fees += fe.fee_usdt
+            order_filled_qty[fe.client_order_id] = (
+                order_filled_qty.get(fe.client_order_id, ZERO) + fe.fill_qty
+            )
+
+        for fun in self._funding_events:
+            total_funding += fun.observed_funding
+
+        reconstructed_cash = init_c + ext_total + signed_trade_cashflow - total_fees + total_funding
+        non_zero_positions = {sym: qty for sym, qty in sorted(positions.items()) if qty != ZERO}
+        return LedgerAccountingSnapshot(
+            initial_cash=init_c,
+            external_cashflows_total=ext_total,
+            reconstructed_cash=reconstructed_cash,
+            signed_trade_cashflow=signed_trade_cashflow,
+            total_fees_usdt=total_fees,
+            total_funding_usdt=total_funding,
+            positions=non_zero_positions,
+            order_filled_qty=order_filled_qty,
+            fill_count=len(self._fill_events),
+            funding_count=len(self._funding_events),
+            orphan_fill_count=orphan_fills,
         )
+
+    def verify_event_ordering(self) -> dict[str, Any]:
+        """Verify monotonic local processing & monotonic ns across order & fill streams (P1-02)."""
+        non_mono_local_mono = 0
+        non_mono_order_proc = 0
+        prev_mono: int | None = None
+        prev_proc: int | None = None
+        for oe in self._order_events:
+            if prev_mono is not None and oe.local_monotonic_ns <= prev_mono:
+                non_mono_local_mono += 1
+            prev_mono = oe.local_monotonic_ns
+            proc = oe.processing_ns if oe.processing_ns is not None else oe.local_utc_ns
+            if prev_proc is not None and proc < prev_proc:
+                non_mono_order_proc += 1
+            prev_proc = proc
+
+        non_mono_fill_proc = 0
+        out_of_order_exchange_fills = 0
+        prev_fill_proc: int | None = None
+        prev_fill_exch: int | None = None
+        for fe in self._fill_events:
+            f_proc = fe.processing_ns if fe.processing_ns is not None else fe.fill_ns
+            if prev_fill_proc is not None and f_proc < prev_fill_proc:
+                non_mono_fill_proc += 1
+            prev_fill_proc = f_proc
+            f_exch = fe.exchange_event_ns if fe.exchange_event_ns is not None else fe.fill_ns
+            if prev_fill_exch is not None and f_exch < prev_fill_exch:
+                out_of_order_exchange_fills += 1
+            prev_fill_exch = f_exch
+
+        return {
+            "order_event_count": len(self._order_events),
+            "fill_event_count": len(self._fill_events),
+            "non_monotonic_local_monotonic_ns": non_mono_local_mono,
+            "non_monotonic_order_processing_ns": non_mono_order_proc,
+            "non_monotonic_fill_processing_ns": non_mono_fill_proc,
+            "out_of_order_exchange_fills_observed": out_of_order_exchange_fills,
+            "local_processing_monotonic": (
+                non_mono_local_mono == 0 and non_mono_order_proc == 0 and non_mono_fill_proc == 0
+            ),
+        }
 
     def verify_lineage(self) -> LineageAuditReport:
         """Verify 100% lineage reconstruction across all 6 streams."""
@@ -940,7 +1167,7 @@ class ExecutionEventLedger:
                     record = json.loads(line)
                     stream = record["event_stream"]
                     payload = record["payload"]
-                    event_cls = _EVENT_CLASSES.get(stream)
+                    event_cls = _ALL_PERSISTED_EVENT_CLASSES.get(stream)
                     if event_cls is None:
                         raise ExecLabError(f"Unknown event_stream in JSONL: {stream!r}")
                     event = event_cls(**payload)
@@ -956,6 +1183,8 @@ class ExecutionEventLedger:
                         ledger.append_funding(event)
                     elif stream == "reconciliation_events":
                         ledger.append_reconciliation(event)
+                    elif stream == "risk_state_events":
+                        ledger.append_risk_state(event)
         ledger._jsonl_path = jsonl_path
         return ledger
 
@@ -978,7 +1207,7 @@ def export_execution_event_schema() -> dict[str, Any]:
         "schema": "r22.v21.exec_lab.execution_event_schema.v1",
         "encoding": {
             "numeric_precision": "exact_decimal_string (40-digit Decimal context, ROUND_HALF_EVEN)",
-            "timestamps": "int64 UTC epoch nanoseconds (event/order/fill/markout/funding/reconcile) + UTC epoch milliseconds (origin_ms, feature_asof_ms)",
+            "timestamps": "int64 UTC epoch nanoseconds distinguishing exchange_event_ns, receive_ns, and monotonic processing_ns + UTC epoch milliseconds (origin_ms, feature_asof_ms)",
             "storage_format": "append_only_jsonl_or_in_memory",
         },
         "lineage_chain": [
@@ -1011,4 +1240,11 @@ def export_execution_event_schema() -> dict[str, Any]:
             "execution_lift_usdt": "PnL_observed - PnL_shadow on identical pair_id (single-counted)",
         },
         "tables": tables,
+        "auxiliary_durability_streams": {
+            "risk_state_events": {
+                "event_class": RiskStateEvent.__name__,
+                "field_count": len(fields(RiskStateEvent)),
+                "fields": [{"name": f.name, "type": str(f.type)} for f in fields(RiskStateEvent)],
+            }
+        },
     }

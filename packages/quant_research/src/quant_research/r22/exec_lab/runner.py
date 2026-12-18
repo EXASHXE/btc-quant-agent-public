@@ -57,6 +57,7 @@ SOURCE_FILES_REL: tuple[str, ...] = (
     "packages/quant_research/src/quant_research/r22/exec_lab/adapters.py",
     "packages/quant_research/src/quant_research/r22/exec_lab/runner.py",
     "packages/quant_research/tests/test_r22_v21_exec_lab.py",
+    "packages/quant_research/tests/test_r22_v21_exec_lab_safety_fixes.py",
 )
 
 DELIVERABLE_FILENAMES: tuple[str, ...] = (
@@ -111,6 +112,7 @@ def _fmt_dec(val: str | Decimal | None, places: int = 2) -> str:
 
 def _render_summary_markdown(
     *,
+    package_id: str = PACKAGE_ID,
     git_commit: str,
     git_parent: str,
     fault_matrix: dict[str, Any],
@@ -119,7 +121,7 @@ def _render_summary_markdown(
     reconciliation_report: dict[str, Any],
 ) -> str:
     lines: list[str] = [
-        f"# {PACKAGE_ID} — Offline Dual-Sink Execution & Shadow Telemetry Lab (Astra Spec 3.1–3.6)",
+        f"# {package_id} — Offline Dual-Sink Execution & Shadow Telemetry Lab (Astra Spec 3.1–3.6)",
         "",
         (
             "**Strictly Offline (`TRADE_MODE=DISABLED`) · Zero credentials · Zero Layer 2 reads · "
@@ -333,6 +335,7 @@ def run_exec_lab_suite(
     git_commit: str | None = None,
     git_parent: str | None = None,
     repo_root: Path = REPO_ROOT,
+    package_id: str = PACKAGE_ID,
 ) -> dict[str, Any]:
     """Execute the full offline V2.1 Execution Lab suite and write all 8 sealed artifacts."""
     if resolve_trade_mode() != TradeMode.DISABLED:
@@ -366,21 +369,20 @@ def run_exec_lab_suite(
         demo_source = "synthetic_deterministic_fallback"
 
     lab = DualSinkExecutionLab(run_id="v21_exec_lab_paired_demo")
-    boot_ns = (episodes[0].signal.origin_ms - 60_000) * NS_PER_MS
+    boot_ns = (min(ep.signal.origin_ms for ep in episodes) - 60_000) * NS_PER_MS
     lab.bootstrap(checkpoint_ns=boot_ns)
     lab.reconcile_both(checkpoint_ns=boot_ns + 1_000_000, label="post_bootstrap")
 
     mid_idx = len(episodes) // 2
-    for idx, ep in enumerate(episodes):
-        lab.execute_paired_episode(ep)
-        if idx == mid_idx:
-            lab.reconcile_both(
-                checkpoint_ns=ep.resolution_ms * NS_PER_MS + 10_000_000,
-                label="mid_run_checkpoint",
-            )
-
+    mid_cp_ns = episodes[mid_idx].resolution_ms * NS_PER_MS + 10_000_000
     final_ns = max(ep.resolution_ms for ep in episodes) * NS_PER_MS + 60_000_000
-    lab.reconcile_both(checkpoint_ns=final_ns, label="final_end_of_run")
+    lab.execute_paired_episodes(
+        episodes,
+        checkpoints=(
+            (mid_cp_ns, "mid_run_checkpoint"),
+            (final_ns, "final_end_of_run"),
+        ),
+    )
     paired_report = lab.summarize_report()
     paired_report["demo_input_source"] = demo_source
 
@@ -409,6 +411,7 @@ def run_exec_lab_suite(
 
     # 7. SUMMARY.md
     summary_md = _render_summary_markdown(
+        package_id=package_id,
         git_commit=commit_sha,
         git_parent=parent_sha,
         fault_matrix=fault_matrix,
@@ -438,7 +441,7 @@ def run_exec_lab_suite(
 
     manifest = {
         "schema": "r22.v21.exec_lab.manifest.v1",
-        "package": PACKAGE_ID,
+        "package": package_id,
         "git_commit": commit_sha,
         "git_parent": parent_sha,
         "trade_mode": TradeMode.DISABLED.value,
@@ -474,6 +477,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--per-symbol-limit", type=int, default=15)
     parser.add_argument("--git-commit", type=str, default=None)
     parser.add_argument("--git-parent", type=str, default=None)
+    parser.add_argument("--package-id", type=str, default=PACKAGE_ID)
     args = parser.parse_args(argv)
 
     result = run_exec_lab_suite(
@@ -483,6 +487,7 @@ def main(argv: list[str] | None = None) -> int:
         per_symbol_limit=args.per_symbol_limit,
         git_commit=args.git_commit,
         git_parent=args.git_parent,
+        package_id=args.package_id,
     )
     print(json.dumps(canonical_jsonable(result), indent=2, sort_keys=True))
     return (

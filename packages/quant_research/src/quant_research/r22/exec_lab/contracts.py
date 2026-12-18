@@ -341,6 +341,14 @@ class ReconciliationAction(str, Enum):
     RESUME_READY = "RESUME_READY"
 
 
+class RiskLockKind(str, Enum):
+    """Persisted risk restriction locks decoupled from account reconciliation status."""
+
+    DAILY_LOSS_LIMIT = "DAILY_LOSS_LIMIT"
+    SUSTAINED_MTM_CAP_BREACH = "SUSTAINED_MTM_CAP_BREACH"
+    MANUAL_REDUCE_ONLY = "MANUAL_REDUCE_ONLY"
+
+
 # ---------------------------------------------------------------------------
 # TRADE_MODE & DataDomain Fail-Closed Guards (Spec 3.1, EXEC-10)
 # ---------------------------------------------------------------------------
@@ -686,6 +694,21 @@ class ObservedOrderSnapshot:
     reduce_only: bool
     intent_kind: IntentKind
     exchange_event_ns: int
+    order_type: OrderType | None = None
+    stop_px: Decimal | None = None
+
+    def __post_init__(self) -> None:
+        if not self.client_order_id or not self.symbol:
+            raise ExecLabError("ObservedOrderSnapshot client_order_id and symbol must be non-empty")
+        if self.side not in (-1, 1):
+            raise ExecLabError(f"ObservedOrderSnapshot side must be +/-1, got {self.side!r}")
+        validate_utc_ns(self.exchange_event_ns, name="exchange_event_ns")
+        for attr in ("original_qty", "cumulative_filled_qty", "remaining_qty"):
+            object.__setattr__(self, attr, parse_decimal(getattr(self, attr), name=attr))
+        if self.order_px is not None:
+            object.__setattr__(self, "order_px", parse_decimal(self.order_px, name="order_px"))
+        if self.stop_px is not None:
+            object.__setattr__(self, "stop_px", parse_decimal(self.stop_px, name="stop_px"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -712,6 +735,15 @@ class ObservedFillRecord:
     ask_depth: Decimal | None = None
     reference_px: Decimal | None = None
     shadow_fill_px: Decimal | None = None
+    exchange_event_ns: int | None = None
+    receive_ns: int | None = None
+
+    def __post_init__(self) -> None:
+        validate_utc_ns(self.fill_ns, name="fill_ns")
+        if self.exchange_event_ns is not None:
+            validate_utc_ns(self.exchange_event_ns, name="exchange_event_ns")
+        if self.receive_ns is not None:
+            validate_utc_ns(self.receive_ns, name="receive_ns")
 
 
 @dataclass(frozen=True, slots=True)

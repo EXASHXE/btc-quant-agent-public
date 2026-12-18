@@ -784,6 +784,8 @@ def evaluate_order_sizing(
     mark_px: Decimal | None = None,
     filter_spec: EffectiveFilterSpec | None = None,
     constraints: SizingConstraints | None = None,
+    target_qty: Decimal | None = None,
+    order_px: Decimal | None = None,
 ) -> SizingEvaluation:
     """Evaluate exact Decimal ``ROUND_FLOOR`` order sizing in strict Spec 3.5 reject order.
 
@@ -797,7 +799,11 @@ def evaluate_order_sizing(
       7. ``MARGIN_REJECT``
       8. ``LOT_DISTORTION_REJECT`` (strict ``Distortion > 0.25``; ``== 0.25`` PASSES)
 
-    Never rounds up to the minimum legal ticket and never shrinks ``B_granted`` to mask distortion.
+    Enforces P1-01 risk grant & quantity bounds:
+      - Rejects ``granted_risk_usdt > requested_risk_usdt`` and non-positive budgets fail-closed.
+      - Caps executed quantity by the tightest of original intent ``target_qty``,
+        ``requested_risk_usdt``, ``granted_risk_usdt``, and remaining risk/leverage/margin capacity.
+      - Never rounds up to the minimum legal ticket and never lets precision adjustment breach risk.
     """
     cfg = constraints or SizingConstraints()
     nav_d = parse_decimal(nav, name="nav")
@@ -809,6 +815,8 @@ def evaluate_order_sizing(
         else parse_decimal(granted_risk_usdt, name="granted_risk_usdt")
     )
     mark_d = None if mark_px is None else parse_decimal(mark_px, name="mark_px")
+    target_qty_d = None if target_qty is None else parse_decimal(target_qty, name="target_qty")
+    order_px_d = None if order_px is None else parse_decimal(order_px, name="order_px")
 
     def _reject(
         code: RejectCode,
@@ -901,11 +909,28 @@ def evaluate_order_sizing(
             q_stop=q_stop,
         )
 
-    unit_risk = abs(entry_px - q_stop)
+    risk_entry_px = entry_px
+    if order_px_d is not None:
+        if order_px_d <= ZERO or (order_px_d - q_stop) * side <= ZERO:
+            return _reject(
+                RejectCode.INVALID_STOP,
+                f"Invalid order_px={order_px_d} relative to stop {q_stop} for side={side}",
+                q_stop=q_stop,
+            )
+        risk_entry_px = max(entry_px, order_px_d) if side == 1 else min(entry_px, order_px_d)
+
+    unit_risk = abs(risk_entry_px - q_stop)
     if unit_risk <= ZERO:
         return _reject(RejectCode.INVALID_STOP, "Unit risk is non-positive", q_stop=q_stop)
 
-    # Zero or negative granted budget fails closed as RISK_BREACH before division
+    # P1-01: Reject illegal/non-positive risk grants fail-closed before sizing
+    if req_risk <= ZERO:
+        return _reject(
+            RejectCode.RISK_BREACH,
+            f"Non-positive requested risk budget B_requested={req_risk}",
+            q_stop=q_stop,
+            unit=unit_risk,
+        )
     if grant_risk <= ZERO:
         return _reject(
             RejectCode.RISK_BREACH,
@@ -913,9 +938,33 @@ def evaluate_order_sizing(
             q_stop=q_stop,
             unit=unit_risk,
         )
+    if grant_risk > req_risk:
+        return _reject(
+            RejectCode.RISK_BREACH,
+            f"Illegal risk grant: granted_risk_usdt={grant_risk} > requested_risk_usdt={req_risk}",
+            q_stop=q_stop,
+            unit=unit_risk,
+        )
 
     # 3. BELOW_MIN_QTY (exact ROUND_FLOOR onto intersected offset grid; NEVER round up)
-    raw_qty = grant_risk / unit_risk
+    if target_qty_d is not None and target_qty_d <= ZERO:
+        return _reject(
+            RejectCode.BELOW_MIN_QTY,
+            f"Non-positive original intent target_qty={target_qty_d}",
+            q_stop=q_stop,
+            unit=unit_risk,
+            raw_q=ZERO,
+            rnd_q=ZERO,
+        )
+
+    authorized_risk = min(req_risk, grant_risk)
+    if target_qty_d is not None and target_qty_d * unit_risk < authorized_risk:
+        raw_qty = target_qty_d
+        effective_risk_budget = target_qty_d * unit_risk
+    else:
+        raw_qty = authorized_risk / unit_risk
+        effective_risk_budget = authorized_risk
+
     rounded_qty = floor_qty_to_grid(raw_qty, grid)
     if rounded_qty < grid.min_qty or rounded_qty <= ZERO:
         return _reject(
@@ -926,6 +975,20 @@ def evaluate_order_sizing(
             unit=unit_risk,
             raw_q=raw_qty,
             rnd_q=ZERO,
+        )
+    if (
+        rounded_qty > raw_qty
+        or (target_qty_d is not None and rounded_qty > target_qty_d)
+        or not grid.contains(rounded_qty)
+    ):
+        return _reject(
+            RejectCode.RISK_BREACH,
+            f"Precision-adjusted qty={rounded_qty} breaches upper bound raw_qty={raw_qty} "
+            f"or grid={grid}",
+            q_stop=q_stop,
+            unit=unit_risk,
+            raw_q=raw_qty,
+            rnd_q=rounded_qty,
         )
 
     # 4. BELOW_MIN_NOTIONAL
@@ -941,16 +1004,17 @@ def evaluate_order_sizing(
             exp_not=expected_notional,
         )
 
-    # 5. RISK_BREACH
+    # 5. RISK_BREACH (actual_risk must stay <= granted, requested, effective & remaining caps)
     actual_risk = rounded_qty * unit_risk
     projected_combined_risk = cfg.held_gross_risk_usdt + cfg.pending_gross_risk_usdt + actual_risk
     combined_cap_usdt = nav_d * cfg.combined_ab_gross_cap_fraction
     projected_a_risk = cfg.held_sleeve_a_risk_usdt + cfg.pending_sleeve_a_risk_usdt + actual_risk
     sleeve_a_cap_usdt = nav_d * cfg.sleeve_a_gross_cap_fraction
-    if actual_risk > grant_risk:
+    if actual_risk > grant_risk or actual_risk > req_risk or actual_risk > effective_risk_budget:
         return _reject(
             RejectCode.RISK_BREACH,
-            f"actual_risk={actual_risk} exceeds B_granted={grant_risk}",
+            f"actual_risk={actual_risk} exceeds authorized budget "
+            f"(granted={grant_risk}, requested={req_risk}, effective={effective_risk_budget})",
             q_stop=q_stop,
             unit=unit_risk,
             raw_q=raw_qty,
@@ -1004,7 +1068,7 @@ def evaluate_order_sizing(
     fee_rate = cfg.entry_fee_bps / BPS_SCALE
     margin_required = (
         order_mark_notional * cfg.initial_margin_rate
-        + rounded_qty * abs(entry_px - effective_mark)
+        + rounded_qty * abs(risk_entry_px - effective_mark)
         + order_mark_notional * fee_rate
     )
     available_margin = nav_d - cfg.held_margin_used_usdt - cfg.pending_margin_reserved_usdt
@@ -1022,9 +1086,10 @@ def evaluate_order_sizing(
             margin_req=margin_required,
         )
 
-    # 8. LOT_DISTORTION_REJECT: Distortion = 1 - (q_order * U) / B_granted > 0.25
-    # Exact 0.25 PASSES; 0.2501 REJECTS. Original B_granted denominator is NEVER shrunk.
-    lot_distortion = ONE - (rounded_qty * unit_risk) / grant_risk
+    # 8. LOT_DISTORTION_REJECT: Distortion = 1 - (q_order * U) / B_effective > 0.25
+    # Exact 0.25 PASSES; 0.2501 REJECTS. Original B_granted denominator is NEVER shrunk
+    # unless strictly capped by an explicit tighter original intent target_qty.
+    lot_distortion = ONE - actual_risk / effective_risk_budget
     if lot_distortion > cfg.max_lot_distortion:
         return _reject(
             RejectCode.LOT_DISTORTION_REJECT,
