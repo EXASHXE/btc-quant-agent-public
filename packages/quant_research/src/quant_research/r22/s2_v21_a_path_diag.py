@@ -1131,13 +1131,27 @@ def _compute_path_diagnostic_row(
             mae_r = float(g0)
             mae_ms = run.bars[-1].close_ms
 
-    giveback_r = float(mfe_r - net_r)
-    giveback_ratio = float(giveback_r / mfe_r) if mfe_r > 0.0 else None
-
-    # Post-exit continuation strictly on completed 5m mark_close relative to mark_close at exit grid
+    # Post-exit continuation & pure mark price-path giveback strictly on completed 5m mark_close
     t_exit_grid = ((ep.resolution_ms + MS_5M - 1) // MS_5M) * MS_5M
     k_exit_bar = tape.bar_index_for_open(t_exit_grid - MS_5M)
     exit_mark = float(tape.m_close[k_exit_bar]) if tape.mark_valid[k_exit_bar] else float("nan")
+
+    # Pure price-path giveback MFE - g(t_exit) separated from net giveback MFE - net_r.
+    # Strictly NO net fallback when exit mark is missing (returns None).
+    exit_price_r = (
+        float(side * q_e * (exit_mark - p_e) / b_f)
+        if (np.isfinite(exit_mark) and np.isfinite(p_e))
+        else float("nan")
+    )
+    price_giveback_r: float | None = (
+        float(mfe_r - exit_price_r) if np.isfinite(exit_price_r) else None
+    )
+    net_giveback_r = float(mfe_r - net_r)
+    giveback_r: float | None = price_giveback_r
+    giveback_ratio = (
+        float(price_giveback_r / mfe_r) if (price_giveback_r is not None and mfe_r > 0.0) else None
+    )
+    net_giveback_ratio = float(net_giveback_r / mfe_r) if mfe_r > 0.0 else None
 
     def _mark_at_close(t_close_ms: int) -> float | None:
         if t_close_ms >= DEV_CUTOFF_MS or t_close_ms > tape.last_close_ms:
@@ -1147,9 +1161,14 @@ def _compute_path_diagnostic_row(
             return None
         return float(tape.m_close[k_t])
 
+    # Constrain post-exit diagnostic horizons strictly to t_exit_grid + h <= cap_ms (zero over-cap)
     post_vals: dict[str, float | None] = {}
     for h_post in (4, 8, 12, 24):
-        m_t = _mark_at_close(t_exit_grid + h_post * MS_1H)
+        target_ms = t_exit_grid + h_post * MS_1H
+        if target_ms > cap_ms:
+            post_vals[f"post_exit_{h_post}h_r"] = None
+            continue
+        m_t = _mark_at_close(target_ms)
         post_vals[f"post_exit_{h_post}h_r"] = (
             float(side * q_e * (m_t - exit_mark) / b_f)
             if (m_t is not None and np.isfinite(exit_mark))
@@ -1202,8 +1221,11 @@ def _compute_path_diagnostic_row(
         "mae_r": mae_r,
         "mfe_ms": mfe_ms,
         "mae_ms": mae_ms,
+        "price_giveback_r": price_giveback_r,
+        "net_giveback_r": net_giveback_r,
         "giveback_r": giveback_r,
         "giveback_ratio": giveback_ratio,
+        "net_giveback_ratio": net_giveback_ratio,
         **post_vals,
         "post_exit_to_cap_r": post_to_cap,
         "post_exit_mfe_r": post_mfe,
@@ -1735,7 +1757,21 @@ def summarize_path_diagnostics(
                 "mean_mfe_r": float(sub["mfe_r"].mean()),
                 "median_mfe_r": float(sub["mfe_r"].median()),
                 "mean_mae_r": float(sub["mae_r"].mean()),
-                "mean_giveback_r": float(sub["giveback_r"].mean()),
+                "mean_giveback_r": (
+                    float(sub["giveback_r"].dropna().mean())
+                    if sub["giveback_r"].notna().any()
+                    else None
+                ),
+                "mean_price_giveback_r": (
+                    float(sub["price_giveback_r"].dropna().mean())
+                    if "price_giveback_r" in sub.columns and sub["price_giveback_r"].notna().any()
+                    else None
+                ),
+                "mean_net_giveback_r": (
+                    float(sub["net_giveback_r"].mean())
+                    if "net_giveback_r" in sub.columns
+                    else float((sub["mfe_r"] - sub["net_r"]).mean())
+                ),
                 "mfe_capture_gross_ratio": (
                     float(sub["gross_r"].sum() / sub["mfe_r"].sum())
                     if sub["mfe_r"].sum() > 0
@@ -1752,11 +1788,15 @@ def summarize_path_diagnostics(
                 else None,
                 "pct_positive_mfe": float(len(pos_mfe) / len(sub)) if len(sub) else None,
                 "winner_mean_mfe_r": float(winners["mfe_r"].mean()) if len(winners) else None,
-                "winner_mean_giveback_r": float(winners["giveback_r"].mean())
-                if len(winners)
-                else None,
+                "winner_mean_giveback_r": (
+                    float(winners["giveback_r"].dropna().mean())
+                    if len(winners) and winners["giveback_r"].notna().any()
+                    else None
+                ),
                 "winner_median_giveback_ratio": (
-                    float(winners["giveback_ratio"].dropna().median()) if len(winners) else None
+                    float(winners["giveback_ratio"].dropna().median())
+                    if len(winners) and winners["giveback_ratio"].notna().any()
+                    else None
                 ),
                 "loser_mean_mfe_r": float(losers["mfe_r"].mean()) if len(losers) else None,
                 "hard_stop_before_cap_count": int(sub["hard_stop_before_cap"].sum()),
@@ -1783,7 +1823,21 @@ def summarize_path_diagnostics(
             "sum_net_r": float(grp["net_r"].sum()),
             "mean_mfe_r": float(grp["mfe_r"].mean()),
             "mean_mae_r": float(grp["mae_r"].mean()),
-            "mean_giveback_r": float(grp["giveback_r"].mean()),
+            "mean_giveback_r": (
+                float(grp["giveback_r"].dropna().mean())
+                if grp["giveback_r"].notna().any()
+                else None
+            ),
+            "mean_price_giveback_r": (
+                float(grp["price_giveback_r"].dropna().mean())
+                if "price_giveback_r" in grp.columns and grp["price_giveback_r"].notna().any()
+                else None
+            ),
+            "mean_net_giveback_r": (
+                float(grp["net_giveback_r"].mean())
+                if "net_giveback_r" in grp.columns
+                else float((grp["mfe_r"] - grp["net_r"]).mean())
+            ),
             "median_giveback_ratio": float(gb.median()) if len(gb) else None,
             "post_exit_4h_mean_r": (
                 float(grp["post_exit_4h_r"].dropna().mean())
@@ -1892,7 +1946,7 @@ def summarize_path_diagnostics(
         ],
         "verdict": (
             "MATERIAL_ML2_HEADROOM"
-            if adv_f_s["mean_giveback_r"] >= 0.40
+            if (adv_f_s["mean_giveback_r"] is not None and adv_f_s["mean_giveback_r"] >= 0.40)
             else "LIMITED_ML2_HEADROOM"
         ),
     }
