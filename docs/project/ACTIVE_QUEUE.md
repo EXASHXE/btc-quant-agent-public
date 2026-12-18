@@ -10,10 +10,10 @@
 |---|---|---|
 | Closed V1.5 + 72H + V2.0 Wave 1 (`25e8a76`, `0bc03dc`, `123934f`) | `PORT-BASE @ 0bc03dc` `ACCEPT_WITH_ADVISORIES` (Neon QA; `KILL_P1` 0/4; fix `P1-PORT-01` 12.5% -> 10% cap); `B-PATH @ 123934f` engine `HOLD` (`P0-BPATH-01`), `SKIP_V20_B_L3` upheld 0/50, `F1-F3` cache `ACCEPT_WITH_ADVISORIES` | Preserve negative results (`P1`, legacy `B1-B4`); supersede legacy V2.0 `FE-ABLATION` / `mean(w)=1.0 META` with ratified V2.1 plan. `CASH` remains incumbent. |
 | **Design · `DESIGN-R22-V21-ASTRA`** | `DESIGN_READY` (Astra Local, offline only) | Formal A/ML-2, B-engine/redesign and Execution Lab contracts delivered. |
-| **`PKG-V21-A-WAVE1` · A-PORT / PATH-DIAG / ML-1** | `WORKER_DELIVERED` (`d763011`, 8/8 artifacts matched); independent QA deferred. | Worker retained Batch-Weight, rejected standalone DD-Throttle and ML-1, and delivered path data. Review exact head before accepting a portfolio or claiming ML-2 value. |
-| **`PKG-V21-B-WAVE1` · B-ENGINE-FIX / B-REDESIGN** | `WORKER_DELIVERED` (`8477ee8`, 4/4 artifacts matched); independent QA deferred. | Funding/stop/peer-gate repair candidate delivered. Redesigned B1/B2 failed the screen; worker recorded `SKIP_V21_B_L3`. No shared A+B replay or promotion. |
-| **`PKG-V21-A-WAVE2` · ML-2 / Maker micro-sim / STRESS-S3** | `BLOCKED` (T3 quota failure; no verified delivery) | Await a verified successful rerun. Keep the offline design distinct from accepted stress evidence. |
-| **`PKG-V21-EXEC-LAB` · Offline execution/Shadow telemetry** | `BLOCKED` (T3 quota failure; no verified delivery) | Await a verified successful rerun. No live activation or forward telemetry verified. |
+| **`PKG-V21-A-WAVE1` · A-PORT / PATH-DIAG / ML-1** | Astra `ACCEPT_WITH_ADVISORIES` (`d763011`); 10% combined cap resolved; Batch-Weight retained, standalone DD-Throttle and ML-1 rejected. | Keep conclusions scoped to tested risk configurations; correct giveback and post-exit diagnostics before reuse. |
+| **`PKG-V21-B-WAVE1` · B-ENGINE-FIX / B-REDESIGN** | Astra `P0_RESOLVED / PARTIAL_HOLD` (`8477ee8`); B1/B2 negative screen accepted; `SKIP_V21_B_L3`. | General engine remains on hold for pair capacity, cross-day partial-close NAV, and settlement tail. No shared A+B replay or promotion. |
+| **`PKG-V21-A-WAVE2` · ML-2 / Maker micro-sim / STRESS-S3** | `VERIFIED_CORROBORATED_SAME_FAMILY` (`80827d2`, 4/4 sealed outputs); opposite-family QA in progress. | Both ML-2 models failed. Maker simulation and 16-path results are candidates for independent review, not Shadow authorization. |
+| **`PKG-V21-EXEC-LAB` · Offline execution/Shadow telemetry** | `VERIFIED_CORROBORATED_SAME_FAMILY` (`87fc699`, 7/7 sealed outputs); opposite-family QA in progress. | Verify deterministic safety and reconciliation on the exact head; no real execution, live activation, or forward telemetry. |
 
 ## Infrastructure 2.0 (Gate G0 -> Android Terminal Cutover)
 
