@@ -12,8 +12,10 @@
 | **Design · `DESIGN-R22-V21-ASTRA`** | `DESIGN_READY` (Astra Local, offline only) | Formal A/ML-2, B-engine/redesign and Execution Lab contracts delivered. |
 | **`PKG-V21-A-WAVE1` · A-PORT / PATH-DIAG / ML-1** | Astra `ACCEPT_WITH_ADVISORIES` (`d763011`); 10% combined cap resolved; Batch-Weight retained, standalone DD-Throttle and ML-1 rejected. | Keep conclusions scoped to tested risk configurations; correct giveback and post-exit diagnostics before reuse. |
 | **`PKG-V21-B-WAVE1` · B-ENGINE-FIX / B-REDESIGN** | Astra `P0_RESOLVED / PARTIAL_HOLD` (`8477ee8`); B1/B2 negative screen accepted; `SKIP_V21_B_L3`. | General engine remains on hold for pair capacity, cross-day partial-close NAV, and settlement tail. No shared A+B replay or promotion. |
-| **`PKG-V21-A-WAVE2` · ML-2 / Maker micro-sim / STRESS-S3** | `VERIFIED_CORROBORATED_SAME_FAMILY` (`80827d2`, 4/4 sealed outputs); opposite-family QA in progress. | Both ML-2 models failed. Maker simulation and 16-path results are candidates for independent review, not Shadow authorization. |
-| **`PKG-V21-EXEC-LAB` · Offline execution/Shadow telemetry** | `VERIFIED_CORROBORATED_SAME_FAMILY` (`87fc699`, 7/7 sealed outputs); opposite-family QA in progress. | Verify deterministic safety and reconciliation on the exact head; no real execution, live activation, or forward telemetry. |
+| **`PKG-V21-A-WAVE2` · ML-2 / Maker micro-sim / STRESS-S3** | `PARTIAL_QA_EVIDENCE` (`80827d2`): ML-2 rejection independently reproduced; review interrupted on quota. | Check same-bar Maker fill eligibility and stress interpretation before any Shadow readiness claim. |
+| **`PKG-V21-EXEC-LAB` · Offline execution/Shadow telemetry** | Interim `HOLD` (`87fc699`); opposite-family review interrupted on quota. | Preserve three safety findings: disconnected submit, undersized protection reconciliation, and non-sticky daily-loss halt. No live activation or forward telemetry. |
+| **`V21-W1-QA-FIX`** | Local candidates `20e8a40` (A diagnostics) and `2f4b89b` (B engine); complete sealed bundle and exact-head QA not verified. | Check the repair evidence; do not infer strategy qualification, DD-Throttle acceptance or a lifted B engine hold. |
+| **LLM-prior sizing pilot** | `PILOT_COMPLETED_LOCAL` per local report; simplified DEV replay only. | Verify blinding and frozen selection; exact shared-margin replay and independent QA are still open. No hard trade pruning or strategy promotion. |
 
 ## Infrastructure 2.0 (Gate G0 -> Android Terminal Cutover)
 
