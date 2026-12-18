@@ -38,7 +38,7 @@
   - `feat/r22-v20-base @ 25e8a76` (clean V1.5 + 72H replay, `PURGE_72H_MS = 74h10m`, 95/95 tests).
   - `t3/sleeve-a-wave2-convergence-2 @ 80827d2` (parent `d763011`: shared-margin `s2_v21_a_port.py`, dual-path `path_5m/checkpoints`, `s2_v21_a_exec_micro.py`, `s2_v21_a_stress.py`; 70/70 tests reproduced).
   - `PKG-R22-V20-B-PATH-20261217/feature_cache/` (4H/1D `F1-F3` cache, `ACCEPT_WITH_ADVISORIES`).
-  - `fix/v21-exec-lab-safety-20261218 @ 6a58c34` (pure-stdlib 4-module `exec_lab/` safety-fix candidate over `87fc699`; pending Astra QA).
+  - `fix/v21-exec-lab-safety-20261218 @ 6a58c34` (pure-stdlib 4-module `exec_lab/` safety-fix candidate over `87fc699`; **`KEEP_HOLD`** per `QA-R22-V21-A1-ASTRA`: `P1-01` & stdlib boundary PASS, 5 residual behavioral blocks -> R2 fix).
   - `PILOT-R22-V21-A-AI-FILTER-20261218/` (blinding generator, 5-model raw verdicts, `frozen_distill_models_v1.json`, OOF architecture benchmark, 24-file `distill_archive_manifest.json`).
 
 ### 2.3 Confirmed Negative Results & Permanently Closed Identities
@@ -59,7 +59,7 @@
 
 | ID / Area | Severity / Status | Exact Scope & Required Action |
 |---|---|---|
-| `P0-EXEC-01..04`, `P1-EXEC-01..02` (`EXEC-LAB`) | **`HOLD` on `87fc699` · Fix `6a58c34` `WORKER_DELIVERED`** | Out-of-order fill atomicity (`P0-01`), per-field/qty protective reconciliation (`P0-02`), non-sticky daily-loss halt (`P0-03`), disconnected submit (`P0-04`), grant exceeding intent (`P1-01`), 31h05m demo time inversion (`P1-02`). Candidate `6a58c34` requires `Astra Local` opposite-family QA. |
+| `P0-EXEC-01..04`, `P1-EXEC-02` (`EXEC-LAB`) | **`KEEP_HOLD` on `6a58c34` (`QA-R22-V21-A1-ASTRA`)** | `P1-EXEC-01` **PASS**; 37/37 tests & stdlib boundary PASS, but independent probes reproduced 5 residual blocks: torn-journal crash (`P0-01`), wrong-stop replacement & stop race (`P0-02`), duplicate-midnight NAV rebase (`P0-03`), restart epoch-reuse submission (`P0-04`), and `process_time < receive_time` (`P1-02`). Blocks `PKG-R22-AC-ENGINE` & `Gate J1` (`INFRA-2`). |
 | `P1-MICRO-01` (Maker timing) | `OPEN (Line C)` | Same-bar pricing/fill in `s2_v21_a_exec_micro.py`; requires causal `>= k0+1` simulation & realistic fill/fallback economics. |
 | `P1-STRESS-01`, `P2-STRESS-02/03` | `OPEN (Line C)` | 16-path stress lacked simultaneous multi-factor paths (`HIGH_THEN_LOW`, `FUNDING_FIRST`, combined latency+cost+slip), had same-implementation parity calls on delay/slip, and used per-year max DD for LBYO. |
 | Daily-loss / portfolio coupling gap | `OPEN (Line C)` | `EXEC-LAB` enforces `3.5%` UTC daily-loss halt, but `MOD_175+BATCH+SOL_SUB` replay had `12` end-of-day drops `>= 3.5%` (worst `-8.30%`, first `2023-04-30`) unsimulated under the halt rule. |
@@ -72,8 +72,9 @@ All paths are relative to the local private evidence root (`evidence/`). Superse
 
 | Package / Receipt ID | Git Commit (Parent) | Verified Status | Evidence Directory (`evidence/...`) |
 |---|---|---|---|
+| **Astra A1 EXEC-LAB QA Receipt** | `6a58c34` (`87fc699`) | **`KEEP_HOLD`** (`P1-01` PASS; 5 residual blocks; `9/9` `SHA256SUMS`) | `QA-R22-V21-A1-ASTRA-20261218/` (`QA-R22-V21-A1-ASTRA.md`, `probe.py`, `new.json`) |
 | **Astra V2.1 Design & W1/W2 QA Receipts** | Covers `123934f`, `d763011`, `8477ee8`, `80827d2`, `87fc699` | `INDEPENDENT_QA_COMPLETED` (`4/4` `SHA256SUMS`) | `QA-R22-V21-ASTRA-20261218/` (`ARCH-QA`, `DESIGN`, `QA-WAVE1`, `QA-WAVE2`) |
-| **`PKG-V21-EXEC-LAB-SAFETY-FIX`** | `6a58c34` (`87fc699`) | `WORKER_DELIVERED` (`7/7` manifest, pending Astra QA) | `PKG-V21-EXEC-LAB-SAFETY-FIX-20261218/` |
+| **`PKG-V21-EXEC-LAB-SAFETY-FIX`** | `6a58c34` (`87fc699`) | **`KEEP_HOLD`** (`7/7` manifest; audited by `QA-R22-V21-A1-ASTRA`) | `PKG-V21-EXEC-LAB-SAFETY-FIX-20261218/` |
 | **`PILOT-R22-V21-A-AI-FILTER`** | Offline scripts + data | `PILOT_COMPLETED_LOCAL` (`24/24` manifest + 3-family/OOF JSONs) | `PILOT-R22-V21-A-AI-FILTER-20261218/` |
 | **`PKG-R22-V21-A-WAVE2`** | `80827d2` (`d763011`) | `ACCEPT_WITH_ADVISORIES` (`KILL_ML2`, `HOLD_EXEC_MICRO`, `ACCEPT_TESTED_MATRIX`, `4/4` manifest) | `PKG-R22-V21-A-WAVE2-20261218/` |
 | **`PKG-R22-V21-EXEC-LAB`** | `87fc699` (`d763011`) | `HOLD` (`P0-EXEC-01..04`, `P1-EXEC-01..02`, `7/7` manifest) | `PKG-R22-V21-EXEC-LAB-20261218/` |
