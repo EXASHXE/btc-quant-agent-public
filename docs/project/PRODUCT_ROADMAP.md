@@ -1,6 +1,6 @@
 # QUANT — Product Roadmap V2.2
 
-**Effective · 2026-12-17 (UTC+08).** Product baseline and priorities under Gate G0 ([INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md)) and Strategy Research 2.2 ([STRATEGY_RESEARCH_2_2_BLUEPRINT](STRATEGY_RESEARCH_2_2_BLUEPRINT.md)). Does not authorize live trading, deployment, or Holdout access; live work status lives in [ACTIVE_QUEUE](ACTIVE_QUEUE.md).
+**Effective · 2026-12-18 (UTC+08).** Product baseline and priorities under Gate G0 ([INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md)) and Strategy Research 2.2 ([STRATEGY_RESEARCH_2_2_BLUEPRINT](STRATEGY_RESEARCH_2_2_BLUEPRINT.md)). Does not authorize live trading, deployment, or Holdout access; live work status lives in [ACTIVE_QUEUE](ACTIVE_QUEUE.md).
 
 ## 1. Product direction
 
@@ -18,7 +18,7 @@ QUANT is a personal, local, noncommercial quantitative research and decision-sup
 
 ## 3. Priority tracks
 
-1. **Strategy Research 2.2 (`V15-JOINT` QA -> `S3` Confirmation / `V1.6` Adaptation -> `Portfolio`):** Qualify asset-specific policies (`BTC/ETH/SOL`) under realistic `2.5% NAV / 5.0x` execution, address synchronized multi-asset drawdowns, and gate runtime eligibility strictly via `RESEARCH_REGISTRY` and additive `StrategyPluginV2` only when a confirmed consumer exists.
+1. **Strategy Research 2.2 · Post-W2 Three-Line Convergence ([S2_HYBRID_ML_PLAN](S2_HYBRID_ML_PLAN.md)):** Close `EXEC-LAB` safety remediation (Line A), evaluate zero-PnL distillation / multi-horizon `X3` enhancements in exact 5m Decimal replay (Line B), and resolve causal Maker execution, daily-loss coupling, and small-account risk on primary candidate `PORT_MOD_175+BATCH+SOL_SUB` (Line C). Keep `SHADOW / SMALL LIVE = NOT_READY` until Track A & C gates pass; gate runtime eligibility strictly via [RESEARCH_REGISTRY](../RESEARCH_REGISTRY.md) and demand-driven `StrategyPluginV2`.
 2. **INFRA-2.0 Core Surface (`WP-1` + `WP-2`):** Complete offline QA and integration of `apps/quant_api` (REST/SSE/`ntfy` push) with `apps/terminal` (real-account coverage + Daybreak/Ouroboros tokens).
 3. **INFRA-2.0 Intelligence, Simulation & Cutover (`WP-3`..`WP-6`):** Deliver Option C-lite 6-tool AI workbench (`WP-3`), simulation-only `TRADE-02` execution worker with mandatory `B09`/`B10`/`B12` safety fixes (`WP-4`), demand-driven `StrategyPluginV2` (`WP-5`), and Capacitor Android APK + legacy bridge archival (`WP-6`).
 

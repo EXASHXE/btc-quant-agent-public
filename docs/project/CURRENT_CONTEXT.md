@@ -1,36 +1,36 @@
 # QUANT — Current Context
 
-**Snapshot · 2026-12-18 (UTC+08).** Personal, local, noncommercial quantitative research and decision-support system. `CASH` remains incumbent; all four hard boundaries remain intact.
+**Snapshot · 2026-12-18 (UTC+08).** Post-`QA-R22-V21-WAVE2-ASTRA` checkpoint preparing for next-stage three-line parallel planning (`Astra Local`). `CASH` remains incumbent; all four hard boundaries remain intact.
 
-## Active pins & baseline
+## Active pins
 
 | Surface | Branch / Release | Exact Pin | State |
 |---|---|---|---|
-| **Engineering Core** | `main` & `origin/main` | `5488078` | 4-package Core Base (`quant_runtime`, `quant_transport`, `quant_core`, `quant_agent_bridge`); 5 frozen B2/clock files intact |
-| **Installed Runtime** | `v1.3.0-runtime-f0e8e9e` | `f0e8e9e` | 9 consolidated domain SQLite stores; frozen legacy fallback only — **all follow-on Feishu card work retired** |
-| **Offline Research Base** | `research/foundation` | `254da442` | R2.2 S1 over accepted R2.1 `4a9de232` (R1.0 archived `2c370ae`) |
-| **Research 2.2 V2.0 Base** | `feat/r22-v20-base` | `25e8a76` | Clean local V2.0 base over `SHORT-EXT-72H 3787ea5` (`P2-72H-01` `74h10m` fixed, 95/95 offline tests passing) |
-| **Infra 2.0 Candidates** | Isolated Phase I-1 branches | `b241a22` / `88520e3` | Clean-slate `apps/quant_api` & preview `apps/terminal` (Gate G0 approved); pending integration & QA |
+| **Engineering Core** | `main` & `origin/main` | `5488078` | 4-package Core Base; 5 frozen B2/clock files intact |
+| **Installed Runtime** | `v1.3.0-runtime-f0e8e9e` | `f0e8e9e` | 9 consolidated SQLite stores; frozen legacy fallback (Feishu/V6 retired) |
+| **Offline Research Base** | `research/foundation` | `254da442` | R2.2 S1 over accepted R2.1 `4a9de232` |
+| **Research 2.2 V2.0 Base** | `feat/r22-v20-base` | `25e8a76` | Clean V2.0 base over `SHORT-EXT-72H 3787ea5` (`74h10m` purge fixed) |
+| **V2.1 Accepted Research Head** | `t3/sleeve-a-wave2-convergence-2` | `80827d2` | `QA-R22-V21-WAVE2-ASTRA` `ACCEPT_WITH_ADVISORIES` (over W1 `d763011`) |
+| **V2.1 EXEC-LAB Safety Fix** | `fix/v21-exec-lab-safety-20261218` | `6a58c34` | `WORKER_DELIVERED` over held `87fc699` (pending Astra QA) |
+| **Infra 2.0 Phase I-1** | Isolated Phase I-1 branches | `b241a22` / `88520e3` | Clean-slate `apps/quant_api` & preview `apps/terminal`; pending QA/integration |
 
 Default universe: `BTCUSDT`, `ETHUSDT`, `SOLUSDT` (`HYPEUSDT`, `LINKUSDT` opt-in). Timeframes: 1D / 4H / 1H / 15m / 5m.
 
-## Research 2.2 V2.1 summary
+## Strategy Research 2.2 · Post-W2 QA state
 
-- **Closed V1.5 + 72H & V2.0 Wave 1:** `V15-JOINT` (`066ba5b`), `SHORT-EXT-72H` (`3787ea5` -> clean code base **`feat/r22-v20-base @ 25e8a76`**), `PORT-BASE` (`0bc03dc`, Neon opposite-family `ACCEPT_WITH_ADVISORIES`, `P1-PORT-01` 12.5% vs 10% cap to fix before A+B reuse, `KILL_P1` 0/4), and `B-PATH` (`123934f`, Astra opposite-family `HOLD` on engine for `P0-BPATH-01` funding mark look-ahead; `SKIP_V20_B_L3` upheld 0/50; `F1-F3` cache separately `ACCEPT_WITH_ADVISORIES`).
-- **Frozen Sleeve A (`4H-72H`) baseline:** **`ETH Q40:X3@24H`**, **`BTC Q40:X3_PROT@72H`**, **`SOL Q40:X3@24H`** (`SOL X3_PROT@72H` conditional substitution under throttled/moderate tiers only).
-- **Ratified R2.2 V2.1 architecture ([S2_HYBRID_ML_PLAN](S2_HYBRID_ML_PLAN.md)):** Dual-track parallel R&D + independent Execution & Shadow Lab (`TRADE_MODE=DISABLED`):
-  - **Lane A (`4H-72H`):** `A1` MFE/MAE/counterfactual path diagnostics (`V21-A-PATH-DIAG`), `A2` Hybrid ML (fast-kill `ML-1` screen strictly vs `Batch-Weight`; core `ML-2` post-entry `Delta V_t`; `ML-3` execution), `A3` shared-margin `MOD_175/AGG_75 x Batch-Weight x DD-Throttle` exact replay (`V21-A-PORT`, `<= 10.0%` A+B cap), and `A4` execution telemetry.
-  - **Lane B (`3D-14D`):** Repair `P0-BPATH-01` (`V21-B-ENGINE-FIX`) first, then redesigned P0 mechanisms (`B1` trend continuation + 14-tranche control; `B2` market stress/downtrend); `B3` funding/basis & `B4` universe expansion deferred to P2.
-  - **Execution & Shadow Lab (`V21-EXEC-LAB`):** Offline safety/telemetry design for identical-signal synthetic execution and Shadow simulation; minimum-account figures are proxy-based, not verified live limits.
-- **V2.1 execution checkpoint:** Wave 1 repair candidates are local (`20e8a40` / `2f4b89b`), pending exact-head review. The A Wave 2 / Execution Lab review stopped on quota after independently reproducing the ML-2 rejection and identifying lab safety blockers. Maker timing and stress readiness are not signed off. The LLM-prior sizing pilot is exploratory DEV, not a portfolio validation.
-- **Holdout & Shadow cadence:** Keep Sealed Holdout (`>= 2026-05-01 UTC`) locked and segregated from forward telemetry; reserve one-shot Holdout reveal for the converged final system.
-- **Immutable accounting:** `M_global=34`, `M_2.0=1` (`F5_B_96H` closed), R2.1 WP4 ledger (`seq 2-313`, `m_delta=0`), closed identities (`F5_B_96H`, H33/H34, R21 F1, P1 filter, legacy B1-B4), and Registry `v0.3.12` (`OPPORTUNITY_ONLY`, `0` qualified Direction engines) stay untouched; track V2.1 families under `M_v21`.
+- **Primary frozen candidate (`KEEP_PRIMARY_CANDIDATE`, `QA-R22-V21-WAVE2-ASTRA`):** **`PORT_MOD_175+BATCH+SOL_SUB`** (`ETH Q40:X3@24H`, `BTC Q40:X3_PROT@72H`, `SOL Q40:X3_PROT@72H`; `MOD_175` risk, Batch `0.875%` isolated / `1.75%` synced, Sleeve A cap `5.25%`). Official benchmark is **`ADVERSE_PROXY` Taker (`10 bp/s`)**: **`+192.43%` return / `28.16%` MaxDD / `6.83` R/DD / `18.42 bp/s` BE**, `16/16` tested stress paths positive.
+- **Confirmed eliminations (do not re-run):** `ML-1` (`KILL_ML1`), `ML-2` Logistic & Tree (`KILL_ML2`), standalone `DD-Throttle`, `P1` 1D filter, legacy & V2.1 3-asset price-only `Sleeve B` (`B1/B2/14T`, `SKIP_V21_B_L3`), hard `FAIL=0` LLM pruning, and same-bar Maker `+275.12%` claim (`HOLD_EXEC_MICRO` on `P1-MICRO-01`).
+- **Critical bottlenecks & Shadow status (`SHADOW / SMALL LIVE = NOT_READY`):**
+  1. `PKG-V21-EXEC-LAB @ 87fc699` placed on **`HOLD`** for 4 P0 + 2 P1 safety/ordering defects; remediation candidate `6a58c34` (`PKG-V21-EXEC-LAB-SAFETY-FIX-20261218`) is delivered and awaits `Astra Local` QA.
+  2. Maker-exit fill timing (`640/647` fills on pricing bar `k0`), multi-factor stress (`P1-STRESS-01`), and the uncoupled `3.5%` UTC daily-loss rule (`12` days `>= 3.5%` end-of-day drop, worst `-8.30%`) remain unverified in joint portfolio replay.
+  3. Exploratory zero-PnL LLM distillation (`PILOT-R22-V21-A-AI-FILTER-20261218`, 5 models / 3 families + OOF architecture study) shows positive simplified 689-trade blind lift (`BAL_50_50` `t14/t28 = +1.82/+1.88`) but requires exact 5m Decimal shared-margin replay, `ATR4H%` blinding fix for future packs, and independent QA.
+- **Next stage — three parallel lines ready for `Astra Local` planning ([S2_HYBRID_ML_PLAN](S2_HYBRID_ML_PLAN.md)):**
+  - **Line A:** `EXEC-LAB` safety remediation QA (`6a58c34`) & acceptance.
+  - **Line B:** Distillation-driven Entry/Exit enhancement & filtering, multi-horizon `X3` exits, and joint exact replay.
+  - **Line C:** Causal Maker correction & optimization, execution economics, daily-loss rules & small-account risk.
+- **Evidence & accounting:** Full evidence index in [PROJECT_STATE](PROJECT_STATE.md). Immutable counters intact: `M_global=34`, `M_2.0=1`, R2.1 `seq 2-313`, `M_v21=+4` (`V21_B1`, `V21_B2`, `ML2_LOGISTIC`, `ML2_TREE`; W1 `ML-1` pre-screen recorded separately), Registry `v0.3.12` (`OPPORTUNITY_ONLY`, `0` qualified Direction engines).
 
-## Infrastructure 2.0 summary
+## Infrastructure 2.0 & hard boundaries
 
-Gate G0 ([INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md)) directs full transition to pure-stdlib 3-package Core + `apps/quant_api` (loopback REST/SSE, `ntfy` OS push, AI Option C-lite, simulation-only `TRADE-02`) + `apps/terminal` (Web -> Capacitor Android APK). **No further Feishu card, V6.11 UI, or Feishu/Hermes advisory development.** UI Lab R4.2 (Daybreak / Ouroboros themes) remains a local preview awaiting Android verification and WP-2 integration.
-
-## Active roles & four hard boundaries
-
-- **Roles:** `Neon Local` (`AGY gemini-4-neon xhigh`, Primary Local Controller) · `Astra Local` (`gpt-6.3-astra`, Architect for periodic audits/planning/design) · `Neon WEB` (optional Web/mobile Controller) · Local T3 Workers (**`AGY Neon` primary**; **`Astra`** only for extreme-difficulty tasks or explicit Owner request). See [OPERATING_CONTRACT](../governance/OPERATING_CONTRACT.md).
-- **Four hard boundaries (explicit Owner confirmation required):** (1) Sealed Holdout `>= 2026-05-01 UTC` & strategy/Registry promotion; (2) live trading, live providers, and production runtime/service changes (`TRADE_MODE=DISABLED`); (3) private credentials and Layer 2 reads; (4) `git push` / external publication. Local offline R&D is default-allowed under Owner direction.
+- **Infra 2.0 (Gate G0, [INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md)):** Transition to pure-stdlib 3-package Core + `apps/quant_api` + `apps/terminal` (Web -> Android APK). Zero further Feishu/V6/Hermes work. UI Lab R4.2 (Daybreak / Ouroboros) awaits physical Android check.
+- **Boundaries & routing:** Four hard boundaries (`Holdout >= 2026-05-01 UTC` 🔒, `TRADE_MODE=DISABLED` ⛔, private credentials/Layer 2 default-locked, no `git push`) and role/R5 rules are governed by [AGENTS](../../AGENTS.md) and [OPERATING_CONTRACT](../governance/OPERATING_CONTRACT.md).
