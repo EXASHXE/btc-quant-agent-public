@@ -244,18 +244,57 @@ class SimulatedExchangeSink(ExecutionSink):
                 f"Invalid fill qty {qty} for order {client_order_id} (rem={snap.remaining_qty})"
             )
 
+        # P0-02 / EXEC-06: Strict reduce-only clamping against live sink position at match time
+        clamped = False
+        exec_qty = qty
+        if snap.reduce_only:
+            cur_pos = self.positions.get(snap.symbol, ZERO)
+            expected_side = (-1 if cur_pos > ZERO else 1) if cur_pos != ZERO else None
+            if cur_pos == ZERO or snap.side != expected_side:
+                expired_snap = ObservedOrderSnapshot(
+                    client_order_id=snap.client_order_id,
+                    symbol=snap.symbol,
+                    side=snap.side,
+                    order_state=OrderState.EXPIRED,
+                    original_qty=snap.original_qty,
+                    cumulative_filled_qty=snap.cumulative_filled_qty,
+                    remaining_qty=snap.remaining_qty,
+                    order_px=snap.order_px,
+                    reduce_only=snap.reduce_only,
+                    intent_kind=snap.intent_kind,
+                    exchange_event_ns=fill_ns,
+                    order_type=snap.order_type,
+                    stop_px=snap.stop_px,
+                )
+                self.open_orders.pop(client_order_id, None)
+                self.terminal_orders[client_order_id] = expired_snap
+                raise StateMachineViolationError(
+                    f"EXEC-06: SimulatedExchangeSink refused reduce-only fill on "
+                    f"{client_order_id} (pos={cur_pos}, side={snap.side}); order expired"
+                )
+            max_reducible = abs(cur_pos)
+            if qty > max_reducible:
+                exec_qty = max_reducible
+                clamped = True
+
         fee_bps = (
             self.maker_fee_bps if liquidity_role == LiquidityRole.MAKER else self.taker_fee_bps
         )
-        fee_usdt = qty * px * fee_bps / BPS_SCALE
-        signed_qty = Decimal(snap.side) * qty
-        self.positions[snap.symbol] = self.positions.get(snap.symbol, ZERO) + signed_qty
+        fee_usdt = exec_qty * px * fee_bps / BPS_SCALE
+        signed_qty = Decimal(snap.side) * exec_qty
+        new_pos = self.positions.get(snap.symbol, ZERO) + signed_qty
+        self.positions[snap.symbol] = new_pos
         self.cash -= signed_qty * px + fee_usdt
         self.total_fees_usdt += fee_usdt
 
-        new_cum = snap.cumulative_filled_qty + qty
-        new_rem = snap.remaining_qty - qty
-        new_state = OrderState.FILLED if new_rem == ZERO else OrderState.PARTIAL
+        new_cum = snap.cumulative_filled_qty + exec_qty
+        new_rem = snap.remaining_qty - exec_qty
+        if new_rem == ZERO:
+            new_state = OrderState.FILLED
+        elif snap.reduce_only and (clamped or new_pos == ZERO):
+            new_state = OrderState.EXPIRED
+        else:
+            new_state = OrderState.PARTIAL
         updated = ObservedOrderSnapshot(
             client_order_id=snap.client_order_id,
             symbol=snap.symbol,
@@ -271,7 +310,7 @@ class SimulatedExchangeSink(ExecutionSink):
             order_type=snap.order_type,
             stop_px=snap.stop_px,
         )
-        if new_state == OrderState.FILLED:
+        if new_state in {OrderState.FILLED, OrderState.EXPIRED}:
             self.open_orders.pop(client_order_id)
             self.terminal_orders[client_order_id] = updated
         else:
@@ -287,7 +326,7 @@ class SimulatedExchangeSink(ExecutionSink):
             side=snap.side,
             fill_ns=fill_ns,
             fill_px=px,
-            fill_qty=qty,
+            fill_qty=exec_qty,
             aggressor_side=aggressor,
             liquidity_role=liquidity_role,
             fee_amount=fee_usdt,
@@ -716,11 +755,13 @@ class DualSinkExecutionLab:
             return None
 
         expected_side = -1 if pos > ZERO else 1
+        expected_stop = engine.position_stop_px.get(sym, base_signal.stop_px)
         if (
             old_active is not None
             and old_ord is not None
             and old_ord.remaining_qty == target_cov
             and old_ord.side == expected_side
+            and old_ord.stop_px == expected_stop
         ):
             return old_active
 

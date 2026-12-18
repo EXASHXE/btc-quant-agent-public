@@ -18,6 +18,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from decimal import Decimal
@@ -720,7 +721,7 @@ def compute_execution_lift(
 
 @dataclass(frozen=True, slots=True)
 class RiskStateEvent:
-    """Durable risk-lock, sticky-halt, rollover, and external-cashflow event (P0-03)."""
+    """Durable risk-lock, sticky-halt, rollover, disconnect, and external-cashflow event (P0-03/04)."""
 
     event_id: str
     event_ns: int
@@ -734,6 +735,9 @@ class RiskStateEvent:
     external_cashflows_today: Decimal | None = None
     local_monotonic_ns: int | None = None
     processing_ns: int | None = None
+    utc_day: int | None = None
+    connection_epoch: int | None = None
+    cashflow_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.event_id or not self.event_kind:
@@ -744,6 +748,20 @@ class RiskStateEvent:
             object.__setattr__(self, attr, _opt_dec(getattr(self, attr), attr))
         for attr in ("local_monotonic_ns", "processing_ns"):
             object.__setattr__(self, attr, _opt_ns(getattr(self, attr), attr))
+        if self.utc_day is not None and (type(self.utc_day) is not int or self.utc_day < 0):
+            raise ExecLabError(
+                f"RiskStateEvent utc_day must be non-negative int, got {self.utc_day!r}"
+            )
+        if self.connection_epoch is not None and (
+            type(self.connection_epoch) is not int or self.connection_epoch < 0
+        ):
+            raise ExecLabError(
+                f"RiskStateEvent connection_epoch must be non-negative int, got {self.connection_epoch!r}"
+            )
+        if self.cashflow_id is not None and (
+            not isinstance(self.cashflow_id, str) or not self.cashflow_id
+        ):
+            raise ExecLabError("RiskStateEvent cashflow_id must be non-empty str when provided")
 
 
 @dataclass(frozen=True, slots=True)
@@ -819,7 +837,10 @@ class ExecutionEventLedger:
         self._intents_by_id: dict[str, IntentEvent] = {}
         self._seen_fill_ids: set[str] = set()
         self._seen_settlement_ids: set[str] = set()
+        self._seen_cashflow_ids: set[str] = set()
         self._last_order_seq: dict[str, int] = {}
+        self._append_timeline: list[tuple[str, int | None, int | None]] = []
+        self._discarded_torn_records: int = 0
 
         if self._jsonl_path is not None:
             self._jsonl_path.parent.mkdir(parents=True, exist_ok=True)
@@ -856,29 +877,82 @@ class ExecutionEventLedger:
     def seen_fill_ids(self) -> frozenset[str]:
         return frozenset(self._seen_fill_ids)
 
+    @property
+    def seen_cashflow_ids(self) -> frozenset[str]:
+        return frozenset(self._seen_cashflow_ids)
+
+    @property
+    def discarded_torn_records(self) -> int:
+        return self._discarded_torn_records
+
+    def _fsync_fh(self, fh: Any) -> None:
+        fh.flush()
+        if hasattr(fh, "fileno"):
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+
     def _persist(self, stream: str, event: Any) -> None:
         if self._jsonl_path is None:
             return
         line = canonical_json({"event_stream": stream, "payload": event}) + "\n"
-        with self._jsonl_path.open("a", encoding="utf-8") as fh:
-            fh.write(line)
+        pre_size = self._jsonl_path.stat().st_size if self._jsonl_path.exists() else 0
+        try:
+            with self._jsonl_path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+                self._fsync_fh(fh)
+        except Exception:
+            if self._jsonl_path.exists():
+                with self._jsonl_path.open("r+b") as fh:
+                    fh.truncate(pre_size)
+                    self._fsync_fh(fh)
+            raise
 
     def _persist_batch(self, records: Sequence[tuple[str, Any]]) -> None:
         if self._jsonl_path is None or not records:
             return
+        if len(records) == 1:
+            stream, ev = records[0]
+            self._persist(stream, ev)
+            return
+        tx_body = [{"event_stream": stream, "payload": ev} for stream, ev in records]
+        tx_id = sha256_canonical(tx_body)[:24]
+        tx_size = len(records)
         payload = "".join(
-            canonical_json({"event_stream": stream, "payload": ev}) + "\n" for stream, ev in records
+            canonical_json(
+                {
+                    "event_stream": stream,
+                    "payload": ev,
+                    "tx_id": tx_id,
+                    "tx_index": idx,
+                    "tx_size": tx_size,
+                    "tx_commit": (idx == tx_size - 1),
+                }
+            )
+            + "\n"
+            for idx, (stream, ev) in enumerate(records)
         )
         pre_size = self._jsonl_path.stat().st_size if self._jsonl_path.exists() else 0
         try:
             with self._jsonl_path.open("a", encoding="utf-8") as fh:
                 fh.write(payload)
-                fh.flush()
+                self._fsync_fh(fh)
         except Exception:
             if self._jsonl_path.exists():
                 with self._jsonl_path.open("r+b") as fh:
                     fh.truncate(pre_size)
+                    self._fsync_fh(fh)
             raise
+
+    def _record_timeline(
+        self,
+        stream: str,
+        *,
+        receive_ns: int | None,
+        processing_ns: int | None,
+    ) -> None:
+        self._append_timeline.append((stream, receive_ns, processing_ns))
 
     def append_intent(self, event: IntentEvent) -> None:
         if not isinstance(event, IntentEvent):
@@ -901,6 +975,44 @@ class ExecutionEventLedger:
         self._persist("order_events", event)
         self._last_order_seq[event.client_order_id] = event.event_seq
         self._order_events.append(event)
+        proc = event.processing_ns if event.processing_ns is not None else event.local_utc_ns
+        self._record_timeline("order_events", receive_ns=event.receive_ns, processing_ns=proc)
+
+    def append_admission_transaction(
+        self,
+        *,
+        intent_event: IntentEvent,
+        order_events: Sequence[OrderEvent],
+    ) -> None:
+        """Atomically persist admitted ``IntentEvent`` and initial ``OrderEvent`` transitions."""
+        if not isinstance(intent_event, IntentEvent):
+            raise ExecLabError("Expected IntentEvent")
+        if intent_event.intent_id in self._intents_by_id:
+            raise ExecLabError(
+                f"Duplicate intent_id in append-only ledger: {intent_event.intent_id}"
+            )
+        sim_seq = dict(self._last_order_seq)
+        for oe in order_events:
+            if not isinstance(oe, OrderEvent):
+                raise ExecLabError("Expected OrderEvent")
+            prev = sim_seq.get(oe.client_order_id, -1)
+            if oe.event_seq <= prev:
+                raise ExecLabError(
+                    f"Non-monotonic event_seq for {oe.client_order_id}: {oe.event_seq} <= {prev}"
+                )
+            sim_seq[oe.client_order_id] = oe.event_seq
+
+        batch: list[tuple[str, Any]] = [("intent_events", intent_event)]
+        batch.extend(("order_events", oe) for oe in order_events)
+        self._persist_batch(batch)
+
+        self._intent_events.append(intent_event)
+        self._intents_by_id[intent_event.intent_id] = intent_event
+        for oe in order_events:
+            self._last_order_seq[oe.client_order_id] = oe.event_seq
+            self._order_events.append(oe)
+            proc = oe.processing_ns if oe.processing_ns is not None else oe.local_utc_ns
+            self._record_timeline("order_events", receive_ns=oe.receive_ns, processing_ns=proc)
 
     def append_fill(self, event: FillEvent) -> bool:
         """Append ``FillEvent`` idempotently (EXEC-03: returns False if ``fill_id`` already seen)."""
@@ -911,6 +1023,8 @@ class ExecutionEventLedger:
         self._persist("fill_events", event)
         self._seen_fill_ids.add(event.fill_id)
         self._fill_events.append(event)
+        proc = event.processing_ns if event.processing_ns is not None else event.fill_ns
+        self._record_timeline("fill_events", receive_ns=event.receive_ns, processing_ns=proc)
         return True
 
     def append_fill_transaction(
@@ -942,8 +1056,14 @@ class ExecutionEventLedger:
         for oe in order_events:
             self._last_order_seq[oe.client_order_id] = oe.event_seq
             self._order_events.append(oe)
+            proc = oe.processing_ns if oe.processing_ns is not None else oe.local_utc_ns
+            self._record_timeline("order_events", receive_ns=oe.receive_ns, processing_ns=proc)
         self._seen_fill_ids.add(fill_event.fill_id)
         self._fill_events.append(fill_event)
+        f_proc = (
+            fill_event.processing_ns if fill_event.processing_ns is not None else fill_event.fill_ns
+        )
+        self._record_timeline("fill_events", receive_ns=fill_event.receive_ns, processing_ns=f_proc)
         return True
 
     def append_markout(self, event: MarkoutEvent) -> None:
@@ -969,11 +1089,46 @@ class ExecutionEventLedger:
         self._persist("reconciliation_events", event)
         self._reconciliation_events.append(event)
 
-    def append_risk_state(self, event: RiskStateEvent) -> None:
+    def append_risk_state(self, event: RiskStateEvent) -> bool:
         if not isinstance(event, RiskStateEvent):
             raise ExecLabError("Expected RiskStateEvent")
+        if (
+            event.event_kind == "EXTERNAL_CASHFLOW"
+            and event.cashflow_id is not None
+            and event.cashflow_id in self._seen_cashflow_ids
+        ):
+            return False
         self._persist("risk_state_events", event)
+        if event.event_kind == "EXTERNAL_CASHFLOW" and event.cashflow_id is not None:
+            self._seen_cashflow_ids.add(event.cashflow_id)
         self._risk_state_events.append(event)
+        r_proc = event.processing_ns if event.processing_ns is not None else event.event_ns
+        self._record_timeline("risk_state_events", receive_ns=None, processing_ns=r_proc)
+        return True
+
+    def append_risk_state_transaction(self, events: Sequence[RiskStateEvent]) -> None:
+        """Atomically persist one or more ``RiskStateEvent`` records together."""
+        if not events:
+            return
+        to_persist: list[RiskStateEvent] = []
+        sim_cf_ids = set(self._seen_cashflow_ids)
+        for ev in events:
+            if not isinstance(ev, RiskStateEvent):
+                raise ExecLabError("Expected RiskStateEvent")
+            if ev.event_kind == "EXTERNAL_CASHFLOW" and ev.cashflow_id is not None:
+                if ev.cashflow_id in sim_cf_ids:
+                    continue
+                sim_cf_ids.add(ev.cashflow_id)
+            to_persist.append(ev)
+        if not to_persist:
+            return
+        self._persist_batch([("risk_state_events", ev) for ev in to_persist])
+        for ev in to_persist:
+            if ev.event_kind == "EXTERNAL_CASHFLOW" and ev.cashflow_id is not None:
+                self._seen_cashflow_ids.add(ev.cashflow_id)
+            self._risk_state_events.append(ev)
+            r_proc = ev.processing_ns if ev.processing_ns is not None else ev.event_ns
+            self._record_timeline("risk_state_events", receive_ns=None, processing_ns=r_proc)
 
     def get_intent(self, intent_id: str) -> IntentEvent | None:
         return self._intents_by_id.get(intent_id)
@@ -1007,14 +1162,16 @@ class ExecutionEventLedger:
         if external_cashflows_total is not None:
             ext_total = parse_decimal(external_cashflows_total, name="external_cashflows_total")
         else:
-            ext_total = sum(
-                (
-                    ev.amount
-                    for ev in self._risk_state_events
-                    if ev.event_kind == "EXTERNAL_CASHFLOW"
-                ),
-                ZERO,
-            )
+            ext_total = ZERO
+            seen_cf_ids: set[str] = set()
+            for ev in self._risk_state_events:
+                if ev.event_kind != "EXTERNAL_CASHFLOW":
+                    continue
+                if ev.cashflow_id is not None:
+                    if ev.cashflow_id in seen_cf_ids:
+                        continue
+                    seen_cf_ids.add(ev.cashflow_id)
+                ext_total += ev.amount
 
         signed_trade_cashflow = ZERO
         total_fees = ZERO
@@ -1056,9 +1213,10 @@ class ExecutionEventLedger:
         )
 
     def verify_event_ordering(self) -> dict[str, Any]:
-        """Verify monotonic local processing & monotonic ns across order & fill streams (P1-02)."""
+        """Verify monotonic local processing, receive <= processing, and cross-stream append order (P1-02)."""
         non_mono_local_mono = 0
         non_mono_order_proc = 0
+        order_proc_before_recv = 0
         prev_mono: int | None = None
         prev_proc: int | None = None
         for oe in self._order_events:
@@ -1066,16 +1224,21 @@ class ExecutionEventLedger:
                 non_mono_local_mono += 1
             prev_mono = oe.local_monotonic_ns
             proc = oe.processing_ns if oe.processing_ns is not None else oe.local_utc_ns
+            if oe.receive_ns is not None and proc < oe.receive_ns:
+                order_proc_before_recv += 1
             if prev_proc is not None and proc < prev_proc:
                 non_mono_order_proc += 1
             prev_proc = proc
 
         non_mono_fill_proc = 0
+        fill_proc_before_recv = 0
         out_of_order_exchange_fills = 0
         prev_fill_proc: int | None = None
         prev_fill_exch: int | None = None
         for fe in self._fill_events:
             f_proc = fe.processing_ns if fe.processing_ns is not None else fe.fill_ns
+            if fe.receive_ns is not None and f_proc < fe.receive_ns:
+                fill_proc_before_recv += 1
             if prev_fill_proc is not None and f_proc < prev_fill_proc:
                 non_mono_fill_proc += 1
             prev_fill_proc = f_proc
@@ -1084,15 +1247,40 @@ class ExecutionEventLedger:
                 out_of_order_exchange_fills += 1
             prev_fill_exch = f_exch
 
+        non_mono_cross_stream_proc = 0
+        cross_stream_proc_before_recv = 0
+        prev_cross_proc: int | None = None
+        for _stream, recv_ns, proc_ns in self._append_timeline:
+            if recv_ns is not None and proc_ns is not None and proc_ns < recv_ns:
+                cross_stream_proc_before_recv += 1
+            if proc_ns is not None:
+                if prev_cross_proc is not None and proc_ns < prev_cross_proc:
+                    non_mono_cross_stream_proc += 1
+                prev_cross_proc = proc_ns
+
+        receive_le_processing_ok = (
+            order_proc_before_recv == 0
+            and fill_proc_before_recv == 0
+            and cross_stream_proc_before_recv == 0
+        )
+
         return {
             "order_event_count": len(self._order_events),
             "fill_event_count": len(self._fill_events),
             "non_monotonic_local_monotonic_ns": non_mono_local_mono,
             "non_monotonic_order_processing_ns": non_mono_order_proc,
             "non_monotonic_fill_processing_ns": non_mono_fill_proc,
+            "non_monotonic_cross_stream_processing_ns": non_mono_cross_stream_proc,
+            "order_processing_before_receive": order_proc_before_recv,
+            "fill_processing_before_receive": fill_proc_before_recv,
+            "receive_le_processing_ok": receive_le_processing_ok,
             "out_of_order_exchange_fills_observed": out_of_order_exchange_fills,
             "local_processing_monotonic": (
-                non_mono_local_mono == 0 and non_mono_order_proc == 0 and non_mono_fill_proc == 0
+                non_mono_local_mono == 0
+                and non_mono_order_proc == 0
+                and non_mono_fill_proc == 0
+                and non_mono_cross_stream_proc == 0
+                and receive_le_processing_ok
             ),
         }
 
@@ -1154,37 +1342,200 @@ class ExecutionEventLedger:
             ledger_sha256=self.digest(),
         )
 
+    def _append_parsed(self, stream: str, event: Any) -> None:
+        if stream == "intent_events":
+            self.append_intent(event)
+        elif stream == "order_events":
+            self.append_order(event)
+        elif stream == "fill_events":
+            self.append_fill(event)
+        elif stream == "markout_events":
+            self.append_markout(event)
+        elif stream == "funding_events":
+            self.append_funding(event)
+        elif stream == "reconciliation_events":
+            self.append_reconciliation(event)
+        elif stream == "risk_state_events":
+            self.append_risk_state(event)
+        else:
+            raise ExecLabError(f"Unknown event_stream in JSONL: {stream!r}")
+
     @classmethod
     def from_jsonl(cls, jsonl_path: Path) -> ExecutionEventLedger:
-        """Reload an append-only ledger from JSONL (used during EXEC-08 restart recovery)."""
+        """Crash-safe reload of an append-only ledger from JSONL (P0-01 / EXEC-08).
+
+        Framed multi-record transactions (``tx_id``, ``tx_index``, ``tx_size``, ``tx_commit``) are
+        applied atomically strictly once when committed, or discarded cleanly when truncated/torn.
+        Short/partial final lines without a complete JSON record + newline are discarded and the
+        uncommitted tail is truncated back to the last committed byte boundary.
+        """
         ledger = cls(jsonl_path=None)
-        if jsonl_path.exists():
-            with jsonl_path.open("r", encoding="utf-8") as fh:
-                for raw_line in fh:
-                    line = raw_line.strip()
-                    if not line:
+        if not jsonl_path.exists():
+            ledger._jsonl_path = jsonl_path
+            return ledger
+
+        raw_bytes = jsonl_path.read_bytes()
+        raw_lines = raw_bytes.splitlines(keepends=True)
+        pos = 0
+        committed_end = 0
+        pending_tx_id: str | None = None
+        pending_tx_size: int = 0
+        pending_tx: list[tuple[str, dict[str, Any]]] = []
+        discarded_torn_records = 0
+
+        for idx, raw_line in enumerate(raw_lines):
+            is_last = idx == len(raw_lines) - 1
+            line_len = len(raw_line)
+
+            if not raw_line.strip():
+                pos += line_len
+                if not pending_tx and raw_line.endswith(b"\n"):
+                    committed_end = pos
+                continue
+
+            if not raw_line.endswith(b"\n"):
+                discarded_torn_records += len(pending_tx) + 1
+                pending_tx.clear()
+                pending_tx_id = None
+                pending_tx_size = 0
+                break
+
+            try:
+                record = json.loads(raw_line.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                if is_last:
+                    discarded_torn_records += len(pending_tx) + 1
+                    pending_tx.clear()
+                    pending_tx_id = None
+                    pending_tx_size = 0
+                    break
+                raise ExecLabError(f"Corrupt non-tail JSONL line {idx + 1}") from exc
+
+            if (
+                not isinstance(record, dict)
+                or "event_stream" not in record
+                or "payload" not in record
+                or not isinstance(record["event_stream"], str)
+                or not isinstance(record["payload"], dict)
+            ):
+                if is_last:
+                    discarded_torn_records += len(pending_tx) + 1
+                    pending_tx.clear()
+                    pending_tx_id = None
+                    pending_tx_size = 0
+                    break
+                raise ExecLabError(f"Malformed non-tail JSONL record at line {idx + 1}")
+
+            stream = record["event_stream"]
+            payload = record["payload"]
+
+            if "tx_id" in record:
+                tx_id = record.get("tx_id")
+                tx_index = record.get("tx_index")
+                tx_size = record.get("tx_size")
+                tx_commit = record.get("tx_commit")
+                valid_tx_meta = (
+                    isinstance(tx_id, str)
+                    and bool(tx_id)
+                    and type(tx_index) is int
+                    and type(tx_size) is int
+                    and tx_size >= 1
+                    and 0 <= tx_index < tx_size
+                    and isinstance(tx_commit, bool)
+                )
+                if not valid_tx_meta:
+                    if is_last:
+                        discarded_torn_records += len(pending_tx) + 1
+                        pending_tx.clear()
+                        pending_tx_id = None
+                        pending_tx_size = 0
+                        break
+                    raise ExecLabError(f"Malformed transaction metadata at line {idx + 1}")
+
+                if pending_tx and tx_id != pending_tx_id:
+                    discarded_torn_records += len(pending_tx)
+                    pending_tx.clear()
+                    pending_tx_id = None
+                    pending_tx_size = 0
+
+                if not pending_tx:
+                    if tx_index != 0:
+                        discarded_torn_records += 1
+                        pos += line_len
                         continue
-                    record = json.loads(line)
-                    stream = record["event_stream"]
-                    payload = record["payload"]
-                    event_cls = _ALL_PERSISTED_EVENT_CLASSES.get(stream)
-                    if event_cls is None:
-                        raise ExecLabError(f"Unknown event_stream in JSONL: {stream!r}")
-                    event = event_cls(**payload)
-                    if stream == "intent_events":
-                        ledger.append_intent(event)
-                    elif stream == "order_events":
-                        ledger.append_order(event)
-                    elif stream == "fill_events":
-                        ledger.append_fill(event)
-                    elif stream == "markout_events":
-                        ledger.append_markout(event)
-                    elif stream == "funding_events":
-                        ledger.append_funding(event)
-                    elif stream == "reconciliation_events":
-                        ledger.append_reconciliation(event)
-                    elif stream == "risk_state_events":
-                        ledger.append_risk_state(event)
+                    pending_tx_id = tx_id
+                    pending_tx_size = tx_size
+                elif tx_size != pending_tx_size or tx_index != len(pending_tx):
+                    discarded_torn_records += len(pending_tx) + 1
+                    pending_tx.clear()
+                    pending_tx_id = None
+                    pending_tx_size = 0
+                    if is_last:
+                        break
+                    pos += line_len
+                    continue
+
+                pending_tx.append((stream, payload))
+                pos += line_len
+
+                if tx_commit:
+                    if len(pending_tx) != pending_tx_size:
+                        discarded_torn_records += len(pending_tx)
+                        pending_tx.clear()
+                        pending_tx_id = None
+                        pending_tx_size = 0
+                        continue
+                    expected_tx_id = sha256_canonical(
+                        [{"event_stream": s, "payload": p} for s, p in pending_tx]
+                    )[:24]
+                    if expected_tx_id != pending_tx_id:
+                        if is_last:
+                            discarded_torn_records += len(pending_tx)
+                            pending_tx.clear()
+                            pending_tx_id = None
+                            pending_tx_size = 0
+                            break
+                        raise ExecLabError(
+                            f"Transaction digest mismatch for tx_id={pending_tx_id!r}"
+                        )
+                    constructed: list[tuple[str, Any]] = []
+                    for s_name, p_dict in pending_tx:
+                        ev_cls = _ALL_PERSISTED_EVENT_CLASSES.get(s_name)
+                        if ev_cls is None:
+                            raise ExecLabError(f"Unknown event_stream in JSONL: {s_name!r}")
+                        constructed.append((s_name, ev_cls(**p_dict)))
+                    for s_name, ev_obj in constructed:
+                        ledger._append_parsed(s_name, ev_obj)
+                    pending_tx.clear()
+                    pending_tx_id = None
+                    pending_tx_size = 0
+                    committed_end = pos
+            else:
+                if pending_tx:
+                    discarded_torn_records += len(pending_tx)
+                    pending_tx.clear()
+                    pending_tx_id = None
+                    pending_tx_size = 0
+                event_cls = _ALL_PERSISTED_EVENT_CLASSES.get(stream)
+                if event_cls is None:
+                    raise ExecLabError(f"Unknown event_stream in JSONL: {stream!r}")
+                event = event_cls(**payload)
+                ledger._append_parsed(stream, event)
+                pos += line_len
+                committed_end = pos
+
+        if pending_tx:
+            discarded_torn_records += len(pending_tx)
+            pending_tx.clear()
+
+        ledger._discarded_torn_records = discarded_torn_records
+        if committed_end < len(raw_bytes):
+            try:
+                with jsonl_path.open("r+b") as fh:
+                    fh.truncate(committed_end)
+                    ledger._fsync_fh(fh)
+            except PermissionError:
+                pass
         ledger._jsonl_path = jsonl_path
         return ledger
 

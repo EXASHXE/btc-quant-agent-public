@@ -1,7 +1,10 @@
-"""Regression and interaction tests for PKG-V21-EXEC-LAB-SAFETY-FIX (P0-01..P0-04, P1-01..P1-02)."""
+"""Regression and interaction tests for PKG-V21-EXEC-LAB-SAFETY-FIX (R1 & R2 Astra A1-QA)."""
 
 from __future__ import annotations
 
+import ast
+import json
+import sys
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -16,9 +19,11 @@ from quant_research.r22.exec_lab import (
     ExecutionEventLedger,
     ExecutionSafetyEngine,
     ExecutionSinkKind,
+    FillEvent,
     IntentKind,
     LiquidityRole,
     ObservedFillRecord,
+    OrderEvent,
     OrderState,
     OrderType,
     PairedDemoEpisode,
@@ -1068,3 +1073,944 @@ def test_cross_defect_interaction_end_to_end(tmp_path: Path) -> None:
     assert eng2.daily_loss_triggered is True
     assert eng2.verify_ledger_conservation(now_ns=T0_NS + 21_000).conserved
     assert eng2.ledger.verify_event_ordering()["local_processing_monotonic"] is True
+
+
+# ---------------------------------------------------------------------------
+# R2 Regression Tests Closing All 5 Residual Astra A1-QA Blocks
+# ---------------------------------------------------------------------------
+
+
+def test_r2_p0_01_torn_crash_truncation_every_boundary_and_repeated_recovery(
+    tmp_path: Path,
+) -> None:
+    """Close Astra P0-EXEC-01 (`torn_full`, `late.torn_after`, short final lines, canceled tails)."""
+    # 1. `torn_full`: abrupt crash leaving order FILLED line without fill_events line
+    full_path = tmp_path / "torn_full.jsonl"
+    eng, sink = _boot(jsonl_path=full_path)
+    adm = eng.admit_and_reserve_order(
+        signal=_sig("r2_torn_full", risk_usdt=Decimal("250")),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 1_000,
+    )
+    assert adm.admitted and adm.client_order_id and adm.order_request
+    coid = adm.client_order_id
+    eng.mark_submitted(coid, submit_ns=T0_NS + 2_000)
+    ack = sink.submit_order(adm.order_request)
+    eng.on_order_ack(coid, ack_ns=T0_NS + 2_500, exchange_event_ns=ack["exchange_event_ns"])
+    f_full = sink.execute_fill(
+        client_order_id=coid,
+        fill_ns=T0_NS + 3_500,
+        fill_px=Decimal("95000"),
+        fill_qty=adm.order_request.qty,
+        liquidity_role=LiquidityRole.MAKER,
+        arrival_mid=Decimal("95000"),
+    )
+    eng.on_fill(f_full)
+    orig_cash = eng.cash
+    orig_pos = eng.positions["BTCUSDT"]
+    orig_fees = eng.total_fees_usdt
+    orig_cum = eng.orders[coid].cumulative_filled_qty
+
+    raw_lines = full_path.read_bytes().splitlines(keepends=True)
+    assert b"fill_events" in raw_lines[-1] and b"order_events" in raw_lines[-2]
+
+    # Cut at EVERY single line boundary (0 .. len(raw_lines)-1) AND short/partial final lines!
+    for cut_idx in range(1, len(raw_lines)):
+        cut_path = tmp_path / f"cut_line_{cut_idx}.jsonl"
+        cut_path.write_bytes(b"".join(raw_lines[:cut_idx]))
+        reloaded = ExecutionSafetyEngine.restore_from_jsonl(eng.config, cut_path)
+        assert reloaded.verify_ledger_conservation(
+            now_ns=T0_NS + 6_000, halt_on_violation=False
+        ).conserved
+        if coid in reloaded.orders:
+            rec1 = reloaded.run_restart_recovery(
+                sink.query_account_snapshot(checkpoint_ns=T0_NS + 8_000)
+            )
+            assert rec1.final_account_state == AccountState.REDUCE_ONLY  # uncovered 0.096 BTC
+            assert reloaded.cash == orig_cash
+            assert reloaded.positions["BTCUSDT"] == orig_pos
+            assert reloaded.total_fees_usdt == orig_fees
+            assert reloaded.orders[coid].cumulative_filled_qty == orig_cum
+            assert reloaded.orders[coid].state == OrderState.FILLED
+            assert len(reloaded.ledger.fill_events) == 1
+            assert reloaded.verify_ledger_conservation(now_ns=T0_NS + 9_000).conserved
+
+            # Repeated restart + recovery MUST remain 100% conserved & idempotent!
+            reloaded2 = ExecutionSafetyEngine.restore_from_jsonl(eng.config, cut_path)
+            rec2 = reloaded2.run_restart_recovery(
+                sink.query_account_snapshot(checkpoint_ns=T0_NS + 10_000)
+            )
+            assert rec2.late_fills_booked == 0
+            assert rec2.duplicate_fills_skipped == 1
+            assert reloaded2.cash == orig_cash
+            assert reloaded2.positions["BTCUSDT"] == orig_pos
+            assert reloaded2.total_fees_usdt == orig_fees
+            assert reloaded2.orders[coid].cumulative_filled_qty == orig_cum
+            assert len(reloaded2.ledger.fill_events) == 1
+
+    # Short/partial final line (truncated mid-JSON, missing trailing newline)
+    short_path = tmp_path / "short_final_line.jsonl"
+    full_bytes = full_path.read_bytes()
+    short_path.write_bytes(full_bytes[:-17])
+    r_short = ExecutionSafetyEngine.restore_from_jsonl(eng.config, short_path)
+    assert r_short.ledger.discarded_torn_records >= 1
+    assert r_short.orders[coid].cumulative_filled_qty == ZERO
+    rec_short = r_short.run_restart_recovery(
+        sink.query_account_snapshot(checkpoint_ns=T0_NS + 12_000)
+    )
+    assert rec_short.late_fills_booked == 1
+    assert r_short.cash == orig_cash
+    assert r_short.positions["BTCUSDT"] == orig_pos
+    assert r_short.total_fees_usdt == orig_fees
+    assert r_short.orders[coid].cumulative_filled_qty == orig_cum
+    assert r_short.verify_ledger_conservation(now_ns=T0_NS + 13_000).conserved
+
+    # 2. `late.torn_after`: canceled order with torn late-fill tail MUST NOT double-count cumulative qty
+    late_path = tmp_path / "torn_late_cancel.jsonl"
+    eng_l, sink_l = _boot(jsonl_path=late_path)
+    adm_l = eng_l.admit_and_reserve_order(
+        signal=_sig("r2_torn_late", risk_usdt=Decimal("250")),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 1_000,
+    )
+    assert adm_l.admitted and adm_l.client_order_id and adm_l.order_request
+    coid_l = adm_l.client_order_id
+    eng_l.mark_submitted(coid_l, submit_ns=T0_NS + 2_000)
+    ack_l = sink_l.submit_order(adm_l.order_request)
+    eng_l.on_order_ack(coid_l, ack_ns=T0_NS + 2_500, exchange_event_ns=ack_l["exchange_event_ns"])
+    f_late = sink_l.execute_fill(
+        client_order_id=coid_l,
+        fill_ns=T0_NS + 3_500,
+        fill_px=Decimal("95000"),
+        fill_qty=Decimal("0.010"),
+        liquidity_role=LiquidityRole.MAKER,
+        arrival_mid=Decimal("95000"),
+    )
+    eng_l.request_cancel(coid_l, cancel_request_ns=T0_NS + 3_000)
+    c_l = sink_l.cancel_order(coid_l, cancel_ns=T0_NS + 4_000)
+    eng_l.on_cancel_ack(
+        coid_l, cancel_ack_ns=T0_NS + 4_500, exchange_event_ns=c_l["exchange_event_ns"]
+    )
+    eng_l.on_fill(f_late, receive_ns=T0_NS + 5_000)
+
+    late_lines = late_path.read_bytes().splitlines(keepends=True)
+    assert b"fill_events" in late_lines[-1] and b"order_events" in late_lines[-2]
+    # Cut both before fill_events (torn late fill) AND before CANCEL_ACK (canceled order torn tail)
+    for cut_delta in (1, 2, 3):
+        cpath = tmp_path / f"late_cut_{cut_delta}.jsonl"
+        cpath.write_bytes(b"".join(late_lines[:-cut_delta]))
+        rl = ExecutionSafetyEngine.restore_from_jsonl(eng_l.config, cpath)
+        assert rl.orders[coid_l].cumulative_filled_qty == ZERO
+        assert len(rl.ledger.fill_events) == 0
+        rl.run_restart_recovery(sink_l.query_account_snapshot(checkpoint_ns=T0_NS + 8_000))
+        assert rl.cash == sink_l.cash
+        assert rl.positions["BTCUSDT"] == Decimal("0.010")
+        assert rl.orders[coid_l].cumulative_filled_qty == Decimal("0.010")  # NEVER 0.020!
+        assert rl.orders[coid_l].state == OrderState.CANCELED
+        assert len(rl.ledger.fill_events) == 1
+        assert rl.verify_ledger_conservation(now_ns=T0_NS + 9_000).conserved
+        # Repeated recovery stays exact
+        rl2 = ExecutionSafetyEngine.restore_from_jsonl(eng_l.config, cpath)
+        rl2.run_restart_recovery(sink_l.query_account_snapshot(checkpoint_ns=T0_NS + 10_000))
+        assert rl2.cash == sink_l.cash
+        assert rl2.orders[coid_l].cumulative_filled_qty == Decimal("0.010")
+        assert len(rl2.ledger.fill_events) == 1
+
+
+def test_r2_p0_02_unified_protection_rule_rejects_wrong_stop_and_blocks_new_risk() -> None:
+    """Close Astra P0-EXEC-02 (`wrong_stop`): unified rule across admission, submit, ACK, cancel, gating & recovery."""
+    eng, sink = _boot()
+    adm = eng.admit_and_reserve_order(
+        signal=_sig("r2_wrong_stop", risk_usdt=Decimal("250")),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 1_000,
+    )
+    assert adm.admitted and adm.client_order_id and adm.order_request
+    eng.mark_submitted(adm.client_order_id, submit_ns=T0_NS + 2_000)
+    ack = sink.submit_order(adm.order_request)
+    eng.on_order_ack(
+        adm.client_order_id, ack_ns=T0_NS + 2_500, exchange_event_ns=ack["exchange_event_ns"]
+    )
+    q = adm.order_request.qty
+    eng.on_fill(
+        sink.execute_fill(
+            client_order_id=adm.client_order_id,
+            fill_ns=T0_NS + 3_000,
+            fill_px=Decimal("95000"),
+            fill_qty=q,
+            liquidity_role=LiquidityRole.MAKER,
+            arrival_mid=Decimal("95000"),
+        )
+    )
+
+    # 1. Before any valid stop exists, wrong trigger stop at 80,000 is REJECTED and new risk is BLOCKED immediately
+    bad_first = eng.admit_and_reserve_order(
+        signal=_sig(
+            "r2_wrong_stop",
+            side=-1,
+            intent_kind=IntentKind.PROTECTIVE_STOP,
+            reduce_only=True,
+            target_qty=q,
+            stop_px=Decimal("80000"),
+        ),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 3_500,
+        child_seq=0,
+    )
+    assert not bad_first.admitted
+    assert bad_first.reject_code == RejectCode.INVALID_STOP
+    assert eng.confirmed_protection_qty("BTCUSDT") == ZERO
+    eth_blocked = eng.admit_and_reserve_order(
+        signal=_sig(
+            "r2_eth_blk", symbol="ETHUSDT", ref_px=Decimal("2800"), stop_px=Decimal("2720")
+        ),
+        filter_spec=ETH_FLT,
+        now_ns=T0_NS + 3_600,
+    )
+    assert not eth_blocked.admitted
+    assert eth_blocked.reject_code == RejectCode.PROTECTION_UNCONFIRMED
+
+    # 2. Place & ACK valid authorized protective stop at 92,406.50
+    b_adm = eng.admit_and_reserve_order(
+        signal=_sig(
+            "r2_wrong_stop",
+            side=-1,
+            intent_kind=IntentKind.PROTECTIVE_STOP,
+            reduce_only=True,
+            target_qty=q,
+            stop_px=Decimal("92406.5"),
+        ),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 4_000,
+        child_seq=1,
+    )
+    assert b_adm.admitted and b_adm.client_order_id and b_adm.order_request
+    eng.mark_submitted(b_adm.client_order_id, submit_ns=T0_NS + 4_100)
+    b_ack = sink.submit_order(b_adm.order_request)
+    eng.on_order_ack(
+        b_adm.client_order_id, ack_ns=T0_NS + 4_200, exchange_event_ns=b_ack["exchange_event_ns"]
+    )
+    assert eng.confirmed_protection_qty("BTCUSDT") == q
+
+    # 3. Replacement with wrong trigger (80,000), wrong order_type (LIMIT), or partial qty MUST be rejected
+    bad_repl_px = eng.admit_and_reserve_order(
+        signal=_sig(
+            "r2_wrong_stop",
+            side=-1,
+            intent_kind=IntentKind.PROTECTIVE_STOP,
+            reduce_only=True,
+            target_qty=q,
+            stop_px=Decimal("80000"),
+        ),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 5_000,
+        child_seq=2,
+        replaces_order_id=b_adm.client_order_id,
+    )
+    assert not bad_repl_px.admitted and bad_repl_px.reject_code == RejectCode.INVALID_STOP
+
+    bad_repl_type = eng.admit_and_reserve_order(
+        signal=replace(
+            _sig(
+                "r2_wrong_stop",
+                side=-1,
+                intent_kind=IntentKind.PROTECTIVE_STOP,
+                reduce_only=True,
+                target_qty=q,
+                stop_px=Decimal("92406.5"),
+            ),
+            order_type=OrderType.LIMIT,
+        ),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 5_100,
+        child_seq=3,
+        replaces_order_id=b_adm.client_order_id,
+    )
+    assert not bad_repl_type.admitted and bad_repl_type.reject_code == RejectCode.INVALID_STOP
+
+    bad_repl_qty = eng.admit_and_reserve_order(
+        signal=_sig(
+            "r2_wrong_stop",
+            side=-1,
+            intent_kind=IntentKind.PROTECTIVE_STOP,
+            reduce_only=True,
+            target_qty=q / Decimal("2"),
+            stop_px=Decimal("92406.5"),
+        ),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 5_200,
+        child_seq=4,
+        replaces_order_id=b_adm.client_order_id,
+    )
+    assert (
+        not bad_repl_qty.admitted and bad_repl_qty.reject_code == RejectCode.PROTECTION_UNCONFIRMED
+    )
+
+    # 4. Prior valid stop `b` CANNOT be retired because no valid replacement is active!
+    with pytest.raises(StateMachineViolationError):
+        eng.request_cancel(b_adm.client_order_id, cancel_request_ns=T0_NS + 6_000)
+
+    # 5. Valid stop `b` stays intact -> recovery agrees 100% with local coverage
+    assert eng.confirmed_protection_qty("BTCUSDT") == q
+    rec = eng.run_restart_recovery(sink.query_account_snapshot(checkpoint_ns=T0_NS + 7_000))
+    assert rec.zero_diff is True
+    assert rec.final_account_state == AccountState.READY
+
+
+@pytest.mark.parametrize("fill_order", ["old_then_new", "new_then_old"])
+@pytest.mark.parametrize("overlap_mode", ["full", "partial"])
+def test_r2_p0_02_overlapping_double_stop_reduce_only_race_never_flips(
+    fill_order: str,
+    overlap_mode: str,
+) -> None:
+    """Close Astra P0-EXEC-02 (`stop_race`): partial & full overlapping stops in both fill orders."""
+    eng, sink = _boot()
+    adm = eng.admit_and_reserve_order(
+        signal=_sig(f"r2_race_{fill_order}_{overlap_mode}", risk_usdt=Decimal("250")),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 1_000,
+    )
+    assert adm.admitted and adm.client_order_id and adm.order_request
+    eng.mark_submitted(adm.client_order_id, submit_ns=T0_NS + 2_000)
+    ack = sink.submit_order(adm.order_request)
+    eng.on_order_ack(
+        adm.client_order_id, ack_ns=T0_NS + 2_500, exchange_event_ns=ack["exchange_event_ns"]
+    )
+    q = adm.order_request.qty  # 0.096 BTC
+    eng.on_fill(
+        sink.execute_fill(
+            client_order_id=adm.client_order_id,
+            fill_ns=T0_NS + 3_000,
+            fill_px=Decimal("95000"),
+            fill_qty=q,
+            liquidity_role=LiquidityRole.MAKER,
+            arrival_mid=Decimal("95000"),
+        )
+    )
+
+    # Place original stop `b` and overlapping replacement stop `c` (no-naked-gap overlap window)
+    b = eng.admit_and_reserve_order(
+        signal=_sig(
+            f"r2_race_{fill_order}_{overlap_mode}",
+            side=-1,
+            intent_kind=IntentKind.PROTECTIVE_STOP,
+            reduce_only=True,
+            target_qty=q,
+        ),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 4_000,
+        child_seq=0,
+    )
+    assert b.admitted and b.client_order_id and b.order_request
+    eng.mark_submitted(b.client_order_id, submit_ns=T0_NS + 4_100)
+    b_ack = sink.submit_order(b.order_request)
+    eng.on_order_ack(
+        b.client_order_id, ack_ns=T0_NS + 4_200, exchange_event_ns=b_ack["exchange_event_ns"]
+    )
+
+    c = eng.admit_and_reserve_order(
+        signal=_sig(
+            f"r2_race_{fill_order}_{overlap_mode}",
+            side=-1,
+            intent_kind=IntentKind.PROTECTIVE_STOP,
+            reduce_only=True,
+            target_qty=q,
+        ),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 5_000,
+        child_seq=1,
+        replaces_order_id=b.client_order_id,
+    )
+    assert c.admitted and c.client_order_id and c.order_request
+    eng.mark_submitted(c.client_order_id, submit_ns=T0_NS + 5_100)
+    c_ack = sink.submit_order(c.order_request)
+    eng.on_order_ack(
+        c.client_order_id, ack_ns=T0_NS + 5_200, exchange_event_ns=c_ack["exchange_event_ns"]
+    )
+    eng.request_cancel(b.client_order_id, cancel_request_ns=T0_NS + 6_000)
+
+    first_id, second_id = (
+        (b.client_order_id, c.client_order_id)
+        if fill_order == "old_then_new"
+        else (c.client_order_id, b.client_order_id)
+    )
+
+    if overlap_mode == "full":
+        f1 = sink.execute_fill(
+            client_order_id=first_id,
+            fill_ns=T0_NS + 6_100,
+            fill_px=Decimal("92400"),
+            fill_qty=q,
+            liquidity_role=LiquidityRole.MAKER,
+            arrival_mid=Decimal("92400"),
+        )
+        assert eng.on_fill(f1).booked
+        assert sink.positions["BTCUSDT"] == ZERO
+        assert eng.positions["BTCUSDT"] == ZERO
+        # Second overlapping reduce-only stop MUST be refused/expired at match time — NEVER flip!
+        with pytest.raises(StateMachineViolationError):
+            sink.execute_fill(
+                client_order_id=second_id,
+                fill_ns=T0_NS + 6_200,
+                fill_px=Decimal("92400"),
+                fill_qty=q,
+                liquidity_role=LiquidityRole.MAKER,
+                arrival_mid=Decimal("92400"),
+            )
+        assert sink.positions["BTCUSDT"] == ZERO
+        assert eng.positions["BTCUSDT"] == ZERO
+        assert sink.cash == eng.cash
+        assert eng.account_state != AccountState.HALTED
+    else:
+        # Partial overlap: first fills 0.040 (leaving +0.056), second tries full 0.096 -> clamped to 0.056!
+        part1 = Decimal("0.040")
+        rem_pos = q - part1
+        f1 = sink.execute_fill(
+            client_order_id=first_id,
+            fill_ns=T0_NS + 6_100,
+            fill_px=Decimal("92400"),
+            fill_qty=part1,
+            liquidity_role=LiquidityRole.MAKER,
+            arrival_mid=Decimal("92400"),
+        )
+        assert eng.on_fill(f1).booked
+        assert sink.positions["BTCUSDT"] == rem_pos
+        f2 = sink.execute_fill(
+            client_order_id=second_id,
+            fill_ns=T0_NS + 6_200,
+            fill_px=Decimal("92400"),
+            fill_qty=q,  # exceeds remaining position -> strictly clamped to rem_pos!
+            liquidity_role=LiquidityRole.MAKER,
+            arrival_mid=Decimal("92400"),
+        )
+        assert f2.fill_qty == rem_pos
+        assert eng.on_fill(f2).booked
+        assert sink.positions["BTCUSDT"] == ZERO
+        assert eng.positions["BTCUSDT"] == ZERO
+        assert sink.cash == eng.cash
+        # Any further fill on the partially filled first stop is also refused/expired at match time!
+        with pytest.raises(StateMachineViolationError):
+            sink.execute_fill(
+                client_order_id=first_id,
+                fill_ns=T0_NS + 6_300,
+                fill_px=Decimal("92400"),
+                fill_qty=rem_pos,
+                liquidity_role=LiquidityRole.MAKER,
+                arrival_mid=Decimal("92400"),
+            )
+        assert sink.positions["BTCUSDT"] == ZERO
+        assert sink.cash == eng.cash
+
+    # Reconciliation cleanly reconciles expired remainder and reaches zero-diff READY
+    rec = eng.run_restart_recovery(sink.query_account_snapshot(checkpoint_ns=T0_NS + 7_000))
+    assert rec.zero_diff is True
+    assert rec.final_account_state == AccountState.READY
+    assert eng.verify_ledger_conservation(now_ns=T0_NS + 7_500).conserved
+
+
+def test_r2_p0_03_idempotent_midnight_rollover_stale_day_flows_sticky_and_thresholds(
+    tmp_path: Path,
+) -> None:
+    """Close Astra P0-EXEC-03 (`duplicate_midnight`), stale day rejection, duplicate flows & configurable threshold."""
+    jsonl_path = tmp_path / "r2_p0_03.jsonl"
+    eng, sink = _boot(jsonl_path=jsonl_path)
+    adm = eng.admit_and_reserve_order(
+        signal=_sig("r2_dup_mid", risk_usdt=Decimal("250")),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 1_000,
+    )
+    assert adm.admitted and adm.client_order_id and adm.order_request
+    eng.mark_submitted(adm.client_order_id, submit_ns=T0_NS + 2_000)
+    ack = sink.submit_order(adm.order_request)
+    eng.on_order_ack(
+        adm.client_order_id, ack_ns=T0_NS + 2_500, exchange_event_ns=ack["exchange_event_ns"]
+    )
+    q = adm.order_request.qty
+    eng.on_fill(
+        sink.execute_fill(
+            client_order_id=adm.client_order_id,
+            fill_ns=T0_NS + 3_000,
+            fill_px=Decimal("95000"),
+            fill_qty=q,
+            liquidity_role=LiquidityRole.MAKER,
+            arrival_mid=Decimal("95000"),
+        )
+    )
+    p_adm = eng.admit_and_reserve_order(
+        signal=_sig(
+            "r2_dup_mid",
+            side=-1,
+            intent_kind=IntentKind.PROTECTIVE_STOP,
+            reduce_only=True,
+            target_qty=q,
+        ),
+        filter_spec=BTC_FLT,
+        now_ns=T0_NS + 4_000,
+    )
+    assert p_adm.admitted and p_adm.client_order_id and p_adm.order_request
+    eng.mark_submitted(p_adm.client_order_id, submit_ns=T0_NS + 4_100)
+    p_ack = sink.submit_order(p_adm.order_request)
+    eng.on_order_ack(
+        p_adm.client_order_id, ack_ns=T0_NS + 4_200, exchange_event_ns=p_ack["exchange_event_ns"]
+    )
+
+    # 1. First UTC midnight rollover sets day_start_nav = 10,000.0000 and persists utc_day
+    r1 = eng.on_utc_midnight_rollover(
+        new_day_ns=T0_NS + DAY_NS,
+        marks={"BTCUSDT": Decimal("95019")},
+        external_cashflow=Decimal("500"),
+        cashflow_id="cf_day1_dep",
+    )
+    assert r1["idempotent_noop"] is False
+    expected_start_nav = eng.day_start_nav
+    assert expected_start_nav == Decimal("10500.0000")
+    cash_after_r1 = eng.cash
+    ledger_events_after_r1 = len(eng.ledger.risk_state_events)
+
+    # 2. Duplicate same-day midnight rollover with DIFFERENT marks AND duplicate cashflow -> STRICT NO-OP!
+    r2 = eng.on_utc_midnight_rollover(
+        new_day_ns=T0_NS + DAY_NS + 5_000,
+        marks={"BTCUSDT": Decimal("92500")},
+        external_cashflow=Decimal("500"),
+        cashflow_id="cf_day1_dep",
+    )
+    assert r2["idempotent_noop"] is True
+    assert eng.day_start_nav == expected_start_nav
+    assert eng.cash == cash_after_r1
+    assert len(eng.ledger.risk_state_events) == ledger_events_after_r1
+
+    # 3. Stale UTC day rollover (previous day) MUST BE REJECTED with ZERO mutation!
+    with pytest.raises(StateMachineViolationError, match="Stale UTC day"):
+        eng.on_utc_midnight_rollover(
+            new_day_ns=T0_NS + 50_000,
+            marks={"BTCUSDT": Decimal("92500")},
+            external_cashflow=Decimal("250"),
+        )
+    assert eng.day_start_nav == expected_start_nav
+    assert eng.cash == cash_after_r1
+
+    # 4. Restart preserves utc_day, day_start_nav & cashflow dedup -> duplicate rollover & cashflow after restart are NO-OPs!
+    reloaded = ExecutionSafetyEngine.restore_from_jsonl(eng.config, jsonl_path)
+    assert reloaded.last_utc_day == eng.last_utc_day
+    assert reloaded.day_start_nav == expected_start_nav
+    assert reloaded.cash == cash_after_r1
+    r_dup_after_restart = reloaded.on_utc_midnight_rollover(
+        new_day_ns=T0_NS + DAY_NS + 10_000,
+        marks={"BTCUSDT": Decimal("90000")},
+        external_cashflow=Decimal("500"),
+        cashflow_id="cf_day1_dep",
+    )
+    assert r_dup_after_restart["idempotent_noop"] is True
+    assert reloaded.day_start_nav == expected_start_nav
+    assert reloaded.cash == cash_after_r1
+    assert (
+        reloaded.record_external_cashflow(
+            Decimal("500"), now_ns=T0_NS + DAY_NS + 15_000, cashflow_id="cf_day1_dep"
+        )
+        is False
+    )
+    assert reloaded.cash == cash_after_r1
+
+    # 5. Drop >= 3.5% vs TRUE day_start_nav (10,500 * 0.035 = 367.5; 0.096 * -4000 = -384 > 367.5) triggers lock!
+    sink.cash += Decimal("500")
+    reloaded.run_restart_recovery(
+        sink.query_account_snapshot(checkpoint_ns=T0_NS + DAY_NS + 20_000)
+    )
+    ks = reloaded.evaluate_kill_switches(
+        marks={"BTCUSDT": Decimal("91000")}, now_ns=T0_NS + DAY_NS + 30_000
+    )
+    assert "DAILY_LOSS_LIMIT_3_5PCT" in ks
+    assert reloaded.daily_loss_triggered is True
+    assert reloaded.account_state == AccountState.REDUCE_ONLY
+
+    # 6. Sticky halt survives strictly later UTC day rollover
+    reloaded.on_unconfirmable_residual(
+        symbol="BTCUSDT", residual_qty=q, event_ns=T0_NS + DAY_NS + 40_000
+    )
+    r_next_halted = reloaded.on_utc_midnight_rollover(
+        new_day_ns=T0_NS + 2 * DAY_NS, marks={"BTCUSDT": Decimal("91000")}
+    )
+    assert r_next_halted["cleared_daily_loss"] is False
+    assert reloaded.account_state == AccountState.HALTED
+    assert reloaded.daily_loss_triggered is True
+
+    # 7. Parameterized daily_loss_limit_fraction (0.035 vs 0.08) — zero hardcoded 0.035 assumption!
+    for threshold, drop_px, expect_trigger, expected_code in (
+        (Decimal("0.035"), Decimal("91000"), True, "DAILY_LOSS_LIMIT_3_5PCT"),
+        (Decimal("0.08"), Decimal("91000"), False, None),
+        (Decimal("0.08"), Decimal("86000"), True, "DAILY_LOSS_LIMIT_8PCT"),
+    ):
+        s_cfg = SyntheticLiveSink(initial_cash=Decimal("10000"))
+        e_cfg = ExecutionSafetyEngine(
+            SafetyEngineConfig(
+                run_id=f"thr_{threshold}",
+                sink=ExecutionSinkKind.SYNTHETIC_LIVE,
+                initial_cash=Decimal("10000"),
+                strategy_hash="safety_fix_strat_v21",
+                config_hash="safety_cfg_v21",
+                daily_loss_limit_fraction=threshold,
+            )
+        )
+        e_cfg.bootstrap_and_reconcile(
+            checkpoint_ns=T0_NS,
+            observed_snapshot=s_cfg.query_account_snapshot(checkpoint_ns=T0_NS),
+        )
+        a_cfg = e_cfg.admit_and_reserve_order(
+            signal=_sig(f"sig_thr_{threshold}_{drop_px}", risk_usdt=Decimal("250")),
+            filter_spec=BTC_FLT,
+            now_ns=T0_NS + 1_000,
+        )
+        assert a_cfg.admitted and a_cfg.client_order_id and a_cfg.order_request
+        e_cfg.mark_submitted(a_cfg.client_order_id, submit_ns=T0_NS + 2_000)
+        ak_cfg = s_cfg.submit_order(a_cfg.order_request)
+        e_cfg.on_order_ack(
+            a_cfg.client_order_id,
+            ack_ns=T0_NS + 2_500,
+            exchange_event_ns=ak_cfg["exchange_event_ns"],
+        )
+        e_cfg.on_fill(
+            s_cfg.execute_fill(
+                client_order_id=a_cfg.client_order_id,
+                fill_ns=T0_NS + 3_000,
+                fill_px=Decimal("95000"),
+                fill_qty=a_cfg.order_request.qty,
+                liquidity_role=LiquidityRole.MAKER,
+                arrival_mid=Decimal("95000"),
+            )
+        )
+        p_cfg = e_cfg.admit_and_reserve_order(
+            signal=_sig(
+                f"sig_thr_{threshold}_{drop_px}",
+                side=-1,
+                intent_kind=IntentKind.PROTECTIVE_STOP,
+                reduce_only=True,
+                target_qty=a_cfg.order_request.qty,
+            ),
+            filter_spec=BTC_FLT,
+            now_ns=T0_NS + 4_000,
+        )
+        assert p_cfg.admitted and p_cfg.client_order_id and p_cfg.order_request
+        e_cfg.mark_submitted(p_cfg.client_order_id, submit_ns=T0_NS + 4_100)
+        pak = s_cfg.submit_order(p_cfg.order_request)
+        e_cfg.on_order_ack(
+            p_cfg.client_order_id, ack_ns=T0_NS + 4_200, exchange_event_ns=pak["exchange_event_ns"]
+        )
+        ks_cfg = e_cfg.evaluate_kill_switches(marks={"BTCUSDT": drop_px}, now_ns=T0_NS + 10_000)
+        if expect_trigger:
+            assert expected_code in ks_cfg
+            assert e_cfg.daily_loss_triggered is True
+            assert e_cfg.account_state == AccountState.REDUCE_ONLY
+        else:
+            assert ks_cfg == []
+            assert e_cfg.daily_loss_triggered is False
+            assert e_cfg.account_state == AccountState.ACTIVE
+
+
+def test_r2_p0_04_crash_persistent_disconnect_invalidation_and_uncertain_lock(
+    tmp_path: Path,
+) -> None:
+    """Close Astra P0-EXEC-04 (`restart_disconnect`): reused epoch=1 never resurrects reservations."""
+    # 1. Disconnect -> restart with REUSED epoch=1 -> clean reconcile -> pre-disconnect submit BLOCKED
+    path1 = tmp_path / "r2_p0_04_disconnect.jsonl"
+    eng, sink = _boot(jsonl_path=path1)
+    assert sink.connection_epoch == 1
+    adm = eng.admit_and_reserve_order(
+        signal=_sig("r2_disc_res"), filter_spec=BTC_FLT, now_ns=T0_NS + 1_000
+    )
+    assert adm.admitted and adm.client_order_id
+    coid = adm.client_order_id
+    eng.on_disconnect(event_ns=T0_NS + 2_000)
+
+    r = ExecutionSafetyEngine.restore_from_jsonl(eng.config, path1)
+    assert r.connection_epoch == 2
+    assert r.orders[coid].reserved_connection_epoch == 1
+    assert r.orders[coid].reservation_invalidated is True
+    with pytest.raises(StateMachineViolationError):
+        r.mark_submitted(coid, submit_ns=T0_NS + 3_000)
+
+    # Reconcile against snapshot with REUSED connection_epoch == 1!
+    assert sink.connection_epoch == 1
+    rec = r.run_restart_recovery(sink.query_account_snapshot(checkpoint_ns=T0_NS + 4_000))
+    assert rec.zero_diff is True
+    assert rec.final_account_state == AccountState.READY
+    assert r.connection_epoch == 2
+    # Pre-disconnect reservation MUST STILL BE BLOCKED!
+    with pytest.raises(StateMachineViolationError):
+        r.mark_submitted(coid, submit_ns=T0_NS + 5_000)
+
+    # Fresh post-recovery reservation at epoch=2 submits cleanly!
+    fresh_adm = r.admit_and_reserve_order(
+        signal=_sig("r2_post_rec_fresh"), filter_spec=BTC_FLT, now_ns=T0_NS + 6_000
+    )
+    assert fresh_adm.admitted and fresh_adm.client_order_id
+    r.mark_submitted(fresh_adm.client_order_id, submit_ns=T0_NS + 6_500)
+
+    # 2. Abrupt process restart WITHOUT on_disconnect STILL expires unsubmitted reservations even on epoch=1
+    path2 = tmp_path / "r2_p0_04_crash_no_disc.jsonl"
+    eng2, sink2 = _boot(jsonl_path=path2)
+    adm2 = eng2.admit_and_reserve_order(
+        signal=_sig("r2_crash_unsub"), filter_spec=BTC_FLT, now_ns=T0_NS + 1_000
+    )
+    assert adm2.admitted and adm2.client_order_id
+    r2 = ExecutionSafetyEngine.restore_from_jsonl(eng2.config, path2)
+    rec2 = r2.run_restart_recovery(sink2.query_account_snapshot(checkpoint_ns=T0_NS + 4_000))
+    assert rec2.zero_diff is True
+    with pytest.raises(StateMachineViolationError):
+        r2.mark_submitted(adm2.client_order_id, submit_ns=T0_NS + 5_000)
+
+    # 3. Uncertain/in-flight SUBMIT_UNKNOWN submission stays reserved across disconnect + restart!
+    path3 = tmp_path / "r2_p0_04_unknown_lock.jsonl"
+    eng3, sink3 = _boot(jsonl_path=path3)
+    adm3 = eng3.admit_and_reserve_order(
+        signal=_sig("r2_uncertain_sub"), filter_spec=BTC_FLT, now_ns=T0_NS + 1_000
+    )
+    assert adm3.admitted and adm3.client_order_id and adm3.order_request
+    coid3 = adm3.client_order_id
+    eng3.mark_submitted(coid3, submit_ns=T0_NS + 1_400)
+    eng3.on_submit_unknown(coid3, event_ns=T0_NS + 1_600)
+    eng3.on_disconnect(event_ns=T0_NS + 2_000)
+
+    r3 = ExecutionSafetyEngine.restore_from_jsonl(eng3.config, path3)
+    assert r3.orders[coid3].state == OrderState.SUBMIT_UNKNOWN
+    assert r3.orders[coid3].reservation_invalidated is False
+    pend_a, pend_gross, _, _ = r3.pending_entry_reservations()
+    assert pend_a > ZERO and pend_gross > ZERO
+    rec3_unres = r3.run_restart_recovery(sink3.query_account_snapshot(checkpoint_ns=T0_NS + 4_000))
+    assert rec3_unres.zero_diff is False
+    assert coid3 in rec3_unres.unresolved_unknown_orders
+    assert rec3_unres.final_account_state == AccountState.RECOVERY_REQUIRED
+    with pytest.raises(StateMachineViolationError):
+        r3.mark_submitted(coid3, submit_ns=T0_NS + 5_000, is_retry=True)
+
+    # Once exchange explicitly reports the order landed, recovery resolves cleanly
+    sink3.submit_order(adm3.order_request)
+    rec3_ok = r3.run_restart_recovery(sink3.query_account_snapshot(checkpoint_ns=T0_NS + 6_000))
+    assert rec3_ok.zero_diff is True
+    assert rec3_ok.final_account_state == AccountState.READY
+    assert r3.orders[coid3].state == OrderState.ACKNOWLEDGED
+
+
+def test_r2_p1_02_local_clock_monotonicity_and_cross_stream_ordering_audit(
+    tmp_path: Path,
+) -> None:
+    """Close Astra P1-EXEC-02 (`clock`): enforce receive_ns <= processing_ns & cross-stream audit."""
+    jsonl_path = tmp_path / "r2_p1_02_clock.jsonl"
+    eng, sink = _boot(jsonl_path=jsonl_path)
+    adm = eng.admit_and_reserve_order(
+        signal=_sig("r2_clock"), filter_spec=BTC_FLT, now_ns=T0_NS + 1_000
+    )
+    assert adm.admitted and adm.client_order_id and adm.order_request
+    coid = adm.client_order_id
+    eng.mark_submitted(coid, submit_ns=T0_NS + 2_000)
+    ack = sink.submit_order(adm.order_request)
+    eng.on_order_ack(coid, ack_ns=T0_NS + 2_500, exchange_event_ns=ack["exchange_event_ns"])
+
+    # 1. Exact Astra counterexample: exchange=+3500, receive=+7000, processing=+5000 -> REJECTED!
+    f = sink.execute_fill(
+        client_order_id=coid,
+        fill_ns=T0_NS + 3_500,
+        fill_px=Decimal("95000"),
+        fill_qty=Decimal("0.010"),
+        liquidity_role=LiquidityRole.MAKER,
+        arrival_mid=Decimal("95000"),
+    )
+    cash0 = eng.cash
+    for _ in range(2):
+        with pytest.raises(StateMachineViolationError):
+            eng.on_fill(f, receive_ns=T0_NS + 7_000, processing_ns=T0_NS + 5_000)
+    # Also reject when receive_ns comes via ObservedFillRecord.receive_ns!
+    with pytest.raises(StateMachineViolationError):
+        eng.on_fill(replace(f, receive_ns=T0_NS + 7_000), processing_ns=T0_NS + 5_000)
+    assert eng.cash == cash0
+    assert eng.positions.get("BTCUSDT", ZERO) == ZERO
+    assert len(eng.ledger.fill_events) == 0
+
+    # Also reject processing_ns < receive_ns on ACK / cancel ACK / reject
+    with pytest.raises(StateMachineViolationError):
+        eng.on_order_ack(
+            coid,
+            ack_ns=T0_NS + 5_000,
+            exchange_event_ns=ack["exchange_event_ns"],
+            receive_ns=T0_NS + 7_000,
+            processing_ns=T0_NS + 5_000,
+        )
+
+    # 2. Derived processing_ns ALWAYS guarantees receive_ns <= processing_ns
+    dup_ack = eng.on_order_ack(
+        coid,
+        ack_ns=T0_NS + 5_000,
+        exchange_event_ns=ack["exchange_event_ns"],
+        receive_ns=T0_NS + 7_000,
+    )
+    assert dup_ack.receive_ns == T0_NS + 7_000
+    assert dup_ack.processing_ns is not None and dup_ack.processing_ns >= dup_ack.receive_ns
+
+    # 3. Legitimate out-of-order EXCHANGE event_time_ns passes with valid local clocks!
+    f_later_exch = sink.execute_fill(
+        client_order_id=coid,
+        fill_ns=T0_NS + 9_000,
+        fill_px=Decimal("95000"),
+        fill_qty=Decimal("0.010"),
+        liquidity_role=LiquidityRole.MAKER,
+        arrival_mid=Decimal("95000"),
+        fill_id="r2_exch_later",
+    )
+    eng.on_fill(f_later_exch, receive_ns=T0_NS + 9_500, processing_ns=T0_NS + 9_600)
+    # Earlier exchange_event_ns (+3500 < +9000) arrives later locally (+10000 <= +10100)
+    eng.on_fill(f, receive_ns=T0_NS + 10_000, processing_ns=T0_NS + 10_100)
+    audit_ok = eng.ledger.verify_event_ordering()
+    assert audit_ok["local_processing_monotonic"] is True
+    assert audit_ok["receive_le_processing_ok"] is True
+    assert audit_ok["out_of_order_exchange_fills_observed"] == 1
+
+    # 4. Raw ledger ordering audit flags impossible receive > processing AND cross-stream inversion!
+    raw_ledger = ExecutionEventLedger()
+    raw_ledger.append_order(
+        OrderEvent(
+            event_id="oe_raw_1",
+            intent_id="int_raw",
+            client_order_id="coid_raw",
+            child_seq=0,
+            event_seq=0,
+            event_type="ACK",
+            order_state="ACKNOWLEDGED",
+            local_monotonic_ns=1_000_001_000,
+            local_utc_ns=T0_NS + 10_000,
+            exchange_event_ns=T0_NS + 3_500,
+            submit_ns=T0_NS + 2_000,
+            ack_ns=T0_NS + 10_000,
+            cancel_request_ns=None,
+            cancel_ack_ns=None,
+            order_px=Decimal("95000"),
+            original_qty=Decimal("0.010"),
+            remaining_qty=Decimal("0.010"),
+            cumulative_filled_qty=ZERO,
+            post_only=True,
+            reduce_only=False,
+            ttl_ms=30_000,
+            fallback_reason=None,
+            retry_count=0,
+            clock_uncertainty_ms=Decimal("1"),
+            connection_epoch=1,
+            receive_ns=T0_NS + 10_000,
+            processing_ns=T0_NS + 10_000,
+        )
+    )
+    raw_ledger.append_fill(
+        FillEvent(
+            fill_id="fe_raw_bad",
+            intent_id="int_raw",
+            client_order_id="coid_raw",
+            pair_id="pair_raw",
+            fill_ns=T0_NS + 3_500,
+            fill_px=Decimal("95000"),
+            fill_qty=Decimal("0.010"),
+            aggressor_side=-1,
+            liquidity_role="MAKER",
+            fee_amount=Decimal("0.19"),
+            fee_asset="USDT",
+            fee_usdt=Decimal("0.19"),
+            arrival_mid=Decimal("95000"),
+            pre_fill_mid=None,
+            bid_px=None,
+            ask_px=None,
+            bid_depth=None,
+            ask_depth=None,
+            reference_px=Decimal("95000"),
+            shadow_fill_px=None,
+            slippage_bps=ZERO,
+            protective_gap_bps=None,
+            remaining_position_qty=Decimal("0.010"),
+            protection_covered_qty=ZERO,
+            exchange_event_ns=T0_NS + 3_500,
+            receive_ns=T0_NS + 7_000,
+            processing_ns=T0_NS + 5_000,
+        )
+    )
+    bad_audit = raw_ledger.verify_event_ordering()
+    assert bad_audit["fill_processing_before_receive"] == 1
+    assert bad_audit["non_monotonic_cross_stream_processing_ns"] == 1
+    assert bad_audit["receive_le_processing_ok"] is False
+    assert bad_audit["local_processing_monotonic"] is False
+
+    # 5. Tampered JSONL containing impossible local clock fails EXEC-08 Step 2 & halts recovery!
+    tampered_path = tmp_path / "tampered_clock.jsonl"
+    tampered_lines = []
+    for raw_line in jsonl_path.read_text(encoding="utf-8").splitlines():
+        rec_obj = json.loads(raw_line)
+        if rec_obj["event_stream"] == "fill_events":
+            rec_obj["payload"]["receive_ns"] = T0_NS + 99_000
+            rec_obj["payload"]["processing_ns"] = T0_NS + 10_100
+            rec_obj.pop("tx_id", None)
+            rec_obj.pop("tx_index", None)
+            rec_obj.pop("tx_size", None)
+            rec_obj.pop("tx_commit", None)
+        elif "tx_id" in rec_obj and rec_obj["event_stream"] == "order_events":
+            rec_obj.pop("tx_id", None)
+            rec_obj.pop("tx_index", None)
+            rec_obj.pop("tx_size", None)
+            rec_obj.pop("tx_commit", None)
+        tampered_lines.append(json.dumps(rec_obj, sort_keys=True, separators=(",", ":")))
+    tampered_path.write_text("\n".join(tampered_lines) + "\n", encoding="utf-8")
+    r_bad_clk = ExecutionSafetyEngine.restore_from_jsonl(eng.config, tampered_path)
+    rec_bad_clk = r_bad_clk.run_restart_recovery(
+        sink.query_account_snapshot(checkpoint_ns=T0_NS + 120_000)
+    )
+    assert rec_bad_clk.zero_diff is False
+    assert (
+        rec_bad_clk.steps[1].passed is False
+    )  # Step 2 RESTORE_LEDGER_AND_SEQ failed ordering audit
+    assert rec_bad_clk.final_account_state == AccountState.HALTED
+
+
+def test_r2_core_modules_pure_stdlib_zero_heavy_deps_zero_network_urls() -> None:
+    """AST & static scan confirming Gate J1 pure-stdlib boundary on all 4 core exec_lab modules."""
+    exec_lab_dir = (
+        Path(__file__).resolve().parents[1] / "src" / "quant_research" / "r22" / "exec_lab"
+    )
+    core_modules = ("contracts.py", "filters.py", "ledger.py", "state_machine.py")
+    allowed_siblings = {"contracts", "filters", "ledger", "state_machine"}
+    forbidden_modules = {
+        "numpy",
+        "pandas",
+        "pyarrow",
+        "polars",
+        "scipy",
+        "quant_research",
+        "quant_transport",
+        "quant_runtime",
+        "http",
+        "urllib",
+        "socket",
+        "ssl",
+        "hmac",
+        "requests",
+        "httpx",
+        "aiohttp",
+        "websockets",
+    }
+    forbidden_url_fragments = ("http://", "https://", "wss://", "ws://", "fapi.binance")
+    stdlib = set(sys.stdlib_module_names)
+
+    for mod_name in core_modules:
+        src = (exec_lab_dir / mod_name).read_text(encoding="utf-8")
+        low = src.lower()
+        for frag in forbidden_url_fragments:
+            assert frag not in low, f"{mod_name} contains forbidden URL fragment {frag!r}"
+        tree = ast.parse(src, filename=mod_name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".")[0]
+                    assert top in stdlib, f"{mod_name} imports non-stdlib module {top!r}"
+                    assert top not in forbidden_modules, f"{mod_name} imports forbidden {top!r}"
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 0:
+                    assert node.level == 1, f"{mod_name} relative import escapes exec_lab"
+                    assert node.module in allowed_siblings, (
+                        f"{mod_name} imports non-core sibling {node.module!r}"
+                    )
+                elif node.module is not None:
+                    top = node.module.split(".")[0]
+                    assert top in stdlib, f"{mod_name} imports non-stdlib module {top!r}"
+                    assert top not in forbidden_modules, f"{mod_name} imports forbidden {top!r}"
