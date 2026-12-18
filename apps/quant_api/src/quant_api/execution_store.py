@@ -449,6 +449,25 @@ class ExecutionStore:
                 (idempotency_key, command_id, command_type, status, processed_ms, _dump(result)),
             )
 
+    def get_command_execution(self, idempotency_key: str) -> dict[str, Any] | None:
+        """Return a previously persisted command execution by idempotency_key, if any."""
+        with self.read() as db:
+            row = db.execute(
+                """SELECT idempotency_key, command_id, command_type, status, processed_ms, result_json
+                   FROM command_executions WHERE idempotency_key=?""",
+                (idempotency_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "idempotency_key": row["idempotency_key"],
+            "command_id": row["command_id"],
+            "command_type": row["command_type"],
+            "status": row["status"],
+            "processed_ms": row["processed_ms"],
+            "result": json.loads(row["result_json"]),
+        }
+
     def upsert_pending_action(
         self,
         *,
@@ -650,6 +669,30 @@ class ExecutionReader:
                 "open_orders": json.loads(row["open_orders_json"]),
                 "heartbeat_ms": row["heartbeat_ms"],
                 "updated_ms": row["updated_ms"],
+            }
+        except (OSError, ValueError, sqlite3.Error, json.JSONDecodeError):
+            return None
+
+    def get_command_execution(self, idempotency_key: str) -> dict[str, Any] | None:
+        """Read a worker-processed command execution by idempotency_key (read-only)."""
+        if not self.path.exists():
+            return None
+        try:
+            with self._open() as db:
+                row = db.execute(
+                    """SELECT idempotency_key, command_id, command_type, status, processed_ms, result_json
+                       FROM command_executions WHERE idempotency_key=?""",
+                    (idempotency_key,),
+                ).fetchone()
+            if row is None:
+                return None
+            return {
+                "idempotency_key": row["idempotency_key"],
+                "command_id": row["command_id"],
+                "command_type": row["command_type"],
+                "status": row["status"],
+                "processed_ms": row["processed_ms"],
+                "result": json.loads(row["result_json"]),
             }
         except (OSError, ValueError, sqlite3.Error, json.JSONDecodeError):
             return None

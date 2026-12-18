@@ -259,6 +259,20 @@ def create_app(
             )
 
         if not created:
+            replay_status = cmd_record["status"]
+            replay_result = cmd_record["result"]
+            if replay_status == "PENDING":
+                worker_rec = app.state.execution_reader.get_command_execution(
+                    cmd_record["idempotency_key"]
+                )
+                if worker_rec is not None:
+                    replay_status = worker_rec["status"]
+                    replay_result = worker_rec["result"]
+                    app.state.store.update_command_status(
+                        cmd_record["idempotency_key"],
+                        status=replay_status,
+                        result=replay_result,
+                    )
             return envelope(
                 ["terminal_app", "trade_execution"],
                 now_ms,
@@ -266,8 +280,8 @@ def create_app(
                 command_id=cmd_record["command_id"],
                 idempotency_key=cmd_record["idempotency_key"],
                 command_type=cmd_record["command_type"],
-                command_status=cmd_record["status"],
-                result=cmd_record["result"],
+                command_status=replay_status,
+                result=replay_result,
                 trade_mode=config.trade_mode,
             )
 

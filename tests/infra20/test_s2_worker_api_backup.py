@@ -457,3 +457,140 @@ def test_offline_backup_restore_and_exec08_rehearsal(tmp_path):
     assert report["overdue_pending_status"] == "MANUAL_REVIEW"
     assert report["restored_receipts"] == ["ATTEMPTED", "HUMAN_ACTION"]
     assert report["execution_lift_samples"] == 1
+
+
+def test_p1_s2_01_kill_switch_disarm_persists_across_restart_and_preserves_integrity_halts(tmp_path):
+    """P1-S2-01: Disarming manual Kill Switch persists across restart without clearing integrity halts."""
+    clock = [NOW]
+    cfg = Config(tmp_path, trade_mode="SIMULATION")
+    fixture = FixtureExchange(initial_cash=Decimal("10000"))
+    worker = ExecutionWorker(cfg, now=lambda: clock[0], fixture=fixture)
+
+    # 1. Arm manual Kill Switch -> HALTED
+    arm_res = worker.execute_command(
+        command_id="cmd-arm-1",
+        idempotency_key="p1-arm-1",
+        command_type="ARM_KILL_SWITCH",
+        payload={"confirm": True, "reason": "MANUAL_TEST"},
+    )
+    assert arm_res["accepted"] is True
+    assert worker.engine.account_state is AccountState.HALTED
+    assert "MANUAL_KILL_SWITCH" in worker.engine.sticky_halt_reasons
+
+    # 2. Restart while armed -> sticky halt MUST persist
+    clock[0] += 1_000
+    worker_restarted_armed = ExecutionWorker(cfg, now=lambda: clock[0], fixture=fixture)
+    assert worker_restarted_armed.engine.account_state is AccountState.HALTED
+    assert "MANUAL_KILL_SWITCH" in worker_restarted_armed.engine.sticky_halt_reasons
+
+    # 3. Disarm manual Kill Switch -> READY
+    clock[0] += 1_000
+    disarm_res = worker_restarted_armed.execute_command(
+        command_id="cmd-disarm-1",
+        idempotency_key="p1-disarm-1",
+        command_type="DISARM_KILL_SWITCH",
+        payload={"confirm": True, "reason": "OWNER_CLEAR"},
+    )
+    assert disarm_res["accepted"] is True
+    assert disarm_res["status"] == "KILL_SWITCH_DISARMED"
+    assert disarm_res["kill_switch_armed"] is False
+    assert worker_restarted_armed.engine.account_state is AccountState.READY
+
+    # 4. Restart AFTER disarm -> MUST remain READY (never resurrect old MANUAL_KILL_SWITCH halt)
+    clock[0] += 1_000
+    worker_restarted_clean = ExecutionWorker(cfg, now=lambda: clock[0], fixture=fixture)
+    assert worker_restarted_clean.engine.account_state is AccountState.READY
+    assert "MANUAL_KILL_SWITCH" not in worker_restarted_clean.engine.sticky_halt_reasons
+
+    # 5. Co-existing non-manual integrity halt MUST NOT be cleared by DISARM_KILL_SWITCH
+    clock[0] += 1_000
+    worker_restarted_clean.execute_command(
+        command_id="cmd-arm-2",
+        idempotency_key="p1-arm-2",
+        command_type="ARM_KILL_SWITCH",
+        payload={"confirm": True, "reason": "SECOND_ARM"},
+    )
+    worker_restarted_clean.engine._trigger_halt(
+        reason="LEDGER_NON_CONSERVATION",
+        now_ns=clock[0] * 1_000_000,
+        detail="simulated integrity breach",
+    )
+    clock[0] += 1_000
+    blocked_disarm = worker_restarted_clean.execute_command(
+        command_id="cmd-disarm-2",
+        idempotency_key="p1-disarm-2",
+        command_type="DISARM_KILL_SWITCH",
+        payload={"confirm": True, "reason": "TRY_DISARM_INTEGRITY"},
+    )
+    assert blocked_disarm["accepted"] is False
+    assert blocked_disarm["status"] == "STILL_HALTED"
+    assert blocked_disarm["kill_switch_armed"] is True
+    assert blocked_disarm["account_state"] == "HALTED"
+    assert "LEDGER_NON_CONSERVATION" in blocked_disarm["sticky_halt_reasons"]
+    assert "MANUAL_KILL_SWITCH" not in blocked_disarm["sticky_halt_reasons"]
+
+
+def test_p1_s2_02_out_of_process_worker_poll_idempotency_and_api_replay(tmp_path):
+    """P1-S2-02: Out-of-process worker executes each PENDING command strictly once and API replay syncs result."""
+    clock = [NOW]
+    cfg = Config(tmp_path, trade_mode="SIMULATION")
+    fixture = FixtureExchange(initial_cash=Decimal("10000"))
+
+    # API runs without in-process worker; commands are queued as PENDING in terminal_app.sqlite.
+    app = create_app(cfg, now=lambda: clock[0], execution_worker=None)
+    client = TestClient(app)
+    worker = ExecutionWorker(cfg, now=lambda: clock[0], fixture=fixture)
+
+    cmd_body = {
+        "idempotency_key": "oop-confirm-1",
+        "command_type": "CONFIRM",
+        "confirm": True,
+        "symbol": "BTCUSDT",
+        "side": "BUY",
+        "order_type": "POST_ONLY_TTL",
+        "entry_price": "65000",
+        "stop_price": "63000",
+        "current_price": "65000",
+        "leverage": "3",
+        "margin_mode": "ISOLATED",
+        "strategy_id": "B2_TREND_SETUP_V1",
+        "requested_risk_fraction": "0.005",
+        "simulate_fill": True,
+    }
+    first = client.post("/v1/commands", json=cmd_body)
+    assert first.status_code == 202
+    assert first.json()["command_status"] == "PENDING"
+
+    # First poll executes strictly once
+    polled1 = worker.poll_terminal_commands(app.state.store)
+    assert len(polled1) == 1
+    assert polled1[0]["accepted"] is True
+    assert polled1[0]["status"] == "FILLED"
+    assert len(fixture.fills()) == 1
+
+    # Repeated polls MUST skip already-executed idempotency_key (zero duplicate orders/fills)
+    polled2 = worker.poll_terminal_commands(app.state.store)
+    polled3 = worker.poll_terminal_commands(app.state.store)
+    assert polled2 == []
+    assert polled3 == []
+    assert len(fixture.fills()) == 1
+
+    # Direct execute_command replay is also idempotent
+    direct_replay = worker.execute_command(
+        command_id="ignored-new-id",
+        idempotency_key="oop-confirm-1",
+        command_type="CONFIRM",
+        payload=cmd_body,
+    )
+    assert direct_replay["idempotent_replay"] is True
+    assert direct_replay["status"] == "FILLED"
+    assert len(fixture.fills()) == 1
+
+    # API idempotent replay syncs real PROCESSED result from ExecutionReader
+    api_replay = client.post("/v1/commands", json=cmd_body)
+    assert api_replay.status_code == 200
+    body = api_replay.json()
+    assert body["idempotent_replay"] is True
+    assert body["command_status"] == "PROCESSED"
+    assert body["result"]["status"] == "FILLED"
+

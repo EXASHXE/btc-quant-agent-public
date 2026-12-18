@@ -43,6 +43,7 @@ from quant_core.execution_kernel import (
     PairedPnLDecomposition,
     RecoveryResult,
     RiskLockKind,
+    RiskStateEvent,
     SafetyEngineConfig,
     SignalIntent,
     TimeInForce,
@@ -283,6 +284,34 @@ class ExecutionWorker:
         )
         if has_history:
             self._engine._rebuild_state_from_ledger()
+            # Restore monotonic event counter above all persisted ledger event IDs so post-restart
+            # events never collide with prior SQLite primary keys (INSERT OR IGNORE).
+            max_counter = max(
+                self._engine._event_counter,
+                len(self._engine.ledger.order_events)
+                + len(self._engine.ledger.reconciliation_events)
+                + len(self._engine.ledger.risk_state_events),
+            )
+            for eid in (
+                [e.event_id for e in self._engine.ledger.order_events]
+                + [e.reconcile_id for e in self._engine.ledger.reconciliation_events]
+                + [e.event_id for e in self._engine.ledger.risk_state_events]
+            ):
+                tail = eid.rsplit("_", 1)[-1]
+                if tail.isdigit():
+                    max_counter = max(max_counter, int(tail))
+            self._engine._event_counter = max_counter
+            # Reconcile durable owner manual Kill Switch disarm events (never clears integrity/durability halts).
+            manual_ks_armed = False
+            for rse in self._engine.ledger.risk_state_events:
+                if rse.lock_name != "MANUAL_KILL_SWITCH":
+                    continue
+                if rse.event_kind == "STICKY_HALT_SET":
+                    manual_ks_armed = True
+                elif rse.event_kind == "MANUAL_KILL_SWITCH_DISARMED":
+                    manual_ks_armed = False
+            if not manual_ks_armed:
+                self._engine.sticky_halt_reasons.discard("MANUAL_KILL_SWITCH")
             self._engine._invalidate_unsubmitted_entry_reservations(
                 reason="PROCESS_RESTART_EXPIRED", all_intents=True
             )
@@ -539,6 +568,10 @@ class ExecutionWorker:
     ) -> dict[str, Any]:
         """Execute a validated versioned command strictly under TRADE_MODE=SIMULATION."""
         with self._lock:
+            existing = self.store.get_command_execution(idempotency_key)
+            if existing is not None:
+                return {**existing["result"], "idempotent_replay": True}
+
             now_ms = self.now()
             if self.config.trade_mode != TradeMode.SIMULATION.value:
                 result = {
@@ -609,10 +642,12 @@ class ExecutionWorker:
             return result
 
     def poll_terminal_commands(self, terminal_store: TerminalStore) -> list[dict[str, Any]]:
-        """Poll pending commands from terminal_app.sqlite (read-only) and process them."""
+        """Poll pending commands from terminal_app.sqlite (read-only) and process each once."""
         pending = terminal_store.list_commands(status="PENDING", limit=50)
         results: list[dict[str, Any]] = []
         for cmd in reversed(pending):
+            if self.store.get_command_execution(cmd["idempotency_key"]) is not None:
+                continue
             res = self.execute_command(
                 command_id=cmd["command_id"],
                 idempotency_key=cmd["idempotency_key"],
@@ -1325,12 +1360,38 @@ class ExecutionWorker:
     ) -> dict[str, Any]:
         now_ns = now_ms * NS_PER_MS
         reason = str(payload.get("reason") or "OWNER_DISARMED_KILL_SWITCH")
-        # Explicit owner disarm: clear manual lock & sticky manual kill switch, then run EXEC-08 reconcile.
+        # Explicit owner disarm: clear manual lock & persist durable MANUAL_KILL_SWITCH_DISARMED
+        # event (never clears non-manual integrity/durability sticky halts), then run EXEC-08 reconcile.
         self._engine.clear_risk_lock(
             RiskLockKind.MANUAL_REDUCE_ONLY.value,
             now_ns=now_ns,
             reason=reason,
         )
+        was_manual_halted = "MANUAL_KILL_SWITCH" in self._engine.sticky_halt_reasons
+        if was_manual_halted and not self._engine.ledger.persistence_uncertain:
+            proc_ns = self._engine._resolve_processing_ns(now_ns, advance=False)
+            ev_id = self._engine._peek_event_id("rsk")
+            mono_ns = self._engine._peek_monotonic_ns()
+            self._engine.ledger.append_risk_state(
+                RiskStateEvent(
+                    event_id=ev_id,
+                    event_ns=now_ns,
+                    event_kind="MANUAL_KILL_SWITCH_DISARMED",
+                    lock_name="MANUAL_KILL_SWITCH",
+                    reason=reason,
+                    detail=f"command={command_id}",
+                    day_start_nav=self._engine.day_start_nav,
+                    external_cashflows_total=self._engine.external_cashflows_total,
+                    external_cashflows_today=self._engine.external_cashflows_today,
+                    local_monotonic_ns=mono_ns,
+                    processing_ns=proc_ns,
+                    utc_day=self._engine.last_utc_day,
+                    connection_epoch=self._engine.connection_epoch,
+                )
+            )
+            self._engine._event_counter += 1
+            self._engine._monotonic_ns = mono_ns
+            self._engine._last_processing_ns = proc_ns
         self._engine.sticky_halt_reasons.discard("MANUAL_KILL_SWITCH")
         observed = self._build_observed_snapshot(now_ns)
         if self._engine.account_state == AccountState.HALTED and not self._engine.sticky_halt_reasons:
@@ -1341,18 +1402,19 @@ class ExecutionWorker:
             )
         else:
             recon = self._engine.run_restart_recovery(observed)
-        self._kill_switch_armed = False
+        self._sync_kill_switch_and_daily_loss()
         push_status = self._emit_push(
             severity=Severity.INFO,
             code="DISARM",
             dedupe_key=f"disarm_{command_id}",
         )
         return {
-            "accepted": True,
-            "status": "KILL_SWITCH_DISARMED",
+            "accepted": not self._kill_switch_armed,
+            "status": "KILL_SWITCH_DISARMED" if not self._kill_switch_armed else "STILL_HALTED",
             "account_state": self._engine.account_state.value,
             "zero_diff": recon.zero_diff,
             "kill_switch_armed": self._kill_switch_armed,
+            "sticky_halt_reasons": sorted(self._engine.sticky_halt_reasons),
             "push_status": push_status,
         }
 
