@@ -123,23 +123,27 @@ class TerminalStore:
     def hash_token(token):
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def lookup(self, token, now_ms):
+    def lookup_principal(self, token, now_ms):
         with self.read() as db:
             row = db.execute(
-                """SELECT t.scopes,t.expires_ms,t.revoked,d.revoked FROM tokens t
+                """SELECT t.scopes,t.expires_ms,t.revoked,d.revoked,t.device_id FROM tokens t
                 JOIN devices d USING(device_id) WHERE t.token_hash=?""",
                 (self.hash_token(token),),
             ).fetchone()
         if row is None:
-            return "UNAVAILABLE", frozenset()
+            return "UNAVAILABLE", frozenset(), None
         if row[2] or row[3]:
-            return "REVOKED", frozenset()
+            return "REVOKED", frozenset(), None
         if row[1] <= now_ms:
-            return "UNAVAILABLE", frozenset()
+            return "UNAVAILABLE", frozenset(), None
         scopes = frozenset(row[0].split())
-        return (
-            ("AVAILABLE", scopes) if scopes and scopes <= SCOPES else ("UNAVAILABLE", frozenset())
-        )
+        if scopes and scopes <= SCOPES:
+            return "AVAILABLE", scopes, row[4]
+        return "UNAVAILABLE", frozenset(), None
+
+    def lookup(self, token, now_ms):
+        state, scopes, _ = self.lookup_principal(token, now_ms)
+        return state, scopes
 
     def revoke(self, token):
         with self.write() as db:

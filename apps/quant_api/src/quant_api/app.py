@@ -13,10 +13,11 @@ from starlette.middleware.cors import CORSMiddleware
 from .agent.memory import StructuredMemory
 from .agent.runtime import AgentRuntime, AIProvider
 from .agent.tools import ToolBox
-from .auth import AuthError, authenticate
+from .auth import AuthError, authenticate, authenticate_principal
 from .config import FRAMES, ORIGINS, Config
 from .preview import trade_preview
-from .push.notifier import OfflineNoopPushAdapter, PushAdapter, PushNotifier
+from .push.notifier import OfflineNoopPushAdapter, PushAdapter, PushNotifier, Severity
+from .push.ntfy import NtfyPushAdapter
 from .readers import attribution, market, opportunities, ops, risk
 from .schemas import (
     AIRunRequest,
@@ -28,7 +29,22 @@ from .schemas import (
 from .streams.sse import EventBuffer, events
 from .terminal_store import TerminalStore
 
-__all__ = ["OriginBoundary", "create_app", "main", "trade_preview"]
+__all__ = ["OriginBoundary", "build_push_adapter", "create_app", "main", "trade_preview"]
+
+
+def build_push_adapter(
+    config: Config,
+    *,
+    ntfy_token: str | None = None,
+    transport=None,
+) -> PushAdapter:
+    """Build explicit offline-safe push adapter from Config; default remains OfflineNoop."""
+    if not config.ntfy_base_url:
+        return OfflineNoopPushAdapter()
+    if not ntfy_token or transport is None:
+        raise ValueError("NTFY_EXPLICIT_TOKEN_AND_TRANSPORT_REQUIRED")
+    topics = {Severity(k): v for k, v in config.ntfy_topics}
+    return NtfyPushAdapter(config.ntfy_base_url, topics, ntfy_token, transport=transport)
 
 
 class OriginBoundary:
@@ -72,7 +88,7 @@ def create_app(
     app.state.store = TerminalStore(config.terminal_db)
     app.state.notifier = PushNotifier(
         app.state.store,
-        push_adapter or OfflineNoopPushAdapter(),
+        push_adapter or build_push_adapter(config),
         app.state.now,
         max_critical_attempts=max_critical_attempts,
     )
@@ -170,7 +186,17 @@ def create_app(
 
     @app.post("/v1/notifications/receipt")
     def post_notification_receipt(request: Request, payload: NotificationReceiptRequest):
-        authenticate(request, "public_read")
+        _scopes, device_id = authenticate_principal(request, "private_read")
+        if payload.state == "DEVICE_RECEIPT" and payload.evidence_id.lower().startswith("ui-"):
+            return JSONResponse(
+                envelope(
+                    ["terminal_app"],
+                    app.state.now(),
+                    status="UNAVAILABLE",
+                    reason="DEVICE_RECEIPT_ORIGIN_FORBIDDEN",
+                ),
+                status_code=422,
+            )
         try:
             app.state.notifier.receipt(
                 payload.dedupe_key,
@@ -191,6 +217,7 @@ def create_app(
             dedupe_key=payload.dedupe_key,
             revision=payload.revision,
             state=payload.state,
+            device_id=device_id,
             receipts=list(app.state.store.receipts(payload.dedupe_key, payload.revision)),
         )
 
@@ -218,18 +245,23 @@ def create_app(
     @app.post("/v1/ai/runs")
     def post_ai_run(request: Request, payload: AIRunRequest):
         scopes = authenticate(request, "ai_advisory")
-        result, sse_events = app.state.ai_runtime.run(
+        if payload.stream:
+            return StreamingResponse(
+                app.state.ai_runtime.stream_run_sse(
+                    prompt=payload.prompt,
+                    scopes=scopes,
+                    episode_id=payload.episode_id,
+                    symbol=payload.symbol,
+                ),
+                media_type="text/event-stream",
+                headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
+            )
+        result, _ = app.state.ai_runtime.run(
             prompt=payload.prompt,
             scopes=scopes,
             episode_id=payload.episode_id,
             symbol=payload.symbol,
         )
-        if payload.stream:
-            return StreamingResponse(
-                app.state.ai_runtime.stream_sse(sse_events),
-                media_type="text/event-stream",
-                headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
-            )
         return result
 
     @app.get("/v1/ai/memory")
@@ -239,7 +271,9 @@ def create_app(
         keywords: str = Query(""),
         limit: int = Query(20, ge=1, le=50),
     ):
-        authenticate(request, "ai_advisory")
+        scopes = authenticate(request, "ai_advisory")
+        if "private_read" not in scopes:
+            raise AuthError(403, "PRIVATE_READ_REQUIRED")
         items = StructuredMemory(app.state.store).retrieve_personal_memory(
             now_ms=app.state.now(),
             keywords=keywords,

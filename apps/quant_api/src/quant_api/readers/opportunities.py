@@ -232,7 +232,11 @@ def _read_shadow_v2_opportunities(config, now_ms, episode_id=None):
                     WHERE o.cycle_ms<=?
                       AND o.revision=(
                           SELECT max(r.revision) FROM {SHADOW_OBSERVATIONS_TABLE} r
-                          WHERE r.episode_id=o.episode_id AND r.cycle_ms<=?
+                          WHERE r.strategy_id=o.strategy_id
+                            AND r.strategy_version=o.strategy_version
+                            AND r.spec_sha256=o.spec_sha256
+                            AND r.episode_id=o.episode_id
+                            AND r.cycle_ms<=?
                       )
                     ORDER BY o.cycle_ms DESC, o.revision DESC LIMIT 100""",
                 (now_ms, now_ms),
@@ -241,7 +245,7 @@ def _read_shadow_v2_opportunities(config, now_ms, episode_id=None):
             rows = db.execute(
                 f"""SELECT o.* FROM {SHADOW_OBSERVATIONS_TABLE} o
                     WHERE o.episode_id=? AND o.cycle_ms<=?
-                    ORDER BY o.revision DESC LIMIT 1""",
+                    ORDER BY o.cycle_ms DESC, o.revision DESC LIMIT 1""",
                 (episode_id, now_ms),
             ).fetchall()
 

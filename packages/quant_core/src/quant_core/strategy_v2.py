@@ -183,16 +183,39 @@ def _bar_close_decimal(bar: object) -> Decimal:
 
 def _point_available_ms(point: object) -> int | None:
     if isinstance(point, Mapping):
-        for key in ("available_ms", "event_ms", "source_ms", "timestamp_ms"):
+        for key in (
+            "available_ms",
+            "observed_ms",
+            "received_venue_upper_ms",
+            "source_event_ms",
+            "event_ms",
+            "source_ms",
+            "timestamp_ms",
+        ):
             raw = point.get(key)
-            if type(raw) is int:
+            if type(raw) is int and raw > 0:
                 return raw
         return None
-    for key in ("available_ms", "event_ms", "source_ms", "timestamp_ms"):
+    for key in (
+        "available_ms",
+        "observed_ms",
+        "received_venue_upper_ms",
+        "source_event_ms",
+        "event_ms",
+        "source_ms",
+        "timestamp_ms",
+    ):
         raw = getattr(point, key, None)
-        if type(raw) is int:
+        if type(raw) is int and raw > 0:
             return raw
     return None
+
+
+def _freeze_element(item: object) -> Any:
+    """Freeze nested dict/list elements while preserving already-immutable typed objects."""
+    if isinstance(item, (Mapping, list, tuple)):
+        return freeze_value(item)
+    return item
 
 
 @dataclass(frozen=True, slots=True)
@@ -452,11 +475,12 @@ class CrossAssetFrameV2:
                 )
                 require_contract(isinstance(seq, tuple), "BARS_MUST_BE_TUPLE", f"{sym}.{frame_name}")
                 prev_end: int | None = None
+                frozen_seq: list[Any] = []
                 for idx, bar in enumerate(seq):
                     _reject_floats_deep(bar, f"bars.{sym}.{frame_name}[{idx}]")
                     end_ms = _bar_end_ms(bar)
                     require_contract(
-                        end_ms is not None and end_ms <= self.bar_cutoff_ms,
+                        end_ms is not None and 0 < end_ms <= self.bar_cutoff_ms,
                         "FUTURE_OR_UNCLOSED_BAR",
                         f"{sym}.{frame_name}[{idx}]",
                     )
@@ -464,7 +488,8 @@ class CrossAssetFrameV2:
                     if prev_end is not None:
                         require_contract(end_ms > prev_end, "NON_MONOTONIC_BARS", f"{sym}.{frame_name}")
                     prev_end = end_ms
-                clean_frames[frame_name] = seq
+                    frozen_seq.append(_freeze_element(bar))
+                clean_frames[frame_name] = tuple(frozen_seq)
             frozen_bars[sym] = MappingProxyType(clean_frames)
         object.__setattr__(self, "bars", MappingProxyType(frozen_bars))
 
@@ -475,16 +500,23 @@ class CrossAssetFrameV2:
             for sym, seq in sorted(raw_series.items()):
                 require_contract(sym in sym_set, f"UNDECLARED_{series_name.upper()}_SYMBOL", sym)
                 require_contract(isinstance(seq, tuple), f"{series_name.upper()}_MUST_BE_TUPLE", sym)
+                frozen_points: list[Any] = []
                 for idx, pt in enumerate(seq):
                     _reject_floats_deep(pt, f"{series_name}.{sym}[{idx}]")
                     avail = _point_available_ms(pt)
-                    if avail is not None:
-                        require_contract(
-                            avail <= self.bar_cutoff_ms,
-                            f"FUTURE_{series_name.upper()}_POINT",
-                            f"{sym}[{idx}]",
-                        )
-                clean_series[sym] = seq
+                    require_contract(
+                        avail is not None,
+                        f"MISSING_{series_name.upper()}_TIMESTAMP",
+                        f"{sym}[{idx}]",
+                    )
+                    assert avail is not None
+                    require_contract(
+                        avail <= self.bar_cutoff_ms,
+                        f"FUTURE_{series_name.upper()}_POINT",
+                        f"{sym}[{idx}]",
+                    )
+                    frozen_points.append(_freeze_element(pt))
+                clean_series[sym] = tuple(frozen_points)
             object.__setattr__(self, series_name, MappingProxyType(clean_series))
 
         for snap_name in ("mark", "quote"):
@@ -494,7 +526,20 @@ class CrossAssetFrameV2:
             for sym, payload in sorted(raw_snap.items()):
                 require_contract(sym in sym_set, f"UNDECLARED_{snap_name.upper()}_SYMBOL", sym)
                 require_contract(isinstance(payload, Mapping), f"INVALID_{snap_name.upper()}_PAYLOAD", sym)
-                clean_snap[sym] = freeze_value(payload)
+                frozen_payload = freeze_value(payload)
+                avail = _point_available_ms(frozen_payload)
+                require_contract(
+                    avail is not None,
+                    f"MISSING_{snap_name.upper()}_TIMESTAMP",
+                    sym,
+                )
+                assert avail is not None
+                require_contract(
+                    avail <= self.cycle_ms,
+                    f"FUTURE_{snap_name.upper()}_SNAPSHOT",
+                    sym,
+                )
+                clean_snap[sym] = frozen_payload
             object.__setattr__(self, snap_name, MappingProxyType(clean_snap))
 
         require_contract(isinstance(self.availability_mask, Mapping), "INVALID_AVAILABILITY_MASK")

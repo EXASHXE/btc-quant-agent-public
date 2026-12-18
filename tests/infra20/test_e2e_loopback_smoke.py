@@ -215,6 +215,7 @@ def test_e2e_loopback_rest_sse_preview_receipt_ai_attribution(api_env):
             # 3) Optional-TP POST_ONLY_TTL preview round-trip
             pbody = preview_body()
             pbody["order_type"] = "POST_ONLY_TTL"
+            pbody["ttl_ms"] = 30_000
             pbody["tp_targets"] = []
             pbody["strategy_id"] = "SMOKE_SHADOW_V2"
             pbody["exit_policy"] = {

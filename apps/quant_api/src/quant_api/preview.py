@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import Decimal, localcontext
 
 from quant_core.portfolio_risk import InstrumentConstraints, OwnerRiskPolicy, size_position_fixed_r
+from quant_core.strategy_contracts import canonical_sha256
 from quant_core.trade_planner import (
     PositionContextV1,
     SymbolTradingRulesV1,
@@ -131,6 +132,17 @@ def trade_preview(config, now_ms, payload: Preview, scopes):
         reasons.append("LEVERAGE_OUTSIDE_POLICY")
     if payload.risk_pct is not None and not payload.use_account:
         reasons.append("PRIVATE_ACCOUNT_REQUIRED_FOR_FIXED_R")
+    if payload.order_type == "POST_ONLY_TTL" and payload.ttl_ms is None:
+        reasons.append("POST_ONLY_TTL_MS_REQUIRED")
+    if payload.order_type != "POST_ONLY_TTL" and (
+        payload.ttl_ms is not None or payload.fallback_to_taker
+    ):
+        reasons.append("EXECUTION_TTL_REQUIRES_POST_ONLY_TTL")
+    if payload.exit_policy is not None:
+        if payload.exit_policy.has_fixed_tp and not payload.tp_targets:
+            reasons.append("EXIT_POLICY_FIXED_TP_REQUIRED")
+        elif not payload.exit_policy.has_fixed_tp and payload.tp_targets:
+            reasons.append("EXIT_POLICY_CONFLICTING_TP_TARGETS")
     if quantity is None:
         quantity = parse_decimal(sizing.quantity)
         if quantity is None:
@@ -194,14 +206,16 @@ def trade_preview(config, now_ms, payload: Preview, scopes):
     )
     data = plan.to_dict()
     data["core_plan_valid"] = plan.valid
+    data["core_plan_sha256"] = plan.plan_sha256
     data["valid"] = plan.valid and not reasons
     data["rejection_reasons"] = list(dict.fromkeys([*plan.rejection_reasons, *reasons]))
     data["estimated_net_rr"] = _net_rr(plan, rules, reference) if data["valid"] else None
     data["exit_policy_summary"] = exit_summary
-    data["exit_policy"] = payload.exit_policy.model_dump() if payload.exit_policy else None
+    exit_policy_dict = payload.exit_policy.model_dump() if payload.exit_policy else None
+    data["exit_policy"] = exit_policy_dict
     data["strategy_id"] = payload.strategy_id
     data["requested_order_type"] = payload.order_type
-    data["execution_hint"] = (
+    execution_hint = (
         {
             "profile": "POST_ONLY_TTL",
             "ttl_ms": payload.ttl_ms,
@@ -213,6 +227,39 @@ def trade_preview(config, now_ms, payload: Preview, scopes):
             "ttl_ms": None,
             "fallback_to_taker": False,
         }
+    )
+    data["execution_hint"] = execution_hint
+    preview_policy_sha = (
+        canonical_sha256(
+            {
+                "schema": "INFRA20_PREVIEW_POLICY_V1",
+                "core_plan_sha256": plan.plan_sha256,
+                "legs": data["legs"],
+                "strategy_id": payload.strategy_id,
+                "requested_order_type": payload.order_type,
+                "exit_policy": exit_policy_dict,
+                "execution_hint": execution_hint,
+                "rules": payload.rules.model_dump(),
+                "risk_pct": payload.risk_pct,
+                "leverage": payload.leverage,
+                "maintenance_margin_rate": payload.maintenance_margin_rate,
+                "use_account": payload.use_account,
+            }
+        )
+        if data["valid"]
+        else None
+    )
+    is_v2_policy = (
+        payload.order_type == "POST_ONLY_TTL"
+        or payload.exit_policy is not None
+        or payload.strategy_id is not None
+        or payload.ttl_ms is not None
+        or payload.fallback_to_taker
+        or not payload.tp_targets
+    )
+    data["preview_policy_sha256"] = preview_policy_sha
+    data["plan_sha256"] = (
+        (preview_policy_sha if data["valid"] else None) if is_v2_policy else plan.plan_sha256
     )
     data["fee_basis"] = (
         "CORE_ENTRY_FEE; DYNAMIC_EXIT_NO_FIXED_TP"

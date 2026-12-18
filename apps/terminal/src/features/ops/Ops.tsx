@@ -34,7 +34,7 @@ export function Ops({
   const sendReceipt = async (
     dedupeKey: string,
     revision: number,
-    state: 'DEVICE_RECEIPT' | 'HUMAN_ACTION'
+    state: 'HUMAN_ACTION'
   ) => {
     if (!client?.ackReceipt) return;
     setBusyKey(`${dedupeKey}:${revision}:${state}`);
@@ -44,11 +44,11 @@ export function Ops({
         dedupe_key: dedupeKey,
         revision,
         state,
-        evidence_id: `ui-${state.toLowerCase()}-${Date.now()}`,
+        evidence_id: `human-ack-${Date.now()}`,
       });
       setAckFeedback(
         res.freshness_status === 'AVAILABLE'
-          ? `已记录回执 ${dedupeKey} rev ${revision} -> ${state}`
+          ? `已记录人工确认 ${dedupeKey} rev ${revision} -> ${state}`
           : `回执被拒: ${text(res.reason)}`
       );
       await onRefresh?.();
@@ -150,13 +150,9 @@ export function Ops({
                   <small>到期 {stamp(n.expiry_ms)} · 尝试 {text(n.attempts)}</small>
                   {client?.ackReceipt && (
                     <div className="split">
-                      <button
-                        className="secondary"
-                        disabled={!hasProv || hasDev || busyKey !== null}
-                        onClick={() => void sendReceipt(dkey, rev, 'DEVICE_RECEIPT')}
-                      >
-                        记录设备回执
-                      </button>
+                      {hasProv && !hasDev && (
+                        <span className="badge">等待设备推送回执</span>
+                      )}
                       <button
                         className="secondary"
                         disabled={!hasDev || hasHuman || busyKey !== null}

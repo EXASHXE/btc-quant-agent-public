@@ -136,7 +136,11 @@ def test_p1_api_01_push_receipt_endpoints_and_order(tmp_path):
     config = Config(tmp_path)
     app = create_app(config, now=lambda: NOW, push_adapter=adapter)
     pub = app.state.store.issue("pub", ["public_read"], NOW + 60_000, now_ms=NOW)
-    headers = {"Authorization": f"Bearer {pub}"}
+    priv = app.state.store.issue(
+        "priv-device", ["public_read", "private_read"], NOW + 60_000, now_ms=NOW
+    )
+    pub_headers = {"Authorization": f"Bearer {pub}"}
+    headers = {"Authorization": f"Bearer {priv}"}
     client = TestClient(app)
 
     # Mounted PushNotifier dispatches CRITICAL notification -> PROVIDER_ACK
@@ -151,11 +155,38 @@ def test_p1_api_01_push_receipt_endpoints_and_order(tmp_path):
     assert app.state.notifier.notify(notif) == "PROVIDER_ACK"
 
     # Unacknowledged critical notification listed via GET /v1/notifications
-    listed = client.get("/v1/notifications?unacknowledged_critical=true", headers=headers)
+    listed = client.get("/v1/notifications?unacknowledged_critical=true", headers=pub_headers)
     assert listed.status_code == 200
     body = listed.json()
     assert body["unacknowledged_critical_count"] == 1
     assert body["notifications"][0]["states"] == ["ATTEMPTED", "PROVIDER_ACK"]
+
+    # S1-04: public_read-only token cannot submit external receipts (403)
+    denied_pub = client.post(
+        "/v1/notifications/receipt",
+        headers=pub_headers,
+        json={
+            "dedupe_key": "guardian-stop-1",
+            "revision": 1,
+            "state": "DEVICE_RECEIPT",
+            "evidence_id": "dev-1",
+        },
+    )
+    assert denied_pub.status_code == 403
+
+    # S1-04: UI-fabricated DEVICE_RECEIPT prefix rejected (422)
+    fake_ui_dev = client.post(
+        "/v1/notifications/receipt",
+        headers=headers,
+        json={
+            "dedupe_key": "guardian-stop-1",
+            "revision": 1,
+            "state": "DEVICE_RECEIPT",
+            "evidence_id": "ui-device_receipt-1",
+        },
+    )
+    assert fake_ui_dev.status_code == 422
+    assert fake_ui_dev.json()["reason"] == "DEVICE_RECEIPT_ORIGIN_FORBIDDEN"
 
     # Out-of-order HUMAN_ACTION before DEVICE_RECEIPT rejected with 409 RECEIPT_ORDER
     bad = client.post(
@@ -170,7 +201,7 @@ def test_p1_api_01_push_receipt_endpoints_and_order(tmp_path):
     )
     assert bad.status_code == 409 and bad.json()["reason"] == "RECEIPT_ORDER"
 
-    # Strict progression: DEVICE_RECEIPT -> HUMAN_ACTION
+    # Strict progression: DEVICE_RECEIPT -> HUMAN_ACTION (bound to authenticated device_id)
     dev = client.post(
         "/v1/notifications/receipt",
         headers=headers,
@@ -182,6 +213,7 @@ def test_p1_api_01_push_receipt_endpoints_and_order(tmp_path):
         },
     )
     assert dev.status_code == 200
+    assert dev.json()["device_id"] == "priv-device"
     assert dev.json()["receipts"] == ["ATTEMPTED", "PROVIDER_ACK", "DEVICE_RECEIPT"]
 
     hum = client.post(

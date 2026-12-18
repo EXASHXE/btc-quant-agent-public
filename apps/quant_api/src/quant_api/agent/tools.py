@@ -22,7 +22,26 @@ from ..readers import opportunities as opportunities_reader
 from ..readers import risk as risk_reader
 from ..schemas import Preview, StrictModel, envelope, wire
 from ..terminal_store import TerminalStore
+from .fencing import fence_untrusted_text
 from .memory import StructuredMemory, compute_regime_aggregates
+
+
+def _fence_nested_untrusted(value: Any, *, source: str) -> Any:
+    """Recursively fence any string values inside nested episode working context dicts/lists."""
+    if isinstance(value, str):
+        return fence_untrusted_text(value, source=source)
+    if isinstance(value, dict):
+        return {
+            k: (
+                v
+                if k in ("episode_id", "revision", "symbol", "updated_ms", "expires_ms")
+                else _fence_nested_untrusted(v, source=f"{source}.{k}")
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_fence_nested_untrusted(item, source=source) for item in value]
+    return value
 
 TOOL_NAMES: tuple[str, ...] = (
     "get_market_context",
@@ -217,26 +236,30 @@ class ToolBox:
                 limit=args.limit,
                 fenced=True,
             )
+            memories = self.memory.retrieve_personal_memory(
+                now_ms=now_ms,
+                keywords=args.keywords,
+                symbol=args.symbol,
+                limit=min(args.limit, 20),
+                fenced=True,
+            )
+            raw_ep_ctx = (
+                self.memory.get_episode_context(episode_id=args.episode_id, now_ms=now_ms)
+                if args.episode_id
+                else None
+            )
+            ep_ctx = _fence_nested_untrusted(raw_ep_ctx, source="episode_context") if raw_ep_ctx else None
         else:
             mj_status, manual_entries = "UNAVAILABLE", []
+            memories = []
+            ep_ctx = None
 
-        memories = self.memory.retrieve_personal_memory(
-            now_ms=now_ms,
-            keywords=args.keywords,
-            symbol=args.symbol,
-            limit=min(args.limit, 20),
-            fenced=True,
-        )
-        ep_ctx = (
-            self.memory.get_episode_context(episode_id=args.episode_id, now_ms=now_ms)
-            if args.episode_id
-            else None
-        )
         return envelope(
             ["manual_trade_journal", "terminal_app"],
             now_ms if (mj_status == "AVAILABLE" or memories or ep_ctx) else None,
             status="AVAILABLE" if (mj_status == "AVAILABLE" or memories or ep_ctx) else "UNAVAILABLE",
             manual_journal_status=mj_status if private else "PRIVATE_READ_REQUIRED",
+            personal_memory_status="AVAILABLE" if private else "PRIVATE_READ_REQUIRED",
             manual_entries=manual_entries,
             personal_memories=memories,
             episode_working_context=ep_ctx,

@@ -46,6 +46,7 @@ from .strategy_v2 import (
 
 SHADOW_OBSERVATIONS_TABLE = "shadow_v2_observations"
 SHADOW_STATE_TABLE = "shadow_v2_state"
+SHADOW_CYCLES_TABLE = "shadow_v2_cycles"
 SHADOW_OBSERVATION_MODE = "SHADOW_OBSERVATION"
 
 SHADOW_V2_DDL = (
@@ -86,7 +87,7 @@ SHADOW_V2_DDL = (
         outcome_basis TEXT
     ) WITHOUT ROWID""",
     f"""CREATE INDEX IF NOT EXISTS idx_shadow_v2_episode_rev
-        ON {SHADOW_OBSERVATIONS_TABLE}(episode_id, revision DESC)""",
+        ON {SHADOW_OBSERVATIONS_TABLE}(strategy_id, strategy_version, spec_sha256, episode_id, revision DESC)""",
     f"""CREATE INDEX IF NOT EXISTS idx_shadow_v2_cycle
         ON {SHADOW_OBSERVATIONS_TABLE}(cycle_ms DESC, symbol)""",
     f"""CREATE TABLE IF NOT EXISTS {SHADOW_STATE_TABLE} (
@@ -100,6 +101,23 @@ SHADOW_V2_DDL = (
         state_sha256 TEXT NOT NULL,
         PRIMARY KEY(strategy_id, strategy_version, spec_sha256, symbol)
     ) WITHOUT ROWID""",
+    f"""CREATE TABLE IF NOT EXISTS {SHADOW_CYCLES_TABLE} (
+        strategy_id TEXT NOT NULL,
+        strategy_version TEXT NOT NULL,
+        spec_sha256 TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        generation_id TEXT NOT NULL,
+        bar_cutoff_ms INTEGER NOT NULL CHECK(bar_cutoff_ms > 0),
+        cycle_ms INTEGER NOT NULL CHECK(cycle_ms >= bar_cutoff_ms),
+        source_publication_sha256 TEXT NOT NULL,
+        observation_id TEXT,
+        PRIMARY KEY(
+            strategy_id, strategy_version, spec_sha256, symbol,
+            generation_id, bar_cutoff_ms, source_publication_sha256
+        )
+    ) WITHOUT ROWID""",
+    f"""CREATE INDEX IF NOT EXISTS idx_shadow_v2_cycles_watermark
+        ON {SHADOW_CYCLES_TABLE}(strategy_id, strategy_version, spec_sha256, symbol, bar_cutoff_ms DESC)""",
     f"""CREATE TRIGGER IF NOT EXISTS immutable_shadow_v2_obs
         BEFORE UPDATE OF observation_id,episode_id,revision,cycle_ms,bar_cutoff_ms,symbol,
             strategy_id,strategy_version,spec_sha256,artifact_sha256,observation_mode,
@@ -141,7 +159,13 @@ def assert_layer3_eligible(
         label = f"{subject.strategy_id}@{subject.version}"
     elif isinstance(subject, StrategyIdentity):
         ceiling = subject.governance_ceiling
-        mode = observation_mode or subject.observation_mode
+        if observation_mode is not None and observation_mode != subject.observation_mode:
+            raise ShadowIsolationError(
+                "CONFLICTING_OBSERVATION_MODE_OVERRIDE",
+                f"{subject.strategy_id}@{subject.strategy_version} immutable mode="
+                f"{subject.observation_mode!r} cannot be overridden to {observation_mode!r}",
+            )
+        mode = subject.observation_mode
         label = f"{subject.strategy_id}@{subject.strategy_version}"
     else:
         raise ShadowIsolationError("UNKNOWN_STRATEGY_SUBJECT", type(subject).__name__)
@@ -328,16 +352,69 @@ class ShadowLaneV2:
             "ShadowLaneV2 is strictly SHADOW_OBSERVATION and cannot submit orders to Layer 3",
         )
 
-    def load_state(self, spec: StrategySpecV2, symbol: str) -> StrategyStateV2 | None:
-        with self._read() as db:
-            row = db.execute(
-                f"""SELECT state_json, state_sha256 FROM {SHADOW_STATE_TABLE}
-                    WHERE strategy_id=? AND strategy_version=? AND spec_sha256=? AND symbol=?""",
-                (spec.strategy_id, spec.version, spec.spec_sha256, symbol),
-            ).fetchone()
+    def _load_state_from_db(
+        self, db: sqlite3.Connection, spec: StrategySpecV2, symbol: str
+    ) -> StrategyStateV2 | None:
+        row = db.execute(
+            f"""SELECT state_json, state_sha256 FROM {SHADOW_STATE_TABLE}
+                WHERE strategy_id=? AND strategy_version=? AND spec_sha256=? AND symbol=?""",
+            (spec.strategy_id, spec.version, spec.spec_sha256, symbol),
+        ).fetchone()
         if row is None:
             return None
-        return StrategyStateV2.from_json(row["state_json"], expected_sha256=row["state_sha256"])
+        return StrategyStateV2.from_json(row[0], expected_sha256=row[1])
+
+    def load_state(self, spec: StrategySpecV2, symbol: str) -> StrategyStateV2 | None:
+        with self._read() as db:
+            return self._load_state_from_db(db, spec, symbol)
+
+    @staticmethod
+    def _record_from_row(data: Mapping[str, Any]) -> ShadowObservationRecord:
+        require_contract(
+            compute_shadow_payload_sha256(data) == data["payload_sha256"],
+            "SHADOW_OBSERVATION_DIGEST_MISMATCH",
+        )
+        return ShadowObservationRecord(
+            observation_id=data["observation_id"],
+            episode_id=data["episode_id"],
+            revision=data["revision"],
+            cycle_ms=data["cycle_ms"],
+            bar_cutoff_ms=data["bar_cutoff_ms"],
+            symbol=data["symbol"],
+            strategy_id=data["strategy_id"],
+            strategy_version=data["strategy_version"],
+            spec_sha256=data["spec_sha256"],
+            artifact_sha256=data["artifact_sha256"],
+            observation_mode=data["observation_mode"],
+            decision_kind=data["decision_kind"],
+            direction=data["direction"],
+            entry_price=data["entry_price"],
+            stop_price=data["stop_price"],
+            tp_targets=tuple(json.loads(data["tp_targets_json"])),
+            exit_policy=(
+                json.loads(data["exit_policy_json"])
+                if data["exit_policy_json"] is not None
+                else None
+            ),
+            execution_hint=(
+                json.loads(data["execution_hint_json"])
+                if data["execution_hint_json"] is not None
+                else None
+            ),
+            filter_meta=json.loads(data["filter_meta_json"]),
+            batch_sync_count=data["batch_sync_count"],
+            requested_risk_fraction=data["requested_risk_fraction"],
+            expiry_ms=data["expiry_ms"],
+            source_publication_sha256=data["source_publication_sha256"],
+            state_sha256=data["state_sha256"],
+            payload_sha256=data["payload_sha256"],
+            outcome_status=data["outcome_status"],
+            completed_ms=data["completed_ms"],
+            mfe_bps=data["mfe_bps"],
+            mae_bps=data["mae_bps"],
+            hypothetical_net_return_bps=data["hypothetical_net_return_bps"],
+            outcome_basis=data["outcome_basis"],
+        )
 
     def _save_state(self, db: sqlite3.Connection, state: StrategyStateV2) -> None:
         db.execute(
@@ -371,6 +448,13 @@ class ShadowLaneV2:
         """Evaluate all registered V2 plugins causally and persist SHADOW_OBSERVATION records."""
         require_contract(isinstance(frame, CrossAssetFrameV2), "INVALID_CROSS_ASSET_FRAME_V2")
         pos_map = positions or {}
+        for pos_sym, pos_view in pos_map.items():
+            require_contract(
+                isinstance(pos_view, PositionLifecycleView), "INVALID_POSITION_LIFECYCLE"
+            )
+            require_contract(pos_view.symbol == pos_sym, "POSITION_SYMBOL_MISMATCH")
+            require_contract(pos_view.as_of_ms <= frame.cycle_ms, "FUTURE_POSITION_LIFECYCLE")
+
         emitted: list[ShadowObservationRecord] = []
 
         for plugin in self._plugins.values():
@@ -379,30 +463,112 @@ class ShadowLaneV2:
             for symbol in reqs.symbols:
                 if symbol not in frame.symbols:
                     continue
-                prior_state = self.load_state(spec, symbol)
                 pos = pos_map.get(symbol)
-                has_active_context = pos is not None or (
-                    prior_state is not None and bool(prior_state.payload.get("pending_confirmation"))
-                )
-                on_entry_clock = reqs.accepts_entry_time(frame.bar_cutoff_ms)
-                on_active_clock = has_active_context and reqs.accepts_active_position_time(
-                    frame.bar_cutoff_ms
-                )
-                if not on_entry_clock and not on_active_clock:
-                    continue
-
-                decision: StrategyDecisionV2 = plugin.evaluate_v2(
-                    frame, symbol, state=prior_state, position=pos
-                )
-                require_contract(isinstance(decision, StrategyDecisionV2), "INVALID_DECISION_V2")
-                require_contract(decision.symbol == symbol, "DECISION_SYMBOL_MISMATCH")
-
-                next_state = decision.next_state or prior_state or plugin.initial_state(
-                    symbol, frame.cycle_ms
-                )
                 with self._write() as db:
+                    db.row_factory = sqlite3.Row
+                    # Durable cycle idempotency: exact same (identity, symbol, generation, cutoff, publication)
+                    # returns the original observation without re-advancing state or revision.
+                    existing_cycle = db.execute(
+                        f"""SELECT observation_id FROM {SHADOW_CYCLES_TABLE}
+                            WHERE strategy_id=? AND strategy_version=? AND spec_sha256=?
+                              AND symbol=? AND generation_id=? AND bar_cutoff_ms=?
+                              AND source_publication_sha256=?""",
+                        (
+                            spec.strategy_id,
+                            spec.version,
+                            spec.spec_sha256,
+                            symbol,
+                            frame.generation_id,
+                            frame.bar_cutoff_ms,
+                            frame.source_publication_sha256,
+                        ),
+                    ).fetchone()
+                    if existing_cycle is not None:
+                        obs_id = existing_cycle["observation_id"]
+                        if obs_id is not None:
+                            obs_row = db.execute(
+                                f"SELECT * FROM {SHADOW_OBSERVATIONS_TABLE} WHERE observation_id=?",
+                                (obs_id,),
+                            ).fetchone()
+                            if obs_row is not None:
+                                emitted.append(self._record_from_row(dict(obs_row)))
+                        continue
+
+                    # Strict monotonic causal watermark: reject stale/out-of-order or same-bar conflicting replays.
+                    wm = db.execute(
+                        f"""SELECT max(bar_cutoff_ms) AS max_cutoff, max(cycle_ms) AS max_cycle
+                            FROM {SHADOW_CYCLES_TABLE}
+                            WHERE strategy_id=? AND strategy_version=? AND spec_sha256=? AND symbol=?""",
+                        (spec.strategy_id, spec.version, spec.spec_sha256, symbol),
+                    ).fetchone()
+                    if wm is not None and wm["max_cutoff"] is not None:
+                        require_contract(
+                            frame.bar_cutoff_ms > int(wm["max_cutoff"])
+                            and frame.cycle_ms >= int(wm["max_cycle"]),
+                            "STALE_OR_OUT_OF_ORDER_FRAME",
+                            f"{spec.strategy_id}:{symbol} cutoff={frame.bar_cutoff_ms}<=watermark={wm['max_cutoff']}",
+                        )
+
+                    prior_state = self._load_state_from_db(db, spec, symbol)
+                    has_active_context = pos is not None or (
+                        prior_state is not None
+                        and bool(prior_state.payload.get("pending_confirmation"))
+                    )
+                    on_entry_clock = reqs.accepts_entry_time(frame.bar_cutoff_ms)
+                    on_active_clock = has_active_context and reqs.accepts_active_position_time(
+                        frame.bar_cutoff_ms
+                    )
+                    if not on_entry_clock and not on_active_clock:
+                        continue
+
+                    decision: StrategyDecisionV2 = plugin.evaluate_v2(
+                        frame, symbol, state=prior_state, position=pos
+                    )
+                    require_contract(isinstance(decision, StrategyDecisionV2), "INVALID_DECISION_V2")
+                    require_contract(decision.symbol == symbol, "DECISION_SYMBOL_MISMATCH")
+
+                    next_state = (
+                        decision.next_state
+                        or prior_state
+                        or plugin.initial_state(symbol, frame.cycle_ms)
+                    )
+                    require_contract(
+                        isinstance(next_state, StrategyStateV2), "INVALID_NEXT_STATE_V2"
+                    )
+                    require_contract(
+                        next_state.strategy_id == spec.strategy_id
+                        and next_state.strategy_version == spec.version
+                        and next_state.spec_sha256 == spec.spec_sha256
+                        and next_state.symbol == symbol,
+                        "NEXT_STATE_IDENTITY_MISMATCH",
+                    )
+                    require_contract(next_state.updated_ms <= frame.cycle_ms, "FUTURE_NEXT_STATE")
+                    if prior_state is not None:
+                        require_contract(
+                            next_state.state_version >= prior_state.state_version
+                            and next_state.updated_ms >= prior_state.updated_ms,
+                            "NON_MONOTONIC_NEXT_STATE",
+                        )
+
                     self._save_state(db, next_state)
                     if decision.decision_kind == "NO_ACTION" and not persist_no_action:
+                        db.execute(
+                            f"""INSERT INTO {SHADOW_CYCLES_TABLE}
+                                (strategy_id,strategy_version,spec_sha256,symbol,
+                                 generation_id,bar_cutoff_ms,cycle_ms,source_publication_sha256,observation_id)
+                                VALUES (?,?,?,?,?,?,?,?,?)""",
+                            (
+                                spec.strategy_id,
+                                spec.version,
+                                spec.spec_sha256,
+                                symbol,
+                                frame.generation_id,
+                                frame.bar_cutoff_ms,
+                                frame.cycle_ms,
+                                frame.source_publication_sha256,
+                                None,
+                            ),
+                        )
                         continue
 
                     episode_id = decision.episode_id or (
@@ -410,8 +576,9 @@ class ShadowLaneV2:
                     )
                     require_episode_id_v2(episode_id)
                     last_rev = db.execute(
-                        f"SELECT max(revision) FROM {SHADOW_OBSERVATIONS_TABLE} WHERE episode_id=?",
-                        (episode_id,),
+                        f"""SELECT max(revision) FROM {SHADOW_OBSERVATIONS_TABLE}
+                            WHERE strategy_id=? AND strategy_version=? AND spec_sha256=? AND episode_id=?""",
+                        (spec.strategy_id, spec.version, spec.spec_sha256, episode_id),
                     ).fetchone()[0]
                     revision = 1 if last_rev is None else int(last_rev) + 1
                     observation_id = canonical_sha256(
@@ -501,6 +668,23 @@ class ShadowLaneV2:
                             row_fields["source_publication_sha256"],
                             row_fields["state_sha256"],
                             payload_sha,
+                        ),
+                    )
+                    db.execute(
+                        f"""INSERT INTO {SHADOW_CYCLES_TABLE}
+                            (strategy_id,strategy_version,spec_sha256,symbol,
+                             generation_id,bar_cutoff_ms,cycle_ms,source_publication_sha256,observation_id)
+                            VALUES (?,?,?,?,?,?,?,?,?)""",
+                        (
+                            spec.strategy_id,
+                            spec.version,
+                            spec.spec_sha256,
+                            symbol,
+                            frame.generation_id,
+                            frame.bar_cutoff_ms,
+                            frame.cycle_ms,
+                            frame.source_publication_sha256,
+                            observation_id,
                         ),
                     )
                     emitted.append(

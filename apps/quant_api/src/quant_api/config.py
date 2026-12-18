@@ -40,6 +40,8 @@ class Config:
     allow_fixture_market: bool = False
     build_pin: str = "UNKNOWN"
     poll_seconds: float = 1.0
+    ntfy_base_url: str | None = None
+    ntfy_topics: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self):
         root = Path(self.state_root)
@@ -81,6 +83,21 @@ class Config:
             0 <= self.private_approval_not_before_ms < self.private_approval_expires_ms
         ):
             raise ValueError("INVALID_APPROVAL_WINDOW")
+        object.__setattr__(self, "ntfy_topics", tuple(self.ntfy_topics))
+        if self.ntfy_base_url is not None:
+            u = urlsplit(self.ntfy_base_url)
+            if (
+                u.scheme != "https"
+                or not u.hostname
+                or u.username
+                or u.password
+                or u.query
+                or u.fragment
+                or u.path not in ("", "/")
+            ):
+                raise ValueError("INVALID_NTFY_BASE_URL")
+            if {k for k, _ in self.ntfy_topics} != {"CRITICAL", "OPPORTUNITY", "INFO"}:
+                raise ValueError("INVALID_NTFY_TOPICS")
 
     def domain(self, name):
         return self.state_root / DOMAINS[name][0]

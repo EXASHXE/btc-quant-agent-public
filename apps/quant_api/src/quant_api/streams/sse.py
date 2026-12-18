@@ -66,7 +66,10 @@ class EventBuffer:
                 _pin(
                     config,
                     "prospective_scorecard",
-                    f"SELECT count(*),max(cycle_ms),max(revision) FROM {SHADOW_OBSERVATIONS_TABLE}",
+                    f"""SELECT count(*),max(cycle_ms),max(revision),
+                        sum(CASE WHEN outcome_status<>'PENDING' THEN 1 ELSE 0 END),
+                        max(completed_ms)
+                        FROM {SHADOW_OBSERVATIONS_TABLE}""",
                 ),
                 _pin(
                     config,

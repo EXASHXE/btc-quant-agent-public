@@ -21,7 +21,7 @@ class AuthError(Exception):
         )
 
 
-def authenticate(request: Request, scope=None):
+def authenticate_principal(request: Request, scope=None) -> tuple[frozenset[str], str]:
     if any(
         re.sub(r"[-_]", "", k.casefold())
         in {"token", "accesstoken", "authtoken", "authorization", "bearer", "apikey"}
@@ -34,13 +34,18 @@ def authenticate(request: Request, scope=None):
     ):
         raise AuthError(401, "BEARER_REQUIRED")
     try:
-        state, scopes = request.app.state.store.lookup(
+        state, scopes, device_id = request.app.state.store.lookup_principal(
             headers[0].split()[1], request.app.state.now()
         )
     except (ValueError, OSError, sqlite3.Error):
         raise AuthError(401, "AUTH_UNAVAILABLE") from None
-    if state != "AVAILABLE":
+    if state != "AVAILABLE" or not device_id:
         raise AuthError(401, "TOKEN_INVALID", state)
     if scope == "live_command_disabled" or (scope is not None and scope not in scopes):
         raise AuthError(403, "SCOPE_REQUIRED")
+    return scopes, device_id
+
+
+def authenticate(request: Request, scope=None):
+    scopes, _ = authenticate_principal(request, scope)
     return scopes

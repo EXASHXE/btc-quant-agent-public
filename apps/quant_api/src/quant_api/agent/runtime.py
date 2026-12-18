@@ -149,22 +149,37 @@ class AgentRuntime:
         scopes: frozenset[str],
         fallback_reason: str,
         existing_draft: dict[str, Any] | None = None,
-    ) -> tuple[str, list[dict[str, Any]], dict[str, Any] | None]:
-        """Produce a truthful deterministic advisory summary using verified local tools only."""
+        cached_outputs: dict[str, dict[str, Any]] | None = None,
+        remaining_calls: int = MAX_TOOL_CALLS,
+    ) -> tuple[str, list[dict[str, Any]], dict[str, Any] | None, int]:
+        """Produce a truthful deterministic advisory summary within the shared tool-call budget."""
+        cache = cached_outputs or {}
         traces: list[dict[str, Any]] = []
-        mkt = self.toolbox.invoke("get_market_context", {"symbol": symbol} if symbol else {}, scopes=scopes)
-        traces.append({"tool": "get_market_context", "status": mkt.get("freshness_status")})
+        used = 0
+        budget = max(0, remaining_calls)
+
+        def _fetch(name: str, args: dict[str, Any]) -> dict[str, Any]:
+            nonlocal used
+            if name in cache:
+                out = cache[name]
+                traces.append({"tool": name, "status": out.get("freshness_status"), "cached": True})
+                return out
+            if used >= budget:
+                traces.append({"tool": name, "status": "BUDGET_EXHAUSTED", "skipped": True})
+                return {"freshness_status": "UNAVAILABLE"}
+            used += 1
+            out = self.toolbox.invoke(name, args, scopes=scopes)
+            traces.append({"tool": name, "status": out.get("freshness_status")})
+            return out
+
+        mkt = _fetch("get_market_context", {"symbol": symbol} if symbol else {})
         opp_args: dict[str, Any] = {}
         if episode_id:
             opp_args["episode_id"] = episode_id
         elif symbol:
             opp_args["symbol"] = symbol
-        opps = self.toolbox.invoke("get_opportunities", opp_args, scopes=scopes)
-        traces.append({"tool": "get_opportunities", "status": opps.get("freshness_status")})
-        sc = self.toolbox.invoke(
-            "get_scorecard", {"symbol": symbol} if symbol else {}, scopes=scopes
-        )
-        traces.append({"tool": "get_scorecard", "status": sc.get("freshness_status")})
+        opps = _fetch("get_opportunities", opp_args)
+        sc = _fetch("get_scorecard", {"symbol": symbol} if symbol else {})
 
         sym_rows = mkt.get("symbols", [])
         avail_syms = [r["symbol"] for r in sym_rows if r.get("freshness_status") == "AVAILABLE"]
@@ -186,17 +201,17 @@ class AgentRuntime:
             f"{opp_line}. Scorecard baseline={base_total}, shadow_v2={sh_total}. "
             f"Advisory only (TRADE_MODE=DISABLED; zero order submission; WATCH/NO_SETUP never promoted)."
         )
-        return summary, traces, existing_draft
+        return summary, traces, existing_draft, used
 
-    def run(
+    def run_stream(
         self,
         *,
         prompt: str,
         scopes: frozenset[str],
         episode_id: str | None = None,
         symbol: str | None = None,
-    ) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]:
-        """Execute a bounded advisory run and return (final_envelope, ordered_sse_events)."""
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Incrementally execute a bounded advisory run, yielding SSE events as each step completes."""
         now_ms = self.toolbox.now()
         run_id = f"airun-{secrets.token_hex(8)}"
         clean_prompt = sanitize_text(prompt, max_len=2000)
@@ -204,19 +219,17 @@ class AgentRuntime:
         injection_signals = detect_injection_signals(clean_prompt)
         fenced_prompt = fence_untrusted_text(clean_prompt, source="user_prompt")
 
-        events: list[tuple[str, dict[str, Any]]] = [
-            (
-                "run_started",
-                {
-                    "run_id": run_id,
-                    "as_of_ms": now_ms,
-                    "episode_id": episode_id,
-                    "symbol": symbol,
-                    "trade_mode": "DISABLED",
-                    "injection_signals_detected": list(injection_signals),
-                },
-            )
-        ]
+        yield (
+            "run_started",
+            {
+                "run_id": run_id,
+                "as_of_ms": now_ms,
+                "episode_id": episode_id,
+                "symbol": symbol,
+                "trade_mode": "DISABLED",
+                "injection_signals_detected": list(injection_signals),
+            },
+        )
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_POLICY},
@@ -230,6 +243,7 @@ class AgentRuntime:
         tool_rounds = 0
         tool_calls_used = 0
         tool_trace: list[dict[str, Any]] = []
+        cached_outputs: dict[str, dict[str, Any]] = {}
         draft_plan: dict[str, Any] | None = None
         usage = TokenUsage(source="unknown", prompt_tokens=None, completion_tokens=None, total_tokens=None)
         provider_name = "offline_deterministic"
@@ -269,11 +283,11 @@ class AgentRuntime:
                             fallback_reason = "EMPTY_PROVIDER_RESPONSE"
                         break
 
-                    tool_rounds += 1
-                    if tool_rounds > self.max_tool_rounds:
+                    if tool_rounds >= self.max_tool_rounds:
                         fallback_used = True
                         fallback_reason = "TOOL_ROUND_LIMIT_EXCEEDED"
                         break
+                    tool_rounds += 1
 
                     for call in turn.tool_calls:
                         if tool_calls_used >= self.max_tool_calls:
@@ -285,16 +299,14 @@ class AgentRuntime:
                             fallback_reason = "UNALLOWED_TOOL_REQUESTED"
                             break
                         tool_calls_used += 1
-                        events.append(
-                            (
-                                "tool_call",
-                                {
-                                    "run_id": run_id,
-                                    "round": tool_rounds,
-                                    "call_id": call.call_id,
-                                    "tool": call.name,
-                                },
-                            )
+                        yield (
+                            "tool_call",
+                            {
+                                "run_id": run_id,
+                                "round": tool_rounds,
+                                "call_id": call.call_id,
+                                "tool": call.name,
+                            },
                         )
                         try:
                             out = self.toolbox.invoke(call.name, call.arguments, scopes=scopes)
@@ -305,9 +317,10 @@ class AgentRuntime:
                                 status="UNAVAILABLE",
                                 reason=str(exc),
                             )
+                        cached_outputs[call.name] = out
                         if call.name == "draft_trade_plan":
                             draft_plan = out
-                            events.append(("draft_plan", {"run_id": run_id, "plan": out}))
+                            yield ("draft_plan", {"run_id": run_id, "plan": out})
                         trace_entry = {
                             "round": tool_rounds,
                             "call_id": call.call_id,
@@ -315,7 +328,7 @@ class AgentRuntime:
                             "freshness_status": out.get("freshness_status"),
                         }
                         tool_trace.append(trace_entry)
-                        events.append(("tool_result", {"run_id": run_id, **trace_entry}))
+                        yield ("tool_result", {"run_id": run_id, **trace_entry})
                         messages.append(
                             {
                                 "role": "tool",
@@ -340,22 +353,22 @@ class AgentRuntime:
                 fallback_reason = "PROVIDER_ERROR"
 
         if fallback_used:
-            fb_text, fb_traces, draft_plan = self._deterministic_fallback(
+            fb_text, fb_traces, draft_plan, fb_calls = self._deterministic_fallback(
                 symbol=symbol,
                 episode_id=episode_id,
                 scopes=scopes,
                 fallback_reason=fallback_reason or "FALLBACK",
                 existing_draft=draft_plan,
+                cached_outputs=cached_outputs,
+                remaining_calls=max(0, self.max_tool_calls - tool_calls_used),
             )
+            tool_calls_used += fb_calls
             final_text = fb_text
             tool_trace.extend(fb_traces)
 
-        # Emit chunked text token events for streaming clients.
         chunk_size = 120
         for start in range(0, len(final_text), chunk_size):
-            events.append(
-                ("token", {"run_id": run_id, "delta": final_text[start : start + chunk_size]})
-            )
+            yield ("token", {"run_id": run_id, "delta": final_text[start : start + chunk_size]})
 
         status_label = "FALLBACK_COMPLETED" if fallback_used else "COMPLETED"
         result = envelope(
@@ -380,7 +393,6 @@ class AgentRuntime:
             trade_mode="DISABLED",
             injection_signals_detected=list(injection_signals),
         )
-        events.append(("run_completed", result))
 
         # Persist sanitized AI run audit record (NEVER writes Tier-2 personal memory).
         self.memory.record_ai_run(
@@ -409,7 +421,36 @@ class AgentRuntime:
                 "tools_called": [t["tool"] for t in tool_trace],
             },
         )
-        return result, events
+        yield ("run_completed", result)
+
+    def run(
+        self,
+        *,
+        prompt: str,
+        scopes: frozenset[str],
+        episode_id: str | None = None,
+        symbol: str | None = None,
+    ) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]:
+        """Execute a bounded advisory run and return (final_envelope, ordered_sse_events)."""
+        events = list(
+            self.run_stream(prompt=prompt, scopes=scopes, episode_id=episode_id, symbol=symbol)
+        )
+        return events[-1][1], events
+
+    def stream_run_sse(
+        self,
+        *,
+        prompt: str,
+        scopes: frozenset[str],
+        episode_id: str | None = None,
+        symbol: str | None = None,
+    ) -> Iterator[str]:
+        """Incrementally stream SSE frames as each tool call and token chunk completes."""
+        for idx, (event_name, payload) in enumerate(
+            self.run_stream(prompt=prompt, scopes=scopes, episode_id=episode_id, symbol=symbol),
+            start=1,
+        ):
+            yield sse_frame(event_name, wire(payload), cursor=f"ai:{idx}")
 
     @staticmethod
     def stream_sse(events: list[tuple[str, dict[str, Any]]]) -> Iterator[str]:
