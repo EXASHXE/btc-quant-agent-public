@@ -75,6 +75,10 @@ _DEFAULT_FILL_MARKS: dict[str, Decimal] = {
 }
 
 
+class PersistenceQuarantineError(RuntimeError):
+    """Raised when a non-recovery write is attempted while the worker engine is quarantined."""
+
+
 class ExecutionWorker:
     """Single-writer SIMULATION execution worker owning execution/trade_execution.sqlite."""
 
@@ -114,6 +118,7 @@ class ExecutionWorker:
         self._order_meta: dict[str, dict[str, Any]] = {}
         self._notif_rev: dict[str, int] = {}
         self._persistence_uncertain: bool = False
+        self._quarantined_engine: ExecutionSafetyEngine | None = None
         self._staged_pending_actions: list[dict[str, Any]] = []
         self._staged_execution_lifts: list[dict[str, Any]] = []
 
@@ -276,7 +281,12 @@ class ExecutionWorker:
             funding_settlements=tuple(fundings),
         )
 
-    def _bootstrap_or_recover(self) -> RecoveryResult:
+    def _bootstrap_or_recover(
+        self,
+        *,
+        persist: bool = True,
+        allow_recovery: bool = False,
+    ) -> RecoveryResult:
         now_ns = self._now_ns()
         has_history = bool(
             self._engine.ledger.intent_events
@@ -345,8 +355,9 @@ class ExecutionWorker:
                 observed_snapshot=observed,
             )
         self._sync_kill_switch_and_daily_loss()
-        self._handle_overdue_pending_actions()
-        self._persist_snapshot()
+        if persist:
+            self._persist_snapshot(allow_recovery=allow_recovery)
+            self._handle_overdue_pending_actions()
         return res
 
     def _handle_overdue_pending_actions(self) -> list[dict[str, Any]]:
@@ -459,7 +470,26 @@ class ExecutionWorker:
             "updated_ms": now_ms,
         }
 
-    def _persist_snapshot(self, *, command_execution: dict[str, Any] | None = None) -> None:
+    def _is_quarantined(self) -> bool:
+        return self._persistence_uncertain or self._engine is self._quarantined_engine
+
+    def _assert_not_quarantined(self) -> None:
+        if self._is_quarantined():
+            raise PersistenceQuarantineError("PERSISTENCE_RECOVERY_REQUIRED")
+
+    def _persist_snapshot(
+        self,
+        *,
+        command_execution: dict[str, Any] | None = None,
+        allow_recovery: bool = False,
+    ) -> None:
+        # Hard quarantine barrier: a failed/mutated engine can NEVER flush to SQLite again;
+        # only a freshly rebuilt engine from committed SQLite data may persist on recovery.
+        if self._engine is self._quarantined_engine:
+            raise PersistenceQuarantineError("QUARANTINED_ENGINE_PERSIST_FORBIDDEN")
+        if self._persistence_uncertain and not allow_recovery:
+            raise PersistenceQuarantineError("PERSISTENCE_RECOVERY_REQUIRED")
+
         now_ms = self.now()
         self._sync_kill_switch_and_daily_loss()
         worker_state = self._build_worker_state_dict(now_ms)
@@ -477,6 +507,7 @@ class ExecutionWorker:
             self._staged_pending_actions.clear()
             self._staged_execution_lifts.clear()
             self._persistence_uncertain = True
+            self._quarantined_engine = self._engine
             self._engine.connection_known = False
             self._engine.unresolved_reconciliation = True
             if self._engine.account_state not in (
@@ -490,6 +521,9 @@ class ExecutionWorker:
             raise
         self._staged_pending_actions.clear()
         self._staged_execution_lifts.clear()
+        if allow_recovery:
+            self._persistence_uncertain = False
+            self._quarantined_engine = None
 
     @property
     def persistence_uncertain(self) -> bool:
@@ -516,18 +550,22 @@ class ExecutionWorker:
     ) -> dict[str, Any]:
         """Register a pending user action and dispatch S1-08 OPPORTUNITY push."""
         with self._lock:
+            self._assert_not_quarantined()
             now_ms = self.now()
-            self.store.upsert_pending_action(
-                action_id=action_id,
-                episode_id=episode_id,
-                revision=revision,
-                symbol=symbol,
-                direction=direction,
-                status="PENDING_USER_ACTION",
-                expires_ms=expires_ms,
-                now_ms=now_ms,
-                detail=detail,
+            self._staged_pending_actions.append(
+                {
+                    "action_id": action_id,
+                    "episode_id": episode_id,
+                    "revision": revision,
+                    "symbol": symbol,
+                    "direction": direction,
+                    "status": "PENDING_USER_ACTION",
+                    "expires_ms": expires_ms,
+                    "now_ms": now_ms,
+                    "detail": detail,
+                }
             )
+            self._persist_snapshot()
             push_status = self._emit_push(
                 severity=Severity.OPPORTUNITY,
                 code="OPPORTUNITY",
@@ -537,7 +575,6 @@ class ExecutionWorker:
                 symbol=symbol,
                 direction=direction,
             )
-            self._persist_snapshot()
             return {
                 "action_id": action_id,
                 "status": "PENDING_USER_ACTION",
@@ -552,6 +589,7 @@ class ExecutionWorker:
     ) -> dict[str, Any]:
         """Update marks, evaluate UTC daily-loss D0/D1/D2, persist RiskStateEvent, and push alert."""
         with self._lock:
+            self._assert_not_quarantined()
             t_ms = self.now() if now_ms is None else now_ms
             t_ns = t_ms * NS_PER_MS
             parsed_marks = {k: parse_decimal(v, name=f"mark[{k}]") for k, v in marks.items()}
@@ -569,13 +607,13 @@ class ExecutionWorker:
             flattened = 0
             if assessment.tier == DailyLossTier.D2:
                 flattened = self._flatten_all_positions_locked(now_ms=t_ms, reason="DAILY_LOSS_D2")
+            self._persist_snapshot()
             if triggered or assessment.tier != DailyLossTier.D0:
                 self._emit_push(
                     severity=Severity.CRITICAL,
                     code="DAILY_LOSS_LIMIT",
                     dedupe_key=f"daily_loss_{assessment.tier.value}_{self._engine.last_utc_day or 0}",
                 )
-            self._persist_snapshot()
             return {
                 "tier": assessment.tier.value,
                 "triggered": triggered,
@@ -590,9 +628,7 @@ class ExecutionWorker:
             prev_marks = dict(self._engine.last_marks)
             self._engine = self._build_engine()
             self._engine.last_marks.update(prev_marks)
-            res = self._bootstrap_or_recover()
-            self._persistence_uncertain = False
-            return res
+            return self._bootstrap_or_recover(persist=True, allow_recovery=True)
 
     def execute_command(
         self,
@@ -608,7 +644,11 @@ class ExecutionWorker:
             if existing is not None:
                 return {**existing["result"], "idempotent_replay": True}
 
-            if self._persistence_uncertain and command_type != "TRIGGER_RECONCILE":
+            was_quarantined = self._is_quarantined()
+            if was_quarantined and (
+                command_type != "TRIGGER_RECONCILE"
+                or self.config.trade_mode != TradeMode.SIMULATION.value
+            ):
                 return {
                     "accepted": False,
                     "status": "REJECTED",
@@ -680,8 +720,8 @@ class ExecutionWorker:
 
             status_str = "PROCESSED" if result.get("accepted") else "REJECTED"
             # P0-S2-03: Commit ledger delta, staged side-tables, worker_state, and command receipt
-            # in ONE atomic SQLite transaction. Any failure rolls back all writes and marks the
-            # worker persistence-uncertain (fail-closed) until recovery completes.
+            # in ONE atomic SQLite transaction. Any failure rolls back all writes and quarantines
+            # the mutated engine (fail-closed) until rebuilt from committed data via EXEC-08 recovery.
             self._persist_snapshot(
                 command_execution={
                     "idempotency_key": idempotency_key,
@@ -690,10 +730,13 @@ class ExecutionWorker:
                     "status": status_str,
                     "processed_ms": now_ms,
                     "result": result,
-                }
+                },
+                allow_recovery=(was_quarantined and command_type == "TRIGGER_RECONCILE"),
             )
-            if command_type == "TRIGGER_RECONCILE":
-                self._persistence_uncertain = False
+            if was_quarantined and command_type == "TRIGGER_RECONCILE":
+                moved = self._handle_overdue_pending_actions()
+                if moved:
+                    result["overdue_moved_to_manual_review"] = len(moved)
             return result
 
     def poll_terminal_commands(
@@ -708,7 +751,7 @@ class ExecutionWorker:
             raise ValueError("INVALID_MAX_COMMANDS")
         if type(page_size) is not int or not 1 <= page_size <= 500:
             raise ValueError("INVALID_PAGE_SIZE")
-        if self._persistence_uncertain:
+        if self._is_quarantined():
             return []
 
         results: list[dict[str, Any]] = []
@@ -1515,11 +1558,11 @@ class ExecutionWorker:
     ) -> dict[str, Any]:
         del command_id, payload
         now_ns = now_ms * NS_PER_MS
-        if self._persistence_uncertain:
+        if self._is_quarantined():
             prev_marks = dict(self._engine.last_marks)
             self._engine = self._build_engine()
             self._engine.last_marks.update(prev_marks)
-            recon = self._bootstrap_or_recover()
+            recon = self._bootstrap_or_recover(persist=False)
             moved: list[dict[str, Any]] = []
         else:
             observed = self._build_observed_snapshot(now_ns)

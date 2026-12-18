@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from quant_api.app import create_app
 from quant_api.config import Config
 from quant_api.execution_store import EXECUTION_APP_ID, ExecutionReader
-from quant_api.execution_worker import ExecutionWorker
+from quant_api.execution_worker import ExecutionWorker, PersistenceQuarantineError
 from quant_api.push.notifier import Severity
 from quant_api.push.ntfy import NtfyPushAdapter
 from scripts.ops.rehearse_infra20_backup import run_offline_rehearsal
@@ -785,3 +785,110 @@ def test_p1_s2_04_fifo_paginated_backlog_equal_timestamps_and_restart_without_re
     assert p4 == []
     assert len(term.list_commands(status="PENDING", limit=500)) == 125
     assert worker2.store.get_command_execution("fifo-124-disarm") is not None
+
+
+def test_p0_s2_03_r3_quarantined_engine_blocks_intervening_writes_and_recovers_cleanly(tmp_path):
+    """P0-S2-03 R3: After receipt commit rollback, intervening mark/opportunity writes are quarantined and retry works once after recovery."""
+    for op in ("ARM", "DISARM"):
+        for path in ("restart", "mark", "opportunity", "in_process_reconcile"):
+            cfg = Config(tmp_path / f"{op}-{path}", trade_mode="SIMULATION")
+            clock = [NOW]
+
+            def _boot(c=cfg, clk=clock):
+                clk[0] += 1_000
+                return ExecutionWorker(c, now=lambda: clk[0])
+
+            worker = _boot()
+
+            def _run_cmd(w: ExecutionWorker, kind: str, clk=clock):
+                clk[0] += 100
+                return w.execute_command(
+                    command_id=kind,
+                    idempotency_key=kind,
+                    command_type=f"{kind}_KILL_SWITCH",
+                    payload={"confirm": True},
+                )
+
+            if op == "DISARM":
+                assert _run_cmd(worker, "ARM")["accepted"] is True
+
+            expected_pre = "READY" if op == "ARM" else "HALTED"
+            expected_post = "HALTED" if op == "ARM" else "READY"
+            assert worker.engine.account_state.value == expected_pre
+            prior_events = [e.event_kind for e in worker.store.load_ledger().risk_state_events]
+
+            # Abort strictly at final receipt INSERT inside commit_atomic.
+            with worker.store.write() as db:
+                db.execute(
+                    "CREATE TRIGGER fail_receipt BEFORE INSERT ON command_executions "
+                    "BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END"
+                )
+            with pytest.raises(sqlite3.IntegrityError, match="receipt unavailable"):
+                _run_cmd(worker, op)
+            with worker.store.write() as db:
+                db.execute("DROP TRIGGER fail_receipt")
+
+            assert worker.persistence_uncertain is True
+            assert [e.event_kind for e in worker.store.load_ledger().risk_state_events] == prior_events
+            assert worker.store.get_command_execution(op) is None
+
+            # Quarantined engine MUST refuse even recovery-flagged flush without rebuild.
+            with pytest.raises(PersistenceQuarantineError, match="QUARANTINED_ENGINE_PERSIST_FORBIDDEN"):
+                worker._persist_snapshot(allow_recovery=True)
+
+            # Normal commands remain blocked while quarantined.
+            blocked = _run_cmd(worker, op)
+            assert blocked["accepted"] is False
+            assert blocked["reason"] == "PERSISTENCE_RECOVERY_REQUIRED"
+
+            # Intervening mark evaluation or opportunity registration MUST fail closed before any write.
+            clock[0] += 100
+            if path == "mark":
+                with pytest.raises(PersistenceQuarantineError, match="PERSISTENCE_RECOVERY_REQUIRED"):
+                    worker.evaluate_mark_and_daily_loss({"BTCUSDT": "65000"})
+            elif path == "opportunity":
+                with pytest.raises(PersistenceQuarantineError, match="PERSISTENCE_RECOVERY_REQUIRED"):
+                    worker.register_pending_opportunity(
+                        action_id="blocked-opp",
+                        episode_id="ep-blocked",
+                        revision=1,
+                        symbol="BTCUSDT",
+                        direction="LONG",
+                        expires_ms=clock[0] + 60_000,
+                    )
+                snap = ExecutionReader(cfg.execution_db).read_snapshot()
+                assert snap is not None and snap["pending_user_actions"] == []
+
+            # Zero uncommitted events leaked to SQLite.
+            assert [e.event_kind for e in worker.store.load_ledger().risk_state_events] == prior_events
+            assert worker.store.get_command_execution(op) is None
+
+            # Recover via fresh restart OR in-process TRIGGER_RECONCILE; prior committed state MUST hold.
+            if path == "in_process_reconcile":
+                clock[0] += 100
+                rec_res = worker.execute_command(
+                    command_id="recover-reconcile",
+                    idempotency_key="recover-reconcile",
+                    command_type="TRIGGER_RECONCILE",
+                    payload={},
+                )
+                assert rec_res["accepted"] is True
+                assert rec_res["final_account_state"] == expected_pre
+                assert rec_res["zero_diff"] is (expected_pre == "READY")
+                assert worker.persistence_uncertain is False
+                recovered_worker = worker
+            else:
+                recovered_worker = _boot()
+
+            assert recovered_worker.engine.account_state.value == expected_pre
+            assert recovered_worker.store.get_command_execution(op) is None
+
+            # Retrying the failed command once succeeds atomically and survives another restart.
+            retry_res = _run_cmd(recovered_worker, op)
+            assert retry_res["accepted"] is True
+            assert recovered_worker.engine.account_state.value == expected_post
+            rec = ExecutionReader(cfg.execution_db).get_command_execution(op)
+            assert rec is not None and rec["status"] == "PROCESSED"
+
+            final_worker = _boot()
+            assert final_worker.engine.account_state.value == expected_post
