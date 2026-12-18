@@ -6,10 +6,10 @@
 
 - **Engineering `main` & `origin/main`:** `5488078ddfaaa797b5ff3a09b183bf1481be5041` — 4-package Core Base (`114` source files, `52,255` LOC at `f0e8e9e` + C03 offline wheel/rollback hygiene; worker-reported `1,416` passed, `2` skipped). Five SHA-256 frozen B2/clock files intact.
 - **Installed production runtime:** `v1.3.0-runtime-f0e8e9e` (9 consolidated domain SQLite stores; 16 retired stores archived under `archive/data-consolidation-20261211T111406Z/`). **Legacy Feishu/V6/Hermes is frozen fallback only — all follow-on card/UI/advisory work is retired.**
-- **Infrastructure 2.0 (`GATE_G0_OWNER_APPROVED`, [INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md)):**
-  - `apps/quant_api` (`b241a22` on `5488078`): `WORKER_DELIVERED` (40 offline tests reported); independent QA open.
-  - `apps/terminal` (`88520e3` on `5488078`): `WORKER_DELIVERED` preview-only (21 tests + 8 browser checks reported); API integration & QA open.
-  - UI Lab R4.2 (Daybreak / Ouroboros): `LOCAL_PREVIEW`; physical Android check & WP-2 token port open.
+- **Infrastructure 2.0 (`GATE_G0_OWNER_APPROVED`, [INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md) `V1.1`, consolidated 3-package queue `INFRA-1` / `INFRA-2` / `PILOT-1`):**
+  - `apps/quant_api` (`b241a22` on `5488078`): `WORKER_DELIVERED` (40 offline tests reported); offline QA folded into `INFRA-1`.
+  - `apps/terminal` (`88520e3` on `5488078`): `WORKER_DELIVERED` preview-only (21 tests + 8 browser checks reported); live-API integration, strategy-agnostic de-coupling, and R4.2 UI port folded into `INFRA-1`.
+  - UI Lab R4.2 (`ui-lab/evidence/PKG-INFRA20-UI-R42-TOTK-POLISH/`, preview `QUANT-R42-TOTK-Mobile-v3.html`): `OWNER_CONFIRMED_DISPLAY_BASELINE` (Daybreak / Ouroboros); functional port into `INFRA-1` and physical Android APK qualification into `INFRA-2`.
 
 ## 2. Strategy Research 2.2 · Current Best Candidate & Verified Findings
 
