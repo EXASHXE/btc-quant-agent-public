@@ -1164,6 +1164,16 @@ def run_unified_replay(
                 f"exec_lab safety rejected {order.key} ({order.intent_kind.value}): "
                 f"{adm.reject_code} {adm.detail}"
             )
+        if (
+            order.intent_kind == IntentKind.ENTRY
+            and adm.order_request is not None
+            and adm.order_request.qty != order.original_qty
+        ):
+            raise StateMachineViolationError(
+                f"exec_lab safety qty mismatch on {order.key}: "
+                f"safety={adm.order_request.qty} != engine={order.original_qty} "
+                f"(ref_px={ref_px}, stop_px={order.stop_px}, unit_risk={order.unit_risk})"
+            )
         order.safety_coid = adm.client_order_id
         safety_engine.mark_submitted(adm.client_order_id, submit_ns=t_ns + 100)
         safety_engine.on_order_ack(
@@ -2171,7 +2181,8 @@ def run_unified_replay(
         entry_ord.transition(OrderState.VALIDATED)
         entry_ord.transition(OrderState.RESERVED)
         entry_ord.transition(OrderState.ACKNOWLEDGED)
-        _safety_admit_and_ack(entry_ord, now_ms=now_ms, ref_px=sig_close, mark_px=mark_px)
+        decision_close = to_dec(tapes[a].close[tapes[a].bar_index_for_open(now_ms) - 1])
+        _safety_admit_and_ack(entry_ord, now_ms=now_ms, ref_px=decision_close, mark_px=mark_px)
 
         active_episodes[a] = ep
         live_orders[a].append(entry_ord)
@@ -2882,7 +2893,7 @@ def run_unified_replay(
 
             if insolvent:
                 break
-            if any_fill_open and dl_enabled:
+            if (any_fill_open or cfg.daily_loss.adverse_intrabar_mark_check) and dl_enabled:
                 _handle_daily_loss_trigger(now_ms=open_k)
 
         # ---- PHASE 2: OFF-GRID FUNDING strictly in (open_k, close_k) ----
@@ -3227,7 +3238,7 @@ def run_unified_replay(
                             break
                     if insolvent:
                         break
-                    if any_probe_fill and dl_enabled:
+                    if (any_probe_fill or cfg.daily_loss.adverse_intrabar_mark_check) and dl_enabled:
                         _handle_daily_loss_trigger(now_ms=close_k)
                 if insolvent:
                     break
