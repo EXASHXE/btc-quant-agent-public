@@ -48,6 +48,7 @@
 - **Primary T3 worker — AGY Neon (`antigravity / gemini-4-neon`):** Default executor for standard implementation, UI/API, tests, benchmarks, and routine DEV studies. Use one AGY account at a time (`AGY-A` first; switch to `AGY-B` only after `AGY-A` quota exhausts). Use `gemini-4-hydrogen` when fast mechanical checks suffice.
 - **Escalated T3 worker — Astra (`codex / gpt-6.3-astra`):** Reserve strictly for **extremely high-difficulty tasks** (complex mathematical/ML engines, deep root-cause refactors, high-stakes multi-module design/execution) or when **explicitly requested by the Owner**.
 - **Direct Controller execution:** For small bounded edits, integration glue, doc updates, or quick verification scripts, `Neon Local` (preferred) or `Neon WEB` executes directly without spawning a T3 worker.
+- **T3 task dispatch (Neon Local and Astra Local):** Open a new standalone, top-level T3 conversation for each new task; do not use a subagent, child thread, or `delegate_task` as the task runner. Start idle and verify the isolated worktree and exact base before sending the prompt. For the same interrupted task, prefer resuming its original standalone conversation; if that is impossible, check its worktree and artifacts and hand off the last verified checkpoint before starting a replacement.
 - **Thread discipline:** Keep model and reasoning effort fixed per thread. Stagger parallel launches (confirm each run starts before launching the next).
 
 **T3 exact-baseline alignment (for local/unpublished base commits):**

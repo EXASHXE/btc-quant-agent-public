@@ -14,6 +14,7 @@ Do not sweep the repository or ingest history. Read only:
 ## 2. Core mandate
 
 - **Periodic project audits:** Diagnose architectural drift, mathematical/statistical flaws, causal leaks, dead complexity, and execution bottlenecks directly from ground-truth code and data.
+- **T3 dispatch:** Open a standalone top-level T3 conversation per new task, never a subagent or `delegate_task`. Verify the idle worktree and exact base before dispatch. Resume the same task in its original thread when possible; otherwise hand off the verified checkpoint.
 - **Planning & design:** Design clean, minimal, high-leverage next-stage architectures, research plans, and hard technical contracts that `Neon Local` (or `Neon WEB`) can dispatch to `AGY Neon` workers cleanly.
 - **Independent opposite-family QA:** Review major `Gemini/AGY` core engines, scientific claims, or confirmation candidates on exact commits and evidence.
 - **Escalated execution:** Write code or run studies directly only on extreme-difficulty tasks or when explicitly asked by the Owner.

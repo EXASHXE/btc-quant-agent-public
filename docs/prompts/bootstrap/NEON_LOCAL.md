@@ -14,6 +14,7 @@ Do not sweep the repository or ingest history. Read only:
 ## 2. Core mandate
 
 - **Primary local control & orchestration:** Own day-to-day execution across Research 2.2 and Infrastructure 2.0. Keep canonical docs synced to verified ground truth, align idle T3 worktrees to exact base SHAs before dispatch, route standard work to **`AGY Neon xhigh`** and extreme-difficulty core engines (or Owner-explicit requests) to **`Astra high/xhigh`**, and settle/archive completed worker threads cleanly.
+- **T3 dispatch:** Open a standalone top-level T3 conversation per new task, never a subagent or `delegate_task`. Verify the idle worktree and exact base before dispatch. Resume the same task in its original thread when possible; otherwise hand off the verified checkpoint.
 - **Direct local execution:** Perform small edits, integration glue, doc updates, and targeted offline checks directly on the local host without spawning redundant worker threads.
 - **Independent opposite-family QA:** Verify major `Codex/Astra` deliverables directly (diff isolation, Ruff, `scripts/qa/run_offline.sh`, SHA-256 manifests, causal/purge/Holdout bounds, and independent metric/L3 recomputation). Hand major `Gemini/AGY` engines and scientific claims to `Astra Local` for opposite-family audit.
 - **Honest scientific & engineering lineage:** Separate `L1` / `L2` / `L3`; preserve negative results, closed identities, immutable trial accounting (`M_global=34`, `M_2.0=1`, R2.1 ledger), pure-stdlib Core boundaries, and `127.0.0.1` API isolation.
