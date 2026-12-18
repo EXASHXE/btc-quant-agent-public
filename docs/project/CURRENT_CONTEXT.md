@@ -12,7 +12,7 @@
 | **Research 2.2 V2.0 Base** | `feat/r22-v20-base` | `25e8a76` | Clean V2.0 base over `SHORT-EXT-72H 3787ea5` (`74h10m` purge fixed) |
 | **V2.1 Accepted Research Head** | `t3/sleeve-a-wave2-convergence-2` | `80827d2` | `QA-R22-V21-WAVE2-ASTRA` `ACCEPT_WITH_ADVISORIES` (over W1 `d763011`) |
 | **V2.1 EXEC-LAB Safety Fix** | `fix/v21-exec-lab-safety-20261218` | `6a58c34` | **`KEEP_HOLD`** (`QA-R22-V21-A1-ASTRA`: `P1-01` PASS; 5 residual blocks -> R2 fix) |
-| **Infra 2.0 Phase I-1** | Isolated Phase I-1 branches | `b241a22` / `88520e3` | Clean-slate `apps/quant_api` & preview `apps/terminal`; pending QA/integration |
+| **Infra 2.0 INFRA-1** | `feat/infra20-s1-core-surface` | `7176a3a` | **`ACCEPT_WITH_ADVISORIES`** — R2 fixes over `951804f` close 3 P0 + 3 P1 + 2 advisories (`59/59` Python, `27/27` Terminal offline; Sol incremental review PASS); `S1-04`/`S1-08` deferred to `INFRA-2` |
 
 Default universe: `BTCUSDT`, `ETHUSDT`, `SOLUSDT` (`HYPEUSDT`, `LINKUSDT` opt-in). Timeframes: 1D / 4H / 1H / 15m / 5m.
 
@@ -31,5 +31,5 @@ Default universe: `BTCUSDT`, `ETHUSDT`, `SOLUSDT` (`HYPEUSDT`, `LINKUSDT` opt-in
 
 ## Infrastructure 2.0 & hard boundaries
 
-- **Infra 2.0 & Phase II Live Pilot ([INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md) `V1.1`, [ACTIVE_QUEUE](ACTIVE_QUEUE.md)):** Consolidated **3-package roadmap** aligned 1-to-1 with external gates: **`INFRA-1`** (`PKG-INFRA20-S1-CORE-SURFACE`, `READY` now — API QA + Terminal/R4.2 TOTK UI `ui-lab/evidence/PKG-INFRA20-UI-R42-TOTK-POLISH/` + `StrategyPluginV2`/Shadow + Option C-lite AI) -> **`INFRA-2`** (`PKG-INFRA20-S2-EXEC-ANDROID`, post-`Gate J1` — unified `EXEC-LAB`/`TRADE-02` kernel + Sim worker + Step-Up Kill Switch + Capacitor Android APK & legacy Bridge archival) -> **`PILOT-1`** (`PKG-INFRA20-P2-LIVE-PILOT`, post-`Gate J2` — Parity/Shadow/Paper burn-in -> Owner-gated live micro-order acceptance & isolated small-capital Live Pilot). Zero further Feishu/V6/Hermes work.
+- **Infra 2.0 & Phase II Live Pilot ([INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md) `V1.1`, [ACTIVE_QUEUE](ACTIVE_QUEUE.md)):** Consolidated **3-package roadmap** aligned 1-to-1 with external gates: **`INFRA-1`** (`PKG-INFRA20-S1-CORE-SURFACE`, **`ACCEPT_WITH_ADVISORIES`** at `7176a3a` — API QA + Terminal/R4.2 TOTK UI `ui-lab/evidence/PKG-INFRA20-UI-R42-TOTK-POLISH/` + `StrategyPluginV2`/Shadow + Option C-lite AI; `S1-04`/`S1-08` deferred to `INFRA-2`) -> **`INFRA-2`** (`PKG-INFRA20-S2-EXEC-ANDROID`, waiting on `Gate J1` — unified `EXEC-LAB`/`TRADE-02` kernel + Sim worker + Step-Up Kill Switch + Capacitor Android APK & legacy Bridge archival) -> **`PILOT-1`** (`PKG-INFRA20-P2-LIVE-PILOT`, post-`Gate J2` — Parity/Shadow/Paper burn-in -> Owner-gated live micro-order acceptance & isolated small-capital Live Pilot). Zero further Feishu/V6/Hermes work.
 - **Boundaries & routing:** Four hard boundaries (`Holdout >= 2026-05-01 UTC` 🔒, `TRADE_MODE=DISABLED` ⛔, private credentials/Layer 2 default-locked, no `git push`) and role/R5 rules are governed by [AGENTS](../../AGENTS.md) and [OPERATING_CONTRACT](../governance/OPERATING_CONTRACT.md).
