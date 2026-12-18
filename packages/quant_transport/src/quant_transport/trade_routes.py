@@ -1,4 +1,4 @@
-"""Exact Binance USD-M Layer 3 route allowlist and core order value types."""
+"""Exact Binance USD-M Layer 3 route allowlist, order value types, and kernel state mapping."""
 
 from dataclasses import dataclass
 from decimal import Decimal
@@ -13,6 +13,9 @@ TRADE_ROUTES = frozenset({
     ("POST", ORDER), ("GET", ORDER), ("PUT", ORDER), ("DELETE", ORDER),
     ("POST", ALGO_ORDER), ("GET", ALGO_ORDER), ("DELETE", ALGO_ORDER),
 })
+
+POST_ONLY_TIF = "GTX"
+LIMIT_TIME_IN_FORCE = frozenset({"GTC", "GTX", "IOC", "FOK"})
 
 
 class TradeMode(StrEnum):
@@ -33,6 +36,77 @@ class TradeOrderState(StrEnum):
     EXPIRED = "EXPIRED"
     UNKNOWN = "UNKNOWN"
     REJECTED = "REJECTED"
+
+
+class KernelOrderState(StrEnum):
+    """Canonical 11-state execution kernel order FSM (aligned with quant_core.execution_kernel)."""
+
+    CREATED = "CREATED"
+    VALIDATED = "VALIDATED"
+    RESERVED = "RESERVED"
+    SUBMIT_UNKNOWN = "SUBMIT_UNKNOWN"
+    ACKNOWLEDGED = "ACKNOWLEDGED"
+    PARTIAL = "PARTIAL"
+    FILLED = "FILLED"
+    CANCEL_PENDING = "CANCEL_PENDING"
+    CANCELED = "CANCELED"
+    REJECTED = "REJECTED"
+    EXPIRED = "EXPIRED"
+
+
+TRADE_TO_KERNEL_ORDER_STATE: dict[TradeOrderState, KernelOrderState] = {
+    TradeOrderState.DRAFT: KernelOrderState.CREATED,
+    TradeOrderState.PREVIEWED: KernelOrderState.VALIDATED,
+    TradeOrderState.CONFIRMED: KernelOrderState.RESERVED,
+    TradeOrderState.SUBMITTING: KernelOrderState.SUBMIT_UNKNOWN,
+    TradeOrderState.ACKNOWLEDGED: KernelOrderState.ACKNOWLEDGED,
+    TradeOrderState.PARTIALLY_FILLED: KernelOrderState.PARTIAL,
+    TradeOrderState.FILLED: KernelOrderState.FILLED,
+    TradeOrderState.CANCELED: KernelOrderState.CANCELED,
+    TradeOrderState.EXPIRED: KernelOrderState.EXPIRED,
+    TradeOrderState.UNKNOWN: KernelOrderState.SUBMIT_UNKNOWN,
+    TradeOrderState.REJECTED: KernelOrderState.REJECTED,
+}
+
+KERNEL_TO_TRADE_ORDER_STATE: dict[KernelOrderState, TradeOrderState] = {
+    KernelOrderState.CREATED: TradeOrderState.DRAFT,
+    KernelOrderState.VALIDATED: TradeOrderState.PREVIEWED,
+    KernelOrderState.RESERVED: TradeOrderState.CONFIRMED,
+    KernelOrderState.SUBMIT_UNKNOWN: TradeOrderState.UNKNOWN,
+    KernelOrderState.ACKNOWLEDGED: TradeOrderState.ACKNOWLEDGED,
+    KernelOrderState.PARTIAL: TradeOrderState.PARTIALLY_FILLED,
+    KernelOrderState.FILLED: TradeOrderState.FILLED,
+    KernelOrderState.CANCEL_PENDING: TradeOrderState.ACKNOWLEDGED,
+    KernelOrderState.CANCELED: TradeOrderState.CANCELED,
+    KernelOrderState.REJECTED: TradeOrderState.REJECTED,
+    KernelOrderState.EXPIRED: TradeOrderState.EXPIRED,
+}
+
+
+def map_trade_state_to_kernel(
+    state: TradeOrderState,
+    *,
+    cancel_pending: bool = False,
+) -> KernelOrderState:
+    """Map transport ``TradeOrderState`` to canonical 11-state ``KernelOrderState``."""
+    if cancel_pending and state in (
+        TradeOrderState.ACKNOWLEDGED,
+        TradeOrderState.PARTIALLY_FILLED,
+    ):
+        return KernelOrderState.CANCEL_PENDING
+    return TRADE_TO_KERNEL_ORDER_STATE[state]
+
+
+def map_kernel_state_to_trade(
+    state: KernelOrderState | str,
+    *,
+    has_partial_fills: bool = False,
+) -> TradeOrderState:
+    """Map canonical 11-state ``KernelOrderState`` to transport ``TradeOrderState``."""
+    resolved = state if isinstance(state, KernelOrderState) else KernelOrderState(state)
+    if resolved is KernelOrderState.CANCEL_PENDING and has_partial_fills:
+        return TradeOrderState.PARTIALLY_FILLED
+    return KERNEL_TO_TRADE_ORDER_STATE[resolved]
 
 
 @dataclass(frozen=True, slots=True)
