@@ -25,8 +25,8 @@ Default universe: `BTCUSDT`, `ETHUSDT`, `SOLUSDT` (`HYPEUSDT`, `LINKUSDT` opt-in
   2. Maker-exit fill timing (`640/647` fills on pricing bar `k0`), multi-factor stress (`P1-STRESS-01`), and the uncoupled `3.5%` UTC daily-loss rule (`12` days `>= 3.5%` end-of-day drop, worst `-8.30%`) remain unverified in joint portfolio replay.
   3. Exploratory zero-PnL LLM distillation (`PILOT-R22-V21-A-AI-FILTER-20261218`, 5 models / 3 families + OOF architecture study) shows positive simplified 689-trade blind lift (`BAL_50_50` `t14/t28 = +1.82/+1.88`) but requires exact 5m Decimal shared-margin replay, `ATR4H%` blinding fix for future packs, and independent QA.
 - **Next stage — Stage 1 dispatched (2-round Astra QA: `A1-QA` + unified `FINAL-QA`; [S2_HYBRID_ML_PLAN](S2_HYBRID_ML_PLAN.md), [ACTIVE_QUEUE](ACTIVE_QUEUE.md)):**
-  - **Stage 1 (active):** `PKG-R22-A1-QA` returned **`KEEP_HOLD`** on `6a58c34` (5 residual blocks -> resume R2 fix on `fix/v21-exec-lab-safety-20261218`); `PKG-R22-B-ALPHA` (`AGY-B Neon xhigh` on `80827d2`, `B0+B1+B2`) **`IN_PROGRESS`** unaffected.
-  - **Stages 2–4 & Unified Final QA:** `PKG-R22-AC-ENGINE` (`A2+C1`, parity-gated) -> `PKG-R22-L3-JOINT` (`C2+B3`) -> `PKG-R22-FINAL-QA` (`A3+C1+Q` unified audit, unlocks `Gate J2`/`PILOT-1`).
+  - **Stage 1 (active parallel):** `PKG-V21-EXEC-LAB-SAFETY-FIX-R2` (`AGY-A Neon xhigh` on `6a58c34`, `fix/v21-exec-lab-safety-r2-20261218` closing 5 Astra `KEEP_HOLD` blocks) + `PKG-R22-B-ALPHA` (`AGY-B Neon xhigh` on `80827d2`, `B0+B1+B2` modular Alpha L1/L2).
+  - **Stages 2–4 & Unified Final QA:** `PKG-R22-AC-ENGINE` (`A2+C1`, parity-gated) -> `PKG-R22-L3-JOINT` (`C2` with `3.5%/6%/8%/10%` daily-loss frontier + `B3`) -> `PKG-R22-FINAL-QA` (`A3+C1+Q` unified audit, unlocks `Gate J2`/`PILOT-1`).
 - **Evidence & accounting:** Full evidence index in [PROJECT_STATE](PROJECT_STATE.md). Immutable counters intact: `M_global=34`, `M_2.0=1`, R2.1 `seq 2-313`, `M_v21=+4` (`V21_B1`, `V21_B2`, `ML2_LOGISTIC`, `ML2_TREE`; W1 `ML-1` pre-screen recorded separately), Registry `v0.3.12` (`OPPORTUNITY_ONLY`, `0` qualified Direction engines).
 
 ## Infrastructure 2.0 & hard boundaries
