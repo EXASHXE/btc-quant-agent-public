@@ -24,7 +24,7 @@
 
 ## 2. Active role topology & I/O discipline
 
-Primary control and architecture run locally in T3 (`Neon Local` + `Astra Local`), with `Neon WEB` as an optional Web/mobile companion:
+Primary control and architecture run locally in T3 (`Neon Local` + `Astra Local`), with `Neon WEB` and `Sol WEB` as optional Web/mobile Controllers:
 
 | Role | Identity | Scope & mandate |
 |---|---|---|
@@ -32,7 +32,10 @@ Primary control and architecture run locally in T3 (`Neon Local` + `Astra Local`
 | **Neon Local** | Local T3 `AGY` `gemini-4-neon` (`xhigh`) | **Primary Local Controller** — day-to-day Infra & Research execution, doc maintenance, T3 dispatch, and opposite-family QA of Codex/Astra deliverables |
 | **Astra Local** | Local Codex `gpt-6.3-astra` | **Architect** — periodic audits, global planning, design, and opposite-family QA of Gemini/AGY major work |
 | **Neon WEB Infra / Research** | Gemini 4 Neon WEB | Optional Web/mobile Controllers — lightweight review, doc/evidence hygiene, and remote dispatch |
+| **Sol WEB** | ChatGPT GPT-6.2 Sol WEB | Same Infra / Research Controller scope as matching Neon WEB lane; independent QA only across model families |
 | **T3 Local Workers** | Local T3 agents | Execute bounded local code, test, benchmark, and DEV backtest tasks autonomously within scope |
+
+There is no separate Web Worker role. Web Controllers may perform bounded direct checks or edits under Owner direction; delegated execution goes to standalone local T3 workers.
 
 **Mandatory I/O discipline (all roles):**
 - **4-tier minimal input ([INDEX](../INDEX.md)):** Load only Tier 1 startup files (`AGENTS.md`, `CURRENT_CONTEXT.md`, `ACTIVE_QUEUE.md`), the single needed Tier 2 lane/contract doc, and exact Tier 3 evidence (`PROJECT_STATE.md` -> target `evidence/<PKG>/`). Never load Tier 4 (`docs/archive/`, full `DECISION_LOG.md`) or unrelated lanes by default.

@@ -19,6 +19,7 @@
 | **Astra Local** | Local Codex `gpt-6.3-astra` | Architect — audits, planning, design, AGY/Gemini opposite-family QA | [ASTRA_LOCAL](prompts/bootstrap/ASTRA_LOCAL.md) |
 | **Neon WEB Infra** | Gemini 4 Neon WEB | Optional Web/Mobile Infra Controller — UI/UX, API/SSE, Terminal, remote dispatch | [NEON_WEB](prompts/bootstrap/NEON_WEB.md) |
 | **Neon WEB Research** | Gemini 4 Neon WEB | Optional Web/Mobile Research Controller — hypotheses, attribution, remote dispatch | [NEON_WEB_RESEARCH](prompts/bootstrap/NEON_WEB_RESEARCH.md) |
+| **Sol WEB** | ChatGPT GPT-6.2 Sol WEB | Optional Web/Mobile Controller — infrastructure or strategy research, same scope as the matching Neon WEB role | [SOL_WEB](prompts/bootstrap/SOL_WEB.md) |
 | **T3 Worker** | Local T3 (`AGY Neon` primary; `Astra` extreme-difficulty / Owner-explicit) | Bounded local code, tests, benchmarks, and DEV runs | [ENGINEERING_WORKER](prompts/bootstrap/ENGINEERING_WORKER.md) |
 
 ## Authority map (single source of truth)
