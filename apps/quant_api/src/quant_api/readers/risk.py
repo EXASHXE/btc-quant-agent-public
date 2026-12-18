@@ -1,4 +1,4 @@
-"""Grant-bound Layer 2 projection using only verified local snapshot fields."""
+"""Read-only Layer 2 account & execution risk projection using verified local stores."""
 
 import hmac
 import json
@@ -17,6 +17,7 @@ from quant_core.monitoring_contracts import utc_milliseconds, validate_account_c
 from quant_core.portfolio_risk import OwnerRiskPolicy
 from quant_core.position_guardian import assess_exchange_protection
 
+from ..execution_store import ExecutionReader
 from ..schemas import amount, envelope
 from . import READ_ERRORS, source
 
@@ -24,18 +25,15 @@ STORE = "account_context"
 
 
 def snapshot_with_digest(config, now_ms):
-    if not config.private_approval_sha256:
-        return "UNAVAILABLE", None, None, None, None, None
-    if not config.private_approval_not_before_ms <= now_ms < config.private_approval_expires_ms:
-        return "REVOKED", None, None, None, None, None
+    """Read local account_context.sqlite directly whenever present and integrity-valid."""
     try:
         with source(config, STORE) as db:
-            row = db.execute("""SELECT approval_sha256,captured_ms,captured_mono_ms,boot,payload,sha256
-                               FROM account_snapshot WHERE id=1 AND length(payload)<=1048576""").fetchone()
+            row = db.execute(
+                """SELECT approval_sha256,captured_ms,captured_mono_ms,boot,payload,sha256
+                   FROM account_snapshot WHERE id=1 AND length(payload)<=1048576"""
+            ).fetchone()
             if row is None:
                 return "UNAVAILABLE", None, None, None, None, None
-            if not hmac.compare_digest(row["approval_sha256"], config.private_approval_sha256):
-                return "REVOKED", None, None, None, None, None
             if db.execute("PRAGMA user_version").fetchone()[0] == 2:
                 capture = db.execute("SELECT status FROM capture_status WHERE id=1").fetchone()
                 if capture is None or capture["status"] != "AVAILABLE":
@@ -61,8 +59,8 @@ def snapshot_with_digest(config, now_ms):
             stamp = row["captured_ms"]
             snapshot_sha256 = row["sha256"]
             data = json.loads(row["payload"])
-            if encode(data) != row["payload"] or stamp < config.private_approval_not_before_ms:
-                raise ValueError("ACCOUNT_CANONICAL_OR_WINDOW")
+            if encode(data) != row["payload"]:
+                raise ValueError("ACCOUNT_CANONICAL")
         if set(data) not in (
             {"context", "positions", "risk", "position_snapshots"},
             {"context", "positions", "risk", "position_snapshots", "open_orders"},
@@ -141,9 +139,55 @@ def _derive_account_state(state: str, positions_data: list[dict], statuses: tupl
     return "READY"
 
 
+def _execution_risk_overlay(config) -> dict | None:
+    reader = ExecutionReader(config.execution_db)
+    return reader.read_worker_state()
+
+
 def risk(config, now_ms):
     state, stamp, _digest, account, positions, orders = snapshot_with_digest(config, now_ms)
+    exec_ws = _execution_risk_overlay(config)
+    stores = [STORE] + (["trade_execution"] if exec_ws is not None else [])
+
+    if exec_ws is not None:
+        exec_daily = {
+            "status": "AVAILABLE",
+            "tier": exec_ws["daily_loss_tier"],
+            "used_pct": exec_ws["daily_loss_used_pct"],
+            "limit_pct": exec_ws["daily_loss_limit_pct"],
+            "day_start_nav_usdt": exec_ws["day_start_nav_usdt"],
+            "current_nav_usdt": exec_ws["current_nav_usdt"],
+            "external_cashflows_today_usdt": exec_ws["external_cashflows_today_usdt"],
+        }
+        exec_locks = list(exec_ws["active_risk_locks"])
+        kill_switch_armed = bool(exec_ws["kill_switch_armed"])
+    else:
+        exec_daily = {"status": "UNAVAILABLE", "tier": "D0", "used_pct": None, "limit_pct": None}
+        exec_locks = []
+        kill_switch_armed = False
+
     if account is None:
+        if exec_ws is not None:
+            return envelope(
+                stores,
+                exec_ws["updated_ms"],
+                status="AVAILABLE",
+                account={
+                    "total_equity_usdt": exec_ws["current_nav_usdt"],
+                    "available_margin_usdt": exec_ws["cash_usdt"],
+                    "gross_exposure_usdt": "0",
+                    "net_exposure_usdt": "0",
+                    "effective_leverage": "0",
+                },
+                positions=exec_ws["positions"],
+                fixed_r=None,
+                account_state=exec_ws["account_state"],
+                active_risk_locks=exec_locks,
+                sticky_halt_reasons=exec_ws["sticky_halt_reasons"],
+                kill_switch_armed=kill_switch_armed,
+                daily_loss_utilization=exec_daily,
+                trade_mode=exec_ws["trade_mode"],
+            )
         return envelope(
             [STORE],
             status=state,
@@ -152,8 +196,12 @@ def risk(config, now_ms):
             fixed_r=None,
             account_state="HALTED",
             active_risk_locks=[],
-            daily_loss_utilization={"status": "UNAVAILABLE", "used_pct": None, "limit_pct": None},
+            sticky_halt_reasons=[],
+            kill_switch_armed=False,
+            daily_loss_utilization=exec_daily,
+            trade_mode=config.trade_mode,
         )
+
     statuses = (
         orders.source_statuses(now_ms, config.account_ttl_ms)
         if orders
@@ -188,20 +236,35 @@ def risk(config, now_ms):
         )
     equity = Decimal(account.total_equity_usdt)
     account_state = _derive_account_state(state, data, statuses)
-    active_risk_locks = []
+    active_risk_locks = list(exec_locks)
     if account_state == "REDUCE_ONLY":
         active_risk_locks.append({"lock_type": "UNPROTECTED_POSITION_GUARD", "scope": "ACCOUNT"})
+    if exec_ws is not None:
+        # Escalate conservatively if execution worker is HALTED / REDUCE_ONLY / RECOVERY_REQUIRED.
+        priority = {
+            "HALTED": 5,
+            "RECOVERY_REQUIRED": 4,
+            "REDUCE_ONLY": 3,
+            "DEGRADED": 2,
+            "ACTIVE": 1,
+            "READY": 0,
+            "DISABLED": 0,
+            "BOOTSTRAP": 1,
+            "RECONCILING": 2,
+        }
+        if priority.get(exec_ws["account_state"], 0) > priority.get(account_state, 0):
+            account_state = exec_ws["account_state"]
+
     return envelope(
-        [STORE],
+        stores,
         stamp,
         status=state,
         account_state=account_state,
         active_risk_locks=active_risk_locks,
-        daily_loss_utilization={
-            "status": "UNAVAILABLE",
-            "used_pct": None,
-            "limit_pct": None,
-        },
+        sticky_halt_reasons=exec_ws["sticky_halt_reasons"] if exec_ws else [],
+        kill_switch_armed=kill_switch_armed,
+        daily_loss_utilization=exec_daily,
+        trade_mode=exec_ws["trade_mode"] if exec_ws else config.trade_mode,
         positions=data,
         account={
             key: amount(getattr(account, key))

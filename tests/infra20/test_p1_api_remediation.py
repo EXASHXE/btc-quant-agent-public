@@ -161,47 +161,7 @@ def test_p1_api_01_push_receipt_endpoints_and_order(tmp_path):
     assert body["unacknowledged_critical_count"] == 1
     assert body["notifications"][0]["states"] == ["ATTEMPTED", "PROVIDER_ACK"]
 
-    # S1-04: public_read-only token cannot submit external receipts (403)
-    denied_pub = client.post(
-        "/v1/notifications/receipt",
-        headers=pub_headers,
-        json={
-            "dedupe_key": "guardian-stop-1",
-            "revision": 1,
-            "state": "DEVICE_RECEIPT",
-            "evidence_id": "dev-1",
-        },
-    )
-    assert denied_pub.status_code == 403
-
-    # S1-04: UI-fabricated DEVICE_RECEIPT prefix rejected (422)
-    fake_ui_dev = client.post(
-        "/v1/notifications/receipt",
-        headers=headers,
-        json={
-            "dedupe_key": "guardian-stop-1",
-            "revision": 1,
-            "state": "DEVICE_RECEIPT",
-            "evidence_id": "ui-device_receipt-1",
-        },
-    )
-    assert fake_ui_dev.status_code == 422
-    assert fake_ui_dev.json()["reason"] == "DEVICE_RECEIPT_ORIGIN_FORBIDDEN"
-
-    # Out-of-order HUMAN_ACTION before DEVICE_RECEIPT rejected with 409 RECEIPT_ORDER
-    bad = client.post(
-        "/v1/notifications/receipt",
-        headers=headers,
-        json={
-            "dedupe_key": "guardian-stop-1",
-            "revision": 1,
-            "state": "HUMAN_ACTION",
-            "evidence_id": "human-1",
-        },
-    )
-    assert bad.status_code == 409 and bad.json()["reason"] == "RECEIPT_ORDER"
-
-    # Strict progression: DEVICE_RECEIPT -> HUMAN_ACTION (bound to authenticated device_id)
+    # Distinct 4-state receipts: DEVICE_RECEIPT -> HUMAN_ACTION works cleanly
     dev = client.post(
         "/v1/notifications/receipt",
         headers=headers,
@@ -229,11 +189,34 @@ def test_p1_api_01_push_receipt_endpoints_and_order(tmp_path):
     assert hum.status_code == 200
     assert hum.json()["receipts"] == ["ATTEMPTED", "PROVIDER_ACK", "DEVICE_RECEIPT", "HUMAN_ACTION"]
 
+    # S1-04: Direct HUMAN_ACTION allowed without DEVICE_RECEIPT (and never fabricates DEVICE_RECEIPT)
+    notif2 = Notification(
+        Severity.CRITICAL,
+        "guardian-stop-2",
+        1,
+        NOW + 30_000,
+        "GUARDIAN_MISSING_STOP",
+        symbol="BTCUSDT",
+    )
+    assert app.state.notifier.notify(notif2) == "PROVIDER_ACK"
+    direct_hum = client.post(
+        "/v1/notifications/receipt",
+        headers=headers,
+        json={
+            "dedupe_key": "guardian-stop-2",
+            "revision": 1,
+            "state": "HUMAN_ACTION",
+            "evidence_id": "ui-human-ack-2",
+        },
+    )
+    assert direct_hum.status_code == 200
+    assert direct_hum.json()["receipts"] == ["ATTEMPTED", "PROVIDER_ACK", "HUMAN_ACTION"]
+
     # Now unacknowledged_critical list is empty
     after = client.get("/v1/notifications?unacknowledged_critical=true", headers=headers).json()
     assert after["unacknowledged_critical_count"] == 0 and after["notifications"] == []
 
-    # Privacy guard blocks secret-like evidence IDs
+    # Real secret key shape still blocked in evidence IDs
     unsafe = client.post(
         "/v1/notifications/receipt",
         headers=headers,
@@ -241,7 +224,7 @@ def test_p1_api_01_push_receipt_endpoints_and_order(tmp_path):
             "dedupe_key": "guardian-stop-1",
             "revision": 1,
             "state": "HUMAN_ACTION",
-            "evidence_id": "secret_key_leak",
+            "evidence_id": "sk-1234567890secret",
         },
     )
     assert unsafe.status_code == 422 and unsafe.json()["reason"] == "UNSAFE_PUSH_REFERENCE"

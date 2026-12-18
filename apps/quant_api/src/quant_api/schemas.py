@@ -1,7 +1,7 @@
 """Common envelope and strict financial wire representations."""
 
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
@@ -102,10 +102,10 @@ class Preview(StrictModel):
 
 
 class NotificationReceiptRequest(StrictModel):
-    dedupe_key: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    dedupe_key: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     revision: int = Field(ge=1)
     state: Literal["DEVICE_RECEIPT", "HUMAN_ACTION"]
-    evidence_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    evidence_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
 class AIRunRequest(StrictModel):
@@ -126,4 +126,59 @@ class PersonalMemoryRequest(StrictModel):
     linked_journal_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     origin: Literal["OWNER_APPROVED", "REVIEW_CORRECTED"] = "OWNER_APPROVED"
     expires_ms: int | None = Field(default=None, ge=1)
-    owner_approved: bool = False
+    owner_approved: bool = True
+
+
+CommandType = Literal[
+    "CONFIRM",
+    "TWEAK",
+    "CANCEL",
+    "SNOOZE",
+    "FLATTEN_REDUCE_ONLY",
+    "ARM_KILL_SWITCH",
+    "DISARM_KILL_SWITCH",
+    "TRIGGER_RECONCILE",
+]
+
+HIGH_IMPACT_COMMANDS: frozenset[str] = frozenset(
+    {
+        "CONFIRM",
+        "FLATTEN_REDUCE_ONLY",
+        "ARM_KILL_SWITCH",
+        "DISARM_KILL_SWITCH",
+    }
+)
+
+
+class CommandRequest(StrictModel):
+    """Versioned idempotent command request for POST /v1/commands (SIMULATION only)."""
+
+    command_version: Literal["INFRA20_CMD_V1"] = "INFRA20_CMD_V1"
+    idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    command_type: CommandType
+    confirm: bool = False
+    reason: StrictStr = Field(default="", max_length=240)
+    intent_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    episode_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    revision: int = Field(default=1, ge=1)
+    plan_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    client_order_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:/-]{1,36}$")
+    symbol: str | None = Field(default=None, pattern=r"^[A-Z0-9]{2,20}USDT$")
+    side: Literal["BUY", "SELL"] | None = None
+    order_type: Literal["MARKET", "LIMIT", "POST_ONLY_TTL"] = "POST_ONLY_TTL"
+    quantity: StrictStr | None = None
+    entry_price: StrictStr | None = None
+    stop_price: StrictStr | None = None
+    current_price: StrictStr | None = None
+    leverage: StrictStr = "3"
+    margin_mode: Literal["ISOLATED", "CROSS"] = "ISOLATED"
+    strategy_id: str = Field(default="B2_TREND_SETUP_V1", pattern=r"^[A-Z][A-Z0-9_]{2,63}$")
+    observation_mode: Literal["ELIGIBLE", "SHADOW_OBSERVATION"] = "ELIGIBLE"
+    governance_ceiling: Literal["ELIGIBLE", "SHADOW_ONLY"] = "ELIGIBLE"
+    requested_risk_fraction: StrictStr = "0.005"
+    ttl_ms: int | None = Field(default=30_000, ge=1, le=86_400_000)
+    fallback_to_taker: bool = False
+    snooze_until_ms: int | None = Field(default=None, ge=1)
+    simulate_fill: bool = True
+    shadow_fill_price: StrictStr | None = None
+    extra: dict[str, Any] = Field(default_factory=dict)

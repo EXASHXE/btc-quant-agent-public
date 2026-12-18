@@ -1,9 +1,7 @@
 """Exactly 6 fixed-schema, strategy-agnostic Option C-Lite AI tools.
 
-Zero shell, filesystem, raw SQL, or secret access. All journal notes and personal
-memories are explicitly fenced as untrusted data. draft_trade_plan is strictly
-draft-only (TRADE_MODE=DISABLED) and NEVER submits orders or promotes WATCH/NO_SETUP
-to EXECUTABLE.
+Zero shell, filesystem, raw SQL, or secret access. draft_trade_plan is strictly
+draft-only and NEVER submits orders or promotes WATCH/NO_SETUP/SHADOW to EXECUTABLE.
 """
 
 from __future__ import annotations
@@ -13,7 +11,7 @@ from typing import Any
 
 from pydantic import Field, StrictStr, ValidationError
 
-from ..auth import AuthError
+from ..auth import OWNER_SCOPES, AuthError
 from ..config import Config
 from ..preview import trade_preview
 from ..readers import attribution as attribution_reader
@@ -22,26 +20,8 @@ from ..readers import opportunities as opportunities_reader
 from ..readers import risk as risk_reader
 from ..schemas import Preview, StrictModel, envelope, wire
 from ..terminal_store import TerminalStore
-from .fencing import fence_untrusted_text
+from .fencing import sanitize_nested
 from .memory import StructuredMemory, compute_regime_aggregates
-
-
-def _fence_nested_untrusted(value: Any, *, source: str) -> Any:
-    """Recursively fence any string values inside nested episode working context dicts/lists."""
-    if isinstance(value, str):
-        return fence_untrusted_text(value, source=source)
-    if isinstance(value, dict):
-        return {
-            k: (
-                v
-                if k in ("episode_id", "revision", "symbol", "updated_ms", "expires_ms")
-                else _fence_nested_untrusted(v, source=f"{source}.{k}")
-            )
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_fence_nested_untrusted(item, source=source) for item in value]
-    return value
 
 TOOL_NAMES: tuple[str, ...] = (
     "get_market_context",
@@ -99,22 +79,22 @@ TOOL_SPECS: tuple[tuple[str, str, type[StrictModel]], ...] = (
     ),
     (
         "get_risk_summary",
-        "Read sanitized Layer 2 account risk summary, account_state, active risk locks, UTC daily-loss headroom, Fixed-R budget, off-universe positions, and Algo/Normal protection coverage (requires private_read scope).",
+        "Read sanitized account risk summary, account_state, active risk locks, UTC daily-loss headroom, Fixed-R budget, off-universe positions, and Algo/Normal protection coverage.",
         GetRiskSummaryArgs,
     ),
     (
         "get_journal_summary",
-        "Read fenced manual trade journal entries and Owner-approved personal trade memories (strictly untrusted passive data; zero autonomous writes).",
+        "Read personal manual trade journal entries, episode working context, and saved personal trade memories (read-only).",
         GetJournalSummaryArgs,
     ),
     (
         "get_scorecard",
-        "Read prospective scorecard baseline vs V2 Shadow lane comparison and execution_lift status.",
+        "Read prospective scorecard baseline vs V2 Shadow lane comparison and live execution_lift (Observed - Shadow).",
         GetScorecardArgs,
     ),
     (
         "draft_trade_plan",
-        "Compute a deterministic draft-only trade preview (optional TP / dynamic exit_policy supported; TRADE_MODE=DISABLED; never submits orders or promotes WATCH/NO_SETUP to EXECUTABLE).",
+        "Compute a deterministic draft-only trade preview (optional TP / dynamic exit_policy supported; never submits orders or promotes WATCH/NO_SETUP/SHADOW to EXECUTABLE).",
         DraftTradePlanArgs,
     ),
 )
@@ -153,7 +133,7 @@ class ToolBox:
         name: str,
         arguments: dict[str, Any] | None,
         *,
-        scopes: frozenset[str],
+        scopes: frozenset[str] = OWNER_SCOPES,
     ) -> dict[str, Any]:
         if name not in self._schemas:
             raise ValueError(f"UNKNOWN_TOOL:{name}")
@@ -210,60 +190,41 @@ class ToolBox:
         return wire(resp)
 
     def _get_risk_summary(self, now_ms: int, scopes: frozenset[str]) -> dict[str, Any]:
-        if "private_read" not in scopes:
-            return envelope(
-                ["account_context"],
-                status="UNAVAILABLE",
-                reason="PRIVATE_READ_REQUIRED",
-                account=None,
-                positions=None,
-                fixed_r=None,
-                account_state="HALTED",
-                active_risk_locks=[],
-                daily_loss_utilization={"status": "UNAVAILABLE", "used_pct": None, "limit_pct": None},
-            )
+        del scopes
         return wire(risk_reader.risk(self.config, now_ms))
 
     def _get_journal_summary(
         self, args: GetJournalSummaryArgs, now_ms: int, scopes: frozenset[str]
     ) -> dict[str, Any]:
-        private = "private_read" in scopes
-        if private:
-            mj_status, manual_entries = attribution_reader._read_manual_journal(
-                self.config,
-                symbol=args.symbol,
-                episode_id=args.episode_id,
-                limit=args.limit,
-                fenced=True,
-            )
-            memories = self.memory.retrieve_personal_memory(
-                now_ms=now_ms,
-                keywords=args.keywords,
-                symbol=args.symbol,
-                limit=min(args.limit, 20),
-                fenced=True,
-            )
-            raw_ep_ctx = (
-                self.memory.get_episode_context(episode_id=args.episode_id, now_ms=now_ms)
-                if args.episode_id
-                else None
-            )
-            ep_ctx = _fence_nested_untrusted(raw_ep_ctx, source="episode_context") if raw_ep_ctx else None
-        else:
-            mj_status, manual_entries = "UNAVAILABLE", []
-            memories = []
-            ep_ctx = None
+        del scopes
+        mj_status, manual_entries = attribution_reader._read_manual_journal(
+            self.config,
+            symbol=args.symbol,
+            episode_id=args.episode_id,
+            limit=args.limit,
+        )
+        memories = self.memory.retrieve_personal_memory(
+            now_ms=now_ms,
+            keywords=args.keywords,
+            symbol=args.symbol,
+            limit=min(args.limit, 20),
+        )
+        raw_ep_ctx = (
+            self.memory.get_episode_context(episode_id=args.episode_id, now_ms=now_ms)
+            if args.episode_id
+            else None
+        )
+        ep_ctx = sanitize_nested(raw_ep_ctx) if raw_ep_ctx else None
 
         return envelope(
             ["manual_trade_journal", "terminal_app"],
             now_ms if (mj_status == "AVAILABLE" or memories or ep_ctx) else None,
             status="AVAILABLE" if (mj_status == "AVAILABLE" or memories or ep_ctx) else "UNAVAILABLE",
-            manual_journal_status=mj_status if private else "PRIVATE_READ_REQUIRED",
-            personal_memory_status="AVAILABLE" if private else "PRIVATE_READ_REQUIRED",
+            manual_journal_status=mj_status,
+            personal_memory_status="AVAILABLE",
             manual_entries=manual_entries,
             personal_memories=memories,
             episode_working_context=ep_ctx,
-            untrusted_data_fenced=True,
         )
 
     def _get_scorecard(self, args: GetScorecardArgs, now_ms: int) -> dict[str, Any]:
@@ -304,7 +265,7 @@ class ToolBox:
                 plan_sha256=None,
                 estimated_fee=None,
                 estimated_net_rr=None,
-                trade_mode="DISABLED",
+                trade_mode=self.config.trade_mode,
             )
 
         # Hard invariant: AI draft_trade_plan NEVER submits orders and NEVER promotes

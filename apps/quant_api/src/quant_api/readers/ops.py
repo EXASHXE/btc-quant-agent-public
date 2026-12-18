@@ -8,6 +8,7 @@ from quant_transport.sqlite_util import sqlite_table_exists
 
 from ..agent.memory import StructuredMemory
 from ..config import DOMAINS
+from ..execution_store import ExecutionReader
 from ..schemas import amount, envelope
 from . import READ_ERRORS, source
 
@@ -25,6 +26,8 @@ def probes(config):
             }
         except READ_ERRORS:
             result[name] = {"read_only": True, "status": "UNAVAILABLE", "size_bytes": None}
+    exec_probe = ExecutionReader(config.execution_db).probe()
+    result["trade_execution"] = exec_probe
     return result
 
 
@@ -49,8 +52,29 @@ def heartbeat(config, store, now_ms, ttl_ms):
     return envelope([store], tick_state=None, cycles=None)
 
 
+def execution_worker_heartbeat(config, now_ms, ttl_ms=120_000):
+    ws = ExecutionReader(config.execution_db).read_worker_state()
+    if ws is None:
+        return envelope(
+            ["trade_execution"],
+            tick_state=None,
+            account_state=None,
+            trade_mode=config.trade_mode,
+        )
+    return envelope(
+        ["trade_execution"],
+        ws["heartbeat_ms"],
+        now_ms=now_ms,
+        ttl_ms=ttl_ms,
+        tick_state=ws["account_state"],
+        account_state=ws["account_state"],
+        trade_mode=ws["trade_mode"],
+        kill_switch_armed=ws["kill_switch_armed"],
+        daily_loss_tier=ws["daily_loss_tier"],
+    )
+
+
 def transport_rate(config, now_ms):
-    # Denominator: completed/failed runs in a rolling hour (not per HTTP request).
     try:
         with source(config, "market_evidence") as db:
             total, failed = db.execute(
@@ -110,6 +134,7 @@ def active_strategy_manifests(config) -> list[dict]:
 def ops(config, now_ms, *, store=None):
     radar = heartbeat(config, "radar_ops", now_ms, config.market_ttl_ms)
     guardian = heartbeat(config, "guardian_ticks", now_ms, 120_000)
+    exec_worker = execution_worker_heartbeat(config, now_ms, 120_000)
     try:
         with source(config, "radar_ops") as db:
             count = db.execute(
@@ -142,11 +167,12 @@ def ops(config, now_ms, *, store=None):
         else "STALE"
     )
     return envelope(
-        ["radar_ops", "guardian_ticks", "market_evidence"],
+        ["radar_ops", "guardian_ticks", "market_evidence", "trade_execution"],
         min(stamps, default=None),
         status=state,
         radar=radar,
         guardian=guardian,
+        execution_worker=exec_worker,
         transport=transport_rate(config, now_ms),
         databases=probes(config),
         strategy_manifests=active_strategy_manifests(config),

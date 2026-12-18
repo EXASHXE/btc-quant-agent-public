@@ -1,18 +1,20 @@
-"""Authenticated private HTTPS ntfy adapter; explicit injected HTTP transport."""
+"""Authenticated ntfy adapter (HTTPS or local loopback HTTP) with explicit injected transport."""
 
 import json
 from urllib.parse import urlsplit
 
 import httpx
 
+from ..config import LOOPBACK_HOSTS
 from .notifier import Notification, Severity, opaque
 
 
 class NtfyPushAdapter:
     def __init__(self, base_url, topics, token, *, transport):
         u = urlsplit(base_url)
+        is_loopback_http = u.scheme == "http" and (u.hostname or "").lower() in LOOPBACK_HOSTS
         if (
-            u.scheme != "https"
+            (u.scheme != "https" and not is_loopback_http)
             or not u.hostname
             or u.username
             or u.password
@@ -20,7 +22,7 @@ class NtfyPushAdapter:
             or u.fragment
             or u.path not in ("", "/")
         ):
-            raise ValueError("PRIVATE_HTTPS_ENDPOINT_REQUIRED")
+            raise ValueError("PRIVATE_HTTPS_OR_LOOPBACK_ENDPOINT_REQUIRED")
         if set(topics) != set(Severity) or len(set(topics.values())) != len(Severity):
             raise ValueError("INVALID_CHANNEL_MAP")
         if not isinstance(token, str) or not token or any(c.isspace() for c in token):

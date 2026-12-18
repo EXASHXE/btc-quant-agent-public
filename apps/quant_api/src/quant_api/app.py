@@ -1,4 +1,4 @@
-"""Loopback-only application factory, pure trade preview, push receipts, AI runs, and attribution."""
+"""Loopback-only personal QUANT API: REST/SSE, pure trade preview, SIMULATION commands, push receipts, AI & attribution."""
 
 import argparse
 import time
@@ -10,17 +10,23 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.cors import CORSMiddleware
 
+from quant_core.strategy_contracts import canonical_sha256
+
 from .agent.memory import StructuredMemory
 from .agent.runtime import AgentRuntime, AIProvider
 from .agent.tools import ToolBox
 from .auth import AuthError, authenticate, authenticate_principal
 from .config import FRAMES, ORIGINS, Config
+from .execution_store import ExecutionReader
+from .execution_worker import ExecutionWorker
 from .preview import trade_preview
 from .push.notifier import OfflineNoopPushAdapter, PushAdapter, PushNotifier, Severity
 from .push.ntfy import NtfyPushAdapter
 from .readers import attribution, market, opportunities, ops, risk
 from .schemas import (
+    HIGH_IMPACT_COMMANDS,
     AIRunRequest,
+    CommandRequest,
     NotificationReceiptRequest,
     PersonalMemoryRequest,
     Preview,
@@ -29,7 +35,7 @@ from .schemas import (
 from .streams.sse import EventBuffer, events
 from .terminal_store import TerminalStore
 
-__all__ = ["OriginBoundary", "build_push_adapter", "create_app", "main", "trade_preview"]
+__all__ = ["build_push_adapter", "create_app", "main", "trade_preview"]
 
 
 def build_push_adapter(
@@ -47,15 +53,17 @@ def build_push_adapter(
     return NtfyPushAdapter(config.ntfy_base_url, topics, ntfy_token, transport=transport)
 
 
-class OriginBoundary:
-    def __init__(self, app, origins):
-        self.app, self.origins = app, frozenset(origins)
+class ResponseHeadersMiddleware:
+    """Lightweight response header hygiene without 403-blocking local tools or curl."""
+
+    def __init__(self, app):
+        self.app = app
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
 
-        async def vary(message):
+        async def with_headers(message):
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 if "origin" not in {x.strip().lower() for x in headers.get("vary", "").split(",")}:
@@ -67,11 +75,7 @@ class OriginBoundary:
                 )
             await send(message)
 
-        origins = [v.decode("latin1") for k, v in scope["headers"] if k.lower() == b"origin"]
-        if origins and (len(origins) != 1 or origins[0] not in self.origins):
-            response = JSONResponse(envelope([], reason="ORIGIN_FORBIDDEN"), status_code=403)
-            return await response(scope, receive, vary)
-        await self.app(scope, receive, vary)
+        await self.app(scope, receive, with_headers)
 
 
 def create_app(
@@ -81,8 +85,10 @@ def create_app(
     push_adapter: PushAdapter | None = None,
     max_critical_attempts: int = 3,
     ai_provider: AIProvider | None = None,
+    execution_worker: ExecutionWorker | None = None,
 ):
-    app = FastAPI(title="QUANT API", docs_url=None, redoc_url=None, openapi_url=None)
+    # Enable interactive /docs and /openapi.json on 127.0.0.1 for personal dev ergonomics.
+    app = FastAPI(title="QUANT API", version="2.0.0")
     app.state.config = config
     app.state.now = now or (lambda: time.time_ns() // 1_000_000)
     app.state.store = TerminalStore(config.terminal_db)
@@ -92,17 +98,22 @@ def create_app(
         app.state.now,
         max_critical_attempts=max_critical_attempts,
     )
+    app.state.execution_reader = ExecutionReader(config.execution_db)
+    app.state.execution_worker = execution_worker
+    if execution_worker is not None and execution_worker.notifier is None:
+        execution_worker.notifier = app.state.notifier
     app.state.toolbox = ToolBox(config, app.state.store, app.state.now)
     app.state.ai_runtime = AgentRuntime(app.state.toolbox, provider=ai_provider)
     app.state.events = EventBuffer()
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(config.origins),
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "Last-Event-ID", "X-Idempotency-Key"],
         allow_credentials=False,
     )
-    app.add_middleware(OriginBoundary, origins=config.origins)
+    app.add_middleware(ResponseHeadersMiddleware)
 
     @app.exception_handler(AuthError)
     async def auth_error(request, exc):
@@ -117,7 +128,8 @@ def create_app(
         return envelope(
             ["quant_api"],
             app.state.now(),
-            trade_mode="DISABLED",
+            trade_mode=config.trade_mode,
+            auth_mode=config.auth_mode,
             build_pin=config.build_pin,
             liveness="OK",
             databases={
@@ -128,24 +140,24 @@ def create_app(
 
     @app.get("/v1/market")
     def get_market(request: Request):
-        authenticate(request, "public_read")
+        authenticate(request)
         return market.panorama(config, app.state.now())
 
     @app.get("/v1/bars")
     def get_bars(request: Request, symbol: str, frame: str, limit: int = Query(100, ge=1, le=500)):
-        authenticate(request, "public_read")
+        authenticate(request)
         if frame not in FRAMES or symbol not in config.symbols:
             return JSONResponse(envelope([], reason="INVALID_SYMBOL_OR_FRAME"), status_code=422)
         return market.bars(config, app.state.now(), symbol, frame, limit)
 
     @app.get("/v1/opportunities")
     def get_opportunities(request: Request):
-        authenticate(request, "public_read")
+        authenticate(request)
         return opportunities.opportunities(config, app.state.now())
 
     @app.get("/v1/opportunities/{episode_id}")
     def get_opportunity(request: Request, episode_id: str):
-        scopes = authenticate(request, "public_read")
+        scopes = authenticate(request)
         if len(episode_id) > 128:
             return JSONResponse(envelope([], reason="INVALID_EPISODE"), status_code=422)
         return opportunities.opportunities(
@@ -154,17 +166,163 @@ def create_app(
 
     @app.get("/v1/risk")
     def get_risk(request: Request):
-        authenticate(request, "private_read")
+        authenticate(request)
         return risk.risk(config, app.state.now())
+
+    @app.get("/v1/execution")
+    def get_execution(request: Request, limit: int = Query(50, ge=1, le=200)):
+        authenticate(request)
+        snap = app.state.execution_reader.read_snapshot(limit=limit)
+        if snap is None:
+            return envelope(
+                ["trade_execution"],
+                status="UNAVAILABLE",
+                trade_mode=config.trade_mode,
+                worker_state=None,
+                fills=[],
+                order_events=[],
+                reconciliations=[],
+                risk_state_events=[],
+                commands=app.state.store.list_commands(limit=limit),
+                pending_user_actions=[],
+                execution_lift=app.state.execution_reader.read_execution_lift(),
+            )
+        ws = snap["worker_state"]
+        return envelope(
+            ["trade_execution", "terminal_app"],
+            ws["updated_ms"],
+            status="AVAILABLE",
+            trade_mode=ws["trade_mode"],
+            worker_state=ws,
+            fills=snap["fills"],
+            order_events=snap["order_events"],
+            reconciliations=snap["reconciliations"],
+            risk_state_events=snap["risk_state_events"],
+            commands=snap["commands"],
+            pending_user_actions=snap["pending_user_actions"],
+            execution_lift=app.state.execution_reader.read_execution_lift(),
+        )
+
+    @app.post("/v1/commands")
+    def post_command(request: Request, payload: CommandRequest):
+        _scopes, principal = authenticate_principal(request)
+        now_ms = app.state.now()
+        # Hard safety boundary: TRADE_MODE=DISABLED fails closed; LIVE remains blocked.
+        if config.trade_mode != "SIMULATION":
+            return JSONResponse(
+                envelope(
+                    ["terminal_app", "trade_execution"],
+                    now_ms,
+                    status="UNAVAILABLE",
+                    accepted=False,
+                    reason="TRADE_MODE_DISABLED",
+                    trade_mode=config.trade_mode,
+                ),
+                status_code=403,
+            )
+        if payload.command_type in HIGH_IMPACT_COMMANDS and not payload.confirm:
+            return JSONResponse(
+                envelope(
+                    ["terminal_app", "trade_execution"],
+                    now_ms,
+                    status="UNAVAILABLE",
+                    accepted=False,
+                    reason="EXPLICIT_CONFIRMATION_REQUIRED",
+                    command_type=payload.command_type,
+                    trade_mode=config.trade_mode,
+                ),
+                status_code=422,
+            )
+
+        body_dict = payload.model_dump()
+        digest = canonical_sha256(body_dict)
+        try:
+            created, cmd_record = app.state.store.enqueue_command(
+                idempotency_key=payload.idempotency_key,
+                command_type=payload.command_type,
+                schema_version=payload.command_version,
+                payload_sha256=digest,
+                payload=body_dict,
+                submitted_by=principal,
+                submitted_ms=now_ms,
+            )
+        except ValueError as exc:
+            return JSONResponse(
+                envelope(
+                    ["terminal_app"],
+                    now_ms,
+                    status="UNAVAILABLE",
+                    accepted=False,
+                    reason=str(exc),
+                ),
+                status_code=409,
+            )
+
+        if not created:
+            return envelope(
+                ["terminal_app", "trade_execution"],
+                now_ms,
+                idempotent_replay=True,
+                command_id=cmd_record["command_id"],
+                idempotency_key=cmd_record["idempotency_key"],
+                command_type=cmd_record["command_type"],
+                command_status=cmd_record["status"],
+                result=cmd_record["result"],
+                trade_mode=config.trade_mode,
+            )
+
+        worker: ExecutionWorker | None = app.state.execution_worker
+        if worker is not None:
+            exec_res = worker.execute_command(
+                command_id=cmd_record["command_id"],
+                idempotency_key=cmd_record["idempotency_key"],
+                command_type=cmd_record["command_type"],
+                payload=body_dict,
+            )
+            final_status = "PROCESSED" if exec_res.get("accepted") else "REJECTED"
+            app.state.store.update_command_status(
+                cmd_record["idempotency_key"], status=final_status, result=exec_res
+            )
+            http_status = 200 if exec_res.get("accepted") else 422
+            return JSONResponse(
+                envelope(
+                    ["terminal_app", "trade_execution"],
+                    now_ms,
+                    idempotent_replay=False,
+                    command_id=cmd_record["command_id"],
+                    idempotency_key=cmd_record["idempotency_key"],
+                    command_type=cmd_record["command_type"],
+                    command_status=final_status,
+                    result=exec_res,
+                    trade_mode=config.trade_mode,
+                ),
+                status_code=http_status,
+            )
+
+        # Out-of-process worker mode: command persisted durably in terminal_app.sqlite for worker pickup.
+        return JSONResponse(
+            envelope(
+                ["terminal_app"],
+                now_ms,
+                idempotent_replay=False,
+                command_id=cmd_record["command_id"],
+                idempotency_key=cmd_record["idempotency_key"],
+                command_type=cmd_record["command_type"],
+                command_status="PENDING",
+                result={"accepted": True, "status": "QUEUED_FOR_WORKER"},
+                trade_mode=config.trade_mode,
+            ),
+            status_code=202,
+        )
 
     @app.get("/v1/incidents")
     def get_incidents(request: Request):
-        authenticate(request, "public_read")
+        authenticate(request)
         return ops.incidents(config, app.state.now())
 
     @app.get("/v1/ops")
     def get_ops(request: Request):
-        authenticate(request, "public_read")
+        authenticate(request)
         return ops.ops(config, app.state.now(), store=app.state.store)
 
     @app.get("/v1/notifications")
@@ -173,7 +331,7 @@ def create_app(
         unacknowledged_critical: bool = Query(False),
         limit: int = Query(100, ge=1, le=500),
     ):
-        authenticate(request, "public_read")
+        authenticate(request)
         items = app.state.store.list_notifications(
             unacknowledged_critical_only=unacknowledged_critical, limit=limit
         )
@@ -186,17 +344,7 @@ def create_app(
 
     @app.post("/v1/notifications/receipt")
     def post_notification_receipt(request: Request, payload: NotificationReceiptRequest):
-        _scopes, device_id = authenticate_principal(request, "private_read")
-        if payload.state == "DEVICE_RECEIPT" and payload.evidence_id.lower().startswith("ui-"):
-            return JSONResponse(
-                envelope(
-                    ["terminal_app"],
-                    app.state.now(),
-                    status="UNAVAILABLE",
-                    reason="DEVICE_RECEIPT_ORIGIN_FORBIDDEN",
-                ),
-                status_code=422,
-            )
+        _scopes, device_id = authenticate_principal(request)
         try:
             app.state.notifier.receipt(
                 payload.dedupe_key,
@@ -223,7 +371,7 @@ def create_app(
 
     @app.post("/v1/trade/preview")
     def preview(request: Request, payload: Preview):
-        scopes = authenticate(request, "public_read")
+        scopes = authenticate(request)
         try:
             return trade_preview(config, app.state.now(), payload, scopes)
         except (ValueError, AssertionError, ArithmeticError, TypeError):
@@ -237,14 +385,14 @@ def create_app(
                     plan_sha256=None,
                     estimated_fee=None,
                     estimated_net_rr=None,
-                    trade_mode="DISABLED",
+                    trade_mode=config.trade_mode,
                 ),
                 status_code=422,
             )
 
     @app.post("/v1/ai/runs")
     def post_ai_run(request: Request, payload: AIRunRequest):
-        scopes = authenticate(request, "ai_advisory")
+        scopes = authenticate(request)
         if payload.stream:
             return StreamingResponse(
                 app.state.ai_runtime.stream_run_sse(
@@ -271,40 +419,24 @@ def create_app(
         keywords: str = Query(""),
         limit: int = Query(20, ge=1, le=50),
     ):
-        scopes = authenticate(request, "ai_advisory")
-        if "private_read" not in scopes:
-            raise AuthError(403, "PRIVATE_READ_REQUIRED")
+        authenticate(request)
         items = StructuredMemory(app.state.store).retrieve_personal_memory(
             now_ms=app.state.now(),
             keywords=keywords,
             symbol=symbol,
             limit=limit,
-            fenced=False,
         )
         return envelope(["terminal_app"], app.state.now(), memories=items)
 
     @app.post("/v1/ai/memory")
     def post_ai_memory(request: Request, payload: PersonalMemoryRequest):
-        scopes = authenticate(request, "ai_advisory")
-        if "private_read" not in scopes:
-            raise AuthError(403, "PRIVATE_READ_REQUIRED")
-        if not payload.owner_approved:
-            return JSONResponse(
-                envelope(
-                    ["terminal_app"],
-                    app.state.now(),
-                    status="UNAVAILABLE",
-                    reason="OWNER_APPROVAL_REQUIRED",
-                ),
-                status_code=403,
-            )
+        authenticate(request)
         try:
             saved = StructuredMemory(app.state.store).save_personal_memory(
                 memory_id=payload.memory_id,
                 category=payload.category,
                 lesson=payload.lesson,
                 now_ms=app.state.now(),
-                owner_approved=payload.owner_approved,
                 symbol=payload.symbol,
                 tags=payload.tags,
                 error_pattern=payload.error_pattern,
@@ -320,13 +452,25 @@ def create_app(
             )
         return envelope(["terminal_app"], app.state.now(), memory=saved)
 
+    @app.delete("/v1/ai/memory/{memory_id}")
+    def delete_ai_memory(request: Request, memory_id: str):
+        authenticate(request)
+        try:
+            revoked = StructuredMemory(app.state.store).revoke_personal_memory(memory_id)
+        except ValueError as exc:
+            return JSONResponse(
+                envelope(["terminal_app"], app.state.now(), status="UNAVAILABLE", reason=str(exc)),
+                status_code=422,
+            )
+        return envelope(["terminal_app"], app.state.now(), memory_id=memory_id, revoked=revoked)
+
     @app.get("/v1/attribution")
     def get_attribution(
         request: Request,
         symbol: str | None = Query(None),
         episode_id: str | None = Query(None),
     ):
-        authenticate(request, "private_read")
+        authenticate(request)
         if symbol is not None and symbol not in config.symbols:
             return JSONResponse(envelope([], reason="INVALID_SYMBOL"), status_code=422)
         if episode_id is not None and len(episode_id) > 128:
@@ -341,7 +485,7 @@ def create_app(
 
     @app.get("/v1/events")
     async def stream(request: Request):
-        scopes = authenticate(request, "public_read")
+        scopes = authenticate(request)
         return StreamingResponse(
             events(request, scopes, request.headers.get("Last-Event-ID")),
             media_type="text/event-stream",
@@ -359,9 +503,8 @@ def main():
     parser.add_argument("--origin", action="append", default=[])
     parser.add_argument("--symbol", action="append")
     parser.add_argument("--build-pin", default="UNKNOWN")
-    parser.add_argument("--private-approval-sha256")
-    parser.add_argument("--private-approval-not-before-ms", type=int, default=0)
-    parser.add_argument("--private-approval-expires-ms", type=int, default=0)
+    parser.add_argument("--api-token", default=None)
+    parser.add_argument("--trade-mode", default="DISABLED", choices=["DISABLED", "SIMULATION"])
     args = parser.parse_args()
     options = {"symbols": tuple(args.symbol)} if args.symbol else {}
     config = Config(
@@ -370,11 +513,16 @@ def main():
         port=args.port,
         origins=ORIGINS + tuple(args.origin),
         build_pin=args.build_pin,
-        private_approval_sha256=args.private_approval_sha256,
-        private_approval_not_before_ms=args.private_approval_not_before_ms,
-        private_approval_expires_ms=args.private_approval_expires_ms,
+        api_token=args.api_token,
+        trade_mode=args.trade_mode,
         **options,
     )
+    worker = ExecutionWorker(config) if config.trade_mode == "SIMULATION" else None
     import uvicorn
 
-    uvicorn.run(create_app(config), host=config.bind, port=config.port, access_log=False)
+    uvicorn.run(
+        create_app(config, execution_worker=worker),
+        host=config.bind,
+        port=config.port,
+        access_log=False,
+    )

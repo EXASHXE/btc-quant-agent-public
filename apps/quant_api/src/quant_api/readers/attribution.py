@@ -1,4 +1,4 @@
-"""Read-only attribution decomposition across baseline, shadow V2, manual journal, AI advice, and exchange history."""
+"""Read-only attribution decomposition across baseline, shadow V2, execution_lift, manual journal, AI advice, and exchange history."""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ from quant_core.exchange_history import APP_ID as EXCHANGE_HISTORY_APP_ID
 from quant_core.shadow_v2 import SHADOW_OBSERVATIONS_TABLE, compute_shadow_payload_sha256
 from quant_transport.sqlite_util import open_readonly_sqlite, sqlite_table_exists
 
-from ..agent.fencing import fence_untrusted_text, sanitize_text
+from ..agent.fencing import sanitize_text
 from ..agent.memory import StructuredMemory
+from ..execution_store import ExecutionReader
 from ..schemas import amount, envelope
 from ..terminal_store import TerminalStore
 from . import READ_ERRORS, source
@@ -140,7 +141,6 @@ def _read_manual_journal(
     symbol: str | None = None,
     episode_id: str | None = None,
     limit: int = 100,
-    fenced: bool = True,
 ) -> tuple[str, list[dict[str, Any]]]:
     path = config.state_root / "operator/manual_trade_journal.sqlite"
     if not path.exists():
@@ -168,11 +168,6 @@ def _read_manual_journal(
         for r in rows:
             payload = json.loads(r["payload"])
             raw_note = payload.get("note", "")
-            note_out = (
-                fence_untrusted_text(raw_note, source=f"manual_journal:{r['trade_id']}")
-                if (fenced and raw_note)
-                else sanitize_text(raw_note, max_len=500)
-            )
             items.append(
                 {
                     "event_id": r["event_id"],
@@ -190,8 +185,7 @@ def _read_manual_journal(
                     "realized_pnl_usdt": amount(payload.get("realized_pnl_usdt")),
                     "fees_usdt": amount(payload.get("fees_usdt")),
                     "funding_usdt": amount(payload.get("funding_usdt")),
-                    "note": note_out,
-                    "untrusted_data_fenced": fenced,
+                    "note": sanitize_text(raw_note, max_len=500),
                 }
             )
         return "AVAILABLE", items
@@ -312,6 +306,7 @@ def scorecard_summary(
         config, symbol=symbol, strategy_id=strategy_id
     )
     shadow_list = shadow_v2 if include_shadow else []
+    exec_lift = ExecutionReader(config.execution_db).read_execution_lift(symbol=symbol)
 
     def _lane_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
         counts: dict[str, int] = defaultdict(int)
@@ -326,18 +321,17 @@ def scorecard_summary(
             "strategies": sorted({r["strategy_id"] for r in rows}),
         }
 
+    overall_status = (
+        "AVAILABLE" if (sc_status == "AVAILABLE" or exec_lift["status"] == "AVAILABLE") else "UNAVAILABLE"
+    )
     return envelope(
-        ["prospective_scorecard"],
-        now_ms if sc_status == "AVAILABLE" else None,
-        status=sc_status,
+        ["prospective_scorecard", "trade_execution"],
+        now_ms if overall_status == "AVAILABLE" else None,
+        status=overall_status,
         baseline={"summary": _lane_stats(baseline), "signals": baseline[:50]},
         shadow_v2={"summary": _lane_stats(shadow_list), "observations": shadow_list[:50]},
         reconciled_trades=reconciled[:50],
-        execution_lift={
-            "status": "DEFERRED_INFRA2",
-            "observed_minus_shadow_bps": None,
-            "sample_count": 0,
-        },
+        execution_lift=exec_lift,
     )
 
 
@@ -349,17 +343,19 @@ def attribution(
     symbol: str | None = None,
     episode_id: str | None = None,
 ) -> dict[str, Any]:
-    """Basic attribution separating baseline, shadow V2, manual tweaks, AI advice, and exchange history."""
+    """Full attribution separating baseline, shadow V2, live execution_lift, manual tweaks, AI advice, and exchange history."""
     sc_status, baseline, shadow_v2, reconciled = _read_scorecard_lanes(config, symbol=symbol)
     mj_status, manual_events = _read_manual_journal(
-        config, symbol=symbol, episode_id=episode_id, limit=100, fenced=False
+        config, symbol=symbol, episode_id=episode_id, limit=100
     )
     eh_status, exchange_hist = _read_exchange_history(config, symbol=symbol, limit=200)
+    exec_lift = ExecutionReader(config.execution_db).read_execution_lift(
+        symbol=symbol, episode_id=episode_id
+    )
     mem = StructuredMemory(store)
     ai_runs = mem.list_ai_runs(episode_id=episode_id, symbol=symbol, limit=100)
     card_to_ep = _card_to_episode_map(config)
 
-    # Separate components cleanly by stable episode_id without merging unlinked rows.
     episodes: dict[str, dict[str, Any]] = {}
 
     def _bucket(ep_id: str) -> dict[str, Any]:
@@ -369,6 +365,7 @@ def attribution(
                 "episode_id": ep_id,
                 "prospective_baseline_ids": [],
                 "shadow_v2_observation_ids": [],
+                "execution_lift_pair_ids": [],
                 "manual_journal_trade_ids": [],
                 "ai_run_ids": [],
                 "reconciled_trade_ids": [],
@@ -387,6 +384,11 @@ def attribution(
         ep = item["episode_id"]
         if episode_id is None or ep == episode_id:
             _bucket(ep)["shadow_v2_observation_ids"].append(item["observation_id"])
+
+    for item in exec_lift.get("records", []):
+        ep = item.get("episode_id")
+        if ep is not None and (episode_id is None or ep == episode_id):
+            _bucket(ep)["execution_lift_pair_ids"].append(item["pair_id"])
 
     for item in manual_events:
         ep = item["linked_episode_id"]
@@ -407,12 +409,14 @@ def attribution(
 
     stores = [
         "prospective_scorecard",
+        "trade_execution",
         "manual_trade_journal",
         "terminal_app",
         "exchange_history",
     ]
     any_available = (
         sc_status == "AVAILABLE"
+        or exec_lift["status"] == "AVAILABLE"
         or mj_status == "AVAILABLE"
         or eh_status == "AVAILABLE"
         or bool(ai_runs)
@@ -432,11 +436,7 @@ def attribution(
                 "count": len(shadow_v2),
                 "records": shadow_v2[:50],
             },
-            "execution_lift": {
-                "status": "DEFERRED_INFRA2",
-                "observed_minus_shadow_bps": None,
-                "sample_count": 0,
-            },
+            "execution_lift": exec_lift,
             "manual_journal_tweaks": {
                 "status": mj_status,
                 "count": len(manual_events),

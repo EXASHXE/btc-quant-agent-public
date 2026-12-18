@@ -20,30 +20,39 @@ _CODES = {
     "GUARDIAN_MISSING_STOP",
     "LIQUIDATION_BUFFER",
     "KILL_SWITCH",
+    "DAILY_LOSS_LIMIT",
+    "RECONCILE_REQUIRED",
     "OPPORTUNITY",
     "FILL",
     "EXPIRY",
+    "MANUAL_REVIEW",
     "DISARM",
 }
 _CODE_CHANNEL = {
     "GUARDIAN_MISSING_STOP": Severity.CRITICAL,
     "LIQUIDATION_BUFFER": Severity.CRITICAL,
     "KILL_SWITCH": Severity.CRITICAL,
+    "DAILY_LOSS_LIMIT": Severity.CRITICAL,
+    "RECONCILE_REQUIRED": Severity.CRITICAL,
     "OPPORTUNITY": Severity.OPPORTUNITY,
     "FILL": Severity.INFO,
     "EXPIRY": Severity.INFO,
+    "MANUAL_REVIEW": Severity.INFO,
     "DISARM": Severity.INFO,
 }
-_OPAQUE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_OPAQUE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _EPISODE_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SYMBOL = re.compile(r"[A-Z0-9]{2,20}USDT")
-_FORBIDDEN = re.compile(
-    r"(?i)(balance|pnl|profit|secret|credential|api[_-]?key|bearer|token|password|sk[-_]|/|\\)"
-)
+# Only block actual secret key shapes or raw filesystem path traversal — never normal trading words.
+_REAL_SECRET_OR_PATH = re.compile(r"(?i)(sk-[A-Za-z0-9_-]{8,}|/|\\|\.\.)")
 
 
 def opaque(value):
-    if not isinstance(value, str) or not _OPAQUE.fullmatch(value) or _FORBIDDEN.search(value):
+    if (
+        not isinstance(value, str)
+        or not _OPAQUE.fullmatch(value)
+        or _REAL_SECRET_OR_PATH.search(value)
+    ):
         raise ValueError("UNSAFE_PUSH_REFERENCE")
     return value
 
@@ -52,8 +61,7 @@ def safe_episode_id(value):
     if (
         not isinstance(value, str)
         or not _EPISODE_ID.fullmatch(value)
-        or ".." in value
-        or _FORBIDDEN.search(value)
+        or _REAL_SECRET_OR_PATH.search(value)
     ):
         raise ValueError("UNSAFE_PUSH_EPISODE")
     return value
@@ -84,9 +92,7 @@ class Notification:
         if self.episode_id is not None:
             safe_episode_id(self.episode_id)
         if self.symbol is not None and (
-            self.symbol not in SYMBOLS + OPT_IN
-            or not _SYMBOL.fullmatch(self.symbol)
-            or _FORBIDDEN.search(self.symbol)
+            self.symbol not in SYMBOLS + OPT_IN or not _SYMBOL.fullmatch(self.symbol)
         ):
             raise ValueError("INVALID_PUSH_SYMBOL")
         if self.direction not in (None, "LONG", "SHORT"):
@@ -99,17 +105,16 @@ class Notification:
             raise ValueError("INCOMPLETE_OPPORTUNITY")
 
     def body(self):
-        # The entire body is constructed from a finite grammar; no free text or amounts.
+        # Structured finite-grammar push payload — never includes credentials, API keys, or host paths.
         items = [self.severity, self.code]
         if self.episode_id is not None:
-            items.extend(
-                [
-                    f"episode={self.episode_id}",
-                    f"symbol={self.symbol}",
-                    f"direction={self.direction}",
-                    f"expires_ms={self.expiry_ms}",
-                ]
-            )
+            items.append(f"episode={self.episode_id}")
+        if self.symbol is not None:
+            items.append(f"symbol={self.symbol}")
+        if self.direction is not None:
+            items.append(f"direction={self.direction}")
+        if self.episode_id is not None:
+            items.append(f"expires_ms={self.expiry_ms}")
         return " ".join(items)
 
 
@@ -118,7 +123,7 @@ class PushAdapter(Protocol):
 
 
 class OfflineNoopPushAdapter:
-    """Offline-safe default push adapter when no private ntfy transport is configured."""
+    """Offline-safe default push adapter when no ntfy transport is configured."""
 
     def send(self, notification: Notification) -> str | None:
         del notification
@@ -139,8 +144,6 @@ class PushNotifier:
         self._lock = threading.Lock()
 
     def notify(self, notification):
-        # One API writer owns the store; the persisted claim also prevents
-        # duplicate delivery attempts across independent notifier instances/restarts.
         with self._lock:
             now_ms = self.now()
             claim = self.store.claim_notification(

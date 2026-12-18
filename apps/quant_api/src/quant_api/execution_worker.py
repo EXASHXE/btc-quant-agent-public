@@ -1,0 +1,1339 @@
+"""quant-execution-worker: Simulation-only execution worker owning execution/trade_execution.sqlite.
+
+Uses the canonical pure-stdlib quant_core.execution_kernel (EXEC-01..EXEC-10),
+quant_core.automation_policy (B12), and quant_transport.trade_fixture (FixtureExchange).
+Release default stays TRADE_MODE=DISABLED; LIVE_OWNER_CONFIRMED is hard-blocked until PILOT-1.
+Wires runtime execution, risk-lock, guardian, and opportunity events directly into PushNotifier (S1-08).
+"""
+
+from __future__ import annotations
+
+import argparse
+import threading
+import time
+from collections.abc import Callable, Mapping
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from quant_core.automation_policy import (
+    AutomationPolicy,
+    DailyLossTier,
+    evaluate_automation_policy,
+    evaluate_utc_daily_loss,
+)
+from quant_core.execution_kernel import (
+    NS_PER_MS,
+    PINNED_PROXY_TERMINAL_FILTERS,
+    ZERO,
+    AccountState,
+    DataDomain,
+    EffectiveFilterSpec,
+    ExecutionDisabledError,
+    ExecutionSafetyEngine,
+    ExecutionSinkKind,
+    IntentKind,
+    LiquidityRole,
+    ObservedAccountSnapshot,
+    ObservedFillRecord,
+    ObservedFundingRecord,
+    ObservedOrderSnapshot,
+    OrderState,
+    OrderType,
+    PairedPnLDecomposition,
+    RecoveryResult,
+    RiskLockKind,
+    SafetyEngineConfig,
+    SignalIntent,
+    TimeInForce,
+    compute_execution_lift,
+    parse_decimal,
+)
+from quant_transport.trade_fixture import FixtureExchange
+from quant_transport.trade_routes import (
+    TradeMode,
+    TradeOrderRequestV1,
+    TradeOrderState,
+    map_trade_state_to_kernel,
+)
+
+from .config import Config
+from .execution_store import ExecutionStore
+from .push.notifier import Notification, PushNotifier, Severity
+from .schemas import HIGH_IMPACT_COMMANDS, amount
+from .terminal_store import TerminalStore
+
+DEFAULT_INITIAL_CASH = Decimal("10000")
+DEFAULT_SHADOW_SLIPPAGE_BPS = Decimal("2.0")
+_DEFAULT_FILL_MARKS: dict[str, Decimal] = {
+    "BTCUSDT": Decimal("65000"),
+    "ETHUSDT": Decimal("3200"),
+    "SOLUSDT": Decimal("150"),
+    "HYPEUSDT": Decimal("25"),
+    "LINKUSDT": Decimal("18"),
+}
+
+
+class ExecutionWorker:
+    """Single-writer SIMULATION execution worker owning execution/trade_execution.sqlite."""
+
+    def __init__(
+        self,
+        config: Config,
+        *,
+        now: Callable[[], int] | None = None,
+        notifier: PushNotifier | None = None,
+        fixture: FixtureExchange | None = None,
+        policy: AutomationPolicy | None = None,
+        initial_cash: Decimal = DEFAULT_INITIAL_CASH,
+        filters: Mapping[str, EffectiveFilterSpec] | None = None,
+        auto_bootstrap: bool = True,
+    ) -> None:
+        if config.trade_mode == TradeMode.LIVE_OWNER_CONFIRMED.value:
+            raise ExecutionDisabledError(
+                "LIVE_OWNER_CONFIRMED is hard-blocked until Phase II PILOT-1"
+            )
+        self.config = config
+        self.now = now or (lambda: time.time_ns() // 1_000_000)
+        self.notifier = notifier
+        self.store = ExecutionStore(config.execution_db)
+        self.policy = policy or AutomationPolicy(
+            strategy_allowlist=("B2_TREND_SETUP_V1", "MOMENTUM_V2_SIM"),
+        )
+        self.initial_cash = parse_decimal(initial_cash, name="initial_cash")
+        self.filters: dict[str, EffectiveFilterSpec] = dict(
+            filters or PINNED_PROXY_TERMINAL_FILTERS
+        )
+        self.fixture = fixture or FixtureExchange(initial_cash=self.initial_cash)
+        self._lock = threading.Lock()
+        self._engine = self._build_engine()
+        self._kill_switch_armed: bool = False
+        self._daily_loss_tier: DailyLossTier = DailyLossTier.D0
+        self._daily_loss_used_pct: Decimal = ZERO
+        self._order_meta: dict[str, dict[str, Any]] = {}
+        self._notif_rev: dict[str, int] = {}
+
+        if self.config.trade_mode == TradeMode.SIMULATION.value and auto_bootstrap:
+            self._bootstrap_or_recover()
+        else:
+            self._persist_snapshot()
+
+    def _build_engine(self) -> ExecutionSafetyEngine:
+        ledger = self.store.load_ledger()
+        engine_cfg = SafetyEngineConfig(
+            run_id=f"sim-{self.config.build_pin}",
+            sink=ExecutionSinkKind.SYNTHETIC_LIVE,
+            initial_cash=self.initial_cash,
+            strategy_hash="infra20_sim_worker",
+            config_hash=self.config.build_pin,
+            daily_loss_limit_fraction=self.policy.daily_loss_d1_fraction,
+            max_gross_leverage=self.policy.max_isolated_leverage,
+            combined_ab_gross_cap_fraction=self.policy.combined_risk_cap_fraction,
+        )
+        return ExecutionSafetyEngine(engine_cfg, ledger=ledger)
+
+    def _next_notif_rev(self, dedupe_key: str) -> int:
+        rev = self._notif_rev.get(dedupe_key, 0) + 1
+        self._notif_rev[dedupe_key] = rev
+        return rev
+
+    def _emit_push(
+        self,
+        *,
+        severity: Severity,
+        code: str,
+        dedupe_key: str,
+        ttl_ms: int = 3_600_000,
+        episode_id: str | None = None,
+        symbol: str | None = None,
+        direction: str | None = None,
+    ) -> str | None:
+        """S1-08: Emit runtime execution/opportunity/guardian events directly to PushNotifier."""
+        if self.notifier is None:
+            return None
+        now_ms = self.now()
+        rev = self._next_notif_rev(dedupe_key)
+        notif = Notification(
+            severity=severity,
+            dedupe_key=dedupe_key,
+            revision=rev,
+            expiry_ms=now_ms + max(1_000, ttl_ms),
+            code=code,
+            episode_id=episode_id,
+            symbol=symbol,
+            direction=direction,
+        )
+        return self.notifier.notify(notif)
+
+    def _now_ns(self) -> int:
+        return self.now() * NS_PER_MS
+
+    def _build_observed_snapshot(self, checkpoint_ns: int) -> ObservedAccountSnapshot:
+        """Translate FixtureExchange authoritative state into ObservedAccountSnapshot for EXEC-08."""
+        positions: dict[str, Decimal] = {}
+        for (sym, _pos_side), qty in self.fixture.positions().items():
+            positions[sym] = positions.get(sym, ZERO) + qty
+
+        open_orders: list[ObservedOrderSnapshot] = []
+        for rec in self.fixture.open_order_records():
+            cid = str(rec["client_order_id"])
+            meta = self._order_meta.get(cid, {})
+            k_state = OrderState(str(rec["kernel_state"]))
+            if rec["is_algo"]:
+                otype = (
+                    OrderType.STOP_MARKET
+                    if rec["order_type"] == "STOP_MARKET"
+                    else OrderType.STOP_LIMIT
+                )
+                ikind = IntentKind.PROTECTIVE_STOP
+            elif rec["order_type"] == "MARKET":
+                otype = OrderType.MARKET
+                ikind = IntentKind(meta.get("intent_kind", IntentKind.ENTRY.value))
+            elif rec["time_in_force"] == "GTX":
+                otype = OrderType.LIMIT_POST_ONLY
+                ikind = IntentKind(meta.get("intent_kind", IntentKind.ENTRY.value))
+            else:
+                otype = OrderType.LIMIT
+                ikind = IntentKind(meta.get("intent_kind", IntentKind.ENTRY.value))
+            open_orders.append(
+                ObservedOrderSnapshot(
+                    client_order_id=cid,
+                    symbol=str(rec["symbol"]),
+                    side=1 if rec["side"] == "BUY" else -1,
+                    order_state=k_state,
+                    original_qty=rec["quantity"],  # type: ignore[arg-type]
+                    cumulative_filled_qty=rec["executed_qty"],  # type: ignore[arg-type]
+                    remaining_qty=rec["remaining_qty"],  # type: ignore[arg-type]
+                    order_px=rec["price"],  # type: ignore[arg-type]
+                    reduce_only=bool(rec["reduce_only"]),
+                    intent_kind=ikind,
+                    exchange_event_ns=checkpoint_ns,
+                    order_type=otype,
+                    stop_px=rec["stop_price"],  # type: ignore[arg-type]
+                )
+            )
+
+        fills: list[ObservedFillRecord] = []
+        for fl in self.fixture.fills():
+            fill_ns = fl.fill_ms * NS_PER_MS if fl.fill_ms > 0 else checkpoint_ns
+            fills.append(
+                ObservedFillRecord(
+                    fill_id=fl.fill_id,
+                    client_order_id=fl.client_order_id,
+                    symbol=fl.symbol,
+                    side=1 if fl.side == "BUY" else -1,
+                    fill_ns=fill_ns,
+                    fill_px=fl.price,
+                    fill_qty=fl.quantity,
+                    aggressor_side=1 if fl.side == "BUY" else -1,
+                    liquidity_role=(
+                        LiquidityRole.MAKER
+                        if fl.liquidity_role == "MAKER"
+                        else LiquidityRole.TAKER
+                    ),
+                    fee_amount=fl.fee_usdt,
+                    fee_asset="USDT",
+                    fee_usdt=fl.fee_usdt,
+                    arrival_mid=fl.price,
+                    reference_px=fl.price,
+                    exchange_event_ns=fill_ns,
+                    receive_ns=fill_ns,
+                )
+            )
+
+        fundings: list[ObservedFundingRecord] = []
+        for fn in self.fixture.funding_settlements():
+            s_ns = fn.settlement_ms * NS_PER_MS
+            fundings.append(
+                ObservedFundingRecord(
+                    settlement_id=fn.settlement_id,
+                    symbol=fn.symbol,
+                    settlement_ns=s_ns,
+                    signed_position_qty=fn.signed_position_qty,
+                    funding_rate=fn.funding_rate,
+                    mark_px=fn.mark_price,
+                    mark_available_ns=s_ns,
+                    observed_funding=fn.cashflow_usdt,
+                )
+            )
+
+        return ObservedAccountSnapshot(
+            checkpoint_ns=checkpoint_ns,
+            connection_epoch=self.fixture.connection_epoch,
+            cash=self.fixture.cash,
+            total_fees_usdt=self.fixture.total_fees_usdt,
+            positions=positions,
+            open_orders=tuple(open_orders),
+            fills=tuple(fills),
+            funding_settlements=tuple(fundings),
+        )
+
+    def _bootstrap_or_recover(self) -> RecoveryResult:
+        now_ns = self._now_ns()
+        has_history = bool(
+            self._engine.ledger.intent_events
+            or self._engine.ledger.order_events
+            or self._engine.ledger.fill_events
+            or self._engine.ledger.risk_state_events
+        )
+        observed = self._build_observed_snapshot(now_ns)
+        if has_history:
+            res = self._engine.recover_from_restart(
+                self._engine.ledger,
+                observed,
+                now_ns=now_ns,
+                marks=self._current_marks(),
+            )
+        else:
+            self._engine.bootstrap(now_ns=now_ns, connection_epoch=self.fixture.connection_epoch)
+            res = self._engine.reconcile(
+                observed,
+                now_ns=now_ns,
+                marks=self._current_marks(),
+            )
+        self._sync_kill_switch_and_daily_loss()
+        self._handle_overdue_pending_actions()
+        self._persist_snapshot()
+        return res
+
+    def _handle_overdue_pending_actions(self) -> list[dict[str, Any]]:
+        moved = self.store.transition_overdue_pending_actions(self.now())
+        for row in moved:
+            self._emit_push(
+                severity=Severity.INFO,
+                code="MANUAL_REVIEW",
+                dedupe_key=f"manual_review_{row['action_id']}",
+                episode_id=row["episode_id"],
+                symbol=row["symbol"],
+                direction=row["direction"],
+            )
+        return moved
+
+    def _current_marks(self) -> dict[str, Decimal]:
+        marks = dict(_DEFAULT_FILL_MARKS)
+        marks.update(self._engine.last_marks)
+        return marks
+
+    def _sync_kill_switch_and_daily_loss(self) -> None:
+        self._kill_switch_armed = bool(
+            "MANUAL_KILL_SWITCH" in self._engine.sticky_halt_reasons
+            or RiskLockKind.MANUAL_REDUCE_ONLY.value in self._engine.active_risk_locks
+            or self._engine.account_state == AccountState.HALTED
+        )
+        nav = self._engine.marked_nav(self._current_marks())
+        day_start = self._engine.day_start_nav if self._engine.day_start_nav > ZERO else self.initial_cash
+        assessment = evaluate_utc_daily_loss(
+            day_start_nav=day_start,
+            current_nav=nav,
+            external_cashflows_today=self._engine.external_cashflows_today,
+            policy=self.policy,
+        )
+        self._daily_loss_tier = assessment.tier
+        if self._engine.daily_loss_triggered and self._daily_loss_tier == DailyLossTier.D0:
+            self._daily_loss_tier = DailyLossTier.D1
+        self._daily_loss_used_pct = assessment.utilization_pct
+
+    def _persist_snapshot(self) -> None:
+        now_ms = self.now()
+        self._sync_kill_switch_and_daily_loss()
+        self.store.sync_ledger(self._engine.ledger)
+        marks = self._current_marks()
+        nav = self._engine.marked_nav(marks)
+        positions_list = [
+            {
+                "symbol": sym,
+                "side": "LONG" if qty > ZERO else "SHORT",
+                "position_qty": amount(abs(qty)),
+                "signed_qty": amount(qty),
+                "mark_price": amount(marks.get(sym, ZERO)),
+                "stop_price": amount(self._engine.position_stop_px.get(sym)),
+                "required_protection_qty": amount(
+                    self._engine.required_protection_qty.get(sym, ZERO)
+                ),
+                "protection_covered_qty": amount(self._engine.protection_covered_qty(sym)),
+            }
+            for sym, qty in sorted(self._engine.positions.items())
+            if qty != ZERO
+        ]
+        locks = [
+            {
+                "lock_type": name,
+                "reason": info.get("reason", ""),
+                "detail": info.get("detail", ""),
+                "triggered_ns": info.get("triggered_ns"),
+            }
+            for name, info in sorted(self._engine.active_risk_locks.items())
+        ]
+        open_orders = [
+            {
+                "client_order_id": o.client_order_id,
+                "intent_id": o.intent_id,
+                "symbol": o.symbol,
+                "side": "BUY" if o.side == 1 else "SELL",
+                "intent_kind": o.intent_kind.value,
+                "order_type": o.order_type.value,
+                "tif": o.tif.value,
+                "state": o.state.value,
+                "original_qty": amount(o.original_qty),
+                "remaining_qty": amount(o.remaining_qty),
+                "filled_qty": amount(o.cumulative_filled_qty),
+                "order_px": amount(o.order_px),
+                "stop_px": amount(o.stop_px),
+                "reduce_only": o.reduce_only,
+            }
+            for o in sorted(self._engine.orders.values(), key=lambda x: x.client_order_id)
+            if o.state
+            not in (OrderState.FILLED, OrderState.CANCELED, OrderState.REJECTED, OrderState.EXPIRED)
+        ]
+        self.store.save_worker_state(
+            {
+                "trade_mode": self.config.trade_mode,
+                "account_state": self._engine.account_state.value,
+                "connection_epoch": self._engine.connection_epoch,
+                "cash_usdt": amount(self._engine.cash),
+                "total_fees_usdt": amount(self._engine.total_fees_usdt),
+                "total_funding_usdt": amount(self._engine.total_funding_usdt),
+                "day_start_nav_usdt": amount(self._engine.day_start_nav),
+                "current_nav_usdt": amount(nav),
+                "external_cashflows_total_usdt": amount(self._engine.external_cashflows_total),
+                "external_cashflows_today_usdt": amount(self._engine.external_cashflows_today),
+                "daily_loss_tier": self._daily_loss_tier.value,
+                "daily_loss_used_pct": amount(self._daily_loss_used_pct),
+                "daily_loss_limit_pct": amount(self.policy.daily_loss_d1_fraction * Decimal("100")),
+                "kill_switch_armed": self._kill_switch_armed,
+                "last_utc_day": self._engine.last_utc_day,
+                "positions": positions_list,
+                "active_risk_locks": locks,
+                "sticky_halt_reasons": sorted(self._engine.sticky_halt_reasons),
+                "open_orders": open_orders,
+                "heartbeat_ms": now_ms,
+                "updated_ms": now_ms,
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # Public Runtime Operations & Restart Recovery
+    # ------------------------------------------------------------------
+
+    @property
+    def engine(self) -> ExecutionSafetyEngine:
+        return self._engine
+
+    def register_pending_opportunity(
+        self,
+        *,
+        action_id: str,
+        episode_id: str,
+        revision: int,
+        symbol: str,
+        direction: str,
+        expires_ms: int,
+        detail: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Register a pending user action and dispatch S1-08 OPPORTUNITY push."""
+        with self._lock:
+            now_ms = self.now()
+            self.store.upsert_pending_action(
+                action_id=action_id,
+                episode_id=episode_id,
+                revision=revision,
+                symbol=symbol,
+                direction=direction,
+                status="PENDING_USER_ACTION",
+                expires_ms=expires_ms,
+                now_ms=now_ms,
+                detail=detail,
+            )
+            push_status = self._emit_push(
+                severity=Severity.OPPORTUNITY,
+                code="OPPORTUNITY",
+                dedupe_key=f"opp_{action_id}",
+                ttl_ms=max(1_000, expires_ms - now_ms),
+                episode_id=episode_id,
+                symbol=symbol,
+                direction=direction,
+            )
+            self._persist_snapshot()
+            return {
+                "action_id": action_id,
+                "status": "PENDING_USER_ACTION",
+                "push_status": push_status,
+            }
+
+    def evaluate_mark_and_daily_loss(
+        self,
+        marks: Mapping[str, Decimal | str | int],
+        *,
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Update marks, evaluate UTC daily-loss D0/D1/D2, persist RiskStateEvent, and push alert."""
+        with self._lock:
+            t_ms = self.now() if now_ms is None else now_ms
+            t_ns = t_ms * NS_PER_MS
+            parsed_marks = {k: parse_decimal(v, name=f"mark[{k}]") for k, v in marks.items()}
+            self._engine.last_marks.update(parsed_marks)
+            self._engine.check_utc_day_rollover(now_ns=t_ns, marks=parsed_marks)
+            nav = self._engine.marked_nav(parsed_marks)
+            assessment = evaluate_utc_daily_loss(
+                day_start_nav=self._engine.day_start_nav,
+                current_nav=nav,
+                external_cashflows_today=self._engine.external_cashflows_today,
+                policy=self.policy,
+            )
+            triggered = self._engine.check_daily_loss_kill_switch(now_ns=t_ns, marks=parsed_marks)
+            flattened = 0
+            if assessment.tier == DailyLossTier.D2:
+                flattened = self._flatten_all_positions_locked(now_ms=t_ms, reason="DAILY_LOSS_D2")
+            if triggered or assessment.tier != DailyLossTier.D0:
+                self._emit_push(
+                    severity=Severity.CRITICAL,
+                    code="DAILY_LOSS_LIMIT",
+                    dedupe_key=f"daily_loss_{assessment.tier.value}_{self._engine.last_utc_day or 0}",
+                )
+            self._persist_snapshot()
+            return {
+                "tier": assessment.tier.value,
+                "triggered": triggered,
+                "flattened_positions": flattened,
+                "account_state": self._engine.account_state.value,
+                "daily_loss_used_pct": amount(assessment.utilization_pct),
+            }
+
+    def recover_on_restart(self) -> RecoveryResult:
+        """Reload persisted ledger from SQLite and execute full 7-step EXEC-08 recovery."""
+        with self._lock:
+            self._engine = self._build_engine()
+            return self._bootstrap_or_recover()
+
+    def execute_command(
+        self,
+        *,
+        command_id: str,
+        idempotency_key: str,
+        command_type: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Execute a validated versioned command strictly under TRADE_MODE=SIMULATION."""
+        with self._lock:
+            now_ms = self.now()
+            if self.config.trade_mode != TradeMode.SIMULATION.value:
+                result = {
+                    "accepted": False,
+                    "status": "REJECTED",
+                    "reason": "TRADE_MODE_DISABLED",
+                    "trade_mode": self.config.trade_mode,
+                    "account_state": self._engine.account_state.value,
+                }
+                self.store.record_command_execution(
+                    idempotency_key=idempotency_key,
+                    command_id=command_id,
+                    command_type=command_type,
+                    status="REJECTED",
+                    processed_ms=now_ms,
+                    result=result,
+                )
+                return result
+
+            if command_type in HIGH_IMPACT_COMMANDS and not payload.get("confirm", False):
+                result = {
+                    "accepted": False,
+                    "status": "REJECTED",
+                    "reason": "EXPLICIT_CONFIRMATION_REQUIRED",
+                    "trade_mode": self.config.trade_mode,
+                    "account_state": self._engine.account_state.value,
+                }
+                self.store.record_command_execution(
+                    idempotency_key=idempotency_key,
+                    command_id=command_id,
+                    command_type=command_type,
+                    status="REJECTED",
+                    processed_ms=now_ms,
+                    result=result,
+                )
+                return result
+
+            handlers = {
+                "CONFIRM": self._cmd_confirm,
+                "TWEAK": self._cmd_tweak,
+                "CANCEL": self._cmd_cancel,
+                "SNOOZE": self._cmd_snooze,
+                "FLATTEN_REDUCE_ONLY": self._cmd_flatten,
+                "ARM_KILL_SWITCH": self._cmd_arm_kill_switch,
+                "DISARM_KILL_SWITCH": self._cmd_disarm_kill_switch,
+                "TRIGGER_RECONCILE": self._cmd_reconcile,
+            }
+            handler = handlers.get(command_type)
+            if handler is None:
+                result = {
+                    "accepted": False,
+                    "status": "REJECTED",
+                    "reason": "UNKNOWN_COMMAND",
+                }
+            else:
+                result = handler(command_id=command_id, payload=payload, now_ms=now_ms)
+
+            status_str = "PROCESSED" if result.get("accepted") else "REJECTED"
+            self.store.record_command_execution(
+                idempotency_key=idempotency_key,
+                command_id=command_id,
+                command_type=command_type,
+                status=status_str,
+                processed_ms=now_ms,
+                result=result,
+            )
+            self._persist_snapshot()
+            return result
+
+    def poll_terminal_commands(self, terminal_store: TerminalStore) -> list[dict[str, Any]]:
+        """Poll pending commands from terminal_app.sqlite (read-only) and process them."""
+        pending = terminal_store.list_commands(status="PENDING", limit=50)
+        results: list[dict[str, Any]] = []
+        for cmd in reversed(pending):
+            res = self.execute_command(
+                command_id=cmd["command_id"],
+                idempotency_key=cmd["idempotency_key"],
+                command_type=cmd["command_type"],
+                payload=cmd["payload"],
+            )
+            results.append(res)
+        return results
+
+    # ------------------------------------------------------------------
+    # Command Handlers
+    # ------------------------------------------------------------------
+
+    def _cmd_confirm(
+        self, *, command_id: str, payload: dict[str, Any], now_ms: int
+    ) -> dict[str, Any]:
+        symbol = payload.get("symbol")
+        side_str = payload.get("side")
+        entry_raw = payload.get("entry_price")
+        stop_raw = payload.get("stop_price")
+        if not symbol or side_str not in ("BUY", "SELL") or not entry_raw or not stop_raw:
+            return {
+                "accepted": False,
+                "status": "REJECTED",
+                "reason": "MISSING_CONFIRM_ORDER_FIELDS",
+            }
+        entry_px = parse_decimal(entry_raw, name="entry_price")
+        stop_px = parse_decimal(stop_raw, name="stop_price")
+        current_px = (
+            parse_decimal(payload["current_price"], name="current_price")
+            if payload.get("current_price")
+            else entry_px
+        )
+        side_int = 1 if side_str == "BUY" else -1
+        strategy_id = str(payload.get("strategy_id") or "B2_TREND_SETUP_V1")
+        req_risk_frac = parse_decimal(
+            payload.get("requested_risk_fraction") or "0.005", name="requested_risk_fraction"
+        )
+        leverage = parse_decimal(payload.get("leverage") or "3", name="leverage")
+        margin_mode = str(payload.get("margin_mode") or "ISOLATED")
+        obs_mode = str(payload.get("observation_mode") or "ELIGIBLE")
+        gov_ceiling = str(payload.get("governance_ceiling") or "ELIGIBLE")
+
+        nav = self._engine.marked_nav({**self._current_marks(), symbol: current_px})
+        held_risk_usdt = self._engine.held_gross_risk() + self._engine.pending_gross_risk()
+        cur_risk_frac = (held_risk_usdt / nav) if nav > ZERO else Decimal("1")
+        active_pos_count = sum(1 for q in self._engine.positions.values() if q != ZERO)
+
+        policy_check = evaluate_automation_policy(
+            policy=self.policy,
+            strategy_id=strategy_id,
+            requested_risk_fraction=req_risk_frac,
+            current_combined_risk_fraction=cur_risk_frac,
+            active_position_count=active_pos_count,
+            margin_mode=margin_mode,
+            venue_leverage=leverage,
+            account_state=self._engine.account_state,
+            observation_mode=obs_mode,
+            governance_ceiling=gov_ceiling,
+            enforce_allowlist=True,
+            side=side_int,
+            planned_entry_px=entry_px,
+            stop_px=stop_px,
+            current_px=current_px,
+            daily_loss_tier=self._daily_loss_tier,
+        )
+        if not policy_check.allowed:
+            return {
+                "accepted": False,
+                "status": "REJECTED",
+                "reason": policy_check.rejection_reasons[0],
+                "rejection_reasons": list(policy_check.rejection_reasons),
+                "policy_check": policy_check.as_dict(),
+                "account_state": self._engine.account_state.value,
+            }
+
+        filter_spec = self.filters.get(symbol)
+        if filter_spec is None:
+            return {
+                "accepted": False,
+                "status": "REJECTED",
+                "reason": "FILTER_UNAVAILABLE",
+            }
+
+        req_risk_usdt = nav * req_risk_frac
+        unit_risk = abs(entry_px - stop_px)
+        raw_target_qty = (
+            parse_decimal(payload["quantity"], name="quantity")
+            if payload.get("quantity")
+            else (req_risk_usdt / unit_risk if unit_risk > ZERO else ZERO)
+        )
+        order_type_str = str(payload.get("order_type") or "POST_ONLY_TTL")
+        if order_type_str == "MARKET":
+            k_otype = OrderType.MARKET
+            k_tif = TimeInForce.IOC
+            f_otype = "MARKET"
+            f_tif = None
+            f_price = None
+        elif order_type_str == "LIMIT":
+            k_otype = OrderType.LIMIT
+            k_tif = TimeInForce.GTC
+            f_otype = "LIMIT"
+            f_tif = "GTC"
+            f_price = entry_px
+        else:
+            k_otype = OrderType.LIMIT_POST_ONLY
+            k_tif = TimeInForce.GTX
+            f_otype = "LIMIT"
+            f_tif = "GTX"
+            f_price = entry_px
+
+        signal = SignalIntent(
+            strategy_hash=strategy_id,
+            signal_id=str(payload.get("intent_id") or command_id),
+            symbol=symbol,
+            side=side_int,
+            origin_ms=now_ms,
+            decision_reference_px=entry_px,
+            requested_risk_usdt=req_risk_usdt,
+            target_qty=raw_target_qty,
+            stop_px=stop_px,
+            exit_policy_id=str(payload.get("extra", {}).get("exit_policy_id") or "STOP_PROTECTED"),
+            sizing_policy_hash="b12_default_v1",
+            intent_kind=IntentKind.ENTRY,
+            order_type=k_otype,
+            tif=k_tif,
+            reduce_only=False,
+            data_domain=DataDomain.SYNTHETIC_EXECUTION,
+            decision_mid=current_px,
+            decision_mark=current_px,
+            ttl_ms=payload.get("ttl_ms"),
+        )
+        now_ns = now_ms * NS_PER_MS
+        admission = self._engine.admit_order(
+            signal,
+            filter_spec=filter_spec,
+            now_ns=now_ns,
+            order_px=f_price,
+            marks={**self._current_marks(), symbol: current_px},
+        )
+        if not admission.admitted or admission.order_request is None or admission.client_order_id is None:
+            return {
+                "accepted": False,
+                "status": "REJECTED",
+                "reason": admission.reject_code.value if admission.reject_code else "ADMISSION_REJECTED",
+                "detail": admission.detail,
+                "account_state": self._engine.account_state.value,
+            }
+
+        req = admission.order_request
+        cid = req.client_order_id
+        self._order_meta[cid] = {
+            "intent_kind": IntentKind.ENTRY.value,
+            "episode_id": payload.get("episode_id"),
+        }
+        self._engine.mark_submitted(cid, submit_ns=now_ns)
+        fixture_req = TradeOrderRequestV1(
+            client_order_id=cid,
+            symbol=symbol,
+            side=side_str,
+            position_side="BOTH",
+            order_type=f_otype,
+            quantity=req.qty,
+            price=f_price,
+            stop_price=None,
+            reduce_only=False,
+            time_in_force=f_tif,
+            is_algo=False,
+        )
+        ack = self.fixture.submit(fixture_req, ttl_ms=payload.get("ttl_ms"), now_ms=now_ms)
+        if ack.status is TradeOrderState.REJECTED:
+            self._engine.record_reject(cid, reject_ns=now_ns, reason=ack.error_code or "REJECTED")
+            return {
+                "accepted": False,
+                "status": "REJECTED",
+                "reason": ack.error_code or "VENUE_REJECTED",
+                "client_order_id": cid,
+                "account_state": self._engine.account_state.value,
+            }
+        if ack.status is TradeOrderState.UNKNOWN:
+            self._engine.mark_submit_unknown(cid, now_ns=now_ns, reason=ack.error_code or "UNKNOWN")
+            return {
+                "accepted": True,
+                "status": "SUBMIT_UNKNOWN",
+                "client_order_id": cid,
+                "account_state": self._engine.account_state.value,
+            }
+
+        self._engine.record_ack(cid, ack_ns=now_ns, exchange_event_ns=now_ns)
+
+        filled_info: dict[str, Any] | None = None
+        protection_cid: str | None = None
+        lift_summary: dict[str, Any] | None = None
+        if payload.get("simulate_fill", True):
+            fill_px = entry_px
+            fill_ack = self.fixture.fill(
+                symbol,
+                cid,
+                req.qty,
+                fill_px,
+                fill_ms=now_ms,
+                liquidity_role="MAKER" if f_tif == "GTX" else "TAKER",
+            )
+            if fill_ack.status in (TradeOrderState.FILLED, TradeOrderState.PARTIALLY_FILLED):
+                last_fill = self.fixture.fills()[-1]
+                obs_fill = ObservedFillRecord(
+                    fill_id=last_fill.fill_id,
+                    client_order_id=cid,
+                    symbol=symbol,
+                    side=side_int,
+                    fill_ns=now_ns,
+                    fill_px=last_fill.price,
+                    fill_qty=last_fill.quantity,
+                    aggressor_side=side_int,
+                    liquidity_role=(
+                        LiquidityRole.MAKER
+                        if last_fill.liquidity_role == "MAKER"
+                        else LiquidityRole.TAKER
+                    ),
+                    fee_amount=last_fill.fee_usdt,
+                    fee_asset="USDT",
+                    fee_usdt=last_fill.fee_usdt,
+                    arrival_mid=current_px,
+                    reference_px=entry_px,
+                    exchange_event_ns=now_ns,
+                    receive_ns=now_ns,
+                )
+                booking = self._engine.book_fill(obs_fill, now_ns=now_ns)
+
+                # EXEC-05 / B09: Immediately attach mandatory SL-before-TP protection on first fill.
+                protection_cid = self._attach_protective_stop_locked(
+                    symbol=symbol,
+                    entry_side=side_int,
+                    qty=last_fill.quantity,
+                    stop_px=stop_px,
+                    entry_px=fill_px,
+                    parent_intent_id=req.intent_id,
+                    signal_id=signal.signal_id,
+                    strategy_id=strategy_id,
+                    filter_spec=filter_spec,
+                    now_ms=now_ms,
+                )
+
+                # Compute & persist real paired ExecutionLift = PnL_observed - PnL_shadow.
+                shadow_px = (
+                    parse_decimal(payload["shadow_fill_price"], name="shadow_fill_price")
+                    if payload.get("shadow_fill_price")
+                    else entry_px
+                    * (
+                        Decimal("1")
+                        + Decimal(side_int) * DEFAULT_SHADOW_SLIPPAGE_BPS / Decimal("10000")
+                    )
+                )
+                notional = last_fill.quantity * entry_px
+                obs_gross = Decimal(side_int) * (current_px - last_fill.price) * last_fill.quantity
+                shd_gross = Decimal(side_int) * (current_px - shadow_px) * last_fill.quantity
+                shd_fee = last_fill.quantity * shadow_px * filter_spec.taker_fee_bps / Decimal("10000")
+                lift = compute_execution_lift(
+                    PairedPnLDecomposition(
+                        pair_id=req.pair_id,
+                        sink=ExecutionSinkKind.SYNTHETIC_LIVE.value,
+                        gross_price_pnl_usdt=obs_gross,
+                        fees_usdt=last_fill.fee_usdt,
+                        funding_usdt=ZERO,
+                    ),
+                    PairedPnLDecomposition(
+                        pair_id=req.pair_id,
+                        sink=ExecutionSinkKind.SHADOW_SIM.value,
+                        gross_price_pnl_usdt=shd_gross,
+                        fees_usdt=shd_fee,
+                        funding_usdt=ZERO,
+                    ),
+                )
+                self.store.record_execution_lift(
+                    lift,
+                    symbol=symbol,
+                    notional_usdt=notional,
+                    recorded_ms=now_ms,
+                    episode_id=payload.get("episode_id"),
+                )
+                lift_summary = lift.as_dict()
+                filled_info = {
+                    "fill_id": booking.fill_id,
+                    "fill_px": amount(last_fill.price),
+                    "fill_qty": amount(last_fill.quantity),
+                    "fee_usdt": amount(last_fill.fee_usdt),
+                    "liquidity_role": last_fill.liquidity_role,
+                    "protection_client_order_id": protection_cid,
+                }
+                self._emit_push(
+                    severity=Severity.INFO,
+                    code="FILL",
+                    dedupe_key=f"fill_{last_fill.fill_id}",
+                    episode_id=payload.get("episode_id"),
+                    symbol=symbol,
+                    direction="LONG" if side_int == 1 else "SHORT",
+                )
+
+        return {
+            "accepted": True,
+            "status": "FILLED" if filled_info else "ACKNOWLEDGED",
+            "trade_mode": self.config.trade_mode,
+            "intent_id": req.intent_id,
+            "pair_id": req.pair_id,
+            "client_order_id": cid,
+            "exchange_order_id": ack.exchange_order_id,
+            "quantity": amount(req.qty),
+            "fill": filled_info,
+            "protection_client_order_id": protection_cid,
+            "execution_lift": lift_summary,
+            "account_state": self._engine.account_state.value,
+        }
+
+    def _attach_protective_stop_locked(
+        self,
+        *,
+        symbol: str,
+        entry_side: int,
+        qty: Decimal,
+        stop_px: Decimal,
+        entry_px: Decimal,
+        parent_intent_id: str,
+        signal_id: str,
+        strategy_id: str,
+        filter_spec: EffectiveFilterSpec,
+        now_ms: int,
+    ) -> str | None:
+        now_ns = now_ms * NS_PER_MS
+        exit_side_int = -entry_side
+        exit_side_str = "SELL" if exit_side_int == -1 else "BUY"
+        stop_signal = SignalIntent(
+            strategy_hash=strategy_id,
+            signal_id=f"{signal_id}:sl",
+            symbol=symbol,
+            side=exit_side_int,
+            origin_ms=now_ms,
+            decision_reference_px=entry_px,
+            requested_risk_usdt=ZERO,
+            target_qty=qty,
+            stop_px=stop_px,
+            exit_policy_id="PROTECTIVE_SL",
+            sizing_policy_hash="b12_default_v1",
+            intent_kind=IntentKind.PROTECTIVE_STOP,
+            order_type=OrderType.STOP_MARKET,
+            tif=TimeInForce.GTC,
+            reduce_only=True,
+            data_domain=DataDomain.SYNTHETIC_EXECUTION,
+            parent_intent_id=parent_intent_id,
+        )
+        sl_adm = self._engine.admit_order(
+            stop_signal,
+            filter_spec=filter_spec,
+            now_ns=now_ns,
+            marks=self._current_marks(),
+        )
+        if not sl_adm.admitted or sl_adm.client_order_id is None or sl_adm.order_request is None:
+            self._emit_push(
+                severity=Severity.CRITICAL,
+                code="GUARDIAN_MISSING_STOP",
+                dedupe_key=f"missing_stop_{symbol}_{now_ms}",
+                symbol=symbol,
+            )
+            return None
+
+        sl_cid = sl_adm.client_order_id
+        self._order_meta[sl_cid] = {"intent_kind": IntentKind.PROTECTIVE_STOP.value}
+        self._engine.mark_submitted(sl_cid, submit_ns=now_ns)
+        sl_req = TradeOrderRequestV1(
+            client_order_id=sl_cid,
+            symbol=symbol,
+            side=exit_side_str,
+            position_side="BOTH",
+            order_type="STOP_MARKET",
+            quantity=sl_adm.order_request.qty,
+            price=None,
+            stop_price=stop_px,
+            reduce_only=True,
+            time_in_force=None,
+            is_algo=True,
+        )
+        sl_ack = self.fixture.submit(sl_req, now_ms=now_ms)
+        if sl_ack.status is TradeOrderState.ACKNOWLEDGED:
+            self._engine.record_ack(sl_cid, ack_ns=now_ns, exchange_event_ns=now_ns)
+            return sl_cid
+        self._engine.record_reject(sl_cid, reject_ns=now_ns, reason=sl_ack.error_code or "SL_REJECT")
+        self._emit_push(
+            severity=Severity.CRITICAL,
+            code="GUARDIAN_MISSING_STOP",
+            dedupe_key=f"missing_stop_{symbol}_{now_ms}",
+            symbol=symbol,
+        )
+        return None
+
+    def _cmd_tweak(
+        self, *, command_id: str, payload: dict[str, Any], now_ms: int
+    ) -> dict[str, Any]:
+        del command_id
+        cid = payload.get("client_order_id")
+        symbol = payload.get("symbol")
+        new_px = payload.get("entry_price")
+        new_qty = payload.get("quantity")
+        if cid and symbol and new_px and new_qty:
+            order = self._engine.orders.get(cid)
+            if order is None:
+                return {"accepted": False, "status": "REJECTED", "reason": "ORDER_NOT_FOUND"}
+            ack = self.fixture.amend_order(
+                symbol,
+                client_order_id=cid,
+                exchange_order_id=None,
+                side="BUY" if order.side == 1 else "SELL",
+                quantity=str(new_qty),
+                price=str(new_px),
+            )
+            if ack.status is TradeOrderState.REJECTED:
+                return {
+                    "accepted": False,
+                    "status": "REJECTED",
+                    "reason": ack.error_code or "AMEND_REJECTED",
+                }
+            order.order_px = parse_decimal(new_px, name="entry_price")
+            order.original_qty = parse_decimal(new_qty, name="quantity")
+            order.remaining_qty = order.original_qty - order.cumulative_filled_qty
+            return {
+                "accepted": True,
+                "status": "AMENDED",
+                "client_order_id": cid,
+                "order_px": amount(order.order_px),
+                "quantity": amount(order.original_qty),
+            }
+        # Draft-parameter tweak recorded cleanly for pending UI action.
+        return {
+            "accepted": True,
+            "status": "TWEAK_RECORDED",
+            "episode_id": payload.get("episode_id"),
+            "symbol": symbol,
+            "updated_ms": now_ms,
+        }
+
+    def _cmd_cancel(
+        self, *, command_id: str, payload: dict[str, Any], now_ms: int
+    ) -> dict[str, Any]:
+        del command_id
+        cid = payload.get("client_order_id")
+        symbol = payload.get("symbol")
+        if not cid or not symbol:
+            return {"accepted": False, "status": "REJECTED", "reason": "CLIENT_ORDER_ID_REQUIRED"}
+        order = self._engine.orders.get(cid)
+        if order is None:
+            return {"accepted": False, "status": "REJECTED", "reason": "ORDER_NOT_FOUND"}
+        now_ns = now_ms * NS_PER_MS
+        self._engine.request_cancel(cid, cancel_request_ns=now_ns)
+        is_algo = order.intent_kind == IntentKind.PROTECTIVE_STOP
+        ack = self.fixture.cancel(symbol, cid, is_algo=is_algo)
+        k_state = map_trade_state_to_kernel(
+            ack.status, cancel_pending=self.fixture.is_cancel_pending(cid)
+        )
+        if ack.status is TradeOrderState.CANCELED:
+            self._engine.confirm_cancel(cid, cancel_ack_ns=now_ns, exchange_event_ns=now_ns)
+            return {
+                "accepted": True,
+                "status": "CANCELED",
+                "client_order_id": cid,
+                "kernel_state": k_state.value,
+                "account_state": self._engine.account_state.value,
+            }
+        return {
+            "accepted": True,
+            "status": "CANCEL_PENDING",
+            "client_order_id": cid,
+            "kernel_state": k_state.value,
+            "account_state": self._engine.account_state.value,
+        }
+
+    def _cmd_snooze(
+        self, *, command_id: str, payload: dict[str, Any], now_ms: int
+    ) -> dict[str, Any]:
+        ep = payload.get("episode_id") or command_id
+        symbol = payload.get("symbol") or "BTCUSDT"
+        direction = "LONG" if payload.get("side") != "SELL" else "SHORT"
+        snooze_until = payload.get("snooze_until_ms") or (now_ms + 900_000)
+        self.store.upsert_pending_action(
+            action_id=str(payload.get("intent_id") or ep),
+            episode_id=str(ep),
+            revision=int(payload.get("revision") or 1),
+            symbol=str(symbol),
+            direction=direction,
+            status="SNOOZED",
+            expires_ms=int(snooze_until),
+            snooze_until_ms=int(snooze_until),
+            now_ms=now_ms,
+            detail={"reason": payload.get("reason", "")},
+        )
+        return {
+            "accepted": True,
+            "status": "SNOOZED",
+            "episode_id": ep,
+            "snooze_until_ms": int(snooze_until),
+        }
+
+    def _flatten_all_positions_locked(self, *, now_ms: int, reason: str) -> int:
+        now_ns = now_ms * NS_PER_MS
+        # First cancel any working ENTRY orders.
+        for o in list(self._engine.orders.values()):
+            if o.intent_kind == IntentKind.ENTRY and o.state in (
+                OrderState.ACKNOWLEDGED,
+                OrderState.PARTIAL,
+            ):
+                self._engine.request_cancel(o.client_order_id, cancel_request_ns=now_ns)
+                c_ack = self.fixture.cancel(o.symbol, o.client_order_id, is_algo=False)
+                if c_ack.status is TradeOrderState.CANCELED:
+                    self._engine.confirm_cancel(
+                        o.client_order_id, cancel_ack_ns=now_ns, exchange_event_ns=now_ns
+                    )
+
+        marks = self._current_marks()
+        flattened = 0
+        for sym, qty in sorted(self._engine.positions.items()):
+            if qty == ZERO:
+                continue
+            exit_side_int = -1 if qty > ZERO else 1
+            exit_side_str = "SELL" if exit_side_int == -1 else "BUY"
+            abs_qty = abs(qty)
+            px = marks.get(sym, Decimal("100"))
+            filter_spec = self.filters.get(sym)
+            if filter_spec is None:
+                continue
+            flatten_sig = SignalIntent(
+                strategy_hash="flatten_reduce_only",
+                signal_id=f"flatten_{sym}_{now_ms}_{flattened}",
+                symbol=sym,
+                side=exit_side_int,
+                origin_ms=now_ms,
+                decision_reference_px=px,
+                requested_risk_usdt=ZERO,
+                target_qty=abs_qty,
+                stop_px=ZERO,
+                exit_policy_id="FLATTEN_REDUCE_ONLY",
+                sizing_policy_hash="b12_default_v1",
+                intent_kind=IntentKind.FLATTEN,
+                order_type=OrderType.MARKET,
+                tif=TimeInForce.IOC,
+                reduce_only=True,
+                data_domain=DataDomain.SYNTHETIC_EXECUTION,
+            )
+            adm = self._engine.admit_order(
+                flatten_sig,
+                filter_spec=filter_spec,
+                now_ns=now_ns,
+                marks=marks,
+            )
+            if not adm.admitted or adm.client_order_id is None or adm.order_request is None:
+                continue
+            cid = adm.client_order_id
+            self._order_meta[cid] = {"intent_kind": IntentKind.FLATTEN.value}
+            self._engine.mark_submitted(cid, submit_ns=now_ns)
+            f_req = TradeOrderRequestV1(
+                client_order_id=cid,
+                symbol=sym,
+                side=exit_side_str,
+                position_side="BOTH",
+                order_type="MARKET",
+                quantity=adm.order_request.qty,
+                price=None,
+                stop_price=None,
+                reduce_only=True,
+                time_in_force=None,
+                is_algo=False,
+            )
+            f_ack = self.fixture.submit(f_req, now_ms=now_ms)
+            if f_ack.status is TradeOrderState.ACKNOWLEDGED:
+                self._engine.record_ack(cid, ack_ns=now_ns, exchange_event_ns=now_ns)
+                self.fixture.fill(sym, cid, adm.order_request.qty, px, fill_ms=now_ms, liquidity_role="TAKER")
+                last_fill = self.fixture.fills()[-1]
+                self._engine.book_fill(
+                    ObservedFillRecord(
+                        fill_id=last_fill.fill_id,
+                        client_order_id=cid,
+                        symbol=sym,
+                        side=exit_side_int,
+                        fill_ns=now_ns,
+                        fill_px=last_fill.price,
+                        fill_qty=last_fill.quantity,
+                        aggressor_side=exit_side_int,
+                        liquidity_role=LiquidityRole.TAKER,
+                        fee_amount=last_fill.fee_usdt,
+                        fee_asset="USDT",
+                        fee_usdt=last_fill.fee_usdt,
+                        arrival_mid=px,
+                        reference_px=px,
+                        exchange_event_ns=now_ns,
+                        receive_ns=now_ns,
+                    ),
+                    now_ns=now_ns,
+                )
+                # Cancel now-obsolete protective stops on flat symbol.
+                for sl_cid in list(self._engine.active_protection_by_symbol.get(sym, [])):
+                    sl_ord = self._engine.orders.get(sl_cid)
+                    if sl_ord and sl_ord.state in (OrderState.ACKNOWLEDGED, OrderState.PARTIAL):
+                        self._engine.request_cancel(sl_cid, cancel_request_ns=now_ns)
+                        c_sl = self.fixture.cancel(sym, sl_cid, is_algo=True)
+                        if c_sl.status is TradeOrderState.CANCELED:
+                            self._engine.confirm_cancel(
+                                sl_cid, cancel_ack_ns=now_ns, exchange_event_ns=now_ns
+                            )
+                flattened += 1
+                self._emit_push(
+                    severity=Severity.INFO,
+                    code="FILL",
+                    dedupe_key=f"flatten_{last_fill.fill_id}",
+                    symbol=sym,
+                )
+        del reason
+        return flattened
+
+    def _cmd_flatten(
+        self, *, command_id: str, payload: dict[str, Any], now_ms: int
+    ) -> dict[str, Any]:
+        del command_id
+        count = self._flatten_all_positions_locked(
+            now_ms=now_ms, reason=str(payload.get("reason") or "OWNER_FLATTEN")
+        )
+        return {
+            "accepted": True,
+            "status": "FLATTENED",
+            "flattened_positions": count,
+            "account_state": self._engine.account_state.value,
+        }
+
+    def _cmd_arm_kill_switch(
+        self, *, command_id: str, payload: dict[str, Any], now_ms: int
+    ) -> dict[str, Any]:
+        now_ns = now_ms * NS_PER_MS
+        reason = str(payload.get("reason") or "OWNER_ARMED_KILL_SWITCH")
+        # Cancel pending entry orders immediately.
+        for o in list(self._engine.orders.values()):
+            if o.intent_kind == IntentKind.ENTRY and o.state in (
+                OrderState.ACKNOWLEDGED,
+                OrderState.PARTIAL,
+            ):
+                self._engine.request_cancel(o.client_order_id, cancel_request_ns=now_ns)
+                c_ack = self.fixture.cancel(o.symbol, o.client_order_id, is_algo=False)
+                if c_ack.status is TradeOrderState.CANCELED:
+                    self._engine.confirm_cancel(
+                        o.client_order_id, cancel_ack_ns=now_ns, exchange_event_ns=now_ns
+                    )
+        self._engine.activate_risk_lock(
+            RiskLockKind.MANUAL_REDUCE_ONLY.value,
+            now_ns=now_ns,
+            reason=reason,
+            detail=f"command={command_id}",
+        )
+        self._engine.trigger_kill_switch_halt(
+            now_ns=now_ns,
+            reason="MANUAL_KILL_SWITCH",
+            detail=reason,
+        )
+        self._kill_switch_armed = True
+        push_status = self._emit_push(
+            severity=Severity.CRITICAL,
+            code="KILL_SWITCH",
+            dedupe_key=f"kill_switch_{command_id}",
+        )
+        return {
+            "accepted": True,
+            "status": "KILL_SWITCH_ARMED",
+            "account_state": self._engine.account_state.value,
+            "kill_switch_armed": True,
+            "push_status": push_status,
+        }
+
+    def _cmd_disarm_kill_switch(
+        self, *, command_id: str, payload: dict[str, Any], now_ms: int
+    ) -> dict[str, Any]:
+        now_ns = now_ms * NS_PER_MS
+        reason = str(payload.get("reason") or "OWNER_DISARMED_KILL_SWITCH")
+        # Explicit owner disarm: clear manual lock & sticky manual kill switch, then run EXEC-08 reconcile.
+        self._engine.clear_risk_lock(
+            RiskLockKind.MANUAL_REDUCE_ONLY.value,
+            now_ns=now_ns,
+            reason=reason,
+        )
+        self._engine.sticky_halt_reasons.discard("MANUAL_KILL_SWITCH")
+        if self._engine.account_state == AccountState.HALTED and not self._engine.sticky_halt_reasons:
+            # Explicit owner recovery path from HALTED -> DISABLED -> BOOTSTRAP -> RECONCILING -> READY.
+            self._engine._transition_account(AccountState.DISABLED, reason="OWNER_DISARM_RESET")
+            self._engine.bootstrap(now_ns=now_ns, connection_epoch=self.fixture.connection_epoch)
+        observed = self._build_observed_snapshot(now_ns)
+        recon = self._engine.reconcile(observed, now_ns=now_ns, marks=self._current_marks())
+        self._kill_switch_armed = False
+        push_status = self._emit_push(
+            severity=Severity.INFO,
+            code="DISARM",
+            dedupe_key=f"disarm_{command_id}",
+        )
+        return {
+            "accepted": True,
+            "status": "KILL_SWITCH_DISARMED",
+            "account_state": self._engine.account_state.value,
+            "zero_diff": recon.zero_diff,
+            "kill_switch_armed": self._kill_switch_armed,
+            "push_status": push_status,
+        }
+
+    def _cmd_reconcile(
+        self, *, command_id: str, payload: dict[str, Any], now_ms: int
+    ) -> dict[str, Any]:
+        del command_id, payload
+        now_ns = now_ms * NS_PER_MS
+        observed = self._build_observed_snapshot(now_ns)
+        recon = self._engine.reconcile(observed, now_ns=now_ns, marks=self._current_marks())
+        moved = self._handle_overdue_pending_actions()
+        if not recon.zero_diff:
+            self._emit_push(
+                severity=Severity.CRITICAL,
+                code="RECONCILE_REQUIRED",
+                dedupe_key=f"reconcile_diff_{now_ms}",
+            )
+        return {
+            "accepted": True,
+            "status": "RECONCILED",
+            "zero_diff": recon.zero_diff,
+            "final_account_state": recon.final_account_state.value,
+            "overdue_moved_to_manual_review": len(moved),
+            "reconcile_id": recon.reconciliation_event.reconcile_id,
+        }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="QUANT INFRA-2.0 Simulation Execution Worker")
+    parser.add_argument("--state-root", type=Path, required=True)
+    parser.add_argument("--trade-mode", default="DISABLED", choices=["DISABLED", "SIMULATION"])
+    parser.add_argument("--poll-seconds", type=float, default=1.0)
+    parser.add_argument("--once", action="store_true")
+    args = parser.parse_args()
+
+    config = Config(
+        args.state_root,
+        trade_mode=args.trade_mode,
+        poll_seconds=args.poll_seconds,
+    )
+    term_store = TerminalStore(config.terminal_db)
+    worker = ExecutionWorker(config)
+    if args.once:
+        worker.poll_terminal_commands(term_store)
+        return
+    while True:
+        worker.poll_terminal_commands(term_store)
+        time.sleep(config.poll_seconds)

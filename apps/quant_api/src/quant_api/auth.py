@@ -1,5 +1,6 @@
-"""Header-only bearer authentication with per-request scope checks."""
+"""Lean single-owner personal authentication (optional Bearer token or frictionless loopback)."""
 
+import hmac
 import re
 import sqlite3
 
@@ -7,6 +8,11 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from .schemas import envelope
+
+OWNER_SCOPES: frozenset[str] = frozenset(
+    ("public_read", "private_read", "ai_advisory", "sim_command")
+)
+_BEARER_RE = re.compile(r"^Bearer\s+(\S+)$", re.IGNORECASE)
 
 
 class AuthError(Exception):
@@ -21,29 +27,61 @@ class AuthError(Exception):
         )
 
 
+def _extract_bearer(request: Request) -> str | None:
+    headers = request.headers.getlist("authorization")
+    if not headers:
+        return None
+    if len(headers) != 1:
+        raise AuthError(401, "BEARER_REQUIRED")
+    match = _BEARER_RE.fullmatch(headers[0].strip())
+    if not match or not match.group(1):
+        raise AuthError(401, "BEARER_REQUIRED")
+    return match.group(1)
+
+
 def authenticate_principal(request: Request, scope=None) -> tuple[frozenset[str], str]:
+    """Authenticate personal owner request.
+
+    - Rejects query-string tokens to prevent accidental URL/log leakage.
+    - When ``Config.api_token`` is set, requires a matching Bearer token (constant-time check
+      against ``api_token`` or active persistent token in ``terminal_app.sqlite``) and grants
+      full personal access.
+    - When ``Config.api_token`` is ``None`` and ``bind == '127.0.0.1'``, allows frictionless
+      local loopback requests without an Authorization header (``LOCAL_LOOPBACK``); if a
+      Bearer header IS supplied, it is still verified against ``terminal_app.sqlite`` so
+      revoked/invalid tokens fail cleanly.
+    - Live execution is gated strictly by ``TRADE_MODE`` (never by fake scope matrices).
+    """
     if any(
         re.sub(r"[-_]", "", k.casefold())
         in {"token", "accesstoken", "authtoken", "authorization", "bearer", "apikey"}
         for k in request.query_params
     ):
         raise AuthError(401, "QUERY_TOKEN_FORBIDDEN")
-    headers = request.headers.getlist("authorization")
-    if len(headers) != 1 or not re.fullmatch(
-        r"Bearer [A-Za-z0-9_-]{43}", headers[0], re.IGNORECASE
-    ):
+
+    config = request.app.state.config
+    token = _extract_bearer(request)
+
+    if token is None:
+        if config.api_token is None and config.bind == "127.0.0.1":
+            return OWNER_SCOPES, "local-loopback"
         raise AuthError(401, "BEARER_REQUIRED")
+
+    if config.api_token is not None and hmac.compare_digest(token, config.api_token):
+        return OWNER_SCOPES, "owner"
+
     try:
         state, scopes, device_id = request.app.state.store.lookup_principal(
-            headers[0].split()[1], request.app.state.now()
+            token, request.app.state.now()
         )
     except (ValueError, OSError, sqlite3.Error):
         raise AuthError(401, "AUTH_UNAVAILABLE") from None
+
     if state != "AVAILABLE" or not device_id:
         raise AuthError(401, "TOKEN_INVALID", state)
-    if scope == "live_command_disabled" or (scope is not None and scope not in scopes):
-        raise AuthError(403, "SCOPE_REQUIRED")
-    return scopes, device_id
+    # Single-owner model: any valid personal token grants full owner access.
+    effective_scopes = OWNER_SCOPES if not scopes else (scopes | OWNER_SCOPES)
+    return effective_scopes, device_id
 
 
 def authenticate(request: Request, scope=None):

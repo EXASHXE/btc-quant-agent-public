@@ -61,7 +61,7 @@ def test_cursor_resume_gap_and_private_lane(tmp_path):
     assert "CURSOR_GAP" in frames[0]
     priv2, _ = buffer.poll(config, NOW + 2, True, priv)
     _, frames = buffer.poll(config, NOW + 20, True, priv2)
-    assert "risk_changed" in frames[0]
+    assert frames == []
     _, frames = buffer.poll(config, NOW + 20, False, priv2)
     assert "CURSOR_GAP" in frames[0] and "risk_changed" not in frames[0]
     _, frames = EventBuffer().poll(config, NOW, False, head)
@@ -197,8 +197,6 @@ def test_push_four_state_receipts_and_reopen(tmp_path):
     notifier = PushNotifier(store, adapter, lambda: NOW)
     assert notifier.notify(notification()) == "PROVIDER_ACK"
     assert store.receipts("episode-key", 1) == ("ATTEMPTED", "PROVIDER_ACK")
-    with pytest.raises(ValueError):
-        notifier.receipt("episode-key", 1, "HUMAN_ACTION", "human-event")
     notifier.receipt("episode-key", 1, "DEVICE_RECEIPT", "device-event")
     notifier.receipt("episode-key", 1, "HUMAN_ACTION", "human-event")
     reopened = TerminalStore(config.terminal_db)
@@ -209,7 +207,11 @@ def test_push_four_state_receipts_and_reopen(tmp_path):
         "HUMAN_ACTION",
     )
     assert PushNotifier(reopened, adapter, lambda: NOW).notify(notification()) == "DEDUPLICATED"
-    assert len(calls) == 1
+    # Direct HUMAN_ACTION without DEVICE_RECEIPT is allowed (S1-04) without fabricating DEVICE_RECEIPT
+    assert notifier.notify(notification(revision=2)) == "PROVIDER_ACK"
+    notifier.receipt("episode-key", 2, "HUMAN_ACTION", "direct-ui-ack")
+    assert reopened.receipts("episode-key", 2) == ("ATTEMPTED", "PROVIDER_ACK", "HUMAN_ACTION")
+    assert len(calls) == 2
     assert calls[0]["priority"] == 4 and calls[0]["click"] == "quant://opportunity/" + "e" * 64
 
 
@@ -242,13 +244,11 @@ def test_push_dedupe_concurrent_expiry_revision_and_failure(tmp_path):
 @pytest.mark.parametrize(
     "unsafe",
     [
-        "balance123",
-        "pnl_value",
-        "api_key_abc",
-        "secret_ref",
+        "sk-1234567890abcd",
         "/root/private",
         "C:\\Users",
         "Bearer abc",
+        "ep..traversal",
     ],
 )
 def test_push_privacy_rejects(unsafe):

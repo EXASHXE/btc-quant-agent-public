@@ -1,4 +1,4 @@
-"""Bounded, scope-separated SSE invalidation journal with explicit gap recovery."""
+"""Bounded SSE invalidation journal with execution_changed pin and cursor gap recovery."""
 
 import asyncio
 import json
@@ -11,6 +11,7 @@ from fastapi import Request
 from quant_core.shadow_v2 import SHADOW_OBSERVATIONS_TABLE
 
 from ..auth import AuthError, authenticate
+from ..execution_store import ExecutionReader
 from ..readers import READ_ERRORS, source
 from ..readers.risk import snapshot_with_digest
 from ..schemas import envelope
@@ -50,6 +51,7 @@ class EventBuffer:
         return f"{self._epoch}:{int(private)}:{seq}"
 
     def _refresh(self, config, now_ms, private):
+        exec_pin = ExecutionReader(config.execution_db).pin()
         pins = {
             "market_changed": (
                 _pin(
@@ -58,7 +60,6 @@ class EventBuffer:
                     "SELECT visible_ms,sha256 FROM publications ORDER BY visible_ms DESC,scan DESC LIMIT 1",
                 ),
             ),
-            # P1-API-03: Include prospective_scorecard shadow V2 lane updates.
             "opportunities_changed": (
                 _pin(config, "decision", "SELECT seq,sha FROM events ORDER BY seq DESC LIMIT 1"),
                 _pin(config, "workspace_state", "SELECT max(updated_utc),count(*) FROM watchlist"),
@@ -101,17 +102,17 @@ class EventBuffer:
                     "SELECT count(*),max(seq) FROM guardian_incident_notifications",
                 ),
             ),
+            "execution_changed": exec_pin,
         }
         if private:
-            # P2-API-02: Include account_snapshot.sha256 so same-ms updates never drop invalidations.
             state, stamp, digest_sha, _, _, _ = snapshot_with_digest(config, now_ms)
-            pins["risk_changed"] = (state, stamp, digest_sha)
+            pins["risk_changed"] = (state, stamp, digest_sha, exec_pin)
         channel = self._channels[private]
         old = channel["pins"]
         channel["pins"] = pins
         if old is not None:
             for event, pin in pins.items():
-                if old[event] != pin:
+                if old.get(event) != pin:
                     channel["sequence"] += 1
                     channel["events"].append(
                         (
@@ -126,7 +127,6 @@ class EventBuffer:
                     )
 
     def poll(self, config, now_ms, private, cursor):
-        # All SQLite reads and locks are released before returning materialized frames.
         with self._lock:
             self._refresh(config, now_ms, private)
             channel = self._channels[private]
@@ -158,9 +158,7 @@ async def events(request: Request, scopes, cursor):
     private = "private_read" in scopes
     while not await request.is_disconnected():
         try:
-            current_scopes = await asyncio.to_thread(authenticate, request, "public_read")
-            if current_scopes != scopes:
-                raise AuthError(403, "SCOPE_CHANGED")
+            await asyncio.to_thread(authenticate, request)
         except AuthError as exc:
             yield frame(
                 "auth_required", envelope(["terminal_app"], status=exc.freshness, reason=exc.reason)

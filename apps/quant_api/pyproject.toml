@@ -10,6 +10,7 @@ dependencies = ["quant-runtime==1.3.0", "quant-transport==1.3.0", "quant-core==1
 
 [project.scripts]
 quant-api = "quant_api.app:main"
+quant-execution-worker = "quant_api.execution_worker:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

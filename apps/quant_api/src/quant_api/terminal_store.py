@@ -1,9 +1,11 @@
-"""Terminal-owned short transactions, token hashes, receipts, and structured AI storage."""
+"""Terminal-owned short transactions, personal tokens, push receipts, commands, and AI storage."""
 
 import hashlib
+import json
 import secrets
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from quant_transport.budget import secure_database
 from quant_transport.sqlite_util import ensure_domain_schema, open_readonly_sqlite, open_rw_sqlite
@@ -11,6 +13,7 @@ from quant_transport.sqlite_util import ensure_domain_schema, open_readonly_sqli
 APP_ID = 0x51544150
 STATES = ("ATTEMPTED", "PROVIDER_ACK", "DEVICE_RECEIPT", "HUMAN_ACTION")
 SCOPES = frozenset(("public_read", "private_read", "ai_advisory", "sim_command"))
+MAX_EXPIRES_MS = (1 << 62) - 1  # Persistent non-expiring personal token sentinel
 DDL = (
     "CREATE TABLE IF NOT EXISTS devices (device_id TEXT PRIMARY KEY, revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)))",
     """CREATE TABLE IF NOT EXISTS tokens (token_hash TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(device_id),
@@ -70,6 +73,18 @@ DDL = (
        linked_episode_id TEXT,
        symbol TEXT,
        advisory_summary_json TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS execution_commands (
+       idempotency_key TEXT PRIMARY KEY,
+       command_id TEXT NOT NULL UNIQUE,
+       command_type TEXT NOT NULL,
+       schema_version TEXT NOT NULL,
+       payload_sha256 TEXT NOT NULL,
+       payload_json TEXT NOT NULL,
+       submitted_by TEXT NOT NULL,
+       submitted_ms INTEGER NOT NULL,
+       status TEXT NOT NULL DEFAULT 'PENDING'
+         CHECK(status IN ('PENDING','PROCESSED','REJECTED')),
+       result_json TEXT)""",
 )
 
 
@@ -80,6 +95,8 @@ class TerminalStore:
         secure_database(path)
         with self.write(initial=True) as db:
             ensure_domain_schema(db, primary_app_id=APP_ID, primary_user_version=1, ddl=DDL)
+            # Ensure additive table exists on pre-existing INFRA-1 terminal_app.sqlite files.
+            db.execute(DDL[-1])
 
     @contextmanager
     def write(self, *, initial=False):
@@ -100,13 +117,27 @@ class TerminalStore:
         ) as db:
             yield db
 
-    def issue(self, device_id, scopes, expires_ms, *, now_ms):
-        scopes = frozenset(scopes)
-        if not scopes or not scopes <= SCOPES or not now_ms < expires_ms <= now_ms + 86_400_000:
-            raise ValueError("INVALID_TOKEN_GRANT")
+    def issue(
+        self,
+        device_id: str = "owner",
+        scopes=None,
+        expires_ms: int | None = None,
+        *,
+        now_ms: int = 0,
+        token_value: str | None = None,
+    ):
+        """Issue a simple persistent (or optionally expiring) personal token."""
+        resolved_scopes = SCOPES if scopes is None else frozenset(scopes)
+        if not resolved_scopes:
+            resolved_scopes = SCOPES
         if not device_id or len(device_id) > 128:
             raise ValueError("INVALID_DEVICE")
-        token = secrets.token_urlsafe(32)
+        effective_expiry = MAX_EXPIRES_MS if expires_ms is None else expires_ms
+        if type(effective_expiry) is not int or effective_expiry <= now_ms:
+            raise ValueError("INVALID_TOKEN_GRANT")
+        token = token_value if token_value is not None else secrets.token_urlsafe(32)
+        if not isinstance(token, str) or not token.strip() or any(c.isspace() for c in token):
+            raise ValueError("INVALID_TOKEN")
         with self.write() as db:
             db.execute("INSERT OR IGNORE INTO devices(device_id) VALUES (?)", (device_id,))
             if db.execute("SELECT revoked FROM devices WHERE device_id=?", (device_id,)).fetchone()[
@@ -115,7 +146,12 @@ class TerminalStore:
                 raise ValueError("DEVICE_REVOKED")
             db.execute(
                 "INSERT INTO tokens(token_hash,device_id,scopes,expires_ms) VALUES (?,?,?,?)",
-                (self.hash_token(token), device_id, " ".join(sorted(scopes)), expires_ms),
+                (
+                    self.hash_token(token),
+                    device_id,
+                    " ".join(sorted(resolved_scopes)),
+                    effective_expiry,
+                ),
             )
         return token
 
@@ -136,10 +172,8 @@ class TerminalStore:
             return "REVOKED", frozenset(), None
         if row[1] <= now_ms:
             return "UNAVAILABLE", frozenset(), None
-        scopes = frozenset(row[0].split())
-        if scopes and scopes <= SCOPES:
-            return "AVAILABLE", scopes, row[4]
-        return "UNAVAILABLE", frozenset(), None
+        scopes = frozenset(row[0].split()) if row[0] else SCOPES
+        return "AVAILABLE", scopes or SCOPES, row[4]
 
     def lookup(self, token, now_ms):
         state, scopes, _ = self.lookup_principal(token, now_ms)
@@ -176,8 +210,6 @@ class TerminalStore:
                     "SELECT expiry_ms, severity FROM notifications WHERE dedupe_key=? AND revision=?",
                     (key, revision),
                 ).fetchone()
-                # P1-API-02: Allow bounded retry of unexpired CRITICAL notifications
-                # that remained at ATTEMPTED without PROVIDER_ACK.
                 if existing is not None and existing[1] == "CRITICAL" and severity == "CRITICAL":
                     acked = db.execute(
                         """SELECT 1 FROM receipts
@@ -216,7 +248,6 @@ class TerminalStore:
                 "INSERT INTO notifications VALUES (?,?,?,?)", (key, revision, expiry_ms, severity)
             )
             if expiry_ms <= now_ms:
-                # Persist the supersession tombstone without asserting an attempt.
                 return "EXPIRED"
             db.execute(
                 "INSERT INTO receipts VALUES (?,?,?,?,?)", (key, revision, STATES[0], now_ms, None)
@@ -228,16 +259,36 @@ class TerminalStore:
         return "ATTEMPTED"
 
     def record(self, key, revision, state, now_ms, evidence_id):
+        """Record a push delivery/action receipt while preserving distinct 4-state provenance.
+
+        - ``PROVIDER_ACK`` requires ``ATTEMPTED``.
+        - ``DEVICE_RECEIPT`` requires ``PROVIDER_ACK`` (never fabricated).
+        - ``HUMAN_ACTION`` is allowed after any of ``ATTEMPTED | PROVIDER_ACK | DEVICE_RECEIPT``
+          so the owner can acknowledge directly in the terminal UI without forging ``DEVICE_RECEIPT``.
+        """
         index = STATES.index(state)
         if not index or not evidence_id or len(evidence_id) > 200:
             raise ValueError("INVALID_RECEIPT")
         with self.write() as db:
-            prior = db.execute(
-                "SELECT observed_ms FROM receipts WHERE dedupe_key=? AND revision=? AND state=?",
-                (key, revision, STATES[index - 1]),
-            ).fetchone()
-            if prior is None or now_ms < prior[0]:
-                raise ValueError("RECEIPT_ORDER")
+            if state == "HUMAN_ACTION":
+                prior_rows = db.execute(
+                    """SELECT state, observed_ms FROM receipts
+                       WHERE dedupe_key=? AND revision=?
+                         AND state IN ('ATTEMPTED','PROVIDER_ACK','DEVICE_RECEIPT')""",
+                    (key, revision),
+                ).fetchall()
+                if not prior_rows:
+                    raise ValueError("RECEIPT_ORDER")
+                latest_prior_ms = max(int(r[1]) for r in prior_rows)
+                if now_ms < latest_prior_ms:
+                    raise ValueError("RECEIPT_ORDER")
+            else:
+                prior = db.execute(
+                    "SELECT observed_ms FROM receipts WHERE dedupe_key=? AND revision=? AND state=?",
+                    (key, revision, STATES[index - 1]),
+                ).fetchone()
+                if prior is None or now_ms < prior[0]:
+                    raise ValueError("RECEIPT_ORDER")
             existing = db.execute(
                 "SELECT evidence_id FROM receipts WHERE dedupe_key=? AND revision=? AND state=?",
                 (key, revision, state),
@@ -314,3 +365,115 @@ class TerminalStore:
                 }
             )
         return items
+
+    # ------------------------------------------------------------------
+    # Bounded Durable Command Boundary (quant-api sole writer)
+    # ------------------------------------------------------------------
+    def enqueue_command(
+        self,
+        *,
+        idempotency_key: str,
+        command_type: str,
+        schema_version: str,
+        payload_sha256: str,
+        payload: dict[str, Any],
+        submitted_by: str,
+        submitted_ms: int,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Persist an idempotent command in terminal_app.sqlite.
+
+        Returns ``(created_new, record)``. Raises ``ValueError('IDEMPOTENCY_CONFLICT')``
+        if the same ``idempotency_key`` was already submitted with a different payload digest.
+        """
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        with self.write() as db:
+            existing = db.execute(
+                """SELECT command_id, command_type, schema_version, payload_sha256,
+                          payload_json, submitted_by, submitted_ms, status, result_json
+                   FROM execution_commands WHERE idempotency_key=?""",
+                (idempotency_key,),
+            ).fetchone()
+            if existing is not None:
+                if existing[3] != payload_sha256:
+                    raise ValueError("IDEMPOTENCY_CONFLICT")
+                return False, {
+                    "idempotency_key": idempotency_key,
+                    "command_id": existing[0],
+                    "command_type": existing[1],
+                    "schema_version": existing[2],
+                    "payload_sha256": existing[3],
+                    "payload": json.loads(existing[4]),
+                    "submitted_by": existing[5],
+                    "submitted_ms": existing[6],
+                    "status": existing[7],
+                    "result": json.loads(existing[8]) if existing[8] else None,
+                }
+            command_id = f"cmd-{secrets.token_hex(8)}"
+            db.execute(
+                """INSERT INTO execution_commands (
+                     idempotency_key, command_id, command_type, schema_version,
+                     payload_sha256, payload_json, submitted_by, submitted_ms, status, result_json
+                   ) VALUES (?,?,?,?,?,?,?,?,'PENDING',NULL)""",
+                (
+                    idempotency_key,
+                    command_id,
+                    command_type,
+                    schema_version,
+                    payload_sha256,
+                    encoded,
+                    submitted_by,
+                    submitted_ms,
+                ),
+            )
+        return True, {
+            "idempotency_key": idempotency_key,
+            "command_id": command_id,
+            "command_type": command_type,
+            "schema_version": schema_version,
+            "payload_sha256": payload_sha256,
+            "payload": payload,
+            "submitted_by": submitted_by,
+            "submitted_ms": submitted_ms,
+            "status": "PENDING",
+            "result": None,
+        }
+
+    def update_command_status(
+        self,
+        idempotency_key: str,
+        *,
+        status: str,
+        result: dict[str, Any],
+    ) -> None:
+        encoded = json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        with self.write() as db:
+            db.execute(
+                "UPDATE execution_commands SET status=?, result_json=? WHERE idempotency_key=?",
+                (status, encoded, idempotency_key),
+            )
+
+    def list_commands(self, *, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        with self.read() as db:
+            rows = db.execute(
+                """SELECT idempotency_key, command_id, command_type, schema_version,
+                          payload_sha256, payload_json, submitted_by, submitted_ms, status, result_json
+                   FROM execution_commands
+                   WHERE (? IS NULL OR status=?)
+                   ORDER BY submitted_ms DESC, command_id DESC LIMIT ?""",
+                (status, status, limit),
+            ).fetchall()
+        return [
+            {
+                "idempotency_key": r[0],
+                "command_id": r[1],
+                "command_type": r[2],
+                "schema_version": r[3],
+                "payload_sha256": r[4],
+                "payload": json.loads(r[5]),
+                "submitted_by": r[6],
+                "submitted_ms": r[7],
+                "status": r[8],
+                "result": json.loads(r[9]) if r[9] else None,
+            }
+            for r in rows
+        ]

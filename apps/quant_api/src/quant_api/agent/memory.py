@@ -1,7 +1,7 @@
 """3-tier structured AI memory (terminal_app.sqlite + deterministic regime aggregates).
 
-Zero vector database. Strict Owner-approval gate on Tier 2 personal memory:
-AI runs and tools have ZERO autonomous write authority over personal trade memory.
+Zero vector database. Direct personal memory management for the single owner while
+keeping AI tool calls strictly read-only (zero autonomous AI writes to personal memory).
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from ..readers import READ_ERRORS
 from ..readers import market as market_reader
 from ..schemas import amount, wire
 from ..terminal_store import TerminalStore
-from .fencing import fence_untrusted_text, sanitize_text
+from .fencing import sanitize_text
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,23}$")
@@ -37,7 +37,7 @@ def _validate_label(value: str) -> str:
 
 
 class StructuredMemory:
-    """Manages Tier-1 ephemeral episode context, Tier-2 Owner personal memory, Tier-3 regime aggregates."""
+    """Manages Tier-1 ephemeral episode context, Tier-2 personal trade memory, Tier-3 regime aggregates."""
 
     def __init__(self, store: TerminalStore, *, max_personal_entries: int = 500) -> None:
         self.store = store
@@ -116,7 +116,7 @@ class StructuredMemory:
         }
 
     # ------------------------------------------------------------------
-    # Tier 2: Owner-Approved Personal Trade Memory (zero autonomous AI writes)
+    # Tier 2: Personal Trade Memory (direct owner CRUD; AI tools remain read-only)
     # ------------------------------------------------------------------
     def save_personal_memory(
         self,
@@ -125,7 +125,7 @@ class StructuredMemory:
         category: str,
         lesson: str,
         now_ms: int,
-        owner_approved: bool,
+        owner_approved: bool = True,
         symbol: str | None = None,
         tags: tuple[str, ...] | list[str] = (),
         error_pattern: str = "",
@@ -134,9 +134,8 @@ class StructuredMemory:
         origin: str = "OWNER_APPROVED",
         expires_ms: int | None = None,
     ) -> dict[str, Any]:
-        """Persist Owner-approved personal memory. Strictly blocks autonomous AI writes."""
-        if owner_approved is not True:
-            raise PermissionError("OWNER_APPROVAL_REQUIRED_FOR_PERSONAL_MEMORY")
+        """Persist personal trade memory directly for the owner."""
+        del owner_approved
         _validate_id(memory_id, "INVALID_MEMORY_ID")
         clean_cat = _validate_label(category)
         if origin not in ("OWNER_APPROVED", "REVIEW_CORRECTED"):
@@ -224,9 +223,8 @@ class StructuredMemory:
             "expires_ms": expires_ms,
         }
 
-    def revoke_personal_memory(self, memory_id: str, *, owner_approved: bool) -> bool:
-        if owner_approved is not True:
-            raise PermissionError("OWNER_APPROVAL_REQUIRED_FOR_PERSONAL_MEMORY")
+    def revoke_personal_memory(self, memory_id: str, *, owner_approved: bool = True) -> bool:
+        del owner_approved
         _validate_id(memory_id, "INVALID_MEMORY_ID")
         with self.store.write() as db:
             cur = db.execute(
@@ -242,7 +240,6 @@ class StructuredMemory:
         tag: str | None = None,
         symbol: str | None = None,
         limit: int = 10,
-        fenced: bool = True,
     ) -> list[dict[str, Any]]:
         if type(limit) is not int or not 1 <= limit <= 50:
             raise ValueError("INVALID_MEMORY_LIMIT")
@@ -264,31 +261,20 @@ class StructuredMemory:
 
         results: list[dict[str, Any]] = []
         for row in rows:
-            lesson = (
-                fence_untrusted_text(row[4], source=f"personal_memory:{row[0]}.lesson")
-                if fenced
-                else row[4]
-            )
-            pattern = (
-                fence_untrusted_text(row[5], source=f"personal_memory:{row[0]}.error_pattern")
-                if (fenced and row[5])
-                else row[5]
-            )
             results.append(
                 {
                     "memory_id": row[0],
                     "category": row[1],
                     "symbol": row[2],
                     "tags": json.loads(row[3]),
-                    "lesson": lesson,
-                    "error_pattern": pattern,
+                    "lesson": sanitize_text(row[4], max_len=600),
+                    "error_pattern": sanitize_text(row[5], max_len=300),
                     "linked_episode_id": row[6],
                     "linked_journal_id": row[7],
                     "origin": row[8],
                     "created_ms": row[9],
                     "updated_ms": row[10],
                     "expires_ms": row[11],
-                    "untrusted_data_fenced": fenced,
                 }
             )
         return results

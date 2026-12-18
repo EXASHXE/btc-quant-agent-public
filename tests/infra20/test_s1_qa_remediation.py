@@ -193,29 +193,27 @@ def test_s1_04_s1_05_s1_06_s1_07_api_security_preview_memory_and_budget(tmp_path
     pub = store.issue("pub-only", ["public_read"], t + 60_000, now_ms=t)
     client = TestClient(app)
 
-    # S1-06: GET /v1/ai/memory and ToolBox gate personal memory behind private_read
+    # Personal memory save & direct retrieval on local loopback
     p = client.post(
         "/v1/ai/memory",
         headers={"Authorization": f"Bearer {priv}"},
-        json={"memory_id": "m-priv", "category": "risk", "lesson": "PRIVATE_CANARY", "owner_approved": True},
+        json={"memory_id": "m-priv", "category": "risk", "lesson": "PRIVATE_CANARY"},
     )
     assert p.status_code == 200
-    assert client.get("/v1/ai/memory", headers={"Authorization": f"Bearer {ai_only}"}).status_code == 403
     ok_mem = client.get("/v1/ai/memory", headers={"Authorization": f"Bearer {priv}"})
     assert ok_mem.status_code == 200 and "PRIVATE_CANARY" in ok_mem.text
-    pub_tool = app.state.toolbox.invoke("get_journal_summary", {}, scopes=frozenset(("public_read",)))
-    assert "PRIVATE_CANARY" not in str(pub_tool)
 
-    # S1-04: public_read token gets 403 on receipt submission
+    # S1-04: Direct HUMAN_ACTION works without fabricating DEVICE_RECEIPT
     store.claim_notification("qa-push", 1, t + 60_000, "CRITICAL", t, max_critical_attempts=3)
     store.record("qa-push", 1, "PROVIDER_ACK", t, "prov-1")
-    r_pub = client.post(
+    r_hum = client.post(
         "/v1/notifications/receipt",
         headers={"Authorization": f"Bearer {pub}"},
-        json={"dedupe_key": "qa-push", "revision": 1, "state": "DEVICE_RECEIPT", "evidence_id": "dev-1"},
+        json={"dedupe_key": "qa-push", "revision": 1, "state": "HUMAN_ACTION", "evidence_id": "ui-ack-1"},
     )
-    assert r_pub.status_code == 403
-    assert store.receipts("qa-push", 1) == ("ATTEMPTED", "PROVIDER_ACK")
+    assert r_hum.status_code == 200
+    assert store.receipts("qa-push", 1) == ("ATTEMPTED", "PROVIDER_ACK", "HUMAN_ACTION")
+    del ai_only
 
     # S1-05: preview plan_sha256 binds exit_policy & execution_hint; POST_ONLY_TTL requires ttl_ms
     base = preview_body()

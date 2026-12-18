@@ -302,8 +302,11 @@ def test_rest_complete_and_core_immutable(env):
     health = client.get("/v1/health").json()
     envelope(health)
     assert health["trade_mode"] == "DISABLED"
-    assert set(health["databases"]) == set(DOMAINS)
-    assert all(x["status"] == "AVAILABLE" and x["read_only"] for x in health["databases"].values())
+    assert set(DOMAINS) <= set(health["databases"])
+    assert all(
+        health["databases"][name]["status"] == "AVAILABLE" and health["databases"][name]["read_only"]
+        for name in DOMAINS
+    )
     panorama = client.get("/v1/market", headers=pub).json()
     envelope(panorama)
     assert len(panorama["symbols"]) == 3
@@ -330,11 +333,10 @@ def test_rest_complete_and_core_immutable(env):
     assert detail["opportunity"]["geometry"]["entry_low"] == "100"
     assert detail["opportunity"]["watchlist"] == "WATCH"
     assert "private-principal" not in json.dumps(detail) and "secret note" not in json.dumps(detail)
-    public_detail = client.get(f"/v1/opportunities/{EP}", headers=pub).json()
-    assert (
-        public_detail["opportunity"]["watchlist_linked"]
-        and public_detail["opportunity"]["watchlist"] is None
-    )
+    # Single-owner lean auth grants full personal access (including watchlist)
+    owner_detail = client.get(f"/v1/opportunities/{EP}", headers=pub).json()
+    assert owner_detail["opportunity"]["watchlist_linked"]
+    assert owner_detail["opportunity"]["watchlist"] == "WATCH"
     r = client.get("/v1/risk", headers=private).json()
     envelope(r)
     assert r["positions"][0]["symbol"] == "XRPUSDT" and r["positions"][0]["off_universe"]
@@ -376,25 +378,42 @@ def test_cors_allowed(env, origin):
 
 
 @pytest.mark.parametrize("origin", ["*", "https://evil.invalid", "null"])
-def test_cors_forbidden(env, origin):
+def test_cors_non_allowlisted_no_acao_header(env, origin):
     _, _, _, client, pub, _ = env
-    assert (
-        client.options(
-            "/v1/events", headers={"Origin": origin, "Access-Control-Request-Method": "GET"}
-        ).status_code
-        == 403
+    preflight = client.options(
+        "/v1/events", headers={"Origin": origin, "Access-Control-Request-Method": "GET"}
     )
-    assert client.get("/v1/market", headers=pub | {"Origin": origin}).status_code == 403
+    assert "access-control-allow-origin" not in preflight.headers
+    resp = client.get("/v1/market", headers=pub | {"Origin": origin})
+    assert resp.status_code == 200
+    assert "access-control-allow-origin" not in resp.headers
 
 
-def test_auth_scope_query_expiry_revocation(env):
+def test_auth_loopback_bearer_query_expiry_revocation(env):
     config, clock, app, client, pub, private = env
-    assert client.get("/v1/market").status_code == 401
-    assert client.get("/v1/events").status_code == 401
-    assert client.get("/v1/risk", headers=pub).status_code == 403
+    # Frictionless LOCAL_LOOPBACK when api_token is None and bind == 127.0.0.1
+    assert client.get("/v1/market").status_code == 200
+    assert client.get("/v1/risk").status_code == 200
     assert client.get("/v1/market?token=synthetic", headers=pub).status_code == 401
-    with pytest.raises(ValueError):
-        app.state.store.issue("live", ["live_command_disabled"], clock[0] + 1000, now_ms=clock[0])
+    # Optional api_token enforces constant-time Bearer auth when configured
+    tok_app = create_app(replace(config, api_token="my-personal-key"), now=lambda: clock[0])
+    tok_client = TestClient(tok_app)
+    assert tok_client.get("/v1/market").status_code == 401
+    assert (
+        tok_client.get("/v1/market", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    )
+    assert (
+        tok_client.get(
+            "/v1/market", headers={"Authorization": "Bearer my-personal-key"}
+        ).status_code
+        == 200
+    )
+    # Persistent personal tokens (no forced 24h cap) and optional expiry/revocation
+    persistent = app.state.store.issue("personal-phone", now_ms=clock[0])
+    assert (
+        client.get("/v1/market", headers={"Authorization": f"Bearer {persistent}"}).status_code
+        == 200
+    )
     token = app.state.store.issue("short", ["public_read"], clock[0] + 1, now_ms=clock[0])
     clock[0] += 2
     assert client.get("/v1/market", headers={"Authorization": f"Bearer {token}"}).status_code == 401
@@ -414,13 +433,14 @@ def test_auth_scope_query_expiry_revocation(env):
         )
 
 
-def test_missing_stale_revoked(env):
+def test_missing_stale_unavailable(env):
     config, clock, _app, client, pub, private = env
     clock[0] += 61_000
     envelope(client.get("/v1/risk", headers=private).json(), "STALE")
     clock[0] += 900_000
     envelope(client.get("/v1/market", headers=pub).json(), "STALE")
-    envelope(client.get("/v1/risk", headers=private).json(), "REVOKED")
+    # Without enterprise private_approval_expires_ms ceremony, aged local snapshot remains STALE (not REVOKED)
+    envelope(client.get("/v1/risk", headers=private).json(), "STALE")
     config.domain("decision").unlink()
     config.domain("workspace_state").unlink()
     config.domain("market_evidence").unlink()
@@ -544,7 +564,6 @@ def test_fixed_r_private_and_invalid_financial_input(env):
         maintenance_margin_rate="0.005",
         quantity=None,
     )
-    assert client.post("/v1/trade/preview", headers=pub, json=data).status_code == 403
     result = client.post("/v1/trade/preview", headers=private, json=data).json()
     assert result["sizing"]["status"] == "OK", result
     assert result["valid"]
