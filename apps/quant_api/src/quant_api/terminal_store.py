@@ -477,3 +477,55 @@ class TerminalStore:
             }
             for r in rows
         ]
+
+    def list_commands_fifo_page(
+        self,
+        *,
+        status: str | None = "PENDING",
+        after_submitted_ms: int | None = None,
+        after_rowid: int | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Return one deterministic oldest-first FIFO page ordered by ``(submitted_ms, rowid)``."""
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ValueError("INVALID_COMMAND_LIMIT")
+        if (after_submitted_ms is None) != (after_rowid is None):
+            raise ValueError("INVALID_COMMAND_CURSOR")
+        with self.read() as db:
+            if after_submitted_ms is None:
+                rows = db.execute(
+                    """SELECT rowid, idempotency_key, command_id, command_type, schema_version,
+                              payload_sha256, payload_json, submitted_by, submitted_ms, status, result_json
+                       FROM execution_commands
+                       WHERE (? IS NULL OR status=?)
+                       ORDER BY submitted_ms ASC, rowid ASC
+                       LIMIT ?""",
+                    (status, status, limit),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    """SELECT rowid, idempotency_key, command_id, command_type, schema_version,
+                              payload_sha256, payload_json, submitted_by, submitted_ms, status, result_json
+                       FROM execution_commands
+                       WHERE (? IS NULL OR status=?)
+                         AND (submitted_ms > ? OR (submitted_ms = ? AND rowid > ?))
+                       ORDER BY submitted_ms ASC, rowid ASC
+                       LIMIT ?""",
+                    (status, status, after_submitted_ms, after_submitted_ms, after_rowid, limit),
+                ).fetchall()
+        return [
+            {
+                "rowid": int(r[0]),
+                "idempotency_key": r[1],
+                "command_id": r[2],
+                "command_type": r[3],
+                "schema_version": r[4],
+                "payload_sha256": r[5],
+                "payload": json.loads(r[6]),
+                "submitted_by": r[7],
+                "submitted_ms": int(r[8]),
+                "status": r[9],
+                "result": json.loads(r[10]) if r[10] else None,
+            }
+            for r in rows
+        ]

@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import contextmanager
+from collections.abc import Sequence
+from contextlib import contextmanager, nullcontext
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -202,9 +203,14 @@ class ExecutionStore:
         ) as db:
             yield db
 
-    def save_worker_state(self, state: dict[str, Any]) -> None:
-        with self.write() as db:
-            db.execute(
+    def _tx(self, db: sqlite3.Connection | None):
+        return nullcontext(db) if db is not None else self.write()
+
+    def save_worker_state(
+        self, state: dict[str, Any], *, db: sqlite3.Connection | None = None
+    ) -> None:
+        with self._tx(db) as conn:
+            conn.execute(
                 """INSERT INTO worker_state (
                      id, trade_mode, account_state, connection_epoch,
                      cash_usdt, total_fees_usdt, total_funding_usdt,
@@ -262,12 +268,14 @@ class ExecutionStore:
                 ),
             )
 
-    def sync_ledger(self, ledger: ExecutionEventLedger) -> None:
+    def sync_ledger(
+        self, ledger: ExecutionEventLedger, *, db: sqlite3.Connection | None = None
+    ) -> None:
         """Persist all newly appended 6-table telemetry + RiskStateEvent rows idempotently."""
-        with self.write() as db:
+        with self._tx(db) as conn:
             for ev in ledger.intent_events:
                 payload = _dump(ev)
-                db.execute(
+                conn.execute(
                     """INSERT OR IGNORE INTO intent_events (
                          intent_id, pair_id, signal_id, symbol, side, intent_kind,
                          origin_ms, admission_status, reject_code, payload_json
@@ -285,13 +293,13 @@ class ExecutionStore:
                         payload,
                     ),
                 )
-                db.execute(
+                conn.execute(
                     "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
                     ("intent_events", ev.intent_id, payload),
                 )
             for ev in ledger.order_events:
                 payload = _dump(ev)
-                db.execute(
+                conn.execute(
                     """INSERT OR IGNORE INTO order_events (
                          event_id, intent_id, client_order_id, event_seq, event_type,
                          order_state, local_utc_ns, payload_json
@@ -307,13 +315,13 @@ class ExecutionStore:
                         payload,
                     ),
                 )
-                db.execute(
+                conn.execute(
                     "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
                     ("order_events", ev.event_id, payload),
                 )
             for ev in ledger.fill_events:
                 payload = _dump(ev)
-                db.execute(
+                conn.execute(
                     """INSERT OR IGNORE INTO fill_events (
                          fill_id, intent_id, client_order_id, pair_id, fill_ns,
                          fill_px, fill_qty, fee_usdt, slippage_bps, payload_json
@@ -331,24 +339,24 @@ class ExecutionStore:
                         payload,
                     ),
                 )
-                db.execute(
+                conn.execute(
                     "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
                     ("fill_events", ev.fill_id, payload),
                 )
             for ev in ledger.markout_events:
                 payload = _dump(ev)
-                db.execute(
+                conn.execute(
                     """INSERT OR IGNORE INTO markout_events (fill_id, horizon_ms, valid, payload_json)
                        VALUES (?,?,?,?)""",
                     (ev.fill_id, ev.horizon_ms, 1 if ev.valid else 0, payload),
                 )
-                db.execute(
+                conn.execute(
                     "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
                     ("markout_events", f"{ev.fill_id}:{ev.horizon_ms}", payload),
                 )
             for ev in ledger.funding_events:
                 payload = _dump(ev)
-                db.execute(
+                conn.execute(
                     """INSERT OR IGNORE INTO funding_events (
                          settlement_id, symbol, settlement_ns, observed_funding, payload_json
                        ) VALUES (?,?,?,?,?)""",
@@ -360,13 +368,13 @@ class ExecutionStore:
                         payload,
                     ),
                 )
-                db.execute(
+                conn.execute(
                     "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
                     ("funding_events", ev.settlement_id, payload),
                 )
             for ev in ledger.reconciliation_events:
                 payload = _dump(ev)
-                db.execute(
+                conn.execute(
                     """INSERT OR IGNORE INTO reconciliation_events (
                          reconcile_id, checkpoint_ns, connection_epoch, severity,
                          action, resolved, payload_json
@@ -381,13 +389,13 @@ class ExecutionStore:
                         payload,
                     ),
                 )
-                db.execute(
+                conn.execute(
                     "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
                     ("reconciliation_events", ev.reconcile_id, payload),
                 )
             for ev in ledger.risk_state_events:
                 payload = _dump(ev)
-                db.execute(
+                conn.execute(
                     """INSERT OR IGNORE INTO risk_state_events (
                          event_id, event_ns, event_kind, lock_name, reason, payload_json
                        ) VALUES (?,?,?,?,?,?)""",
@@ -400,7 +408,7 @@ class ExecutionStore:
                         payload,
                     ),
                 )
-                db.execute(
+                conn.execute(
                     "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
                     ("risk_state_events", ev.event_id, payload),
                 )
@@ -440,9 +448,10 @@ class ExecutionStore:
         status: str,
         processed_ms: int,
         result: dict[str, Any],
+        db: sqlite3.Connection | None = None,
     ) -> None:
-        with self.write() as db:
-            db.execute(
+        with self._tx(db) as conn:
+            conn.execute(
                 """INSERT OR REPLACE INTO command_executions (
                      idempotency_key, command_id, command_type, status, processed_ms, result_json
                    ) VALUES (?,?,?,?,?,?)""",
@@ -468,6 +477,39 @@ class ExecutionStore:
             "result": json.loads(row["result_json"]),
         }
 
+    def get_executed_idempotency_keys(self, idempotency_keys: Sequence[str]) -> set[str]:
+        """Return the subset of ``idempotency_keys`` already committed in ``command_executions``."""
+        keys = list(dict.fromkeys(idempotency_keys))
+        if not keys:
+            return set()
+        placeholders = ",".join("?" for _ in keys)
+        with self.read() as db:
+            rows = db.execute(
+                f"SELECT idempotency_key FROM command_executions WHERE idempotency_key IN ({placeholders})",
+                keys,
+            ).fetchall()
+        return {str(r["idempotency_key"]) for r in rows}
+
+    def commit_atomic(
+        self,
+        *,
+        ledger: ExecutionEventLedger,
+        worker_state: dict[str, Any],
+        command_execution: dict[str, Any] | None = None,
+        pending_actions: Sequence[dict[str, Any]] = (),
+        execution_lifts: Sequence[dict[str, Any]] = (),
+    ) -> None:
+        """Commit ledger delta, staged side-tables, worker_state, and command receipt in ONE SQLite tx."""
+        with self.write() as db:
+            self.sync_ledger(ledger, db=db)
+            for action in pending_actions:
+                self.upsert_pending_action(**action, db=db)
+            for lift_rec in execution_lifts:
+                self.record_execution_lift(**lift_rec, db=db)
+            self.save_worker_state(worker_state, db=db)
+            if command_execution is not None:
+                self.record_command_execution(**command_execution, db=db)
+
     def upsert_pending_action(
         self,
         *,
@@ -481,9 +523,10 @@ class ExecutionStore:
         now_ms: int,
         snooze_until_ms: int | None = None,
         detail: dict[str, Any] | None = None,
+        db: sqlite3.Connection | None = None,
     ) -> None:
-        with self.write() as db:
-            db.execute(
+        with self._tx(db) as conn:
+            conn.execute(
                 """INSERT INTO pending_user_actions (
                      action_id, episode_id, revision, symbol, direction, status,
                      expires_ms, snooze_until_ms, created_ms, updated_ms, detail_json
@@ -547,12 +590,13 @@ class ExecutionStore:
         notional_usdt: Decimal,
         recorded_ms: int,
         episode_id: str | None = None,
+        db: sqlite3.Connection | None = None,
     ) -> None:
         bps: str | None = None
         if notional_usdt > Decimal("0"):
             bps = amount(lift.execution_lift_usdt / notional_usdt * Decimal("10000"))
-        with self.write() as db:
-            db.execute(
+        with self._tx(db) as conn:
+            conn.execute(
                 """INSERT OR REPLACE INTO execution_lift_records (
                      pair_id, symbol, episode_id, recorded_ms,
                      observed_net_pnl_usdt, shadow_net_pnl_usdt, execution_lift_usdt,

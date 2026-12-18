@@ -113,6 +113,9 @@ class ExecutionWorker:
         self._daily_loss_used_pct: Decimal = ZERO
         self._order_meta: dict[str, dict[str, Any]] = {}
         self._notif_rev: dict[str, int] = {}
+        self._persistence_uncertain: bool = False
+        self._staged_pending_actions: list[dict[str, Any]] = []
+        self._staged_execution_lifts: list[dict[str, Any]] = []
 
         if self.config.trade_mode == TradeMode.SIMULATION.value and auto_bootstrap:
             self._bootstrap_or_recover()
@@ -383,10 +386,7 @@ class ExecutionWorker:
             self._daily_loss_tier = DailyLossTier.D1
         self._daily_loss_used_pct = assessment.utilization_pct
 
-    def _persist_snapshot(self) -> None:
-        now_ms = self.now()
-        self._sync_kill_switch_and_daily_loss()
-        self.store.sync_ledger(self._engine.ledger)
+    def _build_worker_state_dict(self, now_ms: int) -> dict[str, Any]:
         marks = self._current_marks()
         nav = self._engine.marked_nav(marks)
         positions_list = [
@@ -435,31 +435,65 @@ class ExecutionWorker:
             if o.state
             not in (OrderState.FILLED, OrderState.CANCELED, OrderState.REJECTED, OrderState.EXPIRED)
         ]
-        self.store.save_worker_state(
-            {
-                "trade_mode": self.config.trade_mode,
-                "account_state": self._engine.account_state.value,
-                "connection_epoch": self._engine.connection_epoch,
-                "cash_usdt": amount(self._engine.cash),
-                "total_fees_usdt": amount(self._engine.total_fees_usdt),
-                "total_funding_usdt": amount(self._engine.total_funding_usdt),
-                "day_start_nav_usdt": amount(self._engine.day_start_nav),
-                "current_nav_usdt": amount(nav),
-                "external_cashflows_total_usdt": amount(self._engine.external_cashflows_total),
-                "external_cashflows_today_usdt": amount(self._engine.external_cashflows_today),
-                "daily_loss_tier": self._daily_loss_tier.value,
-                "daily_loss_used_pct": amount(self._daily_loss_used_pct),
-                "daily_loss_limit_pct": amount(self.policy.daily_loss_d1_fraction * Decimal("100")),
-                "kill_switch_armed": self._kill_switch_armed,
-                "last_utc_day": self._engine.last_utc_day,
-                "positions": positions_list,
-                "active_risk_locks": locks,
-                "sticky_halt_reasons": sorted(self._engine.sticky_halt_reasons),
-                "open_orders": open_orders,
-                "heartbeat_ms": now_ms,
-                "updated_ms": now_ms,
-            }
-        )
+        return {
+            "trade_mode": self.config.trade_mode,
+            "account_state": self._engine.account_state.value,
+            "connection_epoch": self._engine.connection_epoch,
+            "cash_usdt": amount(self._engine.cash),
+            "total_fees_usdt": amount(self._engine.total_fees_usdt),
+            "total_funding_usdt": amount(self._engine.total_funding_usdt),
+            "day_start_nav_usdt": amount(self._engine.day_start_nav),
+            "current_nav_usdt": amount(nav),
+            "external_cashflows_total_usdt": amount(self._engine.external_cashflows_total),
+            "external_cashflows_today_usdt": amount(self._engine.external_cashflows_today),
+            "daily_loss_tier": self._daily_loss_tier.value,
+            "daily_loss_used_pct": amount(self._daily_loss_used_pct),
+            "daily_loss_limit_pct": amount(self.policy.daily_loss_d1_fraction * Decimal("100")),
+            "kill_switch_armed": self._kill_switch_armed,
+            "last_utc_day": self._engine.last_utc_day,
+            "positions": positions_list,
+            "active_risk_locks": locks,
+            "sticky_halt_reasons": sorted(self._engine.sticky_halt_reasons),
+            "open_orders": open_orders,
+            "heartbeat_ms": now_ms,
+            "updated_ms": now_ms,
+        }
+
+    def _persist_snapshot(self, *, command_execution: dict[str, Any] | None = None) -> None:
+        now_ms = self.now()
+        self._sync_kill_switch_and_daily_loss()
+        worker_state = self._build_worker_state_dict(now_ms)
+        pending_actions = list(self._staged_pending_actions)
+        execution_lifts = list(self._staged_execution_lifts)
+        try:
+            self.store.commit_atomic(
+                ledger=self._engine.ledger,
+                worker_state=worker_state,
+                command_execution=command_execution,
+                pending_actions=pending_actions,
+                execution_lifts=execution_lifts,
+            )
+        except Exception:
+            self._staged_pending_actions.clear()
+            self._staged_execution_lifts.clear()
+            self._persistence_uncertain = True
+            self._engine.connection_known = False
+            self._engine.unresolved_reconciliation = True
+            if self._engine.account_state not in (
+                AccountState.HALTED,
+                AccountState.RECOVERY_REQUIRED,
+            ):
+                self._engine._transition_account(
+                    AccountState.RECOVERY_REQUIRED,
+                    reason="PERSISTENCE_COMMIT_FAILED",
+                )
+            raise
+        self._staged_pending_actions.clear()
+        self._staged_execution_lifts.clear()
+
+    @property
+    def persistence_uncertain(self) -> bool:
+        return self._persistence_uncertain
 
     # ------------------------------------------------------------------
     # Public Runtime Operations & Restart Recovery
@@ -556,7 +590,9 @@ class ExecutionWorker:
             prev_marks = dict(self._engine.last_marks)
             self._engine = self._build_engine()
             self._engine.last_marks.update(prev_marks)
-            return self._bootstrap_or_recover()
+            res = self._bootstrap_or_recover()
+            self._persistence_uncertain = False
+            return res
 
     def execute_command(
         self,
@@ -572,6 +608,15 @@ class ExecutionWorker:
             if existing is not None:
                 return {**existing["result"], "idempotent_replay": True}
 
+            if self._persistence_uncertain and command_type != "TRIGGER_RECONCILE":
+                return {
+                    "accepted": False,
+                    "status": "REJECTED",
+                    "reason": "PERSISTENCE_RECOVERY_REQUIRED",
+                    "trade_mode": self.config.trade_mode,
+                    "account_state": self._engine.account_state.value,
+                }
+
             now_ms = self.now()
             if self.config.trade_mode != TradeMode.SIMULATION.value:
                 result = {
@@ -581,13 +626,15 @@ class ExecutionWorker:
                     "trade_mode": self.config.trade_mode,
                     "account_state": self._engine.account_state.value,
                 }
-                self.store.record_command_execution(
-                    idempotency_key=idempotency_key,
-                    command_id=command_id,
-                    command_type=command_type,
-                    status="REJECTED",
-                    processed_ms=now_ms,
-                    result=result,
+                self._persist_snapshot(
+                    command_execution={
+                        "idempotency_key": idempotency_key,
+                        "command_id": command_id,
+                        "command_type": command_type,
+                        "status": "REJECTED",
+                        "processed_ms": now_ms,
+                        "result": result,
+                    }
                 )
                 return result
 
@@ -599,13 +646,15 @@ class ExecutionWorker:
                     "trade_mode": self.config.trade_mode,
                     "account_state": self._engine.account_state.value,
                 }
-                self.store.record_command_execution(
-                    idempotency_key=idempotency_key,
-                    command_id=command_id,
-                    command_type=command_type,
-                    status="REJECTED",
-                    processed_ms=now_ms,
-                    result=result,
+                self._persist_snapshot(
+                    command_execution={
+                        "idempotency_key": idempotency_key,
+                        "command_id": command_id,
+                        "command_type": command_type,
+                        "status": "REJECTED",
+                        "processed_ms": now_ms,
+                        "result": result,
+                    }
                 )
                 return result
 
@@ -630,31 +679,70 @@ class ExecutionWorker:
                 result = handler(command_id=command_id, payload=payload, now_ms=now_ms)
 
             status_str = "PROCESSED" if result.get("accepted") else "REJECTED"
-            self.store.record_command_execution(
-                idempotency_key=idempotency_key,
-                command_id=command_id,
-                command_type=command_type,
-                status=status_str,
-                processed_ms=now_ms,
-                result=result,
+            # P0-S2-03: Commit ledger delta, staged side-tables, worker_state, and command receipt
+            # in ONE atomic SQLite transaction. Any failure rolls back all writes and marks the
+            # worker persistence-uncertain (fail-closed) until recovery completes.
+            self._persist_snapshot(
+                command_execution={
+                    "idempotency_key": idempotency_key,
+                    "command_id": command_id,
+                    "command_type": command_type,
+                    "status": status_str,
+                    "processed_ms": now_ms,
+                    "result": result,
+                }
             )
-            self._persist_snapshot()
+            if command_type == "TRIGGER_RECONCILE":
+                self._persistence_uncertain = False
             return result
 
-    def poll_terminal_commands(self, terminal_store: TerminalStore) -> list[dict[str, Any]]:
-        """Poll pending commands from terminal_app.sqlite (read-only) and process each once."""
-        pending = terminal_store.list_commands(status="PENDING", limit=50)
+    def poll_terminal_commands(
+        self,
+        terminal_store: TerminalStore,
+        *,
+        max_commands: int = 50,
+        page_size: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Page pending commands in oldest-first FIFO order, capping work on unprocessed items only."""
+        if type(max_commands) is not int or max_commands < 1:
+            raise ValueError("INVALID_MAX_COMMANDS")
+        if type(page_size) is not int or not 1 <= page_size <= 500:
+            raise ValueError("INVALID_PAGE_SIZE")
+        if self._persistence_uncertain:
+            return []
+
         results: list[dict[str, Any]] = []
-        for cmd in reversed(pending):
-            if self.store.get_command_execution(cmd["idempotency_key"]) is not None:
-                continue
-            res = self.execute_command(
-                command_id=cmd["command_id"],
-                idempotency_key=cmd["idempotency_key"],
-                command_type=cmd["command_type"],
-                payload=cmd["payload"],
+        after_submitted_ms: int | None = None
+        after_rowid: int | None = None
+
+        while len(results) < max_commands:
+            page = terminal_store.list_commands_fifo_page(
+                status="PENDING",
+                after_submitted_ms=after_submitted_ms,
+                after_rowid=after_rowid,
+                limit=page_size,
             )
-            results.append(res)
+            if not page:
+                break
+            after_submitted_ms = page[-1]["submitted_ms"]
+            after_rowid = page[-1]["rowid"]
+            executed = self.store.get_executed_idempotency_keys(
+                [cmd["idempotency_key"] for cmd in page]
+            )
+            for cmd in page:
+                if cmd["idempotency_key"] in executed:
+                    continue
+                res = self.execute_command(
+                    command_id=cmd["command_id"],
+                    idempotency_key=cmd["idempotency_key"],
+                    command_type=cmd["command_type"],
+                    payload=cmd["payload"],
+                )
+                results.append(res)
+                if len(results) >= max_commands:
+                    break
+            if len(page) < page_size:
+                break
         return results
 
     # ------------------------------------------------------------------
@@ -928,12 +1016,14 @@ class ExecutionWorker:
                         funding_usdt=ZERO,
                     ),
                 )
-                self.store.record_execution_lift(
-                    lift,
-                    symbol=symbol,
-                    notional_usdt=notional,
-                    recorded_ms=now_ms,
-                    episode_id=payload.get("episode_id"),
+                self._staged_execution_lifts.append(
+                    {
+                        "lift": lift,
+                        "symbol": symbol,
+                        "notional_usdt": notional,
+                        "recorded_ms": now_ms,
+                        "episode_id": payload.get("episode_id"),
+                    }
                 )
                 lift_summary = lift.as_dict()
                 filled_info = {
@@ -1137,17 +1227,19 @@ class ExecutionWorker:
         symbol = payload.get("symbol") or "BTCUSDT"
         direction = "LONG" if payload.get("side") != "SELL" else "SHORT"
         snooze_until = payload.get("snooze_until_ms") or (now_ms + 900_000)
-        self.store.upsert_pending_action(
-            action_id=str(payload.get("intent_id") or ep),
-            episode_id=str(ep),
-            revision=int(payload.get("revision") or 1),
-            symbol=str(symbol),
-            direction=direction,
-            status="SNOOZED",
-            expires_ms=int(snooze_until),
-            snooze_until_ms=int(snooze_until),
-            now_ms=now_ms,
-            detail={"reason": payload.get("reason", "")},
+        self._staged_pending_actions.append(
+            {
+                "action_id": str(payload.get("intent_id") or ep),
+                "episode_id": str(ep),
+                "revision": int(payload.get("revision") or 1),
+                "symbol": str(symbol),
+                "direction": direction,
+                "status": "SNOOZED",
+                "expires_ms": int(snooze_until),
+                "snooze_until_ms": int(snooze_until),
+                "now_ms": now_ms,
+                "detail": {"reason": payload.get("reason", "")},
+            }
         )
         return {
             "accepted": True,
@@ -1423,9 +1515,16 @@ class ExecutionWorker:
     ) -> dict[str, Any]:
         del command_id, payload
         now_ns = now_ms * NS_PER_MS
-        observed = self._build_observed_snapshot(now_ns)
-        recon = self._engine.run_restart_recovery(observed)
-        moved = self._handle_overdue_pending_actions()
+        if self._persistence_uncertain:
+            prev_marks = dict(self._engine.last_marks)
+            self._engine = self._build_engine()
+            self._engine.last_marks.update(prev_marks)
+            recon = self._bootstrap_or_recover()
+            moved: list[dict[str, Any]] = []
+        else:
+            observed = self._build_observed_snapshot(now_ns)
+            recon = self._engine.run_restart_recovery(observed)
+            moved = self._handle_overdue_pending_actions()
         if not recon.zero_diff:
             self._emit_push(
                 severity=Severity.CRITICAL,

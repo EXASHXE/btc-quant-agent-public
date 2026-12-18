@@ -1,6 +1,7 @@
 """Loopback-only personal QUANT API: REST/SSE, pure trade preview, SIMULATION commands, push receipts, AI & attribution."""
 
 import argparse
+import sqlite3
 import time
 from pathlib import Path
 
@@ -287,12 +288,46 @@ def create_app(
 
         worker: ExecutionWorker | None = app.state.execution_worker
         if worker is not None:
-            exec_res = worker.execute_command(
-                command_id=cmd_record["command_id"],
-                idempotency_key=cmd_record["idempotency_key"],
-                command_type=cmd_record["command_type"],
-                payload=body_dict,
-            )
+            try:
+                exec_res = worker.execute_command(
+                    command_id=cmd_record["command_id"],
+                    idempotency_key=cmd_record["idempotency_key"],
+                    command_type=cmd_record["command_type"],
+                    payload=body_dict,
+                )
+            except (OSError, sqlite3.Error):
+                return JSONResponse(
+                    envelope(
+                        ["terminal_app", "trade_execution"],
+                        now_ms,
+                        status="UNAVAILABLE",
+                        accepted=False,
+                        reason="PERSISTENCE_COMMIT_FAILED",
+                        command_id=cmd_record["command_id"],
+                        idempotency_key=cmd_record["idempotency_key"],
+                        command_type=cmd_record["command_type"],
+                        command_status="PENDING",
+                        trade_mode=config.trade_mode,
+                    ),
+                    status_code=503,
+                )
+            if exec_res.get("reason") == "PERSISTENCE_RECOVERY_REQUIRED":
+                return JSONResponse(
+                    envelope(
+                        ["terminal_app", "trade_execution"],
+                        now_ms,
+                        status="UNAVAILABLE",
+                        accepted=False,
+                        reason="PERSISTENCE_RECOVERY_REQUIRED",
+                        command_id=cmd_record["command_id"],
+                        idempotency_key=cmd_record["idempotency_key"],
+                        command_type=cmd_record["command_type"],
+                        command_status="PENDING",
+                        result=exec_res,
+                        trade_mode=config.trade_mode,
+                    ),
+                    status_code=503,
+                )
             final_status = "PROCESSED" if exec_res.get("accepted") else "REJECTED"
             app.state.store.update_command_status(
                 cmd_record["idempotency_key"], status=final_status, result=exec_res

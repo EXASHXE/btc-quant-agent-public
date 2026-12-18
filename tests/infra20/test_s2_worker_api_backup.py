@@ -594,3 +594,194 @@ def test_p1_s2_02_out_of_process_worker_poll_idempotency_and_api_replay(tmp_path
     assert body["command_status"] == "PROCESSED"
     assert body["result"]["status"] == "FILLED"
 
+
+def test_p0_s2_03_atomic_command_commit_both_directions_and_api_replay(tmp_path):
+    """P0-S2-03: Interrupted commit rolls back receipt + ledger + state atomically for ARM & DISARM and API replay."""
+    import hashlib
+    from unittest.mock import patch
+
+    from quant_api.terminal_store import TerminalStore
+
+    def _enqueue(store: TerminalStore, key: str, command_type: str, ts: int) -> None:
+        body = {"command_type": command_type, "confirm": True, "idempotency_key": key}
+        digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        created, _ = store.enqueue_command(
+            idempotency_key=key,
+            command_type=command_type,
+            schema_version="INFRA20_CMD_V1",
+            payload_sha256=digest,
+            payload=body,
+            submitted_by="test",
+            submitted_ms=ts,
+        )
+        assert created
+
+    # Test both directions (ARM_KILL_SWITCH and DISARM_KILL_SWITCH) across two commit boundaries
+    # (sync_ledger failure and record_command_execution failure).
+    for direction, expected_state, expected_status in (
+        ("ARM_KILL_SWITCH", "HALTED", "KILL_SWITCH_ARMED"),
+        ("DISARM_KILL_SWITCH", "READY", "KILL_SWITCH_DISARMED"),
+    ):
+        for fail_method in ("sync_ledger", "record_command_execution"):
+            case_dir = tmp_path / f"{direction}_{fail_method}"
+            cfg = Config(case_dir, trade_mode="SIMULATION")
+            clock = [NOW]
+            term = TerminalStore(cfg.terminal_db)
+
+            def _restart(c=cfg, clk=clock):
+                clk[0] += 1_000
+                return ExecutionWorker(c, now=lambda: clk[0])
+
+            worker = _restart()
+            if direction == "DISARM_KILL_SWITCH":
+                _enqueue(term, "setup-arm", "ARM_KILL_SWITCH", NOW + 1)
+                assert worker.poll_terminal_commands(term)[0]["accepted"] is True
+                assert worker.engine.account_state is AccountState.HALTED
+
+            target_key = f"target-{direction}-{fail_method}"
+            _enqueue(term, target_key, direction, NOW + 2)
+            with (
+                patch.object(
+                    worker.store,
+                    fail_method,
+                    side_effect=OSError(f"synthetic {fail_method} failure"),
+                ),
+                pytest.raises(OSError),
+            ):
+                worker.poll_terminal_commands(term)
+
+            # In-memory worker MUST fail closed and refuse new risk/commands before recovery.
+            assert worker.persistence_uncertain is True
+            assert worker.poll_terminal_commands(term) == []
+            blocked = worker.execute_command(
+                command_id="blocked-after-fail",
+                idempotency_key="blocked-after-fail",
+                command_type="CONFIRM",
+                payload={"confirm": True},
+            )
+            assert blocked["accepted"] is False
+            assert blocked["reason"] == "PERSISTENCE_RECOVERY_REQUIRED"
+
+            # Neither receipt nor ledger mutation leaked to disk.
+            reader = ExecutionReader(cfg.execution_db)
+            assert reader.get_command_execution(target_key) is None
+
+            # Restart recovers prior durable state, then repoll executes the command cleanly once.
+            worker = _restart()
+            assert worker.engine.account_state.value == (
+                "READY" if direction == "ARM_KILL_SWITCH" else "HALTED"
+            )
+            repoll = worker.poll_terminal_commands(term)
+            assert len(repoll) == 1
+            assert repoll[0]["accepted"] is True
+            assert repoll[0]["status"] == expected_status
+            assert worker.engine.account_state.value == expected_state
+
+            # Persisted receipt matches recovered durable state after another restart.
+            rec = reader.get_command_execution(target_key)
+            assert rec is not None and rec["status"] == "PROCESSED"
+            assert rec["result"]["status"] == expected_status
+            worker_after = _restart()
+            assert worker_after.engine.account_state.value == expected_state
+            assert worker_after.poll_terminal_commands(term) == []
+
+    # In-process API failure returns 503 without false PROCESSED; after recovery + repoll, API replay syncs true result.
+    api_dir = tmp_path / "api_atomic"
+    api_cfg = Config(api_dir, trade_mode="SIMULATION")
+    api_clock = [NOW]
+    api_worker = ExecutionWorker(api_cfg, now=lambda: api_clock[0])
+    app = create_app(api_cfg, now=lambda: api_clock[0], execution_worker=api_worker)
+    client = TestClient(app)
+
+    arm_payload = {
+        "idempotency_key": "api-atomic-arm",
+        "command_type": "ARM_KILL_SWITCH",
+        "confirm": True,
+        "reason": "ATOMIC_API_TEST",
+    }
+    with patch.object(api_worker.store, "sync_ledger", side_effect=OSError("disk interrupted")):
+        res_fail = client.post("/v1/commands", json=arm_payload)
+    assert res_fail.status_code == 503
+    assert res_fail.json()["reason"] == "PERSISTENCE_COMMIT_FAILED"
+    assert res_fail.json()["command_status"] == "PENDING"
+    assert ExecutionReader(api_cfg.execution_db).get_command_execution("api-atomic-arm") is None
+
+    # Replay BEFORE worker recovery MUST NOT fabricate PROCESSED.
+    pre_rec_replay = client.post("/v1/commands", json=arm_payload)
+    assert pre_rec_replay.status_code == 200
+    assert pre_rec_replay.json()["command_status"] == "PENDING"
+    assert pre_rec_replay.json()["result"] is None
+
+    # Recover worker, poll pending command, then API replay syncs true PROCESSED/HALTED state.
+    api_clock[0] += 1_000
+    api_worker.recover_on_restart()
+    assert api_worker.persistence_uncertain is False
+    polled = api_worker.poll_terminal_commands(app.state.store)
+    assert len(polled) == 1 and polled[0]["status"] == "KILL_SWITCH_ARMED"
+    post_rec_replay = client.post("/v1/commands", json=arm_payload)
+    assert post_rec_replay.status_code == 200
+    assert post_rec_replay.json()["idempotent_replay"] is True
+    assert post_rec_replay.json()["command_status"] == "PROCESSED"
+    assert post_rec_replay.json()["result"]["status"] == "KILL_SWITCH_ARMED"
+
+
+def test_p1_s2_04_fifo_paginated_backlog_equal_timestamps_and_restart_without_retries(tmp_path):
+    """P1-S2-04: Backlog >2 pages with equal timestamps drains deterministically in FIFO order across restart."""
+    import hashlib
+
+    from quant_api.terminal_store import TerminalStore
+
+    cfg = Config(tmp_path / "backlog", trade_mode="SIMULATION")
+    clock = [NOW]
+    term = TerminalStore(cfg.terminal_db)
+
+    def _enqueue(key: str, command_type: str, ts: int) -> None:
+        body = {"command_type": command_type, "confirm": True, "idempotency_key": key}
+        digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        created, _ = term.enqueue_command(
+            idempotency_key=key,
+            command_type=command_type,
+            schema_version="INFRA20_CMD_V1",
+            payload_sha256=digest,
+            payload=body,
+            submitted_by="test",
+            submitted_ms=ts,
+        )
+        assert created
+
+    # 125 commands (> 2 pages of 50), with equal timestamps inside batches and ARM first + DISARM last.
+    _enqueue("fifo-000-arm", "ARM_KILL_SWITCH", NOW)
+    for i in range(1, 124):
+        # Intentionally share equal timestamps across groups of 25 commands to verify (submitted_ms, rowid) tie-breaking.
+        _enqueue(f"fifo-{i:03d}-snooze", "SNOOZE", NOW + (i // 25))
+    _enqueue("fifo-124-disarm", "DISARM_KILL_SWITCH", NOW + 4)
+
+    worker = ExecutionWorker(cfg, now=lambda: clock[0])
+
+    # Page 1: oldest 50 executed (ARM_KILL_SWITCH executed FIRST -> account HALTED)
+    p1 = worker.poll_terminal_commands(term, max_commands=50, page_size=50)
+    assert len(p1) == 50
+    assert p1[0]["status"] == "KILL_SWITCH_ARMED"
+    assert worker.store.get_command_execution("fifo-000-arm") is not None
+    assert worker.engine.account_state is AccountState.HALTED
+
+    # Page 2: next 50 unprocessed commands executed cleanly
+    clock[0] += 1_000
+    p2 = worker.poll_terminal_commands(term, max_commands=50, page_size=50)
+    assert len(p2) == 50
+    assert worker.engine.account_state is AccountState.HALTED
+
+    # Restart worker WITHOUT any client resubmissions -> drains final 25 (ending with DISARM -> READY)
+    clock[0] += 1_000
+    worker2 = ExecutionWorker(cfg, now=lambda: clock[0])
+    assert worker2.engine.account_state is AccountState.HALTED
+    p3 = worker2.poll_terminal_commands(term, max_commands=50, page_size=50)
+    assert len(p3) == 25
+    assert p3[-1]["status"] == "KILL_SWITCH_DISARMED"
+    assert worker2.engine.account_state is AccountState.READY
+
+    # Subsequent poll does zero duplicate work; terminal_app.sqlite single-writer ownership untouched (still 125 PENDING).
+    p4 = worker2.poll_terminal_commands(term, max_commands=50, page_size=50)
+    assert p4 == []
+    assert len(term.list_commands(status="PENDING", limit=500)) == 125
+    assert worker2.store.get_command_execution("fifo-124-disarm") is not None
