@@ -7,6 +7,28 @@ export interface NativePushDelivery {
   episode_id?: string | null;
 }
 
+const KEY_RE = /\bkey=([A-Za-z0-9_.:-]{1,128})\b/;
+const REV_RE = /\brev=([1-9][0-9]{0,9})\b/;
+const EP_RE = /\bepisode=([A-Za-z0-9_.:-]{1,128})\b/;
+
+/** Parse opaque `key=<dedupe_key> rev=<revision>` metadata from an ntfy / UnifiedPush body. */
+export function parseQuantPushMessage(
+  message: string
+): { dedupe_key: string; revision: number; episode_id: string | null } | null {
+  if (!message) return null;
+  const keyMatch = KEY_RE.exec(message);
+  const revMatch = REV_RE.exec(message);
+  if (!keyMatch || !revMatch) return null;
+  const rev = Number(revMatch[1]);
+  if (!Number.isSafeInteger(rev) || rev < 1) return null;
+  const epMatch = EP_RE.exec(message);
+  return {
+    dedupe_key: keyMatch[1],
+    revision: rev,
+    episode_id: epMatch ? episodeId(epMatch[1]) : null,
+  };
+}
+
 export interface PushClient {
   episodeFromUrl(url: string): string | null;
   permissionStatus(): string;
@@ -74,12 +96,20 @@ export class CapacitorPushClient extends WebPushClient {
     }
     const handleEvent = (ev: Record<string, unknown>) => {
       const data = (ev.data && typeof ev.data === 'object' ? ev.data : ev) as Record<string, unknown>;
-      const dkey = typeof data.dedupe_key === 'string' ? data.dedupe_key : '';
-      const rev = typeof data.revision === 'number' ? data.revision : Number(data.revision);
+      let dkey = typeof data.dedupe_key === 'string' ? data.dedupe_key : '';
+      let rev = typeof data.revision === 'number' ? data.revision : Number(data.revision);
+      if ((!dkey || !Number.isSafeInteger(rev) || rev < 1) && typeof data.message === 'string') {
+        const parsed = parseQuantPushMessage(data.message);
+        if (parsed) {
+          dkey = parsed.dedupe_key;
+          rev = parsed.revision;
+        }
+      }
+      const rawId = typeof data.id === 'string' && data.id ? `up-${data.id}` : '';
       const evId =
         typeof data.evidence_id === 'string' && data.evidence_id
           ? data.evidence_id
-          : `android-rcpt-${Date.now()}`;
+          : rawId || `android-rcpt-${Date.now()}`;
       if (dkey && Number.isSafeInteger(rev) && rev >= 1) {
         handler({
           dedupe_key: dkey,

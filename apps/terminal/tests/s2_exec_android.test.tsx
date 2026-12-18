@@ -8,8 +8,13 @@ import { ApiClient } from '../src/platform/apiClient';
 import { CapacitorLifecycle } from '../src/platform/appLifecycle';
 import { verifyExplicitConfirmation } from '../src/platform/confirmAction';
 import { FixtureClient } from '../src/platform/fixture';
-import { CapacitorPushClient } from '../src/platform/pushClient';
-import { CapacitorSecureStorage, MemorySecureStorage } from '../src/platform/secureStorage';
+import { CapacitorPushClient, parseQuantPushMessage } from '../src/platform/pushClient';
+import {
+  API_BASE_STORAGE_KEY,
+  CapacitorSecureStorage,
+  MemorySecureStorage,
+  TOKEN_STORAGE_KEY,
+} from '../src/platform/secureStorage';
 
 afterEach(() => {
   cleanup();
@@ -180,15 +185,29 @@ describe('INFRA-2 Capacitor Android configuration & native adapter bridges', () 
     const received: unknown[] = [];
     const offPush = nativePush.subscribeDeviceReceipts((r) => received.push(r));
     pushListener!({ dedupe_key: 'crit-android-1', revision: 1, evidence_id: 'up-ev-99' });
+    // Gap 1/2: also parses raw ntfy/UnifiedPush message containing key=... rev=...
+    pushListener!({
+      id: 'ntfy77',
+      message: 'CRITICAL KILL_SWITCH key=ks-native-2 rev=4',
+    });
     expect(received).toEqual([
       { dedupe_key: 'crit-android-1', revision: 1, state: 'DEVICE_RECEIPT', evidence_id: 'up-ev-99' },
+      { dedupe_key: 'ks-native-2', revision: 4, state: 'DEVICE_RECEIPT', evidence_id: 'up-ntfy77' },
     ]);
+    expect(
+      parseQuantPushMessage('OPPORTUNITY OPPORTUNITY key=opp-1 rev=2 episode=ep-42 symbol=BTCUSDT direction=LONG')
+    ).toEqual({ dedupe_key: 'opp-1', revision: 2, episode_id: 'ep-42' });
     offPush();
 
     const nativeStore = new CapacitorSecureStorage();
+    await nativeStore.setApiBaseUrl('https://quant.fixture.invalid');
     await nativeStore.setToken('android-owner-token');
+    expect(kv.get(API_BASE_STORAGE_KEY)).toBe('https://quant.fixture.invalid');
+    expect(kv.get(TOKEN_STORAGE_KEY)).toBe('android-owner-token');
+    expect(await nativeStore.getApiBaseUrl()).toBe('https://quant.fixture.invalid');
     expect(await nativeStore.getToken()).toBe('android-owner-token');
     await nativeStore.clear();
+    expect(await nativeStore.getApiBaseUrl()).toBeNull();
     expect(await nativeStore.getToken()).toBeNull();
 
     const resumed = vi.fn();

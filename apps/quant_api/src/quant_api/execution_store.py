@@ -498,17 +498,34 @@ class ExecutionStore:
         command_execution: dict[str, Any] | None = None,
         pending_actions: Sequence[dict[str, Any]] = (),
         execution_lifts: Sequence[dict[str, Any]] = (),
-    ) -> None:
-        """Commit ledger delta, staged side-tables, worker_state, and command receipt in ONE SQLite tx."""
+        transition_overdue_before_ms: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Commit ledger delta, staged side-tables, overdue transitions, worker_state, and command receipt in ONE SQLite tx."""
         with self.write() as db:
             self.sync_ledger(ledger, db=db)
             for action in pending_actions:
                 self.upsert_pending_action(**action, db=db)
             for lift_rec in execution_lifts:
                 self.record_execution_lift(**lift_rec, db=db)
+            moved_overdue = (
+                self.transition_overdue_pending_actions(transition_overdue_before_ms, db=db)
+                if transition_overdue_before_ms is not None
+                else []
+            )
             self.save_worker_state(worker_state, db=db)
             if command_execution is not None:
-                self.record_command_execution(**command_execution, db=db)
+                cmd_exec = dict(command_execution)
+                if (
+                    transition_overdue_before_ms is not None
+                    and isinstance(cmd_exec.get("result"), dict)
+                    and "overdue_moved_to_manual_review" in cmd_exec["result"]
+                ):
+                    cmd_exec["result"] = {
+                        **cmd_exec["result"],
+                        "overdue_moved_to_manual_review": len(moved_overdue),
+                    }
+                self.record_command_execution(**cmd_exec, db=db)
+        return moved_overdue
 
     def upsert_pending_action(
         self,
@@ -552,18 +569,20 @@ class ExecutionStore:
                 ),
             )
 
-    def transition_overdue_pending_actions(self, now_ms: int) -> list[dict[str, Any]]:
+    def transition_overdue_pending_actions(
+        self, now_ms: int, *, db: sqlite3.Connection | None = None
+    ) -> list[dict[str, Any]]:
         """Move overdue PENDING_USER_ACTION rows to MANUAL_REVIEW upon restart/reconcile."""
         moved: list[dict[str, Any]] = []
-        with self.write() as db:
-            rows = db.execute(
+        with self._tx(db) as conn:
+            rows = conn.execute(
                 """SELECT action_id, episode_id, revision, symbol, direction, expires_ms
                    FROM pending_user_actions
                    WHERE status='PENDING_USER_ACTION' AND expires_ms <= ?""",
                 (now_ms,),
             ).fetchall()
             for r in rows:
-                db.execute(
+                conn.execute(
                     """UPDATE pending_user_actions
                        SET status='MANUAL_REVIEW', updated_ms=?
                        WHERE action_id=?""",

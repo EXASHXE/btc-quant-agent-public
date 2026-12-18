@@ -892,3 +892,122 @@ def test_p0_s2_03_r3_quarantined_engine_blocks_intervening_writes_and_recovers_c
 
             final_worker = _boot()
             assert final_worker.engine.account_state.value == expected_post
+
+
+def test_p2_recovery_overdue_count_consistent_across_first_call_and_same_key_replay(tmp_path):
+    """Astra R3 P2 advisory: in-process TRIGGER_RECONCILE records overdue count atomically so first call and replay match."""
+    clock = [NOW]
+    cfg = Config(tmp_path, trade_mode="SIMULATION")
+    worker = ExecutionWorker(cfg, now=lambda: clock[0])
+
+    def _cmd(kind: str):
+        clock[0] += 1_000
+        return worker.execute_command(
+            command_id=kind,
+            idempotency_key=kind,
+            command_type=kind,
+            payload={"confirm": True},
+        )
+
+    assert _cmd("ARM_KILL_SWITCH")["accepted"] is True
+    worker.register_pending_opportunity(
+        action_id="overdue-1",
+        episode_id="ep-overdue",
+        revision=1,
+        symbol="BTCUSDT",
+        direction="LONG",
+        expires_ms=clock[0] + 500,
+    )
+
+    with worker.store.write() as db:
+        db.execute(
+            "CREATE TRIGGER abort_receipt BEFORE INSERT ON command_executions "
+            "BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END"
+        )
+    for k in ("DISARM_KILL_SWITCH", "TRIGGER_RECONCILE"):
+        with pytest.raises(sqlite3.IntegrityError, match="receipt unavailable"):
+            _cmd(k)
+        assert worker.persistence_uncertain is True
+    with worker.store.write() as db:
+        db.execute("DROP TRIGGER abort_receipt")
+
+    first = _cmd("TRIGGER_RECONCILE")
+    replay = _cmd("TRIGGER_RECONCILE")
+    assert worker.persistence_uncertain is False
+    assert first["final_account_state"] == "HALTED"
+    assert first["overdue_moved_to_manual_review"] == 1
+    assert replay["idempotent_replay"] is True
+    assert replay["overdue_moved_to_manual_review"] == 1
+    with worker.store.read() as db:
+        status = db.execute(
+            "SELECT status FROM pending_user_actions WHERE action_id='overdue-1'"
+        ).fetchone()[0]
+    assert status == "MANUAL_REVIEW"
+
+
+def test_gap1_ntfy_payload_key_rev_and_gap3_cli_ntfy_wiring(tmp_path):
+    """Gap 1 & Gap 3: ntfy message includes key/rev for Android DEVICE_RECEIPT and CLI wires private ntfy via env token."""
+    from quant_api.app import build_cli_parser
+    from quant_api.execution_worker import build_worker_cli_parser
+    from quant_api.push.notifier import Notification, OfflineNoopPushAdapter
+    from quant_api.push.ntfy import ntfy_config_kwargs_from_args, resolve_cli_push_adapter
+
+    # Gap 1: Notification.body() & NtfyPushAdapter payload carry opaque key=<dedupe_key> rev=<revision>
+    crit = Notification(Severity.CRITICAL, "ks_42", 2, NOW + 60_000, "KILL_SWITCH")
+    assert "key=ks_42" in crit.body() and "rev=2" in crit.body()
+    sent: list[dict] = []
+    adapter = _mock_ntfy_adapter(sent)
+    ack = adapter.send(crit)
+    assert ack == "ack-1"
+    assert len(sent) == 1
+    assert "key=ks_42" in sent[0]["message"] and "rev=2" in sent[0]["message"]
+
+    # Gap 3: API & worker CLI parsers default to OfflineNoopPushAdapter when --ntfy-base-url omitted
+    api_default_args = build_cli_parser().parse_args(["--state-root", str(tmp_path)])
+    worker_default_args = build_worker_cli_parser().parse_args(["--state-root", str(tmp_path)])
+    assert ntfy_config_kwargs_from_args(api_default_args) == {}
+    assert ntfy_config_kwargs_from_args(worker_default_args) == {}
+    cfg_default = Config(tmp_path)
+    assert isinstance(resolve_cli_push_adapter(cfg_default, environ={}), OfflineNoopPushAdapter)
+
+    # Gap 3: Explicit --ntfy-base-url + --ntfy-token-env wires NtfyPushAdapter (fails closed if env missing)
+    api_args = build_cli_parser().parse_args(
+        [
+            "--state-root",
+            str(tmp_path),
+            "--ntfy-base-url",
+            "https://ntfy.private.invalid",
+            "--ntfy-token-env",
+            "MY_NTFY_TOK",
+            "--ntfy-topic-critical",
+            "q-crit",
+            "--ntfy-topic-opportunity",
+            "q-opp",
+            "--ntfy-topic-info",
+            "q-info",
+        ]
+    )
+    ntfy_cfg = Config(tmp_path, **ntfy_config_kwargs_from_args(api_args))
+    with pytest.raises(ValueError, match="NTFY_TOKEN_ENV_MISSING:MY_NTFY_TOK"):
+        resolve_cli_push_adapter(ntfy_cfg, token_env=api_args.ntfy_token_env, environ={})
+
+    cli_sent: list[dict] = []
+    mock_transport = httpx.MockTransport(
+        lambda req: (
+            cli_sent.append(json.loads(req.content))
+            or httpx.Response(
+                200,
+                json={"event": "message", "topic": json.loads(req.content)["topic"], "id": "cli-ack-1"},
+            )
+        )
+    )
+    resolved = resolve_cli_push_adapter(
+        ntfy_cfg,
+        token_env=api_args.ntfy_token_env,
+        environ={"MY_NTFY_TOK": "env-secret-token"},
+        transport=mock_transport,
+    )
+    assert isinstance(resolved, NtfyPushAdapter)
+    assert resolved.send(crit) == "cli-ack-1"
+    assert cli_sent[0]["topic"] == "q-crit"
+    assert "key=ks_42 rev=2" in cli_sent[0]["message"]

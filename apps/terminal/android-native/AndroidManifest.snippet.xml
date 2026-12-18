@@ -1,0 +1,32 @@
+<!-- Merge into android/app/src/main/AndroidManifest.xml after `npx cap add android` -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+  <application>
+    <!-- Add inside <activity android:name=".MainActivity"> for ntfy click deep-links -->
+    <!--
+    <intent-filter>
+      <action android:name="android.intent.action.VIEW" />
+      <category android:name="android.intent.category.DEFAULT" />
+      <category android:name="android.intent.category.BROWSABLE" />
+      <data android:scheme="quant" android:host="opportunity" />
+    </intent-filter>
+    -->
+
+    <!-- Self-hosted ntfy / UnifiedPush distributor receiver (zero Firebase/GMS) -->
+    <receiver
+      android:name=".QuantUnifiedPushReceiver"
+      android:enabled="true"
+      android:exported="true">
+      <intent-filter>
+        <action android:name="org.unifiedpush.android.connector.MESSAGE" />
+        <action android:name="org.unifiedpush.android.connector.UNREGISTERED" />
+        <action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT" />
+        <action android:name="org.unifiedpush.android.connector.REGISTRATION_FAILED" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

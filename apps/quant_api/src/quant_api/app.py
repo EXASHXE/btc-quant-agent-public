@@ -21,8 +21,13 @@ from .config import FRAMES, ORIGINS, Config
 from .execution_store import ExecutionReader
 from .execution_worker import ExecutionWorker
 from .preview import trade_preview
-from .push.notifier import OfflineNoopPushAdapter, PushAdapter, PushNotifier, Severity
-from .push.ntfy import NtfyPushAdapter
+from .push.notifier import PushAdapter, PushNotifier
+from .push.ntfy import (
+    add_ntfy_cli_args,
+    build_push_adapter,
+    ntfy_config_kwargs_from_args,
+    resolve_cli_push_adapter,
+)
 from .readers import attribution, market, opportunities, ops, risk
 from .schemas import (
     HIGH_IMPACT_COMMANDS,
@@ -37,21 +42,6 @@ from .streams.sse import EventBuffer, events
 from .terminal_store import TerminalStore
 
 __all__ = ["build_push_adapter", "create_app", "main", "trade_preview"]
-
-
-def build_push_adapter(
-    config: Config,
-    *,
-    ntfy_token: str | None = None,
-    transport=None,
-) -> PushAdapter:
-    """Build explicit offline-safe push adapter from Config; default remains OfflineNoop."""
-    if not config.ntfy_base_url:
-        return OfflineNoopPushAdapter()
-    if not ntfy_token or transport is None:
-        raise ValueError("NTFY_EXPLICIT_TOKEN_AND_TRANSPORT_REQUIRED")
-    topics = {Severity(k): v for k, v in config.ntfy_topics}
-    return NtfyPushAdapter(config.ntfy_base_url, topics, ntfy_token, transport=transport)
 
 
 class ResponseHeadersMiddleware:
@@ -544,7 +534,7 @@ def create_app(
     return app
 
 
-def main():
+def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="QUANT loopback-only API")
     parser.add_argument("--state-root", type=Path, required=True)
     parser.add_argument("--host", default="127.0.0.1")
@@ -554,8 +544,15 @@ def main():
     parser.add_argument("--build-pin", default="UNKNOWN")
     parser.add_argument("--api-token", default=None)
     parser.add_argument("--trade-mode", default="DISABLED", choices=["DISABLED", "SIMULATION"])
-    args = parser.parse_args()
-    options = {"symbols": tuple(args.symbol)} if args.symbol else {}
+    add_ntfy_cli_args(parser)
+    return parser
+
+
+def main():
+    args = build_cli_parser().parse_args()
+    options: dict[str, object] = ntfy_config_kwargs_from_args(args)
+    if args.symbol:
+        options["symbols"] = tuple(args.symbol)
     config = Config(
         args.state_root,
         bind=args.host,
@@ -566,11 +563,12 @@ def main():
         trade_mode=args.trade_mode,
         **options,
     )
+    push_adapter = resolve_cli_push_adapter(config, token_env=args.ntfy_token_env)
     worker = ExecutionWorker(config) if config.trade_mode == "SIMULATION" else None
     import uvicorn
 
     uvicorn.run(
-        create_app(config, execution_worker=worker),
+        create_app(config, push_adapter=push_adapter, execution_worker=worker),
         host=config.bind,
         port=config.port,
         access_log=False,

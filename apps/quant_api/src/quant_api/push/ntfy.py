@@ -1,12 +1,15 @@
-"""Authenticated ntfy adapter (HTTPS or local loopback HTTP) with explicit injected transport."""
+"""Authenticated ntfy adapter (HTTPS or local loopback HTTP) with explicit injected or CLI transport."""
 
+import argparse
 import json
+import os
+from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 import httpx
 
-from ..config import LOOPBACK_HOSTS
-from .notifier import Notification, Severity, opaque
+from ..config import LOOPBACK_HOSTS, Config
+from .notifier import Notification, OfflineNoopPushAdapter, PushAdapter, Severity, opaque
 
 
 class NtfyPushAdapter:
@@ -64,3 +67,68 @@ class NtfyPushAdapter:
             return opaque(event["id"])
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             return None
+
+
+def add_ntfy_cli_args(parser: argparse.ArgumentParser) -> None:
+    """Register optional private ntfy CLI flags (default remains OfflineNoopPushAdapter)."""
+    parser.add_argument("--ntfy-base-url", default=None)
+    parser.add_argument("--ntfy-token-env", default="QUANT_NTFY_TOKEN")
+    parser.add_argument("--ntfy-topic-critical", default="quant-critical")
+    parser.add_argument("--ntfy-topic-opportunity", default="quant-opportunity")
+    parser.add_argument("--ntfy-topic-info", default="quant-info")
+
+
+def ntfy_config_kwargs_from_args(args: argparse.Namespace) -> dict[str, object]:
+    """Build Config kwargs from parsed CLI args without reading secrets."""
+    if not getattr(args, "ntfy_base_url", None):
+        return {}
+    return {
+        "ntfy_base_url": args.ntfy_base_url,
+        "ntfy_topics": (
+            ("CRITICAL", args.ntfy_topic_critical),
+            ("OPPORTUNITY", args.ntfy_topic_opportunity),
+            ("INFO", args.ntfy_topic_info),
+        ),
+    }
+
+
+def build_push_adapter(
+    config: Config,
+    *,
+    ntfy_token: str | None = None,
+    transport=None,
+    allow_default_transport: bool = False,
+) -> PushAdapter:
+    """Build explicit offline-safe push adapter from Config; default remains OfflineNoop."""
+    if not config.ntfy_base_url:
+        return OfflineNoopPushAdapter()
+    if not ntfy_token:
+        raise ValueError("NTFY_EXPLICIT_TOKEN_AND_TRANSPORT_REQUIRED")
+    if transport is None:
+        if not allow_default_transport:
+            raise ValueError("NTFY_EXPLICIT_TOKEN_AND_TRANSPORT_REQUIRED")
+        transport = httpx.HTTPTransport()
+    topics = {Severity(k): v for k, v in config.ntfy_topics}
+    return NtfyPushAdapter(config.ntfy_base_url, topics, ntfy_token, transport=transport)
+
+
+def resolve_cli_push_adapter(
+    config: Config,
+    *,
+    token_env: str = "QUANT_NTFY_TOKEN",
+    environ: Mapping[str, str] | None = None,
+    transport=None,
+) -> PushAdapter:
+    """Resolve runtime push adapter from Config + env var token (never via CLI argv secret)."""
+    if not config.ntfy_base_url:
+        return OfflineNoopPushAdapter()
+    env = os.environ if environ is None else environ
+    token = env.get(token_env)
+    if not token:
+        raise ValueError(f"NTFY_TOKEN_ENV_MISSING:{token_env}")
+    return build_push_adapter(
+        config,
+        ntfy_token=token,
+        transport=transport,
+        allow_default_transport=(transport is None),
+    )

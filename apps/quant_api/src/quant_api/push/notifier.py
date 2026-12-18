@@ -105,8 +105,9 @@ class Notification:
             raise ValueError("INCOMPLETE_OPPORTUNITY")
 
     def body(self):
-        # Structured finite-grammar push payload — never includes credentials, API keys, or host paths.
-        items = [self.severity, self.code]
+        # Structured finite-grammar push payload — includes opaque dedupe_key & revision for
+        # authentic Android DEVICE_RECEIPT correlation; never includes secrets, balances, or host paths.
+        items = [self.severity, self.code, f"key={self.dedupe_key}", f"rev={self.revision}"]
         if self.episode_id is not None:
             items.append(f"episode={self.episode_id}")
         if self.symbol is not None:

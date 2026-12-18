@@ -16,7 +16,12 @@ import { ApiClient, ApiError, validateBase, type DataClient } from './platform/a
 import { createAppLifecycle } from './platform/appLifecycle';
 import { FixtureClient } from './platform/fixture';
 import { createPushClient } from './platform/pushClient';
-import { createSecureStorage, MemorySecureStorage, type SecureStorage } from './platform/secureStorage';
+import {
+  createSecureStorage,
+  isNativeCapacitor,
+  MemorySecureStorage,
+  type SecureStorage,
+} from './platform/secureStorage';
 import { Icon, Status } from './components/Primitives';
 import { AiAttribution } from './features/ai/AiAttribution';
 import { Ops } from './features/ops/Ops';
@@ -459,6 +464,28 @@ export function App() {
   const [error, setError] = useState('');
   const count = useRef(0);
 
+  // On Capacitor native Android, restore persisted API_BASE_URL + token on launch/post-reboot.
+  useEffect(() => {
+    if (!isNativeCapacitor()) return;
+    let active = true;
+    const storage = createSecureStorage();
+    void (async () => {
+      try {
+        const savedBase = await storage.getApiBaseUrl();
+        if (!active || !savedBase) return;
+        const url = validateBase(savedBase);
+        const client = new ApiClient(url, storage);
+        setBase(url);
+        setSession({ client, storage, fixture: false, id: ++count.current });
+      } catch {
+        // Ignore corrupt saved URL and fall back cleanly to FIXTURE_MODE until user reconnects.
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const fixture = () => {
     void session.storage.clear();
     setToken('');
@@ -471,9 +498,12 @@ export function App() {
     try {
       const url = validateBase(base);
       const storage = createSecureStorage();
+      await storage.setApiBaseUrl(url);
       await storage.setToken(token);
       const client = new ApiClient(url, storage);
-      await session.storage.clear();
+      if (session.storage !== storage && !isNativeCapacitor()) {
+        await session.storage.clear();
+      }
       setSession({ client, storage, fixture: false, id: ++count.current });
       setToken('');
       setOpen(false);
@@ -485,7 +515,8 @@ export function App() {
 
   const disconnect = () => {
     void session.storage.clear();
-    const storage = new MemorySecureStorage();
+    const storage = createSecureStorage();
+    void storage.clear();
     const client: DataClient = {
       get: async () => unavailable('UNAVAILABLE', 'DISCONNECTED'),
       preview: async () => unavailable('UNAVAILABLE', 'DISCONNECTED'),

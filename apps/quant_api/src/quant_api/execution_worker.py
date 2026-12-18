@@ -61,6 +61,11 @@ from quant_transport.trade_routes import (
 from .config import Config
 from .execution_store import ExecutionStore
 from .push.notifier import Notification, PushNotifier, Severity
+from .push.ntfy import (
+    add_ntfy_cli_args,
+    ntfy_config_kwargs_from_args,
+    resolve_cli_push_adapter,
+)
 from .schemas import HIGH_IMPACT_COMMANDS, amount
 from .terminal_store import TerminalStore
 
@@ -356,12 +361,13 @@ class ExecutionWorker:
             )
         self._sync_kill_switch_and_daily_loss()
         if persist:
-            self._persist_snapshot(allow_recovery=allow_recovery)
-            self._handle_overdue_pending_actions()
+            self._persist_snapshot(
+                allow_recovery=allow_recovery,
+                transition_overdue_before_ms=self.now(),
+            )
         return res
 
-    def _handle_overdue_pending_actions(self) -> list[dict[str, Any]]:
-        moved = self.store.transition_overdue_pending_actions(self.now())
+    def _emit_manual_review_pushes(self, moved: list[dict[str, Any]]) -> None:
         for row in moved:
             self._emit_push(
                 severity=Severity.INFO,
@@ -371,6 +377,10 @@ class ExecutionWorker:
                 symbol=row["symbol"],
                 direction=row["direction"],
             )
+
+    def _handle_overdue_pending_actions(self) -> list[dict[str, Any]]:
+        moved = self.store.transition_overdue_pending_actions(self.now())
+        self._emit_manual_review_pushes(moved)
         return moved
 
     def _current_marks(self) -> dict[str, Decimal]:
@@ -482,7 +492,8 @@ class ExecutionWorker:
         *,
         command_execution: dict[str, Any] | None = None,
         allow_recovery: bool = False,
-    ) -> None:
+        transition_overdue_before_ms: int | None = None,
+    ) -> list[dict[str, Any]]:
         # Hard quarantine barrier: a failed/mutated engine can NEVER flush to SQLite again;
         # only a freshly rebuilt engine from committed SQLite data may persist on recovery.
         if self._engine is self._quarantined_engine:
@@ -496,12 +507,13 @@ class ExecutionWorker:
         pending_actions = list(self._staged_pending_actions)
         execution_lifts = list(self._staged_execution_lifts)
         try:
-            self.store.commit_atomic(
+            moved_overdue = self.store.commit_atomic(
                 ledger=self._engine.ledger,
                 worker_state=worker_state,
                 command_execution=command_execution,
                 pending_actions=pending_actions,
                 execution_lifts=execution_lifts,
+                transition_overdue_before_ms=transition_overdue_before_ms,
             )
         except Exception:
             self._staged_pending_actions.clear()
@@ -524,6 +536,9 @@ class ExecutionWorker:
         if allow_recovery:
             self._persistence_uncertain = False
             self._quarantined_engine = None
+        if moved_overdue:
+            self._emit_manual_review_pushes(moved_overdue)
+        return moved_overdue
 
     @property
     def persistence_uncertain(self) -> bool:
@@ -719,10 +734,10 @@ class ExecutionWorker:
                 result = handler(command_id=command_id, payload=payload, now_ms=now_ms)
 
             status_str = "PROCESSED" if result.get("accepted") else "REJECTED"
-            # P0-S2-03: Commit ledger delta, staged side-tables, worker_state, and command receipt
-            # in ONE atomic SQLite transaction. Any failure rolls back all writes and quarantines
-            # the mutated engine (fail-closed) until rebuilt from committed data via EXEC-08 recovery.
-            self._persist_snapshot(
+            # P0-S2-03 & P2: Commit ledger delta, staged side-tables, overdue MANUAL_REVIEW
+            # transitions (for TRIGGER_RECONCILE), worker_state, and command receipt in ONE atomic
+            # SQLite transaction so first response and same-key replay are strictly identical.
+            moved_overdue = self._persist_snapshot(
                 command_execution={
                     "idempotency_key": idempotency_key,
                     "command_id": command_id,
@@ -732,11 +747,10 @@ class ExecutionWorker:
                     "result": result,
                 },
                 allow_recovery=(was_quarantined and command_type == "TRIGGER_RECONCILE"),
+                transition_overdue_before_ms=(now_ms if command_type == "TRIGGER_RECONCILE" else None),
             )
-            if was_quarantined and command_type == "TRIGGER_RECONCILE":
-                moved = self._handle_overdue_pending_actions()
-                if moved:
-                    result["overdue_moved_to_manual_review"] = len(moved)
+            if command_type == "TRIGGER_RECONCILE":
+                result["overdue_moved_to_manual_review"] = len(moved_overdue)
             return result
 
     def poll_terminal_commands(
@@ -1563,11 +1577,9 @@ class ExecutionWorker:
             self._engine = self._build_engine()
             self._engine.last_marks.update(prev_marks)
             recon = self._bootstrap_or_recover(persist=False)
-            moved: list[dict[str, Any]] = []
         else:
             observed = self._build_observed_snapshot(now_ns)
             recon = self._engine.run_restart_recovery(observed)
-            moved = self._handle_overdue_pending_actions()
         if not recon.zero_diff:
             self._emit_push(
                 severity=Severity.CRITICAL,
@@ -1579,26 +1591,34 @@ class ExecutionWorker:
             "status": "RECONCILED",
             "zero_diff": recon.zero_diff,
             "final_account_state": recon.final_account_state.value,
-            "overdue_moved_to_manual_review": len(moved),
+            "overdue_moved_to_manual_review": 0,
             "reconcile_id": recon.reconciliation_event.reconcile_id,
         }
 
 
-def main() -> None:
+def build_worker_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="QUANT INFRA-2.0 Simulation Execution Worker")
     parser.add_argument("--state-root", type=Path, required=True)
     parser.add_argument("--trade-mode", default="DISABLED", choices=["DISABLED", "SIMULATION"])
     parser.add_argument("--poll-seconds", type=float, default=1.0)
     parser.add_argument("--once", action="store_true")
-    args = parser.parse_args()
+    add_ntfy_cli_args(parser)
+    return parser
 
+
+def main() -> None:
+    args = build_worker_cli_parser().parse_args()
+    ntfy_opts = ntfy_config_kwargs_from_args(args)
     config = Config(
         args.state_root,
         trade_mode=args.trade_mode,
         poll_seconds=args.poll_seconds,
+        **ntfy_opts,
     )
     term_store = TerminalStore(config.terminal_db)
-    worker = ExecutionWorker(config)
+    push_adapter = resolve_cli_push_adapter(config, token_env=args.ntfy_token_env)
+    notifier = PushNotifier(term_store, push_adapter, lambda: time.time_ns() // 1_000_000)
+    worker = ExecutionWorker(config, notifier=notifier)
     if args.once:
         worker.poll_terminal_commands(term_store)
         return
