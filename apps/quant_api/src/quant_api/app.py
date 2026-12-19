@@ -20,6 +20,7 @@ from .auth import AuthError, authenticate, authenticate_principal
 from .config import FRAMES, ORIGINS, Config
 from .execution_store import ExecutionReader
 from .execution_worker import ExecutionWorker
+from .pilot1 import PilotRuntime
 from .preview import trade_preview
 from .push.notifier import PushAdapter, PushNotifier
 from .push.ntfy import (
@@ -91,6 +92,7 @@ def create_app(
     )
     app.state.execution_reader = ExecutionReader(config.execution_db)
     app.state.execution_worker = execution_worker
+    app.state.pilot = PilotRuntime(config, execution_worker)
     if execution_worker is not None and execution_worker.notifier is None:
         execution_worker.notifier = app.state.notifier
     app.state.toolbox = ToolBox(config, app.state.store, app.state.now)

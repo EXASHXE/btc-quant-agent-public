@@ -11,6 +11,7 @@ from quant_core.shadow_v2 import (
 from quant_core.strategy_b2_adapter import B2_STRATEGY_SPEC
 from quant_transport.sqlite_util import sqlite_table_exists
 
+from ..pilot1 import paper_opportunities
 from ..schemas import amount, envelope
 from . import READ_ERRORS, source
 
@@ -301,6 +302,7 @@ def _read_shadow_v2_opportunities(config, now_ms, episode_id=None):
                 "strategy_id": data["strategy_id"],
                 "strategy_version": data["strategy_version"],
                 "spec_sha256": data["spec_sha256"],
+                "artifact_sha256": data["artifact_sha256"],
                 "observation_mode": SHADOW_OBSERVATION_MODE,
                 "direction": data["direction"],
                 "family": data["decision_kind"],
@@ -367,8 +369,12 @@ def opportunities(config, now_ms, episode_id=None, *, private=False):
         if episode_id is not None:
             item.update(_link(config, item["episode_id"], private))
 
+    try:
+        paper = paper_opportunities(config, now_ms, episode_id)
+    except READ_ERRORS:
+        paper = []
     merged = sorted(
-        [*b2_items, *shadow_items],
+        [*b2_items, *shadow_items, *paper],
         key=lambda i: (i["as_of_ms"], i["observation_mode"] == "ELIGIBLE", i["episode_id"]),
         reverse=True,
     )

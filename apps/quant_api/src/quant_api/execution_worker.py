@@ -12,6 +12,7 @@ import argparse
 import threading
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,9 @@ from quant_core.execution_kernel import (
     compute_execution_lift,
     parse_decimal,
 )
+from quant_core.pilot1 import CHALLENGER, COMBINED_CAP, LEVERAGE, PRIMARY, SLEEVE_CAP, SYNC
+from quant_core.pilot1_simulation import PilotSimulation
+from quant_core.shadow_v2 import ShadowIsolationError
 from quant_transport.trade_fixture import FixtureExchange
 from quant_transport.trade_routes import (
     TradeMode,
@@ -59,7 +63,8 @@ from quant_transport.trade_routes import (
 )
 
 from .config import Config
-from .execution_store import ExecutionStore
+from .execution_store import ExecutionReader, ExecutionStore
+from .pilot1 import observed_paper_snapshot
 from .push.notifier import Notification, PushNotifier, Severity
 from .push.ntfy import (
     add_ntfy_cli_args,
@@ -98,18 +103,39 @@ class ExecutionWorker:
         initial_cash: Decimal = DEFAULT_INITIAL_CASH,
         filters: Mapping[str, EffectiveFilterSpec] | None = None,
         auto_bootstrap: bool = True,
+        pilot_strategy_id: str | None = None,
     ) -> None:
         if config.trade_mode == TradeMode.LIVE_OWNER_CONFIRMED.value:
             raise ExecutionDisabledError(
                 "LIVE_OWNER_CONFIRMED is hard-blocked until Phase II PILOT-1"
             )
+        if pilot_strategy_id is not None:
+            if pilot_strategy_id != PRIMARY:
+                raise ShadowIsolationError("SHADOW_ONLY_BLOCKED_FROM_LAYER3", pilot_strategy_id)
+            if config.trade_mode != TradeMode.SIMULATION.value:
+                raise ExecutionDisabledError("PILOT_REQUIRES_SIMULATION")
         self.config = config
         self.now = now or (lambda: time.time_ns() // 1_000_000)
         self.notifier = notifier
         self.store = ExecutionStore(config.execution_db)
-        self.policy = policy or AutomationPolicy(
-            strategy_allowlist=("B2_TREND_SETUP_V1", "MOMENTUM_V2_SIM"),
-        )
+        checkpoint = ExecutionReader(config.execution_db).pilot_checkpoint()
+        self.pilot_enabled = pilot_strategy_id == PRIMARY
+        if checkpoint and not self.pilot_enabled:
+            raise ExecutionDisabledError("PILOT_CHECKPOINT_REQUIRES_ISOLATED_P_WORKER")
+        self.pilot = None
+        if self.pilot_enabled:
+            if policy is not None:
+                raise ExecutionDisabledError("PILOT_REQUIRES_PINNED_POLICY")
+            self.policy = AutomationPolicy(
+                strategy_allowlist=(PRIMARY,),
+                per_trade_risk_fraction=SYNC,
+                max_isolated_leverage=LEVERAGE,
+                combined_risk_cap_fraction=COMBINED_CAP,
+            )
+        else:
+            self.policy = policy or AutomationPolicy(
+                strategy_allowlist=("B2_TREND_SETUP_V1", "MOMENTUM_V2_SIM", PRIMARY),
+            )
         self.initial_cash = parse_decimal(initial_cash, name="initial_cash")
         self.filters: dict[str, EffectiveFilterSpec] = dict(
             filters or PINNED_PROXY_TERMINAL_FILTERS
@@ -144,7 +170,21 @@ class ExecutionWorker:
             max_gross_leverage=self.policy.max_isolated_leverage,
             combined_ab_gross_cap_fraction=self.policy.combined_risk_cap_fraction,
         )
-        return ExecutionSafetyEngine(engine_cfg, ledger=ledger)
+        if self.pilot_enabled:
+            engine_cfg = replace(
+                engine_cfg,
+                sleeve_a_gross_cap_fraction=SLEEVE_CAP,
+                max_lot_distortion=Decimal(".75"),
+            )
+        engine = ExecutionSafetyEngine(engine_cfg, ledger=ledger)
+        if self.pilot_enabled:
+            self.pilot = PilotSimulation(PRIMARY, self.now(), engine=engine)
+            checkpoint = ExecutionReader(self.config.execution_db).pilot_checkpoint()
+            if checkpoint:
+                self.pilot.restore(checkpoint)
+            elif ledger.intent_events:
+                raise ExecutionDisabledError("PILOT_REQUIRES_ISOLATED_LEDGER")
+        return engine
 
     def _next_notif_rev(self, dedupe_key: str) -> int:
         rev = self._notif_rev.get(dedupe_key, 0) + 1
@@ -184,6 +224,11 @@ class ExecutionWorker:
 
     def _build_observed_snapshot(self, checkpoint_ns: int) -> ObservedAccountSnapshot:
         """Translate FixtureExchange authoritative state into ObservedAccountSnapshot for EXEC-08."""
+        if self.pilot_enabled:
+            row = ExecutionReader(self.config.execution_db).read_worker_state()
+            if row:
+                self._engine.last_marks.update({p["symbol"]: Decimal(p["mark_price"]) for p in row["positions"]})
+                return observed_paper_snapshot(row, checkpoint_ns)
         positions: dict[str, Decimal] = {}
         for (sym, _pos_side), qty in self.fixture.positions().items():
             positions[sym] = positions.get(sym, ZERO) + qty
@@ -402,6 +447,10 @@ class ExecutionWorker:
             external_cashflows_today=self._engine.external_cashflows_today,
             policy=self.policy,
         )
+        if self.pilot_enabled:
+            self._daily_loss_tier = DailyLossTier.D0
+            self._daily_loss_used_pct = ZERO
+            return
         self._daily_loss_tier = assessment.tier
         if self._engine.daily_loss_triggered and self._daily_loss_tier == DailyLossTier.D0:
             self._daily_loss_tier = DailyLossTier.D1
@@ -504,6 +553,8 @@ class ExecutionWorker:
         now_ms = self.now()
         self._sync_kill_switch_and_daily_loss()
         worker_state = self._build_worker_state_dict(now_ms)
+        if self.pilot is not None:
+            worker_state["pilot"] = self.pilot.checkpoint()
         pending_actions = list(self._staged_pending_actions)
         execution_lifts = list(self._staged_execution_lifts)
         try:
@@ -552,6 +603,30 @@ class ExecutionWorker:
     def engine(self) -> ExecutionSafetyEngine:
         return self._engine
 
+    def run_pilot_cycle(self, frame, marks, funding=()):
+        """Drive the isolated P taker book from completed offline slots only."""
+        with self._lock:
+            self._assert_not_quarantined()
+            if self.pilot is None or self.config.trade_mode != TradeMode.SIMULATION.value:
+                raise ExecutionDisabledError("PILOT_REQUIRES_SIMULATION")
+            if self._kill_switch_armed or self._engine.account_state not in (
+                AccountState.ACTIVE,
+                AccountState.READY,
+            ):
+                raise ExecutionDisabledError("PILOT_ACCOUNT_BLOCKED")
+            if self.pilot.last_ms is not None and frame.bar_cutoff_ms <= self.pilot.last_ms:
+                raise ValueError("STALE_PILOT_CYCLE")
+            try:
+                decisions = self.pilot.cycle(frame, marks, funding)
+                self._persist_snapshot()
+            except Exception:
+                self._persistence_uncertain = True
+                self._quarantined_engine = self._engine
+                raise
+            self.pilot.postings.clear()
+            self.pilot.decisions = self.pilot.checkpoint()["decisions"]
+            return decisions
+
     def register_pending_opportunity(
         self,
         *,
@@ -566,6 +641,8 @@ class ExecutionWorker:
         """Register a pending user action and dispatch S1-08 OPPORTUNITY push."""
         with self._lock:
             self._assert_not_quarantined()
+            if (detail or {}).get("strategy_id") == CHALLENGER or episode_id.startswith(CHALLENGER + ":"):
+                raise ShadowIsolationError("SHADOW_ONLY_BLOCKED_FROM_LAYER3", CHALLENGER)
             now_ms = self.now()
             self._staged_pending_actions.append(
                 {
@@ -611,6 +688,10 @@ class ExecutionWorker:
             self._engine.last_marks.update(parsed_marks)
             self._engine.on_utc_midnight_rollover(new_day_ns=t_ns, marks=parsed_marks)
             nav = self._engine.marked_nav(parsed_marks)
+            if self.pilot_enabled:
+                self._persist_snapshot()
+                return {"tier": "D0", "triggered": False, "flattened_positions": 0,
+                        "account_state": self._engine.account_state.value, "daily_loss_used_pct": "0"}
             assessment = evaluate_utc_daily_loss(
                 day_start_nav=self._engine.day_start_nav,
                 current_nav=nav,
@@ -724,7 +805,27 @@ class ExecutionWorker:
                 "TRIGGER_RECONCILE": self._cmd_reconcile,
             }
             handler = handlers.get(command_type)
-            if handler is None:
+            if payload.get("strategy_id") == CHALLENGER or str(
+                payload.get("episode_id")
+            ).startswith(CHALLENGER + ":"):
+                result = {
+                    "accepted": False,
+                    "status": "REJECTED",
+                    "reason": "SHADOW_ONLY_BLOCKED_FROM_LAYER3",
+                    "rejection_reasons": ["SHADOW_ONLY_BLOCKED_FROM_LAYER3"],
+                }
+            elif (
+                payload.get("strategy_id") == PRIMARY
+                or str(payload.get("episode_id")).startswith((PRIMARY + ":", "SIMULATION:P:"))
+                or self.pilot_enabled
+                and command_type in ("CONFIRM", "TWEAK", "CANCEL", "FLATTEN_REDUCE_ONLY")
+            ):
+                result = {
+                    "accepted": False,
+                    "status": "REJECTED",
+                    "reason": "PILOT_REQUIRES_STRATEGY_CYCLE",
+                }
+            elif handler is None:
                 result = {
                     "accepted": False,
                     "status": "REJECTED",
@@ -1473,6 +1574,9 @@ class ExecutionWorker:
                 OrderState.ACKNOWLEDGED,
                 OrderState.PARTIAL,
             ):
+                if self.pilot is not None:
+                    self.pilot.cancel_entry(o.symbol, now_ms)
+                    continue
                 self._engine.request_cancel(o.client_order_id, cancel_request_ns=now_ns)
                 c_ack = self.fixture.cancel(o.symbol, o.client_order_id, is_algo=False)
                 if c_ack.status is TradeOrderState.CANCELED:

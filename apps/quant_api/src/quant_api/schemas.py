@@ -96,7 +96,7 @@ class Preview(StrictModel):
     maintenance_margin_rate: StrictStr | None = None
     use_account: bool = False
     exit_policy: ExitPolicyInput | None = None
-    strategy_id: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]{2,63}$")
+    strategy_id: str | None = Field(default=None, pattern=r"^(?:P|[A-Z][A-Z0-9_]{2,63})$")
     ttl_ms: int | None = Field(default=None, ge=1, le=86_400_000)
     fallback_to_taker: bool = False
 
@@ -172,7 +172,7 @@ class CommandRequest(StrictModel):
     current_price: StrictStr | None = None
     leverage: StrictStr = "3"
     margin_mode: Literal["ISOLATED", "CROSS"] = "ISOLATED"
-    strategy_id: str = Field(default="B2_TREND_SETUP_V1", pattern=r"^[A-Z][A-Z0-9_]{2,63}$")
+    strategy_id: str = Field(default="B2_TREND_SETUP_V1", pattern=r"^(?:P|[A-Z][A-Z0-9_]{2,63})$")
     observation_mode: Literal["ELIGIBLE", "SHADOW_OBSERVATION"] = "ELIGIBLE"
     governance_ceiling: Literal["ELIGIBLE", "SHADOW_ONLY"] = "ELIGIBLE"
     requested_risk_fraction: StrictStr = "0.005"

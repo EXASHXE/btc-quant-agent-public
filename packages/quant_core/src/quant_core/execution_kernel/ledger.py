@@ -848,6 +848,11 @@ class ExecutionEventLedger:
             self._jsonl_path.parent.mkdir(parents=True, exist_ok=True)
 
     @property
+    def processing_streams(self) -> tuple[str, ...]:
+        """Cross-stream append order for persistence and EXEC-08 replay."""
+        return tuple(stream for stream, _, _ in self._append_timeline)
+
+    @property
     def intent_events(self) -> tuple[IntentEvent, ...]:
         return tuple(self._intent_events)
 

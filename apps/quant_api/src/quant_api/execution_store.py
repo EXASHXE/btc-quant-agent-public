@@ -37,6 +37,8 @@ EXECUTION_APP_ID = 0x51455845  # "QEXE"
 EXECUTION_USER_VERSION = 1
 
 EXECUTION_DDL = (
+    """CREATE TABLE IF NOT EXISTS pilot_checkpoint (
+       id INTEGER PRIMARY KEY CHECK(id = 1), snapshot_json TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS worker_state (
        id INTEGER PRIMARY KEY CHECK(id = 1),
        trade_mode TEXT NOT NULL,
@@ -273,6 +275,7 @@ class ExecutionStore:
     ) -> None:
         """Persist all newly appended 6-table telemetry + RiskStateEvent rows idempotently."""
         with self._tx(db) as conn:
+            timeline = {"order_events": [], "fill_events": [], "risk_state_events": []}
             for ev in ledger.intent_events:
                 payload = _dump(ev)
                 conn.execute(
@@ -315,10 +318,7 @@ class ExecutionStore:
                         payload,
                     ),
                 )
-                conn.execute(
-                    "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
-                    ("order_events", ev.event_id, payload),
-                )
+                timeline["order_events"].append(("order_events", ev.event_id, payload))
             for ev in ledger.fill_events:
                 payload = _dump(ev)
                 conn.execute(
@@ -339,10 +339,7 @@ class ExecutionStore:
                         payload,
                     ),
                 )
-                conn.execute(
-                    "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
-                    ("fill_events", ev.fill_id, payload),
-                )
+                timeline["fill_events"].append(("fill_events", ev.fill_id, payload))
             for ev in ledger.markout_events:
                 payload = _dump(ev)
                 conn.execute(
@@ -408,10 +405,15 @@ class ExecutionStore:
                         payload,
                     ),
                 )
-                conn.execute(
-                    "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
-                    ("risk_state_events", ev.event_id, payload),
-                )
+                timeline["risk_state_events"].append(("risk_state_events", ev.event_id, payload))
+
+            # A single cycle can interleave fills, replacement protection and risk events.
+            # Grouping by SQL table here would manufacture a clock regression on restart.
+            streams = {name: iter(rows) for name, rows in timeline.items()}
+            conn.executemany(
+                "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
+                (next(streams[name]) for name in ledger.processing_streams),
+            )
 
     def load_ledger(self) -> ExecutionEventLedger:
         """Reconstruct canonical ExecutionEventLedger from durable SQLite replay log."""
@@ -513,6 +515,12 @@ class ExecutionStore:
                 else []
             )
             self.save_worker_state(worker_state, db=db)
+            if "pilot" in worker_state:
+                db.execute(
+                    "INSERT INTO pilot_checkpoint VALUES (1, ?) ON CONFLICT(id) DO UPDATE "
+                    "SET snapshot_json=excluded.snapshot_json",
+                    (_dump(worker_state["pilot"]),),
+                )
             if command_execution is not None:
                 cmd_exec = dict(command_execution)
                 if (
@@ -701,6 +709,15 @@ class ExecutionReader:
             )
         except (OSError, ValueError, sqlite3.Error):
             return None
+
+    def pilot_checkpoint(self) -> dict[str, Any] | None:
+        if not self.path.exists():
+            return None
+        with self._open() as db:
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='pilot_checkpoint'").fetchone():
+                return None
+            row = db.execute("SELECT snapshot_json FROM pilot_checkpoint WHERE id=1").fetchone()
+            return json.loads(row[0]) if row else None
 
     def read_worker_state(self) -> dict[str, Any] | None:
         if not self.path.exists():

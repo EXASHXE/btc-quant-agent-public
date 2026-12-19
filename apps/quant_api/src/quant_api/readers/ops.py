@@ -9,8 +9,10 @@ from quant_transport.sqlite_util import sqlite_table_exists
 from ..agent.memory import StructuredMemory
 from ..config import DOMAINS
 from ..execution_store import ExecutionReader
+from ..pilot1 import paper_opportunities, registered_manifests
 from ..schemas import amount, envelope
 from . import READ_ERRORS, source
+from .opportunities import _read_shadow_v2_opportunities
 
 
 def probes(config):
@@ -99,7 +101,7 @@ def transport_rate(config, now_ms):
         }
 
 
-def active_strategy_manifests(config) -> list[dict]:
+def active_strategy_manifests(config, now_ms) -> list[dict]:
     manifests: list[dict] = [
         {
             "strategy_id": B2_STRATEGY_SPEC.strategy_id,
@@ -108,26 +110,48 @@ def active_strategy_manifests(config) -> list[dict]:
             "observation_mode": "ELIGIBLE",
         }
     ]
+    registered = registered_manifests(config, now_ms)
+
+    def identity(row):
+        return row["strategy_id"], row["spec_sha256"], row["observation_mode"]
+
+    index = {identity(row): row for row in registered}
     try:
         with source(config, "prospective_scorecard") as db:
             if sqlite_table_exists(db, SHADOW_OBSERVATIONS_TABLE):
                 rows = db.execute(
-                    f"""SELECT DISTINCT strategy_id, strategy_version, spec_sha256, artifact_sha256, observation_mode
-                        FROM {SHADOW_OBSERVATIONS_TABLE}
-                        ORDER BY strategy_id, strategy_version"""
-                ).fetchall()
+                    f"""SELECT DISTINCT strategy_id, strategy_version, spec_sha256,
+                        artifact_sha256, observation_mode FROM {SHADOW_OBSERVATIONS_TABLE}
+                        WHERE cycle_ms<=? ORDER BY strategy_id, strategy_version, spec_sha256""",
+                    (now_ms,),
+                )
                 for row in rows:
-                    manifests.append(
-                        {
-                            "strategy_id": row["strategy_id"],
-                            "strategy_version": row["strategy_version"],
-                            "spec_sha256": row["spec_sha256"],
-                            "artifact_sha256": row["artifact_sha256"],
-                            "observation_mode": row["observation_mode"],
-                        }
-                    )
+                    index.setdefault(identity(row), dict(row))
+        latest = _read_shadow_v2_opportunities(config, now_ms)
+    except READ_ERRORS:
+        latest = []
+    try:
+        latest.extend(paper_opportunities(config, now_ms))
     except READ_ERRORS:
         pass
+    seen = set()
+    for item in sorted(latest, key=lambda r: (-r["as_of_ms"], r["symbol"])):
+        key = identity(item)
+        if key in index and key not in seen:
+            seen.add(key)
+            index[key].update(
+                {
+                    field: item[field]
+                    for field in (
+                        "filter_meta",
+                        "batch_sync_count",
+                        "symbol",
+                        "as_of_ms",
+                        "exit_policy",
+                    )
+                }
+            )
+    manifests.extend(index.values())
     return manifests
 
 
@@ -175,7 +199,7 @@ def ops(config, now_ms, *, store=None):
         execution_worker=exec_worker,
         transport=transport_rate(config, now_ms),
         databases=probes(config),
-        strategy_manifests=active_strategy_manifests(config),
+        strategy_manifests=active_strategy_manifests(config, now_ms),
         ai=ai_info,
     )
 

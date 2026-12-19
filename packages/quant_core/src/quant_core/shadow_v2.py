@@ -23,6 +23,8 @@ from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
 from .prospective_scorecard import _APP_ID as SCORECARD_APP_ID
 from .prospective_scorecard import _DDL as SCORECARD_BASE_DDL
 from .strategy_contracts import (
+    PILOT_CHALLENGER,
+    PILOT_PRIMARY,
     StrategyContractError,
     StrategyIdentity,
     StrategySpec,
@@ -170,7 +172,10 @@ def assert_layer3_eligible(
     else:
         raise ShadowIsolationError("UNKNOWN_STRATEGY_SUBJECT", type(subject).__name__)
 
-    if ceiling == "SHADOW_ONLY":
+    subject_id = subject.spec_v2.strategy_id if isinstance(subject, StrategyPluginV2) else subject.strategy_id
+    if subject_id == PILOT_PRIMARY:
+        raise ShadowIsolationError("PAPER_ONLY_BLOCKED_FROM_LAYER3", label)
+    if ceiling == "SHADOW_ONLY" or subject_id == PILOT_CHALLENGER:
         raise ShadowIsolationError(
             "SHADOW_ONLY_BLOCKED_FROM_LAYER3",
             f"{label} has governance_ceiling=SHADOW_ONLY and cannot enter Layer 3",

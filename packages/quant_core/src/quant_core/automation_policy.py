@@ -25,7 +25,7 @@ from .execution_kernel.contracts import (
     parse_decimal,
 )
 from .shadow_v2 import ShadowIsolationError, assert_layer3_eligible
-from .strategy_contracts import StrategyIdentity, StrategySpec
+from .strategy_contracts import PILOT_CHALLENGER, PILOT_PRIMARY, StrategyIdentity, StrategySpec
 from .strategy_v2 import StrategyPluginV2, StrategySpecV2
 
 # Hard absolute policy ceilings (never exceeded regardless of config).
@@ -321,7 +321,11 @@ def evaluate_automation_policy(
     proj_risk = cur_risk if is_reduce_only else (cur_risk + req_risk)
 
     # 1. Hard SHADOW_ONLY / Layer 3 isolation check (never bypassed).
-    if strategy_subject is not None:
+    if strategy_id == PILOT_CHALLENGER:
+        reasons.append("SHADOW_ONLY_BLOCKED_FROM_LAYER3")
+    elif strategy_id == PILOT_PRIMARY:
+        reasons.append("PAPER_ONLY_BLOCKED_FROM_LAYER3")
+    elif strategy_subject is not None:
         try:
             assert_layer3_eligible(strategy_subject, observation_mode=observation_mode)
         except ShadowIsolationError as exc:
