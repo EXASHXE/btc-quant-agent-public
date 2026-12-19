@@ -587,3 +587,9 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 ## 2026-12-18 — J1 kernel acceptance and independent INFRA-2 integration hold
 
 - Astra R3 accepted the EXEC-LAB kernel at `0dab1f0` (`ACCEPT_LIFT_HOLD`), unlocking J1 for offline integration. The later `QA-INFRA20-S2-ASTRA` holds the distinct INFRA-2 integration head `0f05e49` on command durability and starvation. See [PROJECT_STATE](PROJECT_STATE.md).
+
+## 2026-12-19 — Scoped offline reviews and Rule C2 delivery
+
+- **INFRA-2:** Astra R3 accepted the offline simulation-command integration at `839756c` with advisories (72/72 tests), superseding the integration hold on `0f05e49`. This decision does not accept the later `d81c292`, physical Android, or production.
+- **Distillation 2.0:** Sol independently accepted S1 foundation `a509e89` within bounded offline QA (20 tests, 47/47 evidence hashes). The separate G0-v2 anti-fingerprint audit passed preregistered thresholds on 30 cases and 120 responses; it does not establish absence of leakage, teacher efficacy, or Gate A/S2 acceptance. The P0 Exit Pairwise STOP is Controller-reported and is not an Entry verdict.
+- **Rule Alpha / C2:** `6efe434` (parent `d8d9c4a`) was delivered with six sealed files. The worker reports `KEEP_P`, no robust rule survivor, and retirement of Xfast. Sol reported 9/9 targeted checks and recommended acceptance with advisories; a separately sealed QA receipt and independent full replay are not verified. No strategy promotion, J2 clearance, or deployment follows.
