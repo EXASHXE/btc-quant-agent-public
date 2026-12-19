@@ -406,3 +406,194 @@ def test_deferred_entry_safety_shadow_uses_decision_close_no_overfill() -> None:
     assert res.trades[0].episode.filled
     assert res.safety_audit["exec_lab_conserved"] is True
     assert res.decisions[0].get("confirm_ms") == FIX_START_MS + MS_5M
+
+
+def test_safety_entry_qty_mismatch_fails_closed(monkeypatch) -> None:
+    """Fail-closed: entry admission qty mismatch between safety_engine and engine MUST raise."""
+    from dataclasses import replace
+
+    import pytest
+    from quant_research.r22.exec_lab.contracts import IntentKind
+    from quant_research.r22.exec_lab.state_machine import (
+        ExecutionSafetyEngine,
+        StateMachineViolationError,
+    )
+
+    orig_admit = ExecutionSafetyEngine.admit_and_reserve_order
+
+    def _tampered_admit(self, *args, **kwargs):
+        res = orig_admit(self, *args, **kwargs)
+        sig = kwargs.get("signal") if "signal" in kwargs else args[0]
+        if (
+            res.admitted
+            and res.order_request is not None
+            and sig.intent_kind == IntentKind.ENTRY
+        ):
+            bad_req = replace(res.order_request, qty=res.order_request.qty + D("0.001"))
+            return replace(res, order_request=bad_req)
+        return res
+
+    monkeypatch.setattr(ExecutionSafetyEngine, "admit_and_reserve_order", _tampered_admit)
+
+    ov = {
+        0: {"open": 1000.0, "high": 1000.0, "low": 1000.0, "close": 1000.0},
+        48: {"open": 998.0, "high": 999.0, "low": 994.0, "close": 995.0},
+    }
+    tape = make_synthetic_tape("ETHUSDT", 60, base_price=1000.0, overrides=ov)
+    sig = L3Signal(FIX_START_MS, 1, 1, X3_24H_EXT, D("10"), D("990"), D("900"))
+
+    with pytest.raises(StateMachineViolationError, match="exec_lab safety qty mismatch"):
+        run_unified_replay(
+            {"ETHUSDT": tape},
+            {"ETHUSDT": [sig]},
+            UnifiedEngineConfig(
+                tier=RISK_TIERS["P"],
+                adverse=True,
+                start_ms=FIX_START_MS,
+                data_domain=DataDomain.SYNTHETIC_EXECUTION,
+                require_dev_calendar=False,
+                verify_exec_lab_safety=True,
+            ),
+        )
+
+
+def test_deferred_entry_passes_exact_decision_close_and_expires_cleanly_on_reentry(
+    monkeypatch,
+) -> None:
+    """Negative & provenance path for ALPHA-04 deferred entry:
+    (1) Confirmed deferred entry passes decision_close (bar 1 close) rather than stale sig_close;
+    (2) Re-entry inside channel on the 5m wait bar expires cleanly with zero safety admissions.
+    """
+    from quant_research.r22.exec_lab.contracts import IntentKind
+    from quant_research.r22.exec_lab.state_machine import ExecutionSafetyEngine
+    from quant_research.r22.s2_v22_a2_callbacks import RejectionConfirmEntryPolicy
+
+    observed_ref_px: list[object] = []
+    orig_admit = ExecutionSafetyEngine.admit_and_reserve_order
+
+    def _spy_admit(self, *args, **kwargs):
+        sig = kwargs.get("signal") if "signal" in kwargs else args[0]
+        if sig.intent_kind == IntentKind.ENTRY:
+            observed_ref_px.append(sig.decision_mid)
+        return orig_admit(self, *args, **kwargs)
+
+    monkeypatch.setattr(ExecutionSafetyEngine, "admit_and_reserve_order", _spy_admit)
+
+    # Case 1: Confirmed deferred entry with distinct bar-1 close (1004 != sig_close 1000)
+    ov_confirm = {
+        0: {"open": 995.0, "high": 1020.0, "low": 994.0, "close": 1000.0},
+        1: {"open": 1000.0, "high": 1005.0, "low": 999.0, "close": 1004.0},
+        2: {"open": 1004.0, "high": 1005.0, "low": 1003.0, "close": 1004.0},
+        48: {"open": 998.0, "high": 999.0, "low": 994.0, "close": 995.0},
+    }
+    tape_confirm = make_synthetic_tape("ETHUSDT", 60, base_price=1000.0, overrides=ov_confirm)
+    sig = L3Signal(FIX_START_MS, 1, 1, X3_24H_EXT, D("10"), D("990"), D("900"))
+    run_unified_replay(
+        {"ETHUSDT": tape_confirm},
+        {"ETHUSDT": [sig]},
+        UnifiedEngineConfig(
+            tier=RISK_TIERS["P"],
+            adverse=True,
+            initial_cash=D("500"),
+            start_ms=FIX_START_MS,
+            data_domain=DataDomain.SYNTHETIC_EXECUTION,
+            require_dev_calendar=False,
+            verify_exec_lab_safety=True,
+        ),
+        callbacks=PolicyCallbacks(entry=RejectionConfirmEntryPolicy()),
+    )
+    assert observed_ref_px == [D("1004")]
+
+    # Case 2: Wait bar falls back inside ch12_high (988 <= 990) -> expires, zero entry admissions
+    observed_ref_px.clear()
+    ov_expire = {
+        0: {"open": 995.0, "high": 1020.0, "low": 994.0, "close": 1000.0},
+        1: {"open": 1000.0, "high": 1001.0, "low": 987.0, "close": 988.0},
+    }
+    tape_expire = make_synthetic_tape("ETHUSDT", 20, base_price=1000.0, overrides=ov_expire)
+    res_exp = run_unified_replay(
+        {"ETHUSDT": tape_expire},
+        {"ETHUSDT": [sig]},
+        UnifiedEngineConfig(
+            tier=RISK_TIERS["P"],
+            adverse=True,
+            initial_cash=D("500"),
+            start_ms=FIX_START_MS,
+            data_domain=DataDomain.SYNTHETIC_EXECUTION,
+            require_dev_calendar=False,
+            verify_exec_lab_safety=True,
+        ),
+        callbacks=PolicyCallbacks(entry=RejectionConfirmEntryPolicy()),
+    )
+    assert len(res_exp.trades) == 0
+    assert observed_ref_px == []
+    assert res_exp.safety_audit["exec_lab_conserved"] is True
+
+
+def test_ac03_intrabar_mark_negative_paths_d1_no_flatten_and_below_limit_no_lock() -> None:
+    """Negative paths for AC-03 adverse_intrabar_mark_check:
+    (1) D1 locks on intrabar breach without flattening the existing position;
+    (2) Intrabar drawdown strictly below limit_fraction does NOT trigger a false lock.
+    """
+    ov = {
+        0: {"open": 1000.0, "high": 1000.0, "low": 1000.0, "close": 1000.0},
+        3: {
+            "open": 1000.0,
+            "high": 1000.0,
+            "low": 988.0,
+            "close": 998.0,
+            "m_open": 1000.0,
+            "m_high": 1000.0,
+            "m_low": 960.0,
+            "m_close": 998.0,
+        },
+        4: {"open": 998.0, "high": 998.0, "low": 998.0, "close": 998.0},
+        48: {"open": 998.0, "high": 999.0, "low": 994.0, "close": 995.0},
+    }
+    tape = make_synthetic_tape("ETHUSDT", 60, base_price=1000.0, overrides=ov)
+    sig = L3Signal(FIX_START_MS, 1, 1, X3_24H_EXT, D("15"), D("990"), D("900"))
+
+    # (1) D1 at 3.5%: intrabar mark (~-4.4% NAV) sets lock, does NOT flatten existing position
+    res_d1 = run_unified_replay(
+        {"ETHUSDT": tape},
+        {"ETHUSDT": [sig]},
+        UnifiedEngineConfig(
+            tier=RISK_TIERS["O"],
+            adverse=True,
+            start_ms=FIX_START_MS,
+            data_domain=DataDomain.SYNTHETIC_EXECUTION,
+            require_dev_calendar=False,
+            daily_loss=DailyLossConfig(
+                mode="D1", limit_fraction=D("0.035"), adverse_intrabar_mark_check=True
+            ),
+            verify_exec_lab_safety=True,
+        ),
+    )
+    locks_d1 = sum(1 for e in res_d1.daily_loss_events if e["kind"] == "RISK_LOCK_SET")
+    assert locks_d1 == 1
+    assert len(res_d1.trades) == 1
+    assert res_d1.trades[0].episode.exit_reason == "X3_INVAL_4H"
+    assert res_d1.safety_audit["exec_lab_conserved"] is True
+
+    # (2) D2 at 6.0%: intrabar drawdown (~-4.4% NAV) is below 6.0% -> zero false locks
+    res_hi = run_unified_replay(
+        {"ETHUSDT": tape},
+        {"ETHUSDT": [sig]},
+        UnifiedEngineConfig(
+            tier=RISK_TIERS["O"],
+            adverse=True,
+            start_ms=FIX_START_MS,
+            data_domain=DataDomain.SYNTHETIC_EXECUTION,
+            require_dev_calendar=False,
+            daily_loss=DailyLossConfig(
+                mode="D2", limit_fraction=D("0.060"), adverse_intrabar_mark_check=True
+            ),
+            verify_exec_lab_safety=True,
+        ),
+    )
+    locks_hi = sum(1 for e in res_hi.daily_loss_events if e["kind"] == "RISK_LOCK_SET")
+    assert locks_hi == 0
+    assert len(res_hi.trades) == 1
+    assert res_hi.trades[0].episode.exit_reason == "X3_INVAL_4H"
+    assert res_hi.safety_audit["exec_lab_conserved"] is True
+
