@@ -9,19 +9,20 @@ from quant_core.execution_kernel import (
     OrderState,
     OrderType,
 )
-from quant_core.pilot1 import PILOT_STRATEGIES, PRIMARY, THRESHOLDS, thresholds_at
+from quant_core.pilot1 import PILOT_STRATEGIES, PRIMARY, THRESHOLDS, PilotStrategy, thresholds_at
 from quant_core.shadow_v2 import SHADOW_OBSERVATION_MODE, ShadowLaneV2
 
 from .execution_store import ExecutionReader
 
 
 class PilotRuntime:
-    """Explicit offline feed. Each shadow receives only its own read-only lifecycle views."""
+    """Each shadow receives only its own read-only lifecycle views."""
 
-    def __init__(self, config, worker=None):
+    def __init__(self, config, worker=None, *, filter_resolver=None):
         self.config = config
         self.worker = worker
         self.lanes = None
+        self.filter_resolver = filter_resolver
 
     def run_cycle(self, frame, *, shadow_positions=None, marks=None, funding=()):
         if self.worker is not None and self.worker.pilot_enabled:
@@ -30,7 +31,7 @@ class PilotRuntime:
             if marks is None:
                 raise ValueError("MISSING_PILOT_MARKS")
         if self.lanes is None:
-            self.lanes = shadow_lanes(self.config)
+            self.lanes = shadow_lanes(self.config, self.filter_resolver)
         positions = shadow_positions or {}
         observations = {
             name: lane.run_cycle(frame, positions=positions.get(name))
@@ -42,11 +43,11 @@ class PilotRuntime:
         return observations
 
 
-def shadow_lanes(config):
+def shadow_lanes(config, filter_resolver=None):
     lanes = {}
     for name, plugin in PILOT_STRATEGIES.items():
         lane = ShadowLaneV2(config.domain("prospective_scorecard"))
-        lane.register(plugin)
+        lane.register(plugin if filter_resolver is None else PilotStrategy(name, filter_resolver))
         lanes[name] = lane
     return lanes
 

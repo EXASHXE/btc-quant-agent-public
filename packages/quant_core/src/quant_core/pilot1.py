@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from decimal import Decimal as D
 from hashlib import sha256
 from itertools import pairwise
@@ -9,7 +10,13 @@ from pathlib import Path
 from types import MappingProxyType
 
 from .execution_kernel.contracts import exact_decimal
-from .execution_kernel.filters import quantize_stop_adverse, resolve_effective_filter
+from .execution_kernel.filters import (
+    EffectiveFilterSpec,
+    FilterResolutionError,
+    parse_exchange_info_fixture,
+    quantize_stop_adverse,
+    resolve_effective_filter,
+)
 from .strategy_contracts import PILOT_CHALLENGER as CHALLENGER
 from .strategy_contracts import PILOT_PRIMARY as PRIMARY
 from .strategy_contracts import require_contract
@@ -269,8 +276,45 @@ def _exit(payload, position, policy, now, close):
     return f"X3_INVAL_{age // HOUR}H" if x3 else None
 
 
+class ExchangeInfoFilterResolver:
+    """A local snapshot of verified trading filters, valid for a bounded time."""
+
+    def __init__(self, *, ttl_ms: int):
+        require_contract(type(ttl_ms) is int and ttl_ms > 0, "INVALID_FILTER_TTL")
+        self.ttl_ms = ttl_ms
+        self._snapshot = (None, {})
+
+    def refresh(self, payload, snapshot_ms: int) -> None:
+        self._snapshot = (None, {})
+        rows = payload.get("symbols") if isinstance(payload, Mapping) else None
+        require_contract(isinstance(rows, list), "INVALID_EXCHANGE_INFO")
+        specs: dict[str, EffectiveFilterSpec] = {}
+        for symbol in SYMBOLS:
+            matches = [r for r in rows if isinstance(r, Mapping) and r.get("symbol") == symbol]
+            if len(matches) != 1 or matches[0].get("status") != "TRADING":
+                continue
+            try:
+                specs.update(parse_exchange_info_fixture(
+                    {"symbols": matches}, snapshot_ms=snapshot_ms,
+                    source_note="public USD-M /fapi/v1/exchangeInfo",
+                ))
+            except FilterResolutionError:
+                continue
+        self._snapshot = (snapshot_ms, specs)
+
+    def __call__(self, symbol: str, ts_ms: int) -> EffectiveFilterSpec | None:
+        snapshot_ms, specs = self._snapshot
+        if snapshot_ms is None or not 0 <= ts_ms - snapshot_ms < self.ttl_ms:
+            return None
+        return specs.get(symbol)
+
+
 class PilotStrategy:
-    def __init__(self, strategy_id):
+    def __init__(
+        self, strategy_id,
+        filter_resolver: Callable[[str, int], EffectiveFilterSpec | None] | None = None,
+    ):
+        self.filter_resolver = resolve_effective_filter if filter_resolver is None else filter_resolver
         require_contract(strategy_id in (PRIMARY, CHALLENGER), "UNKNOWN_PILOT_STRATEGY")
         self.paper = strategy_id == PRIMARY
         self.spec_v2 = StrategySpecV2(
@@ -422,7 +466,7 @@ class PilotStrategy:
         risk, uplift = risk_target(
             len(values), values, None if self.paper else table.get("thr_any_hi_q89")
         )
-        eff = resolve_effective_filter(symbol, now)
+        eff = self.filter_resolver(symbol, now)
         close = D(p["signal_close"])
         raw = close - side * D("1.5") * D(p["atr"])
         if eff is None or raw <= 0:

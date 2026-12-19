@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from quant_core.pilot1 import STEP
 from quant_core.shadow_v2 import SHADOW_OBSERVATIONS_TABLE
 from quant_core.strategy_b2_adapter import B2_STRATEGY_SPEC
 from quant_transport.sqlite_util import sqlite_table_exists
@@ -55,7 +56,8 @@ def heartbeat(config, store, now_ms, ttl_ms):
 
 
 def execution_worker_heartbeat(config, now_ms, ttl_ms=120_000):
-    ws = ExecutionReader(config.execution_db).read_worker_state()
+    reader = ExecutionReader(config.execution_db)
+    ws = reader.read_worker_state()
     if ws is None:
         return envelope(
             ["trade_execution"],
@@ -63,6 +65,8 @@ def execution_worker_heartbeat(config, now_ms, ttl_ms=120_000):
             account_state=None,
             trade_mode=config.trade_mode,
         )
+    if reader.pilot_checkpoint() is not None:
+        ttl_ms = max(ttl_ms, 2 * STEP)
     return envelope(
         ["trade_execution"],
         ws["heartbeat_ms"],

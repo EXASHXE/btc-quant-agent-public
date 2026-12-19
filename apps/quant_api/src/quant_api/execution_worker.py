@@ -104,6 +104,7 @@ class ExecutionWorker:
         filters: Mapping[str, EffectiveFilterSpec] | None = None,
         auto_bootstrap: bool = True,
         pilot_strategy_id: str | None = None,
+        filter_resolver: Callable[[str, int], EffectiveFilterSpec | None] | None = None,
     ) -> None:
         if config.trade_mode == TradeMode.LIVE_OWNER_CONFIRMED.value:
             raise ExecutionDisabledError(
@@ -123,6 +124,7 @@ class ExecutionWorker:
         if checkpoint and not self.pilot_enabled:
             raise ExecutionDisabledError("PILOT_CHECKPOINT_REQUIRES_ISOLATED_P_WORKER")
         self.pilot = None
+        self.filter_resolver = filter_resolver
         if self.pilot_enabled:
             if policy is not None:
                 raise ExecutionDisabledError("PILOT_REQUIRES_PINNED_POLICY")
@@ -178,7 +180,7 @@ class ExecutionWorker:
             )
         engine = ExecutionSafetyEngine(engine_cfg, ledger=ledger)
         if self.pilot_enabled:
-            self.pilot = PilotSimulation(PRIMARY, self.now(), engine=engine)
+            self.pilot = PilotSimulation(PRIMARY, self.now(), engine=engine, filter_resolver=self.filter_resolver)
             checkpoint = ExecutionReader(self.config.execution_db).pilot_checkpoint()
             if checkpoint:
                 self.pilot.restore(checkpoint)
@@ -603,8 +605,18 @@ class ExecutionWorker:
     def engine(self) -> ExecutionSafetyEngine:
         return self._engine
 
+    def initialize_pilot_cursor(self, previous_slot_ms: int) -> None:
+        """Persist the first slot to attempt before either shadow lane can write."""
+        with self._lock:
+            self._assert_not_quarantined()
+            if self.pilot is None:
+                raise ExecutionDisabledError("PILOT_REQUIRES_SIMULATION")
+            if self.pilot.last_ms is None:
+                self.pilot.last_ms = previous_slot_ms
+                self._persist_snapshot()
+
     def run_pilot_cycle(self, frame, marks, funding=()):
-        """Drive the isolated P taker book from completed offline slots only."""
+        """Drive the isolated P taker book from completed slots only."""
         with self._lock:
             self._assert_not_quarantined()
             if self.pilot is None or self.config.trade_mode != TradeMode.SIMULATION.value:
@@ -736,6 +748,10 @@ class ExecutionWorker:
     ) -> dict[str, Any]:
         """Execute a validated versioned command strictly under TRADE_MODE=SIMULATION."""
         with self._lock:
+            if self.pilot_enabled and command_type == "FLATTEN_REDUCE_ONLY" and (
+                not isinstance(idempotency_key, str) or not idempotency_key.strip()
+            ):
+                return {"accepted": False, "status": "REJECTED", "reason": "IDEMPOTENCY_KEY_REQUIRED"}
             existing = self.store.get_command_execution(idempotency_key)
             if existing is not None:
                 return {**existing["result"], "idempotent_replay": True}
@@ -774,7 +790,7 @@ class ExecutionWorker:
                 )
                 return result
 
-            if command_type in HIGH_IMPACT_COMMANDS and not payload.get("confirm", False):
+            if command_type in HIGH_IMPACT_COMMANDS and payload.get("confirm") is not True:
                 result = {
                     "accepted": False,
                     "status": "REJECTED",
@@ -815,10 +831,11 @@ class ExecutionWorker:
                     "rejection_reasons": ["SHADOW_ONLY_BLOCKED_FROM_LAYER3"],
                 }
             elif (
-                payload.get("strategy_id") == PRIMARY
-                or str(payload.get("episode_id")).startswith((PRIMARY + ":", "SIMULATION:P:"))
-                or self.pilot_enabled
-                and command_type in ("CONFIRM", "TWEAK", "CANCEL", "FLATTEN_REDUCE_ONLY")
+                (not self.pilot_enabled or command_type != "FLATTEN_REDUCE_ONLY") and (
+                    payload.get("strategy_id") == PRIMARY
+                    or str(payload.get("episode_id")).startswith((PRIMARY + ":", "SIMULATION:P:"))
+                    or self.pilot_enabled and command_type in ("CONFIRM", "TWEAK", "CANCEL")
+                )
             ):
                 result = {
                     "accepted": False,
@@ -832,7 +849,13 @@ class ExecutionWorker:
                     "reason": "UNKNOWN_COMMAND",
                 }
             else:
-                result = handler(command_id=command_id, payload=payload, now_ms=now_ms)
+                try:
+                    result = handler(command_id=command_id, payload=payload, now_ms=now_ms)
+                except Exception:
+                    if self.pilot_enabled and command_type == "FLATTEN_REDUCE_ONLY":
+                        self._persistence_uncertain = True
+                        self._quarantined_engine = self._engine
+                    raise
 
             status_str = "PROCESSED" if result.get("accepted") else "REJECTED"
             # P0-S2-03 & P2: Commit ledger delta, staged side-tables, overdue MANUAL_REVIEW
@@ -889,6 +912,11 @@ class ExecutionWorker:
             )
             for cmd in page:
                 if cmd["idempotency_key"] in executed:
+                    if self.pilot_enabled:
+                        durable = self.store.get_command_execution(cmd["idempotency_key"])
+                        terminal_store.update_command_status(
+                            cmd["idempotency_key"], status=durable["status"], result=durable["result"],
+                        )
                     continue
                 res = self.execute_command(
                     command_id=cmd["command_id"],
@@ -896,6 +924,12 @@ class ExecutionWorker:
                     command_type=cmd["command_type"],
                     payload=cmd["payload"],
                 )
+                if self.pilot_enabled:
+                    durable = self.store.get_command_execution(cmd["idempotency_key"])
+                    if durable is not None:
+                        terminal_store.update_command_status(
+                            cmd["idempotency_key"], status=durable["status"], result=durable["result"],
+                        )
                 results.append(res)
                 if len(results) >= max_commands:
                     break
@@ -1406,7 +1440,8 @@ class ExecutionWorker:
             "snooze_until_ms": int(snooze_until),
         }
 
-    def _flatten_all_positions_locked(self, *, now_ms: int, reason: str) -> int:
+    def _flatten_all_positions_locked(self, *, now_ms: int, reason: str) -> int | None:
+        del reason
         now_ns = now_ms * NS_PER_MS
         # If halted ONLY by manual owner Kill Switch (zero integrity/durability faults),
         # temporarily enter REDUCE_ONLY via clean EXEC-08 reconcile to execute reduce-only flatten,
@@ -1427,8 +1462,29 @@ class ExecutionWorker:
                     checkpoint_ns=now_ns, observed_snapshot=observed
                 )
             else:
-                return 0
+                return None if self.pilot is not None else 0
 
+        try:
+            if self.pilot is None:
+                return self._flatten_fixture_positions_locked(now_ms)
+            if not self._engine.connection_known or self._engine.sticky_halt_reasons or (
+                self._engine.account_state not in (
+                    AccountState.READY, AccountState.ACTIVE, AccountState.DEGRADED,
+                    AccountState.REDUCE_ONLY,
+                )
+            ):
+                return None
+            return len(self.pilot.flatten(now_ms))
+        finally:
+            if restore_manual_halt:
+                self._engine.sticky_halt_reasons.add("MANUAL_KILL_SWITCH")
+                if self._engine.account_state != AccountState.HALTED:
+                    self._engine._transition_account(
+                        AccountState.HALTED, reason="RESTORE_MANUAL_KILL_SWITCH_AFTER_FLATTEN"
+                    )
+
+    def _flatten_fixture_positions_locked(self, now_ms: int) -> int:
+        now_ns = now_ms * NS_PER_MS
         # First cancel any working ENTRY orders.
         for o in list(self._engine.orders.values()):
             if o.intent_kind == IntentKind.ENTRY and o.state in (
@@ -1540,13 +1596,6 @@ class ExecutionWorker:
                     dedupe_key=f"flatten_{last_fill.fill_id}",
                     symbol=sym,
                 )
-        if restore_manual_halt:
-            self._engine.sticky_halt_reasons.add("MANUAL_KILL_SWITCH")
-            if self._engine.account_state != AccountState.HALTED:
-                self._engine._transition_account(
-                    AccountState.HALTED, reason="RESTORE_MANUAL_KILL_SWITCH_AFTER_FLATTEN"
-                )
-        del reason
         return flattened
 
     def _cmd_flatten(
@@ -1556,6 +1605,8 @@ class ExecutionWorker:
         count = self._flatten_all_positions_locked(
             now_ms=now_ms, reason=str(payload.get("reason") or "OWNER_FLATTEN")
         )
+        if count is None:
+            return {"accepted": False, "status": "REJECTED", "reason": "PILOT_ACCOUNT_BLOCKED"}
         return {
             "accepted": True,
             "status": "FLATTENED",

@@ -16,24 +16,16 @@ class Severity(StrEnum):
     INFO = "INFO"
 
 
-_CODES = {
-    "GUARDIAN_MISSING_STOP",
-    "LIQUIDATION_BUFFER",
-    "KILL_SWITCH",
-    "DAILY_LOSS_LIMIT",
-    "RECONCILE_REQUIRED",
-    "OPPORTUNITY",
-    "FILL",
-    "EXPIRY",
-    "MANUAL_REVIEW",
-    "DISARM",
-}
 _CODE_CHANNEL = {
     "GUARDIAN_MISSING_STOP": Severity.CRITICAL,
     "LIQUIDATION_BUFFER": Severity.CRITICAL,
     "KILL_SWITCH": Severity.CRITICAL,
     "DAILY_LOSS_LIMIT": Severity.CRITICAL,
     "RECONCILE_REQUIRED": Severity.CRITICAL,
+    "PILOT_FEED_GAP": Severity.CRITICAL,
+    "PILOT_FILTER_STALE": Severity.CRITICAL,
+    "PILOT_FEED_FAILED": Severity.CRITICAL,
+    "PILOT_BURNIN_STARTED": Severity.INFO,
     "OPPORTUNITY": Severity.OPPORTUNITY,
     "FILL": Severity.INFO,
     "EXPIRY": Severity.INFO,
@@ -80,7 +72,7 @@ class Notification:
 
     def __post_init__(self):
         opaque(self.dedupe_key)
-        if self.code not in _CODES or _CODE_CHANNEL[self.code] != self.severity:
+        if _CODE_CHANNEL.get(self.code) != self.severity:
             raise ValueError("INVALID_PUSH_CODE")
         if (
             type(self.revision) is not int

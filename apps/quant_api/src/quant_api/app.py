@@ -546,12 +546,16 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--build-pin", default="UNKNOWN")
     parser.add_argument("--api-token", default=None)
     parser.add_argument("--trade-mode", default="DISABLED", choices=["DISABLED", "SIMULATION"])
+    parser.add_argument("--pilot-observer", action="store_true", help="Queue commands for the Pilot burn-in worker")
     add_ntfy_cli_args(parser)
     return parser
 
 
 def main():
-    args = build_cli_parser().parse_args()
+    parser = build_cli_parser()
+    args = parser.parse_args()
+    if args.pilot_observer and args.trade_mode != "SIMULATION":
+        parser.error("--pilot-observer requires --trade-mode SIMULATION")
     options: dict[str, object] = ntfy_config_kwargs_from_args(args)
     if args.symbol:
         options["symbols"] = tuple(args.symbol)
@@ -566,7 +570,10 @@ def main():
         **options,
     )
     push_adapter = resolve_cli_push_adapter(config, token_env=args.ntfy_token_env)
-    worker = ExecutionWorker(config) if config.trade_mode == "SIMULATION" else None
+    worker = (
+        ExecutionWorker(config) if config.trade_mode == "SIMULATION" and not args.pilot_observer
+        else None
+    )
     import uvicorn
 
     uvicorn.run(

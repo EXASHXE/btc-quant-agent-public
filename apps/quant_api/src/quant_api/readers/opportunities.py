@@ -3,6 +3,7 @@
 import json
 
 from quant_core.model import digest
+from quant_core.pilot1 import PILOT_STRATEGIES
 from quant_core.shadow_v2 import (
     SHADOW_OBSERVATION_MODE,
     SHADOW_OBSERVATIONS_TABLE,
@@ -322,6 +323,10 @@ def _read_shadow_v2_opportunities(config, now_ms, episode_id=None):
                 "candidate_event_status": None,
                 "advisory_status": "UNKNOWN",
             }
+            plugin = PILOT_STRATEGIES.get(data["strategy_id"])
+            if plugin is not None and data["spec_sha256"] == plugin.digest:
+                item["paper"] = plugin.paper
+                item["governance_ceiling"] = plugin.spec_v2.governance_ceiling
             if episode_id is not None:
                 item["evidence"] = {
                     "decision_kind": data["decision_kind"],

@@ -1,5 +1,6 @@
 """J2 D0 portfolio allocation and causal taker simulation on the canonical safety ledger."""
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from decimal import Decimal as D
 
@@ -18,7 +19,11 @@ from .execution_kernel import (
     TimeInForce,
 )
 from .execution_kernel.contracts import exact_decimal
-from .execution_kernel.filters import floor_qty_to_grid, resolve_effective_filter
+from .execution_kernel.filters import (
+    EffectiveFilterSpec,
+    floor_qty_to_grid,
+    resolve_effective_filter,
+)
 from .pilot1 import (
     COMBINED_CAP,
     HOUR,
@@ -29,6 +34,7 @@ from .pilot1 import (
     SLEEVE_CAP,
     STEP,
     SYMBOLS,
+    PilotStrategy,
 )
 from .strategy_contracts import require_contract
 from .strategy_v2 import PositionLifecycleView, StrategyStateV2, parse_strict_decimal
@@ -109,8 +115,15 @@ class Episode:
 class PilotSimulation:
     """Consumes completed 5m slots. The ledger is the only cash and position book."""
 
-    def __init__(self, strategy_id, start_ms, cost="ADVERSE_PROXY", *, engine=None):
-        self.plugin = PILOT_STRATEGIES[strategy_id]
+    def __init__(
+        self, strategy_id, start_ms, cost="ADVERSE_PROXY", *, engine=None,
+        filter_resolver: Callable[[str, int], EffectiveFilterSpec | None] | None = None,
+    ):
+        self.filter_resolver = resolve_effective_filter if filter_resolver is None else filter_resolver
+        self.plugin = (
+            PILOT_STRATEGIES[strategy_id] if filter_resolver is None
+            else PilotStrategy(strategy_id, filter_resolver)
+        )
         self.bps = IMPACT[cost]
         self.states = {}
         self.active = {}
@@ -206,14 +219,14 @@ class PilotSimulation:
             sizing_policy_hash=self.plugin.digest,
             intent_kind=kind,
             order_type=OrderType.STOP_MARKET if protective else OrderType.MARKET,
-            tif=TimeInForce.IOC if kind == IntentKind.EXIT else TimeInForce.GTC,
+            tif=TimeInForce.IOC if kind in (IntentKind.EXIT, IntentKind.FLATTEN) else TimeInForce.GTC,
             reduce_only=not entry,
             data_domain=DataDomain.SYNTHETIC_EXECUTION,
             ttl_ms=None,
         )
         result = self.engine.admit_and_reserve_order(
             signal=intent,
-            filter_spec=resolve_effective_filter(a, t),
+            filter_spec=None if kind == IntentKind.FLATTEN else self.filter_resolver(a, t),
             now_ns=ns,
             child_seq=ep.revision,
             replaces_order_id=replace or None,
@@ -257,7 +270,7 @@ class PilotSimulation:
             if r["symbol"] == a and r["origin_ms"] == self.states[a].payload["origin_ms"]
         )
 
-    def _fill(self, a, phase, t, ref, cap, marks):
+    def _fill(self, a, phase, t, ref, cap, marks, *, at_mark=False):
         ep = self.active[a]
         cid = {"OPEN": ep.entry, "EXIT": ep.exit_order, "PROTECTIVE": ep.protection}[phase]
         order = self.engine.orders[cid]
@@ -265,7 +278,7 @@ class PilotSimulation:
         if not qty:
             return
         side = order.side
-        price = ref * (1 + side * self.bps / 10000)
+        price = ref if at_mark else ref * (1 + side * self.bps / 10000)
         fee = qty * (price * D(".0005"))
         ns = self._ns(t)
         self.engine.on_fill(
@@ -316,6 +329,33 @@ class PilotSimulation:
             self._row(symbol)["exit_reason"] = "NONFILL"
             del self.active[symbol]
 
+    @exact_decimal
+    def flatten(self, t):
+        positions = {a: qty for a, qty in self.engine.positions.items() if qty}
+        require_contract(positions.keys() <= self.active.keys(), "UNTRACKED_PILOT_POSITION")
+        marks = {
+            a: parse_strict_decimal(self.engine.last_marks[a], "mark", positive=True)
+            for a in positions
+        }
+        for a, ep in sorted(self.active.items()):
+            self._cancel(ep.entry, t)
+            self._cancel(ep.exit_order, t)
+            ep.entry = ep.exit_order = ""
+            ep.reason = "OWNER_FLATTEN"
+            if a in positions:
+                qty = abs(positions[a])
+                ep.exit_order = self._submit(a, IntentKind.FLATTEN, t, marks[a], qty, marks)
+                self._fill(a, "EXIT", t, marks[a], {a: qty}, marks, at_mark=True)
+            else:
+                self._cancel(ep.protection, t)
+                self._row(a)["exit_reason"] = ep.reason
+                del self.active[a]
+        for a, state in tuple(self.states.items()):
+            if state.payload.get("pending_confirmation"):
+                del self.states[a]
+        self.latest.clear()
+        return tuple(sorted(positions))
+
     def _match(self, frame, marks, funding):
         now = frame.bar_cutoff_ms
         start = now - STEP
@@ -327,7 +367,8 @@ class PilotSimulation:
                 previous.end_ms == b.open_ms == start and b.end_ms == now, "PILOT_5M_GAP"
             )
             bars[a] = b
-            eff = resolve_effective_filter(a, start)
+            eff = self.filter_resolver(a, start)
+            require_contract(eff is not None, "PILOT_FILTER_UNAVAILABLE")
             cap[a] = (
                 floor_qty_to_grid(previous.volume * D(".1"), eff.effective_grid)
                 if b.volume
@@ -399,7 +440,9 @@ class PilotSimulation:
             unit = abs(d.entry_price * (1 + side * self.bps / 10000) - d.stop_price)
             if side * (marks[a] - d.stop_price) <= 0:
                 continue
-            eff = resolve_effective_filter(a, now)
+            eff = self.filter_resolver(a, now)
+            if eff is None:
+                continue
             tickets[a] = Ticket(
                 side,
                 d.requested_risk_fraction,
@@ -412,7 +455,8 @@ class PilotSimulation:
         for a, (grant, ceiling) in grants.items():
             r = tickets[a]
             d = entries[a]
-            eff = resolve_effective_filter(a, now)
+            eff = self.filter_resolver(a, now)
+            require_contract(eff is not None, "PILOT_FILTER_UNAVAILABLE")
             qty = min(
                 (grant / r.step).to_integral_value() * eff.lot_step,
                 floor_qty_to_grid(ceiling * nav / r.unit, eff.effective_grid),
