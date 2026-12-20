@@ -31,6 +31,7 @@ from .push.ntfy import (
     ntfy_config_kwargs_from_args,
     resolve_cli_push_adapter,
 )
+from .push.routes import build_push_router
 from .readers import attribution, market, opportunities, ops, risk
 from .schemas import (
     HIGH_IMPACT_COMMANDS,
@@ -95,9 +96,12 @@ def create_app(
     app.state.store = TerminalStore(config.terminal_db)
     app.state.notifier = PushNotifier(
         app.state.store,
-        push_adapter or build_push_adapter(config),
+        push_adapter or build_push_adapter(config, store=app.state.store),
         app.state.now,
         max_critical_attempts=max_critical_attempts,
+    )
+    app.include_router(
+        build_push_router(config, app.state.store, app.state.notifier, app.state.now)
     )
     app.state.execution_reader = ExecutionReader(config.execution_db)
     app.state.execution_worker = execution_worker

@@ -21,6 +21,7 @@ PROXY_FORWARDING_HEADERS: frozenset[str] = frozenset(
         "forwarded",
         "tailscale-user-login",
         "tailscale-user-name",
+        "tailscale-user-profile-pic",
         "x-real-ip",
     }
 )

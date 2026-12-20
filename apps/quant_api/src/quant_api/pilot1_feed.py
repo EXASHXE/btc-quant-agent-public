@@ -32,8 +32,10 @@ from quant_transport.sqlite_util import sqlite_table_exists
 from .config import Config
 from .execution_worker import ExecutionWorker, PersistenceQuarantineError
 from .pilot1 import PilotRuntime
+from .push.escalation import StderrEscalationSink, evaluate_missed_receipts
 from .push.notifier import Notification, PushNotifier, Severity
 from .push.ntfy import add_ntfy_cli_args, ntfy_config_kwargs_from_args, resolve_cli_push_adapter
+from .push.registry import PushInstallationRegistry
 from .readers import READ_ERRORS, source
 from .terminal_store import TerminalStore
 
@@ -402,6 +404,9 @@ class BurnInRunner:
         backoff_max_sec: float = 60.0,
         poll_interval_sec: float = 1.0,
         command_poll_interval_sec: float = 1.0,
+        critical_receipt_sla_sec: int = 60,
+        escalation_sink=None,
+        max_escalations_per_item: int = 3,
     ):
         if catchup_mode not in CATCHUP_MODES:
             raise ValueError("INVALID_CATCHUP_MODE")
@@ -409,6 +414,10 @@ class BurnInRunner:
             raise ValueError("INVALID_BACKOFF_POLICY")
         if poll_interval_sec <= 0 or command_poll_interval_sec <= 0:
             raise ValueError("INVALID_POLL_INTERVAL")
+        if type(critical_receipt_sla_sec) is not int or critical_receipt_sla_sec < 1:
+            raise ValueError("INVALID_ESCALATION_SLA")
+        if type(max_escalations_per_item) is not int or not 1 <= max_escalations_per_item <= 10:
+            raise ValueError("INVALID_ESCALATION_BOUND")
         self.feed, self.runtime, self.notifier = feed, runtime, notifier
         self.max_catchup_slots = max_catchup_slots
         self.buffer_ms = poll_buffer_sec * 1000
@@ -417,6 +426,9 @@ class BurnInRunner:
         self.backoff_max_sec = float(backoff_max_sec)
         self.poll_interval_sec = float(poll_interval_sec)
         self.command_poll_interval_sec = float(command_poll_interval_sec)
+        self.critical_receipt_sla_sec = critical_receipt_sla_sec
+        self.escalation_sink = escalation_sink
+        self.max_escalations_per_item = max_escalations_per_item
         self.consecutive_errors = 0
         self.degraded_reason: str | None = None
         self._active_alert: tuple[str, str] | None = None
@@ -522,6 +534,22 @@ class BurnInRunner:
             )
         return results
 
+    def evaluate_missed_receipt_escalations(self) -> dict | None:
+        """Detect missed DEVICE_RECEIPT notifications and record/emit bounded escalations."""
+        now = self.feed.clock()
+        if type(now) is not int or now <= 0:
+            return None
+        try:
+            return evaluate_missed_receipts(
+                self.notifier.store,
+                now,
+                critical_receipt_sla_sec=self.critical_receipt_sla_sec,
+                escalation_sink=self.escalation_sink,
+                max_escalations_per_item=self.max_escalations_per_item,
+            )
+        except (OSError, sqlite3.Error, ValueError):
+            return None
+
     def _sleep_and_poll_commands(self, duration_sec: float, sleep_fn) -> None:
         remaining = float(duration_sec)
         while remaining > 0:
@@ -539,6 +567,7 @@ class BurnInRunner:
         try:
             worker.poll_terminal_commands(store)
             self.reconcile_pending_notifications()
+            self.evaluate_missed_receipt_escalations()
             vt = self.feed.sync_venue_time()
             offset_ms, width_ms = self.feed.venue_clock_telemetry(vt)
             latest = (vt.lower_ms - self.buffer_ms) // STEP * STEP
@@ -676,6 +705,7 @@ class BurnInRunner:
                 worker.poll_terminal_commands(store)
             except (OSError, sqlite3.Error):
                 pass
+            self.evaluate_missed_receipt_escalations()
             raise
 
     def run_loop(self, *, sleep=None, max_iterations: int | None = None) -> int:
@@ -770,7 +800,11 @@ def main(
             lease.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError:
             parser.error("Could not acquire the Pilot burn-in writer lease")
-        notifier = PushNotifier(TerminalStore(config.terminal_db), adapter, clock)
+        store = TerminalStore(config.terminal_db)
+        attach = getattr(adapter, "attach_registry", None)
+        if callable(attach):
+            attach(PushInstallationRegistry(store))
+        notifier = PushNotifier(store, adapter, clock)
         feed = BinancePilotFeed(
             transport=transport,
             proxy=proxy,
@@ -799,6 +833,7 @@ def main(
                 backoff_initial_sec=args.backoff_initial_sec,
                 backoff_max_sec=args.backoff_max_sec,
                 poll_interval_sec=args.poll_interval_sec,
+                escalation_sink=StderrEscalationSink(),
             )
             runner._alert(Severity.INFO, "PILOT_BURNIN_STARTED", clock())
             try:

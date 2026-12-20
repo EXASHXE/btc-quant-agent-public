@@ -25,7 +25,14 @@ class QuantReceiptWorker(
         if (revision < 1) return Result.failure()
 
         val prefs = applicationContext.getSharedPreferences(CAPACITOR_PREFS, Context.MODE_PRIVATE)
-        val baseUrl = prefs.getString(PREF_API_BASE_URL, null)?.trim()?.trimEnd('/') ?: return Result.retry()
+        val rawBaseUrl = prefs.getString(PREF_API_BASE_URL, null) ?: return Result.retry()
+        val baseUrl = QuantUnifiedPushState.validateApiBaseUrl(rawBaseUrl)
+        if (baseUrl == null) {
+            Log.w(TAG, "Refusing receipt post to disallowed API base URL")
+            return Result.failure()
+        }
+        val targetUrl = QuantUnifiedPushState.validateEndpointUrl("$baseUrl/v1/notifications/receipt")
+            ?: return Result.failure()
         val token = prefs.getString(PREF_API_TOKEN, null)?.trim().orEmpty()
 
         val body = JSONObject()
@@ -37,7 +44,7 @@ class QuantReceiptWorker(
 
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL("$baseUrl/v1/notifications/receipt").openConnection() as HttpURLConnection).apply {
+            conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 8_000
                 readTimeout = 8_000

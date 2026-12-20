@@ -77,7 +77,7 @@ class QuantUnifiedPushReceiver : BroadcastReceiver() {
     private fun handleUnregistered(context: Context, intent: Intent) {
         val incomingToken = intent.getStringExtra(EXTRA_TOKEN)
         val expectedToken = QuantUnifiedPushState.activeToken(context)
-        if (expectedToken != null && !QuantUnifiedPushState.tokenMatches(expectedToken, incomingToken)) {
+        if (expectedToken == null || !QuantUnifiedPushState.tokenMatches(expectedToken, incomingToken)) {
             Log.w(TAG, "Ignoring UNREGISTERED with mismatched registration token")
             return
         }
@@ -90,7 +90,7 @@ class QuantUnifiedPushReceiver : BroadcastReceiver() {
     private fun handleRegistrationFailed(context: Context, intent: Intent) {
         val incomingToken = intent.getStringExtra(EXTRA_TOKEN)
         val expectedToken = QuantUnifiedPushState.activeToken(context)
-        if (expectedToken != null && !QuantUnifiedPushState.tokenMatches(expectedToken, incomingToken)) {
+        if (expectedToken == null || !QuantUnifiedPushState.tokenMatches(expectedToken, incomingToken)) {
             Log.w(TAG, "Ignoring REGISTRATION_FAILED with mismatched registration token")
             return
         }
@@ -104,7 +104,7 @@ class QuantUnifiedPushReceiver : BroadcastReceiver() {
     private fun handleMessage(context: Context, intent: Intent) {
         val expectedToken = QuantUnifiedPushState.activeToken(context)
         val incomingToken = intent.getStringExtra(EXTRA_TOKEN)
-        if (expectedToken != null && !QuantUnifiedPushState.tokenMatches(expectedToken, incomingToken)) {
+        if (expectedToken == null || !QuantUnifiedPushState.tokenMatches(expectedToken, incomingToken)) {
             Log.w(TAG, "Ignoring MESSAGE with mismatched registration token")
             return
         }

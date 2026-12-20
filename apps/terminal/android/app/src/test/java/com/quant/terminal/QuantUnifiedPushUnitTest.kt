@@ -37,6 +37,28 @@ class QuantUnifiedPushUnitTest {
     }
 
     @Test
+    fun validateApiBaseUrlAcceptsHttpsAndLoopbackHttpOnly() {
+        assertEquals(
+            "https://ntfy.private.ts.net",
+            QuantUnifiedPushState.validateApiBaseUrl("https://ntfy.private.ts.net/"),
+        )
+        assertEquals(
+            "http://127.0.0.1:8765",
+            QuantUnifiedPushState.validateApiBaseUrl("http://127.0.0.1:8765"),
+        )
+        assertEquals(
+            "http://localhost:8765",
+            QuantUnifiedPushState.validateApiBaseUrl("http://localhost:8765/"),
+        )
+        assertNull(QuantUnifiedPushState.validateApiBaseUrl("http://192.168.1.10:8765"))
+        assertNull(QuantUnifiedPushState.validateApiBaseUrl("http://ntfy.public.example"))
+        assertNull(QuantUnifiedPushState.validateApiBaseUrl("https://user:pass@ntfy.private.ts.net"))
+        assertNull(QuantUnifiedPushState.validateApiBaseUrl("https://ntfy.private.ts.net?token=abc"))
+        assertNull(QuantUnifiedPushState.validateApiBaseUrl("https://ntfy.private.ts.net/../api"))
+        assertNull(QuantUnifiedPushState.validateApiBaseUrl(""))
+    }
+
+    @Test
     fun redactEndpointAndTokenPrefixNeverLeakSecrets() {
         val raw = "https://ntfy.private.ts.net/up_super_secret_token_9876"
         val redacted = QuantUnifiedPushState.redactEndpoint(raw)

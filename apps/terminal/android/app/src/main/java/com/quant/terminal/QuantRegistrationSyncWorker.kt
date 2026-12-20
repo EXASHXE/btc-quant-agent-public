@@ -29,8 +29,13 @@ class QuantRegistrationSyncWorker(
             QuantReceiptWorker.CAPACITOR_PREFS,
             Context.MODE_PRIVATE,
         )
-        val baseUrl = prefs.getString(QuantReceiptWorker.PREF_API_BASE_URL, null)?.trim()?.trimEnd('/')
+        val rawBaseUrl = prefs.getString(QuantReceiptWorker.PREF_API_BASE_URL, null)
             ?: return Result.retry()
+        val baseUrl = QuantUnifiedPushState.validateApiBaseUrl(rawBaseUrl)
+        if (baseUrl == null) {
+            Log.w(TAG, "Refusing registration sync to disallowed API base URL")
+            return Result.failure()
+        }
         val token = prefs.getString(QuantReceiptWorker.PREF_API_TOKEN, null)?.trim().orEmpty()
         val installationId = QuantUnifiedPushState.getOrCreateInstallationId(applicationContext)
 
@@ -100,9 +105,14 @@ class QuantRegistrationSyncWorker(
         body: String?,
         label: String,
     ): Pair<Result, String?> {
+        val validatedUrl = QuantUnifiedPushState.validateEndpointUrl(url)
+        if (validatedUrl == null) {
+            Log.w(TAG, "Refusing sync action=$label to disallowed transport URL")
+            return Result.failure() to null
+        }
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            conn = (URL(validatedUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 8_000
                 readTimeout = 8_000

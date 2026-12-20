@@ -386,3 +386,184 @@ def test_android_native_mirror_in_sync_and_zero_firebase():
     for forbidden in ("firebase", "com.google.gms", "play-services"):
         assert forbidden not in manifest.lower()
         assert forbidden not in build_gradle.lower()
+
+    receiver_src = (android_src / "QuantUnifiedPushReceiver.kt").read_text(encoding="utf-8")
+    assert "expectedToken != null && !QuantUnifiedPushState.tokenMatches" not in receiver_src
+    assert receiver_src.count("expectedToken == null || !QuantUnifiedPushState.tokenMatches") == 3
+
+    for worker_name in ("QuantRegistrationSyncWorker.kt", "QuantReceiptWorker.kt"):
+        worker_src = (android_src / worker_name).read_text(encoding="utf-8")
+        assert "QuantUnifiedPushState.validateApiBaseUrl(" in worker_src
+        assert "QuantUnifiedPushState.validateEndpointUrl(" in worker_src
+
+
+def test_app_mounts_push_router_and_cross_process_burnin_routes_to_registered_endpoint(
+    tmp_path: Path,
+):
+    from quant_api.auth import PROXY_FORWARDING_HEADERS
+    from quant_api.push.ntfy import resolve_cli_push_adapter
+
+    assert "tailscale-user-profile-pic" in PROXY_FORWARDING_HEADERS
+
+    api_cfg = Config(
+        tmp_path,
+        api_token="stage-a-owner-token",
+        require_auth=True,
+    )
+    cfg = Config(
+        tmp_path,
+        ntfy_base_url="http://127.0.0.1:9000",
+        ntfy_topics=(
+            ("CRITICAL", "quant-critical-test"),
+            ("OPPORTUNITY", "quant-opp-test"),
+            ("INFO", "quant-info-test"),
+        ),
+    )
+    app = create_app(api_cfg, now=lambda: NOW)
+
+    async def _exercise_api():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as cli:
+            unauth = await cli.get(
+                "/v1/push/installations",
+                headers={"Tailscale-User-Profile-Pic": "https://tailscale.example/avatar.png"},
+            )
+            assert unauth.status_code == 401
+
+            headers = {"Authorization": "Bearer stage-a-owner-token"}
+            reg = await cli.post(
+                "/v1/push/installations/register",
+                headers=headers,
+                json={
+                    "installation_id": "android-cross-proc-01",
+                    "distributor": "io.heckel.ntfy",
+                    "endpoint_url": "http://127.0.0.1:9000/up_cross_proc_01",
+                },
+            )
+            assert reg.status_code == 200
+            assert reg.json()["installation"]["active"] is True
+
+    asyncio.run(_exercise_api())
+
+    seen_requests: list[tuple[str, str | None]] = []
+
+    def _ntfy_handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append((str(request.url), request.headers.get("authorization")))
+        path = urlsplit(str(request.url)).path.rstrip("/")
+        topic = path.rsplit("/", 1)[-1] if path else json.loads(request.content)["topic"]
+        return httpx.Response(200, json={"id": f"ack-{topic}", "event": "message", "topic": topic})
+
+    burnin_store = TerminalStore(cfg.terminal_db)
+    adapter = resolve_cli_push_adapter(
+        cfg,
+        environ={"QUANT_NTFY_TOKEN": "ntfy-secret-token"},
+        transport=httpx.MockTransport(_ntfy_handler),
+        store=burnin_store,
+    )
+    notifier = PushNotifier(burnin_store, adapter, lambda: NOW + 1_000)
+    outcome = notifier.notify(
+        Notification(
+            Severity.OPPORTUNITY,
+            "opp-cross-proc-1",
+            1,
+            NOW + 300_000,
+            "OPPORTUNITY",
+            "ep-cross-1",
+            "BTCUSDT",
+            "LONG",
+        )
+    )
+    assert outcome == "PROVIDER_ACK"
+    urls = [u for u, _ in seen_requests]
+    assert "http://127.0.0.1:9000/up_cross_proc_01" in urls
+    assert adapter.last_delivery_report is not None
+    assert adapter.last_delivery_report["installation_acked_count"] == 1
+
+
+def test_burnin_runner_poll_triggers_missed_receipt_escalation_and_reconciles(tmp_path: Path):
+    from quant_api.pilot1_feed import STEP, BurnInRunner
+
+    from quant_transport.clock import Sample, VenueTime
+
+    cfg = Config(tmp_path, trade_mode="SIMULATION")
+    store = TerminalStore(cfg.terminal_db)
+    current_ms = [NOW]
+    emitted: list[dict] = []
+
+    class _AckAdapter:
+        def send(self, _notification):
+            return "prov-ack-1"
+
+    notifier = PushNotifier(store, _AckAdapter(), lambda: current_ms[0])
+    assert (
+        notifier.notify(
+            Notification(
+                Severity.CRITICAL,
+                "crit-stopped-1",
+                1,
+                NOW + 120_000,
+                "PILOT_FEED_GAP",
+            )
+        )
+        == "PROVIDER_ACK"
+    )
+
+    slot = (NOW // STEP) * STEP
+
+    class _StubFeed:
+        def clock(self):
+            return current_ms[0]
+
+        def sync_venue_time(self):
+            t = current_ms[0]
+            return VenueTime(Sample(t, t), t, t)
+
+        def venue_clock_telemetry(self, _vt=None):
+            return (0, 0)
+
+    class _StubPilot:
+        last_ms = slot
+
+    class _StubWorker:
+        pilot = _StubPilot()
+
+        def poll_terminal_commands(self, _store):
+            return []
+
+    class _StubRuntime:
+        config = cfg
+        worker = _StubWorker()
+
+    runner = BurnInRunner(
+        _StubFeed(),
+        _StubRuntime(),
+        notifier,
+        poll_buffer_sec=0,
+        critical_receipt_sla_sec=60,
+        escalation_sink=lambda ev: (emitted.append(ev) or True),
+    )
+
+    current_ms[0] = slot + 65_000
+    runner.poll()
+
+    assert len(emitted) == 1
+    assert emitted[0]["dedupe_key"] == "crit-stopped-1"
+    assert emitted[0]["event_type"] == ESCALATION_STATUS_REQUIRED
+
+    app = create_app(cfg, now=lambda: current_ms[0])
+
+    async def _check_reconcile():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as cli:
+            rec = await cli.post(
+                "/v1/push/reconcile",
+                json={"installation_id": "android-cross-proc-01"},
+            )
+            assert rec.status_code == 200
+            body = rec.json()
+            assert body["fabricated_device_receipt"] is False
+            assert body["pending_count"] == 1
+            assert body["critical_pending_count"] == 1
+            assert body["pending_notifications"][0]["dedupe_key"] == "crit-stopped-1"
+
+    asyncio.run(_check_reconcile())

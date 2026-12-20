@@ -121,6 +121,28 @@ object QuantUnifiedPushState {
         return candidate.trimEnd('/')
     }
 
+    /**
+     * Strict HTTPS or loopback HTTP validator for quant-api base URLs before sending Bearer auth.
+     * Matches frontend apiClient.ts validateBase(): allows bare host (no path required),
+     * rejects public cleartext HTTP, credentials-in-URL, query/fragment, control chars, or traversal.
+     */
+    fun validateApiBaseUrl(rawBaseUrl: String?): String? {
+        val candidate = rawBaseUrl?.trim().orEmpty()
+        if (candidate.isEmpty() || candidate.length > 1024) return null
+        if (candidate.any { it.isWhitespace() || it.code < 32 }) return null
+        val uri = runCatching { URI(candidate) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
+        val host = uri.host?.lowercase(Locale.US) ?: return null
+        val isLoopbackHttp = scheme == "http" && host in LOOPBACK_HOSTS
+        if (scheme != "https" && !isLoopbackHttp) return null
+        if (!uri.rawUserInfo.isNullOrEmpty()) return null
+        if (!uri.rawQuery.isNullOrEmpty() || !uri.rawFragment.isNullOrEmpty()) return null
+        val path = uri.rawPath.orEmpty().trimEnd('/')
+        val segments = path.split('/').filter { it.isNotEmpty() }
+        if (segments.any { it == "." || it == ".." }) return null
+        return candidate.trimEnd('/')
+    }
+
     fun redactEndpoint(endpointUrl: String): String {
         val uri = runCatching { URI(endpointUrl) }.getOrNull() ?: return "***"
         val scheme = uri.scheme ?: "https"
