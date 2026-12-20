@@ -58,6 +58,18 @@ describe('Chinese rendering and preferences',()=>{
     render(<R42App/>);
     expect(document.documentElement.dataset.theme).toBe('ouroboros');
     pure();
+    expect(screen.getByTestId('currency-USDT')).toBeTruthy();
+    expect(screen.getByTestId('currency-CNY')).toBeTruthy();
+    expect(screen.getByTestId('currency-BTC')).toBeTruthy();
+    expect(screen.queryByTestId('currency-USD')).toBeNull();
+    expect(document.body.textContent).toContain('XRP');
+    expect(document.body.textContent).not.toContain('瑞波币');
+    expect(document.body.textContent).toContain('1R');
+    expect(document.body.textContent).toContain('4x');
+    click('currency-CNY');
+    expect(screen.getByTestId('total-equity-value').textContent).toContain('CNY');
+    expect(screen.getByTestId('total-equity-value').textContent).toContain('180,238');
+    click('currency-USDT');
     click('curve-tab-daily_realized');
     fireEvent.click(screen.getAllByTestId('calendar-value')[0]);
     expect(screen.getByTestId('calendar-selected-detail')).toBeTruthy();

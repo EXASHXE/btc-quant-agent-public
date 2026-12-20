@@ -86,7 +86,7 @@ function PriceGeometryLadder({
         id: t.label,
         role: `${t.label} (${Math.round(Number(t.fraction) * 100)}%)`,
         price: t.price,
-        sub: `${formatPctDistance(markPrice, t.price)} · +${t.net_r}倍`,
+        sub: `${formatPctDistance(markPrice, t.price)} · +${t.net_r}R`,
         tone: 'profit' as const,
       })),
     ] as LadderNode[]
@@ -347,7 +347,7 @@ export function OpportunitiesView({
               )}
             </p>
           </div>
-          <div className="r42-periods" role="group" aria-label="单笔风险档位">
+          <div className="r42-periods" role="group" aria-label="1R 风险档位">
             {(['2.0', '3.0', '4.0'] as const).map((tier) => (
               <button
                 key={tier}
@@ -376,7 +376,7 @@ export function OpportunitiesView({
             </strong>
           </div>
           <div>
-            <span>实际单笔止损风险</span>
+            <span>实际 1R 止损风险</span>
             <strong className="negative" data-testid="sizing-risk-value">
               -{formatMoney(dynamicSizing.actual_risk_usdt, { hide, currency })} {currency}
             </strong>
@@ -513,7 +513,7 @@ export function OpportunitiesView({
               <strong className={hide ? '' : signedTone(linkedPos.unrealized_pnl_usdt)}>
                 {formatMoney(linkedPos.unrealized_pnl_usdt, { hide, currency, signed: true })}
               </strong>{' '}
-              · 单笔风险{' '}
+              · 1R 风险{' '}
               <strong>
                 {linkedPos.stop_risk_usdt ? formatMoney(linkedPos.stop_risk_usdt, { hide, currency }) : '未设止损'}
               </strong>

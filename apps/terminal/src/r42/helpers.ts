@@ -53,7 +53,7 @@ export function readInitialPosLayout(): PositionLayoutMode {
 }
 
 export function baseAsset(symbol: string): string {
-  return symbol === 'XRPUSDT' ? '瑞波币' : symbol.replace('USDT', '');
+  return symbol.replace('USDT', '');
 }
 
 export function splitEquityParts(
@@ -185,13 +185,13 @@ export function bindingConstraintText(
 ): string {
   switch (binding) {
     case 'PER_TRADE_RISK_BUDGET':
-      return '单笔 Fixed-R 预算上限';
+      return '1R Fixed-R 预算上限';
     case 'PORTFOLIO_RISK_BUDGET':
       return '组合 6% 风险余量上限';
     case 'AVAILABLE_MARGIN':
       return '可用保证金上限';
     case 'LEVERAGE_CAP':
-      return '组合 5 倍杠杆上限';
+      return '组合 5x 杠杆上限';
   }
 }
 

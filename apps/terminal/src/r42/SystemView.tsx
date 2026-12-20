@@ -129,7 +129,7 @@ export function SystemView({
           (p) =>
             `${baseAsset(p.symbol)}：${
               p.stop_risk_usdt
-                ? `止损 ${formatPrice(p.sl_price, hide)} · 单笔风险 ${formatMoney(p.stop_risk_usdt, { hide, currency })} ${currency}`
+                ? `止损 ${formatPrice(p.sl_price, hide)} · 1R 风险 ${formatMoney(p.stop_risk_usdt, { hide, currency })} ${currency}`
                 : '未设有效止损（风险无上限）'
             }${p.tp_targets.length > 0 ? ` · ${p.tp_targets.length} 档止盈` : ''}`
         ),
@@ -159,7 +159,7 @@ export function SystemView({
         summary: `当前共持有 ${positions.length} 笔永续持仓（${longCount} 多 / ${shortCount} 空），总名义敞口 ${formatMoney(
           account.gross_exposure_usdt,
           { hide, currency }
-        )} ${currency}，有效杠杆 ${hide ? '••' : `${account.effective_leverage}倍`}，保证金占用率 ${
+        )} ${currency}，有效杠杆 ${hide ? '••' : `${account.effective_leverage}x`}，保证金占用率 ${
           account.margin_ratio_pct
         }%。`,
         metrics: [
@@ -172,7 +172,7 @@ export function SystemView({
             value: `${formatMoney(account.total_unrealized_pnl_usdt, { hide, currency, signed: true })} ${currency}`,
             tone: signedTone(account.total_unrealized_pnl_usdt),
           },
-          { label: '有效杠杆', value: hide ? '••' : `${account.effective_leverage}倍` },
+          { label: '有效杠杆', value: hide ? '••' : `${account.effective_leverage}x` },
           {
             label: '领涨持仓',
             value: bestPos
@@ -183,7 +183,7 @@ export function SystemView({
         ],
         bullets: positions.map(
           (p) =>
-            `${baseAsset(p.symbol)} ${sideText(p.side)} ${p.leverage}倍 · 数量 ${hide ? '••••' : p.qty} · 浮盈 ${formatMoney(
+            `${baseAsset(p.symbol)} ${sideText(p.side)} ${p.leverage}x · 数量 ${hide ? '••••' : p.qty} · 浮盈 ${formatMoney(
               p.unrealized_pnl_usdt,
               { hide, currency, signed: true }
             )} ${currency}`

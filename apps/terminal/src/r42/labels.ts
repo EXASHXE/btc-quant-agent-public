@@ -36,6 +36,6 @@ export function label(value: unknown, fallback = '暂无数据') {
 export function chineseText(value: unknown) {
   if (typeof value !== 'string') return '暂无数据';
   return value.replace(/PREVIEW ONLY|PAPER SANDBOX|[A-Za-z][A-Za-z0-9_-]*/g, word =>
-    /^(QUANT|AI|(?:BTC|ETH|SOL|LINK|HYPE)(?:USDT)?|USD[T]?|SL|TP[12]?|ROI|UTC|OI|bps|ms|s|K|Fixed-R|ntfy|HTTPS|[HDhm])$/.test(word)
+    /^(QUANT|AI|(?:BTC|ETH|SOL|LINK|HYPE|XRP)(?:USDT)?|USD[T]?|CNY|SL|TP[12]?|ROI|UTC|OI|bps|ms|s|K|1R|Fixed-R|ntfy|HTTPS|[HDhm])$/.test(word)
       ? word : label(word, '〔略〕'));
 }

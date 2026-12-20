@@ -260,7 +260,7 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
 
           <div className="r42-top-controls">
             {!client && <div className="r42-curr-group" role="group" aria-label="计价单位">
-              {(['USDT', 'USD', 'BTC'] as DisplayCurrency[]).map((c) => (
+              {(['USDT', 'CNY', 'BTC'] as DisplayCurrency[]).map((c) => (
                 <button
                   key={c}
                   type="button"

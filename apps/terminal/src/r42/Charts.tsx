@@ -337,7 +337,14 @@ export function PortfolioChart({
       handleScale: false,
     });
 
-    const ratio = currency === 'BTC' && metric !== 'drawdown' ? 1 / 98426.8 : 1;
+    const ratio =
+      metric === 'drawdown'
+        ? 1
+        : currency === 'BTC'
+        ? 1 / 98426.8
+        : currency === 'CNY'
+        ? 7.25
+        : 1;
     const prec = currency === 'BTC' && metric !== 'drawdown' ? 5 : 2;
     const scaled = data.map((d) => ({
       time: d.time as UTCTimestamp,

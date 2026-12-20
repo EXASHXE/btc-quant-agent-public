@@ -67,7 +67,7 @@ function MarketPosition({pos,hide,currency,onSelectDetail,onManage,mobile=false}
   const money=(v:string|null)=>v===null?'—':formatMoney(v,{hide,currency});
   return <div className={'r42-surface r42-side-card '+(mobile?'r42-market-pos-mobile':'')} data-testid="market-active-position">
     <div className="r42-section-head">
-      <div className="r42-sym-line"><h3>当前持仓</h3><span className={'r42-pill '+(pos.side==='LONG'?'long':'short')}>{sideText(pos.side)} {pos.leverage}倍</span></div>
+      <div className="r42-sym-line"><h3>当前持仓</h3><span className={'r42-pill '+(pos.side==='LONG'?'long':'short')}>{sideText(pos.side)} {pos.leverage}x</span></div>
       <button type="button" className="r42-link-btn" onClick={()=>onSelectDetail({kind:'position',positionId:pos.position_id})}>盈亏分析</button>
     </div>
     <div className="r42-market-pos-meta">{pos.margin_mode==='ISOLATED'?'逐仓':'全仓'} · 持仓 {pos.duration_label}</div>

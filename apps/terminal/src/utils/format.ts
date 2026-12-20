@@ -1,6 +1,7 @@
 import type { DisplayCurrency, PositionRecord } from '../types/terminal';
 
 const BTC_DISPLAY_REF = 98426.8;
+const CNY_DISPLAY_REF = 7.25;
 
 export function isValidDecimal(v: string | null | undefined): v is string {
   return typeof v === 'string' && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(v.trim());
@@ -35,7 +36,8 @@ export function formatMoney(
   if (hide) return '••••••';
   const num = Number(val);
   if (!Number.isFinite(num)) return '未知';
-  const converted = currency === 'BTC' ? num / BTC_DISPLAY_REF : num;
+  const converted =
+    currency === 'BTC' ? num / BTC_DISPLAY_REF : currency === 'CNY' ? num * CNY_DISPLAY_REF : num;
   const dp = currency === 'BTC' ? 5 : decimals;
   const abs = Math.abs(converted).toLocaleString('en-US', {
     minimumFractionDigits: dp,

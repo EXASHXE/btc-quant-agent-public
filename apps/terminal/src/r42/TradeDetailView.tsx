@@ -105,7 +105,7 @@ export function TradeDetailView({
               <div className="r42-sym-line">
                 <strong style={{ fontSize: 16 }}>{baseAsset(pos.symbol)} 永续持仓</strong>
                 <span className={`r42-pill ${pos.side === 'LONG' ? 'long' : 'short'}`}>
-                  {sideText(pos.side)} · {marginModeText(pos.margin_mode)} {pos.leverage}倍
+                  {sideText(pos.side)} · {marginModeText(pos.margin_mode)} {pos.leverage}x
                 </span>
                 {pos.off_universe && <span className="r42-pill warn">观察外</span>}
               </div>
@@ -241,7 +241,7 @@ export function TradeDetailView({
           {/* Synchronized Protection + Stop-Distance Risk */}
           <div className="r42-detail-section">
             <div className="r42-section-head">
-              <h3>保护方案与单笔止损风险</h3>
+              <h3>保护方案与 1R 止损风险</h3>
               <button
                 type="button"
                 className="r42-link-btn"
@@ -263,7 +263,7 @@ export function TradeDetailView({
                     <span className="r42-pill short">保护止损 SL</span>
                     <strong>{formatPrice(pos.sl_price, hide)}</strong>
                     <span className="r42-muted-xs">
-                      覆盖 {hide ? '••••' : pos.sl_covered_qty} · 单笔风险{' '}
+                      覆盖 {hide ? '••••' : pos.sl_covered_qty} · 1R 风险{' '}
                       {pos.stop_risk_usdt ? `${formatMoney(pos.stop_risk_usdt, { hide, currency })} ${currency}` : '异常'}
                     </span>
                   </div>

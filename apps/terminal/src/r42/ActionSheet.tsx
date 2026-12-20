@@ -334,7 +334,7 @@ export function ActionSheet({
     .filter((l) => l.price.trim().length > 0)
     .reduce((sum, l) => sum + (isValidDecimal(l.allocPct) ? Number(l.allocPct) : 0), 0);
 
-  // Live preview of stop-distance 单笔 risk for the proposed SL
+  // Live preview of stop-distance 1R risk for the proposed SL
   const proposedStopRisk =
     position && isValidDecimal(slInput) && Number(slInput) > 0
       ? (
@@ -378,7 +378,7 @@ export function ActionSheet({
             <div className="r42-context-strip r42-num">
               <div className="r42-sym-line">
                 <span className={`r42-pill ${position.side === 'LONG' ? 'long' : 'short'}`}>
-                  {sideText(position.side)} · {marginModeText(position.margin_mode)} {position.leverage}倍
+                  {sideText(position.side)} · {marginModeText(position.margin_mode)} {position.leverage}x
                 </span>
                 <span>
                   现持 <strong>{hide ? '••••' : position.qty}</strong> {baseAsset(position.symbol)}
@@ -798,7 +798,7 @@ export function ActionSheet({
                     </div>
                     {proposedStopRisk && (
                       <div>
-                        <span>新止损距离风险 (单笔)</span>
+                        <span>新止损距离风险 (1R)</span>
                         <strong>
                           {position.stop_risk_usdt ? formatMoney(position.stop_risk_usdt, { hide, currency }) : '无上限'} →{' '}
                           {formatMoney(proposedStopRisk, { hide, currency })} {currency}

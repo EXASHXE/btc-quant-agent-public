@@ -295,6 +295,7 @@ export function AccountView({
               <div className="r42-eyebrow-row">
                 <span className="r42-label">账户总权益</span>
                 {currency === 'BTC' && <span className="r42-chip-muted">按 98,426.80 折算</span>}
+                {currency === 'CNY' && <span className="r42-chip-muted">按 7.25 折算</span>}
                 <span className="r42-muted-xs r42-num">快照 12-12 11:00 UTC</span>
               </div>
               <div className="r42-equity-row r42-num" data-testid="total-equity-value">
@@ -364,7 +365,7 @@ export function AccountView({
               <div className="r42-cap-item">
                 <span>有效杠杆</span>
                 <strong data-testid="effective-leverage-value">
-                  {hide ? '••' : `${account.effective_leverage}倍`}
+                  {hide ? '••' : `${account.effective_leverage}x`}
                 </strong>
               </div>
             </div>
@@ -507,7 +508,7 @@ export function AccountView({
 
                 <div className="r42-aside-kv r42-num">
                   <div>
-                    <span>单笔上限 ({account.fixed_r.per_trade_pct}%)</span>
+                    <span>1R 上限 ({account.fixed_r.per_trade_pct}%)</span>
                     <strong>{formatMoney(account.fixed_r.per_trade_budget_usdt, { hide, currency })}</strong>
                   </div>
                   <div>
@@ -981,7 +982,7 @@ export function AccountView({
                             <div className="r42-sym-line">
                               <strong className="r42-sym-name">{baseAsset(pos.symbol)} 永续</strong>
                               <span className={`r42-pill ${pos.side === 'LONG' ? 'long' : 'short'}`}>
-                                {sideText(pos.side)} {pos.leverage}倍
+                                {sideText(pos.side)} {pos.leverage}x
                               </span>
                               <span className="r42-sub-tag">{marginModeText(pos.margin_mode)}</span>
                               {pos.off_universe && <span className="r42-pill warn">观察外</span>}
@@ -1028,7 +1029,7 @@ export function AccountView({
                           </em>
                         </div>
                         <div className="right">
-                          <span>单笔止损风险</span>
+                          <span>1R 止损风险</span>
                           <strong
                             className={pos.stop_risk_usdt ? '' : 'r42-warn-text'}
                             data-testid={`pos-risk-${pos.symbol}`}
@@ -1103,7 +1104,7 @@ export function AccountView({
                       <th className="right">开仓均价 / 标记价</th>
                       <th className="right">保证金 / 强平价</th>
                       <th className="right">未实现盈亏 ({roiBasis === 'margin' ? '保证金 ROI' : '名义 ROI'})</th>
-                      <th className="right">止损保护 / 单笔风险</th>
+                      <th className="right">止损保护 / 1R 风险</th>
                       <th className="right">管理</th>
                     </tr>
                   </thead>
@@ -1123,7 +1124,7 @@ export function AccountView({
                                 <div className="r42-sym-line">
                                   <strong className="r42-sym-name">{baseAsset(pos.symbol)}</strong>
                                   <span className={`r42-pill ${pos.side === 'LONG' ? 'long' : 'short'}`}>
-                                    {sideText(pos.side)} {pos.leverage}倍
+                                    {sideText(pos.side)} {pos.leverage}x
                                   </span>
                                   <span className="r42-sub-tag">{marginModeText(pos.margin_mode)}</span>
                                   {pos.off_universe && <span className="r42-pill warn">观察外</span>}
@@ -1227,7 +1228,7 @@ export function AccountView({
                         <AssetIcon symbol={pos.symbol} size={24} />
                         <strong className="r42-sym-name">{baseAsset(pos.symbol)} 永续</strong>
                         <span className={`r42-pill ${pos.side === 'LONG' ? 'long' : 'short'}`}>
-                          {sideShort(pos.side)} · {marginModeText(pos.margin_mode)} {pos.leverage}倍
+                          {sideShort(pos.side)} · {marginModeText(pos.margin_mode)} {pos.leverage}x
                         </span>
                         {pos.off_universe && <span className="r42-pill warn">观察外</span>}
                       </div>
@@ -1276,7 +1277,7 @@ export function AccountView({
                           : ''}
                       </span>
                       <span>
-                        单笔{' '}
+                        1R{' '}
                         <strong className={pos.stop_risk_usdt ? '' : 'r42-warn-text'}>
                           {pos.stop_risk_usdt ? formatMoney(pos.stop_risk_usdt, { hide, currency }) : '无保护'}
                         </strong>
