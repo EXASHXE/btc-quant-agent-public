@@ -18,6 +18,7 @@
 | **Infra 2.0 INFRA-1** | `feat/infra20-s1-core-surface` | `7176a3a` | **`ACCEPT_WITH_ADVISORIES`** — R2 fixes over `951804f` close 3 P0 + 3 P1 + 2 advisories (`59/59` Python, `27/27` Terminal offline; Sol incremental review PASS); `S1-04`/`S1-08` deferred to `INFRA-2` |
 | **Infra 2.0 INFRA-2** | `feat/infra20-s2-exec-android` | `839756c` (`d81c292` head) | **`ACCEPT_WITH_ADVISORIES`** offline `SIMULATION` (`QA-INFRA20-S2-ASTRA-R3-20261218/` on `839756c`: `72/72` Python, `3/3` Astra probes, `5/5` frozen, `4/4` J1 kernel; lean personal auth & explicit confirm); follow-up `d81c292` (`74/74` Python, `32/32` Terminal offline) closes R3 P2 advisory & Android `ntfy`/UnifiedPush Gaps 1–3; physical APK/device `T1–T6` pending |
 | **PILOT-1 Stage A (`Gate J3-A`)** | `feat/pilot1-stage-a-parity-20261220` | `0962093` (parent `d81c292`) | **`ACCEPT_WITH_ADVISORIES` (`Gate J3-A UNLOCKED`)** — Neon opposite-family QA on Astra xhigh delivery (`PKG-INFRA20-P2-STAGE-A-20261220/`): `88/88` offline tests (`tests/infra20` + `test_s6_dependencies`), `12/12` golden replays byte-identical `ΔNAV=0`, `5/5` frozen, `5/5` `SHA256SUMS OK`, `artifact_sha256=46c8cb89...`; 3 non-blocking `J3A-ADV-01..03` carried to `J3-B` |
+| **PILOT-1 Stage A (`J3-B` runner)** | `feat/pilot1-stage-a-j3b-feed-20261220` | `25635f0` (parent `0962093`) | **`WORKER_DELIVERED`** offline; independent QA, physical Android qualification and the public-feed burn-in are not verified. |
 
 Default universe: `BTCUSDT`, `ETHUSDT`, `SOLUSDT` (`HYPEUSDT`, `LINKUSDT` opt-in). Timeframes: 1D / 4H / 1H / 15m / 5m.
 

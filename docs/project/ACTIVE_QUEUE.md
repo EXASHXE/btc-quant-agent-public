@@ -34,6 +34,8 @@ Contracts: [INFRA20_CONTRACTS](../architecture/INFRA20_CONTRACTS.md) (`V1.2`) ·
 
 **Cross-track sequencing:** Gates `J1` (`0dab1f0`), `J2` (`QA-R22-FINAL-ASTRA-20261220`, `eb53757c...`), and **`J3-A` (`PKG-INFRA20-P2-STAGE-A @ 0962093`, `ACCEPT_WITH_ADVISORIES`)** are all **UNLOCKED**. Strategy Research 2.2 incremental DEV work stays closed (`M_v21=16/18`). Active priority is **Step 2B (`Gate J3-B` public-feed burn-in runner + `INFRA-2` online APK build & physical Android `T1–T6` qualification + lightweight physical slimming)** to bring the full offline/paper system online with zero live capital risk. **Step 3 (one-shot `S3 Holdout >= 2026-05-01 UTC`)** and `PILOT-1 Stage B` remain strictly locked behind explicit Owner gates, and **Step 4 (lean read-only `PKG-QUANT-STRATEGY-REDESIGN` on 1 Astra xHigh thread)** runs only after Stage A service stabilizes.
 
+**J3-B delivery update:** `25635f0` (parent `0962093`) delivered the public-feed runner and the three J3-A advisory fixes offline. Await exact-head independent QA; no verified start of the seven-day burn-in and no device qualification.
+
 ## Execution rules
 
 Follow [OPERATING_CONTRACT](../governance/OPERATING_CONTRACT.md) for standalone T3 dispatch, exact-base worktree alignment, `AGY Neon` primary / `Astra` escalated routing, R5 host `flock` + memory-capped `3-6` intra-task multiprocessing, and the four hard boundaries.
