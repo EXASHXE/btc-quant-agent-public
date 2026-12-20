@@ -41,9 +41,6 @@ const config: CapacitorConfigShape = {
     webContentsDebuggingEnabled: false,
   },
   plugins: {
-    PushNotifications: {
-      presentationOptions: ['badge', 'sound', 'alert'],
-    },
     LocalNotifications: {
       smallIcon: 'ic_stat_quant',
       iconColor: '#56C2A3',

@@ -1,0 +1,112 @@
+/* Nintendo official uzumaki geometry, recolored as local personal-use mask.
+   Source: https://www.nintendo.com/zh-hans-hk/zelda/totk/edition/assets/img/bg_uzumaki.webp
+   Keep out of public distribution without rights clearance. */
+:root[data-theme='ancient'] {
+ --r42-canvas:#101713; --r42-surface:#19251f; --r42-surface-quiet:#15201b;
+ --r42-surface-2:#21312a; --r42-surface-3:#2b3c32; --r42-hover:#25372d;
+ --r42-line:#304238; --r42-line-strong:#435b4d;
+ --r42-ink:#dce7df; --r42-ink-2:#b5c5ba; --r42-ink-3:#a0b2a5;
+ --r42-accent:#79c69e; --r42-accent-soft:#79c69e18; --r42-accent-line:#79c69e50;
+ --r42-cta-bg:#79c69e; --r42-cta-fg:#10251b; --r42-cta-hover:#92d6b1; --r42-cta-border:#79c69e50;
+ --signature-canvas-glow:radial-gradient(ellipse at 5% 0%,#426c4e24,transparent 50%),radial-gradient(ellipse at 100% 5%,#8e77411b,transparent 48%);
+ --signature-hero:radial-gradient(ellipse at 90% 0%,#a58e4923,transparent 55%),linear-gradient(115deg,#23342a,#18271f 65%,#26362a);
+ --signature-ai:radial-gradient(ellipse at 100% 0%,#7da57a1c,transparent 64%),linear-gradient(135deg,#213229,#19271f);
+ --signature-glass:rgba(19,31,25,.88); --signature-glass-line:#819f7f38;
+ --signature-highlight:#d3f6d51a; --signature-elevation:0 10px 28px #030a075d;
+ --signature-frost:linear-gradient(145deg,#23352b,#19251f);
+ --signature-reflection:linear-gradient(120deg,#d5e9c71b,transparent 43%,#c0a16a0d 76%,transparent);
+ --relic-ring-ink:#91bd8b; --relic-ring-mid:#79c69e; --relic-ring-edge:#b7a06a;
+ --relic-ring-glow:#79c69e; --relic-hero-opacity:.17; --relic-mobile-opacity:.12; --relic-ai-opacity:.10; --relic-card-opacity:.07;
+ --relic-field-a:#82ae87; --relic-field-b:#b49b66;
+}
+:root[data-theme='ouroboros'] {
+ --r42-canvas:#0e1613; --r42-surface:#14211c; --r42-surface-quiet:#111c17;
+ --r42-surface-2:#1c2d25; --r42-surface-3:#263c31; --r42-hover:#21352b;
+ --r42-line:#2c4036; --r42-line-strong:#415c4c;
+ --r42-ink:#dce8e0; --r42-ink-2:#b7c9bf; --r42-ink-3:#a1b4a9;
+ --r42-accent:#78c9a5; --r42-accent-soft:#78c9a516; --r42-accent-line:#78c9a550;
+ --r42-cta-bg:#78c9a5; --r42-cta-fg:#10271e; --r42-cta-hover:#8dd5b5; --r42-cta-border:#78c9a550;
+ --signature-canvas-glow:radial-gradient(ellipse at 88% 0%,#30664826,transparent 48%),radial-gradient(ellipse at 0% 36%,#31574720,transparent 48%);
+ --signature-hero:radial-gradient(ellipse at 93% 0%,#67a18524,transparent 56%),linear-gradient(120deg,#22382d,#172a22 62%,#20382c);
+ --signature-ai:radial-gradient(ellipse at 100% 0%,#619a7b19,transparent 64%),linear-gradient(135deg,#20332a,#17271f);
+ --signature-glass:rgba(16,27,22,.88); --signature-glass-line:#78c9a531;
+ --signature-highlight:#d6f9e31c; --signature-elevation:0 10px 30px #02090670;
+ --signature-reflection:linear-gradient(118deg,#d4f4e01b,transparent 46%,#a5e6c50c 80%,transparent);
+ --signature-frost:linear-gradient(145deg,#203229,#16241d);
+ --polish-edge:#c9f6db16; --polish-bottom:#030a0750; --polish-shadow:#02090640;
+ --polish-data:linear-gradient(145deg,#192a22,#14211c);
+ --polish-subtle:linear-gradient(150deg,#1c2e25,#14221b);
+ --polish-selected:linear-gradient(125deg,#263e32,#1b3026);
+ --polish-focus:#78c9a5;
+ --relic-ring-ink:#85c4a0; --relic-ring-mid:#78c9a5; --relic-ring-edge:#3c785b;
+ --relic-ring-glow:#78c9a5; --relic-hero-opacity:.13; --relic-mobile-opacity:.10; --relic-ai-opacity:.09; --relic-card-opacity:.07;
+ --relic-field-a:#6ea88a; --relic-field-b:#91b5a0;
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) .r42-shell::before {
+ mask-image:url('./ornaments/totk-official-uzumaki-mask.webp');
+ -webkit-mask-image:url('./ornaments/totk-official-uzumaki-mask.webp');
+ mask-repeat:repeat; -webkit-mask-repeat:repeat;
+ mask-size:540px 540px; -webkit-mask-size:540px 540px;
+}
+:root[data-theme='ancient-light'] .r42-shell::before {
+ background:#a08348; opacity:.055;
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros']) .r42-shell::before {
+ background:var(--relic-field-a); opacity:.03;
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light'])
+:is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup))::before {
+ mask-image:url('./ornaments/totk-official-uzumaki-mask.webp');
+ -webkit-mask-image:url('./ornaments/totk-official-uzumaki-mask.webp');
+ mask-size:350px 350px; -webkit-mask-size:350px 350px;
+}
+:root[data-theme='ancient-light'] :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble)::before {background:#a08348;opacity:.025;}
+:root:is([data-theme='ancient'],[data-theme='ouroboros']) :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup))::before {background:var(--relic-field-a);opacity:.018;}
+:root:is([data-theme='ancient'],[data-theme='ouroboros']) :is(.r42-topbar,.r42-bottom-nav) {
+ background:var(--signature-reflection),var(--signature-glass);
+ backdrop-filter:blur(22px) saturate(120%); -webkit-backdrop-filter:blur(22px) saturate(120%);
+}
+:root[data-theme='ouroboros'] .r42-pos-module:not(.is-unprotected) {border-color:var(--r42-line);}
+:root[data-theme='ouroboros'] .r42-pos-module:not(.is-unprotected):hover {border-color:var(--r42-line-strong);}
+/* No platform-blue touch overlay. Keyboard focus remains visible. */
+html,body,body * {-webkit-tap-highlight-color:transparent;}
+@media (hover:none) and (pointer:coarse) {
+ :is(button:not(:disabled),a[href],[role='button'],.r42-pos-card,.r42-pos-module) {
+  touch-action:manipulation;
+ }
+ :is(button:not(:disabled),a[href],[role='button'],.r42-pos-card,.r42-pos-module):active {
+  box-shadow:inset 0 0 0 2px var(--r42-accent-line);
+  filter:brightness(.94);
+ }
+ :root:is([data-theme='ancient'],[data-theme='ouroboros']) :is(button:not(:disabled),a[href],[role='button'],.r42-pos-card,.r42-pos-module):active {filter:brightness(1.12);}
+}
+@media(max-width:960px) {
+ :root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) .r42-shell::before {mask-size:440px 440px;-webkit-mask-size:440px 440px;}
+ :root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) .r42-m-hero::before {mask-size:250px 250px;-webkit-mask-size:250px 250px;}
+}
+@media(prefers-reduced-transparency:reduce) {
+ :root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) :is(.r42-shell,.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item)::before {opacity:0;}
+ :root:is([data-theme='ancient'],[data-theme='ouroboros']) :is(.r42-topbar,.r42-bottom-nav) {background:var(--r42-surface);backdrop-filter:none;-webkit-backdrop-filter:none;}
+}
+
+/* Official loading seal — Nintendo TOTK site, local personal-use theme only.
+   https://www.nintendo.com/zh-hans-hk/zelda/totk/assets/img/loading/obj_loading_2.webp */
+:root:is([data-theme='ancient-light'],[data-theme='ancient'],[data-theme='ouroboros'])
+:is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup))::after {
+  mask-image:url('./ornaments/totk-official-seal-mask.webp');
+  -webkit-mask-image:url('./ornaments/totk-official-seal-mask.webp');
+  filter:none;
+}
+:root[data-theme='ancient-light'] {
+  --relic-hero-opacity:.17; --relic-mobile-opacity:.105; --relic-ai-opacity:.105; --relic-card-opacity:.075;
+}
+:root[data-theme='ancient'] {
+  --relic-hero-opacity:.14; --relic-mobile-opacity:.09; --relic-ai-opacity:.08; --relic-card-opacity:.06;
+}
+:root[data-theme='ouroboros'] {
+  --relic-hero-opacity:.115; --relic-mobile-opacity:.08; --relic-ai-opacity:.07; --relic-card-opacity:.05;
+}
+@media(prefers-reduced-transparency:reduce) {
+  :root:is([data-theme='ancient-light'],[data-theme='ancient'],[data-theme='ouroboros'])
+  :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup))::after {opacity:0;}
+}

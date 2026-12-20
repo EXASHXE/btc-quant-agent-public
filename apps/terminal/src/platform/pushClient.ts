@@ -43,12 +43,21 @@ interface CapacitorPushPlugin {
   ): Promise<{ remove: () => Promise<void> }> | { remove: () => void };
 }
 
+interface CapacitorAppPlugin {
+  addListener?(
+    eventName: string,
+    listenerFunc: (event: Record<string, unknown>) => void
+  ): Promise<{ remove: () => Promise<void> }> | { remove: () => void };
+  getLaunchUrl?(): Promise<{ url?: string } | null | undefined>;
+}
+
 interface CapacitorWindow {
   Capacitor?: {
     isNativePlatform?: () => boolean;
     Plugins?: {
       PushNotifications?: CapacitorPushPlugin;
       UnifiedPush?: CapacitorPushPlugin;
+      App?: CapacitorAppPlugin;
     };
   };
 }
@@ -56,7 +65,15 @@ interface CapacitorWindow {
 export class WebPushClient implements PushClient {
   episodeFromUrl(url: string): string | null {
     try {
-      return episodeId(new URL(url).searchParams.get('episode'));
+      const u = new URL(url);
+      const fromQuery = episodeId(u.searchParams.get('episode'));
+      if (fromQuery) return fromQuery;
+      if (u.protocol === 'quant:' && u.hostname === 'opportunity') {
+        const segment = u.pathname.split('/').find((part) => part.length > 0);
+        if (!segment) return null;
+        return episodeId(decodeURIComponent(segment));
+      }
+      return null;
     } catch {
       return null;
     }
@@ -86,6 +103,37 @@ export class CapacitorPushClient extends WebPushClient {
     const cap = (globalThis as unknown as CapacitorWindow).Capacitor;
     if (cap?.isNativePlatform?.()) return 'CAPACITOR_NATIVE';
     return super.permissionStatus();
+  }
+
+  override subscribeLinks(handler: (episode: string) => void): () => void {
+    const offWeb = super.subscribeLinks(handler);
+    const cap = (globalThis as unknown as CapacitorWindow).Capacitor;
+    const app = cap?.Plugins?.App;
+    if (!cap?.isNativePlatform?.() || !app) {
+      return offWeb;
+    }
+    let disposed = false;
+    const sub = app.addListener?.('appUrlOpen', (ev) => {
+      if (disposed) return;
+      const id = this.episodeFromUrl(String(ev?.url ?? ''));
+      if (id) handler(id);
+    });
+    if (app.getLaunchUrl) {
+      void Promise.resolve(app.getLaunchUrl())
+        .then((res) => {
+          if (disposed || !res?.url) return;
+          const id = this.episodeFromUrl(String(res.url));
+          if (id) handler(id);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      disposed = true;
+      offWeb();
+      if (sub) {
+        void Promise.resolve(sub).then((handle) => handle?.remove?.());
+      }
+    };
   }
 
   subscribeDeviceReceipts(handler: (receipt: NotificationReceiptInput) => void): () => void {

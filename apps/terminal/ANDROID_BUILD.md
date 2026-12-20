@@ -24,23 +24,15 @@ export ANDROID_HOME=/root/android-sdk
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "build-tools;35.0.0" "platform-tools"
 ```
 
-Then build the Capacitor Android APK (no Firebase / `@capacitor/push-notifications` needed):
+Build the APK from the checked-in Android project (OpenJDK 21 and SDK paths as above):
 
 ```bash
 cd apps/terminal
+npm ci
 npm run build
-npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/app @capacitor/preferences @capacitor/local-notifications
-npx cap add android
-
-# Copy native Kotlin UnifiedPush/ntfy receiver & WorkManager receipt poster into android project:
-cp android-native/*.kt android/app/src/main/java/com/quant/terminal/
-# Merge android-native/AndroidManifest.snippet.xml into android/app/src/main/AndroidManifest.xml
-# Add `implementation "androidx.work:work-runtime:2.9.1"` in android/app/build.gradle
-# Register QuantUnifiedPushPlugin in MainActivity.java/kt
-# Set `org.gradle.jvmargs=-Xmx2048m` in android/gradle.properties (8 GB WSL R5 safety)
-
 npx cap sync android
-cd android && ./gradlew assembleDebug
+cd android
+flock -x -w 180 /tmp/quant_r5_heavy.lock ./gradlew assembleDebug --no-daemon --max-workers=2
 ```
 
 Generated APK path: `apps/terminal/android/app/build/outputs/apk/debug/app-debug.apk`.

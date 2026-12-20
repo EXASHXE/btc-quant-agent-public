@@ -1,0 +1,94 @@
+/* TOTK Daybreak: warm parchment / ivory / brushed gold. Financial semantics inherit light tokens. */
+:root[data-theme='ancient-light'] {
+  --r42-canvas:#f3efe4;
+  --r42-surface:#fcfbf7;
+  --r42-surface-quiet:#f7f3ea;
+  --r42-surface-2:#f1ebde;
+  --r42-surface-3:#eae1d0;
+  --r42-hover:#f0eadd;
+  --r42-line:#ded5c3;
+  --r42-line-strong:#cdbfa6;
+  --r42-ink:#2e342f;
+  --r42-ink-2:#555b51;
+  --r42-ink-3:#686b60;
+  --r42-brand-bg:#20583f;
+  --r42-brand-fg:#fcfbf7;
+  --r42-cta-bg:#167d5c;
+  --r42-cta-fg:#fcfbf7;
+  --r42-cta-hover:#12684c;
+  --r42-cta-border:#167d5c66;
+  --r42-accent:#167d5c;
+  --r42-accent-soft:#167d5c16;
+  --r42-accent-line:#167d5c48;
+  --signature-canvas-glow:radial-gradient(ellipse at 8% 0%,#dfca9238,transparent 49%),radial-gradient(ellipse at 100% 12%,#ead6a744,transparent 48%),radial-gradient(ellipse at 77% 85%,#e5d7b52a,transparent 55%);
+  --signature-hero:radial-gradient(ellipse at 98% 10%,#dfc17b65,transparent 56%),radial-gradient(ellipse at 0% 100%,#c7d7b52b,transparent 62%),linear-gradient(115deg,#fdfbf3,#f5efdf 64%,#f0e5cc);
+  --signature-ai:radial-gradient(ellipse at 100% 15%,#e4cb8e44,transparent 64%),linear-gradient(135deg,#fdfbf4,#f3edde);
+  --signature-glass:rgba(252,251,247,.90);
+  --signature-glass-line:#9a782d35;
+  --signature-highlight:#fffffff0;
+  --signature-elevation:0 10px 26px #4e412216;
+  --signature-frost:linear-gradient(145deg,#fcfbf7,#f7f3ea);
+  --signature-reflection:linear-gradient(120deg,#ffffffad 0%,#ffffff24 27%,transparent 50%,#fff5db40 80%,transparent);
+  --relic-ring-ink:#9a782d;
+  --relic-ring-mid:#b39a60;
+  --relic-ring-edge:#167d5c;
+  --relic-ring-glow:#d8c38a;
+  --relic-hero-opacity:.24;
+  --relic-mobile-opacity:.17;
+  --relic-ai-opacity:.15;
+  --relic-card-opacity:.12;
+  --totk-stone-gold:#9a782d;
+}
+:root[data-theme='ancient-light'] .r42-shell {position:relative;isolation:isolate;}
+:root[data-theme='ancient-light'] .r42-shell::before {
+  content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background:linear-gradient(125deg,#b19860,#9a782d 60%,#b39e72);
+  mask:url('./ornaments/relic-field-daybreak.svg') repeat 0 0 / 660px 660px;
+  -webkit-mask:url('./ornaments/relic-field-daybreak.svg') repeat 0 0 / 660px 660px;
+  opacity:.12;
+}
+:root[data-theme='ancient-light'] :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup)) {
+  position:relative;isolation:isolate;overflow:hidden;
+  border-color:#c8b78d99;
+  box-shadow:inset 0 1px 0 #fff,inset 0 -1px 0 #c3a76a26,0 8px 24px #65532c12;
+}
+:root[data-theme='ancient-light'] :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup))::before {
+  content:"";position:absolute;inset:0;z-index:0;pointer-events:none;
+  background:linear-gradient(130deg,#9a782d,#b79a56 78%,#729c85);
+  mask:url('./ornaments/relic-field.svg') no-repeat right center / 370px 370px;
+  -webkit-mask:url('./ornaments/relic-field.svg') no-repeat right center / 370px 370px;
+  opacity:.16;
+}
+:root[data-theme='ancient-light'] .r42-masthead::after {opacity:var(--relic-hero-opacity);}
+:root[data-theme='ancient-light'] .r42-assistant-bubble::before {mask-size:330px;-webkit-mask-size:330px;}
+:root[data-theme='ancient-light'] .r42-opp-item.active:not(.state-no_setup)::before {mask-size:200px;-webkit-mask-size:200px;opacity:.11;}
+:root[data-theme='ancient-light'] .r42-brand-sub {color:#80601e;background:#f1e5ca;border-color:#b9a17170;}
+:root[data-theme='ancient-light'] .r42-nav-btn.active {color:#167d5c;border-color:#167d5c48;background:linear-gradient(125deg,#e9f0e5,#fcfbf7);}
+:root[data-theme='ancient-light'] .r42-capital-strip,
+:root[data-theme='ancient-light'] .r42-perf-pill {background:#fcfbf7d9;border-color:#cdbfa680;}
+:root[data-theme='ancient-light'] .r42-opp-hero-strip {border-color:#cdbfa690;}
+:root[data-theme='ancient-light'] .r42-bottom-nav {background:linear-gradient(125deg,#fcfbf7f2,#f2ebdce8);}
+:root[data-theme='ancient-light'] .r42-bnav-btn.active {background:#167d5c16;color:#12684c;}
+/* Keep all seven themes accessible without compressing the terminal at mid widths. */
+@media(min-width:1361px) {
+  .r42-responsive-theme {display:none;}
+  .r42-theme-btn {padding-inline:6px;gap:4px;}
+  .r42-topbar-inner {gap:8px;}
+}
+@media(min-width:961px) and (max-width:1360px) {
+  .r42-theme-seg {display:none;}
+  .r42-responsive-theme {display:block;width:100px;min-width:100px;max-width:100px;}
+}
+@media(max-width:960px) {
+  :root[data-theme='ancient-light'] .r42-shell::before {mask-size:480px;-webkit-mask-size:480px;opacity:.10;}
+  :root[data-theme='ancient-light'] .r42-m-hero::before {mask-size:235px;-webkit-mask-size:235px;opacity:.13;}
+  :root[data-theme='ancient-light'] .r42-assistant-bubble::before {mask-size:250px;-webkit-mask-size:250px;}
+}
+@media(prefers-reduced-transparency:reduce) {
+  :root[data-theme='ancient-light'] .r42-shell::before,
+  :root[data-theme='ancient-light'] :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup))::before,
+  :root[data-theme='ancient-light'] :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup))::after {opacity:0;}
+  :root[data-theme='ancient-light'] .r42-bottom-nav,
+  :root[data-theme='ancient-light'] .r42-capital-strip,
+  :root[data-theme='ancient-light'] .r42-perf-pill {background:var(--r42-surface);}
+}
