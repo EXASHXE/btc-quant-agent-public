@@ -1,8 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { obj } from '../contracts';
 import { probeApiHealth } from '../platform/apiClient';
 import { verifyExplicitConfirmation } from '../platform/confirmAction';
+import {
+  type UnifiedPushDistributor,
+  type UnifiedPushRegistrationStatus,
+} from '../platform/pushClient';
 import { isNativeCapacitor } from '../platform/secureStorage';
 import type { ThemePref, PositionLayoutMode } from './helpers';
 import { IconClose } from './Icons';
@@ -13,6 +17,22 @@ import { App } from '@capacitor/app';
 import { version as webVersion } from '../../package.json';
 
 const commands = ['ARM_KILL_SWITCH','DISARM_KILL_SWITCH','TRIGGER_RECONCILE'] as const;
+
+function pushChannelStatusLabel(status: string, nativePlatform: boolean): string {
+  if (!nativePlatform || status === 'UNSUPPORTED') return '仅安卓端可用';
+  if (status === 'REGISTERED') return '已注册';
+  if (status === 'PENDING') return '注册请求已发出';
+  if (status === 'REGISTRATION_FAILED') return '注册失败';
+  return '未注册';
+}
+
+function pushErrorLabel(reason: string | null): string {
+  if (!reason) return '';
+  if (reason.includes('NO_DISTRIBUTOR')) return '未发现可用分发器，请先安装推送分发应用';
+  if (reason.includes('INVALID_PUSH_ENDPOINT')) return '推送端点不合法，仅允许私有加密或本机回环地址';
+  return '通道注册未完成，请检查分发器状态';
+}
+
 export function SettingsSheet({service, mobile, close, theme, setTheme, texture, setTexture, hidden,
   setHidden, layout, setLayout, interval, setInterval, openEpisode}: {
   service:Service; mobile:boolean; close:()=>void; theme:ThemePref; setTheme:(v:ThemePref)=>void;
@@ -21,6 +41,7 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
   setInterval:(v:number)=>void; openEpisode:(id:string)=>void;
 }) {
   const {client,base,mode,status,cursor,change,data,refresh} = service;
+  const nativePlatform = isNativeCapacitor();
   const [live,setLive] = useState(!!base);
   const [url,setUrl] = useState(base || 'http://127.0.0.1:8765');
   const [token,setToken] = useState('');
@@ -28,22 +49,121 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
   const [busy,setBusy] = useState(false);
   const [version,setVersion] = useState(webVersion);
   const [permission,setPermission] = useState(push.permissionStatus());
+  const [distributors,setDistributors] = useState<UnifiedPushDistributor[]>([]);
+  const [selectedDistributor,setSelectedDistributor] = useState('');
+  const [pushStatus,setPushStatus] = useState<UnifiedPushRegistrationStatus | null>(null);
+  const [pushFeedback,setPushFeedback] = useState('');
+  const [pushBusy,setPushBusy] = useState(false);
   const [confirmed,setConfirmed] = useState(false);
   const [feedback,setFeedback] = useState('');
   const [command,setCommand] = useState<typeof commands[number]>(commands[0]);
   const [diagnostics,setDiagnostics] = useState(false);
   const simulation = !!client && mode === 'SIMULATION';
+
+  const loadPushState = useCallback(async () => {
+    try {
+      const [dists, reg] = await Promise.all([
+        push.getDistributors(),
+        push.getRegistrationStatus(),
+      ]);
+      setDistributors(dists);
+      setPushStatus(reg);
+      if (nativePlatform) {
+        setPermission(reg.permission_granted ? 'granted' : 'denied');
+      }
+      setSelectedDistributor(prev => {
+        if (prev && dists.some(d => d.packageName === prev)) return prev;
+        if (reg.distributor && dists.some(d => d.packageName === reg.distributor)) return reg.distributor;
+        return dists[0]?.packageName ?? '';
+      });
+    } catch {
+      /* keep prior state */
+    }
+  }, [nativePlatform]);
+
   useEffect(() => {
-    if (isNativeCapacitor()) void App.getInfo().then(info => setVersion(info.version)).catch(() => {});
-    if (isNativeCapacitor()) void LocalNotifications.checkPermissions()
+    if (nativePlatform) void App.getInfo().then(info => setVersion(info.version)).catch(() => {});
+    if (nativePlatform) void LocalNotifications.checkPermissions()
       .then(p => setPermission(p.display)).catch(() => setPermission('UNKNOWN'));
+    void loadPushState();
+    const offLifecycle = push.subscribeLifecycle?.({
+      onEndpointUpdated: () => {
+        setPushFeedback('推送端点已更新并同步');
+        void loadPushState();
+      },
+      onRegistrationFailed: (ev) => {
+        setPushFeedback(pushErrorLabel(ev.reason));
+        void loadPushState();
+      },
+      onUnregistered: () => {
+        setPushFeedback('已注销统一推送通道');
+        void loadPushState();
+      },
+    });
     const previous = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const escape = (e:KeyboardEvent) => { if (e.key === 'Escape') close(); };
     window.addEventListener('keydown',escape);
-    return () => {document.body.style.overflow = previous; window.removeEventListener('keydown',escape);};
-  },[close]);
+    return () => {
+      offLifecycle?.();
+      document.body.style.overflow = previous;
+      window.removeEventListener('keydown',escape);
+    };
+  },[close, loadPushState, nativePlatform]);
   useEffect(() => { setConfirmed(false); setFeedback(''); }, [client,mode]);
+
+  async function handlePushRegister() {
+    if (!nativePlatform || pushBusy) return;
+    setPushBusy(true);
+    setPushFeedback('');
+    try {
+      const res = await push.register(selectedDistributor || undefined);
+      setPushFeedback(res.status === 'PENDING' ? '已向分发器发起注册，等待端点回传' : '注册状态已刷新');
+      await loadPushState();
+    } catch (e) {
+      setPushFeedback(pushErrorLabel(e instanceof Error ? e.message : null));
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handlePushUnregister() {
+    if (!nativePlatform || pushBusy) return;
+    setPushBusy(true);
+    setPushFeedback('');
+    try {
+      await push.unregister();
+      setPushFeedback('已注销统一推送通道');
+      await loadPushState();
+    } catch {
+      setPushFeedback('注销推送通道失败，请稍后重试');
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleReconcilePending() {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setPushFeedback('');
+    try {
+      const res = await push.reconcilePendingReceipts();
+      if (client) refresh();
+      await loadPushState();
+      if (!nativePlatform) {
+        setPushFeedback(client ? '已刷新服务端告警列表' : '当前为演示模式，重启补查仅在连接服务或安卓端生效');
+      } else if (res.pending_reconcile_count > 0) {
+        setPushFeedback(`已触发重启补查，仍有 ${res.pending_reconcile_count} 条待核对记录`);
+      } else {
+        setPushFeedback('已触发重启补查，暂无待核对回执');
+      }
+    } catch {
+      setPushFeedback('补查遗漏告警失败，请检查网络连接');
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
   async function connection(action:'test'|'connect'|'disconnect') {
     setBusy(true);
     setMessage('');
@@ -80,6 +200,7 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
     finally { setBusy(false); }
   }
   const example = (client ? data.opportunities : OPPORTUNITIES)[0]?.episode_id;
+  const channelState = pushStatus?.status ?? (nativePlatform ? 'UNREGISTERED' : 'UNSUPPORTED');
   return <div className={`r42-overlay ${mobile?'is-sheet':'is-drawer'}`} role="dialog" aria-modal="true" aria-label="设置"
     onClick={e => {if (e.target === e.currentTarget) close();}}>
     <div className={mobile?'r42-sheet-panel r42-settings':'r42-drawer-panel r42-settings'}>
@@ -119,7 +240,23 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
         </section>
         <section><h3>推送与模拟风控</h3>
           <p>通知权限 · {label(permission)}</p>
+          <p>推送通道 · {pushChannelStatusLabel(channelState, nativePlatform)}</p>
+          {pushStatus?.endpoint_redacted && <p>推送端点 · {pushStatus.endpoint_redacted}</p>}
+          {pushStatus && pushStatus.pending_reconcile_count > 0 && <p>待补核对 · {pushStatus.pending_reconcile_count} 条</p>}
+          {pushStatus?.last_error && <p>{pushErrorLabel(pushStatus.last_error)}</p>}
           {service.receiptError && <p>设备回执未获确认</p>}
+          {nativePlatform && <label>推送分发器<select className="r42-input" disabled={pushBusy || distributors.length === 0} value={selectedDistributor}
+            onChange={e=>setSelectedDistributor(e.target.value)}>
+            {distributors.length === 0
+              ? <option value="">未检测到分发器</option>
+              : distributors.map(d=><option key={d.packageName} value={d.packageName}>{d.label}</option>)}
+          </select></label>}
+          <div className="r42-settings-actions">
+            {nativePlatform && !pushStatus?.registered && <button className="r42-btn primary" disabled={pushBusy || distributors.length === 0} onClick={()=>void handlePushRegister()}>注册推送</button>}
+            {nativePlatform && pushStatus?.registered && <button className="r42-btn ghost" disabled={pushBusy} onClick={()=>void handlePushUnregister()}>注销推送</button>}
+            <button className="r42-btn subtle" disabled={pushBusy} onClick={()=>void handleReconcilePending()}>补查遗漏告警</button>
+          </div>
+          {pushFeedback && <p role="status">{pushFeedback}</p>}
           <label>风控操作<select className="r42-input" disabled={!simulation || busy} value={command} onChange={e=>{setCommand(e.target.value as typeof command);setConfirmed(false);setFeedback('');}}>
             {commands.map(c=><option key={c} value={c}>{label(c)}</option>)}
           </select></label>
@@ -134,7 +271,7 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
             <p>运行状态 · {label(data.health.liveness)}　交易模式 · {label(mode)}</p>
             <p>认证方式 · {label(data.health.auth_mode)}</p>
             <p>流式游标 · {cursor || '暂无数据'}</p>
-            <p>应用版本 · {version}</p><p>本机地址 · {isNativeCapacitor() && base?'已保存':'未保存'}</p>
+            <p>应用版本 · {version}</p><p>本机地址 · {nativePlatform && base?'已保存':'未保存'}</p>
             <button className="r42-btn subtle" disabled={!example} onClick={()=>{
               const id = push.episodeFromUrl('quant://opportunity/'+encodeURIComponent(example));
               if (id) {openEpisode(id);close();}
