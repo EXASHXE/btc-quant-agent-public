@@ -10,8 +10,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * WorkManager worker posting authentic DEVICE_RECEIPT to quant-api even during Doze,
- * force-stop, or post-reboot without launching the WebView.
+ * WorkManager worker posting authentic DEVICE_RECEIPT to quant-api even during Doze
+ * or app process death without launching the WebView.
  */
 class QuantReceiptWorker(
     context: Context,
@@ -53,7 +53,10 @@ class QuantReceiptWorker(
                 Log.w(TAG, "receipt status=$code dedupeKey=$dedupeKey rev=$revision")
             }
             when {
-                code in 200..299 || code == 409 -> Result.success()
+                code in 200..299 || code == 409 -> {
+                    QuantUnifiedPushState.markReceiptDelivered(applicationContext, dedupeKey, revision)
+                    Result.success()
+                }
                 code in 400..499 -> Result.failure()
                 else -> Result.retry()
             }
