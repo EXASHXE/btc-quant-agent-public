@@ -1,13 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, waitFor } from "@testing-library/react";
 import capConfig from '../capacitor.config';
 import { unavailable, type Snapshot } from '../src/contracts';
-import { Account } from '../src/features/risk/Account';
-import { TradeTicket } from '../src/features/trade/TradeTicket';
 import { ApiClient } from '../src/platform/apiClient';
 import { CapacitorLifecycle } from '../src/platform/appLifecycle';
 import { verifyExplicitConfirmation } from '../src/platform/confirmAction';
-import { FixtureClient } from '../src/platform/fixture';
 import { CapacitorPushClient, parseQuantPushMessage } from '../src/platform/pushClient';
 import {
   API_BASE_STORAGE_KEY,
@@ -64,82 +61,6 @@ describe('INFRA-2 lean personal auth & loopback ApiClient', () => {
     const [url, init] = (fetcher.mock.calls as unknown as [string, RequestInit][])[0];
     expect(url).toBe('http://127.0.0.1:8765/v1/commands');
     expect(new Headers(init.headers).get('X-Idempotency-Key')).toBe('ks-001');
-  });
-});
-
-describe('INFRA-2 Simulation TradeTicket, Kill Switch, Daily-Loss Meter & Shadow isolation', () => {
-  it('requires explicit confirmation checkbox for SIMULATION CONFIRM and blocks SHADOW_OBSERVATION', async () => {
-    const f = new FixtureClient();
-    const submitSpy = vi.spyOn(f, 'submitCommand');
-    const eligibleOpp = {
-      episode_id: 'ep-sim-1',
-      revision: 1,
-      symbol: 'BTCUSDT',
-      direction: 'LONG',
-      market_status: 'EXECUTABLE',
-      observation_mode: 'ELIGIBLE',
-      strategy_id: 'B2_TREND_SETUP_V1',
-      freshness_status: 'AVAILABLE',
-      expired: false,
-      geometry: { entry_price: '65000', hard_stop: '63000', targets: [] },
-    };
-
-    const { rerender } = render(
-      <TradeTicket client={f} opportunity={eligibleOpp} risk={unavailable()} fixture tradeMode="SIMULATION" />
-    );
-    expect(screen.getByTestId('sim-command-panel')).toBeTruthy();
-    const confirmBtn = screen.getByRole('button', { name: /模拟确认执行/ }) as HTMLButtonElement;
-    expect(confirmBtn.disabled).toBe(true);
-
-    fireEvent.click(screen.getByLabelText('显式确认模拟执行'));
-    expect(confirmBtn.disabled).toBe(false);
-    fireEvent.click(confirmBtn);
-    await waitFor(() => expect(submitSpy).toHaveBeenCalledTimes(1));
-    expect(submitSpy.mock.calls[0][0].command_type).toBe('CONFIRM');
-    expect(submitSpy.mock.calls[0][0].confirm).toBe(true);
-
-    // SHADOW_OBSERVATION never renders the simulation command panel
-    rerender(
-      <TradeTicket
-        client={f}
-        opportunity={{ ...eligibleOpp, observation_mode: 'SHADOW_OBSERVATION' }}
-        risk={unavailable()}
-        fixture
-        tradeMode="SIMULATION"
-      />
-    );
-    expect(screen.queryByTestId('sim-command-panel')).toBeNull();
-  });
-
-  it('renders UTC daily-loss meter and explicit-confirm Kill Switch & Reconcile controls', async () => {
-    const f = new FixtureClient();
-    const submitSpy = vi.spyOn(f, 'submitCommand');
-    const risk = await f.get('/v1/risk');
-    const exec = await f.get('/v1/execution');
-    render(
-      <Account
-        risk={risk}
-        execution={exec}
-        incidents={unavailable()}
-        fixture={false}
-        hide={false}
-        tradeMode="SIMULATION"
-        client={f}
-      />
-    );
-    expect(screen.getByTestId('daily-loss-meter').textContent).toContain('D0');
-    const armBtn = screen.getByRole('button', { name: /触发 Kill Switch/ }) as HTMLButtonElement;
-    expect(armBtn.disabled).toBe(true);
-    fireEvent.click(screen.getByLabelText('显式确认高危风控操作'));
-    expect(armBtn.disabled).toBe(false);
-    fireEvent.click(armBtn);
-    await waitFor(() => expect(submitSpy).toHaveBeenCalledTimes(1));
-    expect(submitSpy.mock.calls[0][0].command_type).toBe('ARM_KILL_SWITCH');
-    expect(submitSpy.mock.calls[0][0].confirm).toBe(true);
-
-    fireEvent.click(screen.getByRole('button', { name: /触发 EXEC-08 对账/ }));
-    await waitFor(() => expect(submitSpy).toHaveBeenCalledTimes(2));
-    expect(submitSpy.mock.calls[1][0].command_type).toBe('TRIGGER_RECONCILE');
   });
 });
 

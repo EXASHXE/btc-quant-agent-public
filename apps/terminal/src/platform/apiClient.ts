@@ -142,6 +142,7 @@ function delay(ms: number, signal: AbortSignal) {
 }
 
 export interface StreamCallbacks {
+  cursor?: (value: string) => void;
   status: (s: Connection) => void;
   snapshot: () => Promise<void>;
   changed: (event: string) => Promise<void>;
@@ -361,7 +362,7 @@ export class ApiClient implements DataClient {
                 continue;
               }
               if (signal.aborted) return;
-              if (f.id && /^[a-f0-9]+:[01]:\d+$/.test(f.id)) cursor = f.id;
+              if (f.id && /^[a-f0-9]+:[01]:\d+$/.test(f.id)) { cursor = f.id; cb.cursor?.(cursor); }
               cb.status('LIVE_SSE');
               wait = backoff;
             }
@@ -383,5 +384,26 @@ export class ApiClient implements DataClient {
         wait = Math.min(wait * 2, 15000);
       }
     }
+  }
+}
+
+/** Probe a draft connection without changing saved credentials or the active stream. */
+export async function probeApiHealth(base: string, token = '') {
+  const start = performance.now();
+  try {
+    const headers = new Headers({ Accept: 'application/json' });
+    if (token.trim()) headers.set('Authorization', 'Bearer ' + token.trim());
+    const response = await globalThis.fetch(validateBase(base) + '/v1/health', {
+      method: 'GET', headers, credentials: 'omit', redirect: 'error', cache: 'no-store',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return { ok: false, reason: [401,403].includes(response.status) ? '访问口令无效' : '服务暂不可用' } as const;
+    const data = envelope(await response.json());
+    if (data.liveness !== 'OK' || data.freshness_status !== 'AVAILABLE')
+      return { ok: false, reason: '服务状态异常' } as const;
+    return { ok: true, latency_ms: Math.round(performance.now() - start), liveness: data.liveness,
+      trade_mode: data.trade_mode, auth_mode: data.auth_mode } as const;
+  } catch {
+    return { ok: false, reason: '无法连接，请检查服务地址与网络' } as const;
   }
 }

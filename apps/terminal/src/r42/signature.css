@@ -1,0 +1,598 @@
+/* QUANT Signature / R4.2 — material layer, no semantic or chart palette overrides. */
+:root {
+  --signature-canvas-glow: radial-gradient(ellipse at 93% 0%, #d5ba8829, transparent 45%), radial-gradient(ellipse at 0% 22%, #c8d0e220, transparent 42%);
+  --signature-hero: radial-gradient(ellipse at 100% 0%, #c2a36c3b, transparent 62%), linear-gradient(125deg, #fffefb 10%, #f5efe3 100%);
+  --signature-ai: radial-gradient(ellipse at 100% 0%, #b9a5df28, transparent 70%), linear-gradient(135deg,#fffefb,#f1f2f8);
+  --signature-glass: rgba(255,253,248,.86);
+  --signature-glass-line: rgba(162,143,107,.32);
+  --signature-highlight: rgba(255,255,255,.92);
+  --signature-elevation: 0 8px 25px rgba(68,52,30,.07);
+  --signature-frost: linear-gradient(150deg, #fff, #f8f7f3);
+}
+:root[data-theme='dark'] {
+  --signature-canvas-glow: radial-gradient(ellipse at 90% 0%, #47678e26, transparent 48%), radial-gradient(ellipse at 0% 24%, #53647f12, transparent 45%);
+  --signature-hero: radial-gradient(ellipse at 96% 0%, #6388bb38, transparent 65%), linear-gradient(125deg,#202b39,#19212d 75%,#243247);
+  --signature-ai: radial-gradient(ellipse at 100% 0%, #7469a331, transparent 68%), linear-gradient(135deg,#202b3b,#1b2630);
+  --signature-glass: rgba(27,35,46,.88);
+  --signature-glass-line: rgba(143,173,209,.25);
+  --signature-highlight: rgba(215,233,255,.09);
+  --signature-elevation: 0 8px 25px rgba(3,7,14,.2);
+  --signature-frost: linear-gradient(150deg,#222b36,#1a2028);
+}
+/* Quiet page atmosphere; all data-bearing surfaces remain opaque. */
+.r42-shell { background-image: var(--signature-canvas-glow); background-repeat:no-repeat; }
+.r42-topbar {
+  background:var(--signature-glass);
+  border-bottom-color:var(--signature-glass-line);
+  box-shadow:inset 0 1px var(--signature-highlight),0 4px 18px rgba(0,0,0,.04);
+}
+.r42-nav-btn.active {
+  background:linear-gradient(135deg,var(--r42-accent-soft),var(--r42-surface));
+  border-color:var(--signature-glass-line);
+  box-shadow:inset 0 1px var(--signature-highlight),var(--r42-shadow-sm);
+}
+.r42-masthead,.r42-m-hero {
+  background:var(--signature-hero);
+  border:1px solid var(--signature-glass-line);
+  border-radius:var(--r42-radius-lg);
+  box-shadow:inset 0 1px var(--signature-highlight),var(--signature-elevation);
+}
+.r42-masthead { padding:15px 17px; }
+.r42-m-hero { padding:13px; }
+.r42-masthead .r42-label,.r42-masthead .r42-muted-xs,
+.r42-m-hero .r42-label,.r42-m-hero .r42-muted-xs,
+.r42-masthead .r42-perf-inline-item,.r42-masthead .r42-equity-unit { color:var(--r42-ink-2); }
+.r42-capital-strip,.r42-perf-pill {
+  background:color-mix(in srgb,var(--r42-surface) 86%,transparent);
+  border-color:var(--signature-glass-line);
+  box-shadow:inset 0 1px var(--signature-highlight);
+}
+.r42-opp-item:not(.state-no_setup) {
+  background:var(--signature-frost);
+  box-shadow:inset 0 1px var(--signature-highlight);
+}
+.r42-opp-item.active:not(.state-no_setup),.r42-opp-hero-strip {
+  background:linear-gradient(125deg,var(--r42-accent-soft),transparent 82%),var(--r42-surface);
+  box-shadow:inset 0 1px var(--signature-highlight);
+}
+.r42-opp-item.active { box-shadow:inset 0 1px var(--signature-highlight),var(--signature-elevation); }
+.r42-assistant-bubble {
+  background:var(--signature-ai);
+  border-color:var(--signature-glass-line);
+  box-shadow:inset 0 1px var(--signature-highlight);
+}
+.r42-ai-metric { background:var(--r42-surface); }
+.r42-side-card:has([class*='market-pos-hero']),.r42-m-cards {
+  background:var(--signature-frost);
+}
+.r42-market-chart-panel,.r42-m-chart-shell,.r42-perf-main {
+  background:var(--r42-surface);
+}
+.r42-calendar-day.gain { background:var(--r42-profit-soft); }
+.r42-calendar-day.loss { background:var(--r42-loss-soft); }
+@media(max-width:960px) {
+  .r42-bottom-nav {
+    left:8px;right:8px;bottom:6px;
+    border:1px solid var(--signature-glass-line);
+    border-radius:20px;
+    padding:4px 5px env(safe-area-inset-bottom,0px);
+    background:var(--signature-glass);
+    box-shadow:inset 0 1px var(--signature-highlight),var(--signature-elevation);
+  }
+  .r42-bnav-btn { min-width:0;border-radius:14px; }
+  .r42-bnav-btn.active {
+    background:var(--r42-accent-soft);
+    box-shadow:inset 0 1px var(--signature-highlight);
+  }
+  .r42-main { padding-bottom:calc(76px + env(safe-area-inset-bottom,0px)); }
+}
+@supports not (backdrop-filter:blur(1px)) {
+  .r42-topbar,.r42-bottom-nav { background:var(--r42-surface); }
+}
+@media(prefers-reduced-transparency:reduce) {
+  .r42-topbar,.r42-bottom-nav { backdrop-filter:none;background:var(--r42-surface); }
+}
+
+
+/* Signature V2 — Galaxy / Onyx Green; dark is the backward-compatible Galaxy ID. */
+:root[data-theme='dark'] {
+  --r42-canvas:#171420;
+  --r42-surface:#211d2b;
+  --r42-surface-quiet:#1b1825;
+  --r42-surface-2:#2b2638;
+  --r42-surface-3:#373047;
+  --r42-hover:#30283e;
+  --r42-line:#393449;
+  --r42-line-strong:#51445f;
+  --r42-ink:#e9e3f3;
+  --r42-ink-2:#bcb2d0;
+  --r42-ink-3:#a69ab9;
+  --r42-brand-bg:#30263d;
+  --r42-brand-fg:#eee6fa;
+  --r42-cta-bg:#584173;
+  --r42-cta-fg:#f3eafa;
+  --r42-cta-hover:#694d89;
+  --r42-cta-border:#a789d36b;
+  --r42-accent:#c5a9ff;
+  --r42-accent-soft:#c5a9ff20;
+  --r42-accent-line:#c5a9ff66;
+  --signature-canvas-glow:radial-gradient(ellipse at 8% 0%,#7149b554,transparent 43%),radial-gradient(ellipse at 88% 4%,#bd598b33,transparent 37%),radial-gradient(ellipse at 100% 40%,#4752a12c,transparent 46%);
+  --signature-hero:radial-gradient(ellipse at 90% 0%,#b16fc45c,transparent 64%),radial-gradient(ellipse at 0% 100%,#6954b44f,transparent 70%),linear-gradient(115deg,#362547c9,#251e39b5 55%,#37203fc9);
+  --signature-ai:radial-gradient(ellipse at 100% 0%,#ac659748,transparent 65%),linear-gradient(135deg,#392a4bc9,#252039c9);
+  --signature-glass:rgba(32,24,46,.64);
+  --signature-glass-line:rgba(211,178,255,.34);
+  --signature-highlight:rgba(241,218,255,.25);
+  --signature-elevation:0 10px 36px #09051370;
+  --signature-frost:linear-gradient(145deg,#332942,#211d2b);
+  --signature-reflection:linear-gradient(120deg,#f2d7ff25 0%,#d6b9ff06 22%,transparent 42%,#dfb9ff12 75%,transparent);
+}
+:root[data-theme='green'] {
+  --r42-canvas:#111511;
+  --r42-surface:#191e19;
+  --r42-surface-quiet:#141914;
+  --r42-surface-2:#242c23;
+  --r42-surface-3:#303a2e;
+  --r42-hover:#293228;
+  --r42-line:#364136;
+  --r42-line-strong:#495a42;
+  --r42-ink:#e5ebe3;
+  --r42-ink-2:#b0beac;
+  --r42-ink-3:#9ba995;
+  --r42-brand-bg:#263221;
+  --r42-brand-fg:#e5ebe3;
+  --r42-cta-bg:#c6f572;
+  --r42-cta-fg:#18230c;
+  --r42-cta-hover:#d8ff99;
+  --r42-cta-border:#c6f57277;
+  --r42-accent:#c6f572;
+  --r42-accent-soft:#c6f57218;
+  --r42-accent-line:#c6f57255;
+  --signature-canvas-glow:radial-gradient(ellipse at 90% 0%,#90bc3440,transparent 40%),radial-gradient(ellipse at 0% 22%,#427b362d,transparent 48%);
+  --signature-hero:radial-gradient(ellipse at 100% 0%,#a6db4954,transparent 64%),linear-gradient(125deg,#253925cc,#1b291ec9 55%,#2c3b1ec9);
+  --signature-ai:radial-gradient(ellipse at 95% 0%,#b6ec3b33,transparent 68%),linear-gradient(135deg,#283b24cc,#1a261acc);
+  --signature-glass:rgba(21,29,20,.62);
+  --signature-glass-line:rgba(198,245,114,.29);
+  --signature-highlight:rgba(220,255,183,.22);
+  --signature-elevation:0 10px 36px #060b0677;
+  --signature-frost:linear-gradient(145deg,#293527,#191e19);
+  --signature-reflection:linear-gradient(120deg,#e2ffc827 0%,#dcff9f09 24%,transparent 42%,#ceff9a11 75%,transparent);
+}
+:root[data-theme='light'] {
+  --signature-glass:rgba(255,252,245,.65);
+  --signature-glass-line:#bfa77a66;
+  --signature-highlight:rgba(255,255,255,.96);
+  --signature-hero:radial-gradient(ellipse at 100% 0%,#d3b47870,transparent 62%),linear-gradient(125deg,#fffdf5b8,#f5ead7c9);
+  --signature-ai:radial-gradient(ellipse at 95% 0%,#bca8e442,transparent 68%),linear-gradient(135deg,#fffefbcc,#eeeaf6cc);
+  --signature-reflection:linear-gradient(120deg,#ffffffb3 0%,#ffffff20 24%,transparent 42%,#ffffff3d 75%,transparent);
+}
+:root[data-theme='dark'] .r42-shell {
+  /* Static sparse stars in background only, no animation or overlay on data. */
+  background-image:radial-gradient(circle at 11px 19px,#f4dcff65 .6px,transparent 1.1px),radial-gradient(circle at 67px 43px,#ddd1ff42 .7px,transparent 1.2px),var(--signature-canvas-glow);
+  background-size:133px 151px,211px 179px,100% 100%,100% 100%,100% 100%;
+  background-repeat:repeat,repeat,no-repeat,no-repeat,no-repeat;
+}
+.r42-topbar,.r42-bottom-nav {
+  background:var(--signature-reflection),var(--signature-glass);
+  backdrop-filter:blur(22px) saturate(145%);
+  -webkit-backdrop-filter:blur(22px) saturate(145%);
+  box-shadow:inset 0 1px 0 var(--signature-highlight),inset 0 -1px 0 #ffffff0e,var(--signature-elevation);
+}
+.r42-masthead,.r42-m-hero,.r42-assistant-bubble {
+  background:var(--signature-reflection),var(--signature-hero);
+  box-shadow:inset 0 1px 0 var(--signature-highlight),inset 1px 0 0 var(--signature-highlight),inset 0 -1px 0 #ffffff12,var(--signature-elevation);
+  backdrop-filter:blur(16px) saturate(135%);
+  -webkit-backdrop-filter:blur(16px) saturate(135%);
+}
+.r42-assistant-bubble {background:var(--signature-reflection),var(--signature-ai);}
+.r42-capital-strip,.r42-perf-pill {
+  background:var(--signature-reflection),color-mix(in srgb,var(--r42-surface) 69%,transparent);
+  border-color:var(--signature-glass-line);
+}
+.r42-opp-item.active:not(.state-no_setup),.r42-opp-hero-strip {
+  background:var(--signature-reflection),linear-gradient(130deg,var(--r42-accent-soft),transparent 85%),var(--r42-surface);
+  box-shadow:inset 0 1px 0 var(--signature-highlight),var(--signature-elevation);
+}
+.r42-theme-btn.active { color:var(--r42-accent); }
+.r42-theme-btn { white-space:nowrap; }
+.r42-theme-btn[data-testid='theme-green'] svg { color:#8dc53d; }
+.r42-mobile-theme {
+  min-width:55px; height:31px; padding:0 3px; border:1px solid var(--r42-line);
+  border-radius:8px; background:var(--r42-surface); color:var(--r42-accent);
+  font-size:11px; flex-shrink:0;
+}
+@media (min-width:961px) and (max-width:1200px) {
+  .r42-topbar-inner { gap:8px;padding:0 12px; }
+  .r42-nav-btn { padding:0 8px; }
+  .r42-theme-btn { padding:0 5px;gap:3px; }
+}
+@supports not (backdrop-filter:blur(1px)) {
+  .r42-topbar,.r42-bottom-nav,.r42-masthead,.r42-m-hero,.r42-assistant-bubble {background:var(--r42-surface);}
+}
+@media(prefers-reduced-transparency:reduce) {
+  .r42-topbar,.r42-bottom-nav,.r42-masthead,.r42-m-hero,.r42-assistant-bubble {
+    backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--r42-surface);
+  }
+  .r42-capital-strip,.r42-perf-pill {background:var(--r42-surface);}
+}
+
+/* Original ancient-sky and ouroboros themes. Geometry is ornamental, not data. */
+:root[data-theme='ancient'],:root[data-theme='ouroboros'] {
+  --r42-canvas:#121a16;
+  --r42-surface:#1c2822;
+  --r42-surface-quiet:#17221d;
+  --r42-surface-2:#25382e;
+  --r42-surface-3:#304638;
+  --r42-hover:#293d32;
+  --r42-line:#354a3e;
+  --r42-line-strong:#4a6554;
+  --r42-ink:#e6eee6;
+  --r42-ink-2:#b4c7b8;
+  --r42-ink-3:#9bae9f;
+  --r42-brand-bg:#10251d;
+  --r42-brand-fg:#70dfa0;
+  --r42-cta-bg:#8ce4ad;
+  --r42-cta-fg:#112b1b;
+  --r42-cta-hover:#a3f5c0;
+  --r42-cta-border:#8ce4ad66;
+  --r42-accent:#8ce4ad;
+  --r42-accent-soft:#8ce4ad1c;
+  --r42-accent-line:#8ce4ad60;
+  --signature-canvas-glow:radial-gradient(ellipse at 5% 0%,#417a5b4a,transparent 43%),radial-gradient(ellipse at 100% 5%,#a88c4d29,transparent 42%),radial-gradient(ellipse at 80% 70%,#235a4933,transparent 45%);
+  --signature-hero:radial-gradient(ellipse at 90% 0%,#b49b5a36,transparent 60%),radial-gradient(ellipse at 0% 100%,#368c6460,transparent 68%),linear-gradient(115deg,#304536ca,#1b3329c9 65%,#374333cf);
+  --signature-ai:radial-gradient(ellipse at 95% 0%,#5ab97e38,transparent 60%),linear-gradient(135deg,#284537c9,#1c2e26d9);
+  --signature-glass:rgba(23,43,32,.63);
+  --signature-glass-line:#a5d5b04d;
+  --signature-highlight:#d3f6d544;
+  --signature-elevation:0 10px 34px #080e0a70;
+  --signature-frost:linear-gradient(145deg,#2b4035,#1c2822);
+  --signature-reflection:linear-gradient(120deg,#ddf9cf24 0%,#c0f5d008 24%,transparent 43%,#d2bc7a16 76%,transparent);
+  --ancient-gold:#c8b27b;
+}
+:root[data-theme='ouroboros'] {
+  --r42-canvas:#101713;
+  --r42-surface:#15231e;
+  --r42-surface-quiet:#121d18;
+  --r42-surface-2:#1e3027;
+  --r42-surface-3:#293d31;
+  --r42-hover:#21352a;
+  --r42-line:#30453a;
+  --r42-line-strong:#42634e;
+  --r42-accent:#70dfa0;
+  --r42-accent-soft:#70dfa01b;
+  --r42-accent-line:#70dfa05c;
+  --r42-cta-bg:#70dfa0;
+  --r42-cta-hover:#9bedb7;
+  --signature-canvas-glow:radial-gradient(ellipse at 86% 0%,#268d5940,transparent 46%),radial-gradient(ellipse at 0% 38%,#285d4830,transparent 42%);
+  --signature-hero:radial-gradient(ellipse at 96% 0%,#70dfa043,transparent 64%),linear-gradient(120deg,#214536c9,#142c23e0 72%,#223f2dcc);
+  --signature-ai:radial-gradient(ellipse at 100% 0%,#70dfa02e,transparent 64%),linear-gradient(135deg,#214131d9,#182a21dd);
+  --signature-glass:rgba(16,34,25,.61);
+  --signature-glass-line:#70dfa044;
+  --signature-highlight:#c6ffe135;
+  --signature-frost:linear-gradient(145deg,#23382b,#15231e);
+  --signature-reflection:linear-gradient(120deg,#d4ffe724,#e1ffed06 24%,transparent 42%,#c7ffda14 75%,transparent);
+}
+/* Abstract concentric relic rings and stepped geometry, confined to hero and AI surfaces. */
+:root[data-theme='ancient'] .r42-masthead,
+:root[data-theme='ancient'] .r42-m-hero,
+:root[data-theme='ancient'] .r42-assistant-bubble {
+  background-image:var(--signature-reflection),repeating-radial-gradient(circle at 100% 0%,transparent 0 29px,#c8b27b15 30px 31px,transparent 32px 53px),var(--signature-hero);
+  border-color:#b6b98960;
+}
+:root[data-theme='ancient'] .r42-assistant-bubble {
+  background-image:var(--signature-reflection),repeating-radial-gradient(circle at 100% 0%,transparent 0 24px,#8ce4ad14 25px 26px,transparent 27px 50px),var(--signature-ai);
+}
+:root[data-theme='ancient'] .r42-brand-sub {color:var(--ancient-gold);border-color:#c8b27b50;background:#c8b27b12;}
+:root[data-theme='ancient'] .r42-opp-item.active:not(.state-no_setup) {
+  border-color:#9cd9a4a0;box-shadow:inset 0 1px var(--signature-highlight),0 0 18px #8ce4ad14;
+}
+.r42-ouroboros-mark { flex-shrink:0; filter:drop-shadow(0 1px 4px #70dfa030); }
+@media(min-width:961px) and (max-width:1360px) {
+  .r42-theme-btn {padding:0 6px;gap:3px;}
+  .r42-theme-btn svg {display:none;}
+  .r42-topbar-inner {gap:8px;}
+}
+@media(max-width:960px) {.r42-mobile-theme{max-width:72px;}}
+@supports not (backdrop-filter:blur(1px)) {
+  :root[data-theme='ancient'] .r42-masthead,:root[data-theme='ancient'] .r42-m-hero,:root[data-theme='ancient'] .r42-assistant-bubble {background:var(--r42-surface);}
+}
+@media(prefers-reduced-transparency:reduce) {
+  :root[data-theme='ancient'] .r42-masthead,:root[data-theme='ancient'] .r42-m-hero,:root[data-theme='ancient'] .r42-assistant-bubble {background:var(--r42-surface);}
+}
+
+/* Reserve enough space for the expanded theme picker on compact phones. */
+@media(max-width:380px) {
+  .r42-topbar-inner {gap:4px;padding-inline:7px;}
+  .r42-top-controls {gap:4px;}
+  .r42-mobile-theme {width:58px;min-width:0;max-width:58px;padding-inline:2px;}
+}
+
+/* R4.2 Relic ornament — original twin-serpent ring, kept behind readable data. */
+:root[data-theme='ancient'] {
+  --relic-ring-ink:#c9ffb8;
+  --relic-ring-mid:#8ce4ad;
+  --relic-ring-edge:#c8b27b;
+  --relic-ring-glow:#8ce4ad;
+  --relic-hero-opacity:.24;
+  --relic-mobile-opacity:.19;
+  --relic-ai-opacity:.15;
+  --relic-card-opacity:.13;
+}
+:root[data-theme='ouroboros'] {
+  --relic-ring-ink:#b9ffd0;
+  --relic-ring-mid:#70dfa0;
+  --relic-ring-edge:#389d70;
+  --relic-ring-glow:#70dfa0;
+  --relic-hero-opacity:.15;
+  --relic-mobile-opacity:.13;
+  --relic-ai-opacity:.11;
+  --relic-card-opacity:.09;
+}
+:root[data-theme='ancient'] .r42-masthead,
+:root[data-theme='ancient'] .r42-m-hero,
+:root[data-theme='ancient'] .r42-assistant-bubble,
+:root[data-theme='ancient'] .r42-opp-item.active:not(.state-no_setup),
+:root[data-theme='ouroboros'] .r42-masthead,
+:root[data-theme='ouroboros'] .r42-m-hero,
+:root[data-theme='ouroboros'] .r42-assistant-bubble,
+:root[data-theme='ouroboros'] .r42-opp-item.active:not(.state-no_setup) {
+  position:relative;
+  isolation:isolate;
+  overflow:hidden;
+}
+:root[data-theme='ancient'] .r42-masthead,
+:root[data-theme='ancient'] .r42-m-hero {
+  background-image:var(--signature-reflection),var(--signature-hero);
+}
+:root[data-theme='ancient'] .r42-assistant-bubble {
+  background-image:var(--signature-reflection),var(--signature-ai);
+}
+.r42-masthead::after,
+.r42-m-hero::after,
+.r42-assistant-bubble::after,
+.r42-opp-item.active:not(.state-no_setup)::after {
+  content:"";
+  position:absolute;
+  display:block;
+  pointer-events:none;
+  z-index:0;
+  background:linear-gradient(138deg,var(--relic-ring-ink) 0%,var(--relic-ring-mid) 54%,var(--relic-ring-edge) 100%);
+  -webkit-mask-image:url('./ornaments/ouroboros-relic-ring.svg');
+  mask-image:url('./ornaments/ouroboros-relic-ring.svg');
+  -webkit-mask-repeat:no-repeat;
+  mask-repeat:no-repeat;
+  -webkit-mask-position:center;
+  mask-position:center;
+  -webkit-mask-size:contain;
+  mask-size:contain;
+  filter:drop-shadow(0 0 10px color-mix(in srgb,var(--relic-ring-glow) 60%,transparent));
+}
+.r42-masthead::after {
+  width:clamp(230px,24vw,330px);
+  aspect-ratio:1;
+  right:5%;
+  top:50%;
+  transform:translateY(-50%);
+  opacity:var(--relic-hero-opacity,0);
+}
+.r42-masthead-left,.r42-capital-strip,
+.r42-m-hero > *,
+.r42-assistant-bubble > *,
+.r42-opp-item.active:not(.state-no_setup) > * {
+  position:relative;
+  z-index:1;
+}
+.r42-m-hero::after {
+  width:190px;
+  aspect-ratio:1;
+  right:-44px;
+  top:43%;
+  transform:translateY(-50%);
+  opacity:var(--relic-mobile-opacity,0);
+}
+.r42-assistant-bubble::after {
+  width:190px;
+  aspect-ratio:1;
+  right:-48px;
+  bottom:-88px;
+  opacity:var(--relic-ai-opacity,0);
+}
+.r42-opp-item.active:not(.state-no_setup)::after {
+  width:108px;
+  aspect-ratio:1;
+  right:-25px;
+  top:50%;
+  transform:translateY(-50%);
+  opacity:var(--relic-card-opacity,0);
+}
+@media(max-width:960px) {
+  .r42-masthead::after { display:none; }
+  .r42-m-hero::after { width:174px;right:-49px;top:38%; }
+  .r42-assistant-bubble::after { width:154px;right:-44px;bottom:-72px; }
+  .r42-opp-item.active:not(.state-no_setup)::after { width:86px;right:-22px; }
+}
+@media(prefers-reduced-transparency:reduce) {
+  .r42-masthead::after,.r42-m-hero::after,
+  .r42-assistant-bubble::after,.r42-opp-item.active:not(.state-no_setup)::after {
+    opacity:0;
+  }
+}
+
+/* Placement refinement: keep the relic visible in the negative space between balance and margin data. */
+.r42-masthead::after { width:300px;right:31%; }
+:root[data-theme='ancient'] .r42-masthead::after { opacity:.22; }
+:root[data-theme='ouroboros'] .r42-masthead::after { opacity:.14; }
+@media(max-width:960px) {
+  .r42-m-hero::after { width:174px;right:-56px;top:39%; }
+}
+
+/* Keep the ornament out of the equity figures on compact desktop widths. */
+@media(min-width:1201px) and (max-width:1360px) {
+  .r42-masthead::after { width:260px;right:18%;opacity:.17; }
+}
+@media(min-width:961px) and (max-width:1200px) {
+  .r42-masthead::after {
+    width:190px;
+    right:3%;
+    top:4px;
+    transform:none;
+    opacity:.12;
+  }
+}
+
+/* Medium desktop opacity tuning, with theme selector specificity. */
+@media(min-width:1201px) and (max-width:1360px) {
+  :root[data-theme='ancient'] .r42-masthead::after {opacity:.17;}
+  :root[data-theme='ouroboros'] .r42-masthead::after {opacity:.11;}
+}
+@media(min-width:961px) and (max-width:1200px) {
+  :root[data-theme='ancient'] .r42-masthead::after {opacity:.16;}
+  :root[data-theme='ouroboros'] .r42-masthead::after {opacity:.10;}
+}
+
+
+/* TOTK Relic Field refinement — deterministic procedural SVG: nested circles + flowing lines.
+   Ornament is strictly atmospheric and never overlays chart plots, tables or trade controls. */
+:root[data-theme='ancient'] {
+  --relic-field-a: #8ce4ad;
+  --relic-field-b: #c8b27b;
+  --relic-field-opacity: .14;
+  --relic-card-opacity: .19;
+  --relic-field-size: 620px;
+}
+:root[data-theme='ouroboros'] {
+  --relic-field-a: #70dfa0;
+  --relic-field-b: #b5e9c9;
+  --relic-field-opacity: .11;
+  --relic-card-opacity: .15;
+  --relic-field-size: 660px;
+}
+:root[data-theme='ancient'] .r42-shell,
+:root[data-theme='ouroboros'] .r42-shell {
+  position: relative;
+  isolation: isolate;
+}
+:root[data-theme='ancient'] .r42-shell::before,
+:root[data-theme='ouroboros'] .r42-shell::before {
+  content: "";
+  position: absolute;
+  inset: 54px 0 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(128deg,
+    color-mix(in srgb, var(--relic-field-a) 44%, transparent),
+    color-mix(in srgb, var(--relic-field-b) 28%, transparent) 58%,
+    color-mix(in srgb, var(--relic-field-a) 24%, transparent));
+  -webkit-mask-image: url('./ornaments/relic-field.svg');
+  mask-image: url('./ornaments/relic-field.svg');
+  -webkit-mask-repeat: repeat;
+  mask-repeat: repeat;
+  -webkit-mask-size: var(--relic-field-size) var(--relic-field-size);
+  mask-size: var(--relic-field-size) var(--relic-field-size);
+  -webkit-mask-position: 0 0;
+  mask-position: 0 0;
+  opacity: var(--relic-field-opacity);
+}
+:root[data-theme='ancient'] .r42-masthead,
+:root[data-theme='ancient'] .r42-m-hero,
+:root[data-theme='ancient'] .r42-assistant-bubble,
+:root[data-theme='ancient'] .r42-opp-item.active:not(.state-no_setup),
+:root[data-theme='ouroboros'] .r42-masthead,
+:root[data-theme='ouroboros'] .r42-m-hero,
+:root[data-theme='ouroboros'] .r42-assistant-bubble,
+:root[data-theme='ouroboros'] .r42-opp-item.active:not(.state-no_setup) {
+  border-color: color-mix(in srgb, var(--relic-field-a) 28%, var(--r42-line));
+}
+:root[data-theme='ancient'] .r42-masthead::before,
+:root[data-theme='ancient'] .r42-m-hero::before,
+:root[data-theme='ancient'] .r42-assistant-bubble::before,
+:root[data-theme='ancient'] .r42-opp-item.active:not(.state-no_setup)::before,
+:root[data-theme='ouroboros'] .r42-masthead::before,
+:root[data-theme='ouroboros'] .r42-m-hero::before,
+:root[data-theme='ouroboros'] .r42-assistant-bubble::before,
+:root[data-theme='ouroboros'] .r42-opp-item.active:not(.state-no_setup)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  display: block;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(132deg,
+    color-mix(in srgb, var(--relic-field-a) 72%, transparent),
+    color-mix(in srgb, var(--relic-field-b) 64%, transparent));
+  -webkit-mask-image: url('./ornaments/relic-field.svg');
+  mask-image: url('./ornaments/relic-field.svg');
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: right center;
+  mask-position: right center;
+  opacity: var(--relic-card-opacity);
+}
+:root[data-theme='ancient'] .r42-masthead::before,
+:root[data-theme='ouroboros'] .r42-masthead::before {
+  -webkit-mask-size: 390px 390px;
+  mask-size: 390px 390px;
+}
+:root[data-theme='ancient'] .r42-m-hero::before,
+:root[data-theme='ouroboros'] .r42-m-hero::before {
+  -webkit-mask-size: 280px 280px;
+  mask-size: 280px 280px;
+}
+:root[data-theme='ancient'] .r42-assistant-bubble::before,
+:root[data-theme='ouroboros'] .r42-assistant-bubble::before {
+  -webkit-mask-size: 340px 340px;
+  mask-size: 340px 340px;
+}
+:root[data-theme='ancient'] .r42-opp-item.active:not(.state-no_setup)::before,
+:root[data-theme='ouroboros'] .r42-opp-item.active:not(.state-no_setup)::before {
+  -webkit-mask-size: 220px 220px;
+  mask-size: 220px 220px;
+  opacity: calc(var(--relic-card-opacity) * .72);
+}
+:root[data-theme='ancient'] .r42-nav-btn.active,
+:root[data-theme='ouroboros'] .r42-nav-btn.active {
+  border-color: color-mix(in srgb, var(--relic-field-a) 44%, var(--r42-line));
+  box-shadow: inset 0 1px var(--signature-highlight),
+    0 0 16px color-mix(in srgb, var(--relic-field-a) 12%, transparent);
+}
+:root[data-theme='ancient'] .r42-topbar,
+:root[data-theme='ouroboros'] .r42-topbar {
+  border-bottom-color: color-mix(in srgb, var(--relic-field-a) 24%, var(--r42-line));
+}
+@media(max-width:960px) {
+  :root[data-theme='ancient'] .r42-masthead::before,
+  :root[data-theme='ouroboros'] .r42-masthead::before {
+    -webkit-mask-size: 250px 250px;
+    mask-size: 250px 250px;
+    opacity: calc(var(--relic-card-opacity) * .72);
+  }
+  :root[data-theme='ancient'] .r42-m-hero::before,
+  :root[data-theme='ouroboros'] .r42-m-hero::before {
+    -webkit-mask-size: 230px 230px;
+    mask-size: 230px 230px;
+  }
+  :root[data-theme='ancient'] .r42-assistant-bubble::before,
+  :root[data-theme='ouroboros'] .r42-assistant-bubble::before {
+    -webkit-mask-size: 260px 260px;
+    mask-size: 260px 260px;
+  }
+}
+@media(prefers-reduced-transparency:reduce) {
+  :root[data-theme='ancient'] .r42-shell::before,
+  :root[data-theme='ouroboros'] .r42-shell::before,
+  :root[data-theme='ancient'] .r42-masthead::before,
+  :root[data-theme='ancient'] .r42-m-hero::before,
+  :root[data-theme='ancient'] .r42-assistant-bubble::before,
+  :root[data-theme='ancient'] .r42-opp-item.active:not(.state-no_setup)::before,
+  :root[data-theme='ouroboros'] .r42-masthead::before,
+  :root[data-theme='ouroboros'] .r42-m-hero::before,
+  :root[data-theme='ouroboros'] .r42-assistant-bubble::before,
+  :root[data-theme='ouroboros'] .r42-opp-item.active:not(.state-no_setup)::before {
+    opacity: 0;
+  }
+}
+@media(prefers-reduced-motion:reduce) {
+  :root[data-theme='ancient'] .r42-shell::before,
+  :root[data-theme='ouroboros'] .r42-shell::before {
+    animation: none;
+  }
+}

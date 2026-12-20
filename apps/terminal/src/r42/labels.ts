@@ -1,0 +1,41 @@
+const labels: Record<string, string> = {
+  FIXTURE_MODE: '演示数据', LIVE_SSE: '实时', RECONNECTING: '重连中', OFFLINE: '未连接',
+  AVAILABLE: '正常', OK: '正常', UNAVAILABLE: '暂无数据', STALE: '数据偏旧', REVOKED: '授权失效',
+  TRADE_MODE: '交易模式', DISABLED: '仅预览', SIMULATION: '模拟盘', LIVE_PILOT: '小额实盘',
+  'PREVIEW ONLY': '仅预览', 'PAPER SANDBOX': '模拟盘',
+  EXCHANGE_PROTECTED: '已设止损', PARTIAL_PROTECTED: '部分保护', PARTIAL_PROTECTION: '部分保护',
+  UNPROTECTED: '未设止损', UNKNOWN: '状态未知', 'OFF-UNIVERSE': '观察外',
+  ELIGIBLE: '可审查', WATCH: '观察中', NO_SETUP: '无机会', EXECUTABLE: '可执行',
+  SHADOW: '影子观察', SHADOW_OBSERVATION: '影子观察', TAKER: '市价', MAKER: '挂单',
+  POST_ONLY_TTL: '挂单限时', HYBRID: '混合执行', STOP_ONLY: '仅止损', DYNAMIC_STOP_ONLY: '动态止损',
+  LOCAL_LOOPBACK: '本机直连', BEARER_TOKEN: '访问口令', PERSONAL_BEARER: '访问口令', BEARER: '访问口令', CAPACITOR_NATIVE: '原生通知',
+  ARM_KILL_SWITCH: '紧急停机', DISARM_KILL_SWITCH: '解除停机', TRIGGER_RECONCILE: '立即对账',
+  FLATTEN_REDUCE_ONLY: '仅减仓平仓', ATTEMPTED: '已发出', PROVIDER_ACK: '通道已收',
+  DEVICE_RECEIPT: '设备已达', HUMAN_ACTION: '人工已确认', HUMAN_ACK: '人工已确认',
+  B2_TREND_SETUP_V1: '趋势回踩策略', TREND_PULLBACK: '趋势回踩策略',
+  LIVE_TRADING: '实盘交易', FALSE: '未启用', HOLDOUT: '保留样本', 'LOCKED (2026-05-01 UTC)': '已锁定',
+  S9_CANDIDATE: '候选策略', 'DEFAULT_OFF / SHADOW_ONLY': '默认关闭 · 仅观察',
+  'F2-B_EVENT': '事件策略', CLOSED: '已关闭', SYSTEM: '系统', STOP_COVERAGE_UNKNOWN: '止损覆盖待查',
+  TLS_OR_WIRE_FAILURE_SPIKE: '传输异常', get_market_context: '行情背景', get_opportunities: '交易机会',
+  get_risk_summary: '风险摘要', get_journal_summary: '交易日志', get_scorecard: '策略评分',
+  'draft_trade_plan (draft-only)': '拟订交易草案',
+  'operator/decision.sqlite': '决策记录', 'operator/market_evidence.sqlite': '行情依据',
+  'radar/account_context.sqlite': '账户快照', 'radar/guardian_ticks.sqlite': '保护核验',
+  'workspace/workspace_state.sqlite': '工作区状态', 'terminal/terminal_app.sqlite': '终端记录',
+  granted: '已允许', denied: '已拒绝', default: '尚未授权', prompt: '尚未授权', UNSUPPORTED: '设备不支持',
+  ENTRY:'入场', SL:'止损', TP:'止盈', LONG: '做多', SHORT: '做空', BUY: '买入', SELL: '卖出', FILLED: '已成交', CANCELED: '已撤销',
+  ACKNOWLEDGED: '已受理', REJECTED: '已拒绝', NEW: '等待成交', PARTIALLY_FILLED: '部分成交',
+  HALTED: '已停机', READY: '就绪', RECOVERY_REQUIRED: '待恢复', REDUCE_ONLY: '仅减仓',
+  OPEN: '待处理', RESOLVED: '已解决', EXPIRED: '已过期', COMPLETED: '已完成',
+};
+export function label(value: unknown, fallback = '暂无数据') {
+  return typeof value === 'string' && Object.hasOwn(labels, value) ? labels[value] : fallback;
+}
+
+// Only prose from the service needs token filtering. Structured fields use label().
+export function chineseText(value: unknown) {
+  if (typeof value !== 'string') return '暂无数据';
+  return value.replace(/PREVIEW ONLY|PAPER SANDBOX|[A-Za-z][A-Za-z0-9_-]*/g, word =>
+    /^(QUANT|AI|(?:BTC|ETH|SOL|LINK|HYPE)(?:USDT)?|USD[T]?|SL|TP[12]?|ROI|UTC|OI|bps|ms|s|K|Fixed-R|ntfy|HTTPS|[HDhm])$/.test(word)
+      ? word : label(word, '〔略〕'));
+}

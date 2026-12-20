@@ -10,7 +10,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
-    private static final int OUROBOROS_DARK_BASE = 0xFF0B1513;
+    private static final int OUROBOROS_DARK_BASE = 0xFF0E1613;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
