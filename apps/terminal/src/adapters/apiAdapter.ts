@@ -58,21 +58,42 @@ export function adaptApi(input: Snapshots) {
     qty: decimal(o.original_qty ?? o.qty ?? o.quantity), filled_qty: decimal(o.filled_qty),
     price: decimal(o.order_px ?? o.price ?? o.stop_px), state: text(o.state ?? o.status),
   } satisfies Partial<OrderRecord> & {state:string}));
-  const fills = list(execution.fills).map(f => ({
-    fill_id: text(f.fill_id), order_id: text(f.order_id ?? f.client_order_id), symbol: text(f.symbol),
-    side: direction(f.side,'BUY','SELL'), qty: decimal(f.qty ?? f.quantity ?? f.fill_qty),
-    price: decimal(f.price ?? f.fill_price), fee_usdt: decimal(f.fee_usdt),
-    realized_pnl_usdt: decimal(f.realized_pnl_usdt),
-  } satisfies Partial<FillRecord>));
+  const symbolByPair = new Map<string, string>();
+  for (const r of list(obj(execution.execution_lift).records)) {
+    if (typeof r.pair_id === 'string' && typeof r.symbol === 'string') symbolByPair.set(r.pair_id, r.symbol);
+  }
+  const symbolByOrder = new Map<string, string>();
+  for (const o of list(worker.open_orders ?? execution.open_orders ?? execution.orders ?? risk.open_orders)) {
+    if (typeof o.symbol !== 'string') continue;
+    if (typeof o.client_order_id === 'string') symbolByOrder.set(o.client_order_id, o.symbol);
+    if (typeof o.order_id === 'string') symbolByOrder.set(o.order_id, o.symbol);
+    if (typeof o.intent_id === 'string') symbolByOrder.set(o.intent_id, o.symbol);
+  }
+  const fills = list(execution.fills).map(f => {
+    const resolvedSymbol = f.symbol
+      ?? (typeof f.pair_id === 'string' ? symbolByPair.get(f.pair_id) : undefined)
+      ?? (typeof f.client_order_id === 'string' ? symbolByOrder.get(f.client_order_id) : undefined)
+      ?? (typeof f.intent_id === 'string' ? symbolByOrder.get(f.intent_id) : undefined);
+    const resolvedSide = direction(f.side,'BUY','SELL')
+      ?? (f.aggressor_side === 1 ? 'BUY' : f.aggressor_side === -1 ? 'SELL' : undefined);
+    return {
+      fill_id: text(f.fill_id), order_id: text(f.order_id ?? f.client_order_id), symbol: text(resolvedSymbol),
+      side: resolvedSide, qty: decimal(f.qty ?? f.quantity ?? f.fill_qty),
+      price: decimal(f.price ?? f.fill_price ?? f.fill_px), fee_usdt: decimal(f.fee_usdt),
+      realized_pnl_usdt: decimal(f.realized_pnl_usdt),
+    } satisfies Partial<FillRecord>;
+  });
   const market = list(usable(input.market).symbols).flatMap(row => {
     if (!safeSymbol(row.symbol)) return [];
     const source = part(row);
     const mark = part(obj(source.mark)), quote = part(obj(source.quote)), oi = part(obj(source.open_interest));
+    const funding = part(obj(source.funding));
     const status = freshness(row.freshness_status ?? input.market?.freshness_status);
     const markStatus = freshness(obj(source.mark).freshness_status ?? status);
     return [{
       symbol: row.symbol, mark_price: decimal(mark.markPrice ?? source.mark_price),
-      funding_rate: decimal(mark.lastFundingRate ?? source.funding_rate), open_interest: decimal(oi.openInterest ?? source.open_interest),
+      funding_rate: decimal(mark.lastFundingRate ?? funding.last_settled_rate ?? source.funding_rate),
+      open_interest: decimal(oi.openInterest ?? source.open_interest),
       spread_bps: decimal(quote.spread_bps ?? source.spread_bps), change_24h_pct: decimal(source.change_24h_pct),
       freshness_status: status === 'AVAILABLE' ? markStatus : status,
     } satisfies Partial<MarketSymbolData>];
@@ -82,6 +103,7 @@ export function adaptApi(input: Snapshots) {
     if (!id || !safeSymbol(o.symbol) || !Object.keys(part(o)).length) return [];
     const g = obj(o.geometry);
     const status = o.market_status === 'EXECUTABLE' ? 'ELIGIBLE' : o.market_status;
+    const exitPolicy = obj(o.exit_policy);
     const record = {
       episode_id: id, symbol: o.symbol, revision: typeof o.revision === 'number' ? o.revision : undefined,
       direction: direction(o.direction,'LONG','SHORT'), family: text(o.family), strategy_id: text(o.strategy_id),
@@ -94,7 +116,8 @@ export function adaptApi(input: Snapshots) {
       targets: list(g.targets).map((t,i) => ({label: '目标' + (i+1),price:decimal(t.price),fraction:decimal(t.fraction),net_r:decimal(t.net_r)})),
     } satisfies Partial<OpportunityRecord>;
     return [{...record, shadow: o.observation_mode === 'SHADOW_OBSERVATION', rules: obj(o.rules),
-      entry: decimal(g.entry_price ?? g.entry ?? g.entry_reference ?? g.entry_low), hint: obj(o.execution_hint), policy: obj(o.exit_policy).policy_kind}];
+      entry: decimal(g.entry_price ?? g.entry ?? g.entry_reference ?? g.entry_low), hint: obj(o.execution_hint),
+      policy: exitPolicy.policy_kind ?? obj(exitPolicy[o.symbol]).policy_kind}];
   });
   const ops = usable(input.ops);
   const heartbeat = (v: unknown) => {
@@ -103,8 +126,27 @@ export function adaptApi(input: Snapshots) {
       ...(typeof h.cycles === 'number' && {cycles:h.cycles}),
       ...(typeof h.as_of_ms === 'number' && {last_ms:h.as_of_ms})} satisfies Partial<OpsSnapshot['radar']>;
   };
+  const rawBurnin = ops.pilot_burnin;
+  const pb = rawBurnin && typeof rawBurnin === 'object' && !Array.isArray(rawBurnin) ? obj(rawBurnin) : null;
+  const intField = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) ? v : undefined;
+  const pilot_burnin = pb ? {
+    status: text(pb.status),
+    updated_ms: intField(pb.updated_ms),
+    last_slot_ms: intField(pb.last_slot_ms),
+    latest_venue_slot_ms: intField(pb.latest_venue_slot_ms),
+    cursor_lag_slots: intField(pb.cursor_lag_slots),
+    venue_clock_offset_ms: intField(pb.venue_clock_offset_ms),
+    venue_bracket_width_ms: intField(pb.venue_bracket_width_ms),
+    consecutive_errors: intField(pb.consecutive_errors),
+    degraded_reason: typeof pb.degraded_reason === 'string' ? pb.degraded_reason : undefined,
+    last_slot_mode: typeof pb.last_slot_mode === 'string' ? pb.last_slot_mode : undefined,
+    live_slot_count: intField(pb.live_slot_count),
+    backfill_slot_count: intField(pb.backfill_slot_count),
+    pending_notifications: intField(pb.pending_notifications),
+  } : null;
   return {account,positions,orders,fills,market,opportunities,bars:adaptBars(input.bars),
-    health: input.health ?? unavailable(), risk, execution, ops:{radar:heartbeat(ops.radar),guardian:heartbeat(ops.guardian)},
+    health: input.health ?? unavailable(), risk, execution,
+    ops:{radar:heartbeat(ops.radar),guardian:heartbeat(ops.guardian),execution_worker:heartbeat(ops.execution_worker),pilot_burnin},
     incidents:list(usable(input.incidents).incidents), notifications:list(usable(input.notifications).notifications),
     attribution:obj(usable(input.attribution).components)};
 }

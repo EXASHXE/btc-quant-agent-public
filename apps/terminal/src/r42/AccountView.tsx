@@ -1741,7 +1741,7 @@ export function LiveAccountView({data, hide, layout, mobile}: {
 }) {
   const {account,positions,orders,fills,risk} = data;
   const amount = (v:string) => hide ? '••••' : v === '—' ? '暂无数据' : v;
-  const asset = (s:string) => safeSymbol(s) ? s : '观察外';
+  const asset = (s:string) => safeSymbol(s) ? s : s === '—' ? '合约待同步' : '观察外';
   const daily = decimal(obj(risk.daily_loss_utilization).used_pct);
   return <>
     <section className={mobile?'r42-m-hero':'r42-masthead'}>

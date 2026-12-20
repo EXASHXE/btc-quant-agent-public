@@ -762,7 +762,7 @@ export function LiveOpportunitiesView({service,episode,select,onChart,hide}:{
     <div className="r42-opp-list">
       <div className="r42-opp-list-head"><strong>交易机会</strong></div>
       {rows.map(o=><button key={o.episode_id} className={`r42-opp-item ${selected===o?'active':''}`} onClick={()=>select(o.episode_id)}>
-        <div className="r42-opp-item-top"><strong>{o.symbol} · {label(o.direction)}</strong>
+        <div className="r42-opp-item-top"><strong>{o.symbol}{o.direction?' · '+label(o.direction):''}</strong>
           <span>{o.shadow?'影子观察':label(o.market_status)}</span></div>
         <span>{label(o.strategy_id,label(o.family,'策略详情待更新'))} · {label(o.freshness_status)}</span>
       </button>)}
@@ -771,6 +771,7 @@ export function LiveOpportunitiesView({service,episode,select,onChart,hide}:{
       <article className="r42-surface r42-opp-detail">
         <header className="r42-opp-head"><strong>{selected.symbol}</strong>
           <button className="r42-btn subtle sm" onClick={()=>onChart(selected.symbol)}>查看 K 线</button></header>
+        {selected.shadow && <p className="r42-muted-xs">影子观察仅用于策略对照记录，不进入执行通道</p>}
         <div className="r42-ledger-kv">
           <div><span>参考入场价</span><strong>{selected.entry}</strong></div>
           <div><span>止损价</span><strong>{selected.hard_stop}</strong></div>

@@ -38,9 +38,13 @@ class Config:
     symbols: tuple[str, ...] = SYMBOLS
     market_ttl_ms: int = 900_000
     account_ttl_ms: int = 60_000
-    # Optional personal bearer token. When None on 127.0.0.1, local loopback requests are
-    # accepted frictionlessly without requiring an Authorization header (LOCAL_LOOPBACK).
+    # Optional personal bearer token. When None on 127.0.0.1 (with require_auth=False and no
+    # reverse-proxy forwarding headers), unproxied local loopback requests are accepted
+    # frictionlessly without requiring an Authorization header (LOCAL_LOOPBACK).
     api_token: str | None = None
+    # When True, ALWAYS require Bearer authentication (never allow anonymous loopback bypass)
+    # and fail closed at startup if api_token is unset.
+    require_auth: bool = False
     # Release default remains DISABLED. SIMULATION enables paper FixtureExchange commands;
     # LIVE_OWNER_CONFIRMED remains hard-blocked until Phase II PILOT-1.
     trade_mode: str = "DISABLED"
@@ -73,6 +77,10 @@ class Config:
             or any(c.isspace() for c in self.api_token)
         ):
             raise ValueError("INVALID_API_TOKEN")
+        if type(self.require_auth) is not bool:
+            raise ValueError("INVALID_REQUIRE_AUTH")
+        if self.require_auth and self.api_token is None:
+            raise ValueError("REQUIRE_AUTH_NEEDS_API_TOKEN")
         if not 1 <= self.port <= 65535 or self.poll_seconds <= 0:
             raise ValueError("INVALID_CONFIG")
         if min(self.market_ttl_ms, self.account_ttl_ms) <= 0:
@@ -115,7 +123,11 @@ class Config:
 
     @property
     def auth_mode(self) -> str:
-        return "BEARER_TOKEN" if self.api_token is not None else "LOCAL_LOOPBACK"
+        return (
+            "BEARER_TOKEN"
+            if (self.require_auth or self.api_token is not None)
+            else "LOCAL_LOOPBACK"
+        )
 
     def domain(self, name):
         return self.state_root / DOMAINS[name][0]

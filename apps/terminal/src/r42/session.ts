@@ -104,10 +104,10 @@ export function useService(initialBase:string|null, interval:number, symbol:Symb
     });
     void client.stream({
       status:setStatus,cursor:setCursor,snapshot:sync,changed:sync,
-      auth:state => {
+      auth:() => {
         ++generation;
         setStatus('OFFLINE');
-        setSnapshots({risk:unavailable(state === 'REVOKED' ? state : 'UNAVAILABLE')});
+        setSnapshots({risk:unavailable('REVOKED')});
         controller.abort();
       }
     },signal);
@@ -118,7 +118,8 @@ export function useService(initialBase:string|null, interval:number, symbol:Symb
     const controller = new AbortController();
     const {signal} = controller;
     async function load() {
-      const bars = await client!.get(`/v1/bars?symbol=${symbol}&frame=${frame}&limit=200`,signal).catch(() => unavailable());
+      const bars = await client!.get(`/v1/bars?symbol=${symbol}&frame=${frame}&limit=200`,signal).catch(e =>
+        e instanceof ApiError && [401,403].includes(e.status) ? unavailable('REVOKED') : unavailable());
       if (!signal.aborted) setSnapshots(prev => ({...prev,bars}));
     }
     void load();
