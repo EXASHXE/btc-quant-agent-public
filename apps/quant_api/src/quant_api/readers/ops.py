@@ -5,13 +5,20 @@ from decimal import Decimal
 from quant_core.pilot1 import STEP
 from quant_core.shadow_v2 import SHADOW_OBSERVATIONS_TABLE
 from quant_core.strategy_b2_adapter import B2_STRATEGY_SPEC
-from quant_transport.sqlite_util import sqlite_table_exists
+from quant_transport.sqlite_util import open_readonly_sqlite, sqlite_table_exists
 
 from ..agent.memory import StructuredMemory
 from ..config import DOMAINS
 from ..execution_store import ExecutionReader
 from ..pilot1 import paper_opportunities, registered_manifests
 from ..schemas import amount, envelope
+from ..terminal_store import (
+    APP_ID as TERMINAL_APP_ID,
+)
+from ..terminal_store import (
+    BURNIN_NOTIFICATION_OUTBOX_TABLE,
+    BURNIN_TELEMETRY_TABLE,
+)
 from . import READ_ERRORS, source
 from .opportunities import _read_shadow_v2_opportunities
 
@@ -159,6 +166,87 @@ def active_strategy_manifests(config, now_ms) -> list[dict]:
     return manifests
 
 
+def pilot_burnin_status(config, *, store=None) -> dict | None:
+    """Read persisted PILOT-1 burn-in telemetry strictly read-only from terminal_app.sqlite."""
+    row = None
+    pending_notifications = 0
+    try:
+        if store is not None:
+            row = store.read_burnin_telemetry()
+            pending_notifications = store.count_pending_notification_outbox()
+        elif config.terminal_db.exists():
+            with open_readonly_sqlite(
+                config.terminal_db,
+                app_id=TERMINAL_APP_ID,
+                user_version=1,
+                require_delete_journal=True,
+            ) as db:
+                if sqlite_table_exists(db, BURNIN_TELEMETRY_TABLE):
+                    raw = db.execute(
+                        f"""SELECT runner_id, updated_ms, last_slot_ms, latest_venue_slot_ms,
+                                   cursor_lag_slots, venue_clock_offset_ms, venue_bracket_width_ms,
+                                   consecutive_errors, degraded_reason, last_slot_mode,
+                                   live_slot_count, backfill_slot_count,
+                                   last_live_slot_ms, last_backfill_slot_ms,
+                                   last_live_completed_ms, last_live_latency_ms,
+                                   catchup_mode, max_catchup_slots
+                            FROM {BURNIN_TELEMETRY_TABLE}
+                            WHERE runner_id='pilot1_stage_a'"""
+                    ).fetchone()
+                    if raw is not None:
+                        row = {
+                            "runner_id": raw[0],
+                            "updated_ms": int(raw[1]),
+                            "last_slot_ms": raw[2],
+                            "latest_venue_slot_ms": raw[3],
+                            "cursor_lag_slots": raw[4],
+                            "venue_clock_offset_ms": raw[5],
+                            "venue_bracket_width_ms": raw[6],
+                            "consecutive_errors": int(raw[7]),
+                            "degraded_reason": raw[8],
+                            "last_slot_mode": raw[9],
+                            "live_slot_count": int(raw[10]),
+                            "backfill_slot_count": int(raw[11]),
+                            "last_live_slot_ms": raw[12],
+                            "last_backfill_slot_ms": raw[13],
+                            "last_live_completed_ms": raw[14],
+                            "last_live_latency_ms": raw[15],
+                            "catchup_mode": raw[16],
+                            "max_catchup_slots": raw[17],
+                        }
+                if sqlite_table_exists(db, BURNIN_NOTIFICATION_OUTBOX_TABLE):
+                    cnt = db.execute(
+                        f"SELECT count(*) FROM {BURNIN_NOTIFICATION_OUTBOX_TABLE} WHERE status='PENDING'"
+                    ).fetchone()
+                    pending_notifications = int(cnt[0]) if cnt is not None else 0
+    except READ_ERRORS:
+        return None
+    if row is None:
+        return None
+    degraded = row["consecutive_errors"] > 0 or row["degraded_reason"] is not None
+    return {
+        "status": "DEGRADED" if degraded else "HEALTHY",
+        "updated_ms": row["updated_ms"],
+        "last_slot_ms": row["last_slot_ms"],
+        "latest_venue_slot_ms": row["latest_venue_slot_ms"],
+        "cursor_lag_slots": row["cursor_lag_slots"],
+        "venue_clock_offset_ms": row["venue_clock_offset_ms"],
+        "venue_bracket_width_ms": row["venue_bracket_width_ms"],
+        "consecutive_errors": row["consecutive_errors"],
+        "degraded_reason": row["degraded_reason"],
+        "last_slot_mode": row["last_slot_mode"],
+        "live_slot_count": row["live_slot_count"],
+        "backfill_slot_count": row["backfill_slot_count"],
+        "last_live_slot_ms": row["last_live_slot_ms"],
+        "last_backfill_slot_ms": row["last_backfill_slot_ms"],
+        "last_live_completed_ms": row["last_live_completed_ms"],
+        "last_live_latency_ms": row["last_live_latency_ms"],
+        "catchup_mode": row["catchup_mode"],
+        "max_catchup_slots": row["max_catchup_slots"],
+        "pending_notifications": pending_notifications,
+    }
+
+
 def ops(config, now_ms, *, store=None):
     radar = heartbeat(config, "radar_ops", now_ms, config.market_ttl_ms)
     guardian = heartbeat(config, "guardian_ticks", now_ms, 120_000)
@@ -205,6 +293,7 @@ def ops(config, now_ms, *, store=None):
         databases=probes(config),
         strategy_manifests=active_strategy_manifests(config, now_ms),
         ai=ai_info,
+        pilot_burnin=pilot_burnin_status(config, store=store),
     )
 
 

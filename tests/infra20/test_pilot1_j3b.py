@@ -25,7 +25,7 @@ from quant_core.pilot1 import (
     ExchangeInfoFilterResolver,
     wilder_series,
 )
-from quant_transport.routes import FUNDING, INSTRUMENTS, INTERVALS, KLINES, MARK
+from quant_transport.routes import FUNDING, INSTRUMENTS, INTERVALS, KLINES, MARK, TIME
 
 
 class Venue:
@@ -39,6 +39,7 @@ class Venue:
         self.reverse = False
         self.forming = True
         self.mark_time = T
+        self.server_time = None
 
     def __call__(self, request):
         route, params = request.url.path, request.url.params
@@ -49,7 +50,10 @@ class Venue:
         self.calls.append(route)
         if self.fail and route == KLINES:
             return httpx.Response(503)
-        if route == INSTRUMENTS:
+        if route == TIME:
+            server_ms = (self.mark_time + 100) if self.server_time is None else self.server_time
+            data = {"serverTime": server_ms}
+        elif route == INSTRUMENTS:
             data = self.info
         elif route == MARK:
             data = {"symbol": params["symbol"], "markPrice": "110.00001", "time": self.mark_time}
@@ -130,7 +134,7 @@ def test_completed_frame_and_wilder_convergence():
     assert abs(actual - expected) / expected < D("1e-8")
 
 
-def runner_parts(tmp_path, venue, clock, adapter=None):
+def runner_parts(tmp_path, venue, clock, adapter=None, *, catchup_mode="bounded_chunked"):
     cfg = Config(tmp_path, trade_mode="SIMULATION")
     feed = BinancePilotFeed(transport=httpx.MockTransport(venue), clock=clock, sleep=lambda _: None)
     store = TerminalStore(cfg.terminal_db)
@@ -148,6 +152,7 @@ def runner_parts(tmp_path, venue, clock, adapter=None):
         notifier,
         max_catchup_slots=3,
         poll_buffer_sec=0,
+        catchup_mode=catchup_mode,
     )
     return runner, feed, worker
 
@@ -180,12 +185,15 @@ def test_restart_catchup_isolation_projections_and_gap(tmp_path):
             return "provider-id"
 
     alerts = []
-    runner, feed, worker = runner_parts(tmp_path, venue, lambda: now[0], Capture())
+    runner, feed, worker = runner_parts(
+        tmp_path, venue, lambda: now[0], Capture(), catchup_mode="strict"
+    )
     with feed.client:
         runner.poll()
         assert worker.pilot.last_ms == now[0]
         assert worker.engine.positions[BTC] > 0
         now[0] += 4 * STEP
+        venue.mark_time = now[0]
         with pytest.raises(FeedGap, match="PILOT_CATCHUP_LIMIT"):
             runner.poll()
     assert alerts[-1].code == "PILOT_FEED_GAP"
@@ -335,7 +343,7 @@ def test_cli_guards_and_ntfy(tmp_path, monkeypatch):
         ntfy_transport=httpx.MockTransport(ntfy),
         clock=lambda: T,
     )
-    assert set(venue.calls) == {INSTRUMENTS, KLINES, MARK, FUNDING}
+    assert set(venue.calls) == {TIME, INSTRUMENTS, KLINES, MARK, FUNDING}
     assert set(topics) == {"pilot-info", "quant-opportunity"}
     app = create_app(Config(tmp_path, trade_mode="SIMULATION"), now=lambda: T)
     client = TestClient(app)
@@ -403,4 +411,4 @@ def test_explicit_proxy_validation_and_cli_wiring(tmp_path):
         transport=httpx.MockTransport(venue),
         clock=lambda: T,
     )
-    assert set(venue.calls) == {INSTRUMENTS, KLINES, MARK, FUNDING}
+    assert set(venue.calls) == {TIME, INSTRUMENTS, KLINES, MARK, FUNDING}

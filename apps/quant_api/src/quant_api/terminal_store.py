@@ -14,6 +14,11 @@ APP_ID = 0x51544150
 STATES = ("ATTEMPTED", "PROVIDER_ACK", "DEVICE_RECEIPT", "HUMAN_ACTION")
 SCOPES = frozenset(("public_read", "private_read", "ai_advisory", "sim_command"))
 MAX_EXPIRES_MS = (1 << 62) - 1  # Persistent non-expiring personal token sentinel
+_UNSET = object()
+BURNIN_TELEMETRY_TABLE = "pilot1_burnin_telemetry"
+BURNIN_LIVE_SLOTS_TABLE = "pilot1_live_slots"
+BURNIN_NOTIFICATION_OUTBOX_TABLE = "pilot1_notification_outbox"
+OUTBOX_STATUSES = frozenset(("PENDING", "DELIVERED", "ATTEMPTED", "EXPIRED", "DEDUPLICATED"))
 DDL = (
     "CREATE TABLE IF NOT EXISTS devices (device_id TEXT PRIMARY KEY, revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)))",
     """CREATE TABLE IF NOT EXISTS tokens (token_hash TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(device_id),
@@ -85,6 +90,45 @@ DDL = (
        status TEXT NOT NULL DEFAULT 'PENDING'
          CHECK(status IN ('PENDING','PROCESSED','REJECTED')),
        result_json TEXT)""",
+    f"""CREATE TABLE IF NOT EXISTS {BURNIN_TELEMETRY_TABLE} (
+       runner_id TEXT PRIMARY KEY,
+       updated_ms INTEGER NOT NULL,
+       last_slot_ms INTEGER,
+       latest_venue_slot_ms INTEGER,
+       cursor_lag_slots INTEGER,
+       venue_clock_offset_ms INTEGER,
+       venue_bracket_width_ms INTEGER,
+       consecutive_errors INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_errors >= 0),
+       degraded_reason TEXT,
+       last_slot_mode TEXT CHECK(last_slot_mode IS NULL OR last_slot_mode IN ('LIVE','BACKFILL')),
+       live_slot_count INTEGER NOT NULL DEFAULT 0 CHECK(live_slot_count >= 0),
+       backfill_slot_count INTEGER NOT NULL DEFAULT 0 CHECK(backfill_slot_count >= 0),
+       last_live_slot_ms INTEGER,
+       last_backfill_slot_ms INTEGER,
+       last_live_completed_ms INTEGER,
+       last_live_latency_ms INTEGER,
+       catchup_mode TEXT,
+       max_catchup_slots INTEGER)""",
+    f"""CREATE TABLE IF NOT EXISTS {BURNIN_LIVE_SLOTS_TABLE} (
+       slot_ms INTEGER PRIMARY KEY,
+       expiry_ms INTEGER NOT NULL,
+       status TEXT NOT NULL DEFAULT 'INFLIGHT' CHECK(status IN ('INFLIGHT','RECONCILED')),
+       created_ms INTEGER NOT NULL,
+       updated_ms INTEGER NOT NULL)""",
+    f"""CREATE TABLE IF NOT EXISTS {BURNIN_NOTIFICATION_OUTBOX_TABLE} (
+       dedupe_key TEXT NOT NULL,
+       revision INTEGER NOT NULL CHECK(revision >= 1),
+       slot_ms INTEGER NOT NULL,
+       expiry_ms INTEGER NOT NULL,
+       episode_id TEXT NOT NULL,
+       symbol TEXT NOT NULL,
+       direction TEXT NOT NULL CHECK(direction IN ('LONG','SHORT')),
+       status TEXT NOT NULL DEFAULT 'PENDING'
+         CHECK(status IN ('PENDING','DELIVERED','ATTEMPTED','EXPIRED','DEDUPLICATED')),
+       created_ms INTEGER NOT NULL,
+       updated_ms INTEGER NOT NULL,
+       last_result TEXT,
+       PRIMARY KEY(dedupe_key,revision))""",
 )
 
 
@@ -529,3 +573,282 @@ class TerminalStore:
             }
             for r in rows
         ]
+
+    # ------------------------------------------------------------------
+    # PILOT-1 Burn-In Telemetry & Durable Notification Outbox
+    # ------------------------------------------------------------------
+    def upsert_burnin_telemetry(
+        self,
+        *,
+        updated_ms: int,
+        runner_id: str = "pilot1_stage_a",
+        last_slot_ms: int | None | object = _UNSET,
+        latest_venue_slot_ms: int | None | object = _UNSET,
+        cursor_lag_slots: int | None | object = _UNSET,
+        venue_clock_offset_ms: int | None | object = _UNSET,
+        venue_bracket_width_ms: int | None | object = _UNSET,
+        consecutive_errors: int | object = _UNSET,
+        degraded_reason: str | None | object = _UNSET,
+        last_slot_mode: str | None | object = _UNSET,
+        increment_live: bool = False,
+        increment_backfill: bool = False,
+        last_live_slot_ms: int | None | object = _UNSET,
+        last_backfill_slot_ms: int | None | object = _UNSET,
+        last_live_completed_ms: int | None | object = _UNSET,
+        last_live_latency_ms: int | None | object = _UNSET,
+        catchup_mode: str | None | object = _UNSET,
+        max_catchup_slots: int | None | object = _UNSET,
+    ) -> dict[str, Any]:
+        """Atomically persist burn-in runner telemetry in terminal_app.sqlite."""
+        with self.write() as db:
+            prev = db.execute(
+                f"""SELECT last_slot_ms, latest_venue_slot_ms, cursor_lag_slots,
+                           venue_clock_offset_ms, venue_bracket_width_ms,
+                           consecutive_errors, degraded_reason, last_slot_mode,
+                           live_slot_count, backfill_slot_count,
+                           last_live_slot_ms, last_backfill_slot_ms,
+                           last_live_completed_ms, last_live_latency_ms,
+                           catchup_mode, max_catchup_slots
+                    FROM {BURNIN_TELEMETRY_TABLE}
+                    WHERE runner_id=?""",
+                (runner_id,),
+            ).fetchone()
+
+            def _resolve(val: Any, idx: int, default: Any = None) -> Any:
+                if val is not _UNSET:
+                    return val
+                return prev[idx] if prev is not None else default
+
+            record = {
+                "runner_id": runner_id,
+                "updated_ms": int(updated_ms),
+                "last_slot_ms": _resolve(last_slot_ms, 0),
+                "latest_venue_slot_ms": _resolve(latest_venue_slot_ms, 1),
+                "cursor_lag_slots": _resolve(cursor_lag_slots, 2),
+                "venue_clock_offset_ms": _resolve(venue_clock_offset_ms, 3),
+                "venue_bracket_width_ms": _resolve(venue_bracket_width_ms, 4),
+                "consecutive_errors": int(_resolve(consecutive_errors, 5, 0)),
+                "degraded_reason": _resolve(degraded_reason, 6),
+                "last_slot_mode": _resolve(last_slot_mode, 7),
+                "live_slot_count": (int(prev[8]) if prev is not None else 0)
+                + (1 if increment_live else 0),
+                "backfill_slot_count": (int(prev[9]) if prev is not None else 0)
+                + (1 if increment_backfill else 0),
+                "last_live_slot_ms": _resolve(last_live_slot_ms, 10),
+                "last_backfill_slot_ms": _resolve(last_backfill_slot_ms, 11),
+                "last_live_completed_ms": _resolve(last_live_completed_ms, 12),
+                "last_live_latency_ms": _resolve(last_live_latency_ms, 13),
+                "catchup_mode": _resolve(catchup_mode, 14),
+                "max_catchup_slots": _resolve(max_catchup_slots, 15),
+            }
+            db.execute(
+                f"""INSERT INTO {BURNIN_TELEMETRY_TABLE} (
+                      runner_id, updated_ms, last_slot_ms, latest_venue_slot_ms,
+                      cursor_lag_slots, venue_clock_offset_ms, venue_bracket_width_ms,
+                      consecutive_errors, degraded_reason, last_slot_mode,
+                      live_slot_count, backfill_slot_count,
+                      last_live_slot_ms, last_backfill_slot_ms,
+                      last_live_completed_ms, last_live_latency_ms,
+                      catchup_mode, max_catchup_slots
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(runner_id) DO UPDATE SET
+                      updated_ms=excluded.updated_ms,
+                      last_slot_ms=excluded.last_slot_ms,
+                      latest_venue_slot_ms=excluded.latest_venue_slot_ms,
+                      cursor_lag_slots=excluded.cursor_lag_slots,
+                      venue_clock_offset_ms=excluded.venue_clock_offset_ms,
+                      venue_bracket_width_ms=excluded.venue_bracket_width_ms,
+                      consecutive_errors=excluded.consecutive_errors,
+                      degraded_reason=excluded.degraded_reason,
+                      last_slot_mode=excluded.last_slot_mode,
+                      live_slot_count=excluded.live_slot_count,
+                      backfill_slot_count=excluded.backfill_slot_count,
+                      last_live_slot_ms=excluded.last_live_slot_ms,
+                      last_backfill_slot_ms=excluded.last_backfill_slot_ms,
+                      last_live_completed_ms=excluded.last_live_completed_ms,
+                      last_live_latency_ms=excluded.last_live_latency_ms,
+                      catchup_mode=excluded.catchup_mode,
+                      max_catchup_slots=excluded.max_catchup_slots""",
+                (
+                    record["runner_id"],
+                    record["updated_ms"],
+                    record["last_slot_ms"],
+                    record["latest_venue_slot_ms"],
+                    record["cursor_lag_slots"],
+                    record["venue_clock_offset_ms"],
+                    record["venue_bracket_width_ms"],
+                    record["consecutive_errors"],
+                    record["degraded_reason"],
+                    record["last_slot_mode"],
+                    record["live_slot_count"],
+                    record["backfill_slot_count"],
+                    record["last_live_slot_ms"],
+                    record["last_backfill_slot_ms"],
+                    record["last_live_completed_ms"],
+                    record["last_live_latency_ms"],
+                    record["catchup_mode"],
+                    record["max_catchup_slots"],
+                ),
+            )
+        return record
+
+    def read_burnin_telemetry(self, runner_id: str = "pilot1_stage_a") -> dict[str, Any] | None:
+        with self.read() as db:
+            row = db.execute(
+                f"""SELECT runner_id, updated_ms, last_slot_ms, latest_venue_slot_ms,
+                           cursor_lag_slots, venue_clock_offset_ms, venue_bracket_width_ms,
+                           consecutive_errors, degraded_reason, last_slot_mode,
+                           live_slot_count, backfill_slot_count,
+                           last_live_slot_ms, last_backfill_slot_ms,
+                           last_live_completed_ms, last_live_latency_ms,
+                           catchup_mode, max_catchup_slots
+                    FROM {BURNIN_TELEMETRY_TABLE}
+                    WHERE runner_id=?""",
+                (runner_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "runner_id": row[0],
+            "updated_ms": int(row[1]),
+            "last_slot_ms": row[2],
+            "latest_venue_slot_ms": row[3],
+            "cursor_lag_slots": row[4],
+            "venue_clock_offset_ms": row[5],
+            "venue_bracket_width_ms": row[6],
+            "consecutive_errors": int(row[7]),
+            "degraded_reason": row[8],
+            "last_slot_mode": row[9],
+            "live_slot_count": int(row[10]),
+            "backfill_slot_count": int(row[11]),
+            "last_live_slot_ms": row[12],
+            "last_backfill_slot_ms": row[13],
+            "last_live_completed_ms": row[14],
+            "last_live_latency_ms": row[15],
+            "catchup_mode": row[16],
+            "max_catchup_slots": row[17],
+        }
+
+    def record_live_slot_inflight(self, slot_ms: int, expiry_ms: int, now_ms: int) -> None:
+        with self.write() as db:
+            db.execute(
+                f"""INSERT OR IGNORE INTO {BURNIN_LIVE_SLOTS_TABLE}
+                    (slot_ms, expiry_ms, status, created_ms, updated_ms)
+                    VALUES (?,?,'INFLIGHT',?,?)""",
+                (int(slot_ms), int(expiry_ms), int(now_ms), int(now_ms)),
+            )
+
+    def mark_live_slot_reconciled(self, slot_ms: int, now_ms: int) -> None:
+        with self.write() as db:
+            db.execute(
+                f"""UPDATE {BURNIN_LIVE_SLOTS_TABLE}
+                    SET status='RECONCILED', updated_ms=?
+                    WHERE slot_ms=?""",
+                (int(now_ms), int(slot_ms)),
+            )
+
+    def list_inflight_live_slots(self) -> list[dict[str, int]]:
+        with self.read() as db:
+            rows = db.execute(
+                f"""SELECT slot_ms, expiry_ms, created_ms, updated_ms
+                    FROM {BURNIN_LIVE_SLOTS_TABLE}
+                    WHERE status='INFLIGHT'
+                    ORDER BY slot_ms ASC"""
+            ).fetchall()
+        return [
+            {
+                "slot_ms": int(r[0]),
+                "expiry_ms": int(r[1]),
+                "created_ms": int(r[2]),
+                "updated_ms": int(r[3]),
+            }
+            for r in rows
+        ]
+
+    def stage_notification_outbox(
+        self,
+        *,
+        dedupe_key: str,
+        revision: int,
+        slot_ms: int,
+        expiry_ms: int,
+        episode_id: str,
+        symbol: str,
+        direction: str,
+        now_ms: int,
+    ) -> bool:
+        with self.write() as db:
+            cur = db.execute(
+                f"""INSERT OR IGNORE INTO {BURNIN_NOTIFICATION_OUTBOX_TABLE} (
+                      dedupe_key, revision, slot_ms, expiry_ms, episode_id,
+                      symbol, direction, status, created_ms, updated_ms, last_result
+                    ) VALUES (?,?,?,?,?,?,?,'PENDING',?,?,NULL)""",
+                (
+                    dedupe_key,
+                    int(revision),
+                    int(slot_ms),
+                    int(expiry_ms),
+                    episode_id,
+                    symbol,
+                    direction,
+                    int(now_ms),
+                    int(now_ms),
+                ),
+            )
+            return cur.rowcount > 0
+
+    def update_notification_outbox_status(
+        self,
+        dedupe_key: str,
+        revision: int,
+        *,
+        status: str,
+        last_result: str,
+        now_ms: int,
+    ) -> None:
+        if status not in OUTBOX_STATUSES:
+            raise ValueError("INVALID_OUTBOX_STATUS")
+        with self.write() as db:
+            db.execute(
+                f"""UPDATE {BURNIN_NOTIFICATION_OUTBOX_TABLE}
+                    SET status=?, last_result=?, updated_ms=?
+                    WHERE dedupe_key=? AND revision=?""",
+                (status, last_result, int(now_ms), dedupe_key, int(revision)),
+            )
+
+    def list_notification_outbox(
+        self, *, status: str | None = None, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        with self.read() as db:
+            rows = db.execute(
+                f"""SELECT dedupe_key, revision, slot_ms, expiry_ms, episode_id,
+                           symbol, direction, status, created_ms, updated_ms, last_result
+                    FROM {BURNIN_NOTIFICATION_OUTBOX_TABLE}
+                    WHERE (? IS NULL OR status=?)
+                    ORDER BY slot_ms ASC, dedupe_key ASC, revision ASC
+                    LIMIT ?""",
+                (status, status, limit),
+            ).fetchall()
+        return [
+            {
+                "dedupe_key": r[0],
+                "revision": int(r[1]),
+                "slot_ms": int(r[2]),
+                "expiry_ms": int(r[3]),
+                "episode_id": r[4],
+                "symbol": r[5],
+                "direction": r[6],
+                "status": r[7],
+                "created_ms": int(r[8]),
+                "updated_ms": int(r[9]),
+                "last_result": r[10],
+            }
+            for r in rows
+        ]
+
+    def count_pending_notification_outbox(self) -> int:
+        with self.read() as db:
+            row = db.execute(
+                f"SELECT count(*) FROM {BURNIN_NOTIFICATION_OUTBOX_TABLE} WHERE status='PENDING'"
+            ).fetchone()
+        return int(row[0]) if row is not None else 0
