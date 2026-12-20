@@ -13,6 +13,21 @@ OWNER_SCOPES: frozenset[str] = frozenset(
     ("public_read", "private_read", "ai_advisory", "sim_command")
 )
 _BEARER_RE = re.compile(r"^Bearer\s+(\S+)$", re.IGNORECASE)
+PROXY_FORWARDING_HEADERS: frozenset[str] = frozenset(
+    {
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "forwarded",
+        "tailscale-user-login",
+        "tailscale-user-name",
+        "x-real-ip",
+    }
+)
+
+
+def _has_proxy_headers(request: Request) -> bool:
+    return any(name.lower() in PROXY_FORWARDING_HEADERS for name in request.headers)
 
 
 class AuthError(Exception):
@@ -43,13 +58,17 @@ def authenticate_principal(request: Request, scope=None) -> tuple[frozenset[str]
     """Authenticate personal owner request.
 
     - Rejects query-string tokens to prevent accidental URL/log leakage.
-    - When ``Config.api_token`` is set, requires a matching Bearer token (constant-time check
-      against ``api_token`` or active persistent token in ``terminal_app.sqlite``) and grants
-      full personal access.
-    - When ``Config.api_token`` is ``None`` and ``bind == '127.0.0.1'``, allows frictionless
-      local loopback requests without an Authorization header (``LOCAL_LOOPBACK``); if a
-      Bearer header IS supplied, it is still verified against ``terminal_app.sqlite`` so
-      revoked/invalid tokens fail cleanly.
+    - When ``Config.require_auth`` is ``True`` or ``Config.api_token`` is set, ALWAYS requires
+      a valid Bearer token (constant-time check against ``api_token`` or active persistent
+      token in ``terminal_app.sqlite``) and never allows anonymous loopback bypass.
+    - Even when ``Config.api_token`` is ``None`` and ``bind == '127.0.0.1'``, rejects
+      (``401 BEARER_REQUIRED``) any request carrying reverse-proxy/Tailscale forwarding
+      headers so a misconfigured Tailscale Serve / Caddy proxy can never silently inherit
+      ``LOCAL_LOOPBACK`` owner scope.
+    - When unproxied on ``127.0.0.1`` with ``api_token is None`` and ``require_auth=False``,
+      allows frictionless local loopback requests without an Authorization header
+      (``LOCAL_LOOPBACK``); if a Bearer header IS supplied, it is still verified against
+      ``terminal_app.sqlite`` so revoked/invalid tokens fail cleanly.
     - Live execution is gated strictly by ``TRADE_MODE`` (never by fake scope matrices).
     """
     if any(
@@ -63,7 +82,12 @@ def authenticate_principal(request: Request, scope=None) -> tuple[frozenset[str]
     token = _extract_bearer(request)
 
     if token is None:
-        if config.api_token is None and config.bind == "127.0.0.1":
+        if (
+            not config.require_auth
+            and config.api_token is None
+            and config.bind == "127.0.0.1"
+            and not _has_proxy_headers(request)
+        ):
             return OWNER_SCOPES, "local-loopback"
         raise AuthError(401, "BEARER_REQUIRED")
 

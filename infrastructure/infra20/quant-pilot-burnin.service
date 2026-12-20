@@ -1,0 +1,56 @@
+# Host-agnostic systemd service template for QUANT PILOT-1 Stage A single-writer burn-in runner.
+#
+# Ownership & Safety Contract:
+#   - Sole writer of execution/trade_execution.sqlite and radar/prospective_scorecard.sqlite
+#     (enforced by the process-scoped SQLite writer lease pilot1_burnin.lock.sqlite).
+#   - Pair with quant-api-observer.service (--pilot-observer --require-auth) so the API NEVER
+#     acquires the execution writer role.
+#   - TRADE_MODE=SIMULATION only (paper FixtureExchange; ZERO live venue orders).
+#   - HOLDOUT SAFETY: --allow-holdout-warmup is intentionally OMITTED by default.
+#     Enable --allow-holdout-warmup ONLY AFTER Owner-authorized S3 Holdout reveal & sign-off.
+#
+# Installation (manual operator action; do NOT mutate host systemd automatically):
+#   1. Copy to /etc/systemd/system/quant-pilot-burnin.service and adjust User/paths.
+#   2. Create /etc/quant/pilot.env (chmod 0600) with optional QUANT_NTFY_TOKEN, etc.
+#   3. systemctl daemon-reload && systemctl enable --now quant-pilot-burnin.service
+
+[Unit]
+Description=QUANT PILOT-1 Stage A Single-Writer Burn-In Runner (SIMULATION)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=quant
+Group=quant
+WorkingDirectory=/opt/quant/repo
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/quant/repo/apps/quant_api/src:/opt/quant/repo/packages/quant_core/src:/opt/quant/repo/packages/quant_transport/src:/opt/quant/repo/packages/quant_runtime/src
+EnvironmentFile=-/etc/quant/pilot.env
+# NOTE: Add --allow-holdout-warmup ONLY after Owner-authorized S3 reveal!
+# Optional ntfy flags: --ntfy-base-url https://ntfy.example.ts.net --ntfy-token-env QUANT_NTFY_TOKEN \
+#   --ntfy-topic-critical <topic> --ntfy-topic-opportunity <topic> --ntfy-topic-info <topic>
+ExecStart=/opt/quant/venv/bin/python -m quant_api.pilot1_feed \
+  --state-root /var/lib/quant/state \
+  --loop \
+  --trade-mode SIMULATION \
+  --catchup-mode bounded_chunked \
+  --max-catchup-slots 12 \
+  --poll-buffer-sec 20 \
+  --exchange-info-refresh-sec 900 \
+  --backoff-initial-sec 2.0 \
+  --backoff-max-sec 60.0 \
+  --poll-interval-sec 5.0
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/quant/state
+
+[Install]
+WantedBy=multi-user.target

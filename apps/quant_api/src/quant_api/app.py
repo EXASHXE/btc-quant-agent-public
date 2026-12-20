@@ -1,8 +1,10 @@
 """Loopback-only personal QUANT API: REST/SSE, pure trade preview, SIMULATION commands, push receipts, AI & attribution."""
 
 import argparse
+import os
 import sqlite3
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 from fastapi import FastAPI, Query, Request
@@ -42,7 +44,14 @@ from .schemas import (
 from .streams.sse import EventBuffer, events
 from .terminal_store import TerminalStore
 
-__all__ = ["build_push_adapter", "create_app", "main", "trade_preview"]
+__all__ = [
+    "build_cli_parser",
+    "build_cli_runtime",
+    "build_push_adapter",
+    "create_app",
+    "main",
+    "trade_preview",
+]
 
 
 class ResponseHeadersMiddleware:
@@ -545,35 +554,76 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--symbol", action="append")
     parser.add_argument("--build-pin", default="UNKNOWN")
     parser.add_argument("--api-token", default=None)
+    parser.add_argument(
+        "--api-token-env",
+        default=None,
+        help="Environment variable name holding the Bearer API token (keeps secrets out of argv)",
+    )
+    parser.add_argument(
+        "--require-auth",
+        action="store_true",
+        help="Require Bearer authentication on all protected endpoints (fail closed without token)",
+    )
     parser.add_argument("--trade-mode", default="DISABLED", choices=["DISABLED", "SIMULATION"])
     parser.add_argument("--pilot-observer", action="store_true", help="Queue commands for the Pilot burn-in worker")
     add_ntfy_cli_args(parser)
     return parser
 
 
-def main():
+def build_cli_runtime(
+    argv: list[str] | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> tuple[Config, PushAdapter, ExecutionWorker | None]:
     parser = build_cli_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.pilot_observer and args.trade_mode != "SIMULATION":
         parser.error("--pilot-observer requires --trade-mode SIMULATION")
+    if args.api_token is not None and args.api_token_env is not None:
+        parser.error("Use either --api-token or --api-token-env, not both")
+
+    env_map = os.environ if environ is None else environ
+    resolved_token = args.api_token
+    if args.api_token_env is not None:
+        env_name = args.api_token_env.strip()
+        if not env_name or env_name != args.api_token_env:
+            parser.error("--api-token-env must be a non-empty environment variable name")
+        resolved_token = env_map.get(env_name)
+        if resolved_token is None or not resolved_token.strip():
+            parser.error(f"Environment variable {env_name} is unset or empty")
+
+    if args.require_auth and (resolved_token is None or not resolved_token.strip()):
+        parser.error("--require-auth requires a non-empty token via --api-token-env or --api-token")
+
     options: dict[str, object] = ntfy_config_kwargs_from_args(args)
     if args.symbol:
         options["symbols"] = tuple(args.symbol)
-    config = Config(
-        args.state_root,
-        bind=args.host,
-        port=args.port,
-        origins=ORIGINS + tuple(args.origin),
-        build_pin=args.build_pin,
-        api_token=args.api_token,
-        trade_mode=args.trade_mode,
-        **options,
-    )
+    try:
+        config = Config(
+            args.state_root,
+            bind=args.host,
+            port=args.port,
+            origins=ORIGINS + tuple(args.origin),
+            build_pin=args.build_pin,
+            api_token=resolved_token,
+            require_auth=args.require_auth,
+            trade_mode=args.trade_mode,
+            **options,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+
     push_adapter = resolve_cli_push_adapter(config, token_env=args.ntfy_token_env)
     worker = (
-        ExecutionWorker(config) if config.trade_mode == "SIMULATION" and not args.pilot_observer
+        ExecutionWorker(config)
+        if config.trade_mode == "SIMULATION" and not args.pilot_observer
         else None
     )
+    return config, push_adapter, worker
+
+
+def main():
+    config, push_adapter, worker = build_cli_runtime()
     import uvicorn
 
     uvicorn.run(

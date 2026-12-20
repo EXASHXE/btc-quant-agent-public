@@ -1,0 +1,53 @@
+# Host-agnostic systemd service template for QUANT loopback-only Observer API.
+#
+# Ownership & Security Contract:
+#   - Binds strictly to 127.0.0.1:8765 (never 0.0.0.0). Remote access MUST terminate TLS
+#     at a private-network reverse proxy (Tailscale Serve; see tailscale-serve.md).
+#   - --pilot-observer enforces single-writer separation: quant-api instantiates
+#     execution_worker=None, reads execution/trade_execution.sqlite strictly read-only, and
+#     queues /v1/commands durably in terminal/terminal_app.sqlite for quant-pilot-burnin.service.
+#   - --require-auth --api-token-env QUANT_API_TOKEN fails closed at startup if QUANT_API_TOKEN
+#     is missing/empty, keeps the secret out of process argv, and rejects all unauthenticated
+#     requests (401 BEARER_REQUIRED) including any Tailscale Serve / reverse-proxy traffic.
+#
+# Installation (manual operator action; do NOT mutate host systemd automatically):
+#   1. Copy to /etc/systemd/system/quant-api-observer.service and adjust User/paths.
+#   2. Create /etc/quant/api.env (chmod 0600, owned by quant:quant) containing:
+#        QUANT_API_TOKEN=<high-entropy-random-token>
+#   3. Add --origin https://<vps>.<tailnet>.ts.net if serving web assets from that origin.
+#   4. systemctl daemon-reload && systemctl enable --now quant-api-observer.service
+
+[Unit]
+Description=QUANT Loopback-Only Observer API (SIMULATION + Mandatory Auth)
+After=network-online.target quant-pilot-burnin.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=quant
+Group=quant
+WorkingDirectory=/opt/quant/repo
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/quant/repo/apps/quant_api/src:/opt/quant/repo/packages/quant_core/src:/opt/quant/repo/packages/quant_transport/src:/opt/quant/repo/packages/quant_runtime/src
+EnvironmentFile=/etc/quant/api.env
+ExecStart=/opt/quant/venv/bin/python -m quant_api.app \
+  --state-root /var/lib/quant/state \
+  --host 127.0.0.1 \
+  --port 8765 \
+  --trade-mode SIMULATION \
+  --pilot-observer \
+  --require-auth \
+  --api-token-env QUANT_API_TOKEN
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/quant/state/terminal
+
+[Install]
+WantedBy=multi-user.target
