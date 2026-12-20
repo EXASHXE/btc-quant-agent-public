@@ -550,7 +550,11 @@ footer { padding: 10px 20px; color: var(--r42-ink-3); font-size: 10px; letter-sp
   .sidebar, .desktop-title, footer { display: none; }
   .mobile-brand { display: flex; }
   .mobile-brand .brandmark { width: 28px; height: 28px; font-size: 17px; }
-  .topbar { height: 54px; padding: 0 10px; }
+  .topbar {
+    height: auto;
+    min-height: calc(54px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 10px 0;
+  }
   .top-status { gap: 4px; flex-wrap: nowrap; }
   .top-status .status { font-size: 8.5px; padding: 2px 4px; }
   .modebar { padding: 6px 10px; font-size: 9.5px; flex-wrap: wrap; }

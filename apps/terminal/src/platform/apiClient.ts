@@ -154,7 +154,7 @@ export class ApiClient implements DataClient {
   constructor(
     base: string,
     private storage: SecureStorage,
-    private fetcher: typeof fetch = fetch
+    private fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init)
   ) {
     this.base = validateBase(base);
   }
@@ -189,7 +189,8 @@ export class ApiClient implements DataClient {
       for (const [k, v] of Object.entries(extraHeaders)) headers.set(k, v);
     }
     const timeout = AbortSignal.timeout(15000);
-    const r = await this.fetcher(this.base + path, {
+    const fn = this.fetcher;
+    const r = await fn(this.base + path, {
       method: body !== undefined ? 'POST' : 'GET',
       headers,
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -248,7 +249,8 @@ export class ApiClient implements DataClient {
     headers.set('Content-Type', 'application/json');
     headers.set('Accept', 'text/event-stream');
     const timeout = AbortSignal.timeout(30000);
-    const r = await this.fetcher(this.base + '/v1/ai/runs', {
+    const fn = this.fetcher;
+    const r = await fn(this.base + '/v1/ai/runs', {
       method: 'POST',
       headers,
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -304,7 +306,8 @@ export class ApiClient implements DataClient {
         const headers = await this.headers(true);
         headers.set('Accept', 'text/event-stream');
         if (cursor) headers.set('Last-Event-ID', cursor);
-        const r = await this.fetcher(this.base + '/v1/events', {
+        const fn = this.fetcher;
+        const r = await fn(this.base + '/v1/events', {
           headers,
           signal,
           credentials: 'omit',

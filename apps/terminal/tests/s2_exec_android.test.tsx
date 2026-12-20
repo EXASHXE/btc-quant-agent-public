@@ -216,4 +216,69 @@ describe('INFRA-2 Capacitor Android configuration & native adapter bridges', () 
     expect(resumed).toHaveBeenCalledTimes(1);
     offLife();
   });
+
+  it('parses quant://opportunity/<id> deep links and routes appUrlOpen + getLaunchUrl()', async () => {
+    let urlOpenListener: ((ev: Record<string, unknown>) => void) | null = null;
+    const removeSpy = vi.fn(async () => {});
+    let resolveLaunch!: (val: { url?: string } | null) => void;
+    const launchPromise = new Promise<{ url?: string } | null>((resolve) => {
+      resolveLaunch = resolve;
+    });
+
+    (globalThis as Record<string, unknown>).Capacitor = {
+      isNativePlatform: () => true,
+      Plugins: {
+        App: {
+          addListener: (eventName: string, fn: (ev: Record<string, unknown>) => void) => {
+            if (eventName === 'appUrlOpen') urlOpenListener = fn;
+            return Promise.resolve({ remove: removeSpy });
+          },
+          getLaunchUrl: () => launchPromise,
+        },
+      },
+    };
+
+    const nativePush = new CapacitorPushClient();
+    expect(nativePush.episodeFromUrl('quant://opportunity/EP-20261220-BTC')).toBe('EP-20261220-BTC');
+    expect(nativePush.episodeFromUrl('quant://opportunity/EP%2D20261220%3AETH/detail')).toBe('EP-20261220:ETH');
+    expect(nativePush.episodeFromUrl('https://quant.local/?episode=EP-WEB-1')).toBe('EP-WEB-1');
+    expect(nativePush.episodeFromUrl('quant://other/EP-20261220-BTC')).toBeNull();
+    expect(nativePush.episodeFromUrl('quant://opportunity/..')).toBeNull();
+    expect(nativePush.episodeFromUrl('quant://opportunity/')).toBeNull();
+
+    const routed: string[] = [];
+    const unsubscribe = nativePush.subscribeLinks((id) => routed.push(id));
+
+    expect(urlOpenListener).not.toBeNull();
+    urlOpenListener!({ url: 'quant://opportunity/EP-20261220-BTC' });
+    urlOpenListener!({ url: 'quant://opportunity/' });
+    expect(routed).toEqual(['EP-20261220-BTC']);
+
+    resolveLaunch({ url: 'quant://opportunity/EP-20261220-COLD' });
+    await waitFor(() => expect(routed).toEqual(['EP-20261220-BTC', 'EP-20261220-COLD']));
+
+    unsubscribe();
+    await waitFor(() => expect(removeSpy).toHaveBeenCalledTimes(1));
+
+    // Late cold-start resolution after dispose must not invoke handler
+    let resolveLate!: (val: { url?: string } | null) => void;
+    (globalThis as Record<string, unknown>).Capacitor = {
+      isNativePlatform: () => true,
+      Plugins: {
+        App: {
+          addListener: () => ({ remove: () => {} }),
+          getLaunchUrl: () =>
+            new Promise<{ url?: string } | null>((resolve) => {
+              resolveLate = resolve;
+            }),
+        },
+      },
+    };
+    const lateRouted: string[] = [];
+    const offLate = nativePush.subscribeLinks((id) => lateRouted.push(id));
+    offLate();
+    resolveLate({ url: 'quant://opportunity/EP-LATE-IGNORED' });
+    await Promise.resolve();
+    expect(lateRouted).toEqual([]);
+  });
 });

@@ -1,6 +1,7 @@
 package com.quant.terminal
 
 import android.content.Context
+import android.util.Log
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import org.json.JSONObject
@@ -34,32 +35,41 @@ class QuantReceiptWorker(
             .put("evidence_id", evidenceId)
             .toString()
 
-        val conn = (URL("$baseUrl/v1/notifications/receipt").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 8_000
-            readTimeout = 8_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            if (token.isNotEmpty()) {
-                setRequestProperty("Authorization", "Bearer $token")
-            }
-        }
+        var conn: HttpURLConnection? = null
         return try {
+            conn = (URL("$baseUrl/v1/notifications/receipt").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                if (token.isNotEmpty()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+            }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
             val code = conn.responseCode
+            if (code !in 200..299) {
+                Log.w(TAG, "receipt status=$code dedupeKey=$dedupeKey rev=$revision")
+            }
             when {
                 code in 200..299 || code == 409 -> Result.success()
                 code in 400..499 -> Result.failure()
                 else -> Result.retry()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(
+                TAG,
+                "receipt error=${e.javaClass.simpleName}: ${e.message} dedupeKey=$dedupeKey rev=$revision",
+            )
             Result.retry()
         } finally {
-            conn.disconnect()
+            conn?.disconnect()
         }
     }
 
     companion object {
+        private const val TAG = "QuantReceiptWorker"
         const val CAPACITOR_PREFS = "CapacitorStorage"
         const val PREF_API_BASE_URL = "quant_api_base_url"
         const val PREF_API_TOKEN = "quant_personal_api_token"
