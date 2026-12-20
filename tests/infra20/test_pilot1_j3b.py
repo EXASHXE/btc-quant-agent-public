@@ -353,3 +353,54 @@ def test_cli_guards_and_ntfy(tmp_path, monkeypatch):
     assert {"ATTEMPTED", "PROVIDER_ACK", "DEVICE_RECEIPT", "HUMAN_ACTION"} == set(
         reply.json()["receipts"]
     )
+
+
+def test_explicit_proxy_validation_and_cli_wiring(tmp_path):
+    direct = BinancePilotFeed(clock=lambda: T)
+    proxied = BinancePilotFeed(proxy="http://127.0.0.1:7897", clock=lambda: T)
+    try:
+        assert direct.proxy is None and not direct.client._mounts
+        assert proxied.proxy == "http://127.0.0.1:7897"
+        assert len(proxied.client._mounts) == 1
+        assert next(iter(proxied.client._mounts.keys())).pattern == "all://"
+    finally:
+        direct.client.close()
+        proxied.client.close()
+
+    for bad in ("", "ftp://127.0.0.1:7897", "http://", "http://127.0.0.1:7897\nbad"):
+        with pytest.raises(ValueError, match="INVALID_PROXY_URL"):
+            BinancePilotFeed(proxy=bad, clock=lambda: T)
+
+    venue = Venue()
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "--state-root",
+                str(tmp_path),
+                "--trade-mode",
+                "SIMULATION",
+                "--once",
+                "--proxy",
+                "ftp://127.0.0.1:7897",
+            ],
+            transport=httpx.MockTransport(venue),
+            clock=lambda: T,
+        )
+    assert exc.value.code == 2 and not venue.calls
+
+    main(
+        [
+            "--state-root",
+            str(tmp_path),
+            "--trade-mode",
+            "SIMULATION",
+            "--once",
+            "--poll-buffer-sec",
+            "0",
+            "--proxy",
+            "http://127.0.0.1:7897",
+        ],
+        transport=httpx.MockTransport(venue),
+        clock=lambda: T,
+    )
+    assert set(venue.calls) == {INSTRUMENTS, KLINES, MARK, FUNDING}

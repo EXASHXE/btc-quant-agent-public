@@ -5,6 +5,7 @@ import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 
@@ -36,20 +37,47 @@ def now_ms():
     return time.time_ns() // 1_000_000
 
 
+PROXY_SCHEMES = frozenset(("http", "https", "socks5", "socks5h"))
+
+
+def validate_proxy_url(proxy: str | None) -> str | None:
+    if proxy is None:
+        return None
+    if type(proxy) is not str or not proxy or any(ch.isspace() for ch in proxy):
+        raise ValueError("INVALID_PROXY_URL")
+    parsed = urlparse(proxy)
+    if parsed.scheme not in PROXY_SCHEMES or not parsed.hostname:
+        raise ValueError("INVALID_PROXY_URL")
+    return proxy
+
+
 class BinancePilotFeed:
-    def __init__(self, *, transport=None, refresh_ms=900_000, clock=now_ms, sleep=time.sleep):
+    def __init__(
+        self,
+        *,
+        transport=None,
+        proxy=None,
+        refresh_ms=900_000,
+        clock=now_ms,
+        sleep=time.sleep,
+    ):
         self.clock = clock
         self.sleep = sleep
         self.refresh_ms = refresh_ms
         self.refresh_at = 0
+        self.proxy = validate_proxy_url(proxy)
         self.filters = ExchangeInfoFilterResolver(ttl_ms=refresh_ms)
-        self.client = httpx.Client(
-            base_url=f"https://{HOST}",
-            transport=transport,
-            trust_env=False,
-            follow_redirects=False,
-            timeout=5.0,
-        )
+        client_kwargs = {
+            "base_url": f"https://{HOST}",
+            "trust_env": False,
+            "follow_redirects": False,
+            "timeout": 5.0,
+        }
+        if transport is not None:
+            client_kwargs["transport"] = transport
+        elif self.proxy is not None:
+            client_kwargs["proxy"] = self.proxy
+        self.client = httpx.Client(**client_kwargs)
 
     def resolve_filter(self, symbol, _slot_ms):
         # Catch-up uses today's venue rules, with freshness measured at observation time.
@@ -257,6 +285,7 @@ def main(argv=None, *, transport=None, ntfy_transport=None, clock=now_ms, sleep=
     parser.add_argument("--max-catchup-slots", type=int, default=12)
     parser.add_argument("--poll-buffer-sec", type=int, default=20)
     parser.add_argument("--exchange-info-refresh-sec", type=int, default=900)
+    parser.add_argument("--proxy", default=None, help="Optional explicit HTTP/HTTPS/SOCKS5 proxy URL")
     add_ntfy_cli_args(parser)
     args = parser.parse_args(argv)
     if args.trade_mode != "SIMULATION":
@@ -266,6 +295,7 @@ def main(argv=None, *, transport=None, ntfy_transport=None, clock=now_ms, sleep=
     if min(args.max_catchup_slots, args.exchange_info_refresh_sec) < 1:
         parser.error("Catch-up and refresh settings must be positive")
     try:
+        proxy = validate_proxy_url(args.proxy)
         config = Config(
             args.state_root, trade_mode=args.trade_mode, **ntfy_config_kwargs_from_args(args)
         )
@@ -286,6 +316,7 @@ def main(argv=None, *, transport=None, ntfy_transport=None, clock=now_ms, sleep=
         notifier = PushNotifier(TerminalStore(config.terminal_db), adapter, clock)
         feed = BinancePilotFeed(
             transport=transport,
+            proxy=proxy,
             refresh_ms=args.exchange_info_refresh_sec * 1000,
             clock=clock,
             sleep=sleep,
