@@ -10,12 +10,16 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
-    private static final int OUROBOROS_DARK_BASE = 0xFF0E1613;
+    private static final int OUROBOROS_DARK_BASE = 0xFF080D0B;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(QuantUnifiedPushPlugin.class);
         super.onCreate(savedInstanceState);
+
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().getSettings().setTextZoom(100);
+        }
 
         View root = findViewById(android.R.id.content);
         if (root != null) {
