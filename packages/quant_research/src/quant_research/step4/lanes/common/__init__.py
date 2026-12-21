@@ -1,0 +1,41 @@
+"""Shared Step 4 L2 evaluation harness and PIT breadth utilities."""
+
+from .eval_harness import (
+    DEFAULT_COST_BP_PER_SIDE,
+    DISCOVERY_YEARS,
+    HOUR_MS,
+    MAX_HOLD_MS,
+    WEEK_MS,
+    FundingLedger,
+    SimulationResult,
+    assert_causal_alignment,
+    build_funding_ledger,
+    causal_asof_join,
+    circular_block_permutation_pvalue,
+    compute_trade_metrics,
+    run_delay_sweep,
+    run_inversion_probe,
+    run_permutation_pvalue,
+    simulate_l2_trades,
+    simulate_pair_rv_trades,
+)
+
+__all__ = [
+    "DEFAULT_COST_BP_PER_SIDE",
+    "DISCOVERY_YEARS",
+    "HOUR_MS",
+    "MAX_HOLD_MS",
+    "WEEK_MS",
+    "FundingLedger",
+    "SimulationResult",
+    "assert_causal_alignment",
+    "build_funding_ledger",
+    "causal_asof_join",
+    "circular_block_permutation_pvalue",
+    "compute_trade_metrics",
+    "run_delay_sweep",
+    "run_inversion_probe",
+    "run_permutation_pvalue",
+    "simulate_l2_trades",
+    "simulate_pair_rv_trades",
+]
