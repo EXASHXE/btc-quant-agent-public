@@ -17,6 +17,7 @@
 |---|---|---|---|
 | **Neon Local** | Local T3 `AGY` `gemini-4-neon` (`xhigh`) | Primary Local Controller — orchestration, doc sync, direct checks, Codex/Astra QA | [NEON_LOCAL](prompts/bootstrap/NEON_LOCAL.md) |
 | **Astra Local** | Local Codex `gpt-6.3-astra` | Architect — audits, planning, design, AGY/Gemini opposite-family QA | [ASTRA_LOCAL](prompts/bootstrap/ASTRA_LOCAL.md) |
+| **Neon Windows** | Gemini 4 Neon Windows app | Local-first Controller covering infrastructure and strategy research | [NEON_WINDOWS](prompts/bootstrap/NEON_WINDOWS.md) |
 | **Neon WEB Infra** | Gemini 4 Neon WEB | Optional Web/Mobile Infra Controller — UI/UX, API/SSE, Terminal, remote dispatch | [NEON_WEB](prompts/bootstrap/NEON_WEB.md) |
 | **Neon WEB Research** | Gemini 4 Neon WEB | Optional Web/Mobile Research Controller — hypotheses, attribution, remote dispatch | [NEON_WEB_RESEARCH](prompts/bootstrap/NEON_WEB_RESEARCH.md) |
 | **Sol WEB** | ChatGPT GPT-6.2 Sol WEB | Optional Web/Mobile Controller — infrastructure or strategy research, same scope as the matching Neon WEB role | [SOL_WEB](prompts/bootstrap/SOL_WEB.md) |
