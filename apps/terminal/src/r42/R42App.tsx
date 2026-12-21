@@ -3,6 +3,7 @@ import { keys, persist, push, read, useService } from './session';
 import { label } from './labels';
 import type { SecureStorage } from '../platform/secureStorage';
 import { createAppLifecycle } from '../platform/appLifecycle';
+import { syncSystemBarsForTheme } from '../platform/systemUi';
 import type { Frame } from '../contracts';
 import { OPPORTUNITIES } from '../data/fixtures';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -173,6 +174,7 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
       document.documentElement.setAttribute('data-theme', next);
       document.documentElement.setAttribute('data-theme-pref', pref);
       document.documentElement.style.colorScheme = (next === 'light' || next === 'ancient-light') ? 'light' : 'dark';
+      syncSystemBarsForTheme(next);
     };
     apply(themePref);
     persist(R42_THEME_KEY,themePref);

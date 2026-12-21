@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { getMarketBars } from '../src/data/fixtures';
+import { syncSystemBarsForTheme } from '../src/platform/systemUi';
 import { AssetIcon } from '../src/r42/Icons';
 import { R42App } from '../src/r42/R42App';
 import { shouldIgnoreTabSwipeStart } from '../src/r42/gestures';
@@ -28,10 +29,10 @@ function setViewportWidth(width: number) {
   window.dispatchEvent(new Event('resize'));
 }
 
-function makeTouchEvent(type: 'touchstart' | 'touchend', x: number, y: number) {
+function makeTouchEvent(type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel', x: number, y: number) {
   const touch = { clientX: x, clientY: y, identifier: 1 };
   const ev = new Event(type, { bubbles: true, cancelable: true });
-  Object.defineProperty(ev, 'touches', { value: type === 'touchstart' ? [touch] : [] });
+  Object.defineProperty(ev, 'touches', { value: type === 'touchstart' || type === 'touchmove' ? [touch] : [] });
   Object.defineProperty(ev, 'changedTouches', { value: [touch] });
   return ev;
 }
@@ -243,5 +244,117 @@ describe('R4.2 UI polish, standard coin SVGs, risk hierarchy and gestures', () =
     swipe(diagPanel, 120, 300, 260, 302);
     expect(screen.getByTestId('sys-tab-assistant').getAttribute('aria-selected')).toBe('true');
     expect(screen.getByTestId('mnav-system').getAttribute('aria-current')).toBe('page');
+  });
+
+  it('shows count badges only on positions and open_orders tabs on both desktop and mobile', () => {
+    for (const width of [1280, 390]) {
+      setViewportWidth(width);
+      const { unmount } = render(<R42App />);
+      expect(screen.getByTestId('ledger-tab-positions').querySelector('.r42-count')).toBeTruthy();
+      expect(screen.getByTestId('ledger-tab-open_orders').querySelector('.r42-count')).toBeTruthy();
+      expect(screen.getByTestId('ledger-tab-order_history').querySelector('.r42-count')).toBeNull();
+      expect(screen.getByTestId('ledger-tab-fills').querySelector('.r42-count')).toBeNull();
+      unmount();
+    }
+  });
+
+  it('syncs theme-color meta tag and native Android system bars for active themes', () => {
+    const setSystemBars = vi.fn(async () => undefined);
+    (globalThis as Record<string, unknown>).Capacitor = {
+      isNativePlatform: () => true,
+      Plugins: {
+        QuantSystemUi: { setSystemBars },
+      },
+    };
+
+    const cases = [
+      ['ouroboros', '#080D0B', false],
+      ['ancient', '#090D0A', false],
+      ['ancient-light', '#F3EFE4', true],
+    ] as const;
+
+    for (const [theme, color, isLight] of cases) {
+      syncSystemBarsForTheme(theme);
+      const meta = document.head.querySelector('meta[name="theme-color"]');
+      expect(meta?.getAttribute('content')).toBe(color);
+      expect(setSystemBars).toHaveBeenCalledWith({ color, isLight });
+    }
+    expect(setSystemBars).toHaveBeenCalledTimes(3);
+  });
+
+  it('swipes across mobile MarketView symbols with directional animation and live drag feedback', () => {
+    setViewportWidth(390);
+    render(<R42App />);
+    fireEvent.click(screen.getByTestId('mnav-market'));
+
+    const marketRoot = document.querySelector('.r42-m-market') as HTMLElement;
+    const symBar = marketRoot.querySelector('.r42-m-sym-bar') as HTMLElement;
+    const chartHost = marketRoot.querySelector('.r42-lwc-host') as HTMLElement;
+    expect(screen.getByTestId('mobile-symbol-picker-btn').textContent).toContain('BTC/USDT');
+
+    const swipe = (target: Element, x1: number, y1: number, x2: number, y2: number) =>
+      act(() => {
+        target.dispatchEvent(makeTouchEvent('touchstart', x1, y1));
+        target.dispatchEvent(makeTouchEvent('touchend', x2, y2));
+      });
+
+    // Edge guard (<24px) must not switch symbol
+    swipe(symBar, 12, 100, 180, 100);
+    expect(screen.getByTestId('mobile-symbol-picker-btn').textContent).toContain('BTC/USDT');
+
+    // Swiping inside chart host must not switch symbol
+    swipe(chartHost, 280, 300, 100, 302);
+    expect(screen.getByTestId('mobile-symbol-picker-btn').textContent).toContain('BTC/USDT');
+
+    // Live drag feedback during touchmove (finger follows left), then clear on committed touchend
+    const initialStage = marketRoot.querySelector('.r42-tab-stage') as HTMLElement;
+    act(() => {
+      symBar.dispatchEvent(makeTouchEvent('touchstart', 260, 100));
+      symBar.dispatchEvent(makeTouchEvent('touchmove', 210, 102));
+    });
+    expect(initialStage.style.transform).toBe('translate3d(-50px, 0, 0)');
+    expect(initialStage.style.transition).toBe('none');
+
+    // Commit swipe left: BTC -> ETH (enter-from-right)
+    act(() => {
+      symBar.dispatchEvent(makeTouchEvent('touchend', 120, 102));
+    });
+    expect(initialStage.style.transform).toBe('');
+    expect(screen.getByTestId('mobile-symbol-picker-btn').textContent).toContain('ETH/USDT');
+    expect(marketRoot.querySelector('.r42-tab-stage')?.className).toContain('enter-from-right');
+
+    // Swipe left again: ETH -> SOL (enter-from-right)
+    const ethSymBar = marketRoot.querySelector('.r42-m-sym-bar') as HTMLElement;
+    swipe(ethSymBar, 260, 100, 120, 102);
+    expect(screen.getByTestId('mobile-symbol-picker-btn').textContent).toContain('SOL/USDT');
+    expect(marketRoot.querySelector('.r42-tab-stage')?.className).toContain('enter-from-right');
+
+    // Swipe right: SOL -> ETH (enter-from-left)
+    const solSymBar = marketRoot.querySelector('.r42-m-sym-bar') as HTMLElement;
+    swipe(solSymBar, 120, 100, 260, 102);
+    expect(screen.getByTestId('mobile-symbol-picker-btn').textContent).toContain('ETH/USDT');
+    expect(marketRoot.querySelector('.r42-tab-stage')?.className).toContain('enter-from-left');
+
+    // Cancelled short drag triggers spring-back then clears inline styles
+    vi.useFakeTimers();
+    const ethStage = marketRoot.querySelector('.r42-tab-stage') as HTMLElement;
+    const cancelSymBar = marketRoot.querySelector('.r42-m-sym-bar') as HTMLElement;
+    act(() => {
+      cancelSymBar.dispatchEvent(makeTouchEvent('touchstart', 240, 100));
+      cancelSymBar.dispatchEvent(makeTouchEvent('touchmove', 200, 102));
+    });
+    expect(ethStage.style.transform).toBe('translate3d(-40px, 0, 0)');
+    act(() => {
+      cancelSymBar.dispatchEvent(makeTouchEvent('touchend', 200, 102));
+    });
+    expect(ethStage.style.transform).toBe('translate3d(0, 0, 0)');
+    expect(ethStage.style.transition).toContain('200ms');
+    act(() => {
+      vi.advanceTimersByTime(220);
+    });
+    expect(ethStage.style.transform).toBe('');
+    expect(ethStage.style.transition).toBe('');
+    vi.useRealTimers();
+    expect(screen.getByTestId('mobile-symbol-picker-btn').textContent).toContain('ETH/USDT');
   });
 });

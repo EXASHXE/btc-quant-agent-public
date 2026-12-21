@@ -159,6 +159,7 @@ export function AccountView({
   const [ledgerTab, setLedgerTab] = useState<LedgerTab>('positions');
   const [ledgerDir, setLedgerDir] = useState<'left' | 'right' | null>(null);
   const ledgerRef = useRef<HTMLElement>(null);
+  const ledgerStageRef = useRef<HTMLDivElement>(null);
   const changeLedgerTab = (next: LedgerTab, dir?: 'left' | 'right') => {
     setLedgerTab((prev) => {
       if (prev === next) return prev;
@@ -175,6 +176,7 @@ export function AccountView({
       setLedgerTab(next);
     },
     containerRef: ledgerRef,
+    stageRef: ledgerStageRef,
   });
   const [roiBasis, setRoiBasis] = useState<RoiBasis>('margin');
   const [search, setSearch] = useState('');
@@ -783,7 +785,9 @@ export function AccountView({
                 data-testid={`ledger-tab-${id}`}
               >
                 <span>{label}</span>
-                <span className="r42-count r42-num">{count}</span>
+                {(id === 'positions' || id === 'open_orders') && (
+                  <span className="r42-count r42-num">{count}</span>
+                )}
               </button>
             ))}
           </div>
@@ -972,6 +976,7 @@ export function AccountView({
 
         <div
           key={ledgerTab}
+          ref={ledgerStageRef}
           className={`r42-tab-stage ${ledgerDir === 'left' ? 'enter-from-right' : ledgerDir === 'right' ? 'enter-from-left' : ''}`}
         >
         {/* TAB 1: POSITIONS */}

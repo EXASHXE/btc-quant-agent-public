@@ -588,3 +588,21 @@ html, body {
 .r42-main .r42-ledger-kv > div { min-width: 0; overflow-wrap: anywhere; }
 .r42-main .r42-ledger-kv input { min-width: 0; max-width: 60%; }
 .r42-main .r42-assistant-bubble { overflow-wrap: anywhere; }
+
+/* 8. Horizontal swipe clipping & inner stage layout preservation */
+.r42-ledger,
+.r42-m-market,
+.r42-market-chart-panel,
+[data-testid='system-view-root'] {
+  overflow-x: clip;
+}
+.r42-m-market > .r42-tab-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.r42-market-chart-panel > .r42-tab-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}

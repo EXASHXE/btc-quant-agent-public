@@ -1162,7 +1162,8 @@ button:disabled {
    DESKTOP HYBRID POSITION MODULES + COMPACT LEDGER TABLES
    ============================================================================ */
 .r42-ledger {
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: clip;
 }
 
 .r42-ledger-bar {
@@ -2380,6 +2381,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 11px;
+  overflow-x: clip;
 }
 
 .r42-market-telemetry {
@@ -2556,6 +2558,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow-x: clip;
 }
 
 .r42-m-sym-bar {
@@ -3669,21 +3672,23 @@ button:disabled {
 }
 
 @keyframes r42-tab-enter-right {
-  from { opacity: 0.84; transform: translateX(12px); }
-  to { opacity: 1; transform: translateX(0); }
+  from { opacity: 0.32; transform: translate3d(34px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 @keyframes r42-tab-enter-left {
-  from { opacity: 0.84; transform: translateX(-12px); }
-  to { opacity: 1; transform: translateX(0); }
+  from { opacity: 0.32; transform: translate3d(-34px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 .r42-tab-stage.enter-from-right {
-  animation: r42-tab-enter-right 160ms ease-out;
+  animation: r42-tab-enter-right 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
 }
 
 .r42-tab-stage.enter-from-left {
-  animation: r42-tab-enter-left 160ms ease-out;
+  animation: r42-tab-enter-left 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
 }
 
 /* R4.2: calendar and refined account/market surfaces */

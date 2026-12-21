@@ -1,5 +1,6 @@
 package com.quant.terminal;
 
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.view.View;
 import androidx.core.graphics.Insets;
@@ -15,6 +16,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(QuantUnifiedPushPlugin.class);
+        registerPlugin(QuantSystemUiPlugin.class);
         super.onCreate(savedInstanceState);
 
         if (getBridge() != null && getBridge().getWebView() != null) {
@@ -23,9 +25,13 @@ public class MainActivity extends BridgeActivity {
             getBridge().getWebView().getSettings().setTextZoom(clampedZoom);
         }
 
+        SharedPreferences prefs = getSharedPreferences(QuantSystemUiPlugin.PREFS_NAME, MODE_PRIVATE);
+        int barColor = prefs.getInt(QuantSystemUiPlugin.KEY_COLOR, OUROBOROS_DARK_BASE);
+        boolean isLightBars = prefs.getBoolean(QuantSystemUiPlugin.KEY_IS_LIGHT, false);
+
         View root = findViewById(android.R.id.content);
         if (root != null) {
-            root.setBackgroundColor(OUROBOROS_DARK_BASE);
+            root.setBackgroundColor(barColor);
             ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
                 Insets insets = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
@@ -36,13 +42,22 @@ public class MainActivity extends BridgeActivity {
             ViewCompat.requestApplyInsets(root);
         }
 
+        getWindow().getDecorView().setBackgroundColor(barColor);
+        applyLegacySystemBarColors(barColor);
+
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
             getWindow(),
             getWindow().getDecorView()
         );
         if (controller != null) {
-            controller.setAppearanceLightStatusBars(false);
-            controller.setAppearanceLightNavigationBars(false);
+            controller.setAppearanceLightStatusBars(isLightBars);
+            controller.setAppearanceLightNavigationBars(isLightBars);
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyLegacySystemBarColors(int color) {
+        getWindow().setStatusBarColor(color);
+        getWindow().setNavigationBarColor(color);
     }
 }

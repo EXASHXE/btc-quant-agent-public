@@ -1,12 +1,13 @@
 import { label } from "./labels";
 import { frames, symbols } from "../contracts";
 import type { Service } from "./session";
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { getMarketBars, MARKET_SYMBOLS, OPPORTUNITIES } from '../data/fixtures';
 import type { DisplayCurrency, FrameKey, UniverseSymbol } from '../types/terminal';
 import { formatMoney, formatPct, formatPrice, signedTone } from '../utils/format';
 import type { R42ActionTarget, R42DetailSelection } from './AccountView';
 import { MarketCandleChart } from './Charts';
+import { useHorizontalTabSwipe } from './gestures';
 import {
   baseAsset,
   formatShortStamp,
@@ -34,6 +35,7 @@ import type { DerivedPosition } from './simEngine';
 
 const FRAMES: FrameKey[] = ['5m', '15m', '1h', '4h', '1d'];
 const MATRIX_FRAMES: FrameKey[] = ['1d', '4h', '1h', '15m', '5m'];
+const MARKET_SYMBOL_IDS: readonly UniverseSymbol[] = MARKET_SYMBOLS.map((m) => m.symbol);
 
 function summarizeAlignment(regimes: Record<FrameKey, 'TREND_UP' | 'TREND_DOWN' | 'RANGE'>): {
   headline: string;
@@ -131,6 +133,29 @@ export function MarketView({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [layerSheetOpen, setLayerSheetOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
+  const [symDir, setSymDir] = useState<'left' | 'right' | null>(null);
+  const mobileMarketRef = useRef<HTMLDivElement>(null);
+  const mobileMarketStageRef = useRef<HTMLDivElement>(null);
+
+  const changeSymbol = (next: UniverseSymbol, dir?: 'left' | 'right') => {
+    if (next === symbol) return;
+    setSymDir(
+      dir ?? (MARKET_SYMBOL_IDS.indexOf(next) > MARKET_SYMBOL_IDS.indexOf(symbol) ? 'left' : 'right')
+    );
+    onSelectSymbol(next);
+  };
+
+  useHorizontalTabSwipe({
+    enabled: isMobile && !pickerOpen && !layerSheetOpen,
+    tabs: MARKET_SYMBOL_IDS,
+    activeTab: symbol,
+    containerRef: mobileMarketRef,
+    stageRef: mobileMarketStageRef,
+    onChangeTab: (next, dir) => {
+      setSymDir(dir);
+      onSelectSymbol(next);
+    },
+  });
 
   useEffect(() => {
     if (!pickerOpen && !layerSheetOpen) return undefined;
@@ -226,7 +251,7 @@ export function MarketView({
                     key={m.symbol}
                     type="button"
                     className={`r42-ticker-item ${m.symbol === symbol ? 'active' : ''}`}
-                    onClick={() => onSelectSymbol(m.symbol)}
+                    onClick={() => changeSymbol(m.symbol)}
                     data-testid={`market-sym-${m.symbol}`}
                   >
                     <AssetIcon symbol={m.symbol} size={22} />
@@ -252,7 +277,7 @@ export function MarketView({
                   key={m.symbol}
                   type="button"
                   className={`r42-ticker-item ${m.symbol === symbol ? 'active' : ''}`}
-                  onClick={() => onSelectSymbol(m.symbol)}
+                  onClick={() => changeSymbol(m.symbol)}
                   data-testid={`market-sym-${m.symbol}`}
                 >
                   <AssetIcon symbol={m.symbol} size={20} />
@@ -506,7 +531,12 @@ export function MarketView({
         /* ====================================================================
            MOBILE CHART-FIRST WORKSTATION (Ultra-Compact Header + Unified Layer Button)
            ==================================================================== */
-        <div className="r42-m-market">
+        <div ref={mobileMarketRef} className="r42-m-market">
+          <div
+            key={symbol}
+            ref={mobileMarketStageRef}
+            className={`r42-tab-stage ${symDir === 'left' ? 'enter-from-right' : symDir === 'right' ? 'enter-from-left' : ''}`}
+          >
           {/* Compact 1-Row Instrument & Mark Bar */}
           <section className="r42-m-sym-bar" aria-label="当前市场标的">
             <button
@@ -646,6 +676,7 @@ export function MarketView({
             {activePos && <MarketPosition mobile pos={activePos} hide={hide} currency={currency} onSelectDetail={onSelectDetail} onManage={onManage} />}
 
           </section>
+          </div>
         </div>
       )}
 
@@ -691,7 +722,7 @@ export function MarketView({
                       type="button"
                       className={`r42-picker-row ${isActive ? 'active' : ''}`}
                       onClick={() => {
-                        onSelectSymbol(m.symbol);
+                        changeSymbol(m.symbol);
                         setPickerOpen(false);
                         setPickerQuery('');
                       }}
@@ -830,23 +861,48 @@ export function LiveMarketView({service,symbol,select,theme,frame,setFrame,mobil
   service:Service; symbol:UniverseSymbol; select:(s:UniverseSymbol)=>void; theme:ResolvedTheme;
   frame:FrameKey; setFrame:(f:FrameKey)=>void; mobile:boolean;
 }) {
+  const [symDir, setSymDir] = useState<'left' | 'right' | null>(null);
+  const liveMarketRef = useRef<HTMLElement>(null);
+  const liveMarketStageRef = useRef<HTMLDivElement>(null);
+  const changeLiveSymbol = (next: UniverseSymbol, dir?: 'left' | 'right') => {
+    if (next === symbol) return;
+    setSymDir(dir ?? (symbols.indexOf(next) > symbols.indexOf(symbol) ? 'left' : 'right'));
+    select(next);
+  };
+  useHorizontalTabSwipe({
+    enabled: mobile,
+    tabs: symbols,
+    activeTab: symbol,
+    containerRef: liveMarketRef,
+    stageRef: liveMarketStageRef,
+    onChangeTab: (next, dir) => {
+      setSymDir(dir);
+      select(next);
+    },
+  });
   const row = service.data.market.find(m=>m.symbol===symbol);
-  return <section className="r42-surface r42-market-chart-panel">
-    <div className="r42-section-head">
-      <select className="r42-input" aria-label="交易合约" value={symbol} onChange={e=>select(e.target.value as UniverseSymbol)}>
-        {symbols.map(s=><option key={s}>{s}</option>)}
-      </select>
-      <span className="r42-sub-tag">{label(row?.freshness_status)}</span>
+  return <section ref={liveMarketRef} className="r42-surface r42-market-chart-panel">
+    <div
+      key={symbol}
+      ref={liveMarketStageRef}
+      className={`r42-tab-stage ${symDir === 'left' ? 'enter-from-right' : symDir === 'right' ? 'enter-from-left' : ''}`}
+    >
+      <div className="r42-section-head">
+        <select className="r42-input" aria-label="交易合约" value={symbol} onChange={e=>changeLiveSymbol(e.target.value as UniverseSymbol)}>
+          {symbols.map(s=><option key={s}>{s}</option>)}
+        </select>
+        <span className="r42-sub-tag">{label(row?.freshness_status)}</span>
+      </div>
+      {row && <div className="r42-ledger-kv compact r42-num">
+        <div><span>标记价</span><strong>{row.mark_price}</strong></div>
+        <div><span>资金费率</span><strong>{row.funding_rate}</strong></div>
+        <div><span>持仓量</span><strong>{row.open_interest}</strong></div>
+        <div><span>价差（bps）</span><strong>{row.spread_bps}</strong></div>
+      </div>}
+      <div className="r42-segmented" aria-label="K 线周期">{frames.map(f=>
+        <button className={f===frame?'active':''} key={f} onClick={()=>setFrame(f)}>{f}</button>)}</div>
+      {service.bars.length ? <MarketCandleChart bars={service.bars} showStrategy={false} showPosition={false}
+        viewScope="market" theme={theme} height={mobile?330:460}/> : <p>暂无已收盘的 K 线数据</p>}
     </div>
-    {row && <div className="r42-ledger-kv compact r42-num">
-      <div><span>标记价</span><strong>{row.mark_price}</strong></div>
-      <div><span>资金费率</span><strong>{row.funding_rate}</strong></div>
-      <div><span>持仓量</span><strong>{row.open_interest}</strong></div>
-      <div><span>价差（bps）</span><strong>{row.spread_bps}</strong></div>
-    </div>}
-    <div className="r42-segmented" aria-label="K 线周期">{frames.map(f=>
-      <button className={f===frame?'active':''} key={f} onClick={()=>setFrame(f)}>{f}</button>)}</div>
-    {service.bars.length ? <MarketCandleChart bars={service.bars} showStrategy={false} showPosition={false}
-      viewScope="market" theme={theme} height={mobile?330:460}/> : <p>暂无已收盘的 K 线数据</p>}
   </section>;
 }

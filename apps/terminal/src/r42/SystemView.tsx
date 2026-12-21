@@ -83,6 +83,7 @@ export function SystemView({
   const [subTab, setSubTab] = useState<SystemSubTab>('assistant');
   const [subTabDir, setSubTabDir] = useState<'left' | 'right' | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const subTabStageRef = useRef<HTMLDivElement>(null);
   const changeSubTab = (next: SystemSubTab, dir?: 'left' | 'right') => {
     setSubTab((prev) => {
       if (prev === next) return prev;
@@ -99,6 +100,7 @@ export function SystemView({
       setSubTab(next);
     },
     containerRef: rootRef,
+    stageRef: subTabStageRef,
   });
   const [threadTopics, setThreadTopics] = useState<BriefTopic[]>(['protection']);
 
@@ -373,6 +375,7 @@ export function SystemView({
 
       <div
         key={subTab}
+        ref={subTabStageRef}
         className={`r42-tab-stage ${subTabDir === 'left' ? 'enter-from-right' : subTabDir === 'right' ? 'enter-from-left' : ''}`}
       >
       {subTab === 'assistant' ? (
