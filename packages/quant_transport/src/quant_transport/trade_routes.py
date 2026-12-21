@@ -1,6 +1,6 @@
 """Exact Binance USD-M Layer 3 route allowlist, order value types, and kernel state mapping."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
 
@@ -16,6 +16,14 @@ TRADE_ROUTES = frozenset({
 
 POST_ONLY_TIF = "GTX"
 LIMIT_TIME_IN_FORCE = frozenset({"GTC", "GTX", "IOC", "FOK"})
+
+
+@dataclass(frozen=True, slots=True)
+class TradeCredentials:
+    """Explicit Layer 3 credentials. The offline adapter has no credential loader."""
+
+    api_key: str = field(repr=False)
+    api_secret: str = field(repr=False)
 
 
 class TradeMode(StrEnum):
