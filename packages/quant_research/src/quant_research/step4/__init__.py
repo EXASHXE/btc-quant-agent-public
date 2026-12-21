@@ -2,6 +2,7 @@
 
 from .compute_gate import (
     DEFAULT_LOCK_DIR,
+    GATE_LOCK_NAME,
     THREAD_ENV_VARS,
     TIER1_MAX_WORKERS,
     TIER1_MIN_MEM_MIB,
@@ -11,6 +12,7 @@ from .compute_gate import (
     ComputeDeferredError,
     ComputeGateTimeoutError,
     ComputeGrant,
+    build_pinned_env,
     compute_tier2_max_workers,
     pinned_thread_env,
     read_mem_available_mib,
@@ -18,11 +20,15 @@ from .compute_gate import (
     tier2_heavy_exclusive,
 )
 from .dev_loader import (
+    ALLOWED_DEV_ROOTS,
+    CANONICAL_CROSS_ASSET_1H_ROOT,
     CANONICAL_FEATURE_V2_ROOT,
     CANONICAL_NORMALIZED_ROOT,
     CANONICAL_REPAIRS_ROOT,
+    DATA_ROOT,
     DEV_CUTOFF_MS,
     DISCOVERY_END_MS,
+    FRAME_MS,
     SELECTION_END_MS,
     HoldoutBoundaryError,
     TierAccessError,
@@ -37,12 +43,17 @@ from .dev_loader import (
 )
 
 __all__ = [
+    "ALLOWED_DEV_ROOTS",
+    "CANONICAL_CROSS_ASSET_1H_ROOT",
     "CANONICAL_FEATURE_V2_ROOT",
     "CANONICAL_NORMALIZED_ROOT",
     "CANONICAL_REPAIRS_ROOT",
+    "DATA_ROOT",
     "DEFAULT_LOCK_DIR",
     "DEV_CUTOFF_MS",
     "DISCOVERY_END_MS",
+    "FRAME_MS",
+    "GATE_LOCK_NAME",
     "SELECTION_END_MS",
     "THREAD_ENV_VARS",
     "TIER1_MAX_WORKERS",
@@ -56,6 +67,7 @@ __all__ = [
     "HoldoutBoundaryError",
     "TierAccessError",
     "assert_safe_dev_path",
+    "build_pinned_env",
     "compute_tier2_max_workers",
     "list_dev_partitions",
     "load_dev_dataset",

@@ -22,6 +22,7 @@ from quant_research.step4 import (
     CANONICAL_NORMALIZED_ROOT,
     DEV_CUTOFF_MS,
     DISCOVERY_END_MS,
+    GATE_LOCK_NAME,
     SELECTION_END_MS,
     THREAD_ENV_VARS,
     ComputeDeferredError,
@@ -29,11 +30,14 @@ from quant_research.step4 import (
     HoldoutBoundaryError,
     TierAccessError,
     assert_safe_dev_path,
+    build_pinned_env,
     compute_tier2_max_workers,
     list_dev_partitions,
     load_dev_dataset,
     load_dev_parquet,
+    load_funding,
     load_ohlcv,
+    load_open_interest,
     read_mem_available_mib,
     resolve_tier_bounds,
     tier1_light_slot,
@@ -220,12 +224,137 @@ def test_dev_loader_tier_guards_and_holdout_wall(tmp_path: Path) -> None:
         "/root/workspace/quant/data/active/crypto-data/prospective/a.parquet",
         "/root/workspace/quant/data/active/Quant-agent-data/forward/a.parquet",
         "/root/workspace/quant/data/active/hybrid_ml/v1/raw/holdout_staging/a.parquet",
+        "/root/workspace/quant/data/active/crypto-data/historical/binance-usdm-2026q2/a.parquet",
+        "/root/workspace/quant/data/active/crypto-data/historical/okx-swap-expansion/a.parquet",
         "/tmp/x/period=2026-05/part-000.parquet",
     ):
         with pytest.raises(HoldoutBoundaryError):
             assert_safe_dev_path(bad)
         with pytest.raises(HoldoutBoundaryError):
             load_dev_parquet(bad)
+
+
+def test_lexical_first_blocking_never_calls_resolve(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(self: Path, strict: bool = False) -> Path:  # pragma: no cover
+        raise AssertionError("Path.resolve must not be called on lexically blocked paths")
+
+    monkeypatch.setattr(Path, "resolve", _boom)
+    for bad in (
+        "/x/2026q2/file.parquet",
+        "/x/okx-swap-expansion/file.parquet",
+        "/x/period=2026-05/file.parquet",
+        "/x/prospective/file.parquet",
+    ):
+        with pytest.raises(HoldoutBoundaryError):
+            assert_safe_dev_path(bad)
+
+
+def test_allowlist_and_footer_cutoff_pre_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Unallowlisted path fails before read
+    good_file = tmp_path / "flat.parquet"
+    pq.write_table(pa.table({"open_ms": [1704067200000], "close": [1.0]}), good_file)
+    with pytest.raises(HoldoutBoundaryError, match="allowlisted"):
+        load_dev_parquet(good_file)
+
+    # Non-period parquet with max >= DEV_CUTOFF_MS fails on footer before read_table
+    bad_file = tmp_path / "post_cutoff.parquet"
+    pq.write_table(pa.table({"open_ms": [DEV_CUTOFF_MS - 300_000, DEV_CUTOFF_MS], "close": [1.0, 2.0]}), bad_file)
+
+    def _no_read(*_args: object, **_kwargs: object) -> None:  # pragma: no cover
+        raise AssertionError("pq.read_table must not run when footer exceeds cutoff")
+
+    monkeypatch.setattr(pq, "read_table", _no_read)
+    with pytest.raises(HoldoutBoundaryError, match="Footer max"):
+        load_dev_parquet(bad_file, allowed_roots=[tmp_path])
+
+    # Non-period parquet without statistics fails closed
+    no_stats = tmp_path / "no_stats.parquet"
+    pq.write_table(
+        pa.table({"open_ms": [1704067200000], "close": [1.0]}),
+        no_stats,
+        write_statistics=False,
+    )
+    with pytest.raises(HoldoutBoundaryError, match="Missing min/max footer stats"):
+        load_dev_parquet(no_stats, allowed_roots=[tmp_path])
+
+
+def test_list_dev_partitions_skips_post_cutoff_without_iterdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    norm = tmp_path / "norm"
+    base = norm / "market_type=perp/symbol=BTCUSDT/dataset=klines/frame=5m"
+    (base / "period=2024-12").mkdir(parents=True)
+    (base / "period=2026-05").mkdir(parents=True)
+    pq.write_table(pa.table({"open_ms": [DISCOVERY_END_MS - 300_000], "close": [1.0]}), base / "period=2024-12/part-000.parquet")
+    pq.write_table(pa.table({"open_ms": [DEV_CUTOFF_MS], "close": [2.0]}), base / "period=2026-05/part-000.parquet")
+
+    def _no_iterdir(self: Path) -> None:  # pragma: no cover
+        raise AssertionError("list_dev_partitions must not call iterdir()")
+
+    monkeypatch.setattr(Path, "iterdir", _no_iterdir)
+    parts = list_dev_partitions(
+        "BTCUSDT", "klines", tier="internal_audit", allow_frozen_internal_audit=True,
+        normalized_root=norm, repairs_root=None,
+    )
+    assert parts == []
+    disc = list_dev_partitions("BTCUSDT", "klines", tier="discovery", normalized_root=norm, repairs_root=None)
+    assert disc == [base / "period=2024-12/part-000.parquet"]
+
+
+def test_causal_available_ms_and_decision_ms_clipping(tmp_path: Path) -> None:
+    norm = tmp_path / "norm"
+    t0 = 1704067200000  # 2024-01-01T00:00:00Z
+    for ds, frame, ts_col, expected_avail in (
+        ("klines", "5m", "open_ms", t0 + 300_000),
+        ("oi_metrics", "5m", "create_time_ms", t0 + 300_000),
+        ("funding", "settlement", "funding_time_ms", t0),
+    ):
+        pdir = norm / f"market_type=perp/symbol=BTCUSDT/dataset={ds}/frame={frame}/period=2024-01"
+        pdir.mkdir(parents=True)
+        pq.write_table(pa.table({ts_col: [t0], "val": [1.0]}), pdir / "part-000.parquet")
+
+    df_k = load_ohlcv("BTCUSDT", normalized_root=norm, repairs_root=None, decision_ms=t0 + 299_999)
+    assert df_k.empty
+    df_k_ok = load_ohlcv("BTCUSDT", normalized_root=norm, repairs_root=None, decision_ms=t0 + 300_000)
+    assert df_k_ok["available_ms"].tolist() == [t0 + 300_000]
+
+    df_oi = load_open_interest("BTCUSDT", normalized_root=norm, repairs_root=None, decision_ms=t0 + 299_999)
+    assert df_oi.empty
+    df_oi_ok = load_open_interest("BTCUSDT", normalized_root=norm, repairs_root=None, decision_ms=t0 + 300_000)
+    assert df_oi_ok["available_ms"].tolist() == [t0 + 300_000]
+
+    df_f = load_funding("BTCUSDT", normalized_root=norm, repairs_root=None, decision_ms=t0)
+    assert df_f["available_ms"].tolist() == [t0]
+
+
+def test_unified_r5_lock_and_build_pinned_env(tmp_path: Path) -> None:
+    import fcntl
+
+    assert GATE_LOCK_NAME == "quant_r5_heavy.lock"
+    env_before = os.environ.get("OPENBLAS_NUM_THREADS")
+    pinned = build_pinned_env(1)
+    for var in THREAD_ENV_VARS:
+        assert pinned[var] == "1"
+    assert os.environ.get("OPENBLAS_NUM_THREADS") == env_before
+
+    # Legacy flock -x holder on quant_r5_heavy.lock blocks Step 4 Tier 1 and Tier 2
+    lock_file = tmp_path / GATE_LOCK_NAME
+    fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with pytest.raises(ComputeGateTimeoutError), tier1_light_slot(
+            lock_dir=tmp_path, timeout_s=0.10, poll_interval_s=0.01, mem_available_mib=8192
+        ):
+            pass  # pragma: no cover
+        with pytest.raises(ComputeGateTimeoutError), tier2_heavy_exclusive(
+            lock_dir=tmp_path, timeout_s=0.10, poll_interval_s=0.01, mem_available_mib=8192
+        ):
+            pass  # pragma: no cover
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
 
 
 def test_dev_loader_clips_rows_and_prefers_repairs(tmp_path: Path) -> None:
@@ -265,6 +394,7 @@ def test_dev_loader_clips_rows_and_prefers_repairs(tmp_path: Path) -> None:
         norm / rel / "part-000.parquet",
         tier="internal_audit",
         allow_frozen_internal_audit=True,
+        allowed_roots=[tmp_path],
     )
     assert df_audit["open_ms"].tolist() == []
 

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_LOCK_DIR: Path = Path("/tmp")
-GATE_LOCK_NAME: str = "quant_step4_compute_gate.lock"
+GATE_LOCK_NAME: str = "quant_r5_heavy.lock"
 LIGHT_SLOT_NAMES: tuple[str, ...] = (
     "quant_step4_light_slot_0.lock",
     "quant_step4_light_slot_1.lock",
@@ -81,6 +81,15 @@ def compute_tier2_max_workers(
             f"reserve({reserve_mib}) + worker_budget({worker_budget_mib}) MiB"
         )
     return int(max_workers)
+
+
+def build_pinned_env(threads: int = 1) -> dict[str, str]:
+    """Return a copy of os.environ with BLAS/OMP/Arrow thread counts pinned pre-spawn."""
+    value = str(threads)
+    env = os.environ.copy()
+    for key in THREAD_ENV_VARS:
+        env[key] = value
+    return env
 
 
 @contextmanager
@@ -178,27 +187,27 @@ def tier1_light_slot(
     mem_available_mib: int | None = None,
     meminfo_path: Path = MEMINFO_PATH,
 ) -> Iterator[ComputeGrant]:
-    """Acquire shared global gate + one of 2 light slots (intra-task workers <= 3)."""
+    """Acquire 1 of 2 light slots FIRST, then shared global gate (intra-task workers <= 3)."""
     base = Path(lock_dir)
     gate_path = base / GATE_LOCK_NAME
     slot_paths = tuple(base / name for name in LIGHT_SLOT_NAMES)
     start = time.monotonic()
 
-    gate_fd = _open_lock_file(gate_path)
-    slot_fd: int | None = None
+    slot_idx, slot_fd = _acquire_light_slot(
+        slot_paths,
+        timeout_s=timeout_s,
+        poll_interval_s=poll_interval_s,
+    )
+    gate_fd: int | None = None
     try:
+        remaining = None if timeout_s is None else max(0.0, timeout_s - (time.monotonic() - start))
+        gate_fd = _open_lock_file(gate_path)
         _acquire_flock(
             gate_fd,
             fcntl.LOCK_SH,
-            timeout_s=timeout_s,
-            poll_interval_s=poll_interval_s,
-            label=f"Tier 1 global LOCK_SH ({gate_path})",
-        )
-        remaining = None if timeout_s is None else max(0.0, timeout_s - (time.monotonic() - start))
-        slot_idx, slot_fd = _acquire_light_slot(
-            slot_paths,
             timeout_s=remaining,
             poll_interval_s=poll_interval_s,
+            label=f"Tier 1 global LOCK_SH ({gate_path})",
         )
         mem_mib = (
             int(mem_available_mib)
@@ -222,9 +231,9 @@ def tier1_light_slot(
         with pinned_thread_env(1):
             yield grant
     finally:
-        if slot_fd is not None:
-            _release_fd(slot_fd)
-        _release_fd(gate_fd)
+        if gate_fd is not None:
+            _release_fd(gate_fd)
+        _release_fd(slot_fd)
 
 
 @contextmanager
