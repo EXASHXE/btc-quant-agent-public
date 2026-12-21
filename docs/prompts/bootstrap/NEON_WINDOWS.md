@@ -11,6 +11,14 @@ Read `snapshot\SYNC_STATUS.txt` first. Require SYNC_STATUS=OK and a recent SYNC_
 
 Read only [AGENTS](../../../AGENTS.md), [INDEX](../../INDEX.md), [CURRENT_CONTEXT](../../project/CURRENT_CONTEXT.md), and [ACTIVE_QUEUE](../../project/ACTIVE_QUEUE.md) at startup. Load the relevant lane and exact source, evidence, or receipt on demand. Skip archives by default.
 
+## Bridge research and audit access
+
+- `snapshot\docs` and `snapshot\repo`: filtered documentation and engineering source.
+- `snapshot\evidence` and `snapshot\qa`: incremental research and audit artifacts. Bridge V2.1 discovers approved top-level packages automatically in both WSL directories; an Owner-reviewed package must contain a `.bridge-approved` marker. Existing file-level allowlist remains supported. Never mark packages containing sealed Holdout, blind answers, credentials or private account data.
+- `snapshot\worktrees`: explicitly approved source worktrees only. `outbox`: proposed deliverables, no automatic writeback.
+- Check BRIDGE_VERSION, SYNC_STATUS, SYNC_TIME, DOCS_HEAD, REPO_HEAD and both worktree states. A successful sync is not an exact-head or complete evidence guarantee. Missing evidence must be reported; use authorized T3 access when necessary.
+- The systemd service runs on WSL startup. Mirror refresh is one-way; removed or revoked files may remain in the mirror and require explicit cleanup.
+
 ## Choose the lane for the task
 
 - **Infrastructure:** Own Windows/mobile UI/UX, frontend/backend integration, AI advisory, API/SSE and push, simulation, runtime/data contracts, and delivery reliability. Start with [INFRA20_CONTRACTS](../../architecture/INFRA20_CONTRACTS.md) and, for product decisions, [PRODUCT_ROADMAP](../../project/PRODUCT_ROADMAP.md). Keep simulation separate from live operation, and distinguish provider acknowledgments, device receipts, and human acceptance.
