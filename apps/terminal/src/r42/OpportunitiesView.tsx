@@ -1,10 +1,11 @@
 import { decimal, list, type PreviewInput, type Snapshot } from "../contracts";
 import type { Service } from "./session";
 import { label } from "./labels";
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { MARKET_SYMBOLS, OPPORTUNITIES } from '../data/fixtures';
 import type { DisplayCurrency, FrameKey, OpportunityRecord, UniverseSymbol } from '../types/terminal';
 import { formatMoney, formatPrice, signedTone } from '../utils/format';
+import { useSwipeRightBack } from './gestures';
 import {
   baseAsset,
   bindingConstraintText,
@@ -63,7 +64,9 @@ function PriceGeometryLadder({
   const pct = (v: number) => Math.max(3, Math.min(97, ((v - min) / (max - min)) * 100));
 
   const bandLeft = pct(Math.min(lo, hi));
-  const bandWidth = Math.max(4, pct(Math.max(lo, hi)) - bandLeft);
+  const rawBandWidth = pct(Math.max(lo, hi)) - bandLeft;
+  const isNarrowBand = rawBandWidth < 1.8;
+  const bandCenter = (bandLeft + pct(Math.max(lo, hi))) / 2;
 
   type LadderNode = { id: string; role: string; price: string; sub: string; tone: 'loss' | 'accent' | 'profit' };
   const priceNodes: LadderNode[] = (
@@ -100,6 +103,10 @@ function PriceGeometryLadder({
       <div className="r42-ladder-head">
         <span>价格几何坐标（低价 → 高价按比例分布）</span>
         <span className="r42-ladder-legend">
+          <span className="r42-muted-xs"><i className="r42-mini-dot loss" /> 止损</span>
+          <span className="r42-muted-xs"><i className="r42-mini-dot accent" /> 入场带</span>
+          <span className="r42-muted-xs"><i className="r42-mini-dot profit" /> 止盈</span>
+          <span className="r42-muted-xs"><i className="r42-mini-dot ink" /> 现价</span>
           {posSl !== null && (
             <span className="r42-muted-xs">
               <i className="r42-mini-dot warn" /> 实盘持仓 SL {formatPrice(linkedPos!.sl_price, hide)}
@@ -109,7 +116,21 @@ function PriceGeometryLadder({
       </div>
 
       <div className="r42-ladder-track" aria-label="策略价位比例尺">
-        <div className="r42-ladder-band" style={{ left: `${bandLeft}%`, width: `${bandWidth}%` }} title="趋势入场带" />
+        {isNarrowBand ? (
+          <div
+            className="r42-ladder-band is-narrow"
+            data-narrow-band="true"
+            style={{ left: `${bandCenter}%` }}
+            title="趋势入场带"
+          />
+        ) : (
+          <div
+            className="r42-ladder-band"
+            data-narrow-band="false"
+            style={{ left: `${bandLeft}%`, width: `${rawBandWidth}%` }}
+            title="趋势入场带"
+          />
+        )}
         {posSl !== null && (
           <div
             className="r42-ladder-tick pos-sl"
@@ -152,6 +173,8 @@ export function OpportunitiesView({
   currency,
   isMobile,
   onOpenChart,
+  onRegisterBackHandler,
+  onOverlayChange,
 }: {
   openDetail: boolean;
   initialSymbol: UniverseSymbol | null;
@@ -161,6 +184,8 @@ export function OpportunitiesView({
   currency: DisplayCurrency;
   isMobile: boolean;
   onOpenChart: (sym: UniverseSymbol) => void;
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
+  onOverlayChange?: (open: boolean) => void;
 }) {
   const defaultOpp =
     OPPORTUNITIES.find((o) => o.symbol === initialSymbol) ??
@@ -170,6 +195,31 @@ export function OpportunitiesView({
   const [selectedId, setSelectedId] = useState<string>(defaultOpp.episode_id);
   const [mobileDetailOpen, setMobileDetailOpen] = useState<boolean>(openDetail);
   const [riskTier, setRiskTier] = useState<'2.0' | '3.0' | '4.0'>('2.0');
+  const mobileDetailRef = useRef<HTMLElement>(null);
+
+  useSwipeRightBack({
+    enabled: isMobile && mobileDetailOpen,
+    onBack: () => setMobileDetailOpen(false),
+    containerRef: mobileDetailRef,
+  });
+
+  useEffect(() => {
+    const active = isMobile && mobileDetailOpen;
+    onOverlayChange?.(active);
+    if (!onRegisterBackHandler) return undefined;
+    if (active) {
+      onRegisterBackHandler(() => {
+        setMobileDetailOpen(false);
+        return true;
+      });
+    } else {
+      onRegisterBackHandler(null);
+    }
+    return () => {
+      onRegisterBackHandler(null);
+      onOverlayChange?.(false);
+    };
+  }, [isMobile, mobileDetailOpen, onOverlayChange, onRegisterBackHandler]);
 
   const selectedOpp = useMemo(
     () => OPPORTUNITIES.find((o) => o.episode_id === selectedId) ?? OPPORTUNITIES[0],
@@ -274,10 +324,10 @@ export function OpportunitiesView({
               <span
                 className={`r42-pill ${
                   opp.market_status === 'ELIGIBLE'
-                    ? 'long'
+                    ? 'status-eligible'
                     : opp.market_status === 'WATCH'
-                    ? 'accent'
-                    : 'muted'
+                    ? 'status-watch'
+                    : 'status-none'
                 }`}
               >
                 {oppStatusText(opp.market_status)}
@@ -395,7 +445,7 @@ export function OpportunitiesView({
             {dynamicSizing.portfolio_gate_note}
           </div>
           <div className="r42-draft-foot">
-            <span className="r42-muted-xs r42-mono" data-testid="sizing-plan-sha">
+            <span className="r42-muted-xs" data-testid="sizing-plan-sha">
               试算约束：{bindingConstraintText(dynamicSizing.binding_constraint)}
             </span>
             <span className="r42-sub-tag">
@@ -413,7 +463,7 @@ export function OpportunitiesView({
     const checklist = renderChecklist(opp);
 
     return (
-      <article className="r42-surface r42-opp-detail" data-testid={`opp-detail-${opp.symbol}`}>
+      <article ref={mobileDetailRef} className="r42-surface r42-opp-detail" data-testid={`opp-detail-${opp.symbol}`}>
         {isMobile && (
           <div className="r42-m-detail-bar">
             <button
@@ -455,10 +505,10 @@ export function OpportunitiesView({
                 <span
                   className={`r42-pill ${
                     opp.market_status === 'ELIGIBLE'
-                      ? 'long'
+                      ? 'status-eligible'
                       : opp.market_status === 'WATCH'
-                      ? 'accent'
-                      : 'muted'
+                      ? 'status-watch'
+                      : 'status-none'
                   }`}
                 >
                   {oppStatusText(opp.market_status)}
@@ -753,11 +803,29 @@ function PreviewForm({opp,service,hide}:{opp:LiveOpportunity;service:Service;hid
   </form>;
 }
 
-export function LiveOpportunitiesView({service,episode,select,onChart,hide}:{
-  service:Service; episode:string|null; select:(id:string)=>void; onChart:(s:UniverseSymbol)=>void; hide:boolean;
+export function LiveOpportunitiesView({service,episode,select,onChart,hide,isMobile=false,onRegisterBackHandler,onOverlayChange}:{
+  service:Service; episode:string|null; select:(id:string|null)=>void; onChart:(s:UniverseSymbol)=>void; hide:boolean;
+  isMobile?:boolean; onRegisterBackHandler?:(handler:(()=>boolean)|null)=>void; onOverlayChange?:(open:boolean)=>void;
 }) {
   const rows = service.data.opportunities;
   const selected = episode ? rows.find(o=>o.episode_id===episode) : rows[0];
+  useEffect(() => {
+    const active = isMobile && !!episode;
+    onOverlayChange?.(active);
+    if (!onRegisterBackHandler) return undefined;
+    if (active) {
+      onRegisterBackHandler(() => {
+        select(null);
+        return true;
+      });
+    } else {
+      onRegisterBackHandler(null);
+    }
+    return () => {
+      onRegisterBackHandler(null);
+      onOverlayChange?.(false);
+    };
+  }, [isMobile, episode, select, onOverlayChange, onRegisterBackHandler]);
   return <>
     <div className="r42-opp-list">
       <div className="r42-opp-list-head"><strong>交易机会</strong></div>

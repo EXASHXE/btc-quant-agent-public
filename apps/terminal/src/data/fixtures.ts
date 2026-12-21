@@ -26,7 +26,7 @@ function generateDeterministicBars(
   ampPct: number,
   phase: number
 ): PriceBar[] {
-  const bars: PriceBar[] = [];
+  const rawBars: PriceBar[] = [];
   const startSec = NOW_SEC - count * stepSec;
   let prevClose = basePrice * (1 - driftPerBar * count * 0.6);
   for (let i = 0; i < count; i++) {
@@ -34,23 +34,33 @@ function generateDeterministicBars(
       Math.sin(i * 0.42 + phase) * ampPct +
       Math.cos(i * 0.19 + phase * 1.7) * (ampPct * 0.55);
     const open = prevClose;
-    const close = i === count - 1 ? basePrice : Math.max(0.01, open * (1 + driftPerBar + wave * 0.25));
+    const close = Math.max(0.01, open * (1 + driftPerBar + wave * 0.25));
     const wickUp = Math.abs(Math.sin(i * 1.13 + phase)) * ampPct * 0.45;
     const wickDn = Math.abs(Math.cos(i * 0.87 + phase)) * ampPct * 0.45;
     const high = Math.max(open, close) * (1 + wickUp);
     const low = Math.min(open, close) * (1 - wickDn);
     const volume = Number((180 + Math.abs(Math.sin(i * 0.7 + phase)) * 420 + i * 2.1).toFixed(2));
-    bars.push({
+    rawBars.push({
       time: startSec + i * stepSec,
-      open: Number(open.toFixed(basePrice > 1000 ? 2 : 4)),
-      high: Number(high.toFixed(basePrice > 1000 ? 2 : 4)),
-      low: Number(low.toFixed(basePrice > 1000 ? 2 : 4)),
-      close: Number(close.toFixed(basePrice > 1000 ? 2 : 4)),
+      open,
+      high,
+      low,
+      close,
       volume,
     });
     prevClose = close;
   }
-  return bars;
+  const lastClose = rawBars[rawBars.length - 1]?.close ?? basePrice;
+  const scale = lastClose > 0 ? basePrice / lastClose : 1;
+  const dp = basePrice >= 1000 ? 2 : basePrice >= 10 ? 2 : 4;
+  return rawBars.map((b) => ({
+    time: b.time,
+    open: Number((b.open * scale).toFixed(dp)),
+    high: Number((b.high * scale).toFixed(dp)),
+    low: Number((b.low * scale).toFixed(dp)),
+    close: Number((b.close * scale).toFixed(dp)),
+    volume: b.volume,
+  }));
 }
 
 function buildPortfolioCurve(

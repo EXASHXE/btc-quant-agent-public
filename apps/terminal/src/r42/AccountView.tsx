@@ -1071,7 +1071,7 @@ export function AccountView({
                           </button>
                           <button
                             type="button"
-                            className="r42-btn subtle sm"
+                            className={`r42-btn ${pos.stop_risk_status !== 'BOUNDED' ? 'primary' : 'subtle'} sm`}
                             onClick={() => onManage({ action: 'SET_TP_SL', positionId: pos.position_id })}
                             data-testid={`btn-tpsl-${pos.symbol}`}
                           >
@@ -1079,7 +1079,7 @@ export function AccountView({
                           </button>
                           <button
                             type="button"
-                            className="r42-btn primary sm"
+                            className="r42-btn danger-soft sm"
                             onClick={() => onManage({ action: 'CLOSE_POSITION', positionId: pos.position_id })}
                             data-testid={`btn-close-${pos.symbol}`}
                           >
@@ -1188,7 +1188,7 @@ export function AccountView({
                             <div className="r42-row-actions">
                               <button
                                 type="button"
-                                className="r42-btn subtle sm"
+                                className={`r42-btn ${pos.stop_risk_status !== 'BOUNDED' ? 'primary' : 'subtle'} sm`}
                                 onClick={() => onManage({ action: 'SET_TP_SL', positionId: pos.position_id })}
                                 data-testid={`btn-tpsl-${pos.symbol}`}
                               >
@@ -1196,7 +1196,7 @@ export function AccountView({
                               </button>
                               <button
                                 type="button"
-                                className="r42-btn primary sm"
+                                className="r42-btn danger-soft sm"
                                 onClick={() => onManage({ action: 'CLOSE_POSITION', positionId: pos.position_id })}
                                 data-testid={`btn-close-${pos.symbol}`}
                               >
@@ -1219,7 +1219,7 @@ export function AccountView({
                 return (
                   <article
                     key={pos.position_id}
-                    className="r42-pos-card"
+                    className={`r42-pos-card ${pos.stop_risk_status !== 'BOUNDED' ? 'is-unprotected' : ''}`}
                     onClick={() => onSelectDetail({ kind: 'position', positionId: pos.position_id })}
                     data-testid={`m-pos-card-${pos.symbol}`}
                   >
@@ -1268,8 +1268,12 @@ export function AccountView({
                     </div>
 
                     <div className="r42-pos-card-prot r42-num">
-                      <span className={pos.sl_price ? '' : 'r42-warn-text'}>
-                        {pos.sl_price ? `SL ${formatPrice(pos.sl_price, hide)}` : '未设止损'}
+                      <span className={pos.stop_risk_status === 'BOUNDED' ? '' : 'r42-warn-text'}>
+                        {pos.sl_price === null
+                          ? '未设止损'
+                          : pos.stop_risk_status !== 'BOUNDED'
+                          ? '止损保护不完整'
+                          : `SL ${formatPrice(pos.sl_price, hide)}`}
                         {pos.tp_targets.length > 1
                           ? ` · ${pos.tp_targets.length}档TP`
                           : pos.tp_targets.length === 1
@@ -1287,7 +1291,7 @@ export function AccountView({
                     <div className="r42-pos-card-btns" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
-                        className="r42-btn subtle sm"
+                        className={`r42-btn ${pos.stop_risk_status !== 'BOUNDED' ? 'primary' : 'subtle'} sm`}
                         onClick={() => onManage({ action: 'SET_TP_SL', positionId: pos.position_id })}
                       >
                         止盈止损
@@ -1301,7 +1305,7 @@ export function AccountView({
                       </button>
                       <button
                         type="button"
-                        className="r42-btn primary sm"
+                        className="r42-btn danger-soft sm"
                         onClick={() => onManage({ action: 'CLOSE_POSITION', positionId: pos.position_id })}
                       >
                         平仓
@@ -1768,7 +1772,7 @@ export function LiveAccountView({data, hide, layout, mobile}: {
             <td>{amount(p.qty)}</td><td>{p.entry_price}</td><td>{p.mark_price}</td><td>{amount(p.unrealized_pnl_usdt)}</td>
             <td>{label(p.protection_status)}</td></tr>)}</tbody>
         </table></div> :
-        <div className="r42-pos-grid">{positions.map((p,i)=><article key={i} className="r42-pos-card">
+        <div className="r42-pos-grid">{positions.map((p,i)=><article key={i} className={`r42-pos-card ${p.protection_status !== 'EXCHANGE_PROTECTED' ? 'is-unprotected' : ''}`}>
           <div className="r42-pos-card-top"><strong>{asset(p.symbol)} · {label(p.side)}</strong><span>{label(p.protection_status)}</span></div>
           <div className="r42-ledger-kv compact r42-num">
             {Object.entries({'数量':amount(p.qty),'入场价':p.entry_price,'标记价':p.mark_price,'止损价':p.sl_price,

@@ -122,5 +122,3 @@
 :root:is([data-theme='ancient-light'],[data-theme='ouroboros']) .r42-pos-module {
   box-shadow:inset 0 1px 0 var(--polish-edge),0 2px 7px var(--polish-shadow);
 }
-:root[data-theme='ouroboros'] .r42-pos-module:not(.is-unprotected) {border-color:#344c41;}
-:root[data-theme='ouroboros'] .r42-pos-module:not(.is-unprotected):hover {border-color:#4c6a5a;}

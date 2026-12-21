@@ -1,4 +1,17 @@
 import type { SVGProps } from 'react';
+import btcIcon from './assets/coins/btc.svg';
+import ethIcon from './assets/coins/eth.svg';
+import linkIcon from './assets/coins/link.svg';
+import solIcon from './assets/coins/sol.svg';
+import xrpIcon from './assets/coins/xrp.svg';
+
+const COIN_SVGS: Record<string, string> = {
+  BTC: btcIcon,
+  ETH: ethIcon,
+  SOL: solIcon,
+  LINK: linkIcon,
+  XRP: xrpIcon,
+};
 
 type IconProps = SVGProps<SVGSVGElement> & { size?: number };
 
@@ -31,16 +44,30 @@ export function BrandMark({ size = 26 }: { size?: number }) {
   );
 }
 
-/** Authentic geometric vector emblems for financial assets (zero generic text squares). */
+/** Standard bundled coin SVG emblems with geometric fallback for HYPE and unknown symbols. */
 export function AssetIcon({ symbol, size = 28 }: { symbol: string; size?: number }) {
   const base = symbol.replace('USDT', '');
+  const coinSrc = COIN_SVGS[base];
+  if (coinSrc) {
+    return (
+      <span
+        className="r42-asset-icon has-coin-svg"
+        style={{ width: size, height: size }}
+        aria-hidden="true"
+      >
+        <img
+          src={coinSrc}
+          alt=""
+          width={size}
+          height={size}
+          draggable={false}
+          className="r42-coin-img"
+        />
+      </span>
+    );
+  }
   const tones: Record<string, { bg: string; fg: string }> = {
-    BTC: { bg: 'var(--r42-asset-btc-bg)', fg: 'var(--r42-asset-btc-fg)' },
-    ETH: { bg: 'var(--r42-asset-eth-bg)', fg: 'var(--r42-asset-eth-fg)' },
-    SOL: { bg: 'var(--r42-asset-sol-bg)', fg: 'var(--r42-asset-sol-fg)' },
-    LINK: { bg: 'var(--r42-asset-link-bg)', fg: 'var(--r42-asset-link-fg)' },
     HYPE: { bg: 'var(--r42-asset-hype-bg)', fg: 'var(--r42-asset-hype-fg)' },
-    XRP: { bg: 'var(--r42-asset-xrp-bg)', fg: 'var(--r42-asset-xrp-fg)' },
   };
   const t = tones[base] ?? { bg: 'var(--r42-surface-2)', fg: 'var(--r42-ink-2)' };
   const inner = Math.round(size * 0.6);
@@ -51,41 +78,6 @@ export function AssetIcon({ symbol, size = 28 }: { symbol: string; size?: number
       style={{ width: size, height: size, background: t.bg, color: t.fg }}
       aria-hidden="true"
     >
-      {base === 'BTC' && (
-        <svg width={inner} height={inner} viewBox="0 0 20 20" fill="none">
-          <path
-            d="M8.2 3.2v13.6M11.1 3.2v13.6M6.5 5.4h5.1a2.4 2.4 0 010 4.8H6.5m0 0h5.7a2.5 2.5 0 010 5H6.5"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      )}
-      {base === 'ETH' && (
-        <svg width={inner} height={inner} viewBox="0 0 20 20" fill="none">
-          <polygon points="10,2.4 15.2,10.2 10,13.1 4.8,10.2" stroke="currentColor" strokeWidth="1.55" strokeLinejoin="round" />
-          <path d="M4.8 12.2L10 17.6l5.2-5.4" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      )}
-      {base === 'SOL' && (
-        <svg width={inner} height={inner} viewBox="0 0 20 20" fill="none">
-          <path
-            d="M4.8 6.4h9.2l1.6-1.8H6.4L4.8 6.4zm10.4 3.6H6l-1.6 1.8h9.2l1.6-1.8zm-10.4 5.4h9.2l1.6-1.8H6.4l-1.6 1.8z"
-            fill="currentColor"
-          />
-        </svg>
-      )}
-      {base === 'LINK' && (
-        <svg width={inner} height={inner} viewBox="0 0 20 20" fill="none">
-          <polygon
-            points="10,2.8 16,6.3 16,13.7 10,17.2 4,13.7 4,6.3"
-            stroke="currentColor"
-            strokeWidth="2.1"
-            strokeLinejoin="round"
-          />
-        </svg>
-      )}
       {base === 'HYPE' && (
         <svg width={inner} height={inner} viewBox="0 0 20 20" fill="none">
           <path
@@ -102,12 +94,7 @@ export function AssetIcon({ symbol, size = 28 }: { symbol: string; size?: number
           />
         </svg>
       )}
-      {base === 'XRP' && (
-        <svg width={inner} height={inner} viewBox="0 0 20 20" fill="none">
-          <path d="M4.5 4.8l4.1 3.9a2 2 0 002.8 0l4.1-3.9M4.5 15.2l4.1-3.9a2 2 0 012.8 0l4.1 3.9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-        </svg>
-      )}
-      {!['BTC', 'ETH', 'SOL', 'LINK', 'HYPE', 'XRP'].includes(base) && (
+      {base !== 'HYPE' && (
         <span style={{ fontSize: 10, fontWeight: 700 }}>{base.slice(0, 2)}</span>
       )}
     </span>

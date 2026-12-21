@@ -18,7 +18,9 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
 
         if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().getSettings().setTextZoom(100);
+            float fontScale = getResources().getConfiguration().fontScale;
+            int clampedZoom = Math.round(Math.max(100f, Math.min(115f, fontScale * 100f)));
+            getBridge().getWebView().getSettings().setTextZoom(clampedZoom);
         }
 
         View root = findViewById(android.R.id.content);

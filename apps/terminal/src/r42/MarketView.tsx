@@ -89,8 +89,8 @@ function MarketPosition({pos,hide,currency,onSelectDetail,onManage,mobile=false}
       <div><span>止损风险 ({currency})</span><strong className={pos.stop_risk_status==='BOUNDED'?'':'r42-warn-text'}>{pos.stop_risk_usdt===null?'未受保护':money(pos.stop_risk_usdt)}</strong></div>
     </div>
     <div className="r42-pos-card-btns cols-2" style={{marginTop:12}}>
-      <button type="button" className="r42-btn subtle sm" onClick={()=>onManage({action:'SET_TP_SL',positionId:pos.position_id})}>止盈止损</button>
-      <button type="button" className="r42-btn primary sm" onClick={()=>onManage({action:'CLOSE_POSITION',positionId:pos.position_id})}>平仓</button>
+      <button type="button" className={`r42-btn ${pos.stop_risk_status !== 'BOUNDED' ? 'primary' : 'subtle'} sm`} onClick={()=>onManage({action:'SET_TP_SL',positionId:pos.position_id})}>止盈止损</button>
+      <button type="button" className="r42-btn danger-soft sm" onClick={()=>onManage({action:'CLOSE_POSITION',positionId:pos.position_id})}>平仓</button>
     </div>
   </div>;
 }
@@ -106,6 +106,8 @@ export function MarketView({
   onSelectDetail,
   onManage,
   onOpenOpportunity,
+  onRegisterBackHandler,
+  onOverlayChange,
 }: {
   symbol: UniverseSymbol;
   onSelectSymbol: (sym: UniverseSymbol) => void;
@@ -117,6 +119,8 @@ export function MarketView({
   onSelectDetail: (sel: R42DetailSelection) => void;
   onManage: (target: R42ActionTarget) => void;
   onOpenOpportunity: (sym: UniverseSymbol) => void;
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
+  onOverlayChange?: (open: boolean) => void;
 }) {
   const [frame, setFrame] = useState<FrameKey>('1h');
   const [showStrategy, setShowStrategy] = useState(true);
@@ -139,6 +143,35 @@ export function MarketView({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [pickerOpen, layerSheetOpen]);
+
+  useEffect(() => {
+    const active = isMobile && (pickerOpen || layerSheetOpen || expanded);
+    onOverlayChange?.(active);
+    if (!onRegisterBackHandler) return undefined;
+    if (active) {
+      onRegisterBackHandler(() => {
+        if (pickerOpen) {
+          setPickerOpen(false);
+          return true;
+        }
+        if (layerSheetOpen) {
+          setLayerSheetOpen(false);
+          return true;
+        }
+        if (expanded) {
+          setExpanded(false);
+          return true;
+        }
+        return false;
+      });
+    } else {
+      onRegisterBackHandler(null);
+    }
+    return () => {
+      onRegisterBackHandler(null);
+      onOverlayChange?.(false);
+    };
+  }, [isMobile, pickerOpen, layerSheetOpen, expanded, onOverlayChange, onRegisterBackHandler]);
 
   const activeSym = MARKET_SYMBOLS.find((m) => m.symbol === symbol) ?? MARKET_SYMBOLS[0];
   const activePos = positions.find((p) => p.symbol === symbol);
@@ -427,10 +460,10 @@ export function MarketView({
                     <span
                       className={`r42-pill ${
                         activeOpp.market_status === 'ELIGIBLE'
-                          ? 'long'
+                          ? 'status-eligible'
                           : activeOpp.market_status === 'WATCH'
-                          ? 'accent'
-                          : 'muted'
+                          ? 'status-watch'
+                          : 'status-none'
                       }`}
                     >
                       {oppStatusText(activeOpp.market_status)}
@@ -499,7 +532,7 @@ export function MarketView({
               <div style={{ fontSize: 16, fontWeight: 700, lineHeight: 1.15 }}>
                 {formatPrice(activeSym.mark_price, hide)}
               </div>
-              <div className={`r42-muted-xs ${signedTone(activeSym.change_24h_pct)}`} style={{ fontWeight: 600 }}>
+              <div className={signedTone(activeSym.change_24h_pct)} style={{ fontSize: 11, fontWeight: 600 }}>
                 {formatPct(activeSym.change_24h_pct, false)}
               </div>
             </div>

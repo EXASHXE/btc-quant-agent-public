@@ -230,7 +230,7 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
           <label>底纹浓度<select className="r42-input" value={texture} onChange={e=>setTexture(e.target.value)}>
             <option value="standard">标准</option><option value="vivid">浓郁</option><option value="off">关闭</option>
           </select></label>
-          <label>默认隐藏金额<input type="checkbox" checked={hidden} onChange={e=>setHidden(e.target.checked)}/></label>
+          <label>默认隐藏金额<input type="checkbox" className="r42-switch" checked={hidden} onChange={e=>setHidden(e.target.checked)}/></label>
           <label>持仓视图<select className="r42-input" value={layout} onChange={e=>setLayout(e.target.value as PositionLayoutMode)}>
             <option value="cards">卡片</option><option value="table">表格</option>
           </select></label>

@@ -1,12 +1,22 @@
 export interface AppLifecycle {
   onResume(callback: () => void): () => void;
+  onBackButton(callback: () => boolean): () => void;
+}
+
+interface ListenerHandle {
+  remove: () => Promise<void> | void;
 }
 
 interface CapacitorAppPlugin {
   addListener?(
     eventName: 'appStateChange',
     listenerFunc: (state: { isActive: boolean }) => void
-  ): Promise<{ remove: () => Promise<void> }> | { remove: () => void };
+  ): Promise<ListenerHandle> | ListenerHandle;
+  addListener?(
+    eventName: 'backButton',
+    listenerFunc: (state: { canGoBack: boolean }) => void
+  ): Promise<ListenerHandle> | ListenerHandle;
+  minimizeApp?: () => Promise<void> | void;
 }
 
 interface CapacitorWindow {
@@ -32,9 +42,14 @@ export class WebLifecycle implements AppLifecycle {
       window.removeEventListener('online', f);
     };
   }
+
+  onBackButton(callback: () => boolean): () => void {
+    void callback;
+    return () => {};
+  }
 }
 
-/** Capacitor Android native lifecycle hook triggering REST/SSE resync on app resume. */
+/** Capacitor Android native lifecycle hook triggering REST/SSE resync on app resume and back gesture routing. */
 export class CapacitorLifecycle extends WebLifecycle {
   override onResume(callback: () => void): () => void {
     const offWeb = super.onResume(callback);
@@ -48,6 +63,23 @@ export class CapacitorLifecycle extends WebLifecycle {
     });
     return () => {
       offWeb();
+      void Promise.resolve(sub).then((handle) => handle?.remove?.());
+    };
+  }
+
+  override onBackButton(callback: () => boolean): () => void {
+    const cap = (globalThis as unknown as CapacitorWindow).Capacitor;
+    const appPlugin = cap?.Plugins?.App;
+    if (!cap?.isNativePlatform?.() || !appPlugin?.addListener) {
+      return () => {};
+    }
+    const sub = appPlugin.addListener('backButton', () => {
+      const handled = callback();
+      if (!handled) {
+        void appPlugin.minimizeApp?.();
+      }
+    });
+    return () => {
       void Promise.resolve(sub).then((handle) => handle?.remove?.());
     };
   }

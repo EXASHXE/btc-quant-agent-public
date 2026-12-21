@@ -57,6 +57,39 @@ interface ChartPalette {
   dotHalo: string;
 }
 
+export function formatAdaptivePrice(p: number): string {
+  if (!Number.isFinite(p)) return '—';
+  const abs = Math.abs(p);
+  if (abs >= 1000) {
+    const isWhole = Math.abs(p - Math.round(p)) < 0.005;
+    return p.toLocaleString('en-US', {
+      minimumFractionDigits: isWhole ? 0 : 2,
+      maximumFractionDigits: isWhole ? 0 : 2,
+    });
+  }
+  if (abs >= 10) {
+    const isWhole = Math.abs(p - Math.round(p)) < 0.005;
+    return p.toLocaleString('en-US', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: isWhole ? 0 : 2,
+    });
+  }
+  return p.toLocaleString('en-US', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 4,
+  });
+}
+
+function formatOhlcPrice(p: number, refPrice: number): string {
+  if (!Number.isFinite(p)) return '—';
+  const absRef = Math.abs(refPrice);
+  const dp = absRef >= 1000 ? 2 : absRef >= 10 ? 2 : 4;
+  return p.toLocaleString('en-US', {
+    minimumFractionDigits: dp,
+    maximumFractionDigits: dp,
+  });
+}
+
 function getPalette(theme: ResolvedTheme): ChartPalette {
   if (theme === 'light' || theme === 'ancient-light') {
     const relic = theme === 'ancient-light';
@@ -76,11 +109,11 @@ function getPalette(theme: ResolvedTheme): ChartPalette {
       profit: relic ? '#08764f' : '#0E8A5E',
       profitSoft: 'rgba(14, 138, 94, 0.24)',
       profitTop: 'rgba(14, 138, 94, 0.13)',
-      profitBar: 'rgba(14, 138, 94, 0.18)',
+      profitBar: 'rgba(14, 138, 94, 0.12)',
       loss: relic ? '#bd3046' : '#C9384B',
       lossSoft: 'rgba(201, 56, 75, 0.24)',
       lossBottom: 'rgba(201, 56, 75, 0.13)',
-      lossBar: 'rgba(201, 56, 75, 0.18)',
+      lossBar: 'rgba(201, 56, 75, 0.12)',
       warn: relic ? '#99500e' : '#B86214',
       posEntry: '#1E252D',
       zeroLine: 'rgba(20, 20, 19, 0.18)',
@@ -109,11 +142,11 @@ function getPalette(theme: ResolvedTheme): ChartPalette {
     profit: ouro ? '#42c99a' : '#34BE90',
     profitSoft: 'rgba(52,190,144,.28)',
     profitTop: 'rgba(52,190,144,.16)',
-    profitBar: 'rgba(52,190,144,.18)',
+    profitBar: 'rgba(52,190,144,.12)',
     loss: ouro ? '#f08b95' : '#E67682',
     lossSoft: 'rgba(230,118,130,.28)',
     lossBottom: 'rgba(230,118,130,.16)',
-    lossBar: 'rgba(230,118,130,.18)',
+    lossBar: 'rgba(230,118,130,.12)',
     warn: ouro ? '#e3b66b' : '#D8A258',
     posEntry: green ? '#dce8d8' : '#e3d8f5',
     zeroLine: green ? 'rgba(161,185,150,.28)' : 'rgba(179,162,224,.28)',
@@ -128,13 +161,15 @@ class ShadedPriceBandPrimitive implements ISeriesPrimitive<Time> {
   private _high: number;
   private _fill: string;
   private _stroke: string;
+  private _labelColor: string;
   private _views: IPrimitivePaneView[];
 
-  constructor(low: number, high: number, fill: string, stroke: string) {
+  constructor(low: number, high: number, fill: string, stroke: string, labelColor: string) {
     this._low = Math.min(low, high);
     this._high = Math.max(low, high);
     this._fill = fill;
     this._stroke = stroke;
+    this._labelColor = labelColor;
 
     const renderer: IPrimitivePaneRenderer = {
       draw: (target) => {
@@ -159,6 +194,13 @@ class ShadedPriceBandPrimitive implements ISeriesPrimitive<Time> {
           ctx.moveTo(0, top + height - 0.5);
           ctx.lineTo(width, top + height - 0.5);
           ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = this._labelColor;
+          ctx.globalAlpha = 0.85;
+          ctx.font = '600 10px Inter, -apple-system, "PingFang SC", sans-serif';
+          ctx.textBaseline = height >= 14 ? 'middle' : 'bottom';
+          const textY = height >= 14 ? top + height / 2 : top - 3;
+          ctx.fillText('入场带', 8, textY);
           ctx.restore();
         });
       },
@@ -304,7 +346,15 @@ export function PortfolioChart({
     const t = getPalette(theme);
 
     const chart = createChart(el, {
-      localization: { locale: "zh-CN", dateFormat: "yyyy-MM-dd" },
+      localization: {
+        locale: "zh-CN",
+        dateFormat: "yyyy-MM-dd",
+        priceFormatter: (p: number) => {
+          if (metric === 'drawdown') return `${p.toFixed(2)}%`;
+          if (currency === 'BTC') return p.toFixed(5);
+          return formatAdaptivePrice(p);
+        },
+      },
       autoSize: true,
       height,
       layout: {
@@ -566,7 +616,11 @@ export function TradeDetailChart({
     const t = getPalette(theme);
 
     const chart = createChart(el, {
-      localization: { locale: "zh-CN", dateFormat: "yyyy-MM-dd" },
+      localization: {
+        locale: "zh-CN",
+        dateFormat: "yyyy-MM-dd",
+        priceFormatter: formatAdaptivePrice,
+      },
       autoSize: true,
       height,
       layout: {
@@ -580,7 +634,7 @@ export function TradeDetailChart({
         horzLines: { color: t.gridHorz },
       },
       rightPriceScale: { visible: !hide, borderVisible: false },
-      timeScale: { borderColor: t.border, timeVisible: true, secondsVisible: false },
+      timeScale: { borderColor: t.border, timeVisible: true, secondsVisible: false, rightOffset: 2, fixLeftEdge: true, fixRightEdge: true },
       crosshair: {
         mode: 0,
         vertLine: { color: t.crosshair, labelBackgroundColor: t.crosshairLabelBg },
@@ -730,7 +784,11 @@ export function MarketCandleChart({
     const t = getPalette(theme);
 
     const chart = createChart(el, {
-      localization: { locale: "zh-CN", dateFormat: "yyyy-MM-dd" },
+      localization: {
+        locale: "zh-CN",
+        dateFormat: "yyyy-MM-dd",
+        priceFormatter: formatAdaptivePrice,
+      },
       autoSize: true,
       height,
       layout: {
@@ -747,7 +805,7 @@ export function MarketCandleChart({
         borderColor: t.border,
         scaleMargins: { top: compactOverlay ? 0.1 : 0.08, bottom: 0.16 },
       },
-      timeScale: { borderColor: t.border, timeVisible: true, secondsVisible: false },
+      timeScale: { borderColor: t.border, timeVisible: true, secondsVisible: false, rightOffset: 2, fixLeftEdge: true, fixRightEdge: true },
       crosshair: {
         mode: 0,
         vertLine: { color: t.crosshair, labelBackgroundColor: t.crosshairLabelBg },
@@ -779,7 +837,7 @@ export function MarketCandleChart({
       lastValueVisible: false,
       priceLineVisible: false,
     });
-    volume.priceScale().applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } });
+    volume.priceScale().applyOptions({ scaleMargins: { top: 0.90, bottom: 0 } });
     volume.setData(
       bars.map((b) => ({
         time: b.time as UTCTimestamp,
@@ -794,16 +852,8 @@ export function MarketCandleChart({
       const lo = Number(strategyGeometry.entry_low);
       const hi = Number(strategyGeometry.entry_high);
       if (Number.isFinite(lo) && Number.isFinite(hi) && lo > 0 && hi > 0) {
-        candle.attachPrimitive(new ShadedPriceBandPrimitive(lo, hi, t.bandFill, t.bandStroke));
+        candle.attachPrimitive(new ShadedPriceBandPrimitive(lo, hi, t.bandFill, t.bandStroke, t.accent));
         planScaleLevels.push(lo, hi);
-        candle.createPriceLine({
-          price: Number(((lo + hi) / 2).toFixed(2)),
-          color: t.accent,
-          title: '趋势入场带',
-          lineWidth: 1,
-          lineStyle: 3,
-          axisLabelVisible: true,
-        });
       }
 
       const stopVal = Number(strategyGeometry.hard_stop);
@@ -946,16 +996,20 @@ export function MarketCandleChart({
         }
       : null);
 
+  const refPrice = bars.length > 0 ? bars[bars.length - 1].close : latest?.c ?? 0;
+
   return (
     <div className={`r42-chart-stage ${compactOverlay ? 'is-overlay' : ''}`}>
       {!compactOverlay && (
         <div className="r42-chart-legend r42-num">
           {latest && (
             <div className="r42-ohlc">
-              <span>开 {latest.o}</span>
-              <span>高 {latest.h}</span>
-              <span>低 {latest.l}</span>
-              <span className={latest.c >= latest.o ? 'positive' : 'negative'}>收 {latest.c}</span>
+              <span>开 {formatOhlcPrice(latest.o, refPrice)}</span>
+              <span>高 {formatOhlcPrice(latest.h, refPrice)}</span>
+              <span>低 {formatOhlcPrice(latest.l, refPrice)}</span>
+              <span className={latest.c >= latest.o ? 'positive' : 'negative'}>
+                收 {formatOhlcPrice(latest.c, refPrice)}
+              </span>
             </div>
           )}
           <div className="r42-layer-legend">
@@ -977,18 +1031,15 @@ export function MarketCandleChart({
       <div className="r42-lwc-wrap" style={{ height }}>
         {compactOverlay && latest && (
           <div className="r42-ohlc-overlay r42-num" aria-label="K 线开高低收">
-            <span>开 {latest.o}</span>
-            <span>高 {latest.h}</span>
-            <span>低 {latest.l}</span>
-            <span className={latest.c >= latest.o ? 'positive' : 'negative'}>收 {latest.c}</span>
+            <span>开 {formatOhlcPrice(latest.o, refPrice)}</span>
+            <span>高 {formatOhlcPrice(latest.h, refPrice)}</span>
+            <span>低 {formatOhlcPrice(latest.l, refPrice)}</span>
+            <span className={latest.c >= latest.o ? 'positive' : 'negative'}>
+              收 {formatOhlcPrice(latest.c, refPrice)}
+            </span>
           </div>
         )}
         <div ref={hostRef} className="r42-lwc-host" style={{ height }} aria-label="市场行情 K 线与策略图表" />
-        {compactOverlay && (
-          <span className="r42-credit-overlay" aria-label="图表引擎署名">
-            行情图表
-          </span>
-        )}
       </div>
     </div>
   );

@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { DisplayCurrency } from '../types/terminal';
 import { formatMoney, formatPct, formatPrice, signedTone } from '../utils/format';
 import type { R42ActionTarget, R42DetailSelection } from './AccountView';
 import { TradeDetailChart } from './Charts';
+import { useSwipeRightBack } from './gestures';
 import {
   baseAsset,
   formatShortStamp,
@@ -45,6 +46,13 @@ export function TradeDetailView({
   onOpenRelated: (sel: R42DetailSelection) => void;
 }) {
   const [chartTab, setChartTab] = useState<'pnl' | 'price'>('pnl');
+  const overlayRef = useRef<HTMLDivElement>(null);
+
+  useSwipeRightBack({
+    enabled: isMobile,
+    onBack: onClose,
+    containerRef: overlayRef,
+  });
 
   useEffect(() => {
     setChartTab('pnl');
@@ -391,7 +399,7 @@ export function TradeDetailView({
         <footer className="r42-drawer-foot">
           <button
             type="button"
-            className="r42-btn subtle"
+            className={`r42-btn ${pos.stop_risk_status !== 'BOUNDED' ? 'primary' : 'subtle'}`}
             onClick={() => onManage({ action: 'SET_TP_SL', positionId: pos.position_id })}
             data-testid="detail-action-tpsl"
           >
@@ -399,7 +407,7 @@ export function TradeDetailView({
           </button>
           <button
             type="button"
-            className="r42-btn primary"
+            className="r42-btn danger-soft"
             onClick={() => onManage({ action: 'CLOSE_POSITION', positionId: pos.position_id })}
             data-testid="detail-action-close"
           >
@@ -736,6 +744,7 @@ export function TradeDetailView({
 
   return (
     <div
+      ref={overlayRef}
       className={`r42-overlay ${isMobile ? 'is-mobile-page' : 'is-drawer'}`}
       role="dialog"
       aria-modal="true"

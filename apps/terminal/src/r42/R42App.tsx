@@ -2,12 +2,14 @@ import { SettingsSheet } from './SettingsSheet';
 import { keys, persist, push, read, useService } from './session';
 import { label } from './labels';
 import type { SecureStorage } from '../platform/secureStorage';
+import { createAppLifecycle } from '../platform/appLifecycle';
 import type { Frame } from '../contracts';
 import { OPPORTUNITIES } from '../data/fixtures';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DisplayCurrency, TradeOrderState, UniverseSymbol } from '../types/terminal';
 import { LiveAccountView, AccountView, type R42ActionTarget, type R42DetailSelection } from './AccountView';
 import { ActionSheet } from './ActionSheet';
+import { useHorizontalTabSwipe } from './gestures';
 import {
   R42_POS_LAYOUT_KEY,
   R42_THEME_KEY,
@@ -56,6 +58,7 @@ const NAV_ITEMS: { id: R42Tab; label: string; shortLabel: string }[] = [
   { id: 'opportunities', label: '交易机会', shortLabel: '机会' },
   { id: 'system', label: 'AI 与系统', shortLabel: 'AI' },
 ];
+const TAB_IDS: R42Tab[] = NAV_ITEMS.map((item) => item.id);
 
 export function R42App({initialBase = null,initialStorage}: {initialBase?:string|null;initialStorage?:SecureStorage}) {
   const [settings,setSettings] = useState(false);
@@ -76,6 +79,24 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
     persist(keys.interval,String(interval));
   },[texture,hidden,interval]);
   const [tab, setTab] = useState<R42Tab>(readInitialTab);
+  const [tabDir, setTabDir] = useState<'none' | 'left' | 'right'>('none');
+  const [tabOverlayOpen, setTabOverlayOpen] = useState(false);
+  const tabBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const registerTabBackHandler = useCallback((handler: (() => boolean) | null) => {
+    tabBackHandlerRef.current = handler;
+  }, []);
+  const navigateTab = useCallback((next: R42Tab, dir?: 'left' | 'right') => {
+    setTab((prev) => {
+      if (prev === next) return prev;
+      if (dir) {
+        setTabDir(dir);
+      } else {
+        setTabDir(TAB_IDS.indexOf(next) > TAB_IDS.indexOf(prev) ? 'left' : 'right');
+      }
+      return next;
+    });
+  }, []);
   const [themePref, setThemePref] = useState<ThemePref>(readInitialThemePref);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => resolveTheme(readInitialThemePref()));
   const [posLayout, setPosLayout] = useState<PositionLayoutMode>(readInitialPosLayout);
@@ -110,6 +131,45 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
 
   const [detailSelection, setDetailSelection] = useState<R42DetailSelection | null>(null);
   const [actionTarget, setActionTarget] = useState<R42ActionTarget | null>(null);
+
+  // Deterministic Android system back-button priority stack (topmost wins).
+  const backStateRef = useRef({ settings, detailSelection, actionTarget, tab });
+  backStateRef.current = { settings, detailSelection, actionTarget, tab };
+
+  useEffect(() => {
+    const lifecycle = createAppLifecycle();
+    return lifecycle.onBackButton(() => {
+      const s = backStateRef.current;
+      if (s.actionTarget) {
+        setActionTarget(null);
+        return true;
+      }
+      if (s.settings) {
+        setSettings(false);
+        return true;
+      }
+      if (s.detailSelection) {
+        setDetailSelection(null);
+        return true;
+      }
+      if (tabBackHandlerRef.current?.()) {
+        return true;
+      }
+      if (s.tab !== 'account') {
+        navigateTab('account', 'right');
+        return true;
+      }
+      return false;
+    });
+  }, [navigateTab]);
+
+  useHorizontalTabSwipe({
+    enabled: isMobile && !settings && !detailSelection && !actionTarget && !tabOverlayOpen,
+    tabs: TAB_IDS,
+    activeTab: tab,
+    onChangeTab: navigateTab,
+    containerRef: mainRef,
+  });
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= 960);
@@ -245,7 +305,7 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
                   type="button"
                   className={`r42-nav-btn ${tab === item.id ? 'active' : ''}`}
                   aria-current={tab === item.id ? 'page' : undefined}
-                  onClick={() => setTab(item.id)}
+                  onClick={() => navigateTab(item.id)}
                   data-testid={`nav-${item.id}`}
                 >
                   {renderNavIcon(item.id, 16)}
@@ -320,7 +380,11 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
         </div>
       </header>
 
-      <main className="r42-main" id="r42-main">
+      <main className="r42-main" id="r42-main" ref={mainRef}>
+        <div
+          key={`${client ? 'live' : 'demo'}-${tab}`}
+          className={`r42-tab-stage ${tabDir === 'left' ? 'enter-from-right' : tabDir === 'right' ? 'enter-from-left' : ''}`}
+        >
         {client && <div className="r42-stack" key={service.base}>
           <div className="r42-section-head">
             <span className="r42-muted-xs">{connected ? label(service.status) : data.account.freshness_status === 'REVOKED' ? '授权失效' : '服务未连接'}</span>
@@ -330,7 +394,8 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
           {tab === 'market' && <LiveMarketView service={service} symbol={marketSymbol} select={setMarketSymbol}
             theme={resolvedTheme} frame={frame} setFrame={setFrame} mobile={isMobile}/>}
           {tab === 'opportunities' && <LiveOpportunitiesView service={service} episode={episode} select={setEpisode}
-            hide={hideBalances} onChart={sym=>{setMarketSymbol(sym); setTab('market');}}/>}
+            hide={hideBalances} isMobile={isMobile} onRegisterBackHandler={registerTabBackHandler}
+            onOverlayChange={setTabOverlayOpen} onChart={sym=>{setMarketSymbol(sym); navigateTab('market');}}/>}
           {tab === 'system' && <LiveSystemView service={service} onSettings={openSettings} hide={hideBalances}/>}
         </div>}
         {!client && tab === 'account' && (
@@ -365,9 +430,11 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
             isMobile={isMobile}
             onSelectDetail={setDetailSelection}
             onManage={setActionTarget}
+            onRegisterBackHandler={registerTabBackHandler}
+            onOverlayChange={setTabOverlayOpen}
             onOpenOpportunity={(sym) => {
               setEpisode(null); setOppFocusSymbol(sym);
-              setTab('opportunities');
+              navigateTab('opportunities');
             }}
           />
         )}
@@ -380,9 +447,11 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
             hide={hideBalances}
             currency={currency}
             isMobile={isMobile}
+            onRegisterBackHandler={registerTabBackHandler}
+            onOverlayChange={setTabOverlayOpen}
             onOpenChart={(sym) => {
               setMarketSymbol(sym);
-              setTab('market');
+              navigateTab('market');
             }}
           />
         )}
@@ -394,18 +463,19 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
             openOrders={simState.openOrders}
             hide={hideBalances}
             currency={currency}
-            onJumpAccount={() => setTab('account')}
+            onJumpAccount={() => navigateTab('account')}
             onJumpMarket={(sym) => {
               setMarketSymbol(sym);
-              setTab('market');
+              navigateTab('market');
             }}
             onJumpOpportunity={(sym) => {
               setEpisode(null); setOppFocusSymbol(sym);
-              setTab('opportunities');
+              navigateTab('opportunities');
             }}
             onManage={setActionTarget}
           />
         )}
+        </div>
       </main>
 
       {isMobile && (
@@ -416,7 +486,7 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
               type="button"
               className={`r42-bnav-btn ${tab === item.id ? 'active' : ''}`}
               aria-current={tab === item.id ? 'page' : undefined}
-              onClick={() => setTab(item.id)}
+              onClick={() => navigateTab(item.id)}
               data-testid={`mnav-${item.id}`}
             >
               <span className="r42-bnav-icon">

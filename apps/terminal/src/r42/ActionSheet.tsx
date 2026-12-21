@@ -536,8 +536,11 @@ export function ActionSheet({
           {step === 'draft' && target.action === 'SET_TP_SL' && position && (
             <div className="r42-form-stack">
               <div className="r42-field">
-                <div className="r42-field-head">
-                  <label htmlFor="r42-sl-input">保护止损价 SL（全仓覆盖 · 标记价触发）</label>
+                <div className="r42-field-head is-stacked">
+                  <div className="r42-field-title-stack">
+                    <label htmlFor="r42-sl-input">保护止损价 SL</label>
+                    <span className="r42-muted-xs">全仓覆盖 · 标记价触发</span>
+                  </div>
                   <div className="r42-inline-presets">
                     <button
                       type="button"
@@ -605,7 +608,7 @@ export function ActionSheet({
               </div>
 
               <div className="r42-field">
-                <div className="r42-field-head">
+                <div className="r42-field-head is-stacked">
                   <label>分批止盈目标 ({tpLegs.length}/4)</label>
                   <div className="r42-inline-presets">
                     <span className={`r42-num ${allocSum > 100 ? 'negative' : 'r42-muted-xs'}`}>

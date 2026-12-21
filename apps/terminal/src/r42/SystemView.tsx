@@ -343,7 +343,7 @@ export function SystemView({
         <button className="r42-btn subtle sm" onClick={onSettings}>设置</button>
         <div className="r42-sys-status-pill" data-testid="ai-offline-status">
           <span className="r42-dot warn" />
-          <span>AI 离线 · 演示数据摘要</span>
+          <span>AI 未连接 · 演示数据</span>
         </div>
       </div>
 
@@ -398,7 +398,7 @@ export function SystemView({
                           <IconAssistant size={15} className="r42-accent-icon" />
                           <strong>{reply.title}</strong>
                         </div>
-                        <span className="r42-sub-tag">确定性实时摘要</span>
+                        <span className="r42-sub-tag" data-testid="ai-card-source-badge">规则摘要</span>
                       </div>
 
                       <p className="r42-ai-summary">{reply.summary}</p>
@@ -614,8 +614,20 @@ export function LiveSystemView({service,onSettings,hide}:{service:Service;onSett
     } catch { update('未能确认，请稍后重试'); }
   }
   const pb = data.ops.pilot_burnin;
+  const isFresh = service.connected && data.account.freshness_status === 'AVAILABLE';
+  const sourceLabel = isFresh ? '本地数据' : '数据延迟';
+  const summaryBadge = isFresh ? '快照摘要' : '规则摘要';
   return <>
-    <div className="r42-sys-bar"><h3>AI 投研与决策支持</h3><button className="r42-btn subtle sm" onClick={onSettings}>设置</button></div>
+    <div className="r42-sys-bar">
+      <h3>AI 投研与决策支持</h3>
+      <div className="r42-sym-line">
+        <div className="r42-sys-status-pill" data-testid="live-ai-status-pill">
+          <span className={`r42-dot ${isFresh ? 'accent' : 'warn'}`} />
+          <span>{sourceLabel} · {summaryBadge}</span>
+        </div>
+        <button className="r42-btn subtle sm" onClick={onSettings}>设置</button>
+      </div>
+    </div>
     <section className="r42-surface r42-diag-card">
       <form className="r42-stack" onSubmit={e=>{e.preventDefault();void send();}}>
         <textarea aria-label="提问" className="r42-input" placeholder="输入想了解的行情或风险问题" value={prompt}

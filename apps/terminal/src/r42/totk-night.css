@@ -66,20 +66,7 @@
  background:var(--signature-reflection),var(--signature-glass);
  backdrop-filter:blur(22px) saturate(120%); -webkit-backdrop-filter:blur(22px) saturate(120%);
 }
-:root[data-theme='ouroboros'] .r42-pos-module:not(.is-unprotected) {border-color:var(--r42-line);}
-:root[data-theme='ouroboros'] .r42-pos-module:not(.is-unprotected):hover {border-color:var(--r42-line-strong);}
-/* No platform-blue touch overlay. Keyboard focus remains visible. */
-html,body,body * {-webkit-tap-highlight-color:transparent;}
-@media (hover:none) and (pointer:coarse) {
- :is(button:not(:disabled),a[href],[role='button'],.r42-pos-card,.r42-pos-module) {
-  touch-action:manipulation;
- }
- :is(button:not(:disabled),a[href],[role='button'],.r42-pos-card,.r42-pos-module):active {
-  box-shadow:inset 0 0 0 2px var(--r42-accent-line);
-  filter:brightness(.94);
- }
- :root:is([data-theme='ancient'],[data-theme='ouroboros']) :is(button:not(:disabled),a[href],[role='button'],.r42-pos-card,.r42-pos-module):active {filter:brightness(1.12);}
-}
+/* Tap-highlight and unprotected module border rules live canonically in app-shell-patch.css. */
 @media(max-width:960px) {
  :root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) .r42-shell::before {mask-size:440px 440px;-webkit-mask-size:440px 440px;}
  :root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) .r42-m-hero::before {mask-size:250px 250px;-webkit-mask-size:250px 250px;}
