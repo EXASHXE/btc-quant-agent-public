@@ -9,7 +9,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DisplayCurrency, TradeOrderState, UniverseSymbol } from '../types/terminal';
 import { LiveAccountView, AccountView, type R42ActionTarget, type R42DetailSelection } from './AccountView';
 import { ActionSheet } from './ActionSheet';
-import { useHorizontalTabSwipe } from './gestures';
 import {
   R42_POS_LAYOUT_KEY,
   R42_THEME_KEY,
@@ -80,9 +79,7 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
   },[texture,hidden,interval]);
   const [tab, setTab] = useState<R42Tab>(readInitialTab);
   const [tabDir, setTabDir] = useState<'none' | 'left' | 'right'>('none');
-  const [tabOverlayOpen, setTabOverlayOpen] = useState(false);
   const tabBackHandlerRef = useRef<(() => boolean) | null>(null);
-  const mainRef = useRef<HTMLElement>(null);
   const registerTabBackHandler = useCallback((handler: (() => boolean) | null) => {
     tabBackHandlerRef.current = handler;
   }, []);
@@ -162,14 +159,6 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
       return false;
     });
   }, [navigateTab]);
-
-  useHorizontalTabSwipe({
-    enabled: isMobile && !settings && !detailSelection && !actionTarget && !tabOverlayOpen,
-    tabs: TAB_IDS,
-    activeTab: tab,
-    onChangeTab: navigateTab,
-    containerRef: mainRef,
-  });
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= 960);
@@ -380,7 +369,7 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
         </div>
       </header>
 
-      <main className="r42-main" id="r42-main" ref={mainRef}>
+      <main className="r42-main" id="r42-main">
         <div
           key={`${client ? 'live' : 'demo'}-${tab}`}
           className={`r42-tab-stage ${tabDir === 'left' ? 'enter-from-right' : tabDir === 'right' ? 'enter-from-left' : ''}`}
@@ -395,7 +384,7 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
             theme={resolvedTheme} frame={frame} setFrame={setFrame} mobile={isMobile}/>}
           {tab === 'opportunities' && <LiveOpportunitiesView service={service} episode={episode} select={setEpisode}
             hide={hideBalances} isMobile={isMobile} onRegisterBackHandler={registerTabBackHandler}
-            onOverlayChange={setTabOverlayOpen} onChart={sym=>{setMarketSymbol(sym); navigateTab('market');}}/>}
+            onChart={sym=>{setMarketSymbol(sym); navigateTab('market');}}/>}
           {tab === 'system' && <LiveSystemView service={service} onSettings={openSettings} hide={hideBalances}/>}
         </div>}
         {!client && tab === 'account' && (
@@ -431,7 +420,6 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
             onSelectDetail={setDetailSelection}
             onManage={setActionTarget}
             onRegisterBackHandler={registerTabBackHandler}
-            onOverlayChange={setTabOverlayOpen}
             onOpenOpportunity={(sym) => {
               setEpisode(null); setOppFocusSymbol(sym);
               navigateTab('opportunities');
@@ -448,7 +436,6 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
             currency={currency}
             isMobile={isMobile}
             onRegisterBackHandler={registerTabBackHandler}
-            onOverlayChange={setTabOverlayOpen}
             onOpenChart={(sym) => {
               setMarketSymbol(sym);
               navigateTab('market');
@@ -463,6 +450,7 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
             openOrders={simState.openOrders}
             hide={hideBalances}
             currency={currency}
+            isMobile={isMobile}
             onJumpAccount={() => navigateTab('account')}
             onJumpMarket={(sym) => {
               setMarketSymbol(sym);

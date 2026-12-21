@@ -2,16 +2,19 @@ import { decimal, list, obj, safeSymbol, stamp } from "../contracts";
 import { chineseText } from "./labels";
 import type { Service } from "./session";
 import { label } from './labels';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { MARKET_SYMBOLS, OPPORTUNITIES, OPS_SNAPSHOT } from '../data/fixtures';
 import type { DisplayCurrency, UniverseSymbol } from '../types/terminal';
 import { formatMoney, formatPrice, signedTone } from '../utils/format';
 import type { R42ActionTarget } from './AccountView';
+import { useHorizontalTabSwipe } from './gestures';
 import { baseAsset, formatShortStamp, oppStatusText, regimeText, sideText } from './helpers';
 import { IconAlert, IconAssistant, IconChevronRight, IconShield } from './Icons';
 import type { DerivedAccount, DerivedPosition, SimOrderRecord } from './simEngine';
 
 type BriefTopic = 'positions' | 'protection' | 'opportunity' | 'market' | 'performance' | 'alerts';
+const SYSTEM_TABS = ['assistant', 'diagnostics'] as const;
+type SystemSubTab = (typeof SYSTEM_TABS)[number];
 
 const TOPICS: { id: BriefTopic; label: string; question: string; sub: string }[] = [
   {
@@ -58,6 +61,7 @@ export function SystemView({
   openOrders,
   hide,
   currency,
+  isMobile = false,
   onSettings,
   onJumpAccount,
   onJumpMarket,
@@ -69,13 +73,33 @@ export function SystemView({
   openOrders: SimOrderRecord[];
   hide: boolean;
   currency: DisplayCurrency;
+  isMobile?: boolean;
   onSettings: () => void;
   onJumpAccount: () => void;
   onJumpMarket: (sym: UniverseSymbol) => void;
   onJumpOpportunity: (sym: UniverseSymbol) => void;
   onManage: (target: R42ActionTarget) => void;
 }) {
-  const [subTab, setSubTab] = useState<'assistant' | 'diagnostics'>('assistant');
+  const [subTab, setSubTab] = useState<SystemSubTab>('assistant');
+  const [subTabDir, setSubTabDir] = useState<'left' | 'right' | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const changeSubTab = (next: SystemSubTab, dir?: 'left' | 'right') => {
+    setSubTab((prev) => {
+      if (prev === next) return prev;
+      setSubTabDir(dir ?? (SYSTEM_TABS.indexOf(next) > SYSTEM_TABS.indexOf(prev) ? 'left' : 'right'));
+      return next;
+    });
+  };
+  useHorizontalTabSwipe({
+    enabled: isMobile,
+    tabs: SYSTEM_TABS,
+    activeTab: subTab,
+    onChangeTab: (next, dir) => {
+      setSubTabDir(dir);
+      setSubTab(next);
+    },
+    containerRef: rootRef,
+  });
   const [threadTopics, setThreadTopics] = useState<BriefTopic[]>(['protection']);
 
   const btcOpp = OPPORTUNITIES.find((o) => o.market_status === 'ELIGIBLE') ?? OPPORTUNITIES[0];
@@ -306,7 +330,7 @@ export function SystemView({
         ...staleMarkets.map((m) => `[行情陈旧] ${baseAsset(m.symbol)} 快照停留于 ${formatShortStamp(m.as_of_ms)} UTC`),
       ],
       actions: [
-        { label: '打开系统诊断与运行状态', primary: false, onClick: () => setSubTab('diagnostics') },
+        { label: '打开系统诊断与运行状态', primary: false, onClick: () => changeSubTab('diagnostics') },
       ],
     };
   };
@@ -314,7 +338,7 @@ export function SystemView({
   const latestTopic = threadTopics[threadTopics.length - 1];
 
   return (
-    <div className="r42-stack">
+    <div ref={rootRef} className="r42-stack" data-testid="system-view-root">
       <div className="r42-sys-bar">
         <div className="r42-underline-tabs" role="tablist" aria-label="AI与系统视图切换">
           <button
@@ -322,7 +346,7 @@ export function SystemView({
             role="tab"
             aria-selected={subTab === 'assistant'}
             className={`r42-utab ${subTab === 'assistant' ? 'active' : ''}`}
-            onClick={() => setSubTab('assistant')}
+            onClick={() => changeSubTab('assistant')}
             data-testid="sys-tab-assistant"
           >
             AI 投研与决策支持
@@ -332,7 +356,7 @@ export function SystemView({
             role="tab"
             aria-selected={subTab === 'diagnostics'}
             className={`r42-utab ${subTab === 'diagnostics' ? 'active' : ''}`}
-            onClick={() => setSubTab('diagnostics')}
+            onClick={() => changeSubTab('diagnostics')}
             data-testid="sys-tab-diagnostics"
           >
             系统诊断与运行状态
@@ -347,6 +371,10 @@ export function SystemView({
         </div>
       </div>
 
+      <div
+        key={subTab}
+        className={`r42-tab-stage ${subTabDir === 'left' ? 'enter-from-right' : subTabDir === 'right' ? 'enter-from-left' : ''}`}
+      >
       {subTab === 'assistant' ? (
         <section className="r42-ai-layout" aria-label="AI 投研与决策支持工作台">
           {/* Prompt Rail (Vertical List on Desktop, Scrollable Pill Strip on Mobile) */}
@@ -580,6 +608,7 @@ export function SystemView({
           </div>
         </section>
       )}
+      </div>
     </div>
   );
 }

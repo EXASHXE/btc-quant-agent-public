@@ -170,7 +170,7 @@ describe('R4.2 UI polish, standard coin SVGs, risk hierarchy and gestures', () =
     expect(minimizeApp).toHaveBeenCalledTimes(1);
   });
 
-  it('switches 4 tabs via horizontal swipe and blocks edge/chart gestures', () => {
+  it('keeps top-level tabs fixed on swipe and moves horizontal swipe to ledger and system sub-tabs', () => {
     setViewportWidth(390);
     render(<R42App />);
     const main = document.getElementById('r42-main')!;
@@ -181,33 +181,67 @@ describe('R4.2 UI polish, standard coin SVGs, risk hierarchy and gestures', () =
         target.dispatchEvent(makeTouchEvent('touchend', x2, y2));
       });
 
-    // Swipe within 24px left edge -> ignored
-    swipe(main, 12, 300, 160, 300);
-    expect(screen.getByTestId('mnav-account').getAttribute('aria-current')).toBe('page');
-
-    // Swipe left across center -> account -> market
+    // Swiping <main> must NOT switch top-level account -> market tab
     swipe(main, 260, 300, 120, 305);
-    expect(screen.getByTestId('mnav-market').getAttribute('aria-current')).toBe('page');
+    expect(screen.getByTestId('mnav-account').getAttribute('aria-current')).toBe('page');
+    expect(screen.getByTestId('mnav-market').getAttribute('aria-current')).toBeNull();
 
-    // Swipe inside .r42-lwc-host -> ignored
-    const chart = screen.getByTestId('mock-market-chart');
-    expect(shouldIgnoreTabSwipeStart(200, 390, chart, 1, main)).toBe(true);
-    swipe(chart, 260, 260, 100, 260);
-    expect(screen.getByTestId('mnav-market').getAttribute('aria-current')).toBe('page');
+    // Ledger sub-tabs: swipe inside 24px edge guard -> ignored
+    const ledger = document.querySelector('.r42-ledger')!;
+    expect(screen.getByTestId('ledger-tab-positions').getAttribute('aria-selected')).toBe('true');
+    swipe(ledger, 12, 300, 180, 300);
+    expect(screen.getByTestId('ledger-tab-positions').getAttribute('aria-selected')).toBe('true');
 
-    // Swipe left -> opportunities -> system
-    swipe(main, 260, 300, 120, 300);
-    expect(screen.getByTestId('mnav-opportunities').getAttribute('aria-current')).toBe('page');
+    // Ledger sub-tabs: swipe inside .r42-table-wrap -> ignored
+    const tableWrap = document.createElement('div');
+    tableWrap.className = 'r42-table-wrap';
+    ledger.appendChild(tableWrap);
+    expect(shouldIgnoreTabSwipeStart(200, 390, tableWrap, 1, ledger)).toBe(true);
+    swipe(tableWrap, 260, 300, 120, 300);
+    expect(screen.getByTestId('ledger-tab-positions').getAttribute('aria-selected')).toBe('true');
+    ledger.removeChild(tableWrap);
 
-    swipe(main, 260, 300, 120, 300);
+    // Ledger sub-tabs: swipe left positions -> open_orders -> order_history -> fills (no wrap)
+    swipe(ledger, 260, 300, 120, 302);
+    expect(screen.getByTestId('ledger-tab-open_orders').getAttribute('aria-selected')).toBe('true');
+    swipe(ledger, 260, 300, 120, 302);
+    expect(screen.getByTestId('ledger-tab-order_history').getAttribute('aria-selected')).toBe('true');
+    swipe(ledger, 260, 300, 120, 302);
+    expect(screen.getByTestId('ledger-tab-fills').getAttribute('aria-selected')).toBe('true');
+    swipe(ledger, 260, 300, 120, 302);
+    expect(screen.getByTestId('ledger-tab-fills').getAttribute('aria-selected')).toBe('true');
+
+    // Ledger sub-tabs: swipe right back to positions (no wrap)
+    swipe(ledger, 120, 300, 260, 302);
+    expect(screen.getByTestId('ledger-tab-order_history').getAttribute('aria-selected')).toBe('true');
+    swipe(ledger, 120, 300, 260, 302);
+    expect(screen.getByTestId('ledger-tab-open_orders').getAttribute('aria-selected')).toBe('true');
+    swipe(ledger, 120, 300, 260, 302);
+    expect(screen.getByTestId('ledger-tab-positions').getAttribute('aria-selected')).toBe('true');
+    swipe(ledger, 120, 300, 260, 302);
+    expect(screen.getByTestId('ledger-tab-positions').getAttribute('aria-selected')).toBe('true');
+
+    // System sub-tabs: navigate via bottom nav, verify assistant <-> diagnostics swipe and .r42-ai-prompts guard
+    fireEvent.click(screen.getByTestId('mnav-system'));
+    const sysRoot = screen.getByTestId('system-view-root');
+    const prompts = sysRoot.querySelector('.r42-ai-prompts')!;
+    expect(screen.getByTestId('sys-tab-assistant').getAttribute('aria-selected')).toBe('true');
+
+    // Swipe inside .r42-ai-prompts -> ignored
+    expect(shouldIgnoreTabSwipeStart(200, 390, prompts, 1, sysRoot)).toBe(true);
+    swipe(prompts, 260, 300, 120, 300);
+    expect(screen.getByTestId('sys-tab-assistant').getAttribute('aria-selected')).toBe('true');
+
+    // Swipe left on system canvas -> diagnostics
+    const aiCanvas = screen.getByTestId('ai-briefing-canvas');
+    swipe(aiCanvas, 260, 300, 120, 302);
+    expect(screen.getByTestId('sys-tab-diagnostics').getAttribute('aria-selected')).toBe('true');
     expect(screen.getByTestId('mnav-system').getAttribute('aria-current')).toBe('page');
 
-    // Swipe left at end does NOT wrap around
-    swipe(main, 260, 300, 120, 300);
+    // Swipe right on diagnostics -> assistant
+    const diagPanel = screen.getByTestId('system-diagnostics-panel');
+    swipe(diagPanel, 120, 300, 260, 302);
+    expect(screen.getByTestId('sys-tab-assistant').getAttribute('aria-selected')).toBe('true');
     expect(screen.getByTestId('mnav-system').getAttribute('aria-current')).toBe('page');
-
-    // Swipe right -> opportunities
-    swipe(main, 120, 300, 260, 300);
-    expect(screen.getByTestId('mnav-opportunities').getAttribute('aria-current')).toBe('page');
   });
 });

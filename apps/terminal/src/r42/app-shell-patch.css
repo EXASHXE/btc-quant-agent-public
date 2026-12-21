@@ -72,34 +72,35 @@ button:active, [role='button']:active, .r42-pos-card:active, .r42-pos-module:act
   --r42-line: #1d2d26;
   --r42-line-strong: #2b4238;
   --signature-canvas-glow:
-    radial-gradient(ellipse at 86% -4%, #1f5c422c, transparent 50%),
-    radial-gradient(ellipse at 0% 34%, #16403224, transparent 48%),
-    radial-gradient(ellipse at 50% 96%, #14382b1c, transparent 56%);
-  --signature-glass: rgba(9, 16, 13, 0.90);
-  --signature-glass-line: rgba(124, 206, 168, 0.24);
-  --signature-highlight: rgba(212, 252, 232, 0.20);
+    radial-gradient(ellipse at 86% -4%, #24725040, transparent 52%),
+    radial-gradient(ellipse at 0% 34%, #1a544034, transparent 50%),
+    radial-gradient(ellipse at 50% 96%, #1848362c, transparent 58%);
+  --signature-glass: rgba(10, 20, 16, 0.78);
+  --signature-glass-line: rgba(142, 228, 186, 0.30);
+  --signature-highlight: rgba(218, 255, 236, 0.28);
   --signature-reflection: linear-gradient(
     126deg,
-    rgba(210, 252, 230, 0.13) 0%,
-    rgba(210, 252, 230, 0.03) 26%,
-    transparent 50%,
-    rgba(124, 206, 168, 0.06) 80%,
+    rgba(220, 255, 238, 0.19) 0%,
+    rgba(220, 255, 238, 0.05) 26%,
+    transparent 48%,
+    rgba(132, 220, 178, 0.09) 82%,
     transparent
   );
   --signature-hero:
-    radial-gradient(ellipse at 92% 0%, rgba(72, 148, 114, 0.17), transparent 56%),
-    linear-gradient(125deg, rgba(18, 34, 27, 0.72), rgba(9, 19, 15, 0.66) 60%, rgba(15, 29, 23, 0.70));
+    radial-gradient(ellipse at 92% 0%, rgba(84, 178, 134, 0.24), transparent 56%),
+    linear-gradient(125deg, rgba(16, 33, 25, 0.58), rgba(10, 21, 16, 0.54) 60%, rgba(14, 28, 22, 0.58));
   --signature-ai:
-    radial-gradient(ellipse at 100% 0%, rgba(72, 148, 114, 0.13), transparent 64%),
-    linear-gradient(135deg, rgba(16, 30, 24, 0.70), rgba(9, 18, 14, 0.66));
-  --r42-glass-surface: rgba(11, 20, 16, 0.68);
-  --r42-glass-surface-quiet: rgba(8, 15, 12, 0.66);
-  --r42-sheet-surface: rgba(10, 18, 14, 0.96);
-  --signature-elevation: 0 12px 34px rgba(0, 0, 0, 0.55);
-  --polish-edge: rgba(204, 248, 224, 0.14);
-  --polish-bottom: rgba(0, 0, 0, 0.45);
-  --polish-shadow: rgba(0, 0, 0, 0.48);
-  --polish-subtle: linear-gradient(150deg, rgba(16, 28, 22, 0.58), rgba(10, 18, 14, 0.52));
+    radial-gradient(ellipse at 100% 0%, rgba(84, 178, 134, 0.19), transparent 64%),
+    linear-gradient(135deg, rgba(16, 31, 24, 0.58), rgba(10, 20, 16, 0.54));
+  --r42-glass-surface: rgba(12, 23, 18, 0.54);
+  --r42-glass-surface-quiet: rgba(9, 17, 13, 0.50);
+  --r42-sheet-surface: rgba(10, 18, 14, 0.93);
+  --signature-elevation: 0 14px 36px rgba(0, 0, 0, 0.52);
+  --polish-edge: rgba(212, 252, 230, 0.20);
+  --polish-edge-side: rgba(204, 248, 224, 0.11);
+  --polish-bottom: rgba(0, 0, 0, 0.46);
+  --polish-shadow: rgba(0, 0, 0, 0.44);
+  --polish-subtle: linear-gradient(150deg, rgba(16, 28, 22, 0.56), rgba(10, 18, 14, 0.50));
 }
 :root[data-theme='ancient'] {
   --r42-canvas: #090d0a;
@@ -111,98 +112,129 @@ button:active, [role='button']:active, .r42-pos-card:active, .r42-pos-module:act
   --r42-line: #202e25;
   --r42-line-strong: #304337;
   --signature-canvas-glow:
-    radial-gradient(ellipse at 6% -2%, #29523626, transparent 50%),
-    radial-gradient(ellipse at 98% 8%, #6d58291e, transparent 48%),
-    radial-gradient(ellipse at 50% 96%, #20382818, transparent 56%);
-  --signature-glass: rgba(9, 16, 13, 0.90);
-  --signature-glass-line: rgba(144, 178, 140, 0.24);
-  --signature-highlight: rgba(218, 244, 218, 0.18);
+    radial-gradient(ellipse at 6% -2%, #326b4438, transparent 52%),
+    radial-gradient(ellipse at 98% 8%, #8f723230, transparent 50%),
+    radial-gradient(ellipse at 50% 96%, #26483226, transparent 58%);
+  --signature-glass: rgba(11, 20, 15, 0.78);
+  --signature-glass-line: rgba(164, 200, 158, 0.30);
+  --signature-highlight: rgba(226, 248, 224, 0.25);
   --signature-reflection: linear-gradient(
     126deg,
-    rgba(214, 242, 206, 0.12) 0%,
-    rgba(214, 242, 206, 0.03) 26%,
-    transparent 50%,
-    rgba(182, 154, 96, 0.05) 80%,
+    rgba(222, 246, 214, 0.18) 0%,
+    rgba(222, 246, 214, 0.05) 26%,
+    transparent 48%,
+    rgba(196, 166, 102, 0.08) 82%,
     transparent
   );
   --signature-hero:
-    radial-gradient(ellipse at 90% 0%, rgba(146, 120, 60, 0.15), transparent 56%),
-    linear-gradient(120deg, rgba(21, 32, 25, 0.72), rgba(10, 18, 13, 0.66) 64%, rgba(22, 31, 23, 0.70));
+    radial-gradient(ellipse at 90% 0%, rgba(164, 134, 68, 0.22), transparent 56%),
+    linear-gradient(120deg, rgba(20, 32, 24, 0.58), rgba(11, 20, 14, 0.54) 64%, rgba(20, 30, 22, 0.58));
   --signature-ai:
-    radial-gradient(ellipse at 100% 0%, rgba(92, 136, 94, 0.13), transparent 64%),
-    linear-gradient(135deg, rgba(18, 28, 22, 0.70), rgba(10, 17, 13, 0.66));
-  --r42-glass-surface: rgba(12, 19, 15, 0.68);
-  --r42-glass-surface-quiet: rgba(9, 15, 11, 0.66);
-  --r42-sheet-surface: rgba(11, 17, 13, 0.96);
-  --signature-elevation: 0 12px 34px rgba(0, 0, 0, 0.55);
-  --polish-edge: rgba(216, 242, 212, 0.14);
-  --polish-bottom: rgba(0, 0, 0, 0.45);
-  --polish-shadow: rgba(0, 0, 0, 0.48);
-  --polish-subtle: linear-gradient(150deg, rgba(17, 26, 20, 0.58), rgba(10, 17, 13, 0.52));
+    radial-gradient(ellipse at 100% 0%, rgba(102, 150, 104, 0.19), transparent 64%),
+    linear-gradient(135deg, rgba(18, 28, 22, 0.58), rgba(11, 19, 14, 0.54));
+  --r42-glass-surface: rgba(13, 22, 17, 0.56);
+  --r42-glass-surface-quiet: rgba(10, 17, 13, 0.52);
+  --r42-sheet-surface: rgba(11, 17, 13, 0.93);
+  --signature-elevation: 0 14px 36px rgba(0, 0, 0, 0.52);
+  --polish-edge: rgba(220, 246, 216, 0.19);
+  --polish-edge-side: rgba(216, 242, 212, 0.10);
+  --polish-bottom: rgba(0, 0, 0, 0.46);
+  --polish-shadow: rgba(0, 0, 0, 0.44);
+  --polish-subtle: linear-gradient(150deg, rgba(17, 26, 20, 0.56), rgba(10, 17, 13, 0.50));
 }
 :root[data-theme='ancient-light'] {
   --signature-canvas-glow:
-    radial-gradient(ellipse at 8% -2%, #e1ca8f4d, transparent 50%),
-    radial-gradient(ellipse at 98% 12%, #ecd6a255, transparent 48%),
-    radial-gradient(ellipse at 70% 88%, #cbe0d236, transparent 56%);
-  --signature-glass: rgba(252, 250, 244, 0.90);
-  --signature-glass-line: rgba(162, 132, 72, 0.28);
-  --signature-highlight: rgba(255, 255, 255, 0.94);
+    radial-gradient(ellipse at 8% -2%, #e1c67f66, transparent 52%),
+    radial-gradient(ellipse at 98% 12%, #ecd2926e, transparent 50%),
+    radial-gradient(ellipse at 70% 88%, #b9dbca52, transparent 58%);
+  --signature-glass: rgba(253, 251, 246, 0.80);
+  --signature-glass-line: rgba(176, 146, 86, 0.36);
+  --signature-highlight: rgba(255, 255, 255, 0.96);
   --signature-reflection: linear-gradient(
     122deg,
-    rgba(255, 255, 255, 0.72) 0%,
-    rgba(255, 255, 255, 0.18) 28%,
-    transparent 52%,
-    rgba(255, 244, 214, 0.32) 82%,
+    rgba(255, 255, 255, 0.82) 0%,
+    rgba(255, 255, 255, 0.24) 27%,
+    transparent 50%,
+    rgba(255, 244, 212, 0.38) 84%,
     transparent
   );
   --signature-hero:
-    radial-gradient(ellipse at 98% 4%, rgba(222, 190, 118, 0.36), transparent 54%),
-    radial-gradient(ellipse at 0% 100%, rgba(255, 255, 255, 0.72), transparent 68%),
-    linear-gradient(120deg, rgba(253, 251, 244, 0.74), rgba(246, 239, 223, 0.68) 64%, rgba(241, 230, 204, 0.72));
+    radial-gradient(ellipse at 98% 4%, rgba(224, 192, 118, 0.42), transparent 54%),
+    radial-gradient(ellipse at 0% 100%, rgba(255, 255, 255, 0.78), transparent 68%),
+    linear-gradient(120deg, rgba(253, 251, 245, 0.64), rgba(246, 239, 223, 0.60) 64%, rgba(241, 230, 204, 0.62));
   --signature-ai:
-    radial-gradient(ellipse at 100% 0%, rgba(226, 198, 136, 0.26), transparent 64%),
-    linear-gradient(135deg, rgba(253, 251, 246, 0.74), rgba(244, 237, 221, 0.68));
-  --r42-glass-surface: rgba(252, 250, 245, 0.72);
-  --r42-glass-surface-quiet: rgba(248, 244, 234, 0.66);
-  --r42-sheet-surface: rgba(252, 250, 245, 0.96);
-  --polish-edge: rgba(255, 255, 255, 0.88);
-  --polish-bottom: rgba(154, 130, 82, 0.16);
-  --polish-shadow: rgba(94, 76, 40, 0.11);
-  --polish-subtle: linear-gradient(150deg, rgba(252, 250, 244, 0.68), rgba(243, 236, 221, 0.58));
+    radial-gradient(ellipse at 100% 0%, rgba(228, 198, 134, 0.32), transparent 64%),
+    linear-gradient(135deg, rgba(253, 251, 246, 0.64), rgba(245, 238, 222, 0.60));
+  --r42-glass-surface: rgba(253, 251, 245, 0.62);
+  --r42-glass-surface-quiet: rgba(249, 245, 235, 0.58);
+  --r42-sheet-surface: rgba(252, 250, 245, 0.93);
+  --polish-edge: rgba(255, 255, 255, 0.92);
+  --polish-edge-side: rgba(255, 255, 255, 0.55);
+  --polish-bottom: rgba(154, 130, 82, 0.20);
+  --polish-shadow: rgba(94, 76, 40, 0.13);
+  --polish-subtle: linear-gradient(150deg, rgba(253, 251, 245, 0.64), rgba(244, 237, 222, 0.56));
 }
 :root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) :is(.r42-topbar,.r42-bottom-nav) {
   background: var(--signature-reflection), var(--signature-glass);
-  backdrop-filter: blur(26px) saturate(170%);
-  -webkit-backdrop-filter: blur(26px) saturate(170%);
-  border-color: var(--signature-glass-line);
-  box-shadow: inset 0 1px 0 var(--signature-highlight), inset 0 -1px 0 var(--polish-bottom), 0 6px 24px var(--polish-shadow);
-}
-:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble) {
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  backdrop-filter: blur(28px) saturate(195%);
+  -webkit-backdrop-filter: blur(28px) saturate(195%);
   border-color: var(--signature-glass-line);
   box-shadow:
     inset 0 1px 0 var(--signature-highlight),
-    inset 1px 0 0 color-mix(in srgb, var(--signature-highlight) 65%, transparent),
+    inset 1px 0 0 var(--polish-edge-side),
+    inset 0 -1px 0 var(--polish-bottom),
+    0 8px 28px var(--polish-shadow);
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros']) .r42-bnav-btn.active {
+  background: color-mix(in srgb, var(--r42-accent) 18%, rgba(255, 255, 255, 0.06));
+  border-color: color-mix(in srgb, var(--r42-accent) 40%, var(--signature-highlight));
+  box-shadow:
+    inset 0 1px 0 var(--signature-highlight),
+    inset 0 -1px 0 color-mix(in srgb, var(--polish-bottom) 55%, transparent),
+    0 2px 10px color-mix(in srgb, var(--polish-shadow) 55%, transparent);
+  color: var(--r42-accent);
+}
+:root[data-theme='ancient-light'] .r42-bnav-btn.active {
+  background: rgba(22, 125, 92, 0.14);
+  border-color: color-mix(in srgb, var(--r42-accent) 40%, var(--signature-highlight));
+  box-shadow:
+    inset 0 1px 0 var(--signature-highlight),
+    inset 0 -1px 0 color-mix(in srgb, var(--polish-bottom) 45%, transparent),
+    0 2px 8px color-mix(in srgb, var(--polish-shadow) 50%, transparent);
+  color: #12684c;
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble) {
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  border-color: var(--signature-glass-line);
+  box-shadow:
+    inset 0 1px 0 var(--signature-highlight),
+    inset 1px 0 0 var(--polish-edge-side),
     inset 0 -1px 0 var(--polish-bottom),
     var(--signature-elevation);
 }
 :root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light'])
   :is(.r42-surface,.r42-m-sym-bar,.r42-m-chart-shell,.r42-market-chart-panel,.r42-opp-item,.r42-pos-module) {
   background: var(--signature-reflection), var(--r42-glass-surface);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
   border-color: var(--signature-glass-line);
-  box-shadow: inset 0 1px 0 var(--polish-edge), inset 0 -1px 0 var(--polish-bottom), 0 6px 20px var(--polish-shadow);
+  box-shadow:
+    inset 0 1px 0 var(--polish-edge),
+    inset 1px 0 0 var(--polish-edge-side),
+    inset 0 -1px 0 var(--polish-bottom),
+    0 8px 24px var(--polish-shadow);
 }
 :root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light'])
   :is(.r42-drawer-panel,.r42-sheet-panel,.r42-settings) {
   background: var(--r42-sheet-surface);
-  backdrop-filter: blur(20px) saturate(130%);
-  -webkit-backdrop-filter: blur(20px) saturate(130%);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
   border-color: var(--signature-glass-line);
-  box-shadow: inset 0 1px 0 var(--polish-edge), inset 0 -1px 0 var(--polish-bottom), 0 10px 30px var(--polish-shadow);
+  box-shadow:
+    inset 0 1px 0 var(--signature-highlight),
+    inset 0 -1px 0 var(--polish-bottom),
+    0 12px 34px var(--polish-shadow);
 }
 :root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) .r42-surface-quiet {
   background: var(--r42-glass-surface-quiet);
@@ -230,10 +262,10 @@ button:active, [role='button']:active, .r42-pos-card:active, .r42-pos-module:act
   border-color: color-mix(in srgb, var(--signature-glass-line) 85%, transparent);
 }
 :root[data-theme='ouroboros'] .r42-pos-module:not(.is-unprotected) {
-  border-color: var(--r42-line);
+  border-color: color-mix(in srgb, var(--signature-glass-line) 85%, transparent);
 }
 :root[data-theme='ouroboros'] .r42-pos-module:not(.is-unprotected):hover {
-  border-color: var(--r42-line-strong);
+  border-color: var(--signature-glass-line);
 }
 @media(prefers-reduced-transparency:reduce) {
   :root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light'])
@@ -260,7 +292,19 @@ html, body {
     height: calc(46px + env(safe-area-inset-top, 0px));
   }
   .r42-main {
-    padding: calc(56px + env(safe-area-inset-top, 0px)) 10px calc(74px + env(safe-area-inset-bottom, 0px));
+    padding: calc(56px + env(safe-area-inset-top, 0px)) 10px calc(78px + env(safe-area-inset-bottom, 0px));
+  }
+  .r42-bottom-nav {
+    left: 10px;
+    right: 10px;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    height: auto;
+    min-height: 58px;
+    padding: 5px;
+    gap: 4px;
+    align-items: stretch;
+    border-radius: 20px;
+    box-sizing: border-box;
   }
   .r42-stack {
     gap: 10px;
@@ -369,9 +413,19 @@ html, body {
     height: 36px;
   }
   .r42-bnav-btn {
+    height: 100%;
+    min-height: 46px;
+    margin: 0;
+    padding: 4px 2px;
+    border: 1px solid transparent;
+    border-radius: 15px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
     font-size: 11px;
     gap: 2px;
-    min-height: 48px;
   }
   .r42-section-head h3 {
     font-size: 13px;
@@ -421,7 +475,7 @@ html, body {
 }
 @media (max-width: 380px) {
   .r42-main {
-    padding: calc(52px + env(safe-area-inset-top, 0px)) 8px calc(66px + env(safe-area-inset-bottom, 0px));
+    padding: calc(52px + env(safe-area-inset-top, 0px)) 8px calc(78px + env(safe-area-inset-bottom, 0px));
   }
   .r42-m-equity {
     font-size: 19.5px;

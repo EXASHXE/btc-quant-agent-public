@@ -1,7 +1,7 @@
 import { label } from "./labels";
 import { decimal, obj, safeSymbol } from "../contracts";
 import type { LiveData } from "../adapters/apiAdapter";
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { DAILY_REALIZED_PNL, PORTFOLIO_CURVES } from '../data/fixtures';
 import type {
   CurveMetric,
@@ -14,6 +14,7 @@ import type {
 } from '../types/terminal';
 import { formatMoney, formatPct, formatPrice, signedTone } from '../utils/format';
 import { PortfolioChart } from './Charts';
+import { useHorizontalTabSwipe } from './gestures';
 import {
   baseAsset,
   formatShortStamp,
@@ -52,6 +53,8 @@ export type R42ActionTarget =
   | { action: 'SET_TP_SL'; positionId: string }
   | { action: 'AMEND_ORDER'; orderId: string }
   | { action: 'CANCEL_ORDER'; orderId: string };
+
+const LEDGER_TABS: readonly LedgerTab[] = ['positions', 'open_orders', 'order_history', 'fills'];
 
 const PERIODS: { id: PeriodKey; label: string }[] = [
   { id: '1D', label: '1D' },
@@ -154,6 +157,25 @@ export function AccountView({
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   const [ledgerTab, setLedgerTab] = useState<LedgerTab>('positions');
+  const [ledgerDir, setLedgerDir] = useState<'left' | 'right' | null>(null);
+  const ledgerRef = useRef<HTMLElement>(null);
+  const changeLedgerTab = (next: LedgerTab, dir?: 'left' | 'right') => {
+    setLedgerTab((prev) => {
+      if (prev === next) return prev;
+      setLedgerDir(dir ?? (LEDGER_TABS.indexOf(next) > LEDGER_TABS.indexOf(prev) ? 'left' : 'right'));
+      return next;
+    });
+  };
+  useHorizontalTabSwipe({
+    enabled: isMobile,
+    tabs: LEDGER_TABS,
+    activeTab: ledgerTab,
+    onChangeTab: (next, dir) => {
+      setLedgerDir(dir);
+      setLedgerTab(next);
+    },
+    containerRef: ledgerRef,
+  });
   const [roiBasis, setRoiBasis] = useState<RoiBasis>('margin');
   const [search, setSearch] = useState('');
   const [sideFilter, setSideFilter] = useState<'ALL' | 'LONG' | 'SHORT' | 'OFF_UNIVERSE'>('ALL');
@@ -740,7 +762,7 @@ export function AccountView({
       {/* ====================================================================
           TRADING LEDGER: POSITIONS (HYBRID CARDS / TABLE) + ORDERS / HISTORY / FILLS
          ==================================================================== */}
-      <section className="r42-surface r42-ledger" aria-label="持仓与交易台账">
+      <section ref={ledgerRef} className="r42-surface r42-ledger" aria-label="持仓与交易台账">
         <div className="r42-ledger-bar">
           <div className="r42-underline-tabs" role="tablist" aria-label="交易台账切换">
             {(
@@ -757,7 +779,7 @@ export function AccountView({
                 role="tab"
                 aria-selected={ledgerTab === id}
                 className={`r42-utab ${ledgerTab === id ? 'active' : ''}`}
-                onClick={() => setLedgerTab(id)}
+                onClick={() => changeLedgerTab(id)}
                 data-testid={`ledger-tab-${id}`}
               >
                 <span>{label}</span>
@@ -948,6 +970,10 @@ export function AccountView({
           </div>
         )}
 
+        <div
+          key={ledgerTab}
+          className={`r42-tab-stage ${ledgerDir === 'left' ? 'enter-from-right' : ledgerDir === 'right' ? 'enter-from-left' : ''}`}
+        >
         {/* TAB 1: POSITIONS */}
         {ledgerTab === 'positions' &&
           (filteredPositions.length === 0 ? (
@@ -1734,6 +1760,7 @@ export function AccountView({
               ))}
             </div>
           ))}
+        </div>
       </section>
     </div>
   );
