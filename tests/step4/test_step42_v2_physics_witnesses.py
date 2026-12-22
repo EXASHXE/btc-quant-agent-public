@@ -365,6 +365,9 @@ def test_ftm_exact_defect_witness_jan1_jan4_jan6_0855_0900_120vol_1600_dead_and_
     assert not res_dead.replay_valid
     assert not res_dead.certification_valid
     assert len(res_dead.fills) == 1  # ONLY entry filled; dead 16:00 exit NEVER filled!
+    assert abs(res_dead.summary["funding_usdt"]) < 1e-8  # Forbidden $0.60781744 credit ABSENT even in invalid ledger!
+    assert len(res_dead.funding_events) == 0
+    assert res_dead.reconciliation["reconciled"]
     assert any("hard_last_active_ceiling_veto" in r for r in res_dead.rejections["reasons"].tolist())
 
     # Case D: Documented non-fill venue settlement closes trapped inventory lawfully!
@@ -606,9 +609,13 @@ def test_coincident_funding_trim_minus_020_before_fill_and_unreleased_credit_wit
     )
 
     seen_usable_cash: dict[int, float] = {}
+    seen_pending_debits: dict[int, float] = {}
+    seen_unreleased_credits: dict[int, float] = {}
 
     def _decide_fund(view: AsofMarketView, state: FilledAccountState, model: ModelRef | None):
         seen_usable_cash[view.decision_ms] = state.usable_cash_usdt
+        seen_pending_debits[view.decision_ms] = state.pending_funding_debits_usdt
+        seen_unreleased_credits[view.decision_ms] = state.unreleased_funding_credits_usdt
         if view.decision_ms == BASE_MS:
             return [TargetOrderIntent("f1", "gf", "ETHUSDT", 2.0, BASE_MS, BASE_MS, "enter")]
         if view.decision_ms == t_trim_slot - FIVE_MIN_MS:
@@ -642,10 +649,12 @@ def test_coincident_funding_trim_minus_020_before_fill_and_unreleased_credit_wit
     assert res.funding_events.iloc[1]["pre_fill_units"] == pytest.approx(1.0)
     assert res.funding_events.iloc[1]["cashflow_usdt"] == pytest.approx(0.20, abs=1e-12)
     assert res.summary["funding_usdt"] == pytest.approx(0.0, abs=1e-12)
-    # Unreleased positive funding credit (+0.20) MUST NOT leak into policy-visible usable cash!
-    assert seen_usable_cash[t_exit_slot + FIVE_MIN_MS] == pytest.approx(
-        res.summary["final_cash_usdt"] - 0.20, abs=1e-9
-    )
+    # Neither unreleased funding debit (-0.20) nor credit (+0.20) leaks into policy-visible balances!
+    # At t_exit_slot - 5m (after enter fee 0.20 + trim fee 0.10 = 0.30), policy cash is exactly 999.70!
+    assert seen_usable_cash[t_exit_slot - FIVE_MIN_MS] == pytest.approx(999.70, abs=1e-9)
+    assert seen_usable_cash[t_exit_slot + FIVE_MIN_MS] == pytest.approx(999.60, abs=1e-9)
+    assert all(v == 0.0 for v in seen_pending_debits.values())
+    assert all(v == 0.0 for v in seen_unreleased_credits.values())
     assert res.reconciliation["reconciled"]
 
 
@@ -1311,3 +1320,502 @@ def test_additional_witnesses_jan1_jan4_jan7_short_gap_missing_slot_no_reset_and
         assert res_j.reconciliation["reconciled"]
         # Pre-listing attempt at bar 1 was cleanly rejected!
         assert any("pre_listing" in r for r in res_j.rejections["reasons"].tolist())
+
+
+def test_r1_regressions_b_to_e_funding_completeness_symbol_binding_release_and_settlement() -> None:
+    # B: Full held-interval funding completeness across 110 short 5m chunks (9h10m > 8h cadence).
+    p_long = _make_5m_series(BASE_MS, 115, price=100.0, vol=10_000.0)
+    led_empty_complete = build_funding_ledger_v2(
+        pd.DataFrame(columns=["funding_time_ms", "available_ms", "funding_rate", "interval_hours", "mark_price"]),
+        p_long,
+        symbol="BTCUSDT",
+        coverage_spec=FundingCoverageSpec(
+            symbol="BTCUSDT",
+            coverage_start_ms=BASE_MS,
+            coverage_end_ms=BASE_MS + 115 * FIVE_MIN_MS,
+            coverage_status="EVIDENCED_COMPLETE",
+            expected_cadence_hours=8,
+        ),
+    )
+    res_b = simulate_v2_replay(
+        V2ReplayConfig("r1_b", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 115 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"BTCUSDT": p_long},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_long},
+        funding_by_symbol={"BTCUSDT": led_empty_complete},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("b0", "gb", "BTCUSDT", 2.0, BASE_MS, BASE_MS, "enter")]
+            if v.decision_ms == BASE_MS
+            else (
+                [TargetOrderIntent("b1", "gb", "BTCUSDT", 0.0, BASE_MS + 110 * FIVE_MIN_MS, BASE_MS + 110 * FIVE_MIN_MS, "exit")]
+                if v.decision_ms == BASE_MS + 110 * FIVE_MIN_MS
+                else []
+            )
+        ),
+        margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+        decision_timestamps_ms=[BASE_MS, BASE_MS + 110 * FIVE_MIN_MS],
+    )
+    assert not res_b.certification_valid
+    assert not res_b.replay_valid
+    assert "FUNDING_INTEGRITY_ERROR" in set(res_b.violations["code"])
+
+    # C: Wrong-symbol funding ledger bound to BTCUSDT MUST NOT settle or certify!
+    p_short = _make_5m_series(BASE_MS, 10, price=100.0, vol=10_000.0)
+    f_eth = pd.DataFrame(
+        {
+            "funding_time_ms": [BASE_MS + 2 * FIVE_MIN_MS],
+            "available_ms": [BASE_MS + 2 * FIVE_MIN_MS],
+            "funding_rate": [0.001],
+            "interval_hours": [8],
+            "mark_price": [float("nan")],
+        }
+    )
+    led_eth = build_funding_ledger_v2(
+        f_eth,
+        p_short,
+        symbol="ETHUSDT",
+        coverage_spec=FundingCoverageSpec("ETHUSDT", BASE_MS, BASE_MS + 10 * FIVE_MIN_MS, "EVIDENCED_COMPLETE"),
+    )
+    res_c = simulate_v2_replay(
+        V2ReplayConfig("r1_c", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 10 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"BTCUSDT": p_short},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_short},
+        funding_by_symbol={"BTCUSDT": led_eth},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("c0", "gc", "BTCUSDT", 2.0, BASE_MS, BASE_MS, "in")]
+            if v.decision_ms == BASE_MS
+            else (
+                [TargetOrderIntent("c1", "gc", "BTCUSDT", 0.0, BASE_MS + 3 * FIVE_MIN_MS, BASE_MS + 3 * FIVE_MIN_MS, "out")]
+                if v.decision_ms == BASE_MS + 3 * FIVE_MIN_MS
+                else []
+            )
+        ),
+        margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+        decision_timestamps_ms=[BASE_MS, BASE_MS + 3 * FIVE_MIN_MS],
+    )
+    assert not res_c.certification_valid
+    assert res_c.summary["funding_usdt"] == pytest.approx(0.0)
+    assert "FUNDING_SYMBOL_MISMATCH" in set(res_c.violations["code"])
+
+    # D: Unreleased funding prefix invariance (both verified-delayed debit and unverified credit)
+    # AND verified-delayed release resolving accurately when due!
+    def _run_d(verified: bool, rate: float) -> tuple[tuple[int, float, float, float, float], float, float]:
+        e_ms = BASE_MS + 2 * FIVE_MIN_MS + 1
+        rel_ms = e_ms + 3 * FIVE_MIN_MS
+        f_d = pd.DataFrame(
+            {
+                "funding_time_ms": [e_ms],
+                "available_ms": [rel_ms],
+                "funding_rate": [rate],
+                "interval_hours": [8],
+                "mark_price": [float("nan")],
+            }
+        )
+        led_d = build_funding_ledger_v2(
+            f_d,
+            p_short,
+            symbol="BTCUSDT",
+            coverage_spec=FundingCoverageSpec("BTCUSDT", BASE_MS, BASE_MS + 10 * FIVE_MIN_MS, "EVIDENCED_COMPLETE"),
+            feature_release_verified=verified,
+        )
+        seen_pre: list[tuple[int, float, float, float, float]] = []
+        seen_post: list[float] = []
+
+        def _dec(view: AsofMarketView, state: FilledAccountState, model: ModelRef | None):
+            if view.decision_ms == BASE_MS + 3 * FIVE_MIN_MS:
+                seen_pre.append(
+                    (
+                        len(view.funding_features["BTCUSDT"]),
+                        state.confirmed_cash_usdt,
+                        state.usable_cash_usdt,
+                        state.pending_funding_debits_usdt,
+                        state.unreleased_funding_credits_usdt,
+                    )
+                )
+            if view.decision_ms == BASE_MS + 6 * FIVE_MIN_MS:
+                seen_post.append(state.confirmed_cash_usdt)
+            if view.decision_ms == BASE_MS:
+                return [TargetOrderIntent("d0", "gd", "BTCUSDT", 2.0, BASE_MS, BASE_MS, "in")]
+            if view.decision_ms == BASE_MS + 3 * FIVE_MIN_MS:
+                return [TargetOrderIntent("d1", "gd", "BTCUSDT", 0.0, view.decision_ms, view.decision_ms, "out")]
+            return []
+
+        r_d = simulate_v2_replay(
+            V2ReplayConfig("r1_d", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 10 * FIVE_MIN_MS),
+            raw_5m_perp_by_symbol={"BTCUSDT": p_short},
+            raw_5m_mark_by_symbol={"BTCUSDT": p_short},
+            funding_by_symbol={"BTCUSDT": led_d},
+            decide=_dec,
+            margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+            decision_timestamps_ms=[BASE_MS + k * FIVE_MIN_MS for k in range(9)],
+        )
+        assert r_d.verdict == "PASS" and r_d.reconciliation["reconciled"]
+        return seen_pre[0], seen_post[0], float(r_d.summary["final_cash_usdt"])
+
+    pre_v1, post_v1, fin_v1 = _run_d(True, 0.001)
+    pre_v2, post_v2, fin_v2 = _run_d(True, 0.002)
+    assert pre_v1 == pre_v2 == (0, 499.8, 499.8, 0.0, 0.0)
+    # After release at T+5m+1ms, k=6 resolves the real debit into visible cash!
+    assert post_v1 == pytest.approx(499.4, abs=1e-9) and fin_v1 == pytest.approx(499.4, abs=1e-9)
+    assert post_v2 == pytest.approx(499.2, abs=1e-9) and fin_v2 == pytest.approx(499.2, abs=1e-9)
+
+    pre_u1, post_u1, fin_u1 = _run_d(False, -0.001)
+    pre_u2, post_u2, fin_u2 = _run_d(False, -0.002)
+    assert pre_u1 == pre_u2 == (0, 499.8, 499.8, 0.0, 0.0)
+    assert post_u1 == post_u2 == pytest.approx(499.6, abs=1e-9)  # Unverified stays withheld from policy
+    assert fin_u1 == pytest.approx(499.8, abs=1e-9) and fin_u2 == pytest.approx(500.0, abs=1e-9)
+
+    # E1: STOP_AT_LAST_ACTIVE stops funding at FTM ceiling (excludes ceiling+1ms) while STOP_AT_SETTLEMENT includes it.
+    t_ftm0 = FTM_CEIL_MS - 3 * FIVE_MIN_MS
+    p_ftm = _make_5m_series(t_ftm0, 9, price=100.0, vol=10_000.0)
+    f_ftm_post = pd.DataFrame(
+        {
+            "funding_time_ms": [FTM_CEIL_MS + 1],
+            "available_ms": [FTM_CEIL_MS + 1],
+            "funding_rate": [0.001],
+            "interval_hours": [8],
+            "mark_price": [float("nan")],
+        }
+    )
+    led_ftm_e = build_funding_ledger_v2(
+        f_ftm_post,
+        p_ftm,
+        symbol="FTMUSDT",
+        coverage_spec=FundingCoverageSpec("FTMUSDT", t_ftm0, t_ftm0 + 9 * FIVE_MIN_MS, "EVIDENCED_COMPLETE"),
+    )
+    spec_last_active = VenueSettlementSpec(
+        "FTMUSDT", FTM_CEIL_MS + FIVE_MIN_MS, 100.0, t_ftm0, "STOP_AT_LAST_ACTIVE",
+        provenance_id="syn_sla", source_hash="sha_sla",
+    )
+    r_sla = simulate_v2_replay(
+        V2ReplayConfig("r1_e1a", "E", "ECONOMIC", 500.0, t_ftm0, t_ftm0 + 9 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"FTMUSDT": p_ftm},
+        raw_5m_mark_by_symbol={"FTMUSDT": p_ftm},
+        funding_by_symbol={"FTMUSDT": led_ftm_e},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("e0", "ge", "FTMUSDT", -2.0, t_ftm0, t_ftm0, "short")]
+            if v.decision_ms == t_ftm0
+            else []
+        ),
+        venue_registry=VenueStatusRegistry(settlements=[spec_last_active]),
+        margin_schedules={"FTMUSDT": _std_margin("FTMUSDT")},
+        decision_timestamps_ms=[t_ftm0],
+    )
+    assert r_sla.verdict == "PASS" and len(r_sla.settlements) == 1
+    assert r_sla.summary["funding_usdt"] == pytest.approx(0.0, abs=1e-12)
+
+    spec_at_settle = VenueSettlementSpec(
+        "FTMUSDT", FTM_CEIL_MS + FIVE_MIN_MS, 100.0, t_ftm0, "STOP_AT_SETTLEMENT",
+        provenance_id="syn_sas", source_hash="sha_sas",
+    )
+    r_sas = simulate_v2_replay(
+        V2ReplayConfig("r1_e1b", "E", "ECONOMIC", 500.0, t_ftm0, t_ftm0 + 9 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"FTMUSDT": p_ftm},
+        raw_5m_mark_by_symbol={"FTMUSDT": p_ftm},
+        funding_by_symbol={"FTMUSDT": led_ftm_e},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("e1", "ge", "FTMUSDT", -2.0, t_ftm0, t_ftm0, "short")]
+            if v.decision_ms == t_ftm0
+            else []
+        ),
+        venue_registry=VenueStatusRegistry(settlements=[spec_at_settle]),
+        margin_schedules={"FTMUSDT": _std_margin("FTMUSDT")},
+        decision_timestamps_ms=[t_ftm0],
+    )
+    assert r_sas.verdict == "PASS" and len(r_sas.settlements) == 1
+    assert r_sas.summary["funding_usdt"] == pytest.approx(0.20, abs=1e-12)
+
+    # E2: Unpublished settlement price does NOT leak into policy-visible cash before published_ms,
+    # and resolves accurately AT/AFTER published_ms!
+    def _run_e2(px: float) -> tuple[float, float, float]:
+        spec_late = VenueSettlementSpec(
+            "BTCUSDT", BASE_MS + 2 * FIVE_MIN_MS, px, BASE_MS + 6 * FIVE_MIN_MS,
+            provenance_id="syn_late_settle", source_hash="sha_late_settle",
+        )
+        vis_k3: list[float] = []
+        vis_k6: list[float] = []
+
+        def _dec(view: AsofMarketView, state: FilledAccountState, model: ModelRef | None):
+            if view.decision_ms == BASE_MS + 3 * FIVE_MIN_MS:
+                vis_k3.append(state.confirmed_cash_usdt)
+            if view.decision_ms == BASE_MS + 6 * FIVE_MIN_MS:
+                vis_k6.append(state.confirmed_cash_usdt)
+            if view.decision_ms == BASE_MS:
+                return [TargetOrderIntent("es0", "ges", "BTCUSDT", 2.0, BASE_MS, BASE_MS, "in")]
+            return []
+
+        r_e2 = simulate_v2_replay(
+            V2ReplayConfig("r1_e2", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 10 * FIVE_MIN_MS),
+            raw_5m_perp_by_symbol={"BTCUSDT": p_short},
+            raw_5m_mark_by_symbol={"BTCUSDT": p_short},
+            funding_by_symbol={"BTCUSDT": _empty_evidenced_funding("BTCUSDT", BASE_MS, BASE_MS + 10 * FIVE_MIN_MS, p_short)},
+            decide=_dec,
+            venue_registry=VenueStatusRegistry(settlements=[spec_late]),
+            margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+            decision_timestamps_ms=[BASE_MS + k * FIVE_MIN_MS for k in range(9)],
+        )
+        assert r_e2.verdict == "PASS" and r_e2.reconciliation["reconciled"]
+        return vis_k3[0], vis_k6[0], float(r_e2.summary["final_cash_usdt"])
+
+    k3_100, k6_100, fin_100 = _run_e2(100.0)
+    k3_110, k6_110, fin_110 = _run_e2(110.0)
+    assert k3_100 == k3_110 == pytest.approx(499.8, abs=1e-9)
+    assert k6_100 == pytest.approx(499.8, abs=1e-9) and fin_100 == pytest.approx(499.8, abs=1e-9)
+    assert k6_110 == pytest.approx(519.8, abs=1e-9) and fin_110 == pytest.approx(519.8, abs=1e-9)
+
+
+def test_r1_regressions_f_to_k_pit_cap_margin_clock_bridge_and_supersession() -> None:
+    p_base = _make_5m_series(BASE_MS, 10, price=100.0, vol=10_000.0)
+    led_base = _empty_evidenced_funding("BTCUSDT", BASE_MS, BASE_MS + 10 * FIVE_MIN_MS, p_base)
+
+    # F1: PIT halt at decision OR release cannot be cured by active fill slot.
+    pit_dec_halt = pd.DataFrame(
+        {"available_ms": [BASE_MS, BASE_MS + FIVE_MIN_MS], "venue_tradable": [False, True], "venue_reason": ["halted", "active"]}
+    )
+    r_f_dec = simulate_v2_replay(
+        V2ReplayConfig("r1_f1", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 10 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"BTCUSDT": p_base},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_base},
+        funding_by_symbol={"BTCUSDT": led_base},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("f0", "gf", "BTCUSDT", 2.0, BASE_MS, BASE_MS, "in")]
+            if v.decision_ms == BASE_MS
+            else []
+        ),
+        pit_status_by_symbol={"BTCUSDT": pit_dec_halt},
+        margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+        decision_timestamps_ms=[BASE_MS],
+    )
+    assert r_f_dec.fills.empty
+
+    pit_rel_halt = pd.DataFrame(
+        {
+            "available_ms": [BASE_MS, BASE_MS + FIVE_MIN_MS, BASE_MS + 2 * FIVE_MIN_MS],
+            "venue_tradable": [True, False, True],
+            "venue_reason": ["active", "halted", "active"],
+        }
+    )
+    r_f_rel = simulate_v2_replay(
+        V2ReplayConfig("r1_f2", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 10 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"BTCUSDT": p_base},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_base},
+        funding_by_symbol={"BTCUSDT": led_base},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("f1", "gf", "BTCUSDT", 2.0, BASE_MS, BASE_MS + FIVE_MIN_MS, "delayed")]
+            if v.decision_ms == BASE_MS
+            else []
+        ),
+        pit_status_by_symbol={"BTCUSDT": pit_rel_halt},
+        margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+        decision_timestamps_ms=[BASE_MS],
+    )
+    assert r_f_rel.fills.empty
+
+    # F2: Hard 1% participation ceiling cannot be bypassed by raising config max_account_slot_participation to 2%.
+    p_thin = _make_5m_series(BASE_MS, 10, price=100.0, vol=10_000.0, overrides={1: {"volume": 100.0}})
+    r_f_cap = simulate_v2_replay(
+        V2ReplayConfig("r1_f3", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 10 * FIVE_MIN_MS, max_account_slot_participation=0.02),
+        raw_5m_perp_by_symbol={"BTCUSDT": p_thin},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_thin},
+        funding_by_symbol={"BTCUSDT": led_base},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("fc", "gfc", "BTCUSDT", 2.0, BASE_MS, BASE_MS, "2pct_try")]
+            if v.decision_ms == BASE_MS
+            else []
+        ),
+        margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+        decision_timestamps_ms=[BASE_MS],
+    )
+    assert r_f_cap.fills.empty and not r_f_cap.certification_valid
+    assert "INVALID_PARTICIPATION_CEILING" in set(r_f_cap.violations["code"])
+
+    # G1: Gap fill at 200 (ref 100) requiring 600 IM on 500 capital is rejected BEFORE fill!
+    p_gap = _make_5m_series(
+        BASE_MS, 8, price=100.0, vol=10_000.0,
+        overrides={k: {"open": 200.0, "high": 200.0, "low": 200.0, "close": 200.0} for k in (1, 2, 3, 4)},
+    )
+    r_g_gap = simulate_v2_replay(
+        V2ReplayConfig("r1_g1", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 8 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"BTCUSDT": p_gap},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_gap},
+        funding_by_symbol={"BTCUSDT": _empty_evidenced_funding("BTCUSDT", BASE_MS, BASE_MS + 8 * FIVE_MIN_MS, p_gap)},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("g0", "gg", "BTCUSDT", 6.0, BASE_MS, BASE_MS, "gap_entry", reference_price=100.0)]
+            if v.decision_ms == BASE_MS
+            else []
+        ),
+        margin_schedules={"BTCUSDT": _std_margin("BTCUSDT", im=0.50, mm=0.02)},
+        decision_timestamps_ms=[BASE_MS],
+    )
+    assert r_g_gap.fills.empty and not r_g_gap.certification_valid
+    assert "INSUFFICIENT_ENTRY_MARGIN" in set(r_g_gap.violations["code"])
+
+    # G2 & G3: Expired margin schedule and wrong-symbol margin schedule cannot certify!
+    sched_exp = SymbolMarginSchedule(
+        "BTCUSDT", (MarginTierSpec(1_000_000.0, 0.10, 0.02),),
+        "DOCUMENTED_DOMINATING_BOUND", "exp", "sha_exp",
+        effective_start_ms=BASE_MS - 2 * FIVE_MIN_MS, effective_end_ms=BASE_MS,
+    )
+    r_g_exp = simulate_v2_replay(
+        V2ReplayConfig("r1_g2", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 8 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"BTCUSDT": p_base.iloc[:8]},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_base.iloc[:8]},
+        funding_by_symbol={"BTCUSDT": led_base},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("ge0", "gge", "BTCUSDT", 2.0, BASE_MS, BASE_MS, "in")]
+            if v.decision_ms == BASE_MS
+            else (
+                [TargetOrderIntent("ge1", "gge", "BTCUSDT", 0.0, BASE_MS + 3 * FIVE_MIN_MS, BASE_MS + 3 * FIVE_MIN_MS, "out")]
+                if v.decision_ms == BASE_MS + 3 * FIVE_MIN_MS
+                else []
+            )
+        ),
+        margin_schedules={"BTCUSDT": sched_exp},
+        decision_timestamps_ms=[BASE_MS, BASE_MS + 3 * FIVE_MIN_MS],
+    )
+    assert not r_g_exp.certification_valid
+    assert "EXPIRED_MARGIN_SCHEDULE" in set(r_g_exp.violations["code"])
+
+    r_g_sym = simulate_v2_replay(
+        V2ReplayConfig("r1_g3", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 8 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"BTCUSDT": p_base.iloc[:8]},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_base.iloc[:8]},
+        funding_by_symbol={"BTCUSDT": led_base},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("gs0", "ggs", "BTCUSDT", 2.0, BASE_MS, BASE_MS, "in")]
+            if v.decision_ms == BASE_MS
+            else (
+                [TargetOrderIntent("gs1", "ggs", "BTCUSDT", 0.0, BASE_MS + 3 * FIVE_MIN_MS, BASE_MS + 3 * FIVE_MIN_MS, "out")]
+                if v.decision_ms == BASE_MS + 3 * FIVE_MIN_MS
+                else []
+            )
+        ),
+        margin_schedules={"BTCUSDT": _std_margin("ETHUSDT")},
+        decision_timestamps_ms=[BASE_MS, BASE_MS + 3 * FIVE_MIN_MS],
+    )
+    assert not r_g_sym.certification_valid
+    assert "MARGIN_SCHEDULE_SYMBOL_MISMATCH" in set(r_g_sym.violations["code"])
+
+    # H1: Malformed raw bar claiming availability before close_ms is rejected AND excluded from view!
+    p_pre = _make_5m_series(BASE_MS - 2 * FIVE_MIN_MS, 10, price=100.0, vol=10_000.0)
+    p_bad_clk = p_pre.copy()
+    p_bad_clk.loc[3, "available_ms"] = BASE_MS  # open=BASE_MS+5m, close=BASE_MS+10m, claims avail=BASE_MS!
+    p_bad_clk.loc[3, ["close", "high"]] = 123.0
+    seen_ref: list[float | None] = []
+    r_h1 = simulate_v2_replay(
+        V2ReplayConfig("r1_h1", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 8 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"BTCUSDT": p_bad_clk},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_pre},
+        funding_by_symbol={"BTCUSDT": led_base},
+        decide=lambda v, s, m: (seen_ref.append(v.reference_prices.get("BTCUSDT")), [])[1],
+        margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+        decision_timestamps_ms=[BASE_MS],
+    )
+    assert seen_ref == [100.0]
+    assert not r_h1.certification_valid
+    assert "RAW_BAR_CLOCK_INCONSISTENCY" in set(r_h1.violations["code"])
+
+    # H2: Mid-bar authorized_start_ms (BASE_MS + 1) invokes ZERO pre-start callbacks!
+    seen_dec_ms: list[int] = []
+    r_h2 = simulate_v2_replay(
+        V2ReplayConfig("r1_h2", "E", "ECONOMIC", 500.0, BASE_MS + 1, BASE_MS + 9 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"BTCUSDT": p_base},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_base},
+        funding_by_symbol={"BTCUSDT": led_base},
+        decide=lambda v, s, m: (seen_dec_ms.append(v.decision_ms), [])[1],
+        margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+        decision_timestamps_ms=[BASE_MS + k * FIVE_MIN_MS for k in range(9)],
+    )
+    assert r_h2.verdict == "PASS"
+    assert seen_dec_ms and min(seen_dec_ms) >= BASE_MS + 1
+
+    # I: State-independent fixed add targets 1.6 -> 2.2 -> 0 (grid step 1) MUST have ZERO state feedback!
+    p_i = _make_5m_series(BASE_MS, 9, price=100.0, vol=10_000.0, overrides={7: {"open": 110.0, "high": 110.0, "low": 110.0, "close": 110.0}})
+    rule_i = MarketFilterRule(
+        "BTCUSDT", Decimal("1"), Decimal("0.01"), Decimal("1"), Decimal("100"), Decimal("10"),
+        BASE_MS - 2 * FIVE_MIN_MS, BASE_MS + 9 * FIVE_MIN_MS, BASE_MS - 2 * FIVE_MIN_MS, "oracle", "sha_i",
+    )
+    acts_i = {BASE_MS: 1.6, BASE_MS + 2 * FIVE_MIN_MS: 2.2, BASE_MS + 6 * FIVE_MIN_MS: 0.0}
+    b_i = run_attribution_bridge_replay(
+        run_id="r1_i",
+        initial_capital_usdt=500.0,
+        authorized_start_ms=BASE_MS,
+        authorized_end_ms=BASE_MS + 9 * FIVE_MIN_MS,
+        raw_5m_perp_by_symbol={"BTCUSDT": p_i},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_i},
+        funding_by_symbol={"BTCUSDT": _empty_evidenced_funding("BTCUSDT", BASE_MS, BASE_MS + 9 * FIVE_MIN_MS, p_i)},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent(f"i_{v.decision_ms}", "gi", "BTCUSDT", acts_i[v.decision_ms], v.decision_ms, v.decision_ms, "fixed")]
+            if v.decision_ms in acts_i
+            else []
+        ),
+        rule_schedule=MarketRuleSchedule([rule_i]),
+        margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+        decision_timestamps_ms=list(acts_i),
+    )
+    assert b_i.attribution_status == "RESOLVED"
+    assert b_i.arm_G.fills["delta_units"].tolist() == [1.0, 1.0, -2.0]
+    assert b_i.arm_X.fills["delta_units"].tolist() == [1.0, 1.0, -2.0]
+    assert abs(b_i.state_feedback_usdt) < 1e-8
+
+    # I2: Fractional reduction (50% trim) preserves cohort identity across E/G/O/X!
+    b_i2 = run_attribution_bridge_replay(
+        run_id="r1_i2",
+        initial_capital_usdt=500.0,
+        authorized_start_ms=BASE_MS,
+        authorized_end_ms=BASE_MS + 9 * FIVE_MIN_MS,
+        raw_5m_perp_by_symbol={"BTCUSDT": p_i},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_i},
+        funding_by_symbol={"BTCUSDT": _empty_evidenced_funding("BTCUSDT", BASE_MS, BASE_MS + 9 * FIVE_MIN_MS, p_i)},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("t0", "gt", "BTCUSDT", 2.4, BASE_MS, BASE_MS, "open")]
+            if v.decision_ms == BASE_MS
+            else (
+                [
+                    TargetOrderIntent(
+                        "t1", "gt", "BTCUSDT", 1.2, v.decision_ms, v.decision_ms, "half_trim", reduction_fraction=0.5
+                    )
+                ]
+                if v.decision_ms == BASE_MS + 2 * FIVE_MIN_MS
+                else (
+                    [TargetOrderIntent("t2", "gt", "BTCUSDT", 0.0, v.decision_ms, v.decision_ms, "close")]
+                    if v.decision_ms == BASE_MS + 6 * FIVE_MIN_MS
+                    else []
+                )
+            )
+        ),
+        rule_schedule=MarketRuleSchedule([rule_i]),
+        margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+        decision_timestamps_ms=[BASE_MS, BASE_MS + 2 * FIVE_MIN_MS, BASE_MS + 6 * FIVE_MIN_MS],
+    )
+    assert b_i2.attribution_status == "RESOLVED"
+    assert b_i2.arm_G.fills["delta_units"].tolist() == [2.0, -1.0, -1.0]
+    assert b_i2.arm_X.fills["delta_units"].tolist() == [2.0, -1.0, -1.0]
+    assert abs(b_i2.state_feedback_usdt) < 1e-8
+    assert b_i2.arm_G.fills["cohort_id"].nunique() == 1
+
+    # K: Cross-slot explicit supersession cancels pending delayed order immediately (zero ghost fills!).
+    def _dec_k(v: AsofMarketView, s: FilledAccountState, m: ModelRef | None):
+        if v.decision_ms == BASE_MS:
+            return [TargetOrderIntent("old", "gk", "BTCUSDT", 2.0, BASE_MS, BASE_MS + 3 * FIVE_MIN_MS, "delayed")]
+        if v.decision_ms == BASE_MS + FIVE_MIN_MS:
+            return [
+                TargetOrderIntent(
+                    "cancel", "gk", "BTCUSDT", 0.0, v.decision_ms, v.decision_ms, "cancel", supersedes_intent_id="old"
+                )
+            ]
+        return []
+
+    r_k = simulate_v2_replay(
+        V2ReplayConfig("r1_k", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 9 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"BTCUSDT": p_base.iloc[:9]},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_base.iloc[:9]},
+        funding_by_symbol={"BTCUSDT": led_base},
+        decide=_dec_k,
+        margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+        decision_timestamps_ms=[BASE_MS, BASE_MS + FIVE_MIN_MS],
+    )
+    assert r_k.verdict == "PASS" and r_k.fills.empty
+    sup = r_k.attempts.loc[r_k.attempts["status"] == "superseded"]
+    assert len(sup) == 1
+    assert sup.iloc[0]["intent_id"] == "old"
+    assert sup.iloc[0]["superseded_by_intent_id"] == "cancel"

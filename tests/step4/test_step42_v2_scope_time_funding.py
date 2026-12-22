@@ -26,7 +26,6 @@ from quant_research.step4 import (
     DEV_CUTOFF_MS,
     DISCOVERY_END_MS,
     DISCOVERY_START_MS,
-    WARMUP_START_MS,
     AuthorizedCacheGate,
     CacheAuthorizationError,
     ConsumedDevScope,
@@ -91,6 +90,7 @@ def _install_target_io_spies(
     orig_os_lstat = os.lstat
     orig_os_listdir = os.listdir
     orig_os_scandir = os.scandir
+    orig_os_realpath = os.path.realpath
     orig_open = builtins.open
     orig_mmap = mmap.mmap
     orig_pq_read = pq.read_table
@@ -125,6 +125,7 @@ def _install_target_io_spies(
     monkeypatch.setattr(os, "lstat", _wrap_func("os.lstat", orig_os_lstat))
     monkeypatch.setattr(os, "listdir", _wrap_func("os.listdir", orig_os_listdir))
     monkeypatch.setattr(os, "scandir", _wrap_func("os.scandir", orig_os_scandir))
+    monkeypatch.setattr(os.path, "realpath", _wrap_func("os.path.realpath", orig_os_realpath))
     monkeypatch.setattr(builtins, "open", _wrap_func("builtins.open", orig_open))
     monkeypatch.setattr(mmap, "mmap", _wrap_func("mmap.mmap", orig_mmap))
     monkeypatch.setattr(pq, "read_table", _wrap_func("pq.read_table", orig_pq_read))
@@ -315,12 +316,33 @@ def test_zero_io_denial_forbidden_mixed_escape_hype_tier_and_cache_bypass(
     assert gate.read_json(good_cache, scope=scope_disc, expected_key=valid_key, clocks=("5m", "1h")) == {"rows": 1}
 
 
-def test_wall_equality_rejected_across_loader_resampler_pit_and_funding(tmp_path: Path) -> None:
+def test_wall_equality_rejected_across_loader_resampler_pit_and_funding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    import json
+
     # Pre-wall 2026-04-30 23:50 (available 23:55 < W) and 23:55 (available W = 1777593600000).
     t_2350 = DEV_CUTOFF_MS - 2 * FIVE_MIN_MS
     t_2355 = DEV_CUTOFF_MS - FIVE_MIN_MS
-    p_apr = _write_pq(
-        tmp_path / "norm/market_type=perp/symbol=BTCUSDT/dataset=klines/frame=5m/period=2026-04/part-000.parquet",
+
+    # 1. Clean strictly pre-wall partition (all source and availability strictly < W) is authorized.
+    p_clean = _write_pq(
+        tmp_path / "norm/market_type=perp/symbol=BTCUSDT/dataset=klines/frame=5m/period=2026-04/clean_prewall.parquet",
+        {
+            "open_ms": [t_2350],
+            "close_ms": [t_2355],
+            "available_ms": [t_2355],
+            "open": [100.0],
+            "high": [102.0],
+            "low": [99.0],
+            "close": [101.0],
+            "volume": [50.0],
+        },
+    )
+    # 2. Mixed-availability partition: max_ts_ms < W, max_available_ms == W.
+    p_mixed_disk = _write_pq(
+        tmp_path / "norm/market_type=perp/symbol=BTCUSDT/dataset=klines/frame=5m/period=2026-04/mixed_on_disk.parquet",
         {
             "open_ms": [t_2350, t_2355],
             "close_ms": [t_2355, DEV_CUTOFF_MS],
@@ -332,11 +354,58 @@ def test_wall_equality_rejected_across_loader_resampler_pit_and_funding(tmp_path
             "volume": [50.0, 60.0],
         },
     )
-    mf_path = tmp_path / "mf_apr.json"
+    # build_dev_file_manifest MUST fail closed on mixed-availability partition regardless of optional flags!
+    mixed_spec = {
+        "path": p_mixed_disk,
+        "root_id": "normalized",
+        "dataset": "klines",
+        "symbol": "BTCUSDT",
+        "period": "2026-04",
+        "market_type": "perp",
+        "frame": "5m",
+    }
+    with pytest.raises(HoldoutBoundaryError):
+        build_dev_file_manifest([mixed_spec], strict=True, strict_available_lt_wall=False)
+    mf_mixed_built = build_dev_file_manifest([mixed_spec], strict=False, strict_available_lt_wall=False)
+    assert mf_mixed_built["rejected_count"] == 1
+    assert mf_mixed_built["authorized_count"] == 0
+
+    # Synthetic manifest marking a fictitious mixed-availability partition as "authorized":
+    # ALL entrypoints MUST deny it pre-open with ZERO target I/O (incl. os.path.realpath),
+    # regardless of strict_partition_avail_lt_wall=True OR False!
+    fictitious_mixed = tmp_path / "fictitious_mixed_wall_target.parquet"
+    mf_fict = tmp_path / "mf_fict_mixed.json"
+    mf_fict.write_text(
+        json.dumps(
+            {
+                "files": {
+                    str(fictitious_mixed): {
+                        "root_id": "normalized",
+                        "dataset": "klines",
+                        "symbol": "BTCUSDT",
+                        "period": "2026-04",
+                        "market_type": "perp",
+                        "frame": "5m",
+                        "ts_col": "open_ms",
+                        "has_avail": True,
+                        "min_ts_ms": t_2350,
+                        "max_ts_ms": t_2355,
+                        "min_available_ms": t_2355,
+                        "max_available_ms": DEV_CUTOFF_MS,
+                        "size_bytes": 128,
+                        "status": "authorized",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    mf_clean = tmp_path / "mf_clean.json"
     build_dev_file_manifest(
         [
             {
-                "path": p_apr,
+                "path": p_clean,
                 "root_id": "normalized",
                 "dataset": "klines",
                 "symbol": "BTCUSDT",
@@ -345,34 +414,168 @@ def test_wall_equality_rejected_across_loader_resampler_pit_and_funding(tmp_path
                 "frame": "5m",
             }
         ],
-        output_path=mf_path,
+        output_path=mf_clean,
     )
 
-    # decision_ms == W MUST raise HoldoutBoundaryError pre-open.
+    cache_root = tmp_path / "wall_cache"
+    cache_root.mkdir()
+    gate = AuthorizedCacheGate(
+        cache_root,
+        manifest_sha256="a" * 64,
+        schema_digest=canonical_schema_registry_digest(),
+        rules_digest="b" * 64,
+        code_digest="c" * 64,
+    )
+    permissive_scope = ConsumedDevScope.default_full_consumed_dev(
+        symbols=("BTCUSDT",), strict_partition_avail_lt_wall=False
+    )
+    default_scope = ConsumedDevScope.default_full_consumed_dev(symbols=("BTCUSDT",))
+    assert default_scope.strict_partition_avail_lt_wall is True
+
+    perm_key = compute_panel_cache_key(
+        permissive_scope,
+        manifest_sha256="a" * 64,
+        schema_digest=canonical_schema_registry_digest(),
+        rules_digest="b" * 64,
+        code_digest="c" * 64,
+        clocks=("5m",),
+    )
+    strict_key = compute_panel_cache_key(
+        default_scope,
+        manifest_sha256="a" * 64,
+        schema_digest=canonical_schema_registry_digest(),
+        rules_digest="b" * 64,
+        code_digest="c" * 64,
+        clocks=("5m",),
+    )
+    wall_cache_target = cache_root / f"mixed_cache_spy_{strict_key}.json"
+    perm_cache_target = cache_root / f"perm_cache_spy_{perm_key}.json"
+
+    hits = _install_target_io_spies(
+        monkeypatch,
+        ("fictitious_mixed_wall_target.parquet", "mixed_cache_spy_", "perm_cache_spy_"),
+    )
+
+    # Every loader entrypoint denies mixed-availability partition pre-open regardless of flag!
+    for sc in (default_scope, permissive_scope):
+        with pytest.raises(HoldoutBoundaryError):
+            authorize_scoped_dev_file(fictitious_mixed, scope=sc, manifest_path=mf_fict)
+        with pytest.raises(HoldoutBoundaryError):
+            list_scoped_dev_partitions(sc, "BTCUSDT", "klines", manifest_path=mf_fict)
+        with pytest.raises(HoldoutBoundaryError):
+            load_scoped_dev_dataset(sc, "BTCUSDT", "klines", manifest_path=mf_fict, verify_schema=False)
+    for flag in (True, False):
+        with pytest.raises(HoldoutBoundaryError):
+            load_dev_parquet(
+                fictitious_mixed,
+                tier="internal_audit",
+                allow_frozen_internal_audit=True,
+                manifest_path=mf_fict,
+                strict_partition_avail_lt_wall=flag,
+            )
+        with pytest.raises(HoldoutBoundaryError):
+            load_dev_dataset(
+                "BTCUSDT",
+                "klines",
+                tier="internal_audit",
+                allow_frozen_internal_audit=True,
+                manifest_path=mf_fict,
+                strict_partition_avail_lt_wall=flag,
+            )
+
+    # Cache gate denies permissive scope, non-strict policy, and wall-touching metadata pre-open!
+    with pytest.raises(CacheAuthorizationError):
+        gate.read_json(perm_cache_target, scope=permissive_scope, expected_key=perm_key, clocks=("5m",))
+    with pytest.raises(CacheAuthorizationError):
+        gate.read_json(
+            wall_cache_target,
+            scope=default_scope,
+            expected_key=strict_key,
+            clocks=("5m",),
+            availability_policy="permissive_read_then_filter",
+        )
+    with pytest.raises(HoldoutBoundaryError):
+        gate.read_json(
+            wall_cache_target,
+            scope=default_scope,
+            expected_key=strict_key,
+            clocks=("5m",),
+            extra={"max_available_ms": DEV_CUTOFF_MS},
+        )
+    assert hits == [], f"Forbidden target I/O detected on mixed-wall/cache targets: {hits}"
+
+    # decision_ms == W MUST raise HoldoutBoundaryError pre-open even on clean pre-wall partition.
     with pytest.raises(HoldoutBoundaryError):
         load_dev_parquet(
-            p_apr,
+            p_clean,
             tier="internal_audit",
             allow_frozen_internal_audit=True,
             decision_ms=DEV_CUTOFF_MS,
-            manifest_path=mf_path,
+            manifest_path=mf_clean,
         )
 
-    # Admitted rows strictly exclude available_ms == W (only 23:50 bar returned).
-    scope_full = ConsumedDevScope.default_full_consumed_dev(symbols=("BTCUSDT",))
+    # Clean strictly pre-wall partition loads cleanly and verifies < W.
     df_loaded = load_scoped_dev_dataset(
-        scope_full, "BTCUSDT", "klines", manifest_path=mf_path, verify_schema=False
+        default_scope, "BTCUSDT", "klines", manifest_path=mf_clean, verify_schema=False
     )
     assert df_loaded["open_ms"].tolist() == [t_2350]
     assert df_loaded["available_ms"].tolist() == [t_2355]
     assert int(df_loaded["available_ms"].max()) < DEV_CUTOFF_MS
 
-    # Strict partition mode rejects the partition itself pre-open when max_available_ms == W.
-    scope_strict = ConsumedDevScope.default_full_consumed_dev(
-        symbols=("BTCUSDT",), strict_partition_avail_lt_wall=True
+    # Conflicting duplicate raw funding rows MUST NOT be silently dropped before integrity checks (Finding C).
+    t_dup = BASE_MS + 2 * FIVE_MIN_MS
+    p_dup_fund = _write_pq(
+        tmp_path / "norm/dup_funding.parquet",
+        {
+            "funding_time_ms": [t_dup, t_dup],
+            "available_ms": [t_dup, t_dup],
+            "interval_hours": [8, 8],
+            "funding_rate": [0.001, -0.001],
+            "mark_price": [None, None],
+        },
     )
-    with pytest.raises(HoldoutBoundaryError):
-        list_scoped_dev_partitions(scope_strict, "BTCUSDT", "klines", manifest_path=mf_path)
+    mf_dup = tmp_path / "mf_dup_fund.json"
+    mf_dup.write_text(
+        json.dumps(
+            {
+                "files": {
+                    str(p_dup_fund): {
+                        "status": "authorized",
+                        "symbol": "BTCUSDT",
+                        "dataset": "funding",
+                        "market_type": "perp",
+                        "frame": "settlement",
+                        "period": "2024-01",
+                        "root_id": "normalized",
+                        "has_avail": True,
+                        "min_ts_ms": t_dup,
+                        "max_ts_ms": t_dup,
+                        "min_available_ms": t_dup,
+                        "max_available_ms": t_dup,
+                        "size_bytes": p_dup_fund.stat().st_size,
+                        "sha256": hashlib.sha256(p_dup_fund.read_bytes()).hexdigest(),
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    scope_dup = ConsumedDevScope(BASE_MS, BASE_MS + 9 * FIVE_MIN_MS, ("discovery",), ("BTCUSDT",))
+    df_dup = load_scoped_dev_dataset(
+        scope_dup, "BTCUSDT", "funding", frame="settlement", manifest_path=mf_dup, verify_schema=False
+    )
+    assert len(df_dup) == 2
+    assert sorted(df_dup["funding_rate"].tolist()) == [-0.001, 0.001]
+    led_dup = build_funding_ledger_v2(
+        df_dup,
+        _make_5m_klines(BASE_MS, 9),
+        symbol="BTCUSDT",
+        coverage_spec=FundingCoverageSpec("BTCUSDT", BASE_MS, BASE_MS + 9 * FIVE_MIN_MS, "EVIDENCED_COMPLETE"),
+    )
+    ok_dup, dup_reasons = led_dup.validate_exposure_interval(BASE_MS, t_dup)
+    assert not ok_dup
+    assert led_dup.audit.conflicting_duplicate_times == (t_dup,)
+    assert any("conflicting_duplicate_funding_event" in r for r in dup_reasons)
 
     # Passing a row with available_ms == W directly into resampler, PIT v2, or funding raises!
     raw_at_wall = pd.DataFrame(
@@ -632,25 +835,29 @@ def test_funding_ledger_v2_sol_cadence_jitter_gaps_duplicates_stale_marks_and_fe
         build_funding_ledger_v2(bad_alias, m_df, symbol="SOLUSDT", coverage_spec=cov)
 
 
-def test_real_canonical_schema_bindings_and_april_wall_exclusion() -> None:
+def test_real_canonical_schema_bindings_sol_nov2022_only() -> None:
+    """Verify real canonical bindings and strictly pre-wall SOL Nov 2022 (ZERO mixed-wall/April reads)."""
     if not CANONICAL_NORMALIZED_ROOT.is_dir() or not DEFAULT_MANIFEST_PATH.is_file():
         pytest.skip("Canonical DEV dataset or manifest not mounted in this environment")
     bindings = resolve_canonical_bindings()
     assert bindings["manifest_excluded_hype_files"] > 0
     assert bindings["dev_cutoff_ms"] == DEV_CUTOFF_MS
 
-    # Verify real SOL Nov 2022 2h/4h/8h cadence + mark_klines ASOF_MARK_PROXY binding.
+    # Strictly pre-wall November 2022 window for SOLUSDT only (never touches 2026-04 or sealed partitions).
+    nov_start = int(dt.datetime(2022, 11, 1, 0, 0, tzinfo=dt.UTC).timestamp() * 1000)
+    nov_end = int(dt.datetime(2022, 12, 1, 0, 0, tzinfo=dt.UTC).timestamp() * 1000)
     sol_start = int(dt.datetime(2022, 11, 8, 0, 0, tzinfo=dt.UTC).timestamp() * 1000)
     sol_end = int(dt.datetime(2022, 11, 13, 0, 0, tzinfo=dt.UTC).timestamp() * 1000)
-    scope_disc = ConsumedDevScope(
-        start_ms=WARMUP_START_MS,
-        end_ms=DISCOVERY_END_MS,
-        tiers=("warmup", "discovery"),
+    scope_sol = ConsumedDevScope(
+        start_ms=nov_start,
+        end_ms=nov_end,
+        tiers=("discovery",),
         symbols=("SOLUSDT",),
+        strict_partition_avail_lt_wall=True,
     )
-    f_sol = load_scoped_dev_dataset(scope_disc, "SOLUSDT", "funding", frame="settlement")
+    f_sol = load_scoped_dev_dataset(scope_sol, "SOLUSDT", "funding", frame="settlement")
     f_sol = f_sol.loc[(f_sol["funding_time_ms"] >= sol_start) & (f_sol["funding_time_ms"] < sol_end)]
-    m_sol = load_scoped_dev_dataset(scope_disc, "SOLUSDT", "mark_klines", frame="5m")
+    m_sol = load_scoped_dev_dataset(scope_sol, "SOLUSDT", "mark_klines", frame="5m")
     m_sol = m_sol.loc[(m_sol["open_ms"] >= sol_start - HOUR_MS) & (m_sol["open_ms"] < sol_end)]
     verify_dataframe_schema(f_sol, CANONICAL_SCHEMA_BINDINGS["perp_funding_settlement"])
     verify_dataframe_schema(m_sol, CANONICAL_SCHEMA_BINDINGS["perp_mark_klines_5m"])
@@ -668,15 +875,4 @@ def test_real_canonical_schema_bindings_and_april_wall_exclusion() -> None:
     assert set(led.audit.observed_cadence_hours) == {2, 4, 8}
     assert led.audit.cadence_gap_intervals == ()
     assert led.audit.stale_or_missing_mark_times == ()
-
-    # Verify April 2026 strictly excludes 23:55 bar with available_ms == W!
-    scope_apr = ConsumedDevScope(
-        start_ms=int(dt.datetime(2026, 4, 30, 0, 0, tzinfo=dt.UTC).timestamp() * 1000),
-        end_ms=DEV_CUTOFF_MS,
-        tiers=("internal_audit",),
-        symbols=("BTCUSDT",),
-    )
-    btc_apr = load_scoped_dev_dataset(scope_apr, "BTCUSDT", "klines", frame="5m")
-    assert not btc_apr.empty
-    assert int(btc_apr["available_ms"].max()) == DEV_CUTOFF_MS - FIVE_MIN_MS
-    assert int(btc_apr["open_ms"].max()) == DEV_CUTOFF_MS - 2 * FIVE_MIN_MS
+    assert led.visible_funding_features(sol_end).empty

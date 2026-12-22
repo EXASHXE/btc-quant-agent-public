@@ -188,7 +188,7 @@ class ConsumedDevScope:
     end_ms: int
     tiers: tuple[ScopeTier, ...]
     symbols: tuple[str, ...] = _DEV_24_SYMBOLS
-    strict_partition_avail_lt_wall: bool = False
+    strict_partition_avail_lt_wall: bool = True
     purpose: str = "offline_engineering"
 
     def __post_init__(self) -> None:
@@ -232,7 +232,7 @@ class ConsumedDevScope:
         cls,
         *,
         symbols: Sequence[str] = _DEV_24_SYMBOLS,
-        strict_partition_avail_lt_wall: bool = False,
+        strict_partition_avail_lt_wall: bool = True,
         purpose: str = "offline_engineering",
     ) -> ConsumedDevScope:
         """Full Owner-authorized consumed-DEV [2021-12-01, 2026-05-01) UTC across all 4 tiers."""
@@ -656,7 +656,7 @@ def _avail_offset_ms(dataset: str | None, frame: str) -> int:
 
 
 def _classify_tier(min_ts_ms: int, max_ts_ms: int, max_available_ms: int) -> str:
-    if max_ts_ms >= DEV_CUTOFF_MS or max_available_ms > DEV_CUTOFF_MS:
+    if max_ts_ms >= DEV_CUTOFF_MS or max_available_ms >= DEV_CUTOFF_MS:
         return "blocked_holdout"
     if max_ts_ms < DISCOVERY_END_MS and max_available_ms <= DISCOVERY_END_MS:
         return "discovery"
@@ -669,7 +669,7 @@ def _classify_tier(min_ts_ms: int, max_ts_ms: int, max_available_ms: int) -> str
     if (
         min_ts_ms >= SELECTION_END_MS
         and max_ts_ms < DEV_CUTOFF_MS
-        and max_available_ms <= DEV_CUTOFF_MS
+        and max_available_ms < DEV_CUTOFF_MS
     ):
         return "internal_audit"
     return "multi_tier"
@@ -798,25 +798,20 @@ def _validate_manifest_entry_pre_open(
         raise HoldoutBoundaryError(
             f"Malformed manifest bounds min_ts_ms={min_ts} > max_ts_ms={max_ts}: {resolved_key}"
         )
-    if min_ts >= DEV_CUTOFF_MS or max_ts >= DEV_CUTOFF_MS or max_av > DEV_CUTOFF_MS:
+    # Mandatory pre-open denial of ANY partition whose max source OR availability reaches >= W,
+    # regardless of optional flags (zero target I/O before realpath/stat/open/footer/mmap).
+    _ = strict_partition_avail_lt_wall
+    if min_ts >= DEV_CUTOFF_MS or max_ts >= DEV_CUTOFF_MS or max_av >= DEV_CUTOFF_MS:
         raise HoldoutBoundaryError(
             f"Manifest wall violation {resolved_key}: min_ts_ms={min_ts} "
             f"max_ts_ms={max_ts} max_available_ms={max_av} W={DEV_CUTOFF_MS}"
         )
 
-    # Reject wall-only partitions (no pre-wall available observation exists).
+    # Reject wall-only or malformed min_available_ms partitions pre-open as well.
     min_av = entry.get("min_available_ms")
     if min_av is not None and int(min_av) >= DEV_CUTOFF_MS:
         raise HoldoutBoundaryError(
             f"Partition has zero observations with available_ms < W: {resolved_key}"
-        )
-    if min_ts == max_ts and max_av >= DEV_CUTOFF_MS:
-        raise HoldoutBoundaryError(
-            f"Single-observation partition first available at/after wall W: {resolved_key}"
-        )
-    if strict_partition_avail_lt_wall and max_av >= DEV_CUTOFF_MS:
-        raise HoldoutBoundaryError(
-            f"Strict wall mode rejected partition with max_available_ms={max_av} >= W: {resolved_key}"
         )
     if (
         expected_sha256 is not None
@@ -862,7 +857,7 @@ def _authorize_dev_file(
     allow_frozen_internal_audit: bool,
     manifest_path: Path | str | None = None,
     enforce_dev_24: bool = True,
-    strict_partition_avail_lt_wall: bool = False,
+    strict_partition_avail_lt_wall: bool = True,
     expected_sha256: str | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """Single fail-closed pre-open authorization gate for all DEV parquet reads (ZERO I/O on deny)."""
@@ -964,15 +959,15 @@ def build_dev_file_manifest(
     *,
     output_path: Path | str | None = None,
     strict: bool = True,
-    strict_available_lt_wall: bool = False,
+    strict_available_lt_wall: bool = True,
 ) -> dict[str, Any]:
     """Offline helper: scan pre-cutoff DEV candidate dicts and emit trusted dev_file_manifest.json.
 
     Each candidate dict requires: path, root_id, dataset, symbol, period, market_type, frame.
-    Fails closed (raises HoldoutBoundaryError if strict=True, else marks status='rejected_cutoff')
-    whenever max_ts_ms >= DEV_CUTOFF_MS or max_available_ms > DEV_CUTOFF_MS (or >= when
-    strict_available_lt_wall=True).
+    Unconditionally fails closed (raises HoldoutBoundaryError if strict=True, else marks
+    status='rejected_cutoff') whenever max_ts_ms >= DEV_CUTOFF_MS or max_available_ms >= DEV_CUTOFF_MS.
     """
+    _ = strict_available_lt_wall
     files: dict[str, dict[str, Any]] = {}
     authorized, rejected = 0, 0
     for spec in candidates:
@@ -1006,7 +1001,7 @@ def build_dev_file_manifest(
         wall_fail = (
             tier_label == "blocked_holdout"
             or min_av >= DEV_CUTOFF_MS
-            or (strict_available_lt_wall and max_av >= DEV_CUTOFF_MS)
+            or max_av >= DEV_CUTOFF_MS
         )
         status = "rejected_cutoff" if wall_fail else "authorized"
         if status != "authorized":
@@ -1087,7 +1082,7 @@ def list_dev_partitions(
     repairs_root: Path | str | None = None,
     prefer_repairs: bool = True,
     manifest_path: Path | str | None = None,
-    strict_partition_avail_lt_wall: bool = False,
+    strict_partition_avail_lt_wall: bool = True,
 ) -> list[Path]:
     """Resolve pre-authorized DEV partitions strictly via the trusted manifest (zero dir scans)."""
     _assert_symbol_dev_24(symbol)
@@ -1108,7 +1103,11 @@ def list_dev_partitions(
             continue
         if entry.get("market_type") != market_type or entry.get("frame") != frame:
             continue
-        if int(entry["max_ts_ms"]) < lo or int(entry["min_ts_ms"]) >= hi:
+        if (
+            entry.get("min_ts_ms") is not None
+            and entry.get("max_ts_ms") is not None
+            and (int(entry["max_ts_ms"]) < lo or int(entry["min_ts_ms"]) >= hi)
+        ):
             continue
         if norm_pfx is not None or rep_pfx is not None:
             in_norm = norm_pfx is not None and fpath.startswith(norm_pfx)
@@ -1162,7 +1161,11 @@ def list_scoped_dev_partitions(
             continue
         if entry.get("market_type") != market_type or entry.get("frame") != frame:
             continue
-        if int(entry["max_ts_ms"]) < scope.start_ms or int(entry["min_ts_ms"]) >= scope.end_ms:
+        if (
+            entry.get("min_ts_ms") is not None
+            and entry.get("max_ts_ms") is not None
+            and (int(entry["max_ts_ms"]) < scope.start_ms or int(entry["min_ts_ms"]) >= scope.end_ms)
+        ):
             continue
         if norm_pfx is not None or rep_pfx is not None:
             in_norm = norm_pfx is not None and fpath.startswith(norm_pfx)
@@ -1198,7 +1201,7 @@ def _clip_and_project(
     *,
     avail_offset_ms: int,
     decision_ms: int | None,
-    reject_wall_available_rows: bool = False,
+    reject_wall_available_rows: bool = True,
 ) -> pd.DataFrame:
     df = table.to_pandas()
     if ts_col not in df.columns:
@@ -1206,22 +1209,20 @@ def _clip_and_project(
     if "available_ms" not in df.columns:
         df["available_ms"] = df[ts_col] + avail_offset_ms
 
-    # Fail closed if raw parquet content contradicts pre-open authorization (no read-then-filter).
+    # Unconditionally fail closed if raw parquet content reaches >= W (no read-then-filter).
+    _ = reject_wall_available_rows
     if len(df) > 0:
         if bool((df[ts_col] >= DEV_CUTOFF_MS).any()):
             raise HoldoutBoundaryError(
                 f"Parquet content violation: found {ts_col} >= DEV_CUTOFF_MS={DEV_CUTOFF_MS}"
             )
-        if bool((df["available_ms"] > DEV_CUTOFF_MS).any()):
+        if bool((df["available_ms"] >= DEV_CUTOFF_MS).any()):
             raise HoldoutBoundaryError(
-                f"Parquet content violation: found available_ms > DEV_CUTOFF_MS={DEV_CUTOFF_MS}"
-            )
-        if reject_wall_available_rows and bool((df["available_ms"] >= DEV_CUTOFF_MS).any()):
-            raise HoldoutBoundaryError(
-                f"Parquet content violation: found available_ms == DEV_CUTOFF_MS={DEV_CUTOFF_MS}"
+                f"Parquet content violation: found available_ms >= DEV_CUTOFF_MS={DEV_CUTOFF_MS}"
             )
 
-    # Strict wall rule: source_ts < W AND available_ms < W (23:55 April 30 bar is NEVER admitted).
+    # Strict wall rule: source_ts < W AND available_ms < W.
+    # Preserve raw duplicate timestamps (no silent drop_duplicates before downstream integrity checks).
     mask = (
         (df[ts_col] >= lo)
         & (df[ts_col] < hi)
@@ -1233,8 +1234,7 @@ def _clip_and_project(
         mask &= df["available_ms"] <= int(decision_ms)
     df = (
         df.loc[mask]
-        .sort_values(ts_col)
-        .drop_duplicates(subset=[ts_col], keep="last")
+        .sort_values([ts_col, "available_ms"], kind="mergesort")
         .reset_index(drop=True)
     )
     if cols is not None:
@@ -1273,7 +1273,7 @@ def load_dev_parquet(
     allow_frozen_internal_audit: bool = False,
     columns: Sequence[str] | None = None,
     manifest_path: Path | str | None = None,
-    strict_partition_avail_lt_wall: bool = False,
+    strict_partition_avail_lt_wall: bool = True,
 ) -> pd.DataFrame:
     """Load one manifest-authorized DEV parquet file; ALWAYS retains available_ms (< W)."""
     _check_decision_ms(decision_ms)
@@ -1325,7 +1325,7 @@ def load_dev_dataset(
     repairs_root: Path | str | None = None,
     prefer_repairs: bool = True,
     manifest_path: Path | str | None = None,
-    strict_partition_avail_lt_wall: bool = False,
+    strict_partition_avail_lt_wall: bool = True,
 ) -> pd.DataFrame:
     """Load manifest-authorized DEV dataset; ALWAYS retains available_ms (< W)."""
     _assert_symbol_dev_24(symbol)
@@ -1509,6 +1509,20 @@ class AuthorizedCacheGate:
     ) -> Path:
         if scope is None:
             raise CacheAuthorizationError("Cache access requires an explicit ConsumedDevScope")
+        if str(availability_policy) != "strict_lt_wall":
+            raise CacheAuthorizationError(
+                f"Forbidden cache availability_policy={availability_policy!r}; require 'strict_lt_wall'"
+            )
+        if not bool(scope.strict_partition_avail_lt_wall):
+            raise CacheAuthorizationError(
+                "Forbidden permissive scope (strict_partition_avail_lt_wall=False) on cache access"
+            )
+        if extra is not None:
+            for k in ("max_ts_ms", "max_available_ms"):
+                if k in extra and extra[k] is not None and int(extra[k]) >= DEV_CUTOFF_MS:
+                    raise HoldoutBoundaryError(
+                        f"Cache metadata {k}={extra[k]} violates strict < W={DEV_CUTOFF_MS}"
+                    )
         safe = assert_safe_dev_path(cache_path)
         root_str = str(self.cache_root)
         safe_str = str(safe)
@@ -1565,6 +1579,7 @@ class AuthorizedCacheGate:
         envelope = {
             "cache_key": expected_key,
             "scope_digest": scope.scope_digest(),
+            "availability_policy": "strict_lt_wall",
             "manifest_sha256": self.manifest_sha256,
             "schema_digest": self.schema_digest,
             "rules_digest": self.rules_digest,
@@ -1599,11 +1614,22 @@ class AuthorizedCacheGate:
         assert scope is not None
         real = os.path.realpath(str(safe))
         _check_lexical(real)
+        real_root = os.path.realpath(str(self.cache_root))
+        try:
+            real_contained = os.path.commonpath([real, real_root]) == real_root
+        except ValueError:
+            real_contained = False
+        if not real_contained or real == real_root:
+            raise CacheAuthorizationError(
+                f"Cache symlink escape outside authorized cache_root: {safe} -> {real}"
+            )
         if not safe.is_file():
             raise FileNotFoundError(f"Authorized cache miss: {safe}")
         envelope = json.loads(safe.read_text(encoding="utf-8"))
         if envelope.get("cache_key") != expected_key:
             raise CacheAuthorizationError("Cache envelope key mismatch")
+        if envelope.get("availability_policy") != "strict_lt_wall":
+            raise CacheAuthorizationError("Cache envelope availability_policy mismatch")
         if envelope.get("scope_digest") != scope.scope_digest():
             raise CacheAuthorizationError("Cache envelope scope_digest mismatch")
         if envelope.get("manifest_sha256") != self.manifest_sha256:

@@ -1937,6 +1937,8 @@ class FundingLedgerV2:
         if cov is None or cov.coverage_status == "UNKNOWN":
             reasons.append("unknown_funding_coverage")
         else:
+            if str(cov.symbol) != self.symbol:
+                reasons.append(f"funding_coverage_symbol_mismatch:{cov.symbol}!={self.symbol}")
             if s_ms < cov.coverage_start_ms or e_ms > cov.coverage_end_ms:
                 reasons.append("exposure_outside_funding_coverage")
             if cov.coverage_status == "EVIDENCED_COMPLETE" and len(self.times) == 0:
@@ -1959,7 +1961,12 @@ class FundingLedgerV2:
         lo = int(np.searchsorted(self.times, s_ms, side="right"))
         hi = int(np.searchsorted(self.times, e_ms, side="right"))
         if cov is not None and cov.coverage_status == "EVIDENCED_COMPLETE" and len(self.times) > 0:
-            # Check trailing gap after the last known settlement <= e_ms.
+            # Check leading gap before the first event in (s_ms, e_ms] and trailing gap after last.
+            if lo < hi and lo == 0:
+                first_t = int(self.times[0])
+                first_iv_h = int(self.df["interval_hours"].iloc[0])
+                if (first_t - s_ms) > (first_iv_h * HOUR_MS + cov.jitter_tolerance_ms):
+                    reasons.append(f"missing_funding_before:{first_t}")
             if hi > 0:
                 last_t = int(self.times[hi - 1])
                 last_iv_h = int(self.df["interval_hours"].iloc[hi - 1])
@@ -2144,6 +2151,19 @@ def build_funding_ledger_v2(
 
     if funding_df.empty:
         cov_status = coverage_spec.coverage_status if coverage_spec is not None else "UNKNOWN"
+        empty_gaps: list[tuple[int, int, int, int]] = []
+        if coverage_spec is not None and coverage_spec.coverage_status == "EVIDENCED_COMPLETE":
+            exp_ms = int(coverage_spec.expected_cadence_hours or 8) * HOUR_MS
+            span_ms = int(coverage_spec.coverage_end_ms - coverage_spec.coverage_start_ms)
+            if span_ms > exp_ms + int(coverage_spec.jitter_tolerance_ms):
+                empty_gaps.append(
+                    (
+                        int(coverage_spec.coverage_start_ms),
+                        int(coverage_spec.coverage_end_ms),
+                        exp_ms,
+                        span_ms,
+                    )
+                )
         audit = FundingAuditSummary(
             symbol=str(symbol),
             funding_binding_digest=f_bind.binding_digest(),
@@ -2155,7 +2175,7 @@ def build_funding_ledger_v2(
             n_events=0,
             duplicate_times=(),
             conflicting_duplicate_times=(),
-            cadence_gap_intervals=(),
+            cadence_gap_intervals=tuple(empty_gaps),
             stale_or_missing_mark_times=(),
             observed_cadence_hours=(),
             max_mark_age_ms=None,
@@ -2312,6 +2332,7 @@ def build_funding_ledger_v2(
         valid_m = (
             np.isfinite(m_clean["mark_price"])
             & (m_clean["mark_price"] > 0.0)
+            & (m_end_ms == m_open_ms + FIVE_MIN_MS)
             & (m_clean["mark_available_ms"] >= m_clean["mark_end_ms"])
         )
         m_clean = (

@@ -31,11 +31,13 @@ from ...dev_loader import DEV_CUTOFF_MS, HoldoutBoundaryError
 from ...universe import (
     MAX_ACCOUNT_SLOT_PARTICIPATION,
     FeatureReadinessSnapshot,
+    VenueSettlementSpec,
     VenueStatusRegistry,
     VenueStatusSnapshot,
     assert_dev_24_symbol,
     default_instrument_id,
     evaluate_slot_execution_validity,
+    hard_ceiling_for_symbol,
     is_after_hard_ceiling,
 )
 from .eval_harness import (
@@ -1627,8 +1629,18 @@ class SymbolMarginSchedule:
         assert_dev_24_symbol(self.symbol)
         if not self.tiers:
             raise ValueError(f"SymbolMarginSchedule for {self.symbol} requires >= 1 tier")
+        if int(self.effective_start_ms) >= int(self.effective_end_ms):
+            raise ValueError(
+                f"SymbolMarginSchedule for {self.symbol} requires "
+                f"effective_start_ms ({self.effective_start_ms}) < effective_end_ms ({self.effective_end_ms})"
+            )
         ordered = tuple(sorted(self.tiers, key=lambda t: t.max_notional_usdt))
         object.__setattr__(self, "tiers", ordered)
+
+    def is_effective_at(self, at_ms: int) -> bool:
+        """Return True iff at_ms lies within [effective_start_ms, effective_end_ms)."""
+        t = int(at_ms)
+        return int(self.effective_start_ms) <= t < int(self.effective_end_ms)
 
     def worst_tier_margin(
         self,
@@ -1934,11 +1946,14 @@ class _MutablePosition:
         "ep_side",
         "ep_turnover",
         "episode_id",
+        "funding_spell_violations",
         "instrument_id",
         "last_funding_ms",
         "last_known_mark",
         "multiplier",
         "qty",
+        "quarantine_ms",
+        "quarantined_unpriceable",
         "role",
         "role_history",
         "sleeve",
@@ -1955,6 +1970,9 @@ class _MutablePosition:
         self.last_funding_ms: int = 0
         self.last_known_mark: float = 0.0
         self.spell_start_ms: int | None = None
+        self.quarantined_unpriceable: bool = False
+        self.quarantine_ms: int | None = None
+        self.funding_spell_violations: set[str] = set()
         self.role: str = "flat"
         self.role_history: list[tuple[int, str]] = []
         self.cohort_id: str | None = None
@@ -1971,10 +1989,12 @@ class _MutablePosition:
         self.ep_max_abs_qty: float = 0.0
 
 
-def _index_raw_5m_table(df: pd.DataFrame, *, label: str) -> tuple[pd.DataFrame, dict[int, dict[str, Any]]]:
-    """Validate strict < W on raw 5m table and index exact open_ms -> row dict (zero searching)."""
+def _index_raw_5m_table(
+    df: pd.DataFrame, *, label: str
+) -> tuple[pd.DataFrame, dict[int, dict[str, Any]], list[tuple[int, str]]]:
+    """Validate strict < W and raw clock consistency on 5m table, indexing exact open_ms -> row."""
     if df.empty:
-        return df.copy(), {}
+        return df.copy(), {}, []
     required = {"open_ms", "open", "high", "low", "close"}
     missing = required - set(df.columns)
     if missing:
@@ -1998,19 +2018,41 @@ def _index_raw_5m_table(df: pd.DataFrame, *, label: str) -> tuple[pd.DataFrame, 
         )
 
     work = work.sort_values(["open_ms", "available_ms"], kind="mergesort").reset_index(drop=True)
+    # Validate raw bar clock consistency: exact 5m grid, close_ms == open_ms + 5m, available_ms >= close_ms.
+    bad_grid = (work["open_ms"] % FIVE_MIN_MS) != 0
+    bad_span = work["close_ms"] != (work["open_ms"] + FIVE_MIN_MS)
+    bad_avail = work["available_ms"] < work["close_ms"]
+    bad_clock = bad_grid | bad_span | bad_avail
+    work["_clock_valid"] = ~bad_clock
+
+    anomalies: list[tuple[int, str]] = []
+    if bool(bad_clock.any()):
+        for row in work.loc[bad_clock, ["open_ms", "close_ms", "available_ms"]].to_dict(orient="records"):
+            oms = int(row["open_ms"])
+            cms = int(row["close_ms"])
+            ams = int(row["available_ms"])
+            anomalies.append(
+                (oms, f"{label} malformed raw bar clock open_ms={oms} close_ms={cms} available_ms={ams}")
+            )
+
     # Flag duplicate open_ms rows so they cannot silently pass as clean slots.
     dup_mask = work["open_ms"].duplicated(keep=False)
     by_open: dict[int, dict[str, Any]] = {}
     for idx, row in enumerate(work.to_dict(orient="records")):
         oms = int(row["open_ms"])
         row["_is_duplicate"] = bool(dup_mask.iloc[idx])
+        row["_clock_valid"] = bool(work["_clock_valid"].iloc[idx])
         if oms not in by_open:
             by_open[oms] = row
-    return work, by_open
+    return work, by_open, anomalies
 
 
 def _mark_bar_valid_extrema(bar: Mapping[str, Any] | None) -> bool:
-    if bar is None or bool(bar.get("_is_duplicate", False)):
+    if (
+        bar is None
+        or bool(bar.get("_is_duplicate", False))
+        or not bool(bar.get("_clock_valid", True))
+    ):
         return False
     op = float(bar.get("open", float("nan")))
     hi = float(bar.get("high", float("nan")))
@@ -2038,6 +2080,8 @@ def _evaluate_portfolio_risk_state(
     interval_highs: Mapping[str, float],
     margin_schedules: Mapping[str, SymbolMarginSchedule],
     close_reserve_bp: float,
+    asof_start_ms: int | None = None,
+    asof_end_ms: int | None = None,
 ) -> dict[str, Any]:
     unrealized = 0.0
     gross = 0.0
@@ -2047,6 +2091,8 @@ def _evaluate_portfolio_risk_state(
     worst_tier_idx = 0
     missing_margin_syms: list[str] = []
     unverified_margin_syms: list[str] = []
+    expired_margin_syms: list[str] = []
+    mismatched_margin_syms: list[str] = []
 
     for sym, q in qtys.items():
         if abs(q) <= 1e-12:
@@ -2063,6 +2109,12 @@ def _evaluate_portfolio_risk_state(
         sched = margin_schedules.get(sym)
         if sched is None:
             missing_margin_syms.append(sym)
+        elif sched.symbol != sym:
+            mismatched_margin_syms.append(sym)
+        elif (asof_start_ms is not None and not sched.is_effective_at(asof_start_ms)) or (
+            asof_end_ms is not None and not sched.is_effective_at(asof_end_ms)
+        ):
+            expired_margin_syms.append(sym)
         else:
             if sched.provenance_status == "UNVERIFIED":
                 unverified_margin_syms.append(sym)
@@ -2090,6 +2142,8 @@ def _evaluate_portfolio_risk_state(
         "worst_tier_idx": int(worst_tier_idx),
         "missing_margin_syms": tuple(missing_margin_syms),
         "unverified_margin_syms": tuple(unverified_margin_syms),
+        "expired_margin_syms": tuple(expired_margin_syms),
+        "mismatched_margin_syms": tuple(mismatched_margin_syms),
     }
 
 
@@ -2131,18 +2185,6 @@ def simulate_v2_replay(
     mark_idx_by_sym: dict[str, dict[int, dict[str, Any]]] = {}
     frames_cache: dict[str, dict[str, pd.DataFrame]] = {f: {} for f in config.expose_frames}
 
-    for sym in symbols:
-        p_df, p_idx = _index_raw_5m_table(raw_5m_perp_by_symbol[sym], label=f"perp_5m[{sym}]")
-        perp_df_by_sym[sym] = p_df
-        perp_idx_by_sym[sym] = p_idx
-        raw_m = raw_5m_mark_by_symbol.get(sym, pd.DataFrame())
-        m_df, m_idx = _index_raw_5m_table(raw_m, label=f"mark_5m[{sym}]")
-        mark_df_by_sym[sym] = m_df
-        mark_idx_by_sym[sym] = m_idx
-        for fr in config.expose_frames:
-            frames_cache[fr][sym] = build_causal_bars_v2(p_df, target_frame=fr)
-
-    # Validate optional model envelope upfront (fail closed if impossible timing envelope).
     violations: list[dict[str, Any]] = []
     replay_valid = True
     certification_valid = True
@@ -2151,6 +2193,141 @@ def simulate_v2_replay(
     exec_verif_status = (
         "ECONOMIC_CONTINUOUS" if config.account_mode == "ECONOMIC" else "EXACT_HISTORICAL"
     )
+
+    # Hard finite positive <= 1% participation ceiling validation in config.
+    try:
+        cfg_part = float(config.max_account_slot_participation)
+    except (TypeError, ValueError):
+        cfg_part = float("nan")
+    if not math.isfinite(cfg_part) or cfg_part <= 0.0 or cfg_part > MAX_ACCOUNT_SLOT_PARTICIPATION + 1e-15:
+        replay_valid = False
+        certification_valid = False
+        violations.append(
+            {
+                "timestamp_ms": int(config.authorized_start_ms),
+                "symbol": "*",
+                "code": "INVALID_PARTICIPATION_CEILING",
+                "detail": (
+                    f"max_account_slot_participation={config.max_account_slot_participation!r} "
+                    f"violates hard finite positive ceiling <= {MAX_ACCOUNT_SLOT_PARTICIPATION}"
+                ),
+            }
+        )
+
+    for sym in symbols:
+        raw_p = raw_5m_perp_by_symbol[sym]
+        if not raw_p.empty and "symbol" in raw_p.columns:
+            bad_s = raw_p["symbol"].dropna().astype(str)
+            if bool((bad_s != sym).any()):
+                replay_valid = False
+                certification_valid = False
+                violations.append(
+                    {
+                        "timestamp_ms": int(config.authorized_start_ms),
+                        "symbol": sym,
+                        "code": "SOURCE_SYMBOL_MISMATCH",
+                        "detail": f"raw_5m_perp_by_symbol[{sym!r}] contains mismatched symbol rows",
+                    }
+                )
+        p_df, p_idx, p_anom = _index_raw_5m_table(raw_p, label=f"perp_5m[{sym}]")
+        for oms, detail in p_anom:
+            replay_valid = False
+            certification_valid = False
+            violations.append(
+                {"timestamp_ms": oms, "symbol": sym, "code": "RAW_BAR_CLOCK_INCONSISTENCY", "detail": detail}
+            )
+        perp_df_by_sym[sym] = p_df
+        perp_idx_by_sym[sym] = p_idx
+        raw_m = raw_5m_mark_by_symbol.get(sym, pd.DataFrame())
+        if not raw_m.empty and "symbol" in raw_m.columns:
+            bad_ms = raw_m["symbol"].dropna().astype(str)
+            if bool((bad_ms != sym).any()):
+                replay_valid = False
+                certification_valid = False
+                violations.append(
+                    {
+                        "timestamp_ms": int(config.authorized_start_ms),
+                        "symbol": sym,
+                        "code": "SOURCE_SYMBOL_MISMATCH",
+                        "detail": f"raw_5m_mark_by_symbol[{sym!r}] contains mismatched symbol rows",
+                    }
+                )
+        m_df, m_idx, m_anom = _index_raw_5m_table(raw_m, label=f"mark_5m[{sym}]")
+        for oms, detail in m_anom:
+            replay_valid = False
+            certification_valid = False
+            violations.append(
+                {"timestamp_ms": oms, "symbol": sym, "code": "RAW_BAR_CLOCK_INCONSISTENCY", "detail": detail}
+            )
+        mark_df_by_sym[sym] = m_df
+        mark_idx_by_sym[sym] = m_idx
+        for fr in config.expose_frames:
+            frames_cache[fr][sym] = build_causal_bars_v2(p_df, target_frame=fr)
+
+    # Bind funding ledgers and margin schedules strictly to their account symbol key.
+    valid_funding_by_sym: dict[str, FundingLedgerV2] = {}
+    for sym, led in funding_by_symbol.items():
+        led_ok = True
+        if str(led.symbol) != sym:
+            led_ok = False
+            replay_valid = False
+            certification_valid = False
+            violations.append(
+                {
+                    "timestamp_ms": int(config.authorized_start_ms),
+                    "symbol": sym,
+                    "code": "FUNDING_SYMBOL_MISMATCH",
+                    "detail": f"funding_by_symbol[{sym!r}] bound to FundingLedgerV2(symbol={led.symbol!r})",
+                }
+            )
+        if led.coverage_spec is not None and str(led.coverage_spec.symbol) != sym:
+            led_ok = False
+            replay_valid = False
+            certification_valid = False
+            violations.append(
+                {
+                    "timestamp_ms": int(config.authorized_start_ms),
+                    "symbol": sym,
+                    "code": "FUNDING_COVERAGE_SYMBOL_MISMATCH",
+                    "detail": (
+                        f"funding_by_symbol[{sym!r}] coverage_spec.symbol="
+                        f"{led.coverage_spec.symbol!r} != {sym!r}"
+                    ),
+                }
+            )
+        if not led.df.empty and "symbol" in led.df.columns and bool((led.df["symbol"].astype(str) != sym).any()):
+            led_ok = False
+            replay_valid = False
+            certification_valid = False
+            violations.append(
+                {
+                    "timestamp_ms": int(config.authorized_start_ms),
+                    "symbol": sym,
+                    "code": "FUNDING_ROW_SYMBOL_MISMATCH",
+                    "detail": f"funding_by_symbol[{sym!r}] contains rows for another symbol",
+                }
+            )
+        if led_ok:
+            valid_funding_by_sym[sym] = led
+
+    valid_m_scheds: dict[str, SymbolMarginSchedule] = {}
+    for sym, sched in m_scheds.items():
+        if str(sched.symbol) != sym:
+            safety_unverified = True
+            replay_valid = False
+            certification_valid = False
+            violations.append(
+                {
+                    "timestamp_ms": int(config.authorized_start_ms),
+                    "symbol": sym,
+                    "code": "MARGIN_SCHEDULE_SYMBOL_MISMATCH",
+                    "detail": f"margin_schedules[{sym!r}] bound to SymbolMarginSchedule(symbol={sched.symbol!r})",
+                }
+            )
+        else:
+            valid_m_scheds[sym] = sched
+
+    # Validate optional model envelope upfront (fail closed if impossible timing envelope).
     if model_ref is not None:
         env_ok, env_reasons = model_ref.validate_envelope()
         if not env_ok:
@@ -2166,9 +2343,10 @@ def simulate_v2_replay(
                     }
                 )
 
-    # Build exact calendar 5m grid [start_slot, last_admissible_slot] where slot + 5m < end_cap.
+    # Build exact calendar 5m grid [start_slot, last_admissible_slot] rounding start UP to >= authorized_start_ms.
+    auth_start = int(config.authorized_start_ms)
     end_cap = min(int(config.authorized_end_ms), DEV_CUTOFF_MS)
-    start_slot = (int(config.authorized_start_ms) // FIVE_MIN_MS) * FIVE_MIN_MS
+    start_slot = ((auth_start + FIVE_MIN_MS - 1) // FIVE_MIN_MS) * FIVE_MIN_MS
     last_slot = ((end_cap - 1) // FIVE_MIN_MS) * FIVE_MIN_MS
     # Exclude any 5m bar whose completion/availability reaches >= DEV_CUTOFF_MS (e.g. 23:55 Apr 30).
     while last_slot >= start_slot and (last_slot + FIVE_MIN_MS) >= DEV_CUTOFF_MS:
@@ -2185,25 +2363,39 @@ def simulate_v2_replay(
     if decision_timestamps_ms is not None:
         explicit_dec_set = set()
         for t_d in decision_timestamps_ms:
-            if int(t_d) >= DEV_CUTOFF_MS:
+            t_di = int(t_d)
+            if t_di >= DEV_CUTOFF_MS:
                 raise HoldoutBoundaryError(
-                    f"Explicit decision_ms={t_d} >= DEV_CUTOFF_MS={DEV_CUTOFF_MS}"
+                    f"Explicit decision_ms={t_di} >= DEV_CUTOFF_MS={DEV_CUTOFF_MS}"
                 )
-            explicit_dec_set.add(int(t_d))
+            if t_di >= auth_start:
+                explicit_dec_set.add(t_di)
 
     # Index optional PIT status tables (strictly < W already validated).
     pit_tables: dict[str, pd.DataFrame] = {}
     if pit_status_by_symbol is not None:
         for sym, pdf in pit_status_by_symbol.items():
+            if not pdf.empty and "symbol" in pdf.columns and bool((pdf["symbol"].dropna().astype(str) != sym).any()):
+                replay_valid = False
+                certification_valid = False
+                violations.append(
+                    {
+                        "timestamp_ms": auth_start,
+                        "symbol": sym,
+                        "code": "SOURCE_SYMBOL_MISMATCH",
+                        "detail": f"pit_status_by_symbol[{sym!r}] contains mismatched symbol rows",
+                    }
+                )
             if not pdf.empty and "available_ms" in pdf.columns:
                 if int(pdf["available_ms"].max()) >= DEV_CUTOFF_MS:
                     raise HoldoutBoundaryError(f"pit_status[{sym}] has available_ms >= W")
                 pit_tables[sym] = pdf.sort_values("available_ms").reset_index(drop=True)
 
-    # Chronological account state.
+    # Chronological account state (accounting journal separated from released policy-visible ledger).
     cash_usdt = float(config.initial_capital_usdt)
-    unreleased_funding_credits_usdt = 0.0
-    pending_funding_debits_usdt = 0.0
+    policy_fill_cash_usdt = float(config.initial_capital_usdt)
+    funding_cash_journal: list[tuple[int | None, float]] = []
+    settlement_cash_journal: list[tuple[int, float]] = []
     cum_realized_px_pnl = 0.0
     cum_settlement_pnl = 0.0
     cum_funding = 0.0
@@ -2263,13 +2455,32 @@ def simulate_v2_replay(
             certification_valid = False
 
     def _pit_status_at(sym: str, asof_ms: int) -> tuple[bool, str, FeatureReadinessSnapshot]:
+        if pit_status_by_symbol is not None and (sym not in pit_tables or pit_tables[sym].empty):
+            return (
+                False,
+                "missing_pit_status",
+                FeatureReadinessSnapshot(
+                    symbol=sym,
+                    asof_ms=asof_ms,
+                    perp_bar_ready=False,
+                    oi_ready=False,
+                    spot_ready=False,
+                    mark_ready=False,
+                    funding_signal_ready=False,
+                    missing_optional_features=("perp", "oi", "spot", "mark", "funding"),
+                ),
+            )
         pdf = pit_tables.get(sym)
         if pdf is None or pdf.empty:
             p_df = perp_df_by_sym[sym]
-            has_p = not p_df.empty and bool((p_df["available_ms"] <= asof_ms).any())
+            has_p = not p_df.empty and bool(
+                (p_df["_clock_valid"] & (p_df["close_ms"] <= asof_ms) & (p_df["available_ms"] <= asof_ms)).any()
+            )
             m_df = mark_df_by_sym[sym]
-            has_m = not m_df.empty and bool((m_df["available_ms"] <= asof_ms).any())
-            f_led = funding_by_symbol.get(sym)
+            has_m = not m_df.empty and bool(
+                (m_df["_clock_valid"] & (m_df["close_ms"] <= asof_ms) & (m_df["available_ms"] <= asof_ms)).any()
+            )
+            f_led = valid_funding_by_sym.get(sym)
             f_ready = bool(f_led is not None and f_led.audit.feature_release_verified)
             missing: list[str] = []
             if not f_ready:
@@ -2310,7 +2521,7 @@ def simulate_v2_replay(
         oi_r = bool(last.get("oi_ready", False))
         sp_r = bool(last.get("spot_ready", False))
         mk_r = bool(last.get("mark_ready", True))
-        f_led = funding_by_symbol.get(sym)
+        f_led = valid_funding_by_sym.get(sym)
         f_r = bool(f_led is not None and f_led.audit.feature_release_verified)
         miss_list: list[str] = []
         if not oi_r:
@@ -2336,11 +2547,30 @@ def simulate_v2_replay(
             ),
         )
 
+    def _policy_visible_cash_at(asof_ms: int) -> float:
+        """Causal released cash balance visible to policy callbacks at <= asof_ms."""
+        rel_fund = sum(
+            cf for rel_ms, cf in funding_cash_journal if rel_ms is not None and rel_ms <= asof_ms
+        )
+        rel_settle = sum(rs for pub_ms, rs in settlement_cash_journal if pub_ms <= asof_ms)
+        return float(policy_fill_cash_usdt + rel_fund + rel_settle)
+
+    def _unreleased_positive_credits_at(asof_ms: int) -> float:
+        unrel_f = sum(
+            cf
+            for rel_ms, cf in funding_cash_journal
+            if cf > 0.0 and (rel_ms is None or rel_ms > asof_ms)
+        )
+        unrel_s = sum(rs for pub_ms, rs in settlement_cash_journal if rs > 0.0 and pub_ms > asof_ms)
+        return float(unrel_f + unrel_s)
+
     def _latest_known_close(sym: str, asof_ms: int) -> float | None:
         p_df = perp_df_by_sym[sym]
         if p_df.empty:
             return None
-        sub = p_df.loc[p_df["available_ms"] <= asof_ms]
+        sub = p_df.loc[
+            p_df["_clock_valid"] & (p_df["close_ms"] <= asof_ms) & (p_df["available_ms"] <= asof_ms)
+        ]
         if sub.empty:
             return None
         px = float(sub["close"].iloc[-1])
@@ -2349,7 +2579,9 @@ def simulate_v2_replay(
     def _latest_known_mark_close(sym: str, asof_ms: int) -> float | None:
         m_df = mark_df_by_sym[sym]
         if not m_df.empty:
-            sub = m_df.loc[m_df["available_ms"] <= asof_ms]
+            sub = m_df.loc[
+                m_df["_clock_valid"] & (m_df["close_ms"] <= asof_ms) & (m_df["available_ms"] <= asof_ms)
+            ]
             if not sub.empty:
                 px = float(sub["close"].iloc[-1])
                 if math.isfinite(px) and px > 0.0:
@@ -2373,23 +2605,41 @@ def simulate_v2_replay(
 
         for sym in symbols:
             p_df = perp_df_by_sym[sym]
-            p_vis = p_df.loc[p_df["available_ms"] <= decision_ms].copy()
+            p_vis = p_df.loc[
+                p_df["_clock_valid"]
+                & (p_df["close_ms"] <= decision_ms)
+                & (p_df["available_ms"] <= decision_ms)
+            ].drop(columns=["_clock_valid"], errors="ignore").copy()
             bars_5m_view[sym] = p_vis
             for fr in config.expose_frames:
                 fc = frames_cache[fr][sym]
                 frames_view[fr][sym] = fc.loc[
-                    fc["bar_valid"] & (fc["available_ms"] <= decision_ms)
+                    fc["bar_valid"] & (fc["close_ms"] <= decision_ms) & (fc["available_ms"] <= decision_ms)
                 ].copy()
             rp = _latest_known_close(sym, decision_ms)
             if rp is not None:
                 ref_prices[sym] = rp
-            # At decision_ms: expose ONLY published status without using hard ceiling as a signal!
-            venue_snaps[sym] = v_reg.status_at(
-                sym, decision_ms, asof_ms=decision_ms, check_ceiling=False
-            )
-            _, _, f_snap = _pit_status_at(sym, decision_ms)
+            # Combine published venue registry status and PIT venue status at decision_ms (no ceiling signal!).
+            reg_snap = v_reg.status_at(sym, decision_ms, asof_ms=decision_ms, check_ceiling=False)
+            pit_dec_ok, pit_dec_reason, f_snap = _pit_status_at(sym, decision_ms)
+            if not pit_dec_ok and reg_snap.venue_tradable:
+                venue_snaps[sym] = VenueStatusSnapshot(
+                    symbol=reg_snap.symbol,
+                    instrument_id=reg_snap.instrument_id,
+                    query_ms=reg_snap.query_ms,
+                    asof_ms=reg_snap.asof_ms,
+                    status=reg_snap.status,
+                    venue_tradable=False,
+                    notice_active=reg_snap.notice_active,
+                    unwind_deadline_ms=reg_snap.unwind_deadline_ms,
+                    hard_ceiling_vetoed=reg_snap.hard_ceiling_vetoed,
+                    reason=f"pit:{pit_dec_reason}",
+                    published_ms=reg_snap.published_ms,
+                )
+            else:
+                venue_snaps[sym] = reg_snap
             feat_snaps[sym] = f_snap
-            f_led = funding_by_symbol.get(sym)
+            f_led = valid_funding_by_sym.get(sym)
             fund_feats[sym] = (
                 f_led.visible_funding_features(decision_ms)
                 if f_led is not None
@@ -2404,8 +2654,8 @@ def simulate_v2_replay(
                 total_unrealized += unr
                 total_gross += notional
                 total_res += notional * (close_reserve_bp / 10_000.0)
-                ms = m_scheds.get(sym)
-                if ms is not None:
+                ms = valid_m_scheds.get(sym)
+                if ms is not None and ms.is_effective_at(decision_ms):
                     im, mm, _ = ms.worst_tier_margin(notional)
                     total_im += im
                     total_mm += mm
@@ -2428,8 +2678,11 @@ def simulate_v2_replay(
                     cohort_id=pos.cohort_id,
                 )
 
-        usable_cash = float(cash_usdt - unreleased_funding_credits_usdt)
-        confirmed_cash = float(cash_usdt - unreleased_funding_credits_usdt)
+        # Strictly causal policy-visible cash: ONLY fills + released funding + published settlements.
+        # Unreleased funding/settlement amounts are NEVER leaked into pending/unreleased callback fields.
+        vis_cash = _policy_visible_cash_at(decision_ms)
+        confirmed_cash = vis_cash
+        usable_cash = vis_cash
         eq_vis = float(usable_cash + total_unrealized)
         m_snap = MarginSnapshot(
             asof_ms=decision_ms,
@@ -2461,35 +2714,87 @@ def simulate_v2_replay(
             initial_capital_usdt=float(config.initial_capital_usdt),
             confirmed_cash_usdt=confirmed_cash,
             usable_cash_usdt=usable_cash,
-            pending_funding_debits_usdt=float(pending_funding_debits_usdt),
-            unreleased_funding_credits_usdt=float(unreleased_funding_credits_usdt),
+            pending_funding_debits_usdt=0.0,
+            unreleased_funding_credits_usdt=0.0,
             positions=pos_snaps,
             pending_targets=tuple(it for _, it in pending_intents),
             margin_snapshot=m_snap,
         )
         return asof_view, state
 
+    def _position_funding_cutoff_ms(sym: str, pos: _MutablePosition) -> int | None:
+        """Return effective funding accrual cutoff respecting settlement terms or unpriceable quarantine."""
+        if pos.quarantined_unpriceable and pos.quarantine_ms is not None:
+            return int(pos.quarantine_ms)
+        spell_start = int(pos.spell_start_ms or 0)
+        spec = v_reg.next_settlement_for(sym, spell_start, instrument_id=pos.instrument_id)
+        if spec is not None:
+            if not spec.source_hash and "unknown_settlement_source_hash" not in pos.funding_spell_violations:
+                pos.funding_spell_violations.add("unknown_settlement_source_hash")
+                _record_violation(
+                    int(spec.settlement_ms),
+                    sym,
+                    "UNKNOWN_SETTLEMENT_TERMS",
+                    f"VenueSettlementSpec {spec.provenance_id!r} missing source_hash",
+                )
+            cutoff, err = v_reg.funding_cutoff_for_settlement(spec)
+            if err is not None:
+                if err not in pos.funding_spell_violations:
+                    pos.funding_spell_violations.add(err)
+                    _record_violation(int(spec.settlement_ms), sym, "UNKNOWN_SETTLEMENT_TERMS", err)
+                return int(spec.settlement_ms)
+            return cutoff
+        # Without documented venue settlement, funding NEVER accrues past hard ceiling or delisting!
+        cands: list[int] = []
+        ceil = hard_ceiling_for_symbol(sym)
+        if ceil is not None:
+            cands.append(int(ceil))
+        term_ms = v_reg.terminal_non_tradable_ms(sym, spell_start, instrument_id=pos.instrument_id)
+        if term_ms is not None:
+            cands.append(int(term_ms))
+        return min(cands) if cands else None
+
+    def _validate_full_funding_spell(sym: str, pos: _MutablePosition, horizon_ms: int) -> None:
+        """Validate completeness, cadence, duplicates, and marks across the ENTIRE held exposure spell."""
+        if pos.spell_start_ms is None:
+            return
+        led = valid_funding_by_sym.get(sym)
+        if led is None:
+            return
+        cutoff = _position_funding_cutoff_ms(sym, pos)
+        eff_end = min(int(horizon_ms), cutoff) if cutoff is not None else int(horizon_ms)
+        if eff_end <= int(pos.spell_start_ms):
+            return
+        ok_cov, cov_reasons = led.validate_exposure_interval(int(pos.spell_start_ms), eff_end)
+        if not ok_cov:
+            for r in cov_reasons:
+                if r not in pos.funding_spell_violations:
+                    pos.funding_spell_violations.add(r)
+                    _record_violation(eff_end, sym, "FUNDING_INTEGRITY_ERROR", r)
+
     def _settle_funding_window(sym: str, win_start_ms: int, win_end_ms: int) -> tuple[float, float]:
-        """Settle raw funding events in (win_start_ms, win_end_ms]. Returns (total_cf, debits_only)."""
-        nonlocal cash_usdt, cum_funding, unreleased_funding_credits_usdt, pending_funding_debits_usdt
+        """Settle raw funding events in (win_start_ms, eff_end]. Returns (total_cf, debits_only)."""
+        nonlocal cash_usdt, cum_funding
         pos = positions[sym]
         if abs(pos.qty) <= 1e-12 or win_end_ms <= win_start_ms:
             return 0.0, 0.0
-        led = funding_by_symbol.get(sym)
+        led = valid_funding_by_sym.get(sym)
         if led is None:
-            _record_violation(
-                win_end_ms, sym, "MISSING_FUNDING_LEDGER", "Held exposure without FundingLedgerV2"
-            )
+            if sym not in funding_by_symbol:
+                _record_violation(
+                    win_end_ms, sym, "MISSING_FUNDING_LEDGER", "Held exposure without FundingLedgerV2"
+                )
             return 0.0, 0.0
 
-        ok_cov, cov_reasons = led.validate_exposure_interval(win_start_ms, win_end_ms)
-        if not ok_cov:
-            for r in cov_reasons:
-                _record_violation(win_end_ms, sym, "FUNDING_INTEGRITY_ERROR", r)
+        cutoff = _position_funding_cutoff_ms(sym, pos)
+        eff_end = min(int(win_end_ms), cutoff) if cutoff is not None else int(win_end_ms)
+        _validate_full_funding_spell(sym, pos, eff_end)
+        if eff_end <= win_start_ms:
+            return 0.0, 0.0
 
         events = led.settlements_in(
             win_start_ms,
-            win_end_ms,
+            eff_end,
             boundary_shift_ms=config.funding_boundary_shift_ms,
             exclude_event_ids=settled_funding_ids[sym],
         )
@@ -2520,10 +2825,12 @@ def simulate_v2_replay(
             tot_cf += cf
             if cf < 0.0:
                 debits_only += cf
-                if not led.audit.feature_release_verified:
-                    pending_funding_debits_usdt += -cf
-            elif cf > 0.0 and not led.audit.feature_release_verified:
-                unreleased_funding_credits_usdt += cf
+            pol_rel_ms = (
+                int(ev["feature_release_ms"])
+                if (led.audit.feature_release_verified and pd.notna(ev.get("feature_release_ms")))
+                else None
+            )
+            funding_cash_journal.append((pol_rel_ms, float(cf)))
             funding_rows.append(
                 {
                     "run_id": config.run_id,
@@ -2546,6 +2853,57 @@ def simulate_v2_replay(
                 }
             )
         return float(tot_cf), float(debits_only)
+
+    def _apply_venue_settlement(sym: str, pos: _MutablePosition, spec: VenueSettlementSpec) -> None:
+        """Apply documented non-fill venue settlement chronologically with publication-gated cash."""
+        nonlocal cash_usdt, cum_settlement_pnl
+        if not spec.source_hash:
+            _record_violation(
+                int(spec.settlement_ms),
+                sym,
+                "UNKNOWN_SETTLEMENT_TERMS",
+                f"VenueSettlementSpec {spec.provenance_id!r} missing source_hash",
+            )
+        cutoff, err = v_reg.funding_cutoff_for_settlement(spec)
+        if err is not None:
+            _record_violation(int(spec.settlement_ms), sym, "UNKNOWN_SETTLEMENT_TERMS", err)
+            eff_cutoff = int(spec.settlement_ms)
+        else:
+            eff_cutoff = int(cutoff) if cutoff is not None else int(spec.settlement_ms)
+        if eff_cutoff > pos.last_funding_ms:
+            _settle_funding_window(sym, pos.last_funding_ms, eff_cutoff)
+            pos.last_funding_ms = eff_cutoff
+        else:
+            _validate_full_funding_spell(sym, pos, eff_cutoff)
+
+        realized_s = pos.qty * pos.multiplier * (spec.settlement_price - pos.avg_entry_price)
+        settled_delta = -pos.qty
+        fill_signed_deltas[sym] += settled_delta
+        cash_usdt += realized_s
+        cum_settlement_pnl += realized_s
+        pos.ep_settlement_pnl += realized_s
+        event_cash_deltas.append(realized_s)
+        settlement_cash_journal.append((int(spec.published_ms), float(realized_s)))
+        settlement_rows.append(
+            {
+                "run_id": config.run_id,
+                "account_id": config.account_id,
+                "event_id": _next_event_id("settle"),
+                "symbol": sym,
+                "instrument_id": pos.instrument_id,
+                "settlement_ms": int(spec.settlement_ms),
+                "published_ms": int(spec.published_ms),
+                "settled_units": float(pos.qty),
+                "settlement_price": float(spec.settlement_price),
+                "realized_pnl_usdt": float(realized_s),
+                "funding_treatment": spec.funding_treatment,
+                "provenance_id": spec.provenance_id,
+                "source_hash": spec.source_hash,
+            }
+        )
+        pos.qty = 0.0
+        pos.avg_entry_price = 0.0
+        _close_episode(pos, int(spec.settlement_ms), f"venue_settlement:{spec.provenance_id}")
 
     def _close_episode(pos: _MutablePosition, close_ms: int, close_reason: str) -> None:
         if pos.episode_id is None:
@@ -2584,6 +2942,9 @@ def simulate_v2_replay(
         )
         pos.episode_id = None
         pos.spell_start_ms = None
+        pos.quarantined_unpriceable = False
+        pos.quarantine_ms = None
+        pos.funding_spell_violations = set()
         pos.role = "flat"
         pos.role_history = []
         pos.cohort_id = None
@@ -2617,6 +2978,9 @@ def simulate_v2_replay(
         else:
             pos.cohort_id = cohort_id
         pos.spell_start_ms = int(open_ms)
+        pos.quarantined_unpriceable = False
+        pos.quarantine_ms = None
+        pos.funding_spell_violations = set()
         pos.role = role
         pos.role_history = [(int(open_ms), role)]
         pos.sleeve = sleeve
@@ -2631,8 +2995,8 @@ def simulate_v2_replay(
         pos.ep_max_abs_qty = float(abs_qty)
 
     def _invoke_decisions(decision_ms: int) -> None:
-        nonlocal tape_seq, cohort_seq
-        if tape_replay_actions is not None:
+        nonlocal tape_seq, cohort_seq, pending_intents
+        if tape_replay_actions is not None or int(decision_ms) < auth_start:
             return
         asof_view, filled_state = _build_asof_and_state(decision_ms)
         emitted: list[TargetOrderIntent] = []
@@ -2706,6 +3070,39 @@ def simulate_v2_replay(
                 priority=float(it.priority),
                 supersedes_intent_id=it.supersedes_intent_id,
             )
+            # Honor cross-slot and same-slot explicit supersession immediately on admission.
+            if enriched.supersedes_intent_id is not None:
+                kept_pending: list[tuple[int, TargetOrderIntent]] = []
+                for prev_slot, prev_it in pending_intents:
+                    if prev_it.intent_id == enriched.supersedes_intent_id:
+                        if prev_it.symbol != enriched.symbol:
+                            _record_violation(
+                                decision_ms,
+                                enriched.symbol,
+                                "SUPERSESSION_SYMBOL_MISMATCH",
+                                f"Intent {enriched.intent_id} ({enriched.symbol}) cannot supersede "
+                                f"{prev_it.intent_id} ({prev_it.symbol})",
+                            )
+                            kept_pending.append((prev_slot, prev_it))
+                        else:
+                            attempt_rows.append(
+                                {
+                                    "run_id": config.run_id,
+                                    "account_id": config.account_id,
+                                    "intent_id": prev_it.intent_id,
+                                    "group_id": prev_it.group_id,
+                                    "symbol": prev_it.symbol,
+                                    "slot_open_ms": prev_slot,
+                                    "superseded_by_intent_id": enriched.intent_id,
+                                    "superseded_at_ms": int(decision_ms),
+                                    "status": "superseded",
+                                    "reason": f"superseded_by:{enriched.intent_id}",
+                                }
+                            )
+                    else:
+                        kept_pending.append((prev_slot, prev_it))
+                pending_intents = kept_pending
+
             pending_intents.append((sched_slot, enriched))
             intent_rows.append(
                 {
@@ -2726,16 +3123,29 @@ def simulate_v2_replay(
                 }
             )
 
-    # Check if an initial decision falls at authorized_start_ms (before first 5m slot).
+    # Check if an initial decision falls at start_slot (>= authorized_start_ms, before first 5m slot).
     if slot_grid:
         t_init = slot_grid[0]
         fire_init = (
-            (explicit_dec_set is not None and t_init in explicit_dec_set)
-            or (
-                explicit_dec_set is None
-                and config.decision_clock_ms > 0
-                and t_init % int(config.decision_clock_ms) == 0
-                and any(not perp_df_by_sym[s].empty and bool((perp_df_by_sym[s]["available_ms"] <= t_init).any()) for s in symbols)
+            t_init >= auth_start
+            and (
+                (explicit_dec_set is not None and t_init in explicit_dec_set)
+                or (
+                    explicit_dec_set is None
+                    and config.decision_clock_ms > 0
+                    and t_init % int(config.decision_clock_ms) == 0
+                    and any(
+                        not perp_df_by_sym[s].empty
+                        and bool(
+                            (
+                                perp_df_by_sym[s]["_clock_valid"]
+                                & (perp_df_by_sym[s]["close_ms"] <= t_init)
+                                & (perp_df_by_sym[s]["available_ms"] <= t_init)
+                            ).any()
+                        )
+                        for s in symbols
+                    )
+                )
             )
         )
         if fire_init and t_init < end_cap:
@@ -2764,7 +3174,10 @@ def simulate_v2_replay(
             if abs(pos.qty) > 1e-12:
                 _, deb = _settle_funding_window(sym, pos.last_funding_ms, t_slot)
                 phase1_debits += deb
-                pos.last_funding_ms = t_slot
+                cutoff_p1 = _position_funding_cutoff_ms(sym, pos)
+                pos.last_funding_ms = (
+                    min(t_slot, cutoff_p1) if cutoff_p1 is not None else t_slot
+                )
         pre_fill_debits_only_cash = cash_before_phase1 + phase1_debits
 
         # ---- Phase 2: Documented non-fill venue settlements at <= t_slot ----
@@ -2774,34 +3187,9 @@ def simulate_v2_replay(
                 continue
             spec = v_reg.settlement_for(sym, t_slot, instrument_id=pos.instrument_id)
             if spec is not None and spec.settlement_ms <= t_slot:
-                realized_s = pos.qty * pos.multiplier * (spec.settlement_price - pos.avg_entry_price)
-                settled_delta = -pos.qty
-                fill_signed_deltas[sym] += settled_delta
-                cash_usdt += realized_s
-                cum_settlement_pnl += realized_s
-                pos.ep_settlement_pnl += realized_s
-                event_cash_deltas.append(realized_s)
-                settlement_rows.append(
-                    {
-                        "run_id": config.run_id,
-                        "account_id": config.account_id,
-                        "event_id": _next_event_id("settle"),
-                        "symbol": sym,
-                        "instrument_id": pos.instrument_id,
-                        "settlement_ms": int(spec.settlement_ms),
-                        "settled_units": float(pos.qty),
-                        "settlement_price": float(spec.settlement_price),
-                        "realized_pnl_usdt": float(realized_s),
-                        "funding_treatment": spec.funding_treatment,
-                        "provenance_id": spec.provenance_id,
-                        "source_hash": spec.source_hash,
-                    }
-                )
-                pos.qty = 0.0
-                pos.avg_entry_price = 0.0
-                _close_episode(pos, int(spec.settlement_ms), f"venue_settlement:{spec.provenance_id}")
+                _apply_venue_settlement(sym, pos, spec)
 
-        # ---- Phase 3: Capture pre-fill state & check trapped unpriceable exposure ----
+        # ---- Phase 3: Capture pre-fill state & quarantine trapped unpriceable exposure ----
         pre_fill_qtys = {sym: positions[sym].qty for sym in symbols}
         pre_fill_avgs = {sym: positions[sym].avg_entry_price for sym in symbols}
         pre_fill_mults = {sym: positions[sym].multiplier for sym in symbols}
@@ -2818,14 +3206,20 @@ def simulate_v2_replay(
                 "DELISTED",
                 "SETTLED",
             ):
-                unpriceable_invalid = True
-                _record_violation(
-                    t_slot,
-                    sym,
-                    "UNPRICEABLE_HELD_INVENTORY",
-                    f"Open inventory {pos.qty} past hard ceiling or delisting ({v_snap_exec.reason}) "
-                    "without lawful unwind or documented venue settlement",
-                )
+                upcoming_spec = v_reg.next_settlement_for(sym, t_slot, instrument_id=pos.instrument_id)
+                if upcoming_spec is None:
+                    unpriceable_invalid = True
+                    pos.quarantined_unpriceable = True
+                    if pos.quarantine_ms is None:
+                        ceil = hard_ceiling_for_symbol(sym)
+                        pos.quarantine_ms = int(ceil) if ceil is not None else int(t_slot)
+                    _record_violation(
+                        t_slot,
+                        sym,
+                        "UNPRICEABLE_HELD_INVENTORY",
+                        f"Open inventory {pos.qty} past hard ceiling or delisting ({v_snap_exec.reason}) "
+                        "without lawful unwind or documented venue settlement",
+                    )
 
         # ---- Phase 4: Execute pending intents (or frozen tape actions) scheduled for t_slot ----
         # 4a) Expire stale intents.
@@ -2889,7 +3283,11 @@ def simulate_v2_replay(
                 target_u = tact.target_units
                 eff_cohort = tact.cohort_id
             elif tact.tape_kind == "add_cohort":
-                if tact.cohort_id in omitted_cohorts_local or abs(pos.qty) <= 1e-12:
+                if (
+                    tact.cohort_id in omitted_cohorts_local
+                    or abs(pos.qty) <= 1e-12
+                    or (pos.cohort_id is not None and pos.cohort_id != tact.cohort_id)
+                ):
                     attempt_rows.append(
                         {
                             "run_id": config.run_id,
@@ -2903,10 +3301,15 @@ def simulate_v2_replay(
                         }
                     )
                     continue
-                target_u = pos.qty + tact.delta_units
+                # Replay the exact committed absolute signed target from the frozen tape (not pos + delta).
+                target_u = tact.target_units
                 eff_cohort = tact.cohort_id
             elif tact.tape_kind in ("trim_cohort", "close_cohort"):
-                if tact.cohort_id in omitted_cohorts_local or abs(pos.qty) <= 1e-12:
+                if (
+                    tact.cohort_id in omitted_cohorts_local
+                    or abs(pos.qty) <= 1e-12
+                    or (pos.cohort_id is not None and pos.cohort_id != tact.cohort_id)
+                ):
                     attempt_rows.append(
                         {
                             "run_id": config.run_id,
@@ -2924,10 +3327,14 @@ def simulate_v2_replay(
                 target_u = 0.0 if frac >= 1.0 else pos.qty * (1.0 - frac)
                 eff_cohort = tact.cohort_id
             else:
-                # flip_cohort: close existing if held, open new unless omitted.
+                # flip_cohort: close existing cohort if held, open new cohort unless omitted.
                 if tact.cohort_id in omit_mask:
                     omitted_cohorts_local.add(tact.cohort_id)
-                    if abs(pos.qty) <= 1e-12:
+                    if abs(pos.qty) <= 1e-12 or (
+                        tact.close_cohort_id is not None
+                        and pos.cohort_id is not None
+                        and pos.cohort_id != tact.close_cohort_id
+                    ):
                         continue
                     target_u = 0.0
                     eff_cohort = tact.close_cohort_id or tact.cohort_id
@@ -3040,7 +3447,11 @@ def simulate_v2_replay(
                         red_f = None
                     else:
                         t_kind = "trim_cohort"
-                        red_f = float(1.0 - abs(raw_target) / abs(q_b))
+                        red_f = (
+                            float(primary.reduction_fraction)
+                            if primary.reduction_fraction is not None
+                            else float(1.0 - abs(raw_target) / abs(q_b))
+                        )
                     close_cid = None
                 else:
                     close_cid = pos.cohort_id or f"C:{sym}:close:{tape_seq}"
@@ -3279,37 +3690,46 @@ def simulate_v2_replay(
             # Pre-trade initial margin admission for risk-increasing actions (never blocks safety/reduce).
             risk_increasing = action_kind in ("enter", "add", "reverse_open")
             raw_bar_for_im = perp_idx_by_sym[sym].get(t_slot)
-            if risk_increasing and sym in m_scheds:
-                bar_op_fallback = (
-                    float(raw_bar_for_im["open"])
-                    if raw_bar_for_im is not None
-                    and math.isfinite(float(raw_bar_for_im.get("open", float("nan"))))
-                    and float(raw_bar_for_im.get("open", 0.0)) > 0.0
-                    else 0.0
-                )
-                px_chk = ref_px or pos.last_known_mark or pos.avg_entry_price or bar_op_fallback
-                if px_chk <= 0.0:
+            if risk_increasing and sym in valid_m_scheds:
+                if not valid_m_scheds[sym].is_effective_at(t_slot):
+                    safety_unverified = True
                     _record_violation(
                         t_slot,
                         sym,
-                        "INSUFFICIENT_ENTRY_MARGIN",
-                        "Cannot verify initial margin without positive reference price",
+                        "EXPIRED_MARGIN_SCHEDULE",
+                        f"SymbolMarginSchedule for {sym} not effective at {t_slot}",
                     )
-                    rejection_rows.append(
-                        {
-                            "run_id": config.run_id,
-                            "account_id": config.account_id,
-                            "intent_id": eff_intent_id,
-                            "group_id": eff_group,
-                            "symbol": sym,
-                            "timestamp_ms": t_slot,
-                            "stage": "margin_admission",
-                            "reasons": "missing_margin_reference_price",
-                        }
+                else:
+                    bar_op_fallback = (
+                        float(raw_bar_for_im["open"])
+                        if raw_bar_for_im is not None
+                        and bool(raw_bar_for_im.get("_clock_valid", True))
+                        and math.isfinite(float(raw_bar_for_im.get("open", float("nan"))))
+                        and float(raw_bar_for_im.get("open", 0.0)) > 0.0
+                        else 0.0
                     )
-                    group_outcomes.setdefault(eff_group, []).append((sym, False))
-                    continue
-                if px_chk > 0.0:
+                    px_chk = ref_px or pos.last_known_mark or pos.avg_entry_price or bar_op_fallback
+                    if px_chk <= 0.0:
+                        _record_violation(
+                            t_slot,
+                            sym,
+                            "INSUFFICIENT_ENTRY_MARGIN",
+                            "Cannot verify initial margin without positive reference price",
+                        )
+                        rejection_rows.append(
+                            {
+                                "run_id": config.run_id,
+                                "account_id": config.account_id,
+                                "intent_id": eff_intent_id,
+                                "group_id": eff_group,
+                                "symbol": sym,
+                                "timestamp_ms": t_slot,
+                                "stage": "margin_admission",
+                                "reasons": "missing_margin_reference_price",
+                            }
+                        )
+                        group_outcomes.setdefault(eff_group, []).append((sym, False))
+                        continue
                     hyp_qtys = {s: positions[s].qty for s in symbols}
                     hyp_avgs = {s: positions[s].avg_entry_price for s in symbols}
                     hyp_mults = {s: positions[s].multiplier for s in symbols}
@@ -3318,7 +3738,10 @@ def simulate_v2_replay(
                         for s in symbols
                     }
                     hyp_px[sym] = px_chk
-                    usable_c = float(cash_usdt - unreleased_funding_credits_usdt)
+                    usable_c = min(
+                        _policy_visible_cash_at(eff_dec_ms),
+                        float(cash_usdt - _unreleased_positive_credits_at(eff_dec_ms)),
+                    )
                     est_fee = abs(exec_delta) * mult * px_chk * cost_rate
                     hyp_realized = 0.0
                     if abs(pos.qty) <= 1e-12:
@@ -3340,8 +3763,9 @@ def simulate_v2_replay(
                         eval_prices=hyp_px,
                         interval_lows=hyp_px,
                         interval_highs=hyp_px,
-                        margin_schedules=m_scheds,
+                        margin_schedules=valid_m_scheds,
                         close_reserve_bp=close_reserve_bp,
+                        asof_start_ms=t_slot,
                     )
                     if hyp_eval["equity_usdt"] < hyp_eval["init_margin_usdt"] + hyp_eval["close_reserve_usdt"]:
                         _record_violation(
@@ -3372,7 +3796,9 @@ def simulate_v2_replay(
             raw_bar = perp_idx_by_sym[sym].get(t_slot)
             if raw_bar is not None and bool(raw_bar.get("_is_duplicate", False)):
                 raw_bar = None  # duplicate raw 5m bar invalidates the slot
-            pit_ok, pit_reason, _ = _pit_status_at(sym, t_slot)
+            pit_dec_ok, pit_dec_reason, _ = _pit_status_at(sym, eff_dec_ms)
+            pit_rel_ok, pit_rel_reason, _ = _pit_status_at(sym, eff_rel_ms)
+            pit_slot_ok, pit_slot_reason, _ = _pit_status_at(sym, t_slot)
             req_abs_base = abs(exec_delta) * mult
 
             # For a flip, evaluate BOTH reverse_close and reverse_open under the same guard;
@@ -3387,8 +3813,12 @@ def simulate_v2_replay(
                 requested_abs_base_units=req_abs_base,
                 venue_registry=v_reg,
                 expected_instrument_id=pos.instrument_id,
-                pit_slot_venue_ok=pit_ok,
-                pit_slot_reason=pit_reason,
+                pit_slot_venue_ok=pit_slot_ok,
+                pit_slot_reason=pit_slot_reason,
+                pit_decision_venue_ok=pit_dec_ok,
+                pit_decision_reason=pit_dec_reason,
+                pit_release_venue_ok=pit_rel_ok,
+                pit_release_reason=pit_rel_reason,
                 max_participation=config.max_account_slot_participation,
             )
 
@@ -3424,14 +3854,17 @@ def simulate_v2_replay(
                         "reasons": ",".join(val_check.reasons),
                     }
                 )
-                # Failed ex-post feasibility, missing slot, dead bar, or ceiling invalidates replay.
+                # Failed ex-post feasibility, missing slot, dead bar, clock, ceiling, or cap invalidates replay.
                 invalidating_reasons = {
                     "missing_raw_5m_slot",
                     "raw_5m_slot_timestamp_mismatch",
+                    "invalid_raw_5m_clock",
                     "raw_5m_bar_availability_at_or_after_wall",
                     "invalid_raw_5m_ohlc",
                     "zero_or_invalid_raw_5m_volume",
                     "capacity_limit_exceeded",
+                    "invalid_participation_ceiling",
+                    "participation_ceiling_exceeds_hard_limit",
                     "hard_last_active_ceiling_veto",
                 }
                 if any(r in invalidating_reasons for r in val_check.reasons):
@@ -3446,9 +3879,112 @@ def simulate_v2_replay(
                 group_outcomes.setdefault(eff_group, []).append((sym, False))
                 continue
 
-            # Execute fill at raw 5m perp open!
+            # Execute fill at raw 5m perp open (after rechecking actual execution margin on gaps!).
             assert val_check.executable_price is not None
             fill_px = float(val_check.executable_price)
+
+            if risk_increasing and sym in valid_m_scheds and valid_m_scheds[sym].is_effective_at(t_slot):
+                act_qtys = {s: positions[s].qty for s in symbols}
+                act_avgs = {s: positions[s].avg_entry_price for s in symbols}
+                act_mults = {s: positions[s].multiplier for s in symbols}
+                act_px: dict[str, float] = {}
+                for s in symbols:
+                    if s == sym:
+                        act_px[s] = fill_px
+                    else:
+                        mb = mark_idx_by_sym[s].get(t_slot)
+                        if _mark_bar_valid_extrema(mb):
+                            assert mb is not None
+                            act_px[s] = float(mb["open"])
+                        else:
+                            act_px[s] = (
+                                _latest_known_mark_close(s, eff_dec_ms)
+                                or positions[s].last_known_mark
+                                or positions[s].avg_entry_price
+                                or fill_px
+                            )
+                exec_usable_c = min(
+                    _policy_visible_cash_at(eff_dec_ms),
+                    float(cash_usdt - _unreleased_positive_credits_at(eff_dec_ms)),
+                )
+                act_fee = abs(exec_delta) * mult * fill_px * cost_rate
+                act_realized = 0.0
+                inter_fail = False
+                if abs(pos.qty) <= 1e-12:
+                    act_avgs[sym] = fill_px
+                elif is_flip:
+                    act_realized = pos.qty * mult * (fill_px - pos.avg_entry_price)
+                    close_fee = abs(pos.qty) * mult * fill_px * cost_rate
+                    if exec_usable_c + act_realized - close_fee <= 0.0:
+                        inter_fail = True
+                    act_avgs[sym] = fill_px
+                else:
+                    act_avgs[sym] = (
+                        abs(pos.qty) * pos.avg_entry_price + abs(exec_delta) * fill_px
+                    ) / abs(rounded_target)
+                act_qtys[sym] = rounded_target
+                act_eval = _evaluate_portfolio_risk_state(
+                    state_name="execution_gap_margin_recheck",
+                    qtys=act_qtys,
+                    avg_entries=act_avgs,
+                    multipliers=act_mults,
+                    cash_usdt=exec_usable_c + act_realized - act_fee,
+                    eval_prices=act_px,
+                    interval_lows=act_px,
+                    interval_highs=act_px,
+                    margin_schedules=valid_m_scheds,
+                    close_reserve_bp=close_reserve_bp,
+                    asof_start_ms=t_slot,
+                )
+                if (
+                    inter_fail
+                    or act_eval["equity_usdt"] < act_eval["init_margin_usdt"] + act_eval["close_reserve_usdt"]
+                    or act_eval["maint_headroom_usdt"] <= 0.0
+                ):
+                    _record_violation(
+                        t_slot,
+                        sym,
+                        "INSUFFICIENT_ENTRY_MARGIN",
+                        f"Actual gap-fill execution margin failed at fill_px={fill_px:.6f}: "
+                        f"IM+reserve={act_eval['init_margin_usdt'] + act_eval['close_reserve_usdt']:.4f}, "
+                        f"fee={act_fee:.4f}, equity={act_eval['equity_usdt']:.4f}",
+                    )
+                    attempt_rows.append(
+                        {
+                            "run_id": config.run_id,
+                            "account_id": config.account_id,
+                            "intent_id": eff_intent_id,
+                            "group_id": eff_group,
+                            "symbol": sym,
+                            "slot_open_ms": t_slot,
+                            "raw_target_units": raw_target,
+                            "rounded_target_units": rounded_target,
+                            "skipped_units": exec_delta,
+                            "executed_units": 0.0,
+                            "held_units": float(pos.qty),
+                            "rule_source": rule_source,
+                            "rule_hash": rule_hash,
+                            "status": "rejected",
+                            "reason": "insufficient_execution_margin",
+                        }
+                    )
+                    rejection_rows.append(
+                        {
+                            "run_id": config.run_id,
+                            "account_id": config.account_id,
+                            "intent_id": eff_intent_id,
+                            "group_id": eff_group,
+                            "symbol": sym,
+                            "timestamp_ms": t_slot,
+                            "stage": "execution_margin_recheck",
+                            "reasons": "insufficient_execution_margin",
+                        }
+                    )
+                    if eff_cohort is not None and abs(pos.qty) <= 1e-12:
+                        omitted_cohorts_local.add(eff_cohort)
+                    group_outcomes.setdefault(eff_group, []).append((sym, False))
+                    continue
+
             q_before = pos.qty
 
             legs_to_apply: list[tuple[str, float, float, str | None]] = (
@@ -3507,6 +4043,7 @@ def simulate_v2_replay(
 
                 cash_delta = realized - fee
                 cash_usdt += cash_delta
+                policy_fill_cash_usdt += cash_delta
                 cum_realized_px_pnl += realized
                 cum_fees += fee
                 cum_turnover += turn
@@ -3550,6 +4087,7 @@ def simulate_v2_replay(
                     }
                 )
                 if pos.qty == 0.0:
+                    _validate_full_funding_spell(sym, pos, t_slot)
                     _close_episode(pos, t_slot, leg_action)
 
             attempt_rows.append(
@@ -3602,7 +4140,7 @@ def simulate_v2_replay(
                         }
                     )
 
-        # ---- Phase 5: Intrabar raw funding settlements strictly inside (t_slot, t_end) ----
+        # ---- Phase 5: Intrabar raw funding settlements & intrabar venue settlements in (t_slot, t_end) ----
         cash_after_fills = cash_usdt
         intrabar_debits = 0.0
         for sym in symbols:
@@ -3610,7 +4148,13 @@ def simulate_v2_replay(
             if abs(pos.qty) > 1e-12:
                 _, deb = _settle_funding_window(sym, t_slot, t_end - 1)
                 intrabar_debits += deb
-                pos.last_funding_ms = t_end - 1
+                cutoff_p5 = _position_funding_cutoff_ms(sym, pos)
+                pos.last_funding_ms = (
+                    min(t_end - 1, cutoff_p5) if cutoff_p5 is not None else (t_end - 1)
+                )
+                spec_mid = v_reg.settlement_for(sym, t_end - 1, instrument_id=pos.instrument_id)
+                if spec_mid is not None and t_slot < spec_mid.settlement_ms < t_end:
+                    _apply_venue_settlement(sym, pos, spec_mid)
         post_fill_debits_only_cash = cash_after_fills + intrabar_debits
 
         # ---- Phase 6: 5-minute simultaneous adverse mark extrema & margin bound ----
@@ -3685,8 +4229,10 @@ def simulate_v2_replay(
                         eval_prices=m_open_map,
                         interval_lows=m_low_map,
                         interval_highs=m_high_map,
-                        margin_schedules=m_scheds,
+                        margin_schedules=valid_m_scheds,
                         close_reserve_bp=close_reserve_bp,
+                        asof_start_ms=t_slot,
+                        asof_end_ms=t_end - 1,
                     )
                 )
 
@@ -3702,12 +4248,15 @@ def simulate_v2_replay(
                         eval_prices=_adverse_prices(post_fill_qtys),
                         interval_lows=m_low_map,
                         interval_highs=m_high_map,
-                        margin_schedules=m_scheds,
+                        margin_schedules=valid_m_scheds,
                         close_reserve_bp=close_reserve_bp,
+                        asof_start_ms=t_slot,
+                        asof_end_ms=t_end - 1,
                     )
                 )
 
             # 3) Multi-leg intermediate orders & linked hedge failure states at t_slot.
+            intermediate_im_breach_state: dict[str, Any] | None = None
             if len(slot_fills_applied) >= 2:
                 orderings: list[tuple[str, list[dict[str, Any]]]] = [
                     ("forward", list(slot_fills_applied)),
@@ -3727,20 +4276,29 @@ def simulate_v2_replay(
                         cur_avg[fs] = fl["post_avg"]
                         cur_c += fl["cash_delta"]
                         for px_lbl, px_map in (("open", m_open_map), ("adverse", _adverse_prices(cur_q))):
-                            candidate_states.append(
-                                _evaluate_portfolio_risk_state(
-                                    state_name=f"leg_order:{ord_name}:{step_i}:{px_lbl}",
-                                    qtys=cur_q,
-                                    avg_entries=cur_avg,
-                                    multipliers={s: post_fill_mults[s] for s in held_syms},
-                                    cash_usdt=cur_c,
-                                    eval_prices=px_map,
-                                    interval_lows=m_low_map,
-                                    interval_highs=m_high_map,
-                                    margin_schedules=m_scheds,
-                                    close_reserve_bp=close_reserve_bp,
-                                )
+                            st_inter = _evaluate_portfolio_risk_state(
+                                state_name=f"leg_order:{ord_name}:{step_i}:{px_lbl}",
+                                qtys=cur_q,
+                                avg_entries=cur_avg,
+                                multipliers={s: post_fill_mults[s] for s in held_syms},
+                                cash_usdt=cur_c,
+                                eval_prices=px_map,
+                                interval_lows=m_low_map,
+                                interval_highs=m_high_map,
+                                margin_schedules=valid_m_scheds,
+                                close_reserve_bp=close_reserve_bp,
+                                asof_start_ms=t_slot,
+                                asof_end_ms=t_end - 1,
                             )
+                            candidate_states.append(st_inter)
+                            if (
+                                px_lbl == "open"
+                                and fl["risk_increasing"]
+                                and st_inter["equity_usdt"]
+                                < st_inter["init_margin_usdt"] + st_inter["close_reserve_usdt"]
+                                and intermediate_im_breach_state is None
+                            ):
+                                intermediate_im_breach_state = st_inter
 
                 # Linked hedge failure: one leg in a group fills while sibling hedge leg fails.
                 fills_by_gid: dict[str, list[dict[str, Any]]] = {}
@@ -3764,8 +4322,10 @@ def simulate_v2_replay(
                                     eval_prices=_adverse_prices(cur_q),
                                     interval_lows=m_low_map,
                                     interval_highs=m_high_map,
-                                    margin_schedules=m_scheds,
+                                    margin_schedules=valid_m_scheds,
                                     close_reserve_bp=close_reserve_bp,
+                                    asof_start_ms=t_slot,
+                                    asof_end_ms=t_end - 1,
                                 )
                             )
 
@@ -3781,7 +4341,12 @@ def simulate_v2_replay(
             worst_state_name = str(worst_hr["state_name"])
 
             for st in candidate_states:
-                if st["missing_margin_syms"] or st["unverified_margin_syms"]:
+                if (
+                    st["missing_margin_syms"]
+                    or st["unverified_margin_syms"]
+                    or st["expired_margin_syms"]
+                    or st["mismatched_margin_syms"]
+                ):
                     safety_unverified = True
                     certification_valid = False
                     if st["missing_margin_syms"]:
@@ -3791,6 +4356,32 @@ def simulate_v2_replay(
                             "UNRESOLVED_MARGIN_BOUND",
                             "Missing SymbolMarginSchedule for held position",
                         )
+                    if st["expired_margin_syms"]:
+                        _record_violation(
+                            t_slot,
+                            ",".join(st["expired_margin_syms"]),
+                            "EXPIRED_MARGIN_SCHEDULE",
+                            f"SymbolMarginSchedule not effective across [{t_slot}, {t_end})",
+                        )
+                    if st["mismatched_margin_syms"]:
+                        _record_violation(
+                            t_slot,
+                            ",".join(st["mismatched_margin_syms"]),
+                            "MARGIN_SCHEDULE_SYMBOL_MISMATCH",
+                            "SymbolMarginSchedule symbol does not match held symbol",
+                        )
+
+            if intermediate_im_breach_state is not None:
+                liquidation_or_safety_breached = True
+                certification_valid = False
+                _record_violation(
+                    t_slot,
+                    ",".join(held_syms),
+                    "INTERMEDIATE_STATE_INIT_MARGIN_BREACH",
+                    f"state={intermediate_im_breach_state['state_name']} "
+                    f"eq={intermediate_im_breach_state['equity_usdt']:.6f} "
+                    f"< im+reserve={intermediate_im_breach_state['init_margin_usdt'] + intermediate_im_breach_state['close_reserve_usdt']:.6f}",
+                )
 
             if slot_min_headroom <= 0.0 or slot_min_eq <= 0.0:
                 liquidation_or_safety_breached = True
@@ -3877,15 +4468,24 @@ def simulate_v2_replay(
         if is_dec_pt and t_end < end_cap and t_end < DEV_CUTOFF_MS:
             _invoke_decisions(t_end)
 
-    # Settle any exact boundary funding event at t_last_end if still holding open exposure (< W).
+    # Settle any exact boundary funding event or venue settlement at t_last_end (< W).
     if slot_grid:
         t_last_end = slot_grid[-1] + FIVE_MIN_MS
         if t_last_end < DEV_CUTOFF_MS:
             for sym in symbols:
                 pos = positions[sym]
-                if abs(pos.qty) > 1e-12 and t_last_end > pos.last_funding_ms:
-                    _settle_funding_window(sym, pos.last_funding_ms, t_last_end)
-                    pos.last_funding_ms = t_last_end
+                if abs(pos.qty) > 1e-12:
+                    if t_last_end > pos.last_funding_ms:
+                        _settle_funding_window(sym, pos.last_funding_ms, t_last_end)
+                        cutoff_end = _position_funding_cutoff_ms(sym, pos)
+                        pos.last_funding_ms = (
+                            min(t_last_end, cutoff_end) if cutoff_end is not None else t_last_end
+                        )
+                    else:
+                        _validate_full_funding_spell(sym, pos, t_last_end)
+                    spec_end = v_reg.settlement_for(sym, t_last_end, instrument_id=pos.instrument_id)
+                    if spec_end is not None and spec_end.settlement_ms <= t_last_end:
+                        _apply_venue_settlement(sym, pos, spec_end)
 
     # End-of-replay terminal check (NEVER fabricate end_of_data mark-as-fill!).
     open_end_rows: list[dict[str, Any]] = []
@@ -4330,7 +4930,26 @@ def run_attribution_bridge_replay(
             elif pv > 0.0:
                 missed_winners += pv
 
-    bridge_ok = arm_e.replay_valid and arm_g.replay_valid and arm_o.replay_valid and arm_x.replay_valid
+    def _exogenous_intent_trace(res: V2ReplayResult) -> list[tuple[int, int, str, float, str]]:
+        if res.intents.empty:
+            return []
+        cols = ["decision_ms", "release_ms", "symbol", "target_units", "role"]
+        return [
+            (int(r[0]), int(r[1]), str(r[2]), round(float(r[3]), 12), str(r[4]))
+            for r in res.intents[cols].itertuples(index=False, name=None)
+        ]
+
+    exogenous_equal = _exogenous_intent_trace(arm_e) == _exogenous_intent_trace(arm_x)
+    feedback_consistent = (not exogenous_equal) or (abs(feedback_u) <= V2_LEDGER_TOLERANCE_USDT)
+
+    bridge_ok = (
+        arm_e.replay_valid
+        and arm_g.replay_valid
+        and arm_o.replay_valid
+        and arm_x.replay_valid
+        and rec_err <= V2_LEDGER_TOLERANCE_USDT
+        and feedback_consistent
+    )
     attr_status: Literal["RESOLVED", "UNRESOLVED_COMBINED_RESIDUAL"] = (
         "RESOLVED" if bridge_ok else "UNRESOLVED_COMBINED_RESIDUAL"
     )

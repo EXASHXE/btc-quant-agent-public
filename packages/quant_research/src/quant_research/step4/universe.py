@@ -165,6 +165,8 @@ class VenueSettlementSpec:
         px = float(self.settlement_price)
         if not math.isfinite(px) or px <= 0.0:
             raise ValueError(f"Invalid settlement_price={self.settlement_price}")
+        if self.funding_treatment not in ("STOP_AT_SETTLEMENT", "STOP_AT_LAST_ACTIVE"):
+            raise ValueError(f"Unknown funding_treatment={self.funding_treatment!r}")
         if not self.provenance_id:
             raise ValueError("VenueSettlementSpec requires non-empty provenance_id")
 
@@ -349,6 +351,66 @@ class VenueStatusRegistry:
                 return spec
         return None
 
+    def next_settlement_for(
+        self,
+        symbol: str,
+        from_ms: int,
+        *,
+        instrument_id: str | None = None,
+    ) -> VenueSettlementSpec | None:
+        """Return earliest documented non-fill settlement with settlement_ms >= from_ms."""
+        sym = assert_dev_24_symbol(symbol)
+        if int(from_ms) >= DEV_CUTOFF_MS:
+            raise HoldoutBoundaryError(f"Settlement query from_ms={from_ms} >= W={DEV_CUTOFF_MS}")
+        for spec in self._settlements_by_symbol.get(sym, ()):
+            if spec.settlement_ms >= int(from_ms) and (
+                instrument_id is None or spec.instrument_id == instrument_id
+            ):
+                return spec
+        return None
+
+    def funding_cutoff_for_settlement(
+        self,
+        spec: VenueSettlementSpec,
+    ) -> tuple[int | None, str | None]:
+        """Return (cutoff_ms, unknown_reason) governing funding accrual up to a venue settlement."""
+        if spec.funding_treatment == "STOP_AT_SETTLEMENT":
+            return int(spec.settlement_ms), None
+        if spec.funding_treatment == "STOP_AT_LAST_ACTIVE":
+            candidates: list[int] = []
+            ceil = hard_ceiling_for_symbol(spec.symbol)
+            if ceil is not None and ceil <= int(spec.settlement_ms):
+                candidates.append(int(ceil))
+            for ev in self._events_by_symbol.get(spec.symbol, ()):
+                if (
+                    ev.instrument_id == spec.instrument_id
+                    and ev.status in ("EXPIRED", "DELISTED", "SETTLED", "SUSPENDED", "HALTED")
+                    and int(ev.effective_ms) <= int(spec.settlement_ms)
+                ):
+                    candidates.append(int(ev.effective_ms))
+            if candidates:
+                return min(candidates), None
+            return None, "unknown_stop_at_last_active_cutoff"
+        return None, f"unknown_funding_treatment:{spec.funding_treatment}"
+
+    def terminal_non_tradable_ms(
+        self,
+        symbol: str,
+        from_ms: int,
+        *,
+        instrument_id: str | None = None,
+    ) -> int | None:
+        """Return earliest terminal EXPIRED/DELISTED/SETTLED effective_ms >= from_ms, if any."""
+        sym = assert_dev_24_symbol(symbol)
+        for ev in self._events_by_symbol.get(sym, ()):
+            if (
+                ev.status in ("EXPIRED", "DELISTED", "SETTLED")
+                and int(ev.effective_ms) >= int(from_ms)
+                and (instrument_id is None or ev.instrument_id == instrument_id)
+            ):
+                return int(ev.effective_ms)
+        return None
+
     def registry_digest(self) -> str:
         payload = {
             "default_status": self._default_status,
@@ -377,6 +439,10 @@ def evaluate_slot_execution_validity(
     expected_instrument_id: str | None = None,
     pit_slot_venue_ok: bool = True,
     pit_slot_reason: str = "active",
+    pit_decision_venue_ok: bool = True,
+    pit_decision_reason: str = "active",
+    pit_release_venue_ok: bool = True,
+    pit_release_reason: str = "active",
     max_participation: float = MAX_ACCOUNT_SLOT_PARTICIPATION,
 ) -> SlotExecutionValidity:
     """Single symmetric execution predicate for ALL actions (no caller override, no slot search).
@@ -439,8 +505,28 @@ def evaluate_slot_execution_validity(
                 ceiling_vetoed = True
             reasons.append(f"venue_untradable_at_execution:{st_exec.reason}")
 
+    if not pit_decision_venue_ok:
+        reasons.append(f"pit_venue_invalid_at_decision:{pit_decision_reason}")
+    if not pit_release_venue_ok:
+        reasons.append(f"pit_venue_invalid_at_release:{pit_release_reason}")
     if not pit_slot_venue_ok:
         reasons.append(f"pit_venue_invalid:{pit_slot_reason}")
+
+    # Enforce hard finite positive participation ceiling <= 1% (never caller-relaxable).
+    try:
+        part_cap = float(max_participation)
+    except (TypeError, ValueError):
+        part_cap = float("nan")
+    if not math.isfinite(part_cap) or part_cap <= 0.0:
+        cap_breached = True
+        reasons.append("invalid_participation_ceiling")
+        eff_part_cap = 0.0
+    elif part_cap > MAX_ACCOUNT_SLOT_PARTICIPATION + 1e-15:
+        cap_breached = True
+        reasons.append("participation_ceiling_exceeds_hard_limit")
+        eff_part_cap = MAX_ACCOUNT_SLOT_PARTICIPATION
+    else:
+        eff_part_cap = part_cap
 
     exec_px: float | None = None
     raw_vol: float | None = None
@@ -451,10 +537,13 @@ def evaluate_slot_execution_validity(
         reasons.append("missing_raw_5m_slot")
     else:
         bar_open_ms = int(raw_5m_bar["open_ms"])
-        bar_avail_ms = int(raw_5m_bar.get("available_ms", bar_open_ms + 300_000))
+        bar_close_ms = int(raw_5m_bar.get("close_ms", bar_open_ms + 300_000))
+        bar_avail_ms = int(raw_5m_bar.get("available_ms", bar_close_ms))
         if bar_open_ms != slot:
             missing_slot = True
             reasons.append("raw_5m_slot_timestamp_mismatch")
+        if bar_open_ms % 300_000 != 0 or bar_close_ms != bar_open_ms + 300_000 or bar_avail_ms < bar_close_ms:
+            reasons.append("invalid_raw_5m_clock")
         if bar_open_ms >= DEV_CUTOFF_MS or bar_avail_ms >= DEV_CUTOFF_MS:
             reasons.append("raw_5m_bar_availability_at_or_after_wall")
 
@@ -479,7 +568,7 @@ def evaluate_slot_execution_validity(
             reasons.append("zero_or_invalid_raw_5m_volume")
         else:
             raw_vol = vol
-            max_units = float(max_participation) * vol
+            max_units = eff_part_cap * vol
             if math.isfinite(req_units) and req_units > max_units + 1e-12:
                 cap_breached = True
                 reasons.append("capacity_limit_exceeded")
