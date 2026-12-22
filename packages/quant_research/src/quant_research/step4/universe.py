@@ -303,6 +303,23 @@ class VenueStatusRegistry:
         inst_mismatch = (
             expected_instrument_id is not None and inst_id != str(expected_instrument_id)
         )
+        # Documented settlement terminates tradability for that instrument at/after settlement_ms.
+        # At decision/release (check_ceiling=False) gate by published_ms <= eff_asof to preserve causality;
+        # at physical execution (check_ceiling=True) enforce settlement_ms <= q_ms unconditionally.
+        target_inst = str(expected_instrument_id) if expected_instrument_id is not None else inst_id
+        settled_spec: VenueSettlementSpec | None = None
+        for spec in self._settlements_by_symbol.get(sym, ()):
+            if spec.instrument_id == target_inst and int(spec.settlement_ms) <= q_ms and (
+                check_ceiling or int(spec.published_ms) <= eff_asof
+            ):
+                settled_spec = spec
+                break
+        if settled_spec is not None:
+            status = "SETTLED"
+            reason = f"instrument_settled:{settled_spec.provenance_id}"
+            if int(settled_spec.published_ms) <= eff_asof:
+                pub_ms = int(settled_spec.published_ms)
+
         ceiling_vetoed = bool(check_ceiling and is_after_hard_ceiling(sym, q_ms))
         tradable = (
             status in TRADABLE_VENUE_STATUSES
@@ -311,7 +328,7 @@ class VenueStatusRegistry:
         )
         if inst_mismatch:
             reason = f"instrument_identity_mismatch:{inst_id}!={expected_instrument_id}"
-        elif ceiling_vetoed:
+        elif ceiling_vetoed and settled_spec is None:
             reason = "hard_last_active_ceiling_veto"
 
         return VenueStatusSnapshot(
@@ -381,13 +398,21 @@ class VenueStatusRegistry:
             ceil = hard_ceiling_for_symbol(spec.symbol)
             if ceil is not None and ceil <= int(spec.settlement_ms):
                 candidates.append(int(ceil))
-            for ev in self._events_by_symbol.get(spec.symbol, ()):
-                if (
-                    ev.instrument_id == spec.instrument_id
-                    and ev.status in ("EXPIRED", "DELISTED", "SETTLED", "SUSPENDED", "HALTED")
-                    and int(ev.effective_ms) <= int(spec.settlement_ms)
-                ):
-                    candidates.append(int(ev.effective_ms))
+            # Derive last-active cutoff from the unbroken terminal non-tradable interval
+            # leading into spec.settlement_ms; resolved historical halts followed by ACTIVE do not apply.
+            rel_events = [
+                ev
+                for ev in self._events_by_symbol.get(spec.symbol, ())
+                if ev.instrument_id == spec.instrument_id and int(ev.effective_ms) <= int(spec.settlement_ms)
+            ]
+            if rel_events and rel_events[-1].status in NON_TRADABLE_VENUE_STATUSES:
+                terminal_run_start = int(rel_events[-1].effective_ms)
+                for ev in reversed(rel_events[:-1]):
+                    if ev.status in NON_TRADABLE_VENUE_STATUSES:
+                        terminal_run_start = int(ev.effective_ms)
+                    else:
+                        break
+                candidates.append(terminal_run_start)
             if candidates:
                 return min(candidates), None
             return None, "unknown_stop_at_last_active_cutoff"

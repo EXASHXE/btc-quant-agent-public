@@ -1819,3 +1819,197 @@ def test_r1_regressions_f_to_k_pit_cap_margin_clock_bridge_and_supersession() ->
     assert len(sup) == 1
     assert sup.iloc[0]["intent_id"] == "old"
     assert sup.iloc[0]["superseded_by_intent_id"] == "cancel"
+
+
+def test_r2_composition_regressions_efgh_resolved_halt_single_settlement_pit_nan_role_margin_and_delayed_marks() -> None:
+    # E1: Historical halt resolved BEFORE entry MUST NOT suppress lawful pre-ceiling funding debit,
+    # while a later unbroken terminal halt still cuts off post-halt funding!
+    t0_ftm = FTM_CEIL_MS - 3 * FIVE_MIN_MS
+    p_ftm = _make_5m_series(t0_ftm - 2 * FIVE_MIN_MS, 12, price=100.0, vol=10_000.0)
+    f_ftm = pd.DataFrame(
+        {
+            "funding_time_ms": [FTM_CEIL_MS - FIVE_MIN_MS],
+            "available_ms": [FTM_CEIL_MS - FIVE_MIN_MS],
+            "funding_rate": [0.001],
+            "interval_hours": [8],
+            "mark_price": [float("nan")],
+        }
+    )
+    led_ftm = build_funding_ledger_v2(
+        f_ftm,
+        p_ftm,
+        symbol="FTMUSDT",
+        coverage_spec=FundingCoverageSpec("FTMUSDT", t0_ftm, t0_ftm + 9 * FIVE_MIN_MS, "EVIDENCED_COMPLETE"),
+    )
+    spec_ftm = VenueSettlementSpec(
+        "FTMUSDT", FTM_CEIL_MS + FIVE_MIN_MS, 100.0, FTM_CEIL_MS - 4 * FIVE_MIN_MS,
+        "STOP_AT_LAST_ACTIVE", provenance_id="r2_e1", source_hash="sha_r2_e1",
+    )
+    ev_resolved = [
+        VenueStatusEvent("FTMUSDT", FTM_CEIL_MS - 9 * FIVE_MIN_MS, FTM_CEIL_MS - 9 * FIVE_MIN_MS, "HALTED"),
+        VenueStatusEvent("FTMUSDT", FTM_CEIL_MS - 8 * FIVE_MIN_MS, FTM_CEIL_MS - 8 * FIVE_MIN_MS, "ACTIVE"),
+    ]
+    r_e1 = simulate_v2_replay(
+        V2ReplayConfig("r2_e1", "E", "ECONOMIC", 500.0, t0_ftm, t0_ftm + 9 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"FTMUSDT": p_ftm},
+        raw_5m_mark_by_symbol={"FTMUSDT": p_ftm},
+        funding_by_symbol={"FTMUSDT": led_ftm},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("e1_0", "ge1", "FTMUSDT", 1.0, t0_ftm, t0_ftm, "enter")]
+            if v.decision_ms == t0_ftm
+            else []
+        ),
+        venue_registry=VenueStatusRegistry(ev_resolved, [spec_ftm]),
+        margin_schedules={"FTMUSDT": _std_margin("FTMUSDT")},
+        decision_timestamps_ms=[t0_ftm],
+    )
+    assert r_e1.certification_valid and r_e1.verdict == "PASS"
+    assert r_e1.summary["funding_usdt"] == pytest.approx(-0.10, abs=1e-9)
+
+    # Resolved old halt + later terminal halt before settlement -> cutoff is start of terminal halt!
+    reg_term = VenueStatusRegistry(
+        [
+            VenueStatusEvent("BTCUSDT", BASE_MS - 9 * FIVE_MIN_MS, BASE_MS - 9 * FIVE_MIN_MS, "HALTED"),
+            VenueStatusEvent("BTCUSDT", BASE_MS - 8 * FIVE_MIN_MS, BASE_MS - 8 * FIVE_MIN_MS, "ACTIVE"),
+            VenueStatusEvent("BTCUSDT", BASE_MS + 3 * FIVE_MIN_MS, BASE_MS + 3 * FIVE_MIN_MS, "HALTED"),
+            VenueStatusEvent("BTCUSDT", BASE_MS + 4 * FIVE_MIN_MS, BASE_MS + 4 * FIVE_MIN_MS, "DELISTED"),
+        ],
+        [
+            VenueSettlementSpec(
+                "BTCUSDT", BASE_MS + 5 * FIVE_MIN_MS, 100.0, BASE_MS,
+                "STOP_AT_LAST_ACTIVE", provenance_id="r2_e1b", source_hash="sha_r2_e1b",
+            )
+        ],
+    )
+    cut_ms, cut_err = reg_term.funding_cutoff_for_settlement(
+        reg_term.next_settlement_for("BTCUSDT", BASE_MS)  # type: ignore[arg-type]
+    )
+    assert cut_err is None and cut_ms == BASE_MS + 3 * FIVE_MIN_MS
+
+    # E2: One documented venue settlement CANNOT apply twice or allow post-settlement fills!
+    p_base = _make_5m_series(BASE_MS - 2 * FIVE_MIN_MS, 12, price=100.0, vol=10_000.0)
+    led_base = _empty_evidenced_funding("BTCUSDT", BASE_MS, BASE_MS + 9 * FIVE_MIN_MS, p_base)
+    spec_once = VenueSettlementSpec(
+        "BTCUSDT", BASE_MS + 2 * FIVE_MIN_MS, 110.0, BASE_MS + 2 * FIVE_MIN_MS,
+        provenance_id="r2_e2", source_hash="sha_r2_e2",
+    )
+    r_e2 = simulate_v2_replay(
+        V2ReplayConfig("r2_e2", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 9 * FIVE_MIN_MS),
+        raw_5m_perp_by_symbol={"BTCUSDT": p_base},
+        raw_5m_mark_by_symbol={"BTCUSDT": p_base},
+        funding_by_symbol={"BTCUSDT": led_base},
+        decide=lambda v, s, m: (
+            [TargetOrderIntent("s0", "gs", "BTCUSDT", 1.0, BASE_MS, BASE_MS, "first")]
+            if v.decision_ms == BASE_MS
+            else (
+                [TargetOrderIntent("s3", "gs", "BTCUSDT", 1.0, v.decision_ms, v.decision_ms, "post_settle_try")]
+                if v.decision_ms == BASE_MS + 3 * FIVE_MIN_MS
+                else (
+                    [TargetOrderIntent("s6", "gs", "BTCUSDT", 0.0, v.decision_ms, v.decision_ms, "flat")]
+                    if v.decision_ms == BASE_MS + 6 * FIVE_MIN_MS
+                    else []
+                )
+            )
+        ),
+        venue_registry=VenueStatusRegistry(settlements=[spec_once]),
+        margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+        decision_timestamps_ms=[BASE_MS, BASE_MS + 3 * FIVE_MIN_MS, BASE_MS + 6 * FIVE_MIN_MS],
+    )
+    assert len(r_e2.settlements) == 1
+    assert len(r_e2.fills) == 1
+    assert r_e2.summary["settlement_pnl_usdt"] == pytest.approx(10.0, abs=1e-9)
+    assert any("instrument_settled" in r for r in r_e2.rejections["reasons"].tolist())
+
+    # F: NaN, non-boolean, missing mandatory PIT status, and stale-True-before-NaN MUST all fail closed!
+    bad_pits = [
+        pd.DataFrame({"available_ms": [BASE_MS, BASE_MS + 2 * FIVE_MIN_MS], "venue_tradable": [float("nan"), True]}),
+        pd.DataFrame({"available_ms": [BASE_MS - FIVE_MIN_MS, BASE_MS], "venue_tradable": [True, float("nan")]}),
+        pd.DataFrame({"available_ms": [BASE_MS], "venue_tradable": ["True"]}),
+        pd.DataFrame({"available_ms": [BASE_MS], "venue_tradable": [1]}),
+        pd.DataFrame({"available_ms": [BASE_MS], "oi_ready": [True]}),
+    ]
+    for idx_f, bad_pit in enumerate(bad_pits):
+        r_f = simulate_v2_replay(
+            V2ReplayConfig(f"r2_f_{idx_f}", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 9 * FIVE_MIN_MS),
+            raw_5m_perp_by_symbol={"BTCUSDT": p_base},
+            raw_5m_mark_by_symbol={"BTCUSDT": p_base},
+            funding_by_symbol={"BTCUSDT": led_base},
+            decide=lambda v, s, m: (
+                [TargetOrderIntent("f0", "gf", "BTCUSDT", 2.0, BASE_MS, BASE_MS, "enter")]
+                if v.decision_ms == BASE_MS
+                else (
+                    [TargetOrderIntent("f3", "gf", "BTCUSDT", 0.0, v.decision_ms, v.decision_ms, "exit")]
+                    if v.decision_ms == BASE_MS + 3 * FIVE_MIN_MS
+                    else []
+                )
+            ),
+            pit_status_by_symbol={"BTCUSDT": bad_pit},
+            margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+            decision_timestamps_ms=[BASE_MS, BASE_MS + 3 * FIVE_MIN_MS],
+        )
+        assert not r_f.certification_valid and r_f.fills.empty, f"idx={idx_f} verdict={r_f.verdict}"
+        assert "MALFORMED_PIT_STATUS" in set(r_f.violations["code"])
+
+    # G: Exposure-based initial margin applies identically to role="terminal" and role="safety" on opens/adds/flips!
+    p_gap = _make_5m_series(
+        BASE_MS - 2 * FIVE_MIN_MS, 11, price=100.0, vol=10_000.0,
+        overrides={k: {"open": 200.0, "high": 200.0, "low": 200.0, "close": 200.0} for k in (3, 4, 5, 6)},
+    )
+    led_gap = _empty_evidenced_funding("BTCUSDT", BASE_MS, BASE_MS + 9 * FIVE_MIN_MS, p_gap)
+    for role_lbl in ("terminal", "safety"):
+        for side_u in (6.0, -6.0):
+            r_g = simulate_v2_replay(
+                V2ReplayConfig(f"r2_g_{role_lbl}_{side_u:g}", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 9 * FIVE_MIN_MS),
+                raw_5m_perp_by_symbol={"BTCUSDT": p_gap},
+                raw_5m_mark_by_symbol={"BTCUSDT": p_gap},
+                funding_by_symbol={"BTCUSDT": led_gap},
+                decide=lambda v, s, m, rl=role_lbl, su=side_u: (
+                    [TargetOrderIntent("g0", "gg", "BTCUSDT", su, BASE_MS, BASE_MS, "gap_open", role=rl)]  # type: ignore[arg-type]
+                    if v.decision_ms == BASE_MS
+                    else (
+                        [TargetOrderIntent("g3", "gg", "BTCUSDT", 0.0, v.decision_ms, v.decision_ms, "flat", role=rl)]  # type: ignore[arg-type]
+                        if v.decision_ms == BASE_MS + 3 * FIVE_MIN_MS
+                        else []
+                    )
+                ),
+                margin_schedules={"BTCUSDT": _std_margin("BTCUSDT", im=0.50, mm=0.02)},
+                decision_timestamps_ms=[BASE_MS, BASE_MS + 3 * FIVE_MIN_MS],
+            )
+            assert not r_g.certification_valid and r_g.fills.empty
+            assert "INSUFFICIENT_ENTRY_MARGIN" in set(r_g.violations["code"])
+
+    # H: When BOTH perp and mark streams are delayed (unreleased), perturbing unpublished mark close
+    # MUST NOT leak through last_accounting_mark into policy-visible asof_mark_price or margin_snapshot!
+    def _run_h_delayed(unpub_close: float) -> tuple[list[tuple[float, float]], bool]:
+        p_del = p_base.copy()
+        m_del = p_base.copy()
+        p_del["available_ms"] = p_del["available_ms"] + 10 * FIVE_MIN_MS
+        m_del["available_ms"] = m_del["available_ms"] + 10 * FIVE_MIN_MS
+        # Bar at BASE_MS + FIVE_MIN_MS is index 3 in p_base (started at BASE_MS - 2*5m).
+        m_del.loc[3, ["close", "high"]] = unpub_close
+        seen_h: list[tuple[float, float]] = []
+
+        def _dec_h(v: AsofMarketView, s: FilledAccountState, m: ModelRef | None):
+            if v.decision_ms == BASE_MS + 2 * FIVE_MIN_MS and "BTCUSDT" in s.positions:
+                seen_h.append((s.positions["BTCUSDT"].asof_mark_price, s.margin_snapshot.equity_usdt))
+            if v.decision_ms == BASE_MS:
+                return [TargetOrderIntent("h0", "gh", "BTCUSDT", 2.0, BASE_MS, BASE_MS, "enter")]
+            if v.decision_ms == BASE_MS + 3 * FIVE_MIN_MS:
+                return [TargetOrderIntent("h3", "gh", "BTCUSDT", 0.0, v.decision_ms, v.decision_ms, "exit")]
+            return []
+
+        r_h = simulate_v2_replay(
+            V2ReplayConfig("r2_h", "E", "ECONOMIC", 500.0, BASE_MS, BASE_MS + 9 * FIVE_MIN_MS),
+            raw_5m_perp_by_symbol={"BTCUSDT": p_del},
+            raw_5m_mark_by_symbol={"BTCUSDT": m_del},
+            funding_by_symbol={"BTCUSDT": _empty_evidenced_funding("BTCUSDT", BASE_MS, BASE_MS + 9 * FIVE_MIN_MS, m_del)},
+            decide=_dec_h,
+            margin_schedules={"BTCUSDT": _std_margin("BTCUSDT")},
+            decision_timestamps_ms=[BASE_MS + k * FIVE_MIN_MS for k in range(9)],
+        )
+        return seen_h, r_h.certification_valid
+
+    h_101, ok_101 = _run_h_delayed(101.0)
+    h_107, ok_107 = _run_h_delayed(107.0)
+    assert ok_101 and ok_107
+    assert h_101 == h_107 == [(100.0, 499.8)]

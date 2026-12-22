@@ -1948,8 +1948,9 @@ class _MutablePosition:
         "episode_id",
         "funding_spell_violations",
         "instrument_id",
+        "last_accounting_mark",
+        "last_fill_price",
         "last_funding_ms",
-        "last_known_mark",
         "multiplier",
         "qty",
         "quarantine_ms",
@@ -1968,7 +1969,8 @@ class _MutablePosition:
         self.avg_entry_price: float = 0.0
         self.multiplier: float = multiplier
         self.last_funding_ms: int = 0
-        self.last_known_mark: float = 0.0
+        self.last_accounting_mark: float = 0.0
+        self.last_fill_price: float = 0.0
         self.spell_start_ms: int | None = None
         self.quarantined_unpriceable: bool = False
         self.quarantine_ms: int | None = None
@@ -2371,8 +2373,16 @@ def simulate_v2_replay(
             if t_di >= auth_start:
                 explicit_dec_set.add(t_di)
 
-    # Index optional PIT status tables (strictly < W already validated).
+    # Index optional PIT status tables (strictly < W, mandatory columns & strict booleans validated).
+    def _parse_strict_bool(val: Any) -> tuple[bool, bool]:
+        if val is None:
+            return False, False
+        if isinstance(val, (bool, np.bool_)):
+            return True, bool(val)
+        return False, False
+
     pit_tables: dict[str, pd.DataFrame] = {}
+    pit_malformed_syms: set[str] = set()
     if pit_status_by_symbol is not None:
         for sym, pdf in pit_status_by_symbol.items():
             if not pdf.empty and "symbol" in pdf.columns and bool((pdf["symbol"].dropna().astype(str) != sym).any()):
@@ -2386,16 +2396,97 @@ def simulate_v2_replay(
                         "detail": f"pit_status_by_symbol[{sym!r}] contains mismatched symbol rows",
                     }
                 )
-            if not pdf.empty and "available_ms" in pdf.columns:
-                if int(pdf["available_ms"].max()) >= DEV_CUTOFF_MS:
-                    raise HoldoutBoundaryError(f"pit_status[{sym}] has available_ms >= W")
-                pit_tables[sym] = pdf.sort_values("available_ms").reset_index(drop=True)
+            if pdf.empty:
+                pit_malformed_syms.add(sym)
+                replay_valid = False
+                certification_valid = False
+                violations.append(
+                    {
+                        "timestamp_ms": auth_start,
+                        "symbol": sym,
+                        "code": "MALFORMED_PIT_STATUS",
+                        "detail": f"pit_status_by_symbol[{sym!r}] is empty",
+                    }
+                )
+                continue
+            if "available_ms" not in pdf.columns:
+                pit_malformed_syms.add(sym)
+                replay_valid = False
+                certification_valid = False
+                violations.append(
+                    {
+                        "timestamp_ms": auth_start,
+                        "symbol": sym,
+                        "code": "MALFORMED_PIT_STATUS",
+                        "detail": f"pit_status_by_symbol[{sym!r}] missing mandatory 'available_ms' column",
+                    }
+                )
+                continue
+            av_raw = pd.to_numeric(pdf["available_ms"], errors="coerce")
+            if bool(av_raw.isna().any()) or not bool(np.all(np.isfinite(av_raw.to_numpy(dtype="float64")))):
+                pit_malformed_syms.add(sym)
+                replay_valid = False
+                certification_valid = False
+                violations.append(
+                    {
+                        "timestamp_ms": auth_start,
+                        "symbol": sym,
+                        "code": "MALFORMED_PIT_STATUS",
+                        "detail": f"pit_status_by_symbol[{sym!r}] contains null or non-finite available_ms",
+                    }
+                )
+                continue
+            if int(av_raw.max()) >= DEV_CUTOFF_MS:
+                raise HoldoutBoundaryError(f"pit_status[{sym}] has available_ms >= W")
+
+            status_cols = [c for c in ("venue_tradable", "tradable") if c in pdf.columns]
+            if not status_cols:
+                pit_malformed_syms.add(sym)
+                replay_valid = False
+                certification_valid = False
+                violations.append(
+                    {
+                        "timestamp_ms": auth_start,
+                        "symbol": sym,
+                        "code": "MALFORMED_PIT_STATUS",
+                        "detail": f"pit_status_by_symbol[{sym!r}] missing mandatory 'venue_tradable'/'tradable' column",
+                    }
+                )
+                continue
+            # Preserve all rows (NEVER drop NaN/malformed rows, so earlier stale True rows cannot override!).
+            bad_status_rows = False
+            for scol in status_cols:
+                for val in pdf[scol].tolist():
+                    ok_b, _ = _parse_strict_bool(val)
+                    if not ok_b:
+                        bad_status_rows = True
+                        break
+                if bad_status_rows:
+                    break
+            if bad_status_rows:
+                replay_valid = False
+                certification_valid = False
+                violations.append(
+                    {
+                        "timestamp_ms": auth_start,
+                        "symbol": sym,
+                        "code": "MALFORMED_PIT_STATUS",
+                        "detail": (
+                            f"pit_status_by_symbol[{sym!r}] contains missing or non-boolean "
+                            f"mandatory status in {status_cols}"
+                        ),
+                    }
+                )
+            p_sorted = pdf.copy()
+            p_sorted["available_ms"] = av_raw.astype("int64")
+            pit_tables[sym] = p_sorted.sort_values("available_ms", kind="mergesort").reset_index(drop=True)
 
     # Chronological account state (accounting journal separated from released policy-visible ledger).
     cash_usdt = float(config.initial_capital_usdt)
     policy_fill_cash_usdt = float(config.initial_capital_usdt)
     funding_cash_journal: list[tuple[int | None, float]] = []
     settlement_cash_journal: list[tuple[int, float]] = []
+    consumed_settlements: set[tuple[str, str, int, str]] = set()
     cum_realized_px_pnl = 0.0
     cum_settlement_pnl = 0.0
     cum_funding = 0.0
@@ -2455,10 +2546,13 @@ def simulate_v2_replay(
             certification_valid = False
 
     def _pit_status_at(sym: str, asof_ms: int) -> tuple[bool, str, FeatureReadinessSnapshot]:
-        if pit_status_by_symbol is not None and (sym not in pit_tables or pit_tables[sym].empty):
+        if pit_status_by_symbol is not None and (
+            sym in pit_malformed_syms or sym not in pit_tables or pit_tables[sym].empty
+        ):
+            reason_m = "malformed_pit_status" if sym in pit_malformed_syms else "missing_pit_status"
             return (
                 False,
-                "missing_pit_status",
+                reason_m,
                 FeatureReadinessSnapshot(
                     symbol=sym,
                     asof_ms=asof_ms,
@@ -2515,12 +2609,39 @@ def simulate_v2_replay(
                     missing_optional_features=("perp", "oi", "spot", "mark", "funding"),
                 ),
             )
-        last = sub.iloc[-1]
-        v_ok = bool(last.get("venue_tradable", last.get("tradable", True)))
-        v_reason = str(last.get("venue_reason", last.get("reason", "active")))
-        oi_r = bool(last.get("oi_ready", False))
-        sp_r = bool(last.get("spot_ready", False))
-        mk_r = bool(last.get("mark_ready", True))
+        # Evaluate ALL rows at the latest available_ms (fail closed on NaN/non-bool/conflict).
+        latest_av = int(sub["available_ms"].iloc[-1])
+        latest_rows = sub.loc[sub["available_ms"] == latest_av]
+        status_cols = [c for c in ("venue_tradable", "tradable") if c in latest_rows.columns]
+        if not status_cols:
+            v_ok = False
+            v_reason = "missing_pit_tradable_field"
+        else:
+            v_ok = True
+            v_reason = "active"
+            for row_d in latest_rows.to_dict(orient="records"):
+                row_reason_raw = row_d.get("venue_reason", row_d.get("reason"))
+                row_reason = (
+                    str(row_reason_raw)
+                    if row_reason_raw is not None and not pd.isna(row_reason_raw) and str(row_reason_raw)
+                    else "pit_untradable"
+                )
+                for scol in status_cols:
+                    ok_b, val_b = _parse_strict_bool(row_d.get(scol))
+                    if not ok_b:
+                        v_ok = False
+                        v_reason = f"malformed_or_missing_pit_{scol}"
+                        break
+                    if not val_b:
+                        v_ok = False
+                        v_reason = row_reason
+                if not v_ok:
+                    break
+        last = latest_rows.iloc[-1]
+        _, oi_r = _parse_strict_bool(last.get("oi_ready", False))
+        _, sp_r = _parse_strict_bool(last.get("spot_ready", False))
+        mk_ok, mk_r = _parse_strict_bool(last.get("mark_ready", True))
+        mk_r = mk_ok and mk_r
         f_led = valid_funding_by_sym.get(sym)
         f_r = bool(f_led is not None and f_led.audit.feature_release_verified)
         miss_list: list[str] = []
@@ -2546,6 +2667,18 @@ def simulate_v2_replay(
                 missing_optional_features=tuple(miss_list),
             ),
         )
+
+    def _causal_released_mark_for_position(sym: str, pos: _MutablePosition, asof_ms: int) -> float:
+        """Strictly causal mark for policy-visible state (NEVER falls back to raw accounting mark)."""
+        rel_mk = _latest_known_mark_close(sym, asof_ms)
+        if rel_mk is not None:
+            return float(rel_mk)
+        if pos.last_fill_price > 0.0:
+            return float(pos.last_fill_price)
+        return float(pos.avg_entry_price)
+
+    def _settlement_key(sym: str, spec: VenueSettlementSpec) -> tuple[str, str, int, str]:
+        return (sym, spec.instrument_id, int(spec.settlement_ms), spec.provenance_id)
 
     def _policy_visible_cash_at(asof_ms: int) -> float:
         """Causal released cash balance visible to policy callbacks at <= asof_ms."""
@@ -2648,7 +2781,7 @@ def simulate_v2_replay(
 
             pos = positions[sym]
             if abs(pos.qty) > 1e-12:
-                mk = _latest_known_mark_close(sym, decision_ms) or pos.last_known_mark or pos.avg_entry_price
+                mk = _causal_released_mark_for_position(sym, pos, decision_ms)
                 unr = pos.qty * pos.multiplier * (mk - pos.avg_entry_price)
                 notional = abs(pos.qty) * pos.multiplier * mk
                 total_unrealized += unr
@@ -2855,8 +2988,25 @@ def simulate_v2_replay(
         return float(tot_cf), float(debits_only)
 
     def _apply_venue_settlement(sym: str, pos: _MutablePosition, spec: VenueSettlementSpec) -> None:
-        """Apply documented non-fill venue settlement chronologically with publication-gated cash."""
+        """Apply documented non-fill venue settlement once chronologically with publication-gated cash."""
         nonlocal cash_usdt, cum_settlement_pnl
+        s_key = _settlement_key(sym, spec)
+        if s_key in consumed_settlements:
+            _record_violation(
+                int(spec.settlement_ms),
+                sym,
+                "DUPLICATE_VENUE_SETTLEMENT",
+                f"Documented settlement {spec.provenance_id!r} at {spec.settlement_ms} already consumed",
+            )
+            return
+        if pos.spell_start_ms is not None and int(spec.settlement_ms) < int(pos.spell_start_ms):
+            _record_violation(
+                int(pos.spell_start_ms),
+                sym,
+                "BACKDATED_VENUE_SETTLEMENT",
+                f"Cannot apply settlement at {spec.settlement_ms} to exposure opened at {pos.spell_start_ms}",
+            )
+            return
         if not spec.source_hash:
             _record_violation(
                 int(spec.settlement_ms),
@@ -2876,6 +3026,7 @@ def simulate_v2_replay(
         else:
             _validate_full_funding_spell(sym, pos, eff_cutoff)
 
+        consumed_settlements.add(s_key)
         realized_s = pos.qty * pos.multiplier * (spec.settlement_price - pos.avg_entry_price)
         settled_delta = -pos.qty
         fill_signed_deltas[sym] += settled_delta
@@ -2942,6 +3093,8 @@ def simulate_v2_replay(
         )
         pos.episode_id = None
         pos.spell_start_ms = None
+        pos.last_fill_price = 0.0
+        pos.last_accounting_mark = 0.0
         pos.quarantined_unpriceable = False
         pos.quarantine_ms = None
         pos.funding_spell_violations = set()
@@ -3024,12 +3177,12 @@ def simulate_v2_replay(
                 )
                 continue
             cur_q = positions[a_int.symbol].qty
-            is_risk_inc = abs(a_int.target_units) > abs(cur_q) or (
+            is_risk_inc = abs(a_int.target_units) > abs(cur_q) + 1e-12 or (
                 abs(cur_q) > 1e-12
                 and abs(a_int.target_units) > 1e-12
                 and math.copysign(1.0, a_int.target_units) != math.copysign(1.0, cur_q)
             )
-            if not model_ok and a_int.role != "safety" and is_risk_inc:
+            if not model_ok and is_risk_inc:
                 rejection_rows.append(
                     {
                         "run_id": config.run_id,
@@ -3180,13 +3333,17 @@ def simulate_v2_replay(
                 )
         pre_fill_debits_only_cash = cash_before_phase1 + phase1_debits
 
-        # ---- Phase 2: Documented non-fill venue settlements at <= t_slot ----
+        # ---- Phase 2: Documented non-fill venue settlements at <= t_slot (single-use, non-backdated) ----
         for sym in symbols:
             pos = positions[sym]
             if abs(pos.qty) <= 1e-12:
                 continue
-            spec = v_reg.settlement_for(sym, t_slot, instrument_id=pos.instrument_id)
-            if spec is not None and spec.settlement_ms <= t_slot:
+            spec = v_reg.next_settlement_for(sym, int(pos.spell_start_ms or 0), instrument_id=pos.instrument_id)
+            if (
+                spec is not None
+                and int(spec.settlement_ms) <= t_slot
+                and _settlement_key(sym, spec) not in consumed_settlements
+            ):
                 _apply_venue_settlement(sym, pos, spec)
 
         # ---- Phase 3: Capture pre-fill state & quarantine trapped unpriceable exposure ----
@@ -3666,10 +3823,12 @@ def simulate_v2_replay(
 
             pos.multiplier = mult
 
-            # Classify execution action (split flip into reverse_close + reverse_open).
+            # Classify execution action and physical exposure change INDEPENDENTLY of role labels!
+            cur_abs = abs(pos.qty)
+            tgt_abs = abs(rounded_target)
             is_flip = (
-                abs(pos.qty) > 1e-12
-                and abs(rounded_target) > 1e-12
+                cur_abs > 1e-12
+                and tgt_abs > 1e-12
                 and math.copysign(1.0, rounded_target) != math.copysign(1.0, pos.qty)
             )
             if eff_role == "safety":
@@ -3678,18 +3837,22 @@ def simulate_v2_replay(
                 action_kind = "terminal"
             elif is_flip:
                 action_kind = "reverse_open"
-            elif abs(pos.qty) <= 1e-12:
+            elif cur_abs <= 1e-12:
                 action_kind = "enter"
-            elif abs(rounded_target) <= 1e-12:
+            elif tgt_abs <= 1e-12:
                 action_kind = "exit"
-            elif abs(rounded_target) > abs(pos.qty):
+            elif tgt_abs > cur_abs:
                 action_kind = "add"
             else:
                 action_kind = "trim"
 
-            # Pre-trade initial margin admission for risk-increasing actions (never blocks safety/reduce).
-            risk_increasing = action_kind in ("enter", "add", "reverse_open")
-            raw_bar_for_im = perp_idx_by_sym[sym].get(t_slot)
+            # Exposure-based risk increase: fresh opens, same-side adds, and ALL flips (both sides),
+            # never bypassed by role="safety" or role="terminal". Pure reductions remain unblocked.
+            risk_increasing = (
+                (cur_abs <= 1e-12 and tgt_abs > 1e-12)
+                or (not is_flip and tgt_abs > cur_abs + 1e-12)
+                or is_flip
+            )
             if risk_increasing and sym in valid_m_scheds:
                 if not valid_m_scheds[sym].is_effective_at(t_slot):
                     safety_unverified = True
@@ -3700,97 +3863,80 @@ def simulate_v2_replay(
                         f"SymbolMarginSchedule for {sym} not effective at {t_slot}",
                     )
                 else:
-                    bar_op_fallback = (
-                        float(raw_bar_for_im["open"])
-                        if raw_bar_for_im is not None
-                        and bool(raw_bar_for_im.get("_clock_valid", True))
-                        and math.isfinite(float(raw_bar_for_im.get("open", float("nan"))))
-                        and float(raw_bar_for_im.get("open", 0.0)) > 0.0
-                        else 0.0
+                    # Causal pre-trade reference ONLY (never falls back to raw accounting mark or future bar!).
+                    # If no causal reference exists yet (e.g. t=0), actual execution margin recheck below enforces IM.
+                    px_chk = (
+                        ref_px
+                        or _latest_known_mark_close(sym, eff_dec_ms)
+                        or (pos.last_fill_price if pos.last_fill_price > 0.0 else None)
+                        or (pos.avg_entry_price if pos.avg_entry_price > 0.0 else None)
                     )
-                    px_chk = ref_px or pos.last_known_mark or pos.avg_entry_price or bar_op_fallback
-                    if px_chk <= 0.0:
-                        _record_violation(
-                            t_slot,
-                            sym,
-                            "INSUFFICIENT_ENTRY_MARGIN",
-                            "Cannot verify initial margin without positive reference price",
+                    if px_chk is not None and px_chk > 0.0:
+                        hyp_qtys = {s: positions[s].qty for s in symbols}
+                        hyp_avgs = {s: positions[s].avg_entry_price for s in symbols}
+                        hyp_mults = {s: positions[s].multiplier for s in symbols}
+                        hyp_px = {
+                            s: (
+                                _causal_released_mark_for_position(s, positions[s], eff_dec_ms)
+                                if abs(positions[s].qty) > 1e-12
+                                else px_chk
+                            )
+                            for s in symbols
+                        }
+                        hyp_px[sym] = px_chk
+                        usable_c = min(
+                            _policy_visible_cash_at(eff_dec_ms),
+                            float(cash_usdt - _unreleased_positive_credits_at(eff_dec_ms)),
                         )
-                        rejection_rows.append(
-                            {
-                                "run_id": config.run_id,
-                                "account_id": config.account_id,
-                                "intent_id": eff_intent_id,
-                                "group_id": eff_group,
-                                "symbol": sym,
-                                "timestamp_ms": t_slot,
-                                "stage": "margin_admission",
-                                "reasons": "missing_margin_reference_price",
-                            }
+                        est_fee = abs(exec_delta) * mult * px_chk * cost_rate
+                        hyp_realized = 0.0
+                        if abs(pos.qty) <= 1e-12:
+                            hyp_avgs[sym] = px_chk
+                        elif is_flip:
+                            hyp_realized = pos.qty * mult * (px_chk - pos.avg_entry_price)
+                            hyp_avgs[sym] = px_chk
+                        else:
+                            hyp_avgs[sym] = (
+                                abs(pos.qty) * pos.avg_entry_price + abs(exec_delta) * px_chk
+                            ) / abs(rounded_target)
+                        hyp_qtys[sym] = rounded_target
+                        hyp_eval = _evaluate_portfolio_risk_state(
+                            state_name="pre_trade_margin_check",
+                            qtys=hyp_qtys,
+                            avg_entries=hyp_avgs,
+                            multipliers=hyp_mults,
+                            cash_usdt=usable_c + hyp_realized - est_fee,
+                            eval_prices=hyp_px,
+                            interval_lows=hyp_px,
+                            interval_highs=hyp_px,
+                            margin_schedules=valid_m_scheds,
+                            close_reserve_bp=close_reserve_bp,
+                            asof_start_ms=t_slot,
                         )
-                        group_outcomes.setdefault(eff_group, []).append((sym, False))
-                        continue
-                    hyp_qtys = {s: positions[s].qty for s in symbols}
-                    hyp_avgs = {s: positions[s].avg_entry_price for s in symbols}
-                    hyp_mults = {s: positions[s].multiplier for s in symbols}
-                    hyp_px = {
-                        s: (_latest_known_mark_close(s, eff_dec_ms) or positions[s].last_known_mark or px_chk)
-                        for s in symbols
-                    }
-                    hyp_px[sym] = px_chk
-                    usable_c = min(
-                        _policy_visible_cash_at(eff_dec_ms),
-                        float(cash_usdt - _unreleased_positive_credits_at(eff_dec_ms)),
-                    )
-                    est_fee = abs(exec_delta) * mult * px_chk * cost_rate
-                    hyp_realized = 0.0
-                    if abs(pos.qty) <= 1e-12:
-                        hyp_avgs[sym] = px_chk
-                    elif is_flip:
-                        hyp_realized = pos.qty * mult * (px_chk - pos.avg_entry_price)
-                        hyp_avgs[sym] = px_chk
-                    else:
-                        hyp_avgs[sym] = (
-                            abs(pos.qty) * pos.avg_entry_price + abs(exec_delta) * px_chk
-                        ) / abs(rounded_target)
-                    hyp_qtys[sym] = rounded_target
-                    hyp_eval = _evaluate_portfolio_risk_state(
-                        state_name="pre_trade_margin_check",
-                        qtys=hyp_qtys,
-                        avg_entries=hyp_avgs,
-                        multipliers=hyp_mults,
-                        cash_usdt=usable_c + hyp_realized - est_fee,
-                        eval_prices=hyp_px,
-                        interval_lows=hyp_px,
-                        interval_highs=hyp_px,
-                        margin_schedules=valid_m_scheds,
-                        close_reserve_bp=close_reserve_bp,
-                        asof_start_ms=t_slot,
-                    )
-                    if hyp_eval["equity_usdt"] < hyp_eval["init_margin_usdt"] + hyp_eval["close_reserve_usdt"]:
-                        _record_violation(
-                            t_slot,
-                            sym,
-                            "INSUFFICIENT_ENTRY_MARGIN",
-                            f"Required IM+reserve={hyp_eval['init_margin_usdt'] + hyp_eval['close_reserve_usdt']:.4f} "
-                            f"> usable equity={hyp_eval['equity_usdt']:.4f}",
-                        )
-                        rejection_rows.append(
-                            {
-                                "run_id": config.run_id,
-                                "account_id": config.account_id,
-                                "intent_id": eff_intent_id,
-                                "group_id": eff_group,
-                                "symbol": sym,
-                                "timestamp_ms": t_slot,
-                                "stage": "margin_admission",
-                                "reasons": "insufficient_entry_margin",
-                            }
-                        )
-                        if eff_cohort is not None and abs(pos.qty) <= 1e-12:
-                            omitted_cohorts_local.add(eff_cohort)
-                        group_outcomes.setdefault(eff_group, []).append((sym, False))
-                        continue
+                        if hyp_eval["equity_usdt"] < hyp_eval["init_margin_usdt"] + hyp_eval["close_reserve_usdt"]:
+                            _record_violation(
+                                t_slot,
+                                sym,
+                                "INSUFFICIENT_ENTRY_MARGIN",
+                                f"Required IM+reserve={hyp_eval['init_margin_usdt'] + hyp_eval['close_reserve_usdt']:.4f} "
+                                f"> usable equity={hyp_eval['equity_usdt']:.4f}",
+                            )
+                            rejection_rows.append(
+                                {
+                                    "run_id": config.run_id,
+                                    "account_id": config.account_id,
+                                    "intent_id": eff_intent_id,
+                                    "group_id": eff_group,
+                                    "symbol": sym,
+                                    "timestamp_ms": t_slot,
+                                    "stage": "margin_admission",
+                                    "reasons": "insufficient_entry_margin",
+                                }
+                            )
+                            if eff_cohort is not None and abs(pos.qty) <= 1e-12:
+                                omitted_cohorts_local.add(eff_cohort)
+                            group_outcomes.setdefault(eff_group, []).append((sym, False))
+                            continue
 
             # ONE symmetric physical execution guard for ALL actions (no slot search, no override).
             raw_bar = perp_idx_by_sym[sym].get(t_slot)
@@ -3899,7 +4045,7 @@ def simulate_v2_replay(
                         else:
                             act_px[s] = (
                                 _latest_known_mark_close(s, eff_dec_ms)
-                                or positions[s].last_known_mark
+                                or (positions[s].last_accounting_mark if positions[s].last_accounting_mark > 0.0 else None)
                                 or positions[s].avg_entry_price
                                 or fill_px
                             )
@@ -4014,13 +4160,16 @@ def simulate_v2_replay(
                     pos.qty = new_q
                     if pos.qty == 0.0:
                         pos.avg_entry_price = 0.0
+                    else:
+                        pos.last_fill_price = fill_px
                 else:
                     new_q = q_prev + leg_delta
                     if abs(q_prev) <= 1e-12:
                         pos.avg_entry_price = fill_px
                         pos.qty = new_q
                         pos.last_funding_ms = t_slot
-                        pos.last_known_mark = fill_px
+                        pos.last_fill_price = fill_px
+                        pos.last_accounting_mark = fill_px
                         _start_episode(
                             pos,
                             open_ms=t_slot,
@@ -4036,6 +4185,7 @@ def simulate_v2_replay(
                             abs(q_prev) * pos.avg_entry_price + abs(leg_delta) * fill_px
                         ) / abs(new_q)
                         pos.qty = new_q
+                        pos.last_fill_price = fill_px
                         pos.ep_max_abs_qty = max(pos.ep_max_abs_qty, abs(new_q))
                         if pos.role != eff_role:
                             pos.role = eff_role
@@ -4152,8 +4302,14 @@ def simulate_v2_replay(
                 pos.last_funding_ms = (
                     min(t_end - 1, cutoff_p5) if cutoff_p5 is not None else (t_end - 1)
                 )
-                spec_mid = v_reg.settlement_for(sym, t_end - 1, instrument_id=pos.instrument_id)
-                if spec_mid is not None and t_slot < spec_mid.settlement_ms < t_end:
+                spec_mid = v_reg.next_settlement_for(
+                    sym, int(pos.spell_start_ms or 0), instrument_id=pos.instrument_id
+                )
+                if (
+                    spec_mid is not None
+                    and t_slot < int(spec_mid.settlement_ms) < t_end
+                    and _settlement_key(sym, spec_mid) not in consumed_settlements
+                ):
                     _apply_venue_settlement(sym, pos, spec_mid)
         post_fill_debits_only_cash = cash_after_fills + intrabar_debits
 
@@ -4195,7 +4351,7 @@ def simulate_v2_replay(
                         "MISSING_HELD_EXTREMA",
                         f"Missing or invalid 5m mark_klines extrema for held {sym} at {t_slot}",
                     )
-                    fallback = positions[sym].last_known_mark or positions[sym].avg_entry_price
+                    fallback = positions[sym].last_accounting_mark or positions[sym].avg_entry_price
                     m_open_map[sym] = fallback
                     m_high_map[sym] = fallback
                     m_low_map[sym] = fallback
@@ -4206,7 +4362,7 @@ def simulate_v2_replay(
                     m_high_map[sym] = float(m_bar["high"])
                     m_low_map[sym] = float(m_bar["low"])
                     m_close_map[sym] = float(m_bar["close"])
-                    positions[sym].last_known_mark = float(m_bar["close"])
+                    positions[sym].last_accounting_mark = float(m_bar["close"])
 
             def _adverse_prices(
                 q_map: Mapping[str, float],
@@ -4483,8 +4639,14 @@ def simulate_v2_replay(
                         )
                     else:
                         _validate_full_funding_spell(sym, pos, t_last_end)
-                    spec_end = v_reg.settlement_for(sym, t_last_end, instrument_id=pos.instrument_id)
-                    if spec_end is not None and spec_end.settlement_ms <= t_last_end:
+                    spec_end = v_reg.next_settlement_for(
+                        sym, int(pos.spell_start_ms or 0), instrument_id=pos.instrument_id
+                    )
+                    if (
+                        spec_end is not None
+                        and int(spec_end.settlement_ms) <= t_last_end
+                        and _settlement_key(sym, spec_end) not in consumed_settlements
+                    ):
                         _apply_venue_settlement(sym, pos, spec_end)
 
     # End-of-replay terminal check (NEVER fabricate end_of_data mark-as-fill!).
@@ -4493,7 +4655,7 @@ def simulate_v2_replay(
     for sym in symbols:
         pos = positions[sym]
         if abs(pos.qty) > 1e-12:
-            mk = pos.last_known_mark or pos.avg_entry_price
+            mk = pos.last_accounting_mark or pos.avg_entry_price
             unr = pos.qty * pos.multiplier * (mk - pos.avg_entry_price)
             open_unrealized_total += unr
             open_end_rows.append(
@@ -4566,7 +4728,7 @@ def simulate_v2_replay(
     for s in symbols:
         p_s = positions[s]
         if p_s.episode_id is not None:
-            mk_s = p_s.last_known_mark or p_s.avg_entry_price
+            mk_s = p_s.last_accounting_mark or p_s.avg_entry_price
             unr_s = p_s.qty * p_s.multiplier * (mk_s - p_s.avg_entry_price)
             sl = str(p_s.sleeve)
             sleeve_net_by_name[sl] = sleeve_net_by_name.get(sl, 0.0) + float(
