@@ -196,3 +196,99 @@ def test_non_monotonic_release_and_duplicate():
     assert index.get(T + F)["_is_duplicate"]
     with pytest.raises(ValueError):
         index.columns["close"][0] = 0
+
+
+def test_filled_exit_policy():
+    from quant_research.step4.workbench import adapt_to_v2_policy
+
+    hour = 12 * F
+    end = T + 9 * hour
+    bars = raw().iloc[:108].copy()
+    # Signal at 100, fill at 110. 108 is below the fill but above the signal.
+    px = np.repeat([100.0, 108.0, 114.0, 115.0, 115.0, 115.0, 115.0, 115.0, 115.0], 12)
+    bars["open"] = bars["close"] = px
+    bars["high"] = px + 1
+    bars["low"] = px - 1
+    bars.loc[13, ["open", "high"]] = [110.0, 111.0]
+    frames = {S: bars}
+    panel = CausalPanel.from_frames(frames, "1h", (T, end))
+    spec = ComposableStrategySpec(
+        entry=lambda data, _: (data["decision_ms"] == T + hour).astype(float),
+        risk_fraction=0.15,
+        lookback=2,
+        exit="dynamic_protection",
+        protect=0.02,
+        trailing=0.05,
+    )
+    rule = engine.MarketFilterRule(
+        S, ".001", ".1", ".001", "1000", "100", T, end, T, "test", "test"
+    )
+
+    def replay(strategy, capital):
+        decide, safety = adapt_to_v2_policy(strategy, panel)
+        return engine.simulate_v2_replay(
+            engine.V2ReplayConfig("test", "X", "EXECUTION", capital, T, end),
+            raw_5m_perp_by_symbol=frames,
+            raw_5m_mark_by_symbol=frames,
+            funding_by_symbol={},
+            rule_schedule=engine.MarketRuleSchedule([rule]),
+            decide=decide,
+            safety_decide=safety,
+        )
+
+    skipped = replay(spec, 500)
+    assert skipped.attempts.reason.tolist() == ["below_min_notional"]
+    assert skipped.intents.reason.tolist() == ["entry"]
+    live = replay(spec, 1000)
+    assert live.intents.reason.tolist() == ["entry", "trim"]
+    assert live.fills.iloc[-1].dust_adjusted  # R2 closes the sub-minimum remainder.
+    assert live.intents.iloc[1].decision_ms == T + 3 * hour
+    assert live.intents.iloc[1].target_units == pytest.approx(0.75)
+    trend = replay(replace(spec, exit="trend_invalidation"), 1000)
+    assert trend.intents.reason.tolist() == ["entry", "exit"]
+    assert trend.intents.iloc[1].decision_ms == T + 2 * hour
+    fixed = replay(replace(spec, exit="fixed_horizon", hold_horizon="6h"), 1000)
+    assert fixed.intents.iloc[1].decision_ms == T + 8 * hour
+
+    def custom(data, i, pos, entry, best, age):
+        assert len(data["close"]) == i + 1
+        assert (pos, entry, age) == (1.5, 110.0, hour - F)
+        return 0.0
+
+    assert replay(replace(spec, exit=custom), 1000).intents.reason.tolist() == ["entry", "exit"]
+
+
+def test_registry_vocabulary(tmp_path):
+    from quant_research.step4.workbench.hygiene import append_registry
+    from quant_research.step4.workbench.sdk import _registry
+
+    path = tmp_path / "registry"
+    panel = CausalPanel.from_frames({S: raw()}, "1h", (T, END))
+    spec = ComposableStrategySpec(lookback=3)
+    run_e2e(spec, panel=panel, registry_path=path)
+    run_variant_sweep(
+        spec,
+        [{}],
+        panel=panel,
+        registry_path=path,
+        registry_status="FAIL",
+        failure_class="conditional",
+    )
+    _registry(
+        path,
+        spec,
+        panel,
+        {"l3": {"accounts": {"500": {"stress": {"verdict": "PASS", "violations": 1}}}}},
+    )
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [(r["status"], r["failure_class"]) for r in rows] == [
+        ("INCONCLUSIVE", "none"),
+        ("FAIL", "conditional"),
+        ("INVALID", "engineering_invalid"),
+    ]
+    with pytest.raises(ValueError):
+        run_e2e(spec, panel=panel, registry_status="RESEARCH_ONLY")
+    with pytest.raises(ValueError):
+        run_variant_sweep(spec, [{}], panel=panel, failure_class="")
+    with pytest.raises(ValueError):
+        append_registry(path, {**rows[0], "status": "OTHER"})

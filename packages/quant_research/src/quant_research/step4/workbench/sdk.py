@@ -16,8 +16,21 @@ from ..lanes.common import (
     run_attribution_bridge_replay,
     run_dual_account_replay,
 )
-from .composable import SystemStrategy, weights
-from .hygiene import append_registry, daily_returns, digest, moving_block_bootstrap
+from .composable import (
+    ComposableStrategySpec,
+    SystemStrategy,
+    entry_weights,
+    exit_target,
+    horizon_ms,
+    weights,
+)
+from .hygiene import (
+    append_registry,
+    daily_returns,
+    digest,
+    moving_block_bootstrap,
+    validate_registry,
+)
 from .panel_store import CLOCK_MS, DEV, load_panel, load_v2_inputs
 from .preflight import replay_probe, run_preflight_checks
 from .quick_eval import DEFAULT_CAPITALS, DEFAULT_COSTS, DEFAULT_FUNDING, evaluate_weights, vector
@@ -48,7 +61,22 @@ def adapt_to_v2_policy(strategy, panel, targets=None):
             return policy(state).safety_decide(view, state)
 
         return decide, safety if strategy.safety_decide else None
-    targets = weights(strategy, panel.decision) if targets is None else targets
+    composed = isinstance(strategy, ComposableStrategySpec)
+    if composed:
+        targets = entry_weights(strategy, panel.decision)
+        cap = horizon_ms(strategy)
+        spells = {}
+        exits = {}
+        trends = (
+            {
+                sym: pd.Series(data["close"]).rolling(strategy.lookback).mean().to_numpy()
+                for sym, data in panel.decision.items()
+            }
+            if strategy.exit == "trend_invalidation"
+            else {}
+        )
+    elif targets is None:
+        targets = weights(strategy, panel.decision)
     step = CLOCK_MS[panel.clock]
 
     def terminal(view):
@@ -66,22 +94,70 @@ def adapt_to_v2_policy(strategy, panel, targets=None):
             price = view.reference_prices.get(sym)
             if price is None:
                 continue
-            value = 0.0 if closing else float(a[i]) * state.initial_capital_usdt
-            if (
-                not value
-                and sym not in state.positions
-                and not any(it.symbol == sym for it in state.pending_targets)
-            ):
+            pos = state.positions.get(sym)
+            pending = any(it.symbol == sym for it in state.pending_targets)
+            units = 0.0 if closing else float(a[i]) * state.initial_capital_usdt / price
+            reason = "terminal" if closing else "target"
+            if composed and not closing:
+                key = (state.account_id, sym)
+                if pos is None:
+                    spells.pop(key, None)
+                    if pending or not units:
+                        continue
+                    reason = "entry"
+                else:
+                    # Only confirmed fills advance the spell, including trim confirmation.
+                    qty = pos.signed_units
+                    spell = (t - pos.exposure_age_ms, np.sign(qty), pos.avg_entry_price)
+                    previous, best, trim_from = spells.get(key, (None, 0.0, None))
+                    if previous != spell:
+                        best, trim_from = 0.0, None
+                    trimmed = trim_from is not None and abs(qty) < trim_from
+                    if state.account_id not in exits:
+                        exits[state.account_id] = deepcopy(strategy)
+                    data = panel.decision[sym]
+                    if callable(strategy.exit):
+                        data = {k: v[: i + 1] for k, v in data.items()}
+                    trend = np.nan
+                    if trends:
+                        trend = trends[sym][i]
+                        # Anchor the rolling window at the actual fill while its
+                        # last pre-fill observation is still inside the window.
+                        j = panel.decision_ms.searchsorted(spell[0], side="left") - 1
+                        if max(0, i - strategy.lookback + 1) <= j:
+                            trend += (pos.avg_entry_price - data["close"][j]) / strategy.lookback
+                    units, best, wants_trim = exit_target(
+                        exits[state.account_id],
+                        data,
+                        i,
+                        qty,
+                        pos.avg_entry_price,
+                        pos.exposure_age_ms,
+                        price,
+                        trend,
+                        a[i],
+                        cap,
+                        best,
+                        trimmed,
+                    )
+                    if wants_trim and not trimmed:
+                        trim_from = abs(qty)
+                    spells[key] = (spell, best, trim_from)
+                    if units == qty or pending:
+                        continue
+                    reason = "exit" if not units else "trim"
+            if not units and pos is None and not pending:
                 continue
+            value = units * price
             result.append(
                 TargetOrderIntent(
                     f"{sym}-{t}",
                     str(t),
                     sym,
-                    value / price,
+                    units,
                     t,
                     t,
-                    "terminal" if closing else "target",
+                    reason,
                     role="terminal" if closing else "alpha",
                     reference_price=price,
                     initial_risk_usdt=max(0.01, abs(value) * 0.01),
@@ -92,15 +168,29 @@ def adapt_to_v2_policy(strategy, panel, targets=None):
     return lambda v, s, m: orders(v, s, False), lambda v, s: orders(v, s, True)
 
 
-def _registry(path, strategy, panel, report):
+def _registry(path, strategy, panel, report, registry_status=None, failure_class=None):
+    accounts = report.get("l3", report).get("accounts", {})
+    invalid = any(
+        arm["violations"] or arm["verdict"] != "PASS"
+        for account in accounts.values()
+        for arm in account.values()
+        if isinstance(arm, dict) and "verdict" in arm
+    )
+    status = (
+        registry_status
+        if registry_status is not None
+        else ("INVALID" if invalid else "INCONCLUSIVE")
+    )
+    if failure_class is None:
+        failure_class = "engineering_invalid" if status == "INVALID" else "none"
     append_registry(
         path,
         {
             "id": digest(report),
             "family_and_mechanism": strategy.name,
             "variant_and_components": repr(strategy),
-            "status": "RESEARCH_ONLY",
-            "failure_class": "",
+            "status": status,
+            "failure_class": failure_class,
             "evidence_summary": json.dumps(report, allow_nan=False),
             "provenance": panel.fingerprint,
             "revival_or_lineage": "workbench",
@@ -169,12 +259,18 @@ def run_e2e(
     adverse_funding_mults=DEFAULT_FUNDING,
     comparator=None,
     registry_path=None,
+    registry_status=None,
+    failure_class=None,
     trace_dir=None,
     inputs=None,
     prepared_tape=None,
     cache_dir=None,
     sparse_schedule=None,
 ):
+    validate_registry(
+        "INCONCLUSIVE" if registry_status is None else registry_status,
+        "none" if failure_class is None else failure_class,
+    )
     if stage not in ("l2", "preflight", "l3_fast", "l3_full"):
         raise ValueError("bad stage")
     window = window or (panel.window if panel else DEV)
@@ -250,7 +346,9 @@ def run_e2e(
             )
             if stage == "preflight":
                 if registry_path:
-                    _registry(registry_path, strategy, panel, report)
+                    _registry(
+                        registry_path, strategy, panel, report, registry_status, failure_class
+                    )
                 return report
         common = dict(
             inputs,
@@ -320,7 +418,7 @@ def run_e2e(
                 }
             report["accounts"][label] = account
     if registry_path:
-        _registry(registry_path, strategy, panel, report)
+        _registry(registry_path, strategy, panel, report, registry_status, failure_class)
     return report
 
 
@@ -336,11 +434,17 @@ def run_variant_sweep(
     cost_bps=DEFAULT_COSTS,
     adverse_funding_mults=DEFAULT_FUNDING,
     registry_path=None,
+    registry_status=None,
+    failure_class=None,
     promote=(),
     inputs=None,
     workers=2,
     **kwargs,
 ):
+    validate_registry(
+        "INCONCLUSIVE" if registry_status is None else registry_status,
+        "none" if failure_class is None else failure_class,
+    )
     if isinstance(variants, dict):
         variants = [
             dict(zip(variants, v, strict=True)) for v in itertools.product(*variants.values())
@@ -397,6 +501,13 @@ def run_variant_sweep(
                 **options,
             )
         if registry_path:
-            _registry(registry_path, spec, shared[spec.decision_clock], row)
+            _registry(
+                registry_path,
+                spec,
+                shared[spec.decision_clock],
+                row,
+                registry_status,
+                failure_class,
+            )
         rows.append(row)
     return rows

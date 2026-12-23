@@ -2132,7 +2132,11 @@ class _LazyCausalFundingMapping(_LazyCausalFrameMapping):
 
 @dataclass(frozen=True, slots=True)
 class PreparedMarketTape:
-    """Owned snapshot of source bars. Account and policy state are never cached."""
+    """Owned snapshot. Reuse the original, unchanged DataFrames across arms.
+
+    Identity is checked per symbol without reading rows. Copies (even equal ones)
+    require a new tape. In-place changes never refresh an existing snapshot.
+    """
 
     _sources: tuple
     _mismatches: frozenset
@@ -2140,12 +2144,45 @@ class PreparedMarketTape:
     _frame: Callable
 
     def _check(self, perp, mark):
-        if self._sources != _source_ids(perp, mark):
-            raise ValueError("prepared tape does not match source frames")
+        for expected, actual in zip(self._sources, (perp, mark), strict=True):
+            if len(expected) != len(actual) or any(
+                actual.get(k) is not v for k, v in expected.items()
+            ):
+                raise ValueError(
+                    "prepared tape requires original source frames; prepare a new tape for copies"
+                )
 
 
-def _source_ids(*sources):
-    return tuple(tuple(sorted((k, id(v)) for k, v in src.items())) for src in sources)
+class _VisibleBars:
+    """Release-ordered prefix index. Restore source order only for delayed rows."""
+
+    def __init__(self, df, raw):
+        self.frame = df
+        self.raw = raw
+        if df.empty:
+            return
+        valid = df["_clock_valid" if raw else "bar_valid"].to_numpy(dtype=bool)
+        rows = np.flatnonzero(valid)
+        times = np.maximum(df.close_ms.to_numpy()[rows], df.available_ms.to_numpy()[rows])
+        self.ordered = bool(np.all(times[1:] >= times[:-1]))
+        if not self.ordered:
+            order = times.argsort(kind="stable")
+            times, rows = times[order], rows[order]
+        self.times = times
+        self.rows = None if self.ordered and len(rows) == len(df) else rows
+
+    def visible(self, t):
+        if self.frame.empty:
+            return self.frame.copy()
+        stop = self.times.searchsorted(t, side="right")
+        if self.rows is None:
+            sub = self.frame.iloc[:stop]
+        else:
+            rows = self.rows[:stop]
+            sub = self.frame.iloc[rows if self.ordered else np.sort(rows, kind="stable")]
+        if self.raw:
+            sub = sub.drop(columns="_clock_valid")
+        return sub.copy()
 
 
 def prepare_market_tape(*, raw_5m_perp_by_symbol, raw_5m_mark_by_symbol):
@@ -2168,10 +2205,15 @@ def prepare_market_tape(*, raw_5m_perp_by_symbol, raw_5m_mark_by_symbol):
 
     @cache
     def frame(sym, fr):
-        return build_causal_bars_v2(tables["perp", sym][0], target_frame=fr)
+        df = tables["perp", sym][0]
+        if fr is not None:
+            df = build_causal_bars_v2(df, target_frame=fr)
+        return _VisibleBars(df, fr is None)
 
     return PreparedMarketTape(
-        _source_ids(raw_5m_perp_by_symbol, raw_5m_mark_by_symbol),
+        tuple(
+            MappingProxyType(dict(src)) for src in (raw_5m_perp_by_symbol, raw_5m_mark_by_symbol)
+        ),
         frozenset(mismatches),
         MappingProxyType(tables),
         frame,
@@ -2367,7 +2409,6 @@ def simulate_v2_replay(
     for frame in config.expose_frames:
         if frame not in V2_BAR_FRAMES_MS:
             raise ValueError(f"Unsupported target_frame={frame!r}")
-    perp_df_by_sym = {}
     perp_idx_by_sym = {}
     mark_idx_by_sym = {}
 
@@ -2412,14 +2453,13 @@ def simulate_v2_replay(
                     "detail": f"raw_5m_perp_by_symbol[{sym!r}] contains mismatched symbol rows",
                 }
             )
-        p_df, p_idx, p_anom = tape._tables["perp", sym]
+        _p_df, p_idx, p_anom = tape._tables["perp", sym]
         for oms, detail in p_anom:
             replay_valid = False
             certification_valid = False
             violations.append(
                 {"timestamp_ms": oms, "symbol": sym, "code": "RAW_BAR_CLOCK_INCONSISTENCY", "detail": detail}
             )
-        perp_df_by_sym[sym] = p_df
         perp_idx_by_sym[sym] = p_idx
         if ("mark", sym) in tape._mismatches:
             replay_valid = False
@@ -2866,12 +2906,7 @@ def simulate_v2_replay(
 
     def _build_asof_and_state(decision_ms: int) -> tuple[AsofMarketView, FilledAccountState]:
         def visible(sym, fr=None):
-            df = perp_df_by_sym[sym] if fr is None else tape._frame(sym, fr)
-            if df.empty:
-                return df.copy()
-            valid = "_clock_valid" if fr is None else "bar_valid"
-            sub = df.loc[df[valid] & (df.close_ms <= decision_ms) & (df.available_ms <= decision_ms)]
-            return sub.drop(columns="_clock_valid") if fr is None else sub.copy()
+            return tape._frame(sym,fr).visible(decision_ms)
 
         bars_5m_view = _LazyCausalFrameMapping(symbols, visible)
         frames_view = MappingProxyType({fr: _LazyCausalFrameMapping(
@@ -3446,11 +3481,14 @@ def simulate_v2_replay(
 
     def active_slots():
         # A flat slot is a template until the next callback, MTM or tape event.
-        # Leave event boundaries and the terminal hour to the normal engine.
+        # Leave event boundaries and the final two hours to the normal engine.
         i = 0
         stops = set(tape_by_slot)
         for led in valid_funding_by_sym.values():
-            stops.update(int(t)//FIVE_MIN_MS*FIVE_MIN_MS for t in led.times)
+            for t in led.times:
+                shifted = int(t) + int(config.funding_boundary_shift_ms)
+                slot = shifted // FIVE_MIN_MS * FIVE_MIN_MS
+                stops.update((slot, slot + FIVE_MIN_MS))
         for sym in symbols:
             ceiling = hard_ceiling_for_symbol(sym)
             if ceiling is not None:
@@ -3462,7 +3500,7 @@ def simulate_v2_replay(
             if (pending_intents or template["worst_risk_state"] != "flat"
                     or venue_registry is not None):
                 continue
-            while i < len(slot_grid)-12:
+            while i < len(slot_grid) - 24:
                 t = slot_grid[i]
                 end = t + FIVE_MIN_MS
                 if (t in stops or end % HOUR_MS == 0 or

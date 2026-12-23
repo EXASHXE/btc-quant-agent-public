@@ -77,9 +77,32 @@ def load_checkpoint(path, binding):
     return doc["result"]
 
 
+REGISTRY_STATUSES = frozenset(
+    ("PASS", "FAIL", "INVALID", "INCONCLUSIVE", "BLOCKED", "CLOSED_IDENTITY", "PENDING_R1_QA")
+)
+FAILURE_CLASSES = frozenset(
+    (
+        "mechanism",
+        "implementation",
+        "conditional",
+        "engineering_invalid",
+        "insufficient_evidence",
+        "none",
+    )
+)
+
+
+def validate_registry(status, failure_class):
+    if status not in REGISTRY_STATUSES:
+        raise ValueError(f"invalid registry status {status!r}")
+    if failure_class not in FAILURE_CLASSES:
+        raise ValueError(f"invalid failure_class {failure_class!r}")
+
+
 def append_registry(path, record):
     if set(record) != FIELDS or not record["id"]:
         raise ValueError("expected exact eight-field registry record")
+    validate_registry(record["status"], record["failure_class"])
     line = json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
     with Path(path).open("a", encoding="utf-8") as f:
         f.write(line)

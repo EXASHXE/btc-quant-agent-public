@@ -116,6 +116,14 @@ def weights(
         raise TypeError(
             "strategy must be a ComposableStrategySpec, WeightStrategy, or SystemStrategy"
         )
+    return {
+        sym: _path(strategy, decision[sym], a)
+        for sym, a in entry_weights(strategy, decision).items()
+    }
+
+
+def entry_weights(strategy, decision):
+    """Independent opening opportunities, without any simulated position history."""
     out: dict[str, Array] = {}
     for sym, raw in decision.items():
         data = {k: np.asarray(v) for k, v in raw.items()}
@@ -162,11 +170,11 @@ def weights(
         ):
             raise ValueError("nonfinite sizing")
         candidate = np.nan_to_num(candidate, nan=0.0)
-        out[str(sym)] = _path(strategy, data, candidate)
+        out[str(sym)] = candidate
     return out
 
 
-def _path(spec, data, candidate):
+def horizon_ms(spec):
     cap = spec.hold_horizon
     if callable(cap):
         cap = cap(spec)
@@ -183,30 +191,44 @@ def _path(spec, data, candidate):
         "trend_invalidation",
     ):
         raise ValueError("unknown exit")
+    return cap
+
+
+def exit_target(spec, data, i, pos, entry, age, px, trend, candidate, cap, best, trimmed):
+    """Position and target use the same scale (L2 weight or L3 filled units)."""
+    side = np.sign(pos)
+    gain = (px / entry - 1) * side
+    best = max(best, gain)
+    if cap and age >= cap:
+        pos = 0.0
+    elif callable(spec.exit):
+        pos = spec.exit(data, i, pos, entry, best, age)
+    elif spec.exit == "trend_invalidation" and side * (px - trend) < 0:
+        pos = 0.0
+    elif spec.exit == "dynamic_protection":
+        if best - gain >= spec.trailing or (best >= spec.protect and gain <= 0):
+            pos = 0.0
+        elif not trimmed and gain >= spec.protect:
+            trimmed = True
+            pos *= 0.5
+    elif cap is None and candidate * side <= 0:
+        pos = 0.0
+    return pos, best, trimmed
+
+
+def _path(spec, data, candidate):
+    cap = horizon_ms(spec)
     result = np.zeros_like(candidate)
     pos = 0.0
-    start, entry, side, best, trimmed = 0, 0.0, 0.0, 0.0, False
+    start, entry, best, trimmed = 0, 0.0, 0.0, False
     trend = pd.Series(data["close"]).rolling(spec.lookback).mean().to_numpy()
     for i, (t, px) in enumerate(zip(data["decision_ms"], data["close"], strict=True)):
         if pos:
-            gain = (px / entry - 1) * side
-            best = max(best, gain)
-            if cap and t - start >= cap:
-                pos = 0.0
-            elif callable(spec.exit):
-                pos = spec.exit(data, i, pos, entry, best, t - start)
-            elif spec.exit == "trend_invalidation" and side * (px - trend[i]) < 0:
-                pos = 0.0
-            elif spec.exit == "dynamic_protection":
-                if best - gain >= spec.trailing or (best >= spec.protect and gain <= 0):
-                    pos = 0.0
-                elif not trimmed and gain >= spec.protect:
-                    trimmed = True
-                    pos *= 0.5
-            elif cap is None and candidate[i] * side <= 0:
-                pos = 0.0
+            pos, best, trimmed = exit_target(
+                spec, data, i, pos, entry, t - start, px, trend[i], candidate[i], cap, best, trimmed
+            )
         elif candidate[i] and np.isfinite(px):
             pos = candidate[i]
-            start, entry, side, best, trimmed = t, px, np.sign(pos), 0.0, False
+            start, entry, best, trimmed = t, px, 0.0, False
         result[i] = pos
     return result
