@@ -619,3 +619,40 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
   - **No day 3–5 live launch shortcut & no `DEFER` relabeling:** Under `PREREG-R22-S3-HOLDOUT-V1.0 §5`, `DEFER` keeps `CASH` incumbent with zero live strategy orders (a separate non-directional execution canary, if ever authorized, cannot carry an unqualified directional strategy). Full `>= 7d` J3 burn-in, S3/Registry gating, and `J4` micro-order safety remain mandatory before `J5`.
   - **Retain legacy fallback until replacement push passes:** Keep legacy WSL `quant-s6-radar` / `hermes` / `quant_agent_bridge` intact until real Android push & missed-receipt escalation pass `T1–T6`.
   - **Active offline queue order:** `P0-A` `PKG-R22-S3-HARNESS-R2` (`AGY-A` -> mandatory `Astra` QA), `P0-B` `PKG-INFRA20-BURNIN-HARDEN`, `P0-C` `PKG-INFRA20-ANDROID-PUSH-R3`, `P1-A` `PKG-INFRA20-VPS-DEPLOY`, and `P1-B` `PKG-INFRA20-STAGE-B-ADAPTER` (`Astra xHigh` -> `Neon` QA), followed by Owner-gated one-shot S3 reveal -> `>= 7d` burn-in & `T1–T6` -> legacy retirement -> Stage B (`J4 -> J5`) if qualified. All four hard boundaries remain intact (`Holdout` locked, `TRADE_MODE=DISABLED`, Registry `v0.3.12`, zero `git push`).
+
+## 2026-12-21 UTC+08 — Astra keeps S3 reveal on HOLD after R2 QA
+
+- Independent QA on `4172a87` validated the zero-signal fix and 32/32 DEV trace matches, but found four P0 and one P1; see [PROJECT_STATE](PROJECT_STATE.md). The subsequent R3 `88ec698` is a worker delivery pending exact-head re-audit. Frozen preregistration, the one-shot grant requirement, and the locked Holdout remain unchanged.
+
+## 2026-12-21 UTC+08 — S3 R3/R4 independent QA keeps reveal on HOLD
+
+- Astra on R3 `88ec698` reopened P0-03 for residual input-integrity cases. Astra on R4 `8012f0b` verified those cases closed and found a remaining manifest consistency blocker. Local follow-up `3a89dea` is pending exact-head verification. Frozen preregistration and the Owner one-shot grant remain unchanged.
+
+## 2026-12-21 UTC+08 — `P0-A` `ACCEPT_S3_HARNESS_OFFLINE` (`3a89dea`) & Owner Pre-Reveal S3 Grant (`1A` + `2A` + `3A` + `BTC 50/100`)
+
+- **Technical gate cleared:** `Astra Local` incremental opposite-family QA (`QA-R22-S3-HARNESS-R4P1-ASTRA-20261221/`, `2/2` `SHA256SUMS OK`, `QA_REPORT.md` `d121a84b...`) signed **`ACCEPT_S3_HARNESS_OFFLINE`** on `3a89deacf22c4bec8769681e5daf80e1b2344eef` (`110/110` offline repo tests + `14/14` adapted probes, `5/5` frozen files, `37/37` clean `091f7e6`, unmodified protocol `3a26cf43...`, `s3_holdout.py` `7838701b...`, `s3_tape_sealer.py` `21ba6e87...`).
+- **Owner-ratified pre-reveal clarifications & explicit one-shot grant (`OWNER-S3-GRANT-20261221-ONESHOT`, preserving frozen `S3_HOLDOUT_PREREGISTRATION.md` `3a26cf43...` byte-identical):**
+  - **`1A` (Technical Abort Semantics):** Any pre-scoring data, manifest, or trace-parity defect aborts fail-closed as `ABORT_INTEGRITY_FAIL` (never misclassifying technical defects as `S3_REJECT_STRUCTURAL_FAILURE` / strategy falsification); any subsequent rerun after an abort requires explicit fresh Owner authorization.
+  - **`2A` (Reveal-First & Warmup Segregation):** Execute one-shot S3 Holdout reveal prior to resuming Stage A live burn-in; any subsequent reuse of post-reveal S3 history for `250 x 4h` cold-start burn-in warmup requires separate explicit Owner approval and is strictly excluded from live scored telemetry.
+  - **`3A` (Authorized One-Shot Seal & Reveal):** Owner explicitly authorizes Layer-1 public-GET sealing of `[2026-05-01T00:00:00Z, 2026-12-20T00:00:00Z]` (`1777593600000`..`1797724800000`, `250` 4H warmup bars) via `s3_tape_sealer.py` (`TRADE_MODE=DISABLED`, zero credentials) followed by offline Stage 1 validation, one-shot dual-engine `s3_holdout.py --mode s3-holdout`, and `Astra Local` opposite-family offline reproduction.
+  - **`BTC 50 vs 100` Primary Filter Pin:** Primary `10,000 USDT` `ADVERSE_PROXY` evaluation uses J2 pinned `BTCUSDT min_notional = 50` (`candidate_spec_j2.json`), with `100` recorded as same-window sensitivity and `500 USDT` small-cap (`G-INT-3`) strictly enforcing `100`.
+- **Decoupled parallel infra:** `P1-B` (`PKG-INFRA20-STAGE-B-ADAPTER`) is dispatched in parallel on `Astra xHigh` (`feat/infra20-stage-b-adapter-20261221 @ 25745ef`, `TRADE_MODE=DISABLED` default, offline mocks only); Stage B live activation and Registry promotion remain strictly locked behind separate Owner grants.
+
+## 2026-12-21 — S3 one-shot result sealed; Sol receipt audit
+
+- Original receipt: `PKG-R22-S3-HOLDOUT-REVEAL-20261221/` (3/3 hashes); sealed tape 4/4 hashes. Verdict `S3_DEFER_STAGE_B_REGIME_OBSERVATION`; P -32.4960%, Joint -32.2735%, all M1–M5 fail. Sol independent arithmetic audit `QA-R22-S3-ADJUDICATION-SOL-20261221/` PASS; exact-head full offline replay pending in separate `QA-R22-S3-REPRO-SOL-20261221/`. P family S3 window consumed; CASH incumbent; P/Joint non-capital shadow only. No promotion, live orders, warmup reuse, or new trial. Frozen protocol unchanged.
+
+## 2026-12-21 UTC+08 — Sol reproduces sealed S3 DEFER offline
+
+- Sol same-harness reproduction matches all non-telemetry report fields across both sealed bundles. No new selection, relabeling, or production permission follows: both arms remain non-capital shadow comparators, CASH incumbent, and Stage B blocked. See [PROJECT_STATE](PROJECT_STATE.md).
+
+## 2026-12-22/23 UTC+08 - PACK-2 Final QA FAIL; Owner requests R1 remediation
+
+- Separate Astra final QA on `a61191e` rejects whole-package acceptance while retaining independently reconstructed conditional economics. No economic-zero verdict, live qualification, Holdout access, or Registry promotion. Worker 132/132 and QA 48/48 seals verified; report `b4d4fc24...`. See [PROJECT_STATE](PROJECT_STATE.md).
+- At 00:00 UTC+08 on Dec 23, Owner asked the Astra Controller to prepare and dispatch a PACK-2 R1 repair contract to the existing Neon Leader, including replay verification and lightweight performance/memory/concurrency work (shared market data, NumPy where appropriate). Actual dispatch or implementation not yet verified. CASH and all operating boundaries remain unchanged.
+
+- Follow-up (2026-12-23 morning): Astra completed dispatch to the original Neon Leader; R1 contract `PKG-STEP42-LEAN-SWARM-R1-PROMPT-20261223/` sealed 1/1 and execution verified. This is a repair and revalidation instruction, not an expansion of search, QA acceptance, or promotion.
+
+## 2026-12-23 UTC+08 - PACK-2 R1 independent Final Re-QA FAIL
+
+- Astra final re-QA of `cd054b7` withheld acceptance (11 PASS, 6 FAIL, 3 BLOCKED; 53/53 QA hash verification). Retain independently reconstructed conditional economics and repaired clock findings, but not a live or promotion claim. Targeted R2 recommended; dispatch not verified. See [PROJECT_STATE](PROJECT_STATE.md).

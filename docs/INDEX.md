@@ -34,6 +34,7 @@
 | Governance, roles, routing & R5 | [OPERATING_CONTRACT](governance/OPERATING_CONTRACT.md) | Sole source for role topology, T3 standalone dispatch, exact-base alignment, R5 `flock`/worker cap & QA rules |
 | Strategy Research 2.2 charter | [STRATEGY_RESEARCH_2_2_BLUEPRINT](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) | V1.2 scientific charter (causal execution, L1/L2/L3 separation, ambiguity, S3 confirmation) |
 | Strategy Research 2.2 active plan | [S2_HYBRID_ML_PLAN](project/S2_HYBRID_ML_PLAN.md) | Post-W2 QA three-line parallel planning entry (Lines A / B / C) |
+| Step 4.2 Post-R1 research plan | [STEP42_POST_R1_RESEARCH_PLAN](project/STEP42_POST_R1_RESEARCH_PLAN.md) | Astra-approved Post-R1 plan (`R0–R8`, single-asset & `6h–3d` elevation, Tiers 1–4, L2 shift-left) |
 | One-shot S3 Holdout protocol | [S3_HOLDOUT_PREREGISTRATION](project/S3_HOLDOUT_PREREGISTRATION.md) | Sealed pre-reveal contract (`PREREG-R22-S3-HOLDOUT-V1.0`; do not modify sealed hash) |
 | Research eligibility & ledger | [RESEARCH_REGISTRY](RESEARCH_REGISTRY.md) | Sole eligibility authority (`configs/research_registry.json`) & immutable trial accounting |
 | Infrastructure 2.0 contracts | [INFRA20_CONTRACTS](architecture/INFRA20_CONTRACTS.md) | Gate G0 API/SSE, Terminal, `ntfy`, AI Option C-lite, `TRADE-02` sim, `StrategyPluginV2` |

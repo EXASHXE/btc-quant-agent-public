@@ -5,7 +5,7 @@
 
 ## Startup: Windows local mirror
 
-Connect the native Windows folder `C:\workspace\quant-bridge` using the folder picker. Read from `C:\workspace\quant-bridge\snapshot`; write deliverables only to `C:\workspace\quant-bridge\outbox`. The authoritative WSL root is `/root/workspace/quant` (Ubuntu), with documentation Git root `/root/workspace/quant/docs` and engineering Git root `/root/workspace/quant/repo`. The mirror is refreshed one-way every 30 seconds after each completed cycle; it is not a Git checkout or an atomic snapshot.
+Connect the native Windows bridge folder supplied in your local `NEON_WINDOWS.local.md` using the folder picker. Read from its `snapshot` subfolder; write proposed deliverables only to `outbox`. The local companion records the authoritative WSL root and documentation/engineering Git roots. The mirror is refreshed one-way every 30 seconds after each completed cycle; it is not a Git checkout or an atomic snapshot.
 
 Read `snapshot\SYNC_STATUS.txt` first. Require SYNC_STATUS=OK and a recent SYNC_TIME (normally within 120 seconds); otherwise report the blocker and request refresh. GIT_HEAD identifies the engineering checkout only; it does not prove documentation branch, clean worktree, or exact file consistency. Use native local file tools; do not require a terminal at startup. Report missing files or unavailable evidence without guessing.
 
