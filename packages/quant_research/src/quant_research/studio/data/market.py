@@ -60,7 +60,25 @@ def payload(root, name, meta, symbols, window, key, digest):
     return path
 
 
-def reference_panel(root, symbols, window, rotation=False):
+EXTENDED_CAUSAL_COLS = (
+    "open",
+    "high",
+    "low",
+    "quote_volume",
+    "taker_buy_volume",
+    "taker_sell_volume",
+    "rv_5m",
+    "gk_5m",
+    "mark_ready",
+    "prem_mean",
+    "funding_rate_hour",
+)
+FORBIDDEN_CAUSAL_COLS = frozenset(
+    {"next_5m_open", "next_5m_vol", "next_5m_avail_ms", "v2_fill_valid", "v2_fill_slot_ms"}
+)
+
+
+def reference_panel(root, symbols, window, rotation=False, *, extended=False):
     root = admit(symbols, window, root)
     index = root / f"shared_panel_meta_{PANEL_KEY}.json"
     if index.is_symlink():
@@ -76,11 +94,16 @@ def reference_panel(root, symbols, window, rotation=False):
         PANEL_SHA,
     )
     cols = ["decision_ms", "symbol", "close", "venue_tradable", "bar_valid", "hard_ceiling_vetoed"]
-    cols += (
-        ["mark_ready", "prem_mean"]
-        if rotation
-        else ["high", "low", "rv_5m", "gk_5m", "funding_rate_hour"]
-    )
+    if extended:
+        cols += list(EXTENDED_CAUSAL_COLS)
+    else:
+        cols += (
+            ["mark_ready", "prem_mean"]
+            if rotation
+            else ["high", "low", "rv_5m", "gk_5m", "funding_rate_hour"]
+        )
+    if FORBIDDEN_CAUSAL_COLS & set(cols):
+        raise ValueError("forbidden execution column requested from reference panel")
     return pq.read_table(
         path,
         columns=cols,

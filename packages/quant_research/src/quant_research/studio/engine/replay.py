@@ -50,7 +50,15 @@ def prepare(symbols, window, cache=None):
 
 
 def historical(name, root, symbols, window, capital, params=None):
-    panel = reference_panel(root, symbols, window, name.endswith("B1"))
+    from ..sdk.batch1_abc import BATCH1_ABC_CATALOG, BATCH1_ABC_ROTATION
+
+    panel = reference_panel(
+        root,
+        symbols,
+        window,
+        name.endswith("B1") or name in BATCH1_ABC_ROTATION,
+        extended=name in BATCH1_ABC_CATALOG,
+    )
     return reference(name, panel, window, capital, params)
 
 
