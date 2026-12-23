@@ -13,6 +13,7 @@ from ..data.panel import load_panel
 from ..sdk import ComposableStrategy
 from ..sdk.batch1_abc import BATCH1_ABC_CATALOG, BATCH1_ABC_ROTATION
 from ..sdk.reference import CATALOG, reference
+from ..sdk.swarm_r1 import SWARM_R1_CATALOG, SWARM_R1_NEEDS_24_CONTEXT
 from .audit import exit_pairs, statistics
 from .capital import CAPITAL_ROLES, DEFAULT_CAPITALS
 from .replay import prepare, replay
@@ -28,20 +29,21 @@ def market_key(spec):
         tuple(spec["window"]),
         spec.get("clock", "1h"),
         name in CATALOG,
-        name.endswith("B1") or name in BATCH1_ABC_ROTATION,
+        name.endswith("B1") or name in BATCH1_ABC_ROTATION or name in SWARM_R1_NEEDS_24_CONTEXT,
         spec["stage"] in STAGES[2:],
         tuple(spec.get("feeds", ())),
-        name in BATCH1_ABC_CATALOG,
+        name in BATCH1_ABC_CATALOG or name in SWARM_R1_CATALOG,
+        name in SWARM_R1_CATALOG,
     )
 
 
 def market(spec, cache, reference_root=None):
-    symbols, window, clock, frozen, rotation, exact, feeds, extended = market_key(spec)
+    symbols, window, clock, frozen, rotation, exact, feeds, extended, swarm = market_key(spec)
     admit(symbols, window, cache)
     if frozen and (not reference_root or not exact or clock != "1h" or feeds):
         raise ValueError("reference replay requires the frozen panel cache and an exact stage")
     panel = (
-        reference_panel(reference_root, symbols, window, rotation, extended=extended)
+        reference_panel(reference_root, symbols, window, rotation, extended=extended, swarm=swarm)
         if frozen
         else load_panel(symbols, clock, window, cache, feeds)
     )

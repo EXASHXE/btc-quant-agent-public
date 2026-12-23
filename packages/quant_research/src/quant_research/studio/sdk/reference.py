@@ -1386,18 +1386,26 @@ def build_purged_t11_coin_vintages(
 
 
 from .batch1_abc import BATCH1_ABC_CATALOG, build_batch1_policy
+from .swarm_r1 import SWARM_R1_CATALOG, build_swarm_r1_policy
 
 PACK2_CATALOG = ("SYS-A1", "SYS-A2", "SYS-B1", "COMP-A", "COMP-B1", "SYS-A1-WF")
-CATALOG = (*PACK2_CATALOG, *BATCH1_ABC_CATALOG)
+CATALOG = (*PACK2_CATALOG, *BATCH1_ABC_CATALOG, *SWARM_R1_CATALOG)
 
 
 def reference(name, panel, window, capital, params=None):
-    """Frozen PACK-2 clocks + Batch 1 ABC Tier 1 policies. B1 ranks all admitted assets before sizing."""
+    """Frozen PACK-2 clocks + Batch 1 ABC Tier 1 + Swarm R1 policies."""
     opts = dict(params or {})
     if name not in CATALOG:
         raise ValueError(name)
     if name in BATCH1_ABC_CATALOG:
         policy = build_batch1_policy(name, panel, opts, start_ms=window[0])
+        return {
+            "decide": policy.decide,
+            "safety_decide": make_terminal_safety_decide(terminal_buffer_ms=2 * HOUR_MS),
+            "decision_timestamps_ms": policy.decision_timestamps(*window),
+        }
+    if name in SWARM_R1_CATALOG:
+        policy = build_swarm_r1_policy(name, panel, opts, start_ms=window[0])
         return {
             "decide": policy.decide,
             "safety_decide": make_terminal_safety_decide(terminal_buffer_ms=2 * HOUR_MS),

@@ -75,12 +75,19 @@ EXTENDED_CAUSAL_COLS = (
     "prem_mean",
     "funding_rate_hour",
 )
+SWARM_CAUSAL_COLS = (
+    "up_rv_5m",
+    "dn_rv_5m",
+    "spot_taker_buy_volume",
+    "spot_taker_sell_volume",
+    "spot_ready",
+)
 FORBIDDEN_CAUSAL_COLS = frozenset(
     {"next_5m_open", "next_5m_vol", "next_5m_avail_ms", "v2_fill_valid", "v2_fill_slot_ms"}
 )
 
 
-def reference_panel(root, symbols, window, rotation=False, *, extended=False):
+def reference_panel(root, symbols, window, rotation=False, *, extended=False, swarm=False):
     root = admit(symbols, window, root)
     index = root / f"shared_panel_meta_{PANEL_KEY}.json"
     if index.is_symlink():
@@ -96,7 +103,9 @@ def reference_panel(root, symbols, window, rotation=False, *, extended=False):
         PANEL_SHA,
     )
     cols = ["decision_ms", "symbol", "close", "venue_tradable", "bar_valid", "hard_ceiling_vetoed"]
-    if extended:
+    if swarm:
+        cols += list(EXTENDED_CAUSAL_COLS) + list(SWARM_CAUSAL_COLS)
+    elif extended:
         cols += list(EXTENDED_CAUSAL_COLS)
     else:
         cols += (

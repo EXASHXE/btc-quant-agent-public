@@ -166,9 +166,9 @@ def _synthetic_5m_prepared(
 def test_catalog_backward_compat_and_top8():
     assert PACK2_CATALOG == ("SYS-A1", "SYS-A2", "SYS-B1", "COMP-A", "COMP-B1", "SYS-A1-WF")
     assert CATALOG[:6] == PACK2_CATALOG
-    assert CATALOG[6:] == BATCH1_ABC_CATALOG
+    assert CATALOG[6:15] == BATCH1_ABC_CATALOG
     assert len(BATCH1_ABC_CATALOG) == 9
-    assert len(CATALOG) == 15
+    assert len(CATALOG) >= 15
     assert catalog()["strategies"] == [*CATALOG, "template"]
     assert TOP_8 == (
         "BTCUSDT",
