@@ -124,6 +124,8 @@ def weights(
 
 def entry_weights(strategy, decision):
     """Independent opening opportunities, without any simulated position history."""
+    if hasattr(strategy, "opportunities"):
+        return strategy.opportunities(decision)
     out: dict[str, Array] = {}
     for sym, raw in decision.items():
         data = {k: np.asarray(v) for k, v in raw.items()}
@@ -219,6 +221,37 @@ def exit_target(spec, data, i, pos, entry, age, px, trend, candidate, cap, best,
 def _path(spec, data, candidate):
     cap = horizon_ms(spec)
     result = np.zeros_like(candidate)
+    if cap and spec.exit in ("fixed_horizon", "dynamic_protection"):
+        # Dense, regular panel. Skip flat periods and process only reachable entries.
+        times = np.asarray(data["decision_ms"])
+        prices = np.asarray(data["close"])
+        entries = np.flatnonzero((candidate != 0) & np.isfinite(prices))
+        ends = np.searchsorted(times, times[entries] + cap)
+        flat = 0
+        dynamic = spec.exit == "dynamic_protection"
+        for i, end in zip(entries.tolist(), ends.tolist(), strict=True):
+            if i < flat:
+                continue
+            qty = float(candidate[i])
+            if not dynamic:
+                result[i:end] = qty
+            else:
+                entry = float(prices[i])
+                side = 1 if qty > 0 else -1
+                best, trimmed = 0.0, False
+                result[i] = qty
+                for k in range(i + 1, end):
+                    gain = (float(prices[k]) / entry - 1) * side
+                    best = max(best, gain)
+                    if best - gain >= spec.trailing or (best >= spec.protect and gain <= 0):
+                        end = k
+                        break
+                    if not trimmed and gain >= spec.protect:
+                        qty *= 0.5
+                        trimmed = True
+                    result[k] = qty
+            flat = end + 1
+        return result
     pos = 0.0
     start, entry, best, trimmed = 0, 0.0, 0.0, False
     trend = pd.Series(data["close"]).rolling(spec.lookback).mean().to_numpy()

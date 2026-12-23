@@ -1,0 +1,181 @@
+"""Bounded Arrow readers. Historical panels are admitted by their frozen content identity."""
+
+import hashlib
+import json
+import os
+import tempfile
+from pathlib import Path
+
+import pyarrow.parquet as pq
+from pyarrow import feather
+
+from ...step4.dev_loader import (
+    canonical_schema_registry_digest,
+    get_manifest_digest,
+    load_scoped_dev_dataset,
+)
+from ...step4.lanes.common import HOUR_MS, FundingCoverageSpec, build_funding_ledger_v2
+from ...step4.universe import DEV_24_SYMBOLS, assert_dev_24_symbol
+from ...step4.workbench.panel_store import DEV, check_window, scoped
+from . import sha256_json
+
+PANEL_KEY = "72e27692238e82f290da878c4b288504d9cb1e61961b0bd99d78415dab575c15"
+PANEL_SHA = "b53db7b85aac2acc39cf26d3b7fd831204ddde7b94fc4e6e043111f41c0b517f"
+BAR = ["open_ms", "close_ms", "open", "high", "low", "close"]
+FUNDS = ["funding_time_ms", "funding_rate", "interval_hours", "available_ms"]
+DAY = 24 * HOUR_MS
+
+
+def file_hash(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def admit(symbols, window, root=None):
+    check_window(window)
+    if not symbols or len(set(symbols)) != len(symbols) or any(type(t) is not int for t in window):
+        raise ValueError("invalid DEV selection")
+    for s in symbols:
+        assert_dev_24_symbol(s)
+    if root is not None:
+        p = Path(root).absolute()
+        if p.resolve() != p or p.is_symlink():
+            raise ValueError("unsafe cache root")
+        return p
+
+
+def payload(root, name, meta, symbols, window, key, digest):
+    root = admit(symbols, window, root)
+    a, b = check_window((meta["start_ms"], meta["end_ms"]))
+    if not (
+        a <= window[0] < window[1] <= b
+        and sorted(meta["symbols"]) == sorted(symbols)
+        and meta["cache_key"] == key
+        and Path(name).name == name
+    ):
+        raise ValueError("cache binding mismatch")
+    path = root / name
+    if path.is_symlink() or path.resolve().parent != root or file_hash(path) != digest:
+        raise ValueError("cache integrity")
+    return path
+
+
+def reference_panel(root, symbols, window, rotation=False):
+    root = admit(symbols, window, root)
+    index = root / f"shared_panel_meta_{PANEL_KEY}.json"
+    if index.is_symlink():
+        raise ValueError("metadata link")
+    meta = json.loads(index.read_text())["payload"]
+    path = payload(
+        root,
+        f"shared_panel_1h_{PANEL_KEY}.parquet",
+        meta,
+        DEV_24_SYMBOLS,
+        DEV,
+        PANEL_KEY,
+        PANEL_SHA,
+    )
+    cols = ["decision_ms", "symbol", "close", "venue_tradable", "bar_valid", "hard_ceiling_vetoed"]
+    cols += (
+        ["mark_ready", "prem_mean"]
+        if rotation
+        else ["high", "low", "rv_5m", "gk_5m", "funding_rate_hour"]
+    )
+    return pq.read_table(
+        path,
+        columns=cols,
+        filters=[
+            ("symbol", "in", list(DEV_24_SYMBOLS if rotation else symbols)),
+            ("decision_ms", "<", window[1]),
+        ],
+        use_threads=False,
+    ).to_pandas(split_blocks=True)
+
+
+def _cached(root, sym, window, feed, load):
+    if root is None:
+        return load()
+    binding = {
+        "symbols": [sym],
+        "start_ms": window[0],
+        "end_ms": window[1],
+        "feed": feed,
+        "manifest": get_manifest_digest(),
+        "schema": canonical_schema_registry_digest(),
+        "version": 2,
+    }
+    key = sha256_json(binding)
+    root.mkdir(parents=True, exist_ok=True)
+    index = root / (key + ".json")
+    if index.is_symlink():
+        raise ValueError("cache metadata link")
+    if index.exists():
+        meta = json.loads(index.read_text())
+        if any(meta[k] != v for k, v in binding.items()):
+            raise ValueError("cache metadata drift")
+        path = payload(root, key + ".feather", meta, [sym], window, key, meta["sha256"])
+        return feather.read_table(path, memory_map=True, use_threads=False).to_pandas(
+            split_blocks=True
+        )
+    frame = load()
+    with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
+        feather.write_feather(frame, f, compression="uncompressed", chunksize=max(1, len(frame)))
+    tmp = Path(f.name)
+    meta = dict(binding, cache_key=key, sha256=file_hash(tmp))
+    os.replace(tmp, root / (key + ".feather"))
+    tmp.write_text(json.dumps(meta))
+    os.replace(tmp, index)
+    return frame
+
+
+def funding_ledger(sym, raw, marks, span):
+    if raw.empty:
+        return build_funding_ledger_v2(raw, marks, symbol=sym)
+    if (
+        not set(FUNDS) <= set(raw)
+        or not raw.interval_hours.isin([1, 2, 4, 8]).all()
+        or raw.available_ms.isna().any()
+        or (raw.available_ms < raw.funding_time_ms).any()
+    ):
+        raise ValueError("missing or invalid raw funding cadence/publication")
+    first, last = raw.iloc[0], raw.iloc[-1]
+    a = max(span[0], int(first.funding_time_ms) - int(first.interval_hours) * HOUR_MS)
+    b = min(span[1], int(last.funding_time_ms) + int(last.interval_hours) * HOUR_MS)
+    cov = FundingCoverageSpec(sym, a, b, "EVIDENCED_COMPLETE", source_hash=get_manifest_digest())
+    ledger = build_funding_ledger_v2(raw, marks, symbol=sym, coverage_spec=cov)
+    # Retain publication provenance even when policy feature release is unverified.
+    pubs = raw.drop_duplicates("funding_time_ms").set_index("funding_time_ms").available_ms
+    ledger.df["available_ms"] = ledger.df.funding_time_ms.map(pubs)
+    return ledger
+
+
+def inputs(symbols, window, cache=None):
+    root = admit(symbols, window, cache)
+    span = (max(DEV[0], window[0] - DAY), window[1])
+    scope = scoped(symbols, span)
+    perp, mark, fund = {}, {}, {}
+    for sym in symbols:
+
+        def read(feed, cols, sym=sym):
+            def load():
+                kind = "settlement" if feed == "funding" else "5m"
+                df = load_scoped_dev_dataset(scope, sym, feed, frame=kind, columns=cols)
+                ts = "funding_time_ms" if feed == "funding" else "open_ms"
+                return df.loc[df[ts].between(*span, inclusive="left")].reset_index(drop=True)
+
+            return _cached(root, sym, span, feed, load)
+
+        p = read("klines", BAR + ["volume"])
+        if p.empty:
+            continue
+        perp[sym] = p
+        mark[sym] = read("mark_klines", BAR)
+        fund[sym] = funding_ledger(sym, read("funding", FUNDS[:-1]), mark[sym], span)
+    if not perp:
+        raise ValueError("no admitted bars")
+    return {
+        "raw_5m_perp_by_symbol": perp,
+        "raw_5m_mark_by_symbol": mark,
+        "funding_by_symbol": fund,
+        "data_digest": sha256_json([scope.scope_digest(), span, get_manifest_digest()]),
+    }

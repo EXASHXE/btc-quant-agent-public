@@ -24,3 +24,6 @@ quant-research = "quant_research.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"quant_research.studio.export" = ["adapter.py.in"]
