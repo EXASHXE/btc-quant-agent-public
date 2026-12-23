@@ -1,6 +1,6 @@
 # QUANT — Operating Contract (Boundaries, Roles, Routing & QA)
 
-**Effective · 2026-12-18 (V2.2).** Sole authority for project boundaries, role topology, T3 worktree dispatch, R5 host protection, and proportionate QA. QUANT is a personal, local, noncommercial project: optimize for first-principles clarity, real outcomes, and execution velocity — zero defensive bureaucracy.
+**Effective · 2026-12-23 (V2.4).** Sole authority for project boundaries, role topology, tiered T3 worker routing, T3 worktree dispatch, R5 host protection, `quant_research.studio` operational defaults, and proportionate QA. QUANT is a personal, local, noncommercial project: optimize for first-principles clarity, real outcomes, and execution velocity — zero defensive bureaucracy.
 
 ---
 
@@ -18,7 +18,8 @@
 - API layers: Layer 1 public GET (allowlisted); Layer 2 private GET (default-locked); Layer 3 trade (`DISABLED`; offline `SIMULATION` only).
 - INFRA-2.0: `packages/{quant_runtime,quant_transport,quant_core}` stay pure stdlib (zero `quant_research` imports); `apps/quant_api` binds `127.0.0.1`; OS push carries opaque IDs only; AI stays read/draft-only (`WATCH`/`NO_SETUP` never promoted to `EXECUTABLE`).
 - Public docs exclude credentials, private account data, host-specific absolute paths, and private T3 thread URLs.
-- Preserve negative results, closed identities, and immutable trial accounting (`M_global=34`, `M_2.0=1`, R2.1 `seq 2-313`, `M_v21`).
+- Preserve negative results, closed identities, and immutable trial accounting (`M_global=34`, `M_2.0=1`, R2.1 `seq 2-313`, `M_v21=16/18`, `ABC=137`).
+- **Canonical research platform & capital tiers:** `quant_research.studio` (`13f170f`) is the canonical offline research harness with `workers=1` default (avoiding Python 3.13 post-import Arrow/NumPy `fork` warnings per QA advisory P2-2). All L2/L3 evaluations use the Owner's 3-tier capital convention: **`$5,000` primary objective acceptance / `$1,000` intermediate scaling / `$500` micro live-pilot (shadow-replacement)** (`$500` skip alone is not an alpha veto).
 
 ---
 
@@ -31,9 +32,9 @@ Primary control and architecture run locally in T3 (`Neon Local` + `Astra Local`
 | **Owner** | Project owner | Sets direction, priorities, and approves the four hard boundaries |
 | **Neon Local** | Local T3 `AGY` `gemini-4-neon` (`xhigh`) | **Primary Local Controller** — day-to-day Infra & Research execution, doc maintenance, T3 dispatch, and opposite-family QA of Codex/Astra deliverables |
 | **Astra Local** | Local Codex `gpt-6.3-astra` | **Architect** — periodic audits, global planning, design, and opposite-family QA of Gemini/AGY major work |
-| **Neon WEB Infra / Research** | Gemini 4 Neon WEB | Optional Web/mobile Controllers — lightweight review, doc/evidence hygiene, and remote dispatch |
-| **Sol WEB** | ChatGPT GPT-6.2 Sol WEB | Same Infra / Research Controller scope as matching Neon WEB lane; independent QA only across model families |
-| **T3 Local Workers** | Local T3 agents | Execute bounded local code, test, benchmark, and DEV backtest tasks autonomously within scope |
+| **Neon WEB** | Gemini 4 Neon WEB | Unified Web/Mobile Controller (Strategy Research & Infra) — lightweight review, doc/evidence hygiene, and remote dispatch |
+| **Sol WEB** | ChatGPT GPT-6.2 Sol WEB | Optional Web/Mobile Controller — same Dual-Track scope as `Neon WEB`; independent QA only across model families |
+| **T3 Local Workers** | Local T3 agents | Execute bounded local code, test, benchmark, and DEV backtest tasks autonomously within scope (dispatched via task briefs; no separate worker bootstrap file) |
 
 There is no separate Web Worker role. Web Controllers may perform bounded direct checks or edits under Owner direction; delegated execution goes to standalone local T3 workers.
 
@@ -47,9 +48,11 @@ There is no separate Web Worker role. Web Controllers may perform bounded direct
 
 ## 3. Execution routing, T3 worktree binding & R5 host protection
 
-**Worker routing & dispatch:**
-- **Primary T3 worker — AGY Neon (`antigravity / gemini-4-neon`):** Default executor for implementation, UI/API, tests, benchmarks, and DEV studies. Use one AGY account at a time (`AGY-A` first; switch to `AGY-B` only after `AGY-A` quota exhausts). Use `gemini-4-hydrogen` for fast mechanical checks.
-- **Escalated T3 worker — Astra (`codex / gpt-6.3-astra`):** Reserve for extreme-difficulty modeling/engineering tasks or explicit Owner request.
+**Worker routing & dispatch (tiered AGY-first routing; account order `AGY-A` -> `AGY-B`):**
+- **Simple / mechanical tasks** (small tests, glue, config/deploy scripts, routine lint/doc fixes): Dispatch directly to **`gemini-helium`** (`medium`/`high`) on `AGY-A` (`antigravity`) or `AGY-B` (`agy_b`).
+- **Moderate tasks not requiring end-to-end Neon** (multi-file implementation or routine fixes under a clear contract): Use either (a) **`gemini-pro-orchestrator-neon`** on `AGY-A` only *(opaque single model ID — T3 exposes no `exec` sub-model option, and `AGY-B` does not list it)*, or (b) explicit **Neon-orchestrated / Helium-executed** dispatch where the `Neon` Controller fixes the hard contract and acceptance checks and dispatches **`gemini-helium`** (`high`/`xhigh`) on `AGY-A` or `AGY-B`.
+- **Complex / core tasks** (core engines, S3 parity/adjudication, multi-module architecture, complex DEV studies): Dispatch end-to-end **`gemini-4-neon`** (`high`/`xhigh`) across `AGY-A -> AGY-B` (one AGY account at a time; switch only on quota exhaustion).
+- **Escalated T3 worker — Astra (`codex / gpt-6.3-astra`):** Reserve for extreme-difficulty modeling/engineering tasks, periodic audits, opposite-family QA of major AGY deliverables, or explicit Owner request.
 - **Direct Controller execution:** Small edits, glue, doc syncs, and quick verification run directly without spawning a T3 worker.
 - **Standalone T3 conversations:** Open a new standalone top-level T3 thread per new task; never use subagents or `delegate_task` as the task runner. Keep model and reasoning effort fixed per thread; stagger parallel launches. For an interrupted task, prefer resuming its original thread; otherwise verify its worktree/artifacts and hand off the verified checkpoint.
 

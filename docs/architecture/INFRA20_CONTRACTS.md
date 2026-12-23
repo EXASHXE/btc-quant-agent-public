@@ -1,8 +1,8 @@
 # QUANT Infrastructure 2.0 — Normative Contracts (`INFRA20_CONTRACTS`)
 
 **Contract ID:** `ARCH-INFRA20-CONTRACTS-V1.2`
-**Gate Status:** `GATE_G0_OWNER_APPROVED` (`2026-12-12 UTC+08`) · **R2.2 & Lean Single-Owner Amendment:** `2026-12-18 UTC+08`
-**Audit Provenance:** Reconciled from `PKG-INFRA20-A01-ARCH-AUDIT` (T3 Codex `gpt-6.3-astra`), independent Neon WEB QA receipt `QA-NEON-INFRA20-A01-20261212-R1` (`ACCEPTED_WITH_OPTIMIZATIONS`), Gate `J1` accepted `EXEC-LAB` (`0dab1f0`, `QA-R22-V21-A1-ASTRA-R3`), `INFRA-2` Astra R3 acceptance (`839756c`, `QA-INFRA20-S2-ASTRA-R3-20261218/`), and Owner-directed de-hardening for personal local use (`2026-12-18`).
+**Gate Status:** `GATE_G0_OWNER_APPROVED` (`2026-12-12 UTC+08`) · **R2.2 & Lean Single-Owner Amendment:** `2026-12-18 UTC+08` · **Dual-Track Status Sync:** `2026-12-23 UTC+08`
+**Audit & Delivery Provenance:** Reconciled from `PKG-INFRA20-A01-ARCH-AUDIT` (Astra), `QA-NEON-INFRA20-A01-20261212-R1` (`ACCEPTED_WITH_OPTIMIZATIONS`), Gate `J1` `EXEC-LAB` (`0dab1f0`), `INFRA-1` (`7176a3a`), `INFRA-2` (`839756c` / `d81c292`), Stage A converged runtime + Android UnifiedPush APK (`feat/infra20-runtime-converged-20261221 @ 967fb69` over `e60f7f3`), and decoupled offline `P1-B` Binance USD-M live adapter (`feat/infra20-stage-b-adapter-20261221 @ 37f363c`, Astra; Neon QA pending). Upstream `StrategyPluginV2` manifests and pure-stdlib adapters are produced by `quant_research.studio.export` (`13f170f`, `ACCEPT_WITH_ADVISORIES`).
 **Scope:** Binding interface, topology, lean single-owner personal security, SQLite ownership, notification, AI Option C-lite, unified `EXEC-LAB`/`TRADE-02` simulation-first kernel, `StrategyPluginV2` ABI, and Phase II Live Pilot acceptance contracts. **This document does not itself dispatch tasks, enable live trading, grant credential reads, or open Holdout.**
 
 ---

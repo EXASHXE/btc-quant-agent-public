@@ -434,7 +434,7 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 
 ## 2026-12-14 — Research 2.2 V1.1 Owner ratification
 
-- Owner approved the V1.1 amendment as the active research baseline and requested a compact faithful blueprint, removal of obsolete/redundant active context, and local/GitHub documentation synchronization. See [Research 2.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) for controlling intent and both sealed source hashes. V1.0 is detailed private evidence; R2.1 is archived without changing its historical result. Prior review IDs and reported dispositions remain in PROJECT_STATE; this documentation sync is not a fresh independent scientific QA. S1-A/B remain proposed; no task dispatch, empirical access, acquisition, registry change or trading authorized by this approval.
+- Owner approved the V1.1 amendment as the active research baseline and requested a compact faithful blueprint, removal of obsolete/redundant active context, and local/GitHub documentation synchronization. See [Research 2.2 blueprint](../archive/legacy/project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) for controlling intent and both sealed source hashes. V1.0 is detailed private evidence; R2.1 is archived without changing its historical result. Prior review IDs and reported dispositions remain in PROJECT_STATE; this documentation sync is not a fresh independent scientific QA. S1-A/B remain proposed; no task dispatch, empirical access, acquisition, registry change or trading authorized by this approval.
 
 ## 2026-12-14 — Outcome-driven Task Prompt standard
 
@@ -468,14 +468,14 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 
 ## 2026-12-14 — Research 2.2 V1.2 planning revision
 
-- The Owner requested formal revision and task planning only. The [V1.2 blueprint](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) retains the V1.1 scientific foundation and replaces peer-lane sequencing with a primary Hybrid-ML decision study supported by mechanism and economic label work. The pre-revision documentation is preserved at `13daf4365b5f9ce77e70ecd36abeb940e3996d0e`.
+- The Owner requested formal revision and task planning only. The [V1.2 blueprint](../archive/legacy/project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) retains the V1.1 scientific foundation and replaces peer-lane sequencing with a primary Hybrid-ML decision study supported by mechanism and economic label work. The pre-revision documentation is preserved at `13daf4365b5f9ce77e70ecd36abeb940e3996d0e`.
 - The proposed first comparison tests whether different pre-entry plans improve net ETH account outcomes beyond cash, fixed peers and a take/skip filter. A-ETH relative improvement alongside negative net returns and E's negative gross result motivate the question. Existing S2 work closes selectively. No Research 2.3 launch, execution, dispatch, trial, access, promotion or release follows.
 
 
 ## 2026-12-15 — V1.2 planning review reconciliation and next task sequence
 
 - Neon WEB supplied a favorable planning review on docs `bec7301`. Sol WEB concurs with proceeding to H1/H2 contract preparation. Preserve the five-plan ETH pilot, clarify already-confirmed spot entry, share the row and partial-fill fixture, purge on maximum possible plan maturity and retain continuous account state with lean replay. Use H5-A for light G-T/G-V feature adaptation in parallel where useful; H5-B covers subsequent economic ablations. H4 responds to economic diagnostics even when H3 is negative.
-- The [S2 work plan](S2_HYBRID_ML_PLAN.md) and [active queue](ACTIVE_QUEUE.md) carry the operational details. No new architecture, version, research execution or independent implementation acceptance is implied. Existing A-G results, paused tasks and production boundaries are preserved.
+- The [S2 work plan](../archive/legacy/project/S2_HYBRID_ML_PLAN.md) and [active queue](ACTIVE_QUEUE.md) carry the operational details. No new architecture, version, research execution or independent implementation acceptance is implied. Existing A-G results, paused tasks and production boundaries are preserved.
 
 ## 2026-12-15 — First V1.2 offline dispatch
 
@@ -512,7 +512,7 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 
 ## 2026-12-16 — S2 V1.4 discovery priorities
 
-- On Owner direction, reconcile Neon WEB's proposed V1.4 and Sol WEB's H3 review into the [S2 plan](S2_HYBRID_ML_PLAN.md). Retain the V1.2 scientific charter and align its operating language with the four-boundary policy. H6 native discovery and bounded H3 attribution can start independently. Mechanism screens share inputs and H4 follows identifiable value.
+- On Owner direction, reconcile Neon WEB's proposed V1.4 and Sol WEB's H3 review into the [S2 plan](../archive/legacy/project/S2_HYBRID_ML_PLAN.md). Retain the V1.2 scientific charter and align its operating language with the four-boundary policy. H6 native discovery and bounded H3 attribution can start independently. Mechanism screens share inputs and H4 follows identifiable value.
 - The [independent evidence audit](PROJECT_STATE.md#h3-dev-evidence-and-v14-audit) confirms the negative result. Correct the account denominator and path-equivalence claim. Treat Q10 collapse, overfitting and exact retry equivalence as unproven. Preserve the earlier attempt and prior accounting. Exploratory DEV uses lightweight logs. Full candidate stress, independent scientific QA and S3 remain distinct from screening.
 - Documentation only. No study, fit, backtest, dispatch, promotion, registry change, Holdout access, runtime change or publication took place.
 
@@ -603,7 +603,7 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 
 ## 2026-12-20 — `PREREG-R22-S3-HOLDOUT-V1.0` sealed prior to reveal (Holdout still locked)
 
-- **Owner-ratified preregistration protocol ([S3_HOLDOUT_PREREGISTRATION](S3_HOLDOUT_PREREGISTRATION.md), SHA-256 `3a26cf43f74f370695bce279b4554998d579b935d507766f04373d8be4197bd0`):** Froze the one-shot Step 3 S3 Holdout parameters before any Holdout read — window `[2026-05-01T00:00:00Z, 2026-12-19T23:59:59Z]` (`1777593600000` to `1797724799000` / final 5m close `1797724800000`, `233` UTC days, strictly prior to Stage A live burn-in), `P` Stage B `MaxDD <= 30.0%` (`ADVERSE_PROXY`, `10 bp/side`, `D0`), and `ALPHA_01_ANY_HI_PLUS_04` Step C confirmatory one-sided paired MBB `p_14d <= 0.10` & `p_28d <= 0.10` (`t >= +1.28`), pinned to `candidate_spec_j2.json` (`eb53757c...`) and `post_dev_threshold_artifact.json` (`46c8cb89...`, `refit=false`).
+- **Owner-ratified preregistration protocol ([S3_HOLDOUT_PREREGISTRATION](../archive/legacy/project/S3_HOLDOUT_PREREGISTRATION.md), SHA-256 `3a26cf43f74f370695bce279b4554998d579b935d507766f04373d8be4197bd0`):** Froze the one-shot Step 3 S3 Holdout parameters before any Holdout read — window `[2026-05-01T00:00:00Z, 2026-12-19T23:59:59Z]` (`1777593600000` to `1797724799000` / final 5m close `1797724800000`, `233` UTC days, strictly prior to Stage A live burn-in), `P` Stage B `MaxDD <= 30.0%` (`ADVERSE_PROXY`, `10 bp/side`, `D0`), and `ALPHA_01_ANY_HI_PLUS_04` Step C confirmatory one-sided paired MBB `p_14d <= 0.10` & `p_28d <= 0.10` (`t >= +1.28`), pinned to `candidate_spec_j2.json` (`eb53757c...`) and `post_dev_threshold_artifact.json` (`46c8cb89...`, `refit=false`).
 - **Owner policy clauses recorded:** (1) `SCOPED_EXPOSURE_V1` — upon reveal, `[2026-05-01, 2026-12-19]` becomes permanently `EXPOSED_CONSUMED` for `P` (`M1_COMP_BO_Q40`) and its derivatives, while remaining provisionally `UNEXPOSED_TO_ORTHOGONAL_FAMILIES` for genuinely orthogonal Stage 3 families (subject to zero post-reveal 2026 microstructure slicing and prioritizing fresh `>= 2026-12-20 UTC` forward confirmation); (2) `REGIME_AWARE_DISPOSITION_V1` — separates immediate real-capital Stage B gating from permanent mechanism falsification (`S3_DEFER_STAGE_B_REGIME_OBSERVATION` vs `S3_REJECT_STRUCTURAL_FAILURE`), recognizing 2026 regime mismatch does not alone invalidate `P` as a non-capital Shadow/regime-sleeve baseline.
 - **Hard boundaries intact:** Zero Holdout data read (`>= 2026-05-01 UTC` remains sealed; actual S3 execution requires a separate explicit Owner command), Registry untouched (`v0.3.12`), `TRADE_MODE=DISABLED`, zero `git push`.
 
@@ -656,3 +656,19 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 ## 2026-12-23 UTC+08 - PACK-2 R1 independent Final Re-QA FAIL
 
 - Astra final re-QA of `cd054b7` withheld acceptance (11 PASS, 6 FAIL, 3 BLOCKED; 53/53 QA hash verification). Retain independently reconstructed conditional economics and repaired clock findings, but not a live or promotion claim. Targeted R2 recommended; dispatch not verified. See [PROJECT_STATE](PROJECT_STATE.md).
+
+## 2026-12-23 UTC+08 - QUANT Studio V1 independent offline QA accepted with advisories
+
+- Neon `ACCEPT_WITH_ADVISORIES` on `13f170f` (413/413 delivery, 18/18 QA hashes; 5/5 pillars, 0 P0/P1, 5 P2). Scope is tested Studio infrastructure and portable offline export, not full historical R2 replay, actual WEB transport, production integration or promotion. CASH remains incumbent. See [PROJECT_STATE](PROJECT_STATE.md).
+
+## 2026-12-23 UTC+08 — Quant Studio V1 Offline Acceptance, 3-Tier Capital Standard & Two-Wave Cleanup Policy
+
+- **Offline Research Platform Acceptance:** Accepted `quant_research.studio` (`feat/quant-studio-v1-20261223 @ 13f170f`, parent `040c5fc`, over R2 physics `3e7e528`) offline as **`ACCEPT_WITH_ADVISORIES`** per `QA-QUANT-STUDIO-V1-NEON-20261223` (`5/5` pillars, `0` P0/P1, `5` P2, `18/18` QA & `413/413` worker `SHA256SUMS OK`), keeping `workers=1` default per P2-2.
+- **3-Tier Capital Evaluation Convention:** Adopted Owner's 3-tier capital standard across Studio L2/L3 evaluation: **`$5,000` primary objective acceptance / `$1,000` intermediate scaling / `$500` micro live-pilot (shadow-replacement)**, where `$500` micro-skip friction alone is not an alpha veto.
+- **Two-Wave Repository Cleanup Policy:** Authorized Wave 1 lossless cleanup immediately (dead/idle/superseded worktrees, orphaned T3 directories, stale `/tmp` QA scratch after confirming zero active threads/processes), while strictly gating Wave 2 legacy code/branch/evidence retirement behind Batch 1 Tier 1 exact-5m reproduction completion and immutable archive Git tagging. Four hard boundaries, `CASH` incumbent, `TRADE_MODE=DISABLED`, and immutable trial counters (`M_global=34`, `M_2.0=1`, `M_v21=16/18`, Registry `v0.3.12`) remain unchanged.
+
+## 2026-12-23 UTC+08 — Documentation Consolidation V3.0 (Dual-Track Alignment)
+
+- **Archive closed R2.2 documents:** Moved `S2_HYBRID_ML_PLAN.md`, `S3_HOLDOUT_PREREGISTRATION.md`, and `STRATEGY_RESEARCH_2_2_BLUEPRINT.md` into `docs/archive/legacy/project/` with standard archive banners, S3 sealed-hash provenance note (`3a26cf43...` preserved immutable in Git history at `a3e07c5`), and rebased relative links (historical decision text in `DECISION_LOG.md` preserved verbatim with rebased link targets only).
+- **Dual-Track active surface:** Slimmed `CURRENT_CONTEXT.md` (6 live pins) and `ACTIVE_QUEUE.md` (Track 1 `Studio V1` Research + Track 2 `Infra 2.0` Trading), upgraded `STEP42_POST_R1_RESEARCH_PLAN.md` into the sole active research charter/plan, updated `SYSTEM_OVERVIEW.md`, `PRODUCT_ROADMAP.md` (V3.0), `INFRA20_CONTRACTS.md` header, `OPERATING_CONTRACT.md` (V2.4), `AGENTS.md`, and `INDEX.md` (V3.0).
+- **Bootstrap consolidation & validator sync:** Merged `NEON_WEB.md` and `NEON_WEB_RESEARCH.md` into a single unified `NEON_WEB.md` bootstrap and removed retired `NEON_WINDOWS.md` and `ENGINEERING_WORKER.md` per Owner direction (4 active bootstraps remaining: `NEON_LOCAL`, `ASTRA_LOCAL`, `NEON_WEB`, `SOL_WEB`), and synced `scripts/validate_docs.py` canonical lists and stale-reference guardrails. Documentation-only local commit; zero repo code edits, zero Holdout access, zero `git push`.

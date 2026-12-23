@@ -1,7 +1,11 @@
+> ARCHIVED HISTORICAL DOCUMENT — Retained for provenance and durable technical context only. It is not current project status, policy, task ownership, dispatch authority, or execution authorization. Use the canonical documents under `docs/` for current decisions.
+
+> Provenance note: Derived archival edition. The sealed pre-reveal verbatim file (`SHA-256 3a26cf43f74f370695bce279b4554998d579b935d507766f04373d8be4197bd0`) is preserved immutable in Git history at `a3e07c5` (one-shot S3 completed with verdict `DEFER`).
+
 # PREREG-R22-S3-HOLDOUT-V1.0 — One-Shot Sealed Holdout Preregistration Protocol
 
 **Status:** `OWNER_RATIFIED_PROTOCOL_FROZEN` · **Execution Grant:** `NOT_YET_AUTHORIZED` (requires separate explicit Owner command to unlock Holdout read)
-**Ratified:** `2026-12-20 (UTC+08)` · **Governing Charter:** [STRATEGY_RESEARCH_2_2_BLUEPRINT](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) (V1.2, §5) & [RESEARCH_REGISTRY](../RESEARCH_REGISTRY.md) (`v0.3.12`)
+**Ratified:** `2026-12-20 (UTC+08)` · **Governing Charter:** [STRATEGY_RESEARCH_2_2_BLUEPRINT](STRATEGY_RESEARCH_2_2_BLUEPRINT.md) (V1.2, §5) & [RESEARCH_REGISTRY](../../../RESEARCH_REGISTRY.md) (`v0.3.12`)
 **Pre-Reveal Attestation:** Zero files, partitions, bars, timestamps, or statistics at or after `2026-05-01T00:00:00Z` (`1777593600000`) were inspected in authoring or ratifying this protocol.
 
 ---
@@ -111,7 +115,7 @@ Because 2026 (`-15.37% / 26.99% DD` in the exposed DEV stub `2026-01-01..2026-04
 ## 6. Scoped Exposure Policy (`SCOPED_EXPOSURE_V1`) & Governance Boundaries
 
 1. **Family-Scoped Holdout Exposure:**
-   - **For `P` (`M1_COMP_BO_Q40` family) and all its derivatives/variants:** Upon reveal, `[2026-05-01T00:00:00Z, 2026-12-19T23:59:59Z]` is permanently marked **`EXPOSED_CONSUMED`** in [RESEARCH_REGISTRY](../RESEARCH_REGISTRY.md) and [DECISION_LOG](DECISION_LOG.md). Zero retries, zero parameter retuning, and zero post-hoc rescue on this window.
+   - **For `P` (`M1_COMP_BO_Q40` family) and all its derivatives/variants:** Upon reveal, `[2026-05-01T00:00:00Z, 2026-12-19T23:59:59Z]` is permanently marked **`EXPOSED_CONSUMED`** in [RESEARCH_REGISTRY](../../../RESEARCH_REGISTRY.md) and [DECISION_LOG](../../../project/DECISION_LOG.md). Zero retries, zero parameter retuning, and zero post-hoc rescue on this window.
    - **For genuinely orthogonal future strategy families (Stage 3):** New mechanisms, expanded cross-sectional universes, or non-price/event-driven families developed without inspecting or fitting on `[2026-05-01, 2026-12-19]` data retain `[2026-05-01, 2026-12-19]` as provisionally **`UNEXPOSED_TO_ORTHOGONAL_FAMILIES`**.
    - **Anti-Adaptive-Leakage Discipline:** To keep that unexposed status valid, **do not perform post-reveal exploratory slicing of 2026 market/regime microstructure to engineer Stage 3 features**. Because human-in-the-loop awareness of 2026 macro conditions cannot be zeroed once revealed, future Stage 3 confirmation should prioritize a fresh post-design forward window (`>= 2026-12-20 UTC`) as primary blind confirmation, with `[2026-05-01, 2026-12-19]` serving as secondary pre-launch OOS when zero 2026 data inspection occurred.
 2. **Precondition & Two-Family Verification:** Recommended precondition is completing `PILOT-1 Stage A` (`INFRA-2` Android `T1-T6` + `>= 7d` live public-feed burn-in). Execute via one bounded offline runner (`scripts/qa/run_offline.sh` / R5 `flock`, zero network) with mandatory **opposite-family independent reproduction** (`Astra Local` <-> `Neon`) and sealed `SHA256SUMS`.

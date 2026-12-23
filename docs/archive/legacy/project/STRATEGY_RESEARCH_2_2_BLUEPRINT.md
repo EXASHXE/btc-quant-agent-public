@@ -1,6 +1,8 @@
+> ARCHIVED HISTORICAL DOCUMENT — Retained for provenance and durable technical context only. It is not current project status, policy, task ownership, dispatch authority, or execution authorization. Use the canonical documents under `docs/` for current decisions.
+
 # Strategy Research 2.2 V1.2 — Scientific Charter
 
-**Active charter · 2026-12-14 (reconciled 2026-12-18).** Governs causal execution, economic attribution, ambiguity handling, and S3 confirmation for Strategy Research 2.2. Active work plan: [S2_HYBRID_ML_PLAN](S2_HYBRID_ML_PLAN.md) · Verified state & evidence: [PROJECT_STATE](PROJECT_STATE.md) · Live queue: [ACTIVE_QUEUE](ACTIVE_QUEUE.md) · Eligibility: [RESEARCH_REGISTRY](../RESEARCH_REGISTRY.md).
+**Active charter · 2026-12-14 (reconciled 2026-12-18).** Governs causal execution, economic attribution, ambiguity handling, and S3 confirmation for Strategy Research 2.2. Active work plan: [S2_HYBRID_ML_PLAN](S2_HYBRID_ML_PLAN.md) · Verified state & evidence: [PROJECT_STATE](../../../project/PROJECT_STATE.md) · Live queue: [ACTIVE_QUEUE](../../../project/ACTIVE_QUEUE.md) · Eligibility: [RESEARCH_REGISTRY](../../../RESEARCH_REGISTRY.md).
 
 **Lineage.** Supersedes V1.1 for research sequencing while retaining its three stages, lifecycle, scenario, accounting, and confirmation rules. Owner-ratified sealed V1.1 source (`PKG-R22-PRE0-ASTRA-COMPREHENSIVE-DESIGN`): SHA-256 `ccebd10102c5833170c7c671ea6ccc3c6e0d9de0dff3a1b2cd8e0fb6fe27be11`; optional detailed V1.0 reference: SHA-256 `46cd92215a27db4f930522be1c62670178801e27f2e2077dca751c1370497ce2`. Closed historical results remain closed.
 
@@ -48,4 +50,4 @@ Measure the change in executable account value from choosing feasible plans (inc
 
 - **One-shot confirmation:** Before any Holdout reveal, freeze candidate identity, causal eligibility, adaptation procedure, comparator, economic margin, risk/filter assumptions, search family, and reveal rule. Sealed Holdout (`>= 2026-05-01 UTC`) requires explicit Owner approval and stays strictly segregated from forward telemetry; never pool or switch routes after reveal. Exposed DEV remains exposed permanently.
 - **Execution qualification:** Before any separately authorized automated use, verify residual protection, stop-first handling, atomic ledger/fill accounting, field-level reconciliation, idempotency, restart recovery, sticky risk halts, stale-data guards, and measured latency. Scientific confirmation, operational qualification, and live authorization remain strictly separate.
-- **Hard locks:** R2.1 `NO_NOMINATION / STOP (K=0)`, Holdout `>= 2026-05-01 UTC` sealed, `B2=FROZEN`, `S9=DEFAULT_OFF`, `F2-B=CLOSED`, Registry `v0.3.12 (OPPORTUNITY_ONLY)`, `TRADE_MODE=DISABLED`, `TRADE_API_KEY=NOT_CONFIGURED`. Operational rules: [OPERATING_CONTRACT](../governance/OPERATING_CONTRACT.md).
+- **Hard locks:** R2.1 `NO_NOMINATION / STOP (K=0)`, Holdout `>= 2026-05-01 UTC` sealed, `B2=FROZEN`, `S9=DEFAULT_OFF`, `F2-B=CLOSED`, Registry `v0.3.12 (OPPORTUNITY_ONLY)`, `TRADE_MODE=DISABLED`, `TRADE_API_KEY=NOT_CONFIGURED`. Operational rules: [OPERATING_CONTRACT](../../../governance/OPERATING_CONTRACT.md).

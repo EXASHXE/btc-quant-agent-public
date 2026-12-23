@@ -6,7 +6,7 @@ The registry governs research qualification and Runtime eligibility (`configs/re
 
 ## Research 2.2 boundary & immutable trial accounting
 
-The [Research 2.2 charter](project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md) and [active work plan](project/S2_HYBRID_ML_PLAN.md) govern offline strategy research, not machine-readable Runtime eligibility.
+The [active strategy research charter and execution plan](project/STEP42_POST_R1_RESEARCH_PLAN.md) governs offline strategy research, not machine-readable Runtime eligibility.
 
 - **Immutable legacy ledgers (untouched):** `M_global=34` (R1.0 archived at `2c370ae`), `M_2.0=1` (single-use `F5_B_96H` L2 verification, `L2_FAIL`), `36` discrete + `12` continuous R2.0 explorations, and R2.1 WP4 continuation ledger (`seq 2-313`, `m_delta=0`, closed `NO_NOMINATION / STOP`, `K=0` under `QA-NEON-R21-WP4-DEV-20261213`).
 - **Active V2.1 family counter (`M_v21`):** Currently `+4` formally counted DEV families (`V21_B1_FIRST_PULLBACK +1`, `V21_B2_FAILED_BOUNCE +1`, `V21_ML2_LOGISTIC +1`, `V21_ML2_TREE +1`; W1 `ML-1` pre-screen recorded separately; exploratory LLM distillation pilot not yet enrolled in exact DEV replay).

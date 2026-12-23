@@ -1,92 +1,74 @@
-# Step 4.2 Post-R1 Strategy Research Plan
+# QUANT — Active Strategy Research Charter & Execution Plan
 
-**Status:** Approved Research Plan (Astra Adjudication, 2026-12-23) · **Lane:** Offline Strategy Research (`DEV < 2026-05-01 UTC`)
-
-**Boundaries:** `TRADE_MODE=DISABLED` · Sealed Holdout (`>= 2026-05-01 UTC`) LOCKED · `CASH` incumbent · No Registry promotion or `git push` without explicit Owner approval.
-
----
-
-## 1. Guiding Policy & Dual Risk Control
-
-- **Core posture:** Broad exploration, deep verification, light governance, economic value first.
-- **Dual risk control:**
-  1. Avoid premature local optimization around PACK-2 candidates (`SYS-A1`, `SYS-A2`, `SYS-B1`).
-  2. Avoid overestimating statistical confidence on consumed DEV (`[2021-12-01, 2026-04-01)` UTC; April 2026 mixed-wall partition remains pre-open denied).
-- **Success bar:** Even **one reliable single-asset, single-side system** that survives exact after-cost execution, small-account fidelity, and independent QA counts as Step 4.2 success.
+**Status:** Canonical Active Research Charter & Plan (reconciled 2026-12-23 UTC+08) · **Platform:** `quant_research.studio` (`13f170f`, `ACCEPT_WITH_ADVISORIES`, `workers=1` default per QA P2-2)
+**Boundaries:** `DEV < 2026-05-01 UTC` (`[2021-12-01, 2026-04-01)` UTC active; April 2026 mixed-wall pre-open denied) · Sealed Holdout (`>= 2026-05-01 UTC`) LOCKED · `TRADE_MODE=DISABLED` · `CASH` incumbent · No Registry promotion or `git push` without explicit Owner approval.
 
 ---
 
-## 2. Single-Asset & Short-Horizon Elevation (P0)
+## 1. Scientific Invariants & Research Posture
 
-### 2.1 Four Modeling Structures
-Research explicitly supports all four cross-asset structures without forcing uniform multi-asset pooling:
+Timeless scientific rules preserved from prior research cycles (archived R2.2 charter in `docs/archive/legacy/project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md`):
+
+- **Causal pre-action state:** Every feature, rank, threshold, and sizing input must be strictly measurable prior to decision time (`available_ms <= decision_ms`); forming bars and post-fill outcomes are strictly forbidden.
+- **No hindsight training:** Never select parameters, assets, or regimes using future realized paths or unlogged manual filtering; preserve all negative results, closed identities, and immutable trial ledgers (`M_global=34`, `M_2.0=1`, `R2.1 seq 2-313`, `M_v21=16/18`, `ABC=137`).
+- **Exact-5m adverse execution fidelity:** All authoritative economic verdicts run on `quant_research.studio` over accepted PACK-1 R2 exact-5m physics (`3e7e528`) with conservative mark-price, funding, liquidation, fee (`10` / `15 bp/side` taker), and lot/min-notional rounding rules.
+- **Strict `L1 / L2 / L3` separation:** Separate predictive evidence (`L1`), paired decision lift (`L2`), and continuous compounded account value (`L3`), while surfacing lightweight `L2` small-account executability diagnostics (lot granularity, min-notional, skip rate, step distortion, cost headroom) before expensive `L3` runs.
+- **One-shot confirmation discipline:** Consumed DEV (`[2021-12-01, 2026-04-01)` UTC) cannot serve as fresh out-of-sample proof. Any candidate proposed for live promotion requires independent opposite-family QA and fresh post-design forward confirmation or Owner-authorized one-shot Holdout.
+- **Core posture:** Broad exploration, deep verification, light governance, economic value first. Even **one reliable single-asset, single-side system** surviving exact after-cost execution and independent QA counts as success.
+
+---
+
+## 2. Standard 3-Tier Capital Evaluation Convention
+
+All `studio` L2/L3 evaluations use the Owner's 3-tier capital standard (`DEFAULT_CAPITALS = (500, 1000, 5000)`):
+
+| Tier | Capital | Role in Decision Funnel |
+|---|---:|---|
+| **Primary Acceptance** | **`$5,000`** | Objective strategy acceptance and comparator ranking |
+| **Intermediate Scaling** | **`$1,000`** | Mid-tier compounding and rounding sensitivity check |
+| **Micro Live-Pilot** | **`$500`** | Shadow-replacement / survivability, skip-rate, and dust-handling diagnostic (`$500` micro-skip friction alone is **not** an alpha veto) |
+
+---
+
+## 3. Single-Asset & Short-Horizon Elevation (P0)
+
+### 3.1 Four Modeling Structures
+Support all four cross-asset structures without forcing uniform multi-asset pooling:
 1. **Shared mechanism / shared parameters** across assets.
 2. **Shared mechanism / per-asset parameters** reflecting distinct microstructure or volatility regimes.
 3. **Partial sharing / asset conditioning** (shared core signal modulated by asset- or market-level state).
-4. **Fully independent single-asset, single-side systems** (e.g., ETH-only, SOL-short, BTC-long) permitted to condition on full-market causal context (cross-asset breadth, BTC anchor, relative flow/basis).
+4. **Fully independent single-asset, single-side systems** (e.g., ETH-only, SOL-short, BTC-long) permitted to condition on full-market causal context (breadth, BTC anchor, relative flow/basis).
 
-### 2.2 Short-Horizon Priority (`6h–3d`)
+### 3.2 Short-Horizon Priority (`6h–3d`)
 - Prioritize **`1–3d`** holding horizons where signal-to-cost ratio naturally clears exchange fees.
-- Reserve dedicated exploration space for **`6–24h`** horizons, explicitly accounting for `~20 bp` round-trip taker cost (`10 bp/side`): favor large conditional moves, selective event/impulse triggers, and high `CASH` abstention rather than continuous high-turnover trading.
+- Reserve dedicated exploration space for **`6–24h`** horizons under `~20 bp` round-trip taker cost (`10 bp/side`): favor large conditional moves, selective event/impulse triggers, and high `CASH` abstention.
 
 ---
 
-## 3. Adaptive Budget & Researcher Overfitting Discipline
+## 4. Adaptive Budget & Four-Tier Dynamic Hierarchy
 
-- **No hard caps** on trial count, parameter dimensions, or global search breadth.
-- **Wave pre-registration & adaptive allocation:** Pre-register each wave's hypothesis, economic comparator, scope, and initial budget. The Research Leader allocates each subsequent compute unit strictly by expected decision-changing value.
-- **Honest search accounting:**
-  - Count manual filtering, coin/side picks, and post-diagnostic revisions inside search degrees of freedom (DOF).
-  - Cluster correlated variants to report effective independent trial count (`M_eff` sensitivity).
-  - Validate parameter-generation and selection procedures via **Nested Walk-Forward** — explicitly noting that Nested WF enforces strict causality, **not** fresh out-of-sample independence on consumed DEV.
-  - Use Deflated Sharpe Ratio (DSR), block bootstrap, and plateau stability strictly as **risk diagnostics**, never as mechanical vetoes.
-
----
-
-## 4. Four-Tier Dynamic Mechanism Hierarchy (Cross-Cutting P0)
-
-| Tier | Mechanism Class | Examples |
-|---|---|---|
-| **Tier 1** | Static robust structure | Broad parameter plateaus, absolute thresholds, volatility normalization |
-| **Tier 2** | Light causal conditioning | Rolling quantiles with absolute floors, parameter ensembles, exogenous regime conditioning |
-| **Tier 3** | Adaptive refitting & allocation | Rolling refits, dynamic factor weights, regime-driven strategy switching |
-| **Tier 4** | Learned & nonlinear policies | Online learning, nonlinear decision models |
-
-- **Cross-tier exploration is explicitly allowed without sequential gating** (higher tiers do not require exhausting lower tiers first).
-- **Economic discipline:** Every dynamic mechanism must state the specific economic problem it solves and account for detection lag, false switches, extra turnover, and estimation error. Prefer the simpler system on equivalent after-cost economics.
+- **Adaptive search accounting:** No hard caps on trial count or parameter breadth; pre-register each wave's hypothesis, comparator, and initial budget; log manual filters and coin/side picks in search degrees of freedom; report correlated cluster `M_eff` and Nested Walk-Forward (causality check, not fresh OOS). Use DSR, block bootstrap, and plateau stability as risk diagnostics, never mechanical vetoes.
+- **Four-tier dynamic mechanism hierarchy** (cross-tier exploration allowed without sequential gating; every dynamic component must prove after-cost value via ablation; prefer simpler structure on equal net economics):
+  - **Tier 1 (Static robust):** Broad parameter plateaus, absolute thresholds, volatility normalization.
+  - **Tier 2 (Light causal conditioning):** Rolling quantiles with absolute floors, parameter ensembles, exogenous regime filters.
+  - **Tier 3 (Adaptive refitting & allocation):** Rolling refits, dynamic factor weights, regime-driven switching.
+  - **Tier 4 (Learned & nonlinear policies):** Online learning, nonlinear decision models.
 - **Four decoupled timescales:** Separate (1) feature windows (`1H–30D`), (2) decision cadence (`5m–4H`), (3) holding horizons (`6H–21D`), and (4) parameter update cadence (`1D–1M`).
 
 ---
 
-## 5. Research Tracks (`R0–R8`) & Adaptive Initial Allocation
+## 5. Research Tracks (`R0–R8`) & Execution Sequence
 
 | Track | Priority | Scope & Rules |
 |---|---|---|
-| **`R0`** | **P0** | PACK-2 R1 remediation and independent opposite-family QA. |
+| **`R0`** | **P0** | Batch 1 Tier 1 exact-5m reproduction leaderboard on `studio` (`9` ABC-RESEARCH candidates + `6` PACK-2 baselines across `$5,000 / $1,000 / $500`, `workers=1`), followed by Wave 2 legacy cleanup. |
 | **`R1`** | **P0** | Single-asset / single-side discovery across BTC, ETH, and SOL (all 4 modeling structures). |
 | **`R2`** | **P0** | Short-horizon discovery (`1–3d` primary; dedicated `6–24h` selective high-move slot). |
 | **`R3`** | **P1** | Medium-horizon discovery (`3–21d`). |
-| **`R4`** | **P1** | New alpha families and disciplined mechanism revival (preserve closed identities and negative evidence; no rename-only retries). |
-| **`R5`** | **Cross-Cutting P0** | Complete 7-link system design and Tiers 1–4 dynamic mechanisms; every component must prove after-cost value via addition/ablation. |
-| **`R6`** | **Conditional P0** | Small-account (`$500` / `$1,000`) and unified-account portfolio construction; verify simple unified netting first, retain a single-system path if only one survives, and do not presuppose `A1 + B1`. |
-| **`R7`** | **Cross-Cutting P0** | Lightweight permanent research registry and compute efficiency (flat JSONL + concise seed matrix; no standalone engineering platform). |
-| **`R8`** | **Parallel P0** *(Owner-gated)* | Zero-capital forward Shadow upon explicit Owner authorization; judge sufficiency by independent trades, regime coverage, and statistical uncertainty — no fixed day target. |
+| **`R4`** | **P1** | New alpha families and disciplined mechanism revival (preserve closed identities; no rename-only retries). |
+| **`R5`** | **Cross-Cutting P0** | Complete 7-link system design and Tiers 1–4 dynamic mechanisms with ablation proof. |
+| **`R6`** | **Conditional P0** | Multi-tier (`$5,000 / $1,000 / $500`) and unified-account portfolio construction; retain single-system path if only one survives. |
+| **`R7`** | **Cross-Cutting P0** | Permanent `studio` experiment registry + immutable cryptographic receipts (`workers=1` default). |
+| **`R8`** | **Parallel P0** *(Owner-gated)* | Zero-capital `L4 Shadow` / `$500` micro live-pilot via `studio.export` -> `StrategyPluginV2` upon explicit Owner authorization; judge sufficiency by independent trades, regime coverage, and statistical uncertainty. |
 
-- **Initial compute allocation:** `40%` `R1 + R2` · `20%` `R3 + R4` · `15%` `R5` · `15%` `R6` · `10%` `R7`. The Leader reallocates freely as evidence arrives.
-
----
-
-## 6. L1 / L2 / L3 Funnel & L2 Shift-Left
-
-- Retain clean separation between predictive evidence (`L1`), paired decision lift (`L2`), and continuous account replay (`L3`), while allowing direct whole-system testing when warranted.
-- **L2 Shift-Left:** Surface lightweight small-account executability diagnostics—lot-size granularity, minimum-notional constraints, active leg count, skip rate, step distortion, and cost headroom (`10` / `15 bp/side`)—directly inside `L2` as **decision diagnostics** before expensive `L3` replays, never as mechanical numeric vetoes.
-
----
-
-## 7. Execution Sequence
-
-1. **`R0`:** Complete PACK-2 R1 remediation, local commit, and independent opposite-family QA.
-2. **Parallel Launch:** Once `R1` commits and frees the host R5 `flock`, launch **`R1 + R2` Wave 1 discovery** in parallel with **`R6` candidate verification** (after `R1` QA completes).
-3. **Evidence-Driven Deepening:** Reallocate compute across `R1–R7` based on verified after-cost decision lift, ablation proof, and small-account diagnostics.
-4. **Owner-Authorized `R8` Shadow:** Run zero-capital forward Shadow on surviving systems (if any) once authorized by the Owner.
-5. **Convergence:** Select **0–3** systems for final Owner decision; `CASH` remains incumbent throughout.
+**Execution Sequence:** (1) Complete `R0` Batch 1 leaderboard + independent QA for finalists; (2) execute Wave 2 legacy code/branch/evidence cleanup; (3) run `R1–R7` adaptive discovery (`40%` `R1+R2` · `20%` `R3+R4` · `15%` `R5` · `15%` `R6` · `10%` `R7`, reallocated freely by evidence); (4) export surviving candidates (`0–3`) to `StrategyPluginV2` for `J3` parity and Owner-gated `R8` Shadow / live pilot (`CASH` remains incumbent throughout).

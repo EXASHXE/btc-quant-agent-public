@@ -18,26 +18,21 @@ CANONICAL = [
     "docs/project/PROJECT_STATE.md",
     "docs/project/ACTIVE_QUEUE.md",
     "docs/project/PRODUCT_ROADMAP.md",
-    "docs/project/STRATEGY_RESEARCH_2_2_BLUEPRINT.md",
-    "docs/project/S2_HYBRID_ML_PLAN.md",
+    "docs/project/STEP42_POST_R1_RESEARCH_PLAN.md",
     "docs/project/DECISION_LOG.md",
     "docs/governance/OPERATING_CONTRACT.md",
     "docs/architecture/SYSTEM_OVERVIEW.md",
     "docs/architecture/INFRA20_CONTRACTS.md",
     "docs/prompts/bootstrap/NEON_LOCAL.md",
     "docs/prompts/bootstrap/NEON_WEB.md",
-    "docs/prompts/bootstrap/NEON_WEB_RESEARCH.md",
     "docs/prompts/bootstrap/SOL_WEB.md",
     "docs/prompts/bootstrap/ASTRA_LOCAL.md",
-    "docs/prompts/bootstrap/ENGINEERING_WORKER.md",
 ]
 BOOTSTRAPS = [
     "docs/prompts/bootstrap/NEON_LOCAL.md",
     "docs/prompts/bootstrap/NEON_WEB.md",
-    "docs/prompts/bootstrap/NEON_WEB_RESEARCH.md",
     "docs/prompts/bootstrap/SOL_WEB.md",
     "docs/prompts/bootstrap/ASTRA_LOCAL.md",
-    "docs/prompts/bootstrap/ENGINEERING_WORKER.md",
 ]
 CJK = re.compile(r"[\u4e00-\u9fff]")
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)]+)\)")
@@ -168,10 +163,17 @@ for rel in BOOTSTRAPS:
     if not 180 <= words <= 600:
         fail(f"bootstrap word count outside 180-600: {rel} ({words})")
 
-# Active research entry must not target the archived R21 blueprint.
+# Active research entry must not target archived R2.1 or R2.2 blueprints/plans.
+STALE_BOOTSTRAP_REFS = (
+    "STRATEGY_RESEARCH_2_1_BLUEPRINT.md",
+    "Research 2.1 lane:",
+    "S2_HYBRID_ML_PLAN.md",
+    "STRATEGY_RESEARCH_2_2_BLUEPRINT.md",
+    "S3_HOLDOUT_PREREGISTRATION.md",
+)
 for rel in BOOTSTRAPS:
     body = (ROOT / rel).read_text(encoding="utf-8")
-    if "STRATEGY_RESEARCH_2_1_BLUEPRINT.md" in body or "Research 2.1 lane:" in body:
+    if any(ref in body for ref in STALE_BOOTSTRAP_REFS):
         fail(f"stale research bootstrap: {rel}")
 
 # Clean root layout.
