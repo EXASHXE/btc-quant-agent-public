@@ -19,9 +19,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import sys
+from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from decimal import ROUND_DOWN, ROUND_FLOOR, Decimal
+from functools import cache
+from types import MappingProxyType
 from typing import Any, Literal
 
 import numpy as np
@@ -46,6 +50,7 @@ from .eval_harness import (
     FIVE_MIN_MS,
     HOUR_MS,
     MAX_HOLD_MS,
+    V2_BAR_FRAMES_MS,
     FundingLedger,
     FundingLedgerV2,
     _compute_causal_daily_vol,
@@ -1993,10 +1998,10 @@ class _MutablePosition:
 
 def _index_raw_5m_table(
     df: pd.DataFrame, *, label: str
-) -> tuple[pd.DataFrame, dict[int, dict[str, Any]], list[tuple[int, str]]]:
+) -> tuple[pd.DataFrame, _Indexed5mSeries, list[tuple[int, str]]]:
     """Validate strict < W and raw clock consistency on 5m table, indexing exact open_ms -> row."""
     if df.empty:
-        return df.copy(), {}, []
+        return df.copy(), _Indexed5mSeries(df, []), []
     required = {"open_ms", "open", "high", "low", "close"}
     missing = required - set(df.columns)
     if missing:
@@ -2039,14 +2044,188 @@ def _index_raw_5m_table(
 
     # Flag duplicate open_ms rows so they cannot silently pass as clean slots.
     dup_mask = work["open_ms"].duplicated(keep=False)
-    by_open: dict[int, dict[str, Any]] = {}
-    for idx, row in enumerate(work.to_dict(orient="records")):
-        oms = int(row["open_ms"])
-        row["_is_duplicate"] = bool(dup_mask.iloc[idx])
-        row["_clock_valid"] = bool(work["_clock_valid"].iloc[idx])
-        if oms not in by_open:
-            by_open[oms] = row
-    return work, by_open, anomalies
+    return work, _Indexed5mSeries(work, dup_mask), anomalies
+
+
+class _Indexed5mSeries:
+    """Dense grid offset -> first source row. Irregular clocks use a sparse fallback."""
+
+    def __init__(self, frame, duplicates=None):
+        self.columns = {}
+        for name, column in frame.items():
+            values = np.ascontiguousarray(column.to_numpy()).view()
+            values.flags.writeable = False
+            self.columns[name] = values
+        self.columns["_is_duplicate"] = np.asarray(duplicates, dtype=bool)
+        self.columns["_is_duplicate"].flags.writeable = False
+        self.columns = MappingProxyType(self.columns)
+        self.offset = 0
+        self.rows = None
+        self.sparse = {}
+        if frame.empty:
+            self.times = np.empty(0, dtype=np.int64)
+            return
+        opens = self.columns["open_ms"]
+        self.offset = int(opens[0])
+        span = (int(opens[-1]) - self.offset) // FIVE_MIN_MS + 1
+        if span <= 4 * len(opens) and not (opens % FIVE_MIN_MS).any():
+            self.rows = np.full(span, -1, dtype=np.int32)
+            first = np.flatnonzero(~frame.open_ms.duplicated())
+            self.rows[(opens[first] - self.offset) // FIVE_MIN_MS] = first
+            self.rows.flags.writeable = False
+        else:
+            for i, t in enumerate(opens):
+                self.sparse.setdefault(int(t), i)
+        valid = np.flatnonzero(self.columns["_clock_valid"])
+        release = self.columns["available_ms"][valid]
+        order = release.argsort(kind="stable")
+        self.times = release[order]
+        # R2 selects the last visible row in open order, even with delayed publications.
+        self.latest = np.maximum.accumulate(valid[order])
+        self.times.flags.writeable = self.latest.flags.writeable = False
+
+    def get(self, t):
+        if self.rows is None:
+            i = self.sparse.get(t, -1)
+        else:
+            k, remainder = divmod(t - self.offset, FIVE_MIN_MS)
+            i = self.rows[k] if not remainder and 0 <= k < len(self.rows) else -1
+        if i < 0:
+            return None
+        return {
+            key: a[i].item() if isinstance(a[i], np.generic) else a[i]
+            for key, a in self.columns.items()
+        }
+
+    def ready(self, t):
+        return bool(self.times.size and self.times[0] <= t)
+
+    def price(self, t):
+        k = self.times.searchsorted(t, side="right")
+        if k:
+            px = float(self.columns["close"][self.latest[k - 1]])
+            if math.isfinite(px) and px > 0:
+                return px
+        return None
+
+
+class _LazyCausalFrameMapping(Mapping):
+    def __init__(self, symbols, read):
+        self._symbols = tuple(symbols)
+        self._read = read
+
+    def __len__(self):
+        return len(self._symbols)
+
+    def __iter__(self):
+        return iter(self._symbols)
+
+    def __getitem__(self, symbol):
+        if symbol not in self._symbols:
+            raise KeyError(symbol)
+        return self._read(symbol)
+
+
+class _LazyCausalFundingMapping(_LazyCausalFrameMapping):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedMarketTape:
+    """Owned snapshot of source bars. Account and policy state are never cached."""
+
+    _sources: tuple
+    _mismatches: frozenset
+    _tables: Mapping
+    _frame: Callable
+
+    def _check(self, perp, mark):
+        if self._sources != _source_ids(perp, mark):
+            raise ValueError("prepared tape does not match source frames")
+
+
+def _source_ids(*sources):
+    return tuple(tuple(sorted((k, id(v)) for k, v in src.items())) for src in sources)
+
+
+def prepare_market_tape(*, raw_5m_perp_by_symbol, raw_5m_mark_by_symbol):
+    tables = {}
+    mismatches = set()
+    for kind, source in (("perp", raw_5m_perp_by_symbol), ("mark", raw_5m_mark_by_symbol)):
+        for sym in source:
+            assert_dev_24_symbol(sym)
+        for sym in raw_5m_perp_by_symbol:
+            raw = source.get(sym)
+            if (
+                raw is not None
+                and "symbol" in raw
+                and raw.symbol.dropna().astype(str).ne(sym).any()
+            ):
+                mismatches.add((kind, sym))
+            tables[kind, sym] = _index_raw_5m_table(
+                source.get(sym, pd.DataFrame()), label=f"{kind}_5m[{sym}]"
+            )
+
+    @cache
+    def frame(sym, fr):
+        return build_causal_bars_v2(tables["perp", sym][0], target_frame=fr)
+
+    return PreparedMarketTape(
+        _source_ids(raw_5m_perp_by_symbol, raw_5m_mark_by_symbol),
+        frozenset(mismatches),
+        MappingProxyType(tables),
+        frame,
+    )
+
+
+class _CashJournal:
+    """Cache released prefixes in insertion order. Delayed queries can rewind."""
+
+    def __init__(self):
+        self.events = []
+        self.prefix = [0.0]
+        self.times = []
+        self.ordered = True
+        self.positive = []
+        self.known = True
+        self.correction = 0.0
+        self.running = 0.0
+
+    def append(self, event):
+        t, value = event
+        if value > 0:
+            self.positive.append(event)
+            self.known &= t is not None
+        if t is not None:
+            self.ordered &= not self.times or t >= self.times[-1]
+            self.times.append(t)
+            self.events.append(event)
+            # CPython 3.12+ uses compensated sum for floats.
+            old = self.running
+            self.running += value
+            if sys.version_info >= (3, 12):
+                self.correction += (
+                    (old - self.running) + value
+                    if abs(old) >= abs(value)
+                    else (value - self.running) + old
+                )
+            self.prefix.append(self.running + self.correction)
+
+    def released(self, t):
+        if not self.ordered:
+            return sum(v for r, v in self.events if r <= t)
+        if not self.times or t >= self.times[-1]:
+            return self.prefix[-1]
+        return self.prefix[bisect_right(self.times, t)]
+
+    def withheld(self, t):
+        if self.ordered and self.known:
+            if not self.positive or self.positive[-1][0] <= t:
+                return 0.0
+            start = bisect_right(self.positive, t, key=lambda x: x[0])
+        else:
+            start = 0
+        return sum(v for r,v in self.positive[start:] if r is None or r > t)
 
 
 def _mark_bar_valid_extrema(bar: Mapping[str, Any] | None) -> bool:
@@ -2162,6 +2341,7 @@ def simulate_v2_replay(
     rule_schedule: MarketRuleSchedule | None = None,
     margin_schedules: Mapping[str, SymbolMarginSchedule] | None = None,
     pit_status_by_symbol: Mapping[str, pd.DataFrame] | None = None,
+    prepared_tape: PreparedMarketTape | None = None,
     decision_timestamps_ms: Sequence[int] | None = None,
     omitted_cohorts_mask: frozenset[str] | None = None,
     tape_replay_actions: Sequence[TapeActionRecord] | None = None,
@@ -2181,11 +2361,15 @@ def simulate_v2_replay(
     for sym in funding_by_symbol:
         assert_dev_24_symbol(sym)
 
-    perp_df_by_sym: dict[str, pd.DataFrame] = {}
-    perp_idx_by_sym: dict[str, dict[int, dict[str, Any]]] = {}
-    mark_df_by_sym: dict[str, pd.DataFrame] = {}
-    mark_idx_by_sym: dict[str, dict[int, dict[str, Any]]] = {}
-    frames_cache: dict[str, dict[str, pd.DataFrame]] = {f: {} for f in config.expose_frames}
+    tape = prepared_tape or prepare_market_tape(raw_5m_perp_by_symbol=raw_5m_perp_by_symbol,
+                                                raw_5m_mark_by_symbol=raw_5m_mark_by_symbol)
+    tape._check(raw_5m_perp_by_symbol, raw_5m_mark_by_symbol)
+    for frame in config.expose_frames:
+        if frame not in V2_BAR_FRAMES_MS:
+            raise ValueError(f"Unsupported target_frame={frame!r}")
+    perp_df_by_sym = {}
+    perp_idx_by_sym = {}
+    mark_idx_by_sym = {}
 
     violations: list[dict[str, Any]] = []
     replay_valid = True
@@ -2217,21 +2401,18 @@ def simulate_v2_replay(
         )
 
     for sym in symbols:
-        raw_p = raw_5m_perp_by_symbol[sym]
-        if not raw_p.empty and "symbol" in raw_p.columns:
-            bad_s = raw_p["symbol"].dropna().astype(str)
-            if bool((bad_s != sym).any()):
-                replay_valid = False
-                certification_valid = False
-                violations.append(
-                    {
-                        "timestamp_ms": int(config.authorized_start_ms),
-                        "symbol": sym,
-                        "code": "SOURCE_SYMBOL_MISMATCH",
-                        "detail": f"raw_5m_perp_by_symbol[{sym!r}] contains mismatched symbol rows",
-                    }
-                )
-        p_df, p_idx, p_anom = _index_raw_5m_table(raw_p, label=f"perp_5m[{sym}]")
+        if ("perp", sym) in tape._mismatches:
+            replay_valid = False
+            certification_valid = False
+            violations.append(
+                {
+                    "timestamp_ms": int(config.authorized_start_ms),
+                    "symbol": sym,
+                    "code": "SOURCE_SYMBOL_MISMATCH",
+                    "detail": f"raw_5m_perp_by_symbol[{sym!r}] contains mismatched symbol rows",
+                }
+            )
+        p_df, p_idx, p_anom = tape._tables["perp", sym]
         for oms, detail in p_anom:
             replay_valid = False
             certification_valid = False
@@ -2240,31 +2421,25 @@ def simulate_v2_replay(
             )
         perp_df_by_sym[sym] = p_df
         perp_idx_by_sym[sym] = p_idx
-        raw_m = raw_5m_mark_by_symbol.get(sym, pd.DataFrame())
-        if not raw_m.empty and "symbol" in raw_m.columns:
-            bad_ms = raw_m["symbol"].dropna().astype(str)
-            if bool((bad_ms != sym).any()):
-                replay_valid = False
-                certification_valid = False
-                violations.append(
-                    {
-                        "timestamp_ms": int(config.authorized_start_ms),
-                        "symbol": sym,
-                        "code": "SOURCE_SYMBOL_MISMATCH",
-                        "detail": f"raw_5m_mark_by_symbol[{sym!r}] contains mismatched symbol rows",
-                    }
-                )
-        m_df, m_idx, m_anom = _index_raw_5m_table(raw_m, label=f"mark_5m[{sym}]")
+        if ("mark", sym) in tape._mismatches:
+            replay_valid = False
+            certification_valid = False
+            violations.append(
+                {
+                    "timestamp_ms": int(config.authorized_start_ms),
+                    "symbol": sym,
+                    "code": "SOURCE_SYMBOL_MISMATCH",
+                    "detail": f"raw_5m_mark_by_symbol[{sym!r}] contains mismatched symbol rows",
+                }
+            )
+        _m_df, m_idx, m_anom = tape._tables["mark", sym]
         for oms, detail in m_anom:
             replay_valid = False
             certification_valid = False
             violations.append(
                 {"timestamp_ms": oms, "symbol": sym, "code": "RAW_BAR_CLOCK_INCONSISTENCY", "detail": detail}
             )
-        mark_df_by_sym[sym] = m_df
         mark_idx_by_sym[sym] = m_idx
-        for fr in config.expose_frames:
-            frames_cache[fr][sym] = build_causal_bars_v2(p_df, target_frame=fr)
 
     # Bind funding ledgers and margin schedules strictly to their account symbol key.
     valid_funding_by_sym: dict[str, FundingLedgerV2] = {}
@@ -2484,9 +2659,9 @@ def simulate_v2_replay(
     # Chronological account state (accounting journal separated from released policy-visible ledger).
     cash_usdt = float(config.initial_capital_usdt)
     policy_fill_cash_usdt = float(config.initial_capital_usdt)
-    funding_cash_journal: list[tuple[int | None, float]] = []
-    settlement_cash_journal: list[tuple[int, float]] = []
-    consumed_settlements: set[tuple[str, str, int, str]] = set()
+    funding_cash_journal = _CashJournal()
+    settlement_cash_journal = _CashJournal()
+    consumed_settlements = set()
     cum_realized_px_pnl = 0.0
     cum_settlement_pnl = 0.0
     cum_funding = 0.0
@@ -2566,14 +2741,8 @@ def simulate_v2_replay(
             )
         pdf = pit_tables.get(sym)
         if pdf is None or pdf.empty:
-            p_df = perp_df_by_sym[sym]
-            has_p = not p_df.empty and bool(
-                (p_df["_clock_valid"] & (p_df["close_ms"] <= asof_ms) & (p_df["available_ms"] <= asof_ms)).any()
-            )
-            m_df = mark_df_by_sym[sym]
-            has_m = not m_df.empty and bool(
-                (m_df["_clock_valid"] & (m_df["close_ms"] <= asof_ms) & (m_df["available_ms"] <= asof_ms)).any()
-            )
+            has_p = perp_idx_by_sym[sym].ready(asof_ms)
+            has_m = mark_idx_by_sym[sym].ready(asof_ms)
             f_led = valid_funding_by_sym.get(sym)
             f_ready = bool(f_led is not None and f_led.audit.feature_release_verified)
             missing: list[str] = []
@@ -2593,8 +2762,9 @@ def simulate_v2_replay(
                     missing_optional_features=tuple(missing),
                 ),
             )
-        sub = pdf.loc[pdf["available_ms"] <= asof_ms]
-        if sub.empty:
+        times = pdf["available_ms"].to_numpy()
+        stop = times.searchsorted(asof_ms, side="right")
+        if not stop:
             return (
                 False,
                 "pre_listing",
@@ -2610,8 +2780,8 @@ def simulate_v2_replay(
                 ),
             )
         # Evaluate ALL rows at the latest available_ms (fail closed on NaN/non-bool/conflict).
-        latest_av = int(sub["available_ms"].iloc[-1])
-        latest_rows = sub.loc[sub["available_ms"] == latest_av]
+        latest_av = int(times[stop-1])
+        latest_rows = pdf.iloc[times.searchsorted(latest_av):stop]
         status_cols = [c for c in ("venue_tradable", "tradable") if c in latest_rows.columns]
         if not status_cols:
             v_ok = False
@@ -2682,52 +2852,36 @@ def simulate_v2_replay(
 
     def _policy_visible_cash_at(asof_ms: int) -> float:
         """Causal released cash balance visible to policy callbacks at <= asof_ms."""
-        rel_fund = sum(
-            cf for rel_ms, cf in funding_cash_journal if rel_ms is not None and rel_ms <= asof_ms
-        )
-        rel_settle = sum(rs for pub_ms, rs in settlement_cash_journal if pub_ms <= asof_ms)
-        return float(policy_fill_cash_usdt + rel_fund + rel_settle)
+        return float(policy_fill_cash_usdt + funding_cash_journal.released(asof_ms)
+                     + settlement_cash_journal.released(asof_ms))
 
     def _unreleased_positive_credits_at(asof_ms: int) -> float:
-        unrel_f = sum(
-            cf
-            for rel_ms, cf in funding_cash_journal
-            if cf > 0.0 and (rel_ms is None or rel_ms > asof_ms)
-        )
-        unrel_s = sum(rs for pub_ms, rs in settlement_cash_journal if rs > 0.0 and pub_ms > asof_ms)
-        return float(unrel_f + unrel_s)
+        return funding_cash_journal.withheld(asof_ms) + settlement_cash_journal.withheld(asof_ms)
 
-    def _latest_known_close(sym: str, asof_ms: int) -> float | None:
-        p_df = perp_df_by_sym[sym]
-        if p_df.empty:
-            return None
-        sub = p_df.loc[
-            p_df["_clock_valid"] & (p_df["close_ms"] <= asof_ms) & (p_df["available_ms"] <= asof_ms)
-        ]
-        if sub.empty:
-            return None
-        px = float(sub["close"].iloc[-1])
-        return px if math.isfinite(px) and px > 0.0 else None
+    def _latest_known_close(sym, asof_ms):
+        return perp_idx_by_sym[sym].price(asof_ms)
 
-    def _latest_known_mark_close(sym: str, asof_ms: int) -> float | None:
-        m_df = mark_df_by_sym[sym]
-        if not m_df.empty:
-            sub = m_df.loc[
-                m_df["_clock_valid"] & (m_df["close_ms"] <= asof_ms) & (m_df["available_ms"] <= asof_ms)
-            ]
-            if not sub.empty:
-                px = float(sub["close"].iloc[-1])
-                if math.isfinite(px) and px > 0.0:
-                    return px
-        return _latest_known_close(sym, asof_ms)
+    def _latest_known_mark_close(sym, asof_ms):
+        return mark_idx_by_sym[sym].price(asof_ms) or _latest_known_close(sym, asof_ms)
 
     def _build_asof_and_state(decision_ms: int) -> tuple[AsofMarketView, FilledAccountState]:
-        bars_5m_view: dict[str, pd.DataFrame] = {}
-        frames_view: dict[str, dict[str, pd.DataFrame]] = {f: {} for f in config.expose_frames}
+        def visible(sym, fr=None):
+            df = perp_df_by_sym[sym] if fr is None else tape._frame(sym, fr)
+            if df.empty:
+                return df.copy()
+            valid = "_clock_valid" if fr is None else "bar_valid"
+            sub = df.loc[df[valid] & (df.close_ms <= decision_ms) & (df.available_ms <= decision_ms)]
+            return sub.drop(columns="_clock_valid") if fr is None else sub.copy()
+
+        bars_5m_view = _LazyCausalFrameMapping(symbols, visible)
+        frames_view = MappingProxyType({fr: _LazyCausalFrameMapping(
+            symbols, lambda sym, f=fr: visible(sym, f)) for fr in config.expose_frames})
         ref_prices: dict[str, float] = {}
         venue_snaps: dict[str, VenueStatusSnapshot] = {}
         feat_snaps: dict[str, FeatureReadinessSnapshot] = {}
-        fund_feats: dict[str, pd.DataFrame] = {}
+        fund_feats = _LazyCausalFundingMapping(symbols, lambda sym:
+            valid_funding_by_sym[sym].visible_funding_features(decision_ms).copy()
+            if sym in valid_funding_by_sym else pd.DataFrame())
 
         pos_snaps: dict[str, PositionSnapshot] = {}
         total_unrealized = 0.0
@@ -2737,18 +2891,6 @@ def simulate_v2_replay(
         total_res = 0.0
 
         for sym in symbols:
-            p_df = perp_df_by_sym[sym]
-            p_vis = p_df.loc[
-                p_df["_clock_valid"]
-                & (p_df["close_ms"] <= decision_ms)
-                & (p_df["available_ms"] <= decision_ms)
-            ].drop(columns=["_clock_valid"], errors="ignore").copy()
-            bars_5m_view[sym] = p_vis
-            for fr in config.expose_frames:
-                fc = frames_cache[fr][sym]
-                frames_view[fr][sym] = fc.loc[
-                    fc["bar_valid"] & (fc["close_ms"] <= decision_ms) & (fc["available_ms"] <= decision_ms)
-                ].copy()
             rp = _latest_known_close(sym, decision_ms)
             if rp is not None:
                 ref_prices[sym] = rp
@@ -2772,13 +2914,6 @@ def simulate_v2_replay(
             else:
                 venue_snaps[sym] = reg_snap
             feat_snaps[sym] = f_snap
-            f_led = valid_funding_by_sym.get(sym)
-            fund_feats[sym] = (
-                f_led.visible_funding_features(decision_ms)
-                if f_led is not None
-                else pd.DataFrame()
-            )
-
             pos = positions[sym]
             if abs(pos.qty) > 1e-12:
                 mk = _causal_released_mark_for_position(sym, pos, decision_ms)
@@ -3288,14 +3423,7 @@ def simulate_v2_replay(
                     and config.decision_clock_ms > 0
                     and t_init % int(config.decision_clock_ms) == 0
                     and any(
-                        not perp_df_by_sym[s].empty
-                        and bool(
-                            (
-                                perp_df_by_sym[s]["_clock_valid"]
-                                & (perp_df_by_sym[s]["close_ms"] <= t_init)
-                                & (perp_df_by_sym[s]["available_ms"] <= t_init)
-                            ).any()
-                        )
+                        perp_idx_by_sym[s].ready(t_init)
                         for s in symbols
                     )
                 )
@@ -3316,7 +3444,35 @@ def simulate_v2_replay(
     first_slot_t = slot_grid[0] if slot_grid else start_slot
     _ = first_slot_t
 
-    for slot_idx, t_slot in enumerate(slot_grid):
+    def active_slots():
+        # A flat slot is a template until the next callback, MTM or tape event.
+        # Leave event boundaries and the terminal hour to the normal engine.
+        i = 0
+        stops = set(tape_by_slot)
+        for led in valid_funding_by_sym.values():
+            stops.update(int(t)//FIVE_MIN_MS*FIVE_MIN_MS for t in led.times)
+        for sym in symbols:
+            ceiling = hard_ceiling_for_symbol(sym)
+            if ceiling is not None:
+                stops.add(int(ceiling)//FIVE_MIN_MS*FIVE_MIN_MS)
+        while i < len(slot_grid):
+            yield i, slot_grid[i]
+            i += 1
+            template = risk_5m_rows[-1]
+            if (pending_intents or template["worst_risk_state"] != "flat"
+                    or venue_registry is not None):
+                continue
+            while i < len(slot_grid)-12:
+                t = slot_grid[i]
+                end = t + FIVE_MIN_MS
+                if (t in stops or end % HOUR_MS == 0 or
+                    (end in explicit_dec_set if explicit_dec_set is not None else
+                     config.decision_clock_ms > 0 and end % config.decision_clock_ms == 0)):
+                    break
+                risk_5m_rows.append(dict(template, open_ms=t, close_ms=end))
+                i += 1
+
+    for slot_idx, t_slot in active_slots():
         t_end = t_slot + FIVE_MIN_MS
 
         # ---- Phase 1: Raw funding settlements in (last_funding_ms, t_slot] BEFORE equal-time fills ----
@@ -4916,6 +5072,7 @@ def run_dual_account_replay(
     rule_schedule: MarketRuleSchedule | None = None,
     margin_schedules: Mapping[str, SymbolMarginSchedule] | None = None,
     pit_status_by_symbol: Mapping[str, pd.DataFrame] | None = None,
+    prepared_tape: PreparedMarketTape | None = None,
     decision_timestamps_ms: Sequence[int] | None = None,
     cost_bp_per_side: float = DEFAULT_COST_BP_PER_SIDE,
     close_reserve_bp: float | None = None,
@@ -4928,6 +5085,9 @@ def run_dual_account_replay(
 ) -> DualAccountReplayResult:
     """Run matched-capital Economic (continuous) and Execution (grid) accounts independently."""
     common_kw: dict[str, Any] = {
+        "prepared_tape": prepared_tape or prepare_market_tape(
+            raw_5m_perp_by_symbol=raw_5m_perp_by_symbol,
+            raw_5m_mark_by_symbol=raw_5m_mark_by_symbol),
         "raw_5m_perp_by_symbol": raw_5m_perp_by_symbol,
         "raw_5m_mark_by_symbol": raw_5m_mark_by_symbol,
         "funding_by_symbol": funding_by_symbol,
@@ -5008,6 +5168,7 @@ def run_attribution_bridge_replay(
     rule_schedule: MarketRuleSchedule | None = None,
     margin_schedules: Mapping[str, SymbolMarginSchedule] | None = None,
     pit_status_by_symbol: Mapping[str, pd.DataFrame] | None = None,
+    prepared_tape: PreparedMarketTape | None = None,
     decision_timestamps_ms: Sequence[int] | None = None,
     cost_bp_per_side: float = DEFAULT_COST_BP_PER_SIDE,
     close_reserve_bp: float | None = None,
@@ -5020,6 +5181,9 @@ def run_attribution_bridge_replay(
 ) -> AttributionBridgeResult:
     """Replay E, G, O, X arms and attribute X-E = (O-E) omissions + (G-O) rounding + (X-G) feedback."""
     common_kw: dict[str, Any] = {
+        "prepared_tape": prepared_tape or prepare_market_tape(
+            raw_5m_perp_by_symbol=raw_5m_perp_by_symbol,
+            raw_5m_mark_by_symbol=raw_5m_mark_by_symbol),
         "raw_5m_perp_by_symbol": raw_5m_perp_by_symbol,
         "raw_5m_mark_by_symbol": raw_5m_mark_by_symbol,
         "funding_by_symbol": funding_by_symbol,
