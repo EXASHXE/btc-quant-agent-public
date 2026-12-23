@@ -1,4 +1,4 @@
-"""One outer R5 gate. Shared read-only inputs are inherited via Linux fork."""
+"""One outer R5 gate. Spawned workers reopen immutable Feather and NumPy mappings."""
 
 import contextlib
 import multiprocessing
@@ -28,12 +28,29 @@ def memory():
     return values["MemAvailable"], values["SwapFree"]
 
 
+def _peak_mib():
+    # Linux ru_maxrss can include the parent footprint before spawn's exec.
+    # VmHWM belongs to this interpreter's address space.
+    for line in Path("/proc/self/status").read_text().splitlines():
+        if line.startswith("VmHWM:"):
+            return int(line.split()[1]) / 1024
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+
+
+def worker_budget(spec):
+    # Empirical L3 high-water marks: 762 MiB (majors), 1264 MiB (wide).
+    count = len(spec.get("symbols", ()))
+    bucket = 0 if count <= 4 else 1 if count <= 10 else 2
+    budgets = (896, 1152, 1536) if spec["stage"].startswith("L3") else (512, 768, 1024)
+    return max(budgets[bucket], int(spec.get("rss_mib", 0)))
+
+
 def admit_job(available, swap, predicted, active=()):
     return (
         predicted > 0
         and available >= 1536 + sum(active) + predicted
         and (available >= 1200 or swap >= 512)
-        and len(active) < min(6, max(1, (available - 1536) // 700))
+        and len(active) < 6
     )
 
 
@@ -47,8 +64,6 @@ def oom():
 
 
 def _worker(root, spec, ids, shared):
-    if multiprocessing.parent_process() is not None:
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
     start = time.monotonic()
     key = ids["execution_id"]
     with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -59,10 +74,20 @@ def _worker(root, spec, ids, shared):
             path / "metrics.json",
             {
                 "seconds": time.monotonic() - start,
-                "peak_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+                "pid": os.getpid(),
+                "peak_mib": _peak_mib(),
             },
         )
         path.rename(root / key)
+
+
+def _shard(root, jobs, cache, reference_root):
+    # No pandas objects, closures or Arrow thread pools cross the process boundary.
+    pa.set_cpu_count(1)
+    pa.set_io_thread_count(1)
+    shared = market(jobs[0][0], cache, reference_root)
+    for spec, ids in jobs:
+        _worker(root, spec, ids, shared)
 
 
 def run(root):
@@ -85,7 +110,10 @@ def run(root):
             update("waiting")
             gate = stack.enter_context(
                 tier2_heavy_exclusive(
-                    timeout_s=180, reserve_mib=1536, worker_budget_mib=700, max_workers_cap=6
+                    timeout_s=180,
+                    reserve_mib=1536,
+                    worker_budget_mib=min(map(worker_budget, plan["specs"])),
+                    max_workers_cap=6,
                 )
             )
             pa.set_cpu_count(1)
@@ -102,6 +130,7 @@ def run(root):
                     groups[market_key(spec)].append((spec, ids))
                     seen.add(key)
             limit = min(gate.max_workers, plan["workers"])
+            shards = []
             for group in groups.values():
                 pending = []
                 for spec, ids in group:
@@ -118,51 +147,52 @@ def run(root):
                         status["reused"] += 1
                     else:
                         pending.append((spec, ids))
-                shared = None
-                while pending or live:
-                    if (root / "cancel").exists():
-                        raise InterruptedError()
-                    for proc in list(live):
-                        if proc.exitcode is not None:
-                            proc.join()
-                            del live[proc]
-                            if proc.exitcode:
-                                status["sigkill"] += int(proc.exitcode == -signal.SIGKILL)
-                                raise RuntimeError(f"worker exit {proc.exitcode}")
-                            status["completed"] += 1
-                            update("running")
-                    if pending and len(live) < limit:
-                        spec, ids = pending[0]
-                        budget = max(
-                            700,
-                            int(
-                                spec.get("rss_mib", 1000 if spec["stage"].startswith("L3") else 700)
-                            ),
-                        )
-                        if admit_job(*memory(), budget, live.values()):
-                            if shared is None:
-                                shared = market(spec, plan["cache"], plan["reference_root"])
-                                continue
-                            if limit == 1:
+                # Amortize spawn and preparation across variants of the same market.
+                for i in range(min(limit, len(pending))):
+                    jobs = pending[i::limit]
+                    shards.append((jobs, max(worker_budget(spec) for spec, _ in jobs)))
+
+            ctx = multiprocessing.get_context("spawn")
+            while shards or live:
+                if (root / "cancel").exists():
+                    raise InterruptedError()
+                for proc in list(live):
+                    if proc.exitcode is not None:
+                        proc.join()
+                        _, count = live.pop(proc)
+                        if proc.exitcode:
+                            status["sigkill"] += int(proc.exitcode == -signal.SIGKILL)
+                            raise RuntimeError(f"worker exit {proc.exitcode}")
+                        status["completed"] += count
+                        update("running")
+                if shards and len(live) < limit:
+                    jobs, budget = shards[0]
+                    active = [mib for mib, _ in live.values()]
+                    if admit_job(*memory(), budget, active):
+                        shards.pop(0)
+                        if limit == 1:
+                            shared = market(jobs[0][0], plan["cache"], plan["reference_root"])
+                            for spec, ids in jobs:
+                                if (root / "cancel").exists():
+                                    raise InterruptedError()
                                 _worker(root, spec, ids, shared)
                                 status["completed"] += 1
                                 status["peak_workers"] = 1
-                                pending.pop(0)
                                 update("running")
-                                continue
-                            proc = multiprocessing.get_context("fork").Process(
-                                target=_worker, args=(root, spec, ids, shared)
+                            del shared
+                        else:
+                            proc = ctx.Process(
+                                target=_shard,
+                                args=(root, jobs, plan["cache"], plan["reference_root"]),
                             )
                             proc.start()
-                            live[proc] = budget
-                            pending.pop(0)
+                            live[proc] = budget, len(jobs)
                             status["peak_workers"] = max(status["peak_workers"], len(live))
-                            continue
-                        if not live:
-                            raise ComputeDeferredError("insufficient memory before launch")
-                    if live:
-                        time.sleep(0.025)
-                del shared
+                        continue
+                    if not live:
+                        raise ComputeDeferredError("insufficient memory before launch")
+                if live:
+                    time.sleep(0.025)
             rows = []
             for spec in plan["specs"]:
                 ids = identity(spec, plan["provenance"])
@@ -199,7 +229,11 @@ def run(root):
             for p in live:
                 if p.is_alive():
                     p.terminate()
-                p.join()
+                p.join(timeout=5)
+                if p.is_alive():
+                    p.kill()
+                    p.join()
+                    status["sigkill"] += 1
             after = oom()
             status["host_oom_delta"] = None if before is None or after is None else after - before
             update(state)

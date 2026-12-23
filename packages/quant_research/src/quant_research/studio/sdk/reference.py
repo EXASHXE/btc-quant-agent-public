@@ -254,8 +254,7 @@ class MajorsRVBreakoutPolicy:
         first = ((int(start_ms) + HOUR_MS - 1) // HOUR_MS) * HOUR_MS
         term_ms = int(end_ms) - int(self.config.terminal_buffer_hours) * HOUR_MS
         cands = set(range(first, int(end_ms), HOUR_MS))
-        if int(start_ms) <= term_ms < int(end_ms):
-            cands.add(term_ms)
+        cands.update(range(max(int(start_ms), term_ms), int(end_ms), HOUR_MS))
         return sorted(cands)
 
     def candidate_decision_timestamps(
@@ -387,9 +386,7 @@ class MajorsRVBreakoutPolicy:
                             nxt.add((s, ex))
                 reachable = nxt
 
-        if int(start_ms) <= term_ms < int(end_ms):
-            for t in range(term_ms, int(end_ms), HOUR_MS):
-                cands.add(t)
+        cands.update(range(max(int(start_ms), term_ms), int(end_ms), HOUR_MS))
         return sorted(cands)
 
     def _compute_target_units(
@@ -618,8 +615,7 @@ class MajorsTrendConsensusPolicy:
         grid = list(range(first, term, step))
         if not prune_noops:
             ts_set = set(grid)
-            if int(start_ms) <= term < int(end_ms):
-                ts_set.add(term)
+            ts_set.update(range(max(int(start_ms), term), int(end_ms), HOUR_MS))
             return sorted(ts_set)
 
         # Conservatively prune daily timestamps where NO symbol changes sign and NO symbol's
@@ -669,8 +665,7 @@ class MajorsTrendConsensusPolicy:
                 kept.add(t)
                 for sym in self.config.symbols:
                     last_u[sym] = next_u[sym]
-        if int(start_ms) <= term < int(end_ms):
-            kept.add(term)
+        kept.update(range(max(int(start_ms), term), int(end_ms), HOUR_MS))
         return sorted(kept)
 
     def decide(
@@ -932,8 +927,7 @@ class HedgedWeakAltShortPolicy:
         first = ((int(start_ms) - off + step - 1) // step) * step + off
         term = int(end_ms) - int(self.config.terminal_buffer_hours) * HOUR_MS
         ts_set = set(range(first, term, step))
-        if int(start_ms) <= term < int(end_ms):
-            ts_set.add(term)
+        ts_set.update(range(max(int(start_ms), term), int(end_ms), HOUR_MS))
         # Also include exact 4h boundaries around known venue tradability drops (causal PIT watch!)
         # For any bar where trad[t, j] transitions True -> False, check at t to unwind lawfully if possible.
         for j in range(len(self.symbols)):

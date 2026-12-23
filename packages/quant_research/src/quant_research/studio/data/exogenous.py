@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 from ...step4.dev_loader import HoldoutBoundaryError
-from . import sha256_json
+from .digest import sha256_json
 from .market import file_hash
 
 WARMUP_START_MS: int = 1638316800000      # 2021-12-01T00:00:00Z

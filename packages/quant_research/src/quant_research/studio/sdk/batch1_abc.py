@@ -490,7 +490,7 @@ def compute_invvol_weights(
 
     Returns (combined_weights, alloc_shares).
     """
-    px_df = pd.DataFrame(c.close).ffill().bfill()
+    px_df = pd.DataFrame(c.close).ffill()
     px = px_df.to_numpy(dtype="float64")
     bret = np.zeros_like(px)
     bret[1:] = np.clip(px[1:] / np.maximum(px[:-1], EPS) - 1.0, -0.5, 1.0)
@@ -751,12 +751,11 @@ class AbcWeightPolicy:
         term_ms = int(end_ms) - self.terminal_buffer_hours * HOUR_MS
         mask = (self._grid_ms >= int(start_ms)) & (self._grid_ms < int(end_ms))
         ts = {int(t) for t in self._grid_ms[mask]}
-        if int(start_ms) <= term_ms < int(end_ms):
-            ts.add(term_ms)
+        ts.update(range(max(int(start_ms), term_ms), int(end_ms), HOUR_MS))
         return sorted(ts)
 
     def decision_timestamps(self, start_ms: int, end_ms: int) -> list[int]:
-        """Provably exact sparse decision timestamps (weight changes + PIT drops + terminal)."""
+        """Base clock. Replay adds account-local hourly retries after rejected orders."""
         s_ms = int(start_ms)
         e_ms = int(end_ms)
         term_ms = e_ms - self.terminal_buffer_hours * HOUR_MS
@@ -790,8 +789,7 @@ class AbcWeightPolicy:
                     if start_idx <= idx < end_idx:
                         ts_set.add(int(self._grid_ms[int(idx)]))
 
-        if s_ms <= term_ms < e_ms:
-            ts_set.add(term_ms)
+        ts_set.update(range(max(s_ms, term_ms), e_ms, HOUR_MS))
         return sorted(ts_set)
 
     def decide(
@@ -799,6 +797,8 @@ class AbcWeightPolicy:
         view: AsofMarketView,
         state: FilledAccountState,
         model_ref: ModelRef | None,
+        *,
+        retry_symbols: set[str] | None = None,
     ) -> list[TargetOrderIntent]:
         _ = model_ref
         dec_ms = int(view.decision_ms)
@@ -807,6 +807,8 @@ class AbcWeightPolicy:
 
         # Terminal flat before authorized_end_ms
         if dec_ms >= term_cutoff:
+            if retry_symbols is not None:
+                retry_symbols.clear()
             for sym, pos in sorted(state.positions.items()):
                 if abs(pos.signed_units) <= 1e-12:
                     continue
@@ -833,6 +835,11 @@ class AbcWeightPolicy:
         if t_idx is None:
             return []
 
+        # Consume the account's retries only on a real panel row. A missing
+        # hour or quote must not silently discard a rejected target.
+        retry = set() if retry_symbols is None else retry_symbols
+        missed = retry.copy()
+        retry.clear()
         start_idx = self._window_start_idx(self.start_ms) if self.start_ms is not None else 0
         cap = float(state.initial_capital_usdt)
         gid = f"{self.policy_id}:{dec_ms}"
@@ -871,20 +878,21 @@ class AbcWeightPolicy:
             j = self.sym_to_idx.get(sym)
             if j is None:
                 continue
-            if not self._is_sym_change(t_idx, j, start_idx):
-                continue
-
             tw = float(self._weights[t_idx, j])
             is_opening_or_resize = abs(tw) > self.weight_change_eps
+            # A held flat target or wrong side is never a no-op. Reprice rejected
+            # entries/resizes too, without trading normal drift or rounded lots.
+            wrong_side = has_pos and (not is_opening_or_resize or cur_u * tw < 0)
+            if not (wrong_side or sym in missed or self._is_sym_change(t_idx, j, start_idx)):
+                continue
 
             if is_opening_or_resize:
-                if (
-                    not venue_ok
-                    or ref_px is None
-                    or ref_px <= 0.0
-                    or not can_complete_before_end(dec_ms, authorized_end_ms=view.authorized_end_ms)
-                    or (dec_ms + 2 * HOUR_MS >= term_cutoff)
+                if dec_ms + 2 * HOUR_MS >= term_cutoff or not can_complete_before_end(
+                    dec_ms, authorized_end_ms=view.authorized_end_ms
                 ):
+                    continue
+                if not venue_ok or ref_px is None or ref_px <= 0.0:
+                    retry.add(sym)
                     continue
                 targ_u = (tw * cap) / float(ref_px)
             else:
@@ -940,6 +948,8 @@ class AbcWeightPolicy:
                 )
             )
         return intents
+
+    decide.retry_clock_ms = HOUR_MS
 
 
 def build_batch1_policy(

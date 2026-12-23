@@ -76,13 +76,23 @@ class Traces(ExitStack):
     def __call__(self, account, frame):
         arm = account.rsplit(":", 2)[1]
         s = self.stats.setdefault(
-            arm, {"rows": 0, "peak": float(frame.close_equity_usdt.iloc[0]), "max_drawdown": 0.0}
+            arm,
+            {
+                "rows": 0,
+                "peak": float(frame.close_equity_usdt.iloc[0]),
+                "max_drawdown": 0.0,
+                "max_peak_dd_pct": 0.0,
+            },
         )
         eq = frame.close_equity_usdt.to_numpy()
         peak = np.maximum.accumulate(np.maximum(s["peak"], eq))
         s.update(
             rows=s["rows"] + len(frame),
             peak=float(peak[-1]),
+            # Same adverse numerator and inclusive close high-water mark as R2.
+            max_peak_dd_pct=max(
+                s["max_peak_dd_pct"], float((frame.adverse_dd_usdt.to_numpy() / peak).max())
+            ),
             max_drawdown=max(s["max_drawdown"], float((peak - eq).max())),
         )
         if self.root:
@@ -112,7 +122,12 @@ def replay(
     with Traces(output) as sink:
         kw["prepared_tape"] = replace(prepared["prepared_tape"], _risk_sink=sink)
         for a in arms:
-            sink.stats[a] = {"rows": 0, "peak": capital, "max_drawdown": 0.0}
+            sink.stats[a] = {
+                "rows": 0,
+                "peak": capital,
+                "max_drawdown": 0.0,
+                "max_peak_dd_pct": 0.0,
+            }
         if arms == "EGOX":
             b = run_attribution_bridge_replay(**kw)
             results = {a: getattr(b, "arm_" + a) for a in arms}
@@ -136,6 +151,8 @@ def replay(
                     account_mode="ECONOMIC" if a == "E" else "EXECUTION",
                 )
                 results[a] = simulate_v2_replay(config, **kw)
+    for a, res in results.items():
+        res.summary["max_peak_dd_pct"] = sink.stats[a]["max_peak_dd_pct"]
     if output:
         for a, res in results.items():
             for k in TABLES:
