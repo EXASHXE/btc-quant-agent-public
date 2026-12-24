@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import hmac
+import http.client
 import re
+import ssl
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 from hashlib import sha256
 from threading import RLock
 from typing import Protocol
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from .clock import TIMING_MODEL, Sample, SystemClock, VenueTime, check_elapsed
 from .http_entity import json_body
@@ -27,6 +31,7 @@ from .trade_routes import (
     ALGO_ORDER,
     LIMIT_TIME_IN_FORCE,
     ORDER,
+    TRADE_ROUTES,
     TradeCredentials,
     TradeMode,
     TradeOrderAckV1,
@@ -37,10 +42,16 @@ from .trade_routes import (
 )
 from .transport_v3 import Reply
 
+TESTNET_HOST = "testnet.binancefuture.com"
+ALLOWED_LIVE_HOSTS = frozenset({HOST, TESTNET_HOST})
+_MAX_BODY_BYTES = 4_194_304
+_MAX_TIMEOUT_MS = 30_000
 _READ = frozenset(
     {ACCOUNT, BALANCE, POSITION_RISK, OPEN_ORDERS, OPEN_ALGO_ORDERS, USER_TRADES, INCOME}
 )
 _CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{1,30}")
+_ALGO_TRANSIENT_STATES = frozenset({"TRIGGERING", "TRIGGERED"})
+_ALGO_TRANSIENT_CODES = frozenset({f"ALGO_{s}" for s in _ALGO_TRANSIENT_STATES})
 _STATES = {
     "NEW": TradeOrderState.ACKNOWLEDGED,
     "PARTIALLY_FILLED": TradeOrderState.PARTIALLY_FILLED,
@@ -105,6 +116,232 @@ def venue_id(value) -> str:
 def _rows(value) -> list[dict]:
     require(type(value) is list and all(type(row) is dict for row in value), _INVALID)
     return value
+
+
+def _validate_credentials(creds: TradeCredentials | None) -> TradeCredentials:
+    require(
+        type(creds) is TradeCredentials
+        and all(
+            type(s) is str
+            and s.isascii()
+            and s.isprintable()
+            and not any(c.isspace() for c in s)
+            and s not in ("", "NOT_CONFIGURED")
+            for s in (creds.api_key, creds.api_secret)
+        ),
+        "TRADE_LIVE_CREDENTIALS_REQUIRED",
+    )
+    return creds
+
+
+def sign_usdm_query(query: str, api_secret: str) -> str:
+    """Compute Binance USD-M HMAC-SHA256 hex digest over an ASCII query string."""
+    require(type(query) is str and query.isascii(), "INVALID_QUERY")
+    require(type(api_secret) is str and api_secret.isascii() and api_secret not in ("", "NOT_CONFIGURED"), "TRADE_LIVE_CREDENTIALS_REQUIRED")
+    return hmac.new(api_secret.encode("ascii"), query.encode("ascii"), sha256).hexdigest()
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise SourceBlocked("REDIRECTS_FORBIDDEN")
+
+
+def _default_https_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.check_hostname = True
+    ctx.hostname_checks_common_name = False
+    return ctx
+
+
+class HttpsLiveOpener:
+    """Pure-stdlib HTTPS LiveOpener with strict origin allowlist, TLS, timeout, and secret redaction.
+
+    Refuses construction or dispatch unless explicitly armed in ``TradeMode.LIVE_OWNER_CONFIRMED``
+    with ``live_opt_in=True``.
+    """
+
+    def __init__(
+        self,
+        *,
+        mode: TradeMode = TradeMode.DISABLED,
+        live_opt_in: bool = False,
+        host: str = HOST,
+        port: int = PORT,
+        verify_tls: bool = True,
+        follow_redirects: bool = False,
+        timeout_ms: int = TIMING_MODEL.request_timeout_ms,
+        trade_credentials: TradeCredentials | None = None,
+        ssl_context: ssl.SSLContext | None = None,
+        url_opener: urllib.request.OpenerDirector | None = None,
+    ) -> None:
+        require(mode is TradeMode.LIVE_OWNER_CONFIRMED, "TRADE_DISABLED")
+        require(live_opt_in is True, "TRADE_LIVE_OPT_IN_REQUIRED")
+        require(
+            type(host) is str
+            and host in ALLOWED_LIVE_HOSTS
+            and type(port) is int
+            and port == PORT
+            and verify_tls is True
+            and follow_redirects is False,
+            "TRADE_ORIGIN_FORBIDDEN",
+        )
+        require(
+            type(timeout_ms) is int and 1 <= timeout_ms <= _MAX_TIMEOUT_MS,
+            "INVALID_TIMEOUT",
+        )
+        creds = _validate_credentials(trade_credentials) if trade_credentials is not None else None
+        ctx = _default_https_ssl_context() if ssl_context is None else ssl_context
+        require(
+            isinstance(ctx, ssl.SSLContext)
+            and ctx.verify_mode == ssl.CERT_REQUIRED
+            and ctx.check_hostname is True
+            and ctx.minimum_version >= ssl.TLSVersion.TLSv1_2,
+            "TRADE_TLS_POLICY_VIOLATION",
+        )
+        if url_opener is None:
+            director = urllib.request.OpenerDirector()
+            director.add_handler(urllib.request.ProxyHandler({}))
+            director.add_handler(urllib.request.HTTPSHandler(context=ctx))
+            director.add_handler(_NoRedirectHandler())
+            director.add_handler(urllib.request.HTTPErrorProcessor())
+            director.add_handler(urllib.request.HTTPDefaultErrorHandler())
+        else:
+            require(
+                isinstance(url_opener, urllib.request.OpenerDirector),
+                "INVALID_URL_OPENER",
+            )
+            director = url_opener
+
+        self._mode = mode
+        self._live_opt_in = live_opt_in
+        self.host = host
+        self.port = port
+        self.verify_tls = verify_tls
+        self.follow_redirects = follow_redirects
+        self.timeout_ms = timeout_ms
+        self._credentials = creds
+        self._ssl_context = ctx
+        self._url_opener = director
+
+    def __repr__(self) -> str:
+        return (
+            f"HttpsLiveOpener(host={self.host!r}, port={self.port}, "
+            f"mode={self._mode.value!r}, timeout_ms={self.timeout_ms}, "
+            f"verify_tls={self.verify_tls}, follow_redirects={self.follow_redirects})"
+        )
+
+    __str__ = __repr__
+
+    @staticmethod
+    def _validate_path(method: str, path: str) -> None:
+        require(
+            type(method) is str
+            and method in ("GET", "POST", "PUT", "DELETE")
+            and type(path) is str
+            and path.startswith("/")
+            and path.isascii()
+            and not any(tok in path for tok in ("..", "?", "#", "@", "://"))
+            and not any(c.isspace() or ord(c) < 32 for c in path),
+            "TRADE_ROUTE_FORBIDDEN",
+        )
+        if path == TIME or path in _READ:
+            require(method == "GET", "LAYER2_GET_REQUIRED")
+        else:
+            require((method, path) in TRADE_ROUTES, "TRADE_ROUTE_FORBIDDEN")
+
+    def __call__(self, request: LiveRequest) -> Reply:
+        require(self._mode is TradeMode.LIVE_OWNER_CONFIRMED, "TRADE_DISABLED")
+        require(self._live_opt_in is True, "TRADE_LIVE_OPT_IN_REQUIRED")
+        require(isinstance(request, LiveRequest), "INVALID_LIVE_REQUEST")
+        require(
+            request.host == self.host
+            and request.host in ALLOWED_LIVE_HOSTS
+            and type(request.port) is int
+            and request.port == self.port == PORT
+            and request.verify_tls is True
+            and request.follow_redirects is False,
+            "TRADE_ORIGIN_FORBIDDEN",
+        )
+        require(
+            type(request.timeout_ms) is int and 1 <= request.timeout_ms <= _MAX_TIMEOUT_MS,
+            "INVALID_TIMEOUT",
+        )
+        self._validate_path(request.method, request.path)
+        query = request.query
+        require(
+            type(query) is str
+            and query.isascii()
+            and not any(c.isspace() or ord(c) < 32 for c in query),
+            "INVALID_QUERY",
+        )
+        headers = {str(k): str(v) for k, v in request.headers.items()}
+        if self._credentials is not None and request.path != TIME:
+            if query and "&signature=" not in query and not query.startswith("signature="):
+                digest = sign_usdm_query(query, self._credentials.api_secret)
+                query = f"{query}&signature={digest}"
+            headers.setdefault("X-MBX-APIKEY", self._credentials.api_key)
+        headers.setdefault("Accept", "application/json")
+        url = f"https://{self.host}:{self.port}{request.path}"
+        if query:
+            url = f"{url}?{query}"
+        parsed = urlsplit(url)
+        require(
+            parsed.scheme == "https"
+            and parsed.hostname == self.host
+            and parsed.port == PORT
+            and parsed.username is None
+            and parsed.password is None,
+            "TRADE_ORIGIN_FORBIDDEN",
+        )
+        timeout_s = min(self.timeout_ms, request.timeout_ms) / 1000.0
+        req = urllib.request.Request(url, headers=headers, method=request.method)
+        reply: Reply | None = None
+        error_code: str | None = None
+        try:
+            with self._url_opener.open(req, timeout=timeout_s) as resp:
+                status = int(resp.status)
+                if 300 <= status < 400:
+                    error_code = "REDIRECTS_FORBIDDEN"
+                else:
+                    body = resp.read(_MAX_BODY_BYTES + 1)
+                    if len(body) > _MAX_BODY_BYTES:
+                        error_code = _INVALID
+                    else:
+                        resp_headers = dict(resp.headers.items()) if resp.headers is not None else {}
+                        reply = Reply(status=status, headers=resp_headers, body=body)
+        except SourceBlocked as exc:
+            error_code = exc.code
+        except urllib.error.HTTPError as exc:
+            status = int(exc.code)
+            try:
+                if 300 <= status < 400:
+                    error_code = "REDIRECTS_FORBIDDEN"
+                else:
+                    body = exc.read(_MAX_BODY_BYTES + 1)
+                    if len(body) > _MAX_BODY_BYTES:
+                        error_code = _INVALID
+                    else:
+                        resp_headers = dict(exc.headers.items()) if exc.headers is not None else {}
+                        reply = Reply(status=status, headers=resp_headers, body=body)
+            except Exception:  # noqa: BLE001 - never leak raw urllib/HTTP error details
+                error_code = "VENUE_IO_UNKNOWN"
+            finally:
+                exc.close()
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            ssl.SSLError,
+            TimeoutError,
+            OSError,
+        ):
+            # Never propagate raw exception details, URLs, signatures, or headers.
+            error_code = "VENUE_IO_UNKNOWN"
+        if error_code is not None:
+            raise SourceBlocked(error_code)
+        require(reply is not None, "VENUE_IO_UNKNOWN")
+        return reply
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,7 +414,8 @@ class VenueOrder:
             and self.order_type == "STOP_MARKET"
             and self.side == ("SELL" if position > 0 else "BUY")
             and self.stop is not None
-            and self.stop == bound
+            and bound is not None
+            and (self.stop >= bound if position > 0 else self.stop <= bound)
             and self.ack.status in (TradeOrderState.ACKNOWLEDGED, TradeOrderState.PARTIALLY_FILLED)
             and position
         ):
@@ -209,6 +447,19 @@ def _ack(row, algo, *, symbol=None, client=None):
         _INVALID,
     )
     status = row.get("algoStatus" if algo else "status")
+    if algo and status in _ALGO_TRANSIENT_STATES:
+        executed = number(row.get("actualQty", row.get("executedQty", "0")))
+        require(executed >= 0, _INVALID)
+        avg = number(row.get("avgPrice", "0"))
+        return TradeOrderAckV1(
+            TradeOrderState.UNKNOWN,
+            venue_id(row.get("algoId")),
+            cid,
+            executed,
+            avg or None,
+            error_code=f"ALGO_{status}",
+            ambiguous=True,
+        )
     if algo and status == "FINISHED":
         # A triggered conditional is not itself a fill. Require actual execution evidence.
         require(row.get("actualOrderId") and row.get("actualQty"), _INVALID)
@@ -238,6 +489,7 @@ def _order(row, algo, *, symbol=None, client=None):
     kind = row.get("orderType" if algo else "type")
     reduce = row.get("reduceOnly")
     updated = row.get("updateTime")
+    is_transient_algo = algo and ack.error_code in _ALGO_TRANSIENT_CODES
     require(
         row.get("side") in ("BUY", "SELL")
         and row.get("positionSide") == "BOTH"
@@ -246,7 +498,7 @@ def _order(row, algo, *, symbol=None, client=None):
         and type(updated) is int
         and updated > 0
         and ack.executed_qty <= qty
-        and (ack.status == TradeOrderState.FILLED) == (qty == ack.executed_qty),
+        and (is_transient_algo or (ack.status == TradeOrderState.FILLED) == (qty == ack.executed_qty)),
         _INVALID,
     )
     price = number(row.get("price"), positive=True) if kind == "LIMIT" else None
@@ -289,18 +541,7 @@ class BinanceUsdmLiveAdapter:
     ):
         require(mode is self.mode, "TRADE_DISABLED")
         require(live_opt_in is True, "TRADE_LIVE_OPT_IN_REQUIRED")
-        require(
-            type(trade_credentials) is TradeCredentials
-            and all(
-                type(s) is str
-                and s.isascii()
-                and s.isprintable()
-                and not any(c.isspace() for c in s)
-                and s not in ("", "NOT_CONFIGURED")
-                for s in (trade_credentials.api_key, trade_credentials.api_secret)
-            ),
-            "TRADE_LIVE_CREDENTIALS_REQUIRED",
-        )
+        _validate_credentials(trade_credentials)
         require(type(risk_caps) is LiveRiskCaps, "TRADE_LIVE_UNAVAILABLE_RISK_CAPS_REQUIRED")
         require(type(recv_window) is int and 1 <= recv_window <= 5000, "INVALID_RECV_WINDOW")
         self._opener = opener
@@ -321,7 +562,7 @@ class BinanceUsdmLiveAdapter:
         op = self._opener
         require(
             callable(op)
-            and getattr(op, "host", None) == HOST
+            and getattr(op, "host", None) in ALLOWED_LIVE_HOSTS
             and type(getattr(op, "port", None)) is int
             and op.port == PORT
             and getattr(op, "verify_tls", None) is True
@@ -344,13 +585,21 @@ class BinanceUsdmLiveAdapter:
             query = urlencode(
                 sorted({**(params or {}), "timestamp": stamp, "recvWindow": self._window}.items())
             )
-            secret = self._credentials.api_secret.encode("ascii")
-            digest = hmac.new(secret, query.encode("ascii"), sha256).hexdigest()
+            digest = sign_usdm_query(query, self._credentials.api_secret)
             query += "&signature=" + digest
             headers["X-MBX-APIKEY"] = self._credentials.api_key
         # Do not propagate the opener's exception, URL, response text or exception context.
         try:
-            reply = self._opener(LiveRequest(method, path, query, headers))
+            reply = self._opener(
+                LiveRequest(
+                    method,
+                    path,
+                    query,
+                    headers,
+                    host=self._opener.host,
+                    port=self._opener.port,
+                )
+            )
         except Exception:  # noqa: BLE001 - never propagate opener details
             reply = None
         require(
@@ -478,7 +727,8 @@ class BinanceUsdmLiveAdapter:
                 require(item.updated_ms <= self.now_ms() + TIMING_MODEL.edge_skew_ms, _STALE)
                 require(
                     item.ack.status
-                    in (TradeOrderState.ACKNOWLEDGED, TradeOrderState.PARTIALLY_FILLED),
+                    in (TradeOrderState.ACKNOWLEDGED, TradeOrderState.PARTIALLY_FILLED)
+                    or (item.is_algo and item.ack.error_code in _ALGO_TRANSIENT_CODES),
                     _INVALID,
                 )
                 result.append(item)
@@ -486,10 +736,57 @@ class BinanceUsdmLiveAdapter:
         require(self.now_ms() - started <= TIMING_MODEL.fast_freshness_ms, _STALE)
         return tuple(result)
 
+    @staticmethod
+    def _exact_symbol_cost(rows: list[dict], expected_pos: Decimal) -> Decimal | None:
+        """Derive exact Decimal signed inventory cost basis from attributed USER_TRADES fills.
+
+        Returns ``None`` if trade rows are incomplete, malformed, or do not net to ``expected_pos``
+        so callers fall back to venue ``entryPrice`` (and downstream trade verification fails closed).
+        """
+        if not expected_pos:
+            return _ZERO
+        if not rows:
+            return None
+        try:
+            ordered = sorted(
+                rows,
+                key=lambda r: (
+                    r["time"] if type(r.get("time")) is int else -1,
+                    int(venue_id(r.get("id"))),
+                ),
+            )
+            net_qty = _ZERO
+            signed_cost = _ZERO
+            for row in ordered:
+                side = row.get("side")
+                if side not in ("BUY", "SELL"):
+                    return None
+                qty = number(row.get("qty"), positive=True)
+                px = number(row.get("price"), positive=True)
+                delta = qty if side == "BUY" else -qty
+                if "realizedPnl" in row and row["realizedPnl"] is not None:
+                    signed_cost += delta * px + number(row["realizedPnl"])
+                    net_qty += delta
+                elif net_qty == _ZERO or (net_qty > 0) == (delta > 0):
+                    signed_cost += delta * px
+                    net_qty += delta
+                else:
+                    new_qty = net_qty + delta
+                    if new_qty == _ZERO:
+                        signed_cost = _ZERO
+                    elif (new_qty > 0) == (net_qty > 0):
+                        signed_cost = signed_cost * new_qty / net_qty
+                    else:
+                        signed_cost = new_qty * px
+                    net_qty = new_qty
+        except SourceBlocked:
+            return None
+        return signed_cost if net_qty == expected_pos else None
+
     def capture(self, *, previous_ms=0) -> VenueSnapshot:
         with self._lock, localcontext(_MONEY):
             start = self.sync()
-            account, wallet, cash, positions, marks = self._account()
+            account, wallet, fallback_cash, positions, marks = self._account()
             balances = _rows(self._send("GET", BALANCE))
             require(
                 [number(row.get("balance")) for row in balances if row.get("asset") == "USDT"]
@@ -498,13 +795,26 @@ class BinanceUsdmLiveAdapter:
             )
             orders = self.open_orders()
             trades = []
+            trades_by_symbol: dict[str, list[dict]] = {}
             for symbol in sorted(self.caps.symbols):
                 rows = _rows(self._send("GET", USER_TRADES, {"symbol": symbol, "limit": 1000}))
                 require(
                     len(rows) < 1000 and all(r.get("symbol") == symbol for r in rows),
                     "INCOMPLETE_TRADE_HISTORY",
                 )
+                trades_by_symbol[symbol] = rows
                 trades.extend(rows)
+            # Derive exact inventory cost basis from USER_TRADES so 8dp positionRisk.entryPrice
+            # rounding on non-terminating average fills does not create spurious cash_diff.
+            exact_costs: list[Decimal] = []
+            exact_ok = True
+            for symbol, pos in positions.items():
+                cost = self._exact_symbol_cost(trades_by_symbol.get(symbol, []), pos)
+                if cost is None:
+                    exact_ok = False
+                    break
+                exact_costs.append(cost)
+            cash = wallet - sum(exact_costs, _ZERO) if exact_ok else fallback_cash
             income = _rows(self._send("GET", INCOME, {"limit": 1000}))
             require(len(income) < 1000, "INCOMPLETE_INCOME_HISTORY")
             end = self.sync()

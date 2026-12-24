@@ -2,12 +2,21 @@
 
 import hashlib
 import hmac
+import http.client
+import http.server
+import io
 import json
 import re
+import socket
 import ssl
+import subprocess
+import threading
+import urllib.error
+import urllib.request
 from dataclasses import replace
 from decimal import Decimal as D
-from urllib.parse import parse_qsl
+from email.message import Message
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from quant_api.config import Config
@@ -15,6 +24,7 @@ from quant_api.execution_store import ExecutionReader
 from quant_api.execution_worker import ExecutionWorker, StageBWorkerConfig
 
 from quant_core.execution_kernel import (
+    PINNED_PROXY_TERMINAL_FILTERS,
     AccountState,
     EffectiveFilterSpec,
     ExecutionDisabledError,
@@ -26,7 +36,16 @@ from quant_core.execution_kernel import (
     TermBasis,
     TimeInForce,
 )
-from quant_transport.binance_usdm_live import BinanceUsdmLiveAdapter, LiveRiskCaps
+from quant_transport.binance_usdm_live import (
+    ALLOWED_LIVE_HOSTS,
+    TESTNET_HOST,
+    BinanceUsdmLiveAdapter,
+    HttpsLiveOpener,
+    LiveRequest,
+    LiveRiskCaps,
+    _ack,
+    sign_usdm_query,
+)
 from quant_transport.clock import Sample
 from quant_transport.layer2 import (
     ACCOUNT,
@@ -975,3 +994,771 @@ def test_emergency_flatten_ack_does_not_duplicate_or_mark_flat(tmp_path):
     v.fill(v.posts()[-1]["newClientOrderId"], "0.50", "FILLED")
     assert restarted.live.reconcile().zero_diff
     assert restarted.live.exposure(SYMBOL).protection == "FLAT"
+
+
+# ---------------------------------------------------------------------------
+# E-BRIDGE M2 Pre-J4 Remediation & Pure-Stdlib HTTPS LiveOpener Tests
+# ---------------------------------------------------------------------------
+
+
+def test_p1_stageb_01_trailing_stop_tighten_long_and_short(tmp_path):
+    # Long position: @99 -> @99.5 tighten via direct adapter + cancel old @99
+    v_direct = Venue()
+    w_direct = worker(tmp_path / "long_direct", v_direct)
+    ack = w_direct.live.submit(signal("p1_long_direct", 1))
+    v_direct.fill(ack.client_order_id, "0.50", "FILLED")
+    assert w_direct.live.reconcile().zero_diff
+    old_stop = w_direct.engine.active_protection_by_symbol[SYMBOL][-1]
+    assert w_direct.engine.position_stop_px[SYMBOL] == D("99")
+    tight = TradeOrderRequestV1(
+        "tight_sl_995",
+        SYMBOL,
+        "SELL",
+        "BOTH",
+        "STOP_MARKET",
+        D("0.50"),
+        stop_price=D("99.5"),
+        reduce_only=True,
+        is_algo=True,
+    )
+    assert w_direct.live.adapter.submit(tight).status == TradeOrderState.ACKNOWLEDGED
+    cancel_ack = w_direct.live.adapter.cancel(SYMBOL, old_stop, is_algo=True)
+    assert cancel_ack.status == TradeOrderState.CANCELED
+    assert v_direct.orders[old_stop]["algoStatus"] == "CANCELED"
+
+    # Long position: @99 -> @99.5 via LiveExecutionSupervisor.replace_stop(..., new_stop_px=...)
+    v_long = Venue()
+    w_long = worker(tmp_path / "long_sup", v_long)
+    ack_l = w_long.live.submit(signal("p1_long_sup", 1))
+    v_long.fill(ack_l.client_order_id, "0.25", "PARTIALLY_FILLED")
+    assert w_long.live.reconcile().zero_diff
+    old_l = w_long.engine.active_protection_by_symbol[SYMBOL][-1]
+    rep_ack = w_long.live.replace_stop(old_l, new_stop_px=D("99.5"))
+    assert rep_ack.status == TradeOrderState.ACKNOWLEDGED
+    assert v_long.orders[old_l]["algoStatus"] == "CANCELED"
+    new_l = w_long.engine.active_protection_by_symbol[SYMBOL][-1]
+    assert new_l != old_l and w_long.engine.orders[new_l].stop_px == D("99.5")
+    assert w_long.live.reconcile().zero_diff
+    assert w_long.live.exposure(SYMBOL).protection == "EXCHANGE_PROTECTED"
+    # Subsequent growth fill preserves tightened @99.5 (never loosens back to @99)
+    v_long.fill(ack_l.client_order_id, "0.25", "FILLED")
+    assert w_long.live.reconcile().zero_diff
+    grown_l = w_long.engine.active_protection_by_symbol[SYMBOL][-1]
+    assert w_long.engine.orders[grown_l].stop_px == D("99.5")
+    assert w_long.engine.orders[grown_l].original_qty == D("0.50")
+
+    # Short position: @101 -> @100.5 tighten via replace_stop(..., new_stop_px=...)
+    v_short = Venue()
+    w_short = worker(tmp_path / "short_sup", v_short)
+    ack_s = w_short.live.submit(signal("p1_short_sup", -1))
+    v_short.fill(ack_s.client_order_id, "0.50", "FILLED")
+    assert w_short.live.reconcile().zero_diff
+    old_s = w_short.engine.active_protection_by_symbol[SYMBOL][-1]
+    assert w_short.engine.position_stop_px[SYMBOL] == D("101")
+    rep_s = w_short.live.replace_stop(old_s, new_stop_px=D("100.5"))
+    assert rep_s.status == TradeOrderState.ACKNOWLEDGED
+    assert v_short.orders[old_s]["algoStatus"] == "CANCELED"
+    new_s = w_short.engine.active_protection_by_symbol[SYMBOL][-1]
+    assert new_s != old_s and w_short.engine.orders[new_s].stop_px == D("100.5")
+    assert w_short.live.reconcile().zero_diff
+    assert w_short.live.exposure(SYMBOL).protection == "EXCHANGE_PROTECTED"
+
+
+def test_p1_stageb_01_stop_loosening_fails_closed(tmp_path):
+    # Long position: loosening @99 -> @98.5 fails closed in both supervisor and adapter
+    v_long = Venue()
+    w_long = worker(tmp_path / "loose_long", v_long)
+    ack_l = w_long.live.submit(signal("p1_loose_l", 1))
+    v_long.fill(ack_l.client_order_id, "0.50", "FILLED")
+    assert w_long.live.reconcile().zero_diff
+    old_l = w_long.engine.active_protection_by_symbol[SYMBOL][-1]
+    with pytest.raises(SourceBlocked, match="UNVERIFIED_REPLACEMENT"):
+        w_long.live.replace_stop(old_l, new_stop_px=D("98.5"))
+    loose_req = TradeOrderRequestV1(
+        "loose_sl_985",
+        SYMBOL,
+        "SELL",
+        "BOTH",
+        "STOP_MARKET",
+        D("0.50"),
+        stop_price=D("98.5"),
+        reduce_only=True,
+        is_algo=True,
+    )
+    assert w_long.live.adapter.submit(loose_req).status == TradeOrderState.ACKNOWLEDGED
+    with pytest.raises(SourceBlocked, match="UNVERIFIED_REPLACEMENT"):
+        w_long.live.adapter.cancel(SYMBOL, old_l, is_algo=True)
+    assert v_long.orders[old_l]["algoStatus"] == "NEW"
+
+    # Long position tightened to @99.5 cannot later loosen back to @99.2
+    v_ratchet = Venue()
+    w_ratchet = worker(tmp_path / "ratchet_long", v_ratchet)
+    ack_r = w_ratchet.live.submit(signal("p1_ratchet", 1))
+    v_ratchet.fill(ack_r.client_order_id, "0.50", "FILLED")
+    assert w_ratchet.live.reconcile().zero_diff
+    s0 = w_ratchet.engine.active_protection_by_symbol[SYMBOL][-1]
+    assert w_ratchet.live.replace_stop(s0, new_stop_px=D("99.5")).status == TradeOrderState.ACKNOWLEDGED
+    s1 = w_ratchet.engine.active_protection_by_symbol[SYMBOL][-1]
+    with pytest.raises(SourceBlocked, match="UNVERIFIED_REPLACEMENT"):
+        w_ratchet.live.replace_stop(s1, new_stop_px=D("99.2"))
+    assert v_ratchet.orders[s1]["algoStatus"] == "NEW"
+
+    # Short position: loosening @101 -> @101.5 fails closed in both supervisor and adapter
+    v_short = Venue()
+    w_short = worker(tmp_path / "loose_short", v_short)
+    ack_s = w_short.live.submit(signal("p1_loose_s", -1))
+    v_short.fill(ack_s.client_order_id, "0.50", "FILLED")
+    assert w_short.live.reconcile().zero_diff
+    old_s = w_short.engine.active_protection_by_symbol[SYMBOL][-1]
+    with pytest.raises(SourceBlocked, match="UNVERIFIED_REPLACEMENT"):
+        w_short.live.replace_stop(old_s, new_stop_px=D("101.5"))
+    loose_s = TradeOrderRequestV1(
+        "loose_sl_1015",
+        SYMBOL,
+        "BUY",
+        "BOTH",
+        "STOP_MARKET",
+        D("0.50"),
+        stop_price=D("101.5"),
+        reduce_only=True,
+        is_algo=True,
+    )
+    assert w_short.live.adapter.submit(loose_s).status == TradeOrderState.ACKNOWLEDGED
+    with pytest.raises(SourceBlocked, match="UNVERIFIED_REPLACEMENT"):
+        w_short.live.adapter.cancel(SYMBOL, old_s, is_algo=True)
+    assert v_short.orders[old_s]["algoStatus"] == "NEW"
+
+
+class _RoundedEntryVenue(Venue):
+    """Reproduces Binance USD-M 8dp positionRisk.entryPrice rounding on multi-fill entries."""
+
+    def __init__(self):
+        super().__init__()
+        self.entry_px = D("0")
+
+    def fill_at(self, cid, qty_s, px_s, status, *, realized_pnl=None):
+        row = self.orders[cid]
+        q, p = D(qty_s), D(px_s)
+        delta = q if row["side"] == "BUY" else -q
+        old_pos = self.pos
+        new_pos = old_pos + delta
+        if old_pos == 0 or (old_pos > 0) == (delta > 0):
+            self.entry_px = (abs(old_pos) * self.entry_px + q * p) / abs(new_pos)
+        elif new_pos == 0:
+            self.entry_px = D("0")
+        self.pos = new_pos
+        row["executedQty"] = str(D(row["executedQty"]) + q)
+        row.update(
+            status=status,
+            avgPrice=str(self.entry_px.quantize(D("0.00000001"))) if self.entry_px else px_s,
+            updateTime=self.ms,
+        )
+        fee = q * p * D("0.0002")
+        self.wallet -= fee
+        trade = {
+            "id": len(self.trades) + 1,
+            "symbol": SYMBOL,
+            "orderId": row["orderId"],
+            "time": self.ms,
+            "qty": qty_s,
+            "price": px_s,
+            "maker": True,
+            "side": row["side"],
+            "commissionAsset": "USDT",
+            "commission": str(fee),
+        }
+        if realized_pnl is not None:
+            rpnl = D(realized_pnl)
+            self.wallet += rpnl
+            trade["realizedPnl"] = str(rpnl)
+        self.trades.append(trade)
+
+    def __call__(self, req):
+        if req.path == POSITION_RISK:
+            ep = self.entry_px.quantize(D("0.00000001")) if self.pos else D("100")
+            return response(
+                [
+                    {
+                        "symbol": SYMBOL,
+                        "positionSide": "BOTH",
+                        "marginType": self.margin,
+                        "leverage": self.leverage,
+                        "positionAmt": str(self.pos),
+                        "markPrice": "100",
+                        "entryPrice": str(ep),
+                    }
+                ]
+            )
+        return super().__call__(req)
+
+
+def test_p1_stageb_02_non_terminating_8dp_entry_price_reconciles_exact(tmp_path):
+    # Probe 4: 0.10@100 + 0.20@101 -> exact avg 100.6666666..., venue 8dp "100.66666667"
+    v = _RoundedEntryVenue()
+    w = worker(tmp_path / "long_8dp", v)
+    ack = w.live.submit(signal("p4_long", 1))
+    v.fill_at(ack.client_order_id, "0.10", "100", "PARTIALLY_FILLED")
+    v.fill_at(ack.client_order_id, "0.20", "101", "PARTIALLY_FILLED")
+    assert v.entry_px.quantize(D("0.00000001")) == D("100.66666667")
+    res = w.live.reconcile()
+    assert res.zero_diff is True
+    assert res.reconciliation_event.cash_diff == D("0")
+    assert w.engine.account_state == AccountState.READY
+    assert "RECONCILE_CASH_OR_FEE_NON_CONSERVATION" not in w.engine.sticky_halt_reasons
+
+    # Partial reduce with explicit realizedPnl also conserves cash exactly
+    tp = replace(
+        signal("p4_tp", -1),
+        intent_kind=IntentKind.EXIT,
+        reduce_only=True,
+        order_type=OrderType.LIMIT,
+        tif=TimeInForce.GTC,
+        target_qty=D("0.15"),
+        decision_reference_px=D("105"),
+    )
+    tp_ack = w.live.submit(tp)
+    v.fill_at(tp_ack.client_order_id, "0.15", "105", "FILLED", realized_pnl="0.65")
+    res_tp = w.live.reconcile()
+    assert res_tp.zero_diff is True
+    assert res_tp.reconciliation_event.cash_diff == D("0")
+
+    # Short non-terminating avg entry (SELL 0.10@100 + SELL 0.20@101)
+    vs = _RoundedEntryVenue()
+    ws = worker(tmp_path / "short_8dp", vs)
+    acks = ws.live.submit(signal("p4_short", -1))
+    vs.fill_at(acks.client_order_id, "0.10", "100", "PARTIALLY_FILLED")
+    vs.fill_at(acks.client_order_id, "0.20", "101", "PARTIALLY_FILLED")
+    res_s = ws.live.reconcile()
+    assert res_s.zero_diff is True
+    assert res_s.reconciliation_event.cash_diff == D("0")
+    assert ws.engine.account_state == AccountState.READY
+
+
+def test_p1_stageb_02_genuine_cash_or_fee_leak_still_halts(tmp_path):
+    v = _RoundedEntryVenue()
+    w = worker(tmp_path, v)
+    ack = w.live.submit(signal("p4_leak", 1))
+    v.fill_at(ack.client_order_id, "0.10", "100", "PARTIALLY_FILLED")
+    v.fill_at(ack.client_order_id, "0.20", "101", "PARTIALLY_FILLED")
+    # Introduce a real 1e-8 USDT wallet leak (must NOT be masked!)
+    v.wallet -= D("0.00000001")
+    res = w.live.reconcile()
+    assert res.zero_diff is False
+    assert res.reconciliation_event.cash_diff == D("0.00000001")
+    assert w.engine.account_state == AccountState.HALTED
+    assert "RECONCILE_CASH_OR_FEE_NON_CONSERVATION" in w.engine.sticky_halt_reasons
+    assert w.live.disarm(owner_confirmed=True).zero_diff is False
+    assert w.engine.account_state == AccountState.HALTED
+
+
+def test_p2_stageb_04_kill_switch_attempts_all_open_entries_on_partial_failure(tmp_path):
+    class TwoSymVenue(Venue):
+        def __call__(self, req):
+            if req.path == POSITION_RISK:
+                return response(
+                    [
+                        {
+                            "symbol": "SOLUSDT",
+                            "positionSide": "BOTH",
+                            "marginType": "isolated",
+                            "leverage": "3",
+                            "positionAmt": "0",
+                            "markPrice": "100",
+                            "entryPrice": "100",
+                        },
+                        {
+                            "symbol": "ETHUSDT",
+                            "positionSide": "BOTH",
+                            "marginType": "isolated",
+                            "leverage": "3",
+                            "positionAmt": "0",
+                            "markPrice": "100",
+                            "entryPrice": "100",
+                        },
+                    ]
+                )
+            r = super().__call__(req)
+            if req.method == "POST" and "symbol=ETHUSDT" in req.query:
+                b = json.loads(r.body)
+                b["symbol"] = "ETHUSDT"
+                self.orders[b["clientOrderId"]]["symbol"] = "ETHUSDT"
+                return response(b)
+            return r
+
+    v2 = TwoSymVenue()
+    caps = LiveRiskCaps(D("500"), D("500"), 3, frozenset({"SOLUSDT", "ETHUSDT"}))
+    t2 = transport(v2, risk_caps=caps)
+    filters = {
+        "SOLUSDT": replace(
+            PINNED_PROXY_TERMINAL_FILTERS["SOLUSDT"],
+            tick_size=D("0.1"),
+            lot_step=D("0.01"),
+            min_qty=D("0.01"),
+            min_notional=D("5"),
+        ),
+        "ETHUSDT": replace(
+            PINNED_PROXY_TERMINAL_FILTERS["ETHUSDT"],
+            tick_size=D("0.1"),
+            lot_step=D("0.01"),
+            min_qty=D("0.01"),
+            min_notional=D("5"),
+        ),
+    }
+    w2 = ExecutionWorker(
+        StageBWorkerConfig(tmp_path / "exec2.sqlite", "p3", LIVE),
+        live_adapter=t2.live,
+        initial_cash=D("400"),
+        filters=filters,
+    )
+    s1 = signal("p3_sol", 1)
+    s2 = replace(s1, signal_id="p3_eth", symbol="ETHUSDT")
+    ack1 = w2.live.submit(s1)
+    ack2 = w2.live.submit(s2)
+
+    orig_cancel = t2.live.cancel
+    calls = []
+
+    def flaky(sym, cid, **kw):
+        calls.append((sym, cid))
+        if len(calls) == 1:
+            raise SourceBlocked("VENUE_COOLDOWN")
+        return orig_cancel(sym, cid, **kw)
+
+    t2.live.cancel = flaky
+    summary = w2.live.kill_switch()
+
+    assert summary["halted"] is True
+    assert len(calls) == 2
+    assert set(summary["attempted"]) == {ack1.client_order_id, ack2.client_order_id}
+    assert summary["canceled"] == (ack2.client_order_id,)
+    assert summary["failed"] == {ack1.client_order_id: "VENUE_COOLDOWN"}
+    assert w2.engine.account_state == AccountState.HALTED
+    assert "MANUAL_KILL_SWITCH" in w2.engine.sticky_halt_reasons
+    assert v2.orders[ack2.client_order_id]["status"] == "CANCELED"
+
+
+def test_p2_stageb_03_algo_transient_states_and_finished_fail_closed(tmp_path):
+    base_row = {
+        "clientAlgoId": "sl_1",
+        "algoId": "101",
+        "symbol": SYMBOL,
+        "quantity": "0.5",
+        "orderType": "STOP_MARKET",
+        "reduceOnly": True,
+        "side": "SELL",
+        "positionSide": "BOTH",
+        "triggerPrice": "95",
+        "updateTime": NOW + 1000,
+    }
+    for st in ("TRIGGERING", "TRIGGERED"):
+        ack = _ack({**base_row, "algoStatus": st}, True)
+        assert ack.status == TradeOrderState.UNKNOWN
+        assert ack.ambiguous is True
+        assert ack.error_code == f"ALGO_{st}"
+        # Non-algo orders must NOT accept algo transient states
+        with pytest.raises(SourceBlocked, match="INVALID_VENUE_RESPONSE"):
+            _ack({**base_row, "clientOrderId": "ord_1", "orderId": "101", "status": st}, False)
+
+    # FINISHED without actualOrderId / actualQty still fails closed
+    with pytest.raises(SourceBlocked, match="INVALID_VENUE_RESPONSE"):
+        _ack({**base_row, "algoStatus": "FINISHED"}, True)
+    with pytest.raises(SourceBlocked, match="INVALID_VENUE_RESPONSE"):
+        _ack({**base_row, "algoStatus": "FINISHED", "actualOrderId": "900"}, True)
+
+    # End-to-end reconcile while stop is TRIGGERING -> TRIGGERED -> FINISHED
+    w, v, _, stop = protected(tmp_path)
+    posts_before = len(v.posts())
+    for st in ("TRIGGERING", "TRIGGERED"):
+        v.orders[stop]["algoStatus"] = st
+        q_ack = w.live.adapter.query(SYMBOL, stop, is_algo=True)
+        assert q_ack.status == TradeOrderState.UNKNOWN
+        assert q_ack.ambiguous is True
+        assert q_ack.error_code == f"ALGO_{st}"
+        with pytest.raises(SourceBlocked, match=f"^ALGO_{st}$"):
+            w.live.reconcile()
+        assert w.engine.account_state == AccountState.RECOVERY_REQUIRED
+        assert not w.engine.sticky_halt_reasons
+        assert len(v.posts()) == posts_before
+
+    # Once Binance finalizes FINISHED with actualOrderId/actualQty + child fill, reconcile clears
+    v.orders[stop].update(algoStatus="FINISHED", actualOrderId="901", actualQty="0.25")
+    v.pos = D(0)
+    v.wallet -= D(".005")
+    v.trades.append({**v.trades[0], "id": 2, "orderId": 901, "side": "SELL", "maker": False})
+    assert w.live.reconcile().zero_diff is True
+    assert w.engine.orders[stop].state == OrderState.FILLED
+    assert w.live.exposure(SYMBOL).protection == "FLAT"
+
+
+def test_https_live_opener_default_locks_and_origin_allowlist():
+    # Default construction is hard-locked
+    with pytest.raises(SourceBlocked, match="TRADE_DISABLED"):
+        HttpsLiveOpener()
+    with pytest.raises(SourceBlocked, match="TRADE_DISABLED"):
+        HttpsLiveOpener(mode=TradeMode.SIMULATION, live_opt_in=True)
+    with pytest.raises(SourceBlocked, match="TRADE_LIVE_OPT_IN_REQUIRED"):
+        HttpsLiveOpener(mode=LIVE, live_opt_in=False)
+    with pytest.raises(SourceBlocked, match="TRADE_LIVE_CREDENTIALS_REQUIRED"):
+        HttpsLiveOpener(
+            mode=LIVE,
+            live_opt_in=True,
+            trade_credentials=TradeCredentials("NOT_CONFIGURED", "secret"),
+        )
+    with pytest.raises(SourceBlocked, match="TRADE_LIVE_CREDENTIALS_REQUIRED"):
+        HttpsLiveOpener(
+            mode=LIVE,
+            live_opt_in=True,
+            trade_credentials=TradeCredentials("key", "NOT_CONFIGURED"),
+        )
+
+    # Host allowlist + port + TLS + redirect + timeout enforcement
+    assert ALLOWED_LIVE_HOSTS == frozenset({HOST, TESTNET_HOST})
+    for bad_kwargs in (
+        {"host": "localhost"},
+        {"host": "127.0.0.1"},
+        {"host": "api.binance.com"},
+        {"host": "evil.example"},
+        {"host": "fapi.binance.com.evil.com"},
+        {"port": 80},
+        {"verify_tls": False},
+        {"follow_redirects": True},
+        {"timeout_ms": 0},
+        {"timeout_ms": -1},
+        {"timeout_ms": 30_001},
+        {"timeout_ms": 1.5},
+    ):
+        with pytest.raises(SourceBlocked):
+            HttpsLiveOpener(mode=LIVE, live_opt_in=True, **bad_kwargs)
+
+    # Weak SSL contexts are refused
+    weak_ctx = ssl.create_default_context()
+    weak_ctx.check_hostname = False
+    weak_ctx.verify_mode = ssl.CERT_NONE
+    with pytest.raises(SourceBlocked, match="TRADE_TLS_POLICY_VIOLATION"):
+        HttpsLiveOpener(mode=LIVE, live_opt_in=True, ssl_context=weak_ctx)
+
+    # Valid mainnet and testnet openers construct with hardened TLS and no HTTP/File handlers
+    for allowed_host in (HOST, TESTNET_HOST):
+        op = HttpsLiveOpener(mode=LIVE, live_opt_in=True, host=allowed_host, trade_credentials=CREDS)
+        assert op.host == allowed_host and op.port == 443
+        assert op.verify_tls is True and op.follow_redirects is False
+        assert op._ssl_context.verify_mode == ssl.CERT_REQUIRED
+        assert op._ssl_context.check_hostname is True
+        assert op._ssl_context.minimum_version >= ssl.TLSVersion.TLSv1_2
+        handler_types = {type(h) for h in op._url_opener.handlers}
+        assert urllib.request.HTTPSHandler in handler_types
+        assert urllib.request.HTTPHandler not in handler_types
+        assert urllib.request.FileHandler not in handler_types
+        assert CREDS.api_key not in repr(op) and CREDS.api_secret not in repr(op)
+        assert CREDS.api_key not in str(op) and CREDS.api_secret not in str(op)
+
+
+def test_https_live_opener_offline_mock_hmac_redaction_and_errors(caplog):
+    seen: list[tuple[str, str, dict[str, str], float | None]] = []
+    mode_state = {"behavior": "ok"}
+
+    def _mock_resp(payload: bytes, hdrs: Message, url: str, code: int, msg: str = "OK"):
+        resp = urllib.response.addinfourl(io.BytesIO(payload), hdrs, url, code=code)
+        resp.msg = msg
+        return resp
+
+    class _MockHttpsHandler(urllib.request.BaseHandler):
+        def https_open(self, req: urllib.request.Request):
+            headers = {k.lower(): v for k, v in req.header_items()}
+            seen.append((req.get_method(), req.full_url, headers, getattr(req, "timeout", None)))
+            behavior = mode_state["behavior"]
+            if behavior == "redirect":
+                hdrs = Message()
+                hdrs["Location"] = "https://evil.example/steal"
+                return _mock_resp(b"", hdrs, req.full_url, code=302, msg="Found")
+            if behavior == "http_400":
+                hdrs = Message()
+                hdrs["Content-Type"] = "application/json"
+                raise urllib.error.HTTPError(
+                    req.full_url, 400, "Bad Request", hdrs, io.BytesIO(b'{"code":-2013}')
+                )
+            if behavior == "http_429":
+                hdrs = Message()
+                hdrs["Retry-After"] = "5"
+                raise urllib.error.HTTPError(
+                    req.full_url, 429, "Too Many Requests", hdrs, io.BytesIO(b"{}")
+                )
+            if behavior == "url_error_secret":
+                raise urllib.error.URLError(
+                    f"boom {req.full_url} {CREDS.api_key} {CREDS.api_secret}"
+                )
+            if behavior == "timeout":
+                raise TimeoutError(f"timed out {CREDS.api_secret}")
+            if behavior == "ssl_error":
+                raise ssl.SSLError(f"cert failed {CREDS.api_key}")
+            hdrs = Message()
+            hdrs["Content-Type"] = "application/json"
+            payload = (
+                b'{"serverTime":1765000000000}'
+                if urlsplit(req.full_url).path == TIME
+                else b"[]"
+            )
+            return _mock_resp(payload, hdrs, req.full_url, code=200)
+
+    def _make_director():
+        d = urllib.request.OpenerDirector()
+        d.add_handler(_MockHttpsHandler())
+        d.add_handler(urllib.request.HTTPErrorProcessor())
+        d.add_handler(urllib.request.HTTPDefaultErrorHandler())
+        return d
+
+    # 1. Direct opener HMAC-SHA256 signing & unsigned /fapi/v1/time on both hosts
+    for allowed_host in (HOST, TESTNET_HOST):
+        seen.clear()
+        op = HttpsLiveOpener(
+            mode=LIVE,
+            live_opt_in=True,
+            host=allowed_host,
+            timeout_ms=2500,
+            trade_credentials=CREDS,
+            url_opener=_make_director(),
+        )
+        mode_state["behavior"] = "ok"
+        r_time = op(LiveRequest("GET", TIME, "", {}, host=allowed_host, timeout_ms=4000))
+        assert r_time.status == 200
+        assert seen[-1][0] == "GET"
+        assert seen[-1][1] == f"https://{allowed_host}:443{TIME}"
+        assert "x-mbx-apikey" not in seen[-1][2]
+        assert seen[-1][3] == pytest.approx(2.5)
+
+        raw_q = "recvWindow=5000&timestamp=1765000000000"
+        r_open = op(LiveRequest("GET", OPEN_ORDERS, raw_q, {}, host=allowed_host))
+        assert r_open.status == 200
+        exp_sig = hmac.new(
+            CREDS.api_secret.encode("ascii"), raw_q.encode("ascii"), hashlib.sha256
+        ).hexdigest()
+        assert sign_usdm_query(raw_q, CREDS.api_secret) == exp_sig
+        assert seen[-1][1] == f"https://{allowed_host}:443{OPEN_ORDERS}?{raw_q}&signature={exp_sig}"
+        assert seen[-1][2]["x-mbx-apikey"] == CREDS.api_key
+
+    # 2. HTTP 400, 429, 302 redirect refusal, and redacted IO/TLS/timeout errors
+    op = HttpsLiveOpener(
+        mode=LIVE,
+        live_opt_in=True,
+        host=HOST,
+        trade_credentials=CREDS,
+        url_opener=_make_director(),
+    )
+    mode_state["behavior"] = "http_400"
+    r400 = op(LiveRequest("GET", ORDER, "origClientOrderId=c1&symbol=SOLUSDT&timestamp=1", {}))
+    assert r400.status == 400 and json.loads(r400.body) == {"code": -2013}
+
+    mode_state["behavior"] = "http_429"
+    r429 = op(LiveRequest("GET", OPEN_ORDERS, "timestamp=1", {}))
+    assert r429.status == 429 and r429.headers.get("Retry-After") == "5"
+
+    mode_state["behavior"] = "redirect"
+    with pytest.raises(SourceBlocked, match="REDIRECTS_FORBIDDEN") as redir_err:
+        op(LiveRequest("GET", TIME, "", {}))
+    assert redir_err.value.__context__ is None
+
+    for fault in ("url_error_secret", "timeout", "ssl_error"):
+        mode_state["behavior"] = fault
+        with pytest.raises(SourceBlocked, match="VENUE_IO_UNKNOWN") as io_err:
+            op(LiveRequest("GET", OPEN_ORDERS, "timestamp=1", {}))
+        assert io_err.value.__context__ is None
+        leaked = repr(io_err.value) + str(io_err.value) + caplog.text
+        assert CREDS.api_key not in leaked
+        assert CREDS.api_secret not in leaked
+        assert "signature=" not in leaked
+
+    # 3. Forbidden route / host mismatch rejected before hitting opener
+    seen.clear()
+    with pytest.raises(SourceBlocked, match="TRADE_ROUTE_FORBIDDEN"):
+        op(LiveRequest("POST", "/fapi/v1/leverage", "leverage=10", {}))
+    with pytest.raises(SourceBlocked, match="TRADE_ORIGIN_FORBIDDEN"):
+        op(LiveRequest("GET", TIME, "", {}, host=TESTNET_HOST))
+    assert not seen
+
+    # 4. Full BinanceUsdmLiveAdapter integration over HttpsLiveOpener on testnet host
+    v_mem = Venue()
+    v_mem.host = TESTNET_HOST
+
+    class _VenueBridgeHandler(urllib.request.BaseHandler):
+        def https_open(self, req: urllib.request.Request):
+            parts = urlsplit(req.full_url)
+            hdrs_in = {k: v for k, v in req.header_items() if k.lower() == "x-mbx-apikey"}
+            live_req = LiveRequest(
+                req.get_method(),
+                parts.path,
+                parts.query,
+                {"X-MBX-APIKEY": hdrs_in["X-mbx-apikey"]} if "X-mbx-apikey" in hdrs_in else {},
+                host=parts.hostname or "",
+                port=parts.port or 0,
+            )
+            # Reuse Venue's wire verification logic on testnet host
+            v_mem.requests.append(live_req)
+            if live_req.path == TIME:
+                rep = response({"serverTime": v_mem.ms})
+            elif live_req.path in (OPEN_ORDERS, OPEN_ALGO_ORDERS):
+                rep = response([])
+            else:
+                pytest.fail(f"unexpected path {live_req.path}")
+            hdrs = Message()
+            for k, val in rep.headers.items():
+                hdrs[k] = val
+            return _mock_resp(rep.body, hdrs, req.full_url, code=rep.status)
+
+    bridge_director = urllib.request.OpenerDirector()
+    bridge_director.add_handler(_VenueBridgeHandler())
+    bridge_director.add_handler(urllib.request.HTTPErrorProcessor())
+    bridge_director.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    testnet_opener = HttpsLiveOpener(
+        mode=LIVE,
+        live_opt_in=True,
+        host=TESTNET_HOST,
+        url_opener=bridge_director,
+    )
+    testnet_adapter = TradeTransportAdapter(
+        mode=LIVE,
+        live_opt_in=True,
+        trade_credentials=CREDS,
+        risk_caps=CAPS,
+        opener=testnet_opener,
+        clock=v_mem,
+    )
+    assert testnet_adapter.live.open_orders() == ()
+    assert len(v_mem.requests) >= 3
+    assert all(r.host == TESTNET_HOST for r in v_mem.requests)
+
+
+def test_https_live_opener_real_loopback_tls_roundtrip(tmp_path):
+    """Exercise real urllib HTTPS + TLS 1.2+ handshake strictly over 127.0.0.1 loopback."""
+    cert_path = tmp_path / "loopback_fapi.pem"
+    key_path = tmp_path / "loopback_fapi.key"
+    proc = subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(key_path),
+            "-out",
+            str(cert_path),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=fapi.binance.com",
+            "-addext",
+            "subjectAltName=DNS:fapi.binance.com",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    received: list[tuple[str, str, str | None]] = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def _handle(self):
+            received.append((self.command, self.path, self.headers.get("X-MBX-APIKEY")))
+            parts = urlsplit(self.path)
+            if parts.path == TIME:
+                body = json.dumps({"serverTime": NOW}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif parts.path == OPEN_ORDERS:
+                body = b"[]"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif parts.path == ORDER:
+                body = b'{"code":-2013,"msg":"Order does not exist."}'
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif parts.path == INCOME:
+                self.send_response(302)
+                self.send_header("Location", "https://evil.example/redirected")
+                self.end_headers()
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        do_GET = _handle
+        do_POST = _handle
+        do_PUT = _handle
+        do_DELETE = _handle
+
+        def log_message(self, format, *args):
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    loopback_port = server.server_address[1]
+    srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    srv_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    srv_ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+    server.socket = srv_ctx.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        cli_ctx = ssl.create_default_context(cafile=str(cert_path))
+        cli_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        cli_ctx.verify_mode = ssl.CERT_REQUIRED
+        cli_ctx.check_hostname = True
+
+        class _LoopbackPinConn(http.client.HTTPSConnection):
+            def connect(self):
+                raw = socket.create_connection(("127.0.0.1", loopback_port), self.timeout)
+                self.sock = self._context.wrap_socket(raw, server_hostname=HOST)
+
+        class _LoopbackHttpsHandler(urllib.request.HTTPSHandler):
+            def https_open(self, req):
+                return self.do_open(_LoopbackPinConn, req, context=self._context)
+
+        director = urllib.request.OpenerDirector()
+        director.add_handler(urllib.request.ProxyHandler({}))
+        director.add_handler(_LoopbackHttpsHandler(context=cli_ctx))
+        director.add_handler(urllib.request.HTTPErrorProcessor())
+        director.add_handler(urllib.request.HTTPDefaultErrorHandler())
+
+        op = HttpsLiveOpener(
+            mode=LIVE,
+            live_opt_in=True,
+            host=HOST,
+            timeout_ms=5000,
+            trade_credentials=CREDS,
+            ssl_context=cli_ctx,
+            url_opener=director,
+        )
+
+        # 1. Unsigned /fapi/v1/time -> 200 over real loopback TLS
+        r_time = op(LiveRequest("GET", TIME, "", {}))
+        assert r_time.status == 200 and json.loads(r_time.body) == {"serverTime": NOW}
+
+        # 2. Signed /fapi/v1/openOrders -> 200 with verified HMAC-SHA256 on wire
+        raw_q = f"recvWindow=5000&timestamp={NOW}"
+        r_open = op(LiveRequest("GET", OPEN_ORDERS, raw_q, {}))
+        assert r_open.status == 200 and r_open.body == b"[]"
+        _, wire_path, wire_key = received[-1]
+        assert wire_key == CREDS.api_key
+        assert wire_path == f"{OPEN_ORDERS}?{raw_q}&signature={sign_usdm_query(raw_q, CREDS.api_secret)}"
+
+        # 3. Signed /fapi/v1/order -> 400 JSON Reply preserved cleanly
+        r_err = op(LiveRequest("GET", ORDER, f"origClientOrderId=c1&symbol=SOLUSDT&timestamp={NOW}", {}))
+        assert r_err.status == 400 and json.loads(r_err.body)["code"] == -2013
+
+        # 4. 302 redirect hard-blocked without following
+        with pytest.raises(SourceBlocked, match="REDIRECTS_FORBIDDEN"):
+            op(LiveRequest("GET", INCOME, f"limit=10&timestamp={NOW}", {}))
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)

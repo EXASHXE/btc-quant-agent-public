@@ -992,12 +992,15 @@ class ExecutionSafetyEngine:
             if use_explicit_authorized_stop
             else self.position_stop_px.get(symbol)
         )
-        if authorized_stop is not None and stop_px != authorized_stop:
+        if authorized_stop is not None and (
+            (pos > ZERO and stop_px < authorized_stop)
+            or (pos < ZERO and stop_px > authorized_stop)
+        ):
             return (
                 False,
                 RejectCode.INVALID_STOP,
                 (
-                    f"P0-02: Protective stop trigger {stop_px} does not match authorized stop "
+                    f"P0-02: Protective stop trigger {stop_px} loosens authorized stop "
                     f"{authorized_stop} for {symbol}"
                 ),
             )
@@ -1538,6 +1541,15 @@ class ExecutionSafetyEngine:
                             RejectCode.INVALID_STOP,
                             f"P0-02: Replacement stop symbol {signal.symbol} != replaced order "
                             f"symbol {old_prot.symbol}",
+                        )
+                    if old_prot.stop_px is not None and prot_stop_px is not None and (
+                        (pos > ZERO and prot_stop_px < old_prot.stop_px)
+                        or (pos < ZERO and prot_stop_px > old_prot.stop_px)
+                    ):
+                        return _reject(
+                            RejectCode.INVALID_STOP,
+                            f"P0-02: Replacement stop trigger {prot_stop_px} loosens replaced "
+                            f"stop {old_prot.stop_px} for {signal.symbol}",
                         )
                     other_valid_cov = self.confirmed_protection_qty(
                         signal.symbol, exclude_order_id=replaces_order_id

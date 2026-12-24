@@ -1934,6 +1934,8 @@ class LiveExecutionSupervisor:
                 )
             require(row is not None, "UNCONFIRMED_ORDER")
             self._matches(local, row)
+            if row.is_algo and row.ack.error_code in ("ALGO_TRIGGERING", "ALGO_TRIGGERED"):
+                raise SourceBlocked(row.ack.error_code)
             state = OrderState(map_trade_state_to_kernel(row.ack.status).value)
             require(
                 row.updated_ms <= self.adapter.now_ms() + TIMING_MODEL.edge_skew_ms,
@@ -2227,7 +2229,7 @@ class LiveExecutionSupervisor:
         self.worker._persist_snapshot()
         return ack
 
-    def _protect(self, symbol, replaces=None):
+    def _protect(self, symbol, replaces=None, *, stop_px: Decimal | None = None):
         engine = self.engine
         pos = engine.positions[symbol]
         parents = [
@@ -2237,6 +2239,12 @@ class LiveExecutionSupervisor:
         ]
         require(parents and symbol in engine.position_stop_px, "UNKNOWN_PROTECTION_BOUND")
         parent = parents[-1]
+        if stop_px is not None:
+            target_stop = number(stop_px, positive=True)
+        elif replaces is not None and engine.orders[replaces].stop_px is not None:
+            target_stop = engine.orders[replaces].stop_px
+        else:
+            target_stop = engine.position_stop_px[symbol]
         seq = 1 + max(
             (o.child_seq for o in engine.orders.values() if o.symbol == symbol), default=0
         )
@@ -2249,7 +2257,7 @@ class LiveExecutionSupervisor:
             decision_reference_px=engine.last_marks[symbol],
             requested_risk_usdt=ZERO,
             target_qty=abs(pos),
-            stop_px=engine.position_stop_px[symbol],
+            stop_px=target_stop,
             exit_policy_id="PROTECTIVE_SL",
             sizing_policy_hash="stage_b",
             intent_kind=IntentKind.PROTECTIVE_STOP,
@@ -2380,7 +2388,7 @@ class LiveExecutionSupervisor:
                 self._recover()
             return ack
 
-    def replace_stop(self, cid):
+    def replace_stop(self, cid, new_stop_px: Decimal | None = None):
         with self.worker._lock:
             self.worker._assert_not_quarantined()
             old = self.engine.orders[cid]
@@ -2390,24 +2398,58 @@ class LiveExecutionSupervisor:
                 and self._recover().zero_diff,
                 "NO_ACTIVE_STOP",
             )
-            ack = self._protect(old.symbol, cid)
+            pos = self.engine.positions.get(old.symbol, ZERO)
+            require(pos != ZERO, "NO_ACTIVE_STOP")
+            if new_stop_px is not None:
+                target_stop = number(new_stop_px, positive=True)
+                bound = old.stop_px
+                require(
+                    bound is not None
+                    and (target_stop >= bound if pos > ZERO else target_stop <= bound),
+                    "UNVERIFIED_REPLACEMENT",
+                )
+            else:
+                target_stop = old.stop_px
+            ack = self._protect(old.symbol, cid, stop_px=target_stop)
             if not ack.ambiguous:
                 self._recover()
             return ack
 
-    def kill_switch(self):
+    def kill_switch(self) -> dict[str, Any]:
         with self.worker._lock:
             self.worker._assert_not_quarantined()
             self.engine._trigger_halt(
                 reason="MANUAL_KILL_SWITCH", now_ns=self.worker._now_ns(), detail="OWNER_ARMED"
             )
             self.worker._persist_snapshot()
-            for cid, order in self.engine.orders.items():
+            attempted: list[str] = []
+            canceled: list[str] = []
+            failed: dict[str, str] = {}
+            for cid, order in list(self.engine.orders.items()):
                 if order.intent_kind == IntentKind.ENTRY and order.state in (
                     OrderState.ACKNOWLEDGED,
                     OrderState.PARTIAL,
                 ):
-                    self._cancel(cid)
+                    attempted.append(cid)
+                    try:
+                        ack = self._cancel(cid)
+                    except SourceBlocked as exc:
+                        failed[cid] = exc.code
+                    except Exception as exc:
+                        if self.worker.persistence_uncertain:
+                            raise
+                        failed[cid] = type(exc).__name__
+                    else:
+                        if ack.status == TradeOrderState.CANCELED:
+                            canceled.append(cid)
+                        else:
+                            failed[cid] = ack.error_code or ack.status.value
+            return {
+                "halted": True,
+                "attempted": tuple(attempted),
+                "canceled": tuple(canceled),
+                "failed": failed,
+            }
 
     def disarm(self, *, owner_confirmed=False):
         with self.worker._lock:
