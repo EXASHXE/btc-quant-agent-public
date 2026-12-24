@@ -15,7 +15,12 @@ from ...step4.lanes.common import (
     simulate_v2_replay,
 )
 from ..data.market import inputs, reference_panel
-from ..sdk.market_rules import build_approximate_market_rules, build_scenario_margin_schedules
+from ..sdk.market_rules import (
+    VENUE_RULES_V1_PRECISION_STATUS,
+    build_approximate_market_rules,
+    build_scenario_margin_schedules,
+    load_venue_rules_v1_schedule,
+)
 from ..sdk.reference import reference
 
 TABLES = (
@@ -33,17 +38,35 @@ TABLES = (
 )
 
 
-def prepare(symbols, window, cache=None):
+def _has_venue_rules_v1_snapshot(rule_schedule) -> bool:
+    by_sym = getattr(rule_schedule, "_by_symbol", None)
+    if not isinstance(by_sym, dict):
+        return False
+    return any(
+        getattr(rule, "precision_status", None) == VENUE_RULES_V1_PRECISION_STATUS
+        for rules in by_sym.values()
+        for rule in rules
+    )
+
+
+def prepare(symbols, window, cache=None, *, venue_rules_path: Path | None = None):
     raw = inputs(symbols, window, cache)
     perp = raw["raw_5m_perp_by_symbol"]
     tape = prepare_market_tape(
         raw_5m_perp_by_symbol=perp, raw_5m_mark_by_symbol=raw["raw_5m_mark_by_symbol"]
     )
+    if venue_rules_path is not None:
+        rule_schedule, margin_schedules = load_venue_rules_v1_schedule(
+            venue_rules_path, tuple(perp)
+        )
+    else:
+        rule_schedule = build_approximate_market_rules(perp)
+        margin_schedules = build_scenario_margin_schedules(perp)
     return dict(
         raw,
         prepared_tape=tape,
-        rule_schedule=build_approximate_market_rules(perp),
-        margin_schedules=build_scenario_margin_schedules(perp),
+        rule_schedule=rule_schedule,
+        margin_schedules=margin_schedules,
         authorized_start_ms=window[0],
         authorized_end_ms=window[1],
     )
@@ -153,8 +176,22 @@ def replay(
                     account_mode="ECONOMIC" if a == "E" else "EXECUTION",
                 )
                 results[a] = simulate_v2_replay(config, **kw)
-    for a, res in results.items():
+    is_venue_snapshot = _has_venue_rules_v1_snapshot(prepared.get("rule_schedule"))
+    for a, res in list(results.items()):
         res.summary["max_peak_dd_pct"] = sink.stats[a]["max_peak_dd_pct"]
+        if is_venue_snapshot:
+            res.summary["precision_status"] = VENUE_RULES_V1_PRECISION_STATUS
+            if a != "E":
+                exec_status = (
+                    VENUE_RULES_V1_PRECISION_STATUS
+                    if res.execution_verification_status == "EXACT_HISTORICAL"
+                    else res.execution_verification_status
+                )
+                results[a] = replace(
+                    res,
+                    execution_verification_status=exec_status,
+                    certification_valid=False,
+                )
     if output:
         for a, res in results.items():
             for k in TABLES:
