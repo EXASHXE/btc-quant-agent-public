@@ -198,7 +198,7 @@ def test_market_key_rotation_and_extended_grouping():
     assert mk_b1_old[3] is True and mk_b1_old[4] is True and mk_b1_old[7] is False
 
 
-def test_reference_panel_extended_opt_in_and_no_future_cols(tmp_path: Path):
+def test_reference_panel_extended_opt_in_and_no_future_cols(tmp_path: Path, monkeypatch):
     syms = tuple(sorted(DEV_24_SYMBOLS))
     df = _synthetic_1h_panel(syms, n_hours=48, include_poison_future=True)
     p_name = f"shared_panel_1h_{market.PANEL_KEY}.parquet"
@@ -206,14 +206,16 @@ def test_reference_panel_extended_opt_in_and_no_future_cols(tmp_path: Path):
     pq.write_table(pa.Table.from_pandas(df, preserve_index=False), p_path)
     p_sha = market.file_hash(p_path)
     meta = {
+        "manifest_sha256": market.PANEL_V1_MANIFEST,
         "payload": {
             "start_ms": int(market.DEV[0]),
             "end_ms": int(market.DEV[1]),
             "symbols": list(DEV_24_SYMBOLS),
             "cache_key": market.PANEL_KEY,
-        }
+        },
     }
     (tmp_path / f"shared_panel_meta_{market.PANEL_KEY}.json").write_text(json.dumps(meta))
+    monkeypatch.setattr(market, "get_manifest_digest", lambda: market.PANEL_V1_MANIFEST)
     # Temporarily point PANEL_SHA at the synthetic fixture
     orig_sha = market.PANEL_SHA
     try:

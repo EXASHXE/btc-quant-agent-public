@@ -31,17 +31,25 @@ PANEL_V2_MANIFEST = "3934179918db7921b4bfcf5b1e6087756978e9187bb420f95701f6e1664
 
 def active_panel_sha() -> str:
     """Return the admitted reference panel SHA-256 bound to the active DEV manifest."""
-    if get_manifest_digest() == PANEL_V2_MANIFEST:
+    active_manifest = get_manifest_digest()
+    if active_manifest == PANEL_V2_MANIFEST:
         return PANEL_V2_SHA
-    return PANEL_SHA
+    if active_manifest == PANEL_V1_MANIFEST:
+        return PANEL_SHA
+    return f"unadmitted:{active_manifest}"
 
 
-def _resolve_admitted_panel(root: Path) -> tuple[str, str, Path]:
+def _resolve_admitted_panel(root: Path) -> tuple[str, str, str, Path]:
     candidates = [
-        (PANEL_KEY, PANEL_SHA, root / f"shared_panel_meta_{PANEL_KEY}.json"),
-        (PANEL_V2_KEY, PANEL_V2_SHA, root / f"shared_panel_meta_{PANEL_V2_KEY}.json"),
+        (PANEL_KEY, PANEL_SHA, PANEL_V1_MANIFEST, root / f"shared_panel_meta_{PANEL_KEY}.json"),
+        (
+            PANEL_V2_KEY,
+            PANEL_V2_SHA,
+            PANEL_V2_MANIFEST,
+            root / f"shared_panel_meta_{PANEL_V2_KEY}.json",
+        ),
     ]
-    found = [(k, sha, idx) for k, sha, idx in candidates if idx.exists() or idx.is_symlink()]
+    found = [(k, sha, mf, idx) for k, sha, mf, idx in candidates if idx.exists() or idx.is_symlink()]
     if len(found) != 1:
         raise ValueError(f"expected exactly 1 admitted reference panel metadata in {root}, found {len(found)}")
     return found[0]
@@ -111,17 +119,21 @@ FORBIDDEN_CAUSAL_COLS = frozenset(
 
 def reference_panel(root, symbols, window, rotation=False, *, extended=False, swarm=False):
     root = admit(symbols, window, root)
-    panel_key, panel_sha, index = _resolve_admitted_panel(root)
+    panel_key, panel_sha, expected_manifest, index = _resolve_admitted_panel(root)
     if index.is_symlink():
         raise ValueError("metadata link")
     envelope = json.loads(index.read_text())
     panel_manifest = envelope.get("manifest_sha256")
-    if panel_manifest is not None:
-        active_manifest = get_manifest_digest()
-        if panel_manifest != active_manifest:
-            raise ValueError(
-                f"signal/execution manifest mismatch: panel={panel_manifest[:16]} active={active_manifest[:16]}"
-            )
+    if not isinstance(panel_manifest, str) or panel_manifest != expected_manifest:
+        raise ValueError(
+            "reference panel manifest binding missing or invalid: "
+            f"panel={panel_manifest!r} expected={expected_manifest[:16]}"
+        )
+    active_manifest = get_manifest_digest()
+    if active_manifest != expected_manifest:
+        raise ValueError(
+            f"signal/execution manifest mismatch: panel={panel_manifest[:16]} active={active_manifest[:16]}"
+        )
     meta = envelope["payload"]
     path = payload(
         root,

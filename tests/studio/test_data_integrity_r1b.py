@@ -90,6 +90,59 @@ def test_signal_execution_manifest_binding_fail_closed(tmp_path: Path, monkeypat
         assert not (market.FORBIDDEN_CAUSAL_COLS & set(df.columns))
 
 
+def test_reference_panel_missing_or_wrong_manifest_fails_closed(tmp_path: Path, monkeypatch):
+    # Missing manifest_sha256 on v2 panel MUST fail closed (P2-01)
+    v2_dir = tmp_path / "v2_missing"
+    v2_dir.mkdir()
+    p_sha_v2 = _write_fixture_panel(v2_dir, market.PANEL_V2_KEY, market.PANEL_V2_MANIFEST)
+    meta_v2 = v2_dir / f"shared_panel_meta_{market.PANEL_V2_KEY}.json"
+    env_v2 = json.loads(meta_v2.read_text())
+    env_v2.pop("manifest_sha256")
+    meta_v2.write_text(json.dumps(env_v2))
+    monkeypatch.setattr(market, "PANEL_V2_SHA", p_sha_v2)
+    monkeypatch.setattr(market, "get_manifest_digest", lambda: market.PANEL_V2_MANIFEST)
+    with pytest.raises(ValueError, match="reference panel manifest binding missing or invalid"):
+        market.reference_panel(v2_dir, ["BTCUSDT"], (T0, T0 + 4 * H))
+
+    # Wrong manifest_sha256 inside v2 meta MUST fail closed (P2-01)
+    env_v2["manifest_sha256"] = market.PANEL_V1_MANIFEST
+    meta_v2.write_text(json.dumps(env_v2))
+    with pytest.raises(ValueError, match="reference panel manifest binding missing or invalid"):
+        market.reference_panel(v2_dir, ["BTCUSDT"], (T0, T0 + 4 * H))
+
+    # Missing manifest_sha256 on v1 panel MUST also fail closed (P2-01)
+    v1_dir = tmp_path / "v1_missing"
+    v1_dir.mkdir()
+    p_sha_v1 = _write_fixture_panel(v1_dir, market.PANEL_KEY, market.PANEL_V1_MANIFEST)
+    meta_v1 = v1_dir / f"shared_panel_meta_{market.PANEL_KEY}.json"
+    env_v1 = json.loads(meta_v1.read_text())
+    env_v1.pop("manifest_sha256")
+    meta_v1.write_text(json.dumps(env_v1))
+    monkeypatch.setattr(market, "PANEL_SHA", p_sha_v1)
+    monkeypatch.setattr(market, "get_manifest_digest", lambda: market.PANEL_V1_MANIFEST)
+    with pytest.raises(ValueError, match="reference panel manifest binding missing or invalid"):
+        market.reference_panel(v1_dir, ["BTCUSDT"], (T0, T0 + 4 * H))
+
+
+def test_active_panel_sha_unadmitted_manifest_never_falls_back_to_v1(tmp_path: Path, monkeypatch):
+    # P2-02: intermediate / custom manifest must not masquerade as PANEL_SHA (v1)
+    r1_manifest = "fc70047f34bbc4aa0a64450cac7ff84dcc8ea996a9d2cd06133aedf8b14fcd67"
+    monkeypatch.setattr(market, "get_manifest_digest", lambda: market.PANEL_V1_MANIFEST)
+    assert market.active_panel_sha() == market.PANEL_SHA
+    monkeypatch.setattr(market, "get_manifest_digest", lambda: market.PANEL_V2_MANIFEST)
+    assert market.active_panel_sha() == market.PANEL_V2_SHA
+    monkeypatch.setattr(market, "get_manifest_digest", lambda: r1_manifest)
+    got = market.active_panel_sha()
+    assert got == f"unadmitted:{r1_manifest}"
+    assert got not in (market.PANEL_SHA, market.PANEL_V2_SHA)
+
+    # Loading either v1 or v2 panel under an unadmitted manifest MUST fail closed
+    p_sha = _write_fixture_panel(tmp_path, market.PANEL_V2_KEY, market.PANEL_V2_MANIFEST)
+    monkeypatch.setattr(market, "PANEL_V2_SHA", p_sha)
+    with pytest.raises(ValueError, match="signal/execution manifest mismatch"):
+        market.reference_panel(tmp_path, ["BTCUSDT"], (T0, T0 + 4 * H))
+
+
 def test_sdk_strategies_never_read_execution_future_columns():
     sdk_dir = Path(market.__file__).resolve().parents[1] / "sdk"
     forbidden = ("next_5m_open", "next_5m_vol", "next_5m_avail_ms", "v2_fill_valid", "v2_fill_slot_ms")

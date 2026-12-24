@@ -14,7 +14,7 @@ from quant_research.studio.compute import store
 from quant_research.studio.compute.r7_ledger import append_r7_record, validate_r7_record
 from quant_research.studio.data import MAJORS_3, exogenous
 from quant_research.studio.data.exogenous import HOUR_MS
-from quant_research.studio.data.market import reference_panel
+from quant_research.studio.data.market import PANEL_KEY, reference_panel
 from quant_research.studio.engine.evaluate import evaluate
 from quant_research.studio.sdk import swarm_r1 as sw
 
@@ -283,9 +283,12 @@ def test_sealed_daily_and_hourly_parity():
     reason="requires frozen DEV panel and S2",
 )
 def test_frozen_finalist_matrix_parity():
-    # Full float64 targets, including warmup, from 3193db9 on the sealed 24-symbol panel.
+    # Full float64 targets, including warmup, from 3193db9 on the sealed v1 24-symbol panel.
+    ref_root = Path(os.environ["REF"])
+    if not (ref_root / f"shared_panel_meta_{PANEL_KEY}.json").exists():
+        pytest.skip("3193db9 v1 finalist SHA-256 parity requires studio_ref_panel_v1")
     panel = reference_panel(
-        Path(os.environ["REF"]),
+        ref_root,
         DEV_24_SYMBOLS,
         (1640995200000, exogenous.ACTIVE_DEV_END_MS),
         True,
