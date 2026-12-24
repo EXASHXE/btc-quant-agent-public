@@ -53,8 +53,9 @@ def historical(name, root, symbols, window, capital, params=None):
     from ..sdk.batch1_abc import BATCH1_ABC_CATALOG, BATCH1_ABC_ROTATION
     from ..sdk.swarm_r1 import SWARM_R1_CATALOG, SWARM_R1_NEEDS_24_CONTEXT
     from ..sdk.swarm_r2 import SWARM_R2_CATALOG, SWARM_R2_NEEDS_24_CONTEXT
+    from ..sdk.swarm_r2b import SWARM_R2B_CATALOG, SWARM_R2B_NEEDS_24_CONTEXT
 
-    is_swarm = name in SWARM_R1_CATALOG or name in SWARM_R2_CATALOG
+    is_swarm = name in SWARM_R1_CATALOG or name in SWARM_R2_CATALOG or name in SWARM_R2B_CATALOG
     panel = reference_panel(
         root,
         symbols,
@@ -62,7 +63,8 @@ def historical(name, root, symbols, window, capital, params=None):
         name.endswith("B1")
         or name in BATCH1_ABC_ROTATION
         or name in SWARM_R1_NEEDS_24_CONTEXT
-        or name in SWARM_R2_NEEDS_24_CONTEXT,
+        or name in SWARM_R2_NEEDS_24_CONTEXT
+        or name in SWARM_R2B_NEEDS_24_CONTEXT,
         extended=name in BATCH1_ABC_CATALOG or is_swarm,
         swarm=is_swarm,
     )
