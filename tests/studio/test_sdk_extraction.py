@@ -262,29 +262,50 @@ def test_registry_builtins_and_fail_closed_duplicates() -> None:
 
 def test_market_key_exact_regression_all_strategies() -> None:
     window = [1_700_000_000_000, 1_700_086_400_000]
+    builtins = (
+        *ref_mod.PACK2_CATALOG,
+        *batch1_abc.BATCH1_ABC_CATALOG,
+        *swarm_r1.SWARM_R1_CATALOG,
+        *swarm_r2.SWARM_R2_CATALOG,
+        *swarm_r2b.SWARM_R2B_CATALOG,
+    )
     for name in (*ref_mod.CATALOG, "template", "CUSTOM_B1"):
         for stage in (STAGES[0], STAGES[2]):
             spec = {"strategy": name, "window": window, "stage": stage, "symbols": list(MAJORS_3)}
-            is_swarm = (
-                name in swarm_r1.SWARM_R1_CATALOG
-                or name in swarm_r2.SWARM_R2_CATALOG
-                or name in swarm_r2b.SWARM_R2B_CATALOG
-            )
-            expected = (
-                tuple(spec.get("symbols", MAJORS_3)),
-                tuple(spec["window"]),
-                spec.get("clock", "1h"),
-                name in ref_mod.CATALOG,
-                name.endswith("B1")
-                or name in batch1_abc.BATCH1_ABC_ROTATION
-                or name in swarm_r1.SWARM_R1_NEEDS_24_CONTEXT
-                or name in swarm_r2.SWARM_R2_NEEDS_24_CONTEXT
-                or name in swarm_r2b.SWARM_R2B_NEEDS_24_CONTEXT,
-                spec["stage"] in STAGES[2:],
-                tuple(spec.get("feeds", ())),
-                name in batch1_abc.BATCH1_ABC_CATALOG or is_swarm,
-                is_swarm,
-            )
+            if name in builtins or name in ("template", "CUSTOM_B1"):
+                is_swarm = (
+                    name in swarm_r1.SWARM_R1_CATALOG
+                    or name in swarm_r2.SWARM_R2_CATALOG
+                    or name in swarm_r2b.SWARM_R2B_CATALOG
+                )
+                expected = (
+                    tuple(spec.get("symbols", MAJORS_3)),
+                    tuple(spec["window"]),
+                    spec.get("clock", "1h"),
+                    name in ref_mod.CATALOG,
+                    name.endswith("B1")
+                    or name in batch1_abc.BATCH1_ABC_ROTATION
+                    or name in swarm_r1.SWARM_R1_NEEDS_24_CONTEXT
+                    or name in swarm_r2.SWARM_R2_NEEDS_24_CONTEXT
+                    or name in swarm_r2b.SWARM_R2B_NEEDS_24_CONTEXT,
+                    spec["stage"] in STAGES[2:],
+                    tuple(spec.get("feeds", ())),
+                    name in batch1_abc.BATCH1_ABC_CATALOG or is_swarm,
+                    is_swarm,
+                )
+            else:
+                reg = ref_mod.REGISTRY.get(name)
+                expected = (
+                    tuple(spec.get("symbols", MAJORS_3)),
+                    tuple(spec["window"]),
+                    spec.get("clock", "1h"),
+                    True,
+                    name.endswith("B1") or reg.needs_24_context,
+                    spec["stage"] in STAGES[2:],
+                    tuple(spec.get("feeds", ())),
+                    reg.extended_panel,
+                    reg.swarm_panel,
+                )
             assert market_key(spec) == expected
 
 
