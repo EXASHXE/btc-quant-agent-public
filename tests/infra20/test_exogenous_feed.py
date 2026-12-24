@@ -146,12 +146,15 @@ def test_nyse_calendar_rule_7_2_early_closes_and_dst() -> None:
     assert nyse_close_available_ms(date(2026, 10, 30), 30) == _utc_ms(2026, 10, 30, 20, 30)
     assert nyse_close_available_ms(date(2026, 11, 2), 30) == _utc_ms(2026, 11, 2, 21, 30)
 
-    # Weekend / holiday return None
+    # Weekend / holiday / special closure (2025-01-09 National Day of Mourning) return None
+    assert date(2025, 1, 9) in nyse_holidays(2025)
+    assert is_nyse_trading_day(date(2025, 1, 9)) is False
+    assert nyse_session_bounds_ms(date(2025, 1, 9)) is None
     assert nyse_session_bounds_ms(date(2026, 12, 25)) is None
     assert nyse_close_available_ms(date(2026, 12, 25), 30) is None
 
 
-def test_macro_event_flags_causal_zero_floats() -> None:
+def test_macro_event_flags_causal_zero_floats(tmp_path: Path) -> None:
     events = [
         {"event_type": "FOMC", "scheduled_ms": _utc_ms(2026, 12, 23, 19, 0)},
         {"event_type": "CPI", "scheduled_ms": _utc_ms(2026, 12, 22, 13, 30)},
@@ -166,6 +169,30 @@ def test_macro_event_flags_causal_zero_floats() -> None:
     assert flags["next_event_type"] == "FOMC"
     assert flags["hours_to_next_event"] == "7"
     assert flags["active_event_types"] == ["CPI", "FOMC"]
+
+    # Exact release boundary (delta_ms == 0) aligns with studio macro_event_features: post window.
+    at_release = compute_macro_event_flags(_utc_ms(2026, 12, 23, 19, 0), events)
+    assert at_release["fomc_within_24h"] is False
+    assert at_release["fomc_post_24h"] is True
+    assert at_release["next_event_type"] == "NFP"
+
+    # Optional available_ms strictly hides unreleased calendar entries until available_ms <= as_of_ms.
+    macro_file = tmp_path / "macro_calendar.json"
+    fomc_ms = _utc_ms(2026, 12, 23, 19, 0)
+    avail_ms = _utc_ms(2026, 12, 23, 15, 0)
+    macro_file.write_text(
+        json.dumps([{"event_type": "FOMC", "scheduled_ms": fomc_ms, "available_ms": avail_ms}]),
+        encoding="utf-8",
+    )
+    loaded = exogenous_feed.load_macro_calendar(macro_file)
+    assert loaded[0]["available_ms"] == avail_ms
+    before_avail = compute_macro_event_flags(avail_ms - 1, loaded)
+    assert before_avail["fomc_within_24h"] is False
+    assert before_avail["macro_event_day"] is False
+    assert before_avail["next_event_type"] is None
+    at_avail = compute_macro_event_flags(avail_ms, loaded)
+    assert at_avail["fomc_within_24h"] is True
+    assert at_avail["next_event_type"] == "FOMC"
 
 
 def test_collector_full_parity_fault_isolation_and_cross_asset_frame(tmp_path: Path) -> None:
@@ -317,3 +344,59 @@ def test_exogenous_feed_cli_once(tmp_path: Path, capsys) -> None:
     assert summary["freshness_status"] == "DEGRADED"
     assert "spy" in summary["unavailable_series"]
     assert summary["source_status"]["stablecoin_supply"]["ok"] is True
+
+
+def test_p2_parity_farside_url_special_closure_and_macro_boundaries(tmp_path: Path) -> None:
+    # P2-1: Farside URL matches sealed exogenous_s2_v1 manifest (avoids 301/302 with follow_redirects=False)
+    assert exogenous_feed.FARSIDE_BTC_ETF_URL == "https://farside.co.uk/bitcoin-etf-flow-all-data/"
+    assert exogenous_feed._parse_farside_date("21 Dec 2026") == date(2026, 12, 21)
+
+    # P2-2a: Special one-off NYSE closure 2025-01-09 matches studio/data/exogenous.py
+    assert date(2025, 1, 9) in nyse_holidays(2025)
+    assert is_nyse_trading_day(date(2025, 1, 9)) is False
+    assert nyse_close_available_ms(date(2025, 1, 9), 30) is None
+
+    # P2-2b: Macro delta_ms == 0 maps to post (not pre/next_event), and available_ms > as_of_ms is hidden
+    t_rel = _utc_ms(2026, 12, 23, 19, 0)
+    t_next = _utc_ms(2026, 12, 24, 13, 30)
+    events = [
+        {"event_type": "FOMC", "scheduled_ms": t_rel, "available_ms": t_rel - 3_600_000},
+        {"event_type": "CPI", "scheduled_ms": t_next, "available_ms": t_rel - 3_600_000},
+        # Future-known NFP on the same day MUST stay invisible until available_ms <= as_of_ms
+        {
+            "event_type": "NFP",
+            "scheduled_ms": _utc_ms(2026, 12, 23, 20, 0),
+            "available_ms": _utc_ms(2026, 12, 23, 19, 30),
+        },
+    ]
+    flags_at_release = compute_macro_event_flags(t_rel, events)
+    _assert_no_floats(flags_at_release)
+    assert flags_at_release["fomc_within_24h"] is False
+    assert flags_at_release["fomc_post_24h"] is True
+    assert flags_at_release["cpi_within_24h"] is True
+    assert flags_at_release["nfp_within_24h"] is False
+    assert flags_at_release["next_event_type"] == "CPI"
+    assert flags_at_release["next_event_ms"] == t_next
+
+    # Once available_ms is reached, NFP becomes visible
+    flags_after_avail = compute_macro_event_flags(_utc_ms(2026, 12, 23, 19, 30), events)
+    assert flags_after_avail["nfp_within_24h"] is True
+    assert flags_after_avail["next_event_type"] == "NFP"
+
+    # load_macro_calendar preserves valid available_ms and rejects invalid available_ms
+    cal_path = tmp_path / "macro_cal.json"
+    cal_path.write_text(json.dumps(events), encoding="utf-8")
+    loaded = exogenous_feed.load_macro_calendar(cal_path)
+    assert all("available_ms" in row for row in loaded)
+    assert any(row["event_type"] == "FOMC" and row["available_ms"] == t_rel - 3_600_000 for row in loaded)
+
+    bad_cal_path = tmp_path / "macro_cal_bad.json"
+    bad_cal_path.write_text(
+        json.dumps([{"event_type": "FOMC", "scheduled_ms": t_rel, "available_ms": -1}]),
+        encoding="utf-8",
+    )
+    try:
+        exogenous_feed.load_macro_calendar(bad_cal_path)
+        raise AssertionError("Expected ValueError for negative available_ms")
+    except ValueError:
+        pass

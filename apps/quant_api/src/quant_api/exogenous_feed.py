@@ -63,7 +63,7 @@ ALL_SERIES_KEYS: tuple[str, ...] = (*YAHOO_SERIES.keys(), DEFILLAMA_SERIES_KEY, 
 
 YAHOO_CHART_BASE_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
 DEFILLAMA_STABLECOIN_URL = "https://stablecoins.llama.fi/stablecoincharts/all"
-FARSIDE_BTC_ETF_URL = "https://farside.co.uk/btc/"
+FARSIDE_BTC_ETF_URL = "https://farside.co.uk/bitcoin-etf-flow-all-data/"
 
 DEFAULT_MAX_STALENESS_HOURS_MAP: dict[str, int] = {
     **{key: 96 for key in YAHOO_SERIES},
@@ -292,7 +292,7 @@ def _parse_farside_date(text: str) -> date | None:
     cleaned = text.strip()
     for fmt in _DATE_PATTERNS:
         try:
-            return datetime.strptime(cleaned, fmt).date()
+            return datetime.strptime(cleaned, fmt).replace(tzinfo=UTC).date()
         except ValueError:
             continue
     return None
@@ -382,6 +382,11 @@ def load_macro_calendar(path: Path) -> list[dict[str, Any]]:
             "event_type": etype.upper(),
             "scheduled_ms": sched,
         }
+        if "available_ms" in entry and entry["available_ms"] is not None:
+            avail = entry["available_ms"]
+            if type(avail) is not int or avail < 0:
+                raise ValueError(f"Invalid available_ms for macro event {etype!r}: {avail!r}")
+            clean_entry["available_ms"] = avail
         if isinstance(entry.get("event_id"), str) and entry["event_id"].strip():
             clean_entry["event_id"] = entry["event_id"].strip()
         if isinstance(entry.get("title"), str) and entry["title"].strip():

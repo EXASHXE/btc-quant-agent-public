@@ -17,6 +17,9 @@ MS_PER_MINUTE = 60_000
 MS_PER_HOUR = 3_600_000
 KNOWN_MACRO_EVENT_TYPES: frozenset[str] = frozenset({"FOMC", "CPI", "NFP"})
 
+# Special one-off NYSE full-day closures (aligned with studio/data/exogenous.py).
+_NYSE_SPECIAL_CLOSURES: frozenset[date] = frozenset({date(2025, 1, 9)})
+
 
 def _validate_year(year: int) -> int:
     if type(year) is not int or year < 1990 or year > 2100:
@@ -116,6 +119,7 @@ def nyse_holidays(year: int) -> frozenset[date]:
     # 10. Christmas Day (December 25)
     holidays.add(_observed_standard_holiday(date(yr, 12, 25)))
 
+    holidays.update(d for d in _NYSE_SPECIAL_CLOSURES if d.year == yr)
     return frozenset(d for d in holidays if d.year == yr)
 
 
@@ -228,17 +232,24 @@ def compute_macro_event_flags(
         scheduled_ms = item.get("scheduled_ms")
         if type(scheduled_ms) is not int or scheduled_ms < 0:
             raise ValueError(f"Macro event {etype} scheduled_ms must be non-negative int")
+        avail_ms = item.get("available_ms")
+        if avail_ms is not None:
+            if type(avail_ms) is not int or avail_ms < 0:
+                raise ValueError(f"Macro event {etype} available_ms must be non-negative int")
+            if avail_ms > as_of_ms:
+                continue
 
         event_date = datetime.fromtimestamp(scheduled_ms // 1000, tz=UTC).date()
         if event_date == as_of_utc_date:
             macro_event_day = True
 
         delta_ms = scheduled_ms - as_of_ms
-        if 0 <= delta_ms <= ahead_ms:
+        # Align exact release boundary (delta_ms == 0) with studio macro_event_features: post window.
+        if 0 < delta_ms <= ahead_ms:
             pre_flags[etype] = True
-        if -back_ms <= delta_ms < 0:
+        if -back_ms <= delta_ms <= 0:
             post_flags[etype] = True
-        if delta_ms >= 0 and (next_event_ms is None or scheduled_ms < next_event_ms):
+        if delta_ms > 0 and (next_event_ms is None or scheduled_ms < next_event_ms):
             next_event_ms = scheduled_ms
             next_event_type = etype
 

@@ -496,3 +496,88 @@ def test_venue_rules_sync_cli_offline_and_mocked_public_fetch(
     assert pub_report["diff_against_baseline"]["has_diff"] is False
     loaded_pub = load_venue_rules_snapshot(out_public)
     assert loaded_pub.snapshot_sha256 == pub_report["snapshot_sha256"]
+
+
+def test_venue_rules_sync_parses_json_numeric_floats_as_decimals(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Real Binance JSON payloads expose numeric literals (e.g. maintMarginRatio: 0.004)."""
+    ex_raw = """{
+      "serverTime": 1766000000000,
+      "symbols": [
+        {
+          "symbol": "BTCUSDT",
+          "filters": [
+            {"filterType": "PRICE_FILTER", "tickSize": 0.1},
+            {"filterType": "LOT_SIZE", "minQty": 0.001, "maxQty": 1000, "stepSize": 0.001},
+            {"filterType": "MARKET_LOT_SIZE", "minQty": 0.001, "maxQty": 1000, "stepSize": 0.001},
+            {"filterType": "MIN_NOTIONAL", "notional": 100.0}
+          ]
+        }
+      ]
+    }"""
+    br_raw = """[
+      {
+        "symbol": "BTCUSDT",
+        "brackets": [
+          {
+            "bracket": 1,
+            "initialLeverage": 125,
+            "notionalCap": 50000.0,
+            "notionalFloor": 0,
+            "maintMarginRatio": 0.004,
+            "cum": 0.0
+          },
+          {
+            "bracket": 2,
+            "initialLeverage": 100,
+            "notionalCap": 250000.0,
+            "notionalFloor": 50000.0,
+            "maintMarginRatio": 0.005,
+            "cum": 50.5
+          }
+        ]
+      }
+    ]"""
+    ex_path = tmp_path / "exchange_info_float.json"
+    br_path = tmp_path / "leverage_bracket_float.json"
+    out_offline = tmp_path / "out_float_offline.json"
+    ex_path.write_text(ex_raw, encoding="utf-8")
+    br_path.write_text(br_raw, encoding="utf-8")
+
+    rc = venue_rules_sync.main(
+        [
+            "--exchange-info-fixture",
+            str(ex_path),
+            "--leverage-bracket-fixture",
+            str(br_path),
+            "--symbols",
+            "BTCUSDT",
+            "--output",
+            str(out_offline),
+        ]
+    )
+    assert rc == 0
+    capsys.readouterr()
+    loaded = load_venue_rules_snapshot(out_offline)
+    _assert_no_floats(loaded.as_dict())
+    assert loaded.filters["BTCUSDT"].tick_size == Decimal("0.1")
+    assert loaded.filters["BTCUSDT"].min_notional == Decimal("100")
+    assert loaded.margin_brackets["BTCUSDT"].tiers[0].maint_margin_ratio == Decimal("0.004")
+    assert loaded.margin_brackets["BTCUSDT"].tiers[1].cum_maint_amount == Decimal("50.5")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=ex_raw, headers={"Content-Type": "application/json"})
+
+    out_public = tmp_path / "out_float_public.json"
+    rc_pub = venue_rules_sync.main(
+        ["--fetch-public", "--symbols", "BTCUSDT", "--output", str(out_public)],
+        transport=httpx.MockTransport(handler),
+    )
+    assert rc_pub == 0
+    capsys.readouterr()
+    loaded_pub = load_venue_rules_snapshot(out_public)
+    _assert_no_floats(loaded_pub.as_dict())
+    assert loaded_pub.filters["BTCUSDT"].tick_size == Decimal("0.1")
+    assert loaded_pub.filters["BTCUSDT"].min_notional == Decimal("100")

@@ -42,7 +42,7 @@ def _now_ms() -> int:
 
 def _load_json_file(path: Path) -> Any:
     raw = path.read_text(encoding="utf-8")
-    return json.loads(raw)
+    return json.loads(raw, parse_float=str)
 
 
 def _parse_symbols_arg(raw: str | None) -> tuple[str, ...]:
@@ -70,7 +70,7 @@ def fetch_public_exchange_info(
     ) as client:
         resp = client.get(url, headers={"Accept": "application/json"})
         resp.raise_for_status()
-        payload = resp.json()
+        payload = json.loads(resp.text, parse_float=str)
     if not isinstance(payload, Mapping):
         raise FilterResolutionError("Public /fapi/v1/exchangeInfo response must be a JSON object")
     return payload
