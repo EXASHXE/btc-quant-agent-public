@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ..data import sha256_json
 from ..sdk.swarm_r1 import SWARM_R1_CATALOG, normalize_swarm_r1_params
+from ..sdk.swarm_r2 import SWARM_R2_CATALOG, normalize_swarm_r2_params
 
 
 def _digest(value, field, length=64):
@@ -35,6 +36,8 @@ def validate_r7_record(record: dict) -> dict:
     params = record["params"]
     if name in SWARM_R1_CATALOG:
         params = normalize_swarm_r1_params(name, params, for_ledger=True)
+    elif name in SWARM_R2_CATALOG:
+        params = normalize_swarm_r2_params(name, params, for_ledger=True)
     key = sha256_json({"strategy": name, "params": params, "scope": scope})
     if record.get("normalized_config_key", key) != key:
         raise ValueError("R7 normalized_config_key mismatch")
