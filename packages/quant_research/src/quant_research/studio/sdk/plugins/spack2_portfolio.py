@@ -161,7 +161,6 @@ SATELLITE_CAPS: dict[str, float] = {
 
 _ARCHITECTURES: tuple[str, ...] = ("static_ew", "risk_budget", "barbell", "regime_derisk")
 _BASE_ARCHITECTURES: tuple[str, ...] = ("static_ew", "risk_budget", "barbell")
-_EXEC_MODES: tuple[str, ...] = ("standard", "micro_500_single_core", "micro_500_btc_skip_safe")
 
 _DEFAULT_EXECUTION_PROFILE: dict[str, Any] = {
     "profile_id": "standard_netted",
@@ -174,7 +173,7 @@ _DEFAULT_EXECUTION_PROFILE: dict[str, Any] = {
     "reference_capital_usdt": None,
     "max_gross_leverage": 1.85,
     "max_leg_leverage": 0.95,
-    "btc_policy": "allow",  # allow | require_fillable | exclude
+    "btc_policy": "allow",  # allow | exclude
     "filter_overrides": None,
 }
 
@@ -244,7 +243,7 @@ def _normalize_execution_profile(raw: Any) -> dict[str, Any]:
         if cap <= 0.0:
             raise ValueError("execution_profile.reference_capital_usdt must be > 0")
         prof["reference_capital_usdt"] = cap
-    if prof["btc_policy"] not in ("allow", "require_fillable", "exclude"):
+    if prof["btc_policy"] not in ("allow", "exclude"):
         raise ValueError(f"Invalid execution_profile.btc_policy: {prof['btc_policy']!r}")
     if prof["filter_overrides"] is not None:
         if not isinstance(prof["filter_overrides"], Mapping):

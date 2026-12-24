@@ -480,6 +480,18 @@ def test_spack2_execution_profile_micro500_and_universe_guards():
             symbols=("ETHUSDT", "SOLUSDT"),
         )
 
+    # Unimplemented btc_policy values fail closed
+    with pytest.raises(ValueError, match="Invalid execution_profile.btc_policy"):
+        normalize_spack2_portfolio_params(
+            "SPACK2-PORTFOLIO",
+            {
+                "architecture": "barbell",
+                "units": ["PK_B1_SYSA1_N301"],
+                "allocations": {"PK_B1_SYSA1_N301": 1.0},
+                "execution_profile": {"btc_policy": "require_fillable"},
+            },
+        )
+
     # btc_policy="exclude" drops BTC cleanly for ETH/SOL micro-tier execution
     c, w, _, _ = compute_spack2_portfolio_weights(
         "SPACK2-PORTFOLIO",
