@@ -1762,3 +1762,145 @@ def test_https_live_opener_real_loopback_tls_roundtrip(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2.0)
+
+
+def test_harden_r1_n_infra_03_multiweek_user_trades_pagination_exact_cost():
+    """Positions older than 7d paginate backward in bounded 7d chunks to avoid 8dp entryPrice fallback."""
+    from urllib.parse import parse_qs
+
+    day_ms = 86_400_000
+    ten_days_ago = NOW - 10 * day_ms
+    two_days_ago = NOW - 2 * day_ms
+
+    # 3 fills totaling 0.3 SOL at 100.00, 100.01, 100.01 -> avg = 100.0066666666... (non-terminating 8dp)
+    # 2 fills occurred 10 days ago (outside default 7d window), 1 fill occurred 2 days ago.
+    old_fills = [
+        {
+            "id": 1001,
+            "symbol": "SOLUSDT",
+            "orderId": 10,
+            "side": "BUY",
+            "qty": "0.1",
+            "price": "100.00",
+            "realizedPnl": "0",
+            "commission": "0",
+            "commissionAsset": "USDT",
+            "time": ten_days_ago,
+        },
+        {
+            "id": 1002,
+            "symbol": "SOLUSDT",
+            "orderId": 11,
+            "side": "BUY",
+            "qty": "0.1",
+            "price": "100.01",
+            "realizedPnl": "0",
+            "commission": "0",
+            "commissionAsset": "USDT",
+            "time": ten_days_ago + 1000,
+        },
+    ]
+    recent_fills = [
+        {
+            "id": 1003,
+            "symbol": "SOLUSDT",
+            "orderId": 12,
+            "side": "BUY",
+            "qty": "0.1",
+            "price": "100.01",
+            "realizedPnl": "0",
+            "commission": "0",
+            "commissionAsset": "USDT",
+            "time": two_days_ago,
+        }
+    ]
+    exact_cost = D("0.1") * D("100.00") + D("0.1") * D("100.01") + D("0.1") * D("100.01")
+    wallet = CAPS.principal_usdt
+    rounded_8dp_entry = "100.00666667"  # 0.3 * 100.00666667 = 30.002000001 != 30.002
+
+    trade_queries: list[dict[str, str]] = []
+    from quant_transport.clock import Sample
+
+    class _FixedClock:
+        def __init__(self, now_ms: int) -> None:
+            self._t = now_ms
+
+        def sample(self) -> Sample:
+            self._t += 5
+            return Sample(self._t, self._t)
+
+    clock = _FixedClock(NOW)
+
+    def _windowed_opener(req: LiveRequest):
+        q = {k: vals[0] for k, vals in parse_qs(req.query).items()}
+        if req.path == TIME:
+            return response({"serverTime": clock._t})
+        if req.path == ACCOUNT:
+            return response(
+                {
+                    "snapshotTime": clock._t,
+                    "totalWalletBalance": str(wallet),
+                    "positions": [
+                        {
+                            "symbol": "SOLUSDT",
+                            "isolated": True,
+                            "positionSide": "BOTH",
+                            "leverage": "2",
+                            "positionAmt": "0.3",
+                        }
+                    ],
+                }
+            )
+        if req.path == BALANCE:
+            return response([{"asset": "USDT", "balance": str(wallet)}])
+        if req.path == POSITION_RISK:
+            return response(
+                [
+                    {
+                        "symbol": "SOLUSDT",
+                        "marginType": "isolated",
+                        "positionSide": "BOTH",
+                        "leverage": "2",
+                        "positionAmt": "0.3",
+                        "markPrice": "105",
+                        "entryPrice": rounded_8dp_entry,
+                    }
+                ]
+            )
+        if req.path in (OPEN_ORDERS, OPEN_ALGO_ORDERS, INCOME):
+            return response([])
+        if req.path == USER_TRADES:
+            trade_queries.append(q)
+            if "startTime" not in q:
+                return response(recent_fills)
+            s_ms = int(q["startTime"])
+            e_ms = int(q["endTime"])
+            matched = [r for r in (*old_fills, *recent_fills) if s_ms <= r["time"] <= e_ms]
+            return response(matched)
+        raise AssertionError(f"Unexpected path {req.path}")
+
+    _windowed_opener.host = HOST
+    _windowed_opener.port = PORT
+    _windowed_opener.verify_tls = True
+    _windowed_opener.follow_redirects = False
+
+    adapter = BinanceUsdmLiveAdapter(
+        mode=LIVE,
+        live_opt_in=True,
+        trade_credentials=CREDS,
+        risk_caps=CAPS,
+        opener=_windowed_opener,
+        clock=clock,
+    )
+
+    # Without position_open_ms_by_symbol, default 7d window misses old_fills and falls back to 8dp entryPrice
+    snap_fallback = adapter.capture()
+    assert snap_fallback.cash == wallet - D("0.3") * D(rounded_8dp_entry)
+    assert snap_fallback.cash != wallet - exact_cost
+
+    # With position_open_ms_by_symbol pointing 10d back, adapter paginates backward and recovers exact cost
+    snap_exact = adapter.capture(position_open_ms_by_symbol={"SOLUSDT": ten_days_ago})
+    assert snap_exact.cash == wallet - exact_cost
+    assert {r["id"] for r in snap_exact.trades} == {1001, 1002, 1003}
+    assert any("startTime" in q and "endTime" in q for q in trade_queries)
+

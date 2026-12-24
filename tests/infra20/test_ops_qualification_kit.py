@@ -415,3 +415,60 @@ def test_verify_android_build_env_static_only() -> None:
     assert proc.returncode == 0, proc.stderr or proc.stdout
     assert "FIREBASE_COUNT=0" in proc.stdout
     assert "GMS_COUNT=0" in proc.stdout
+
+
+def test_harden_r1_n_infra_02_preflight_fetch_blocks_redirects_and_oversized_body() -> None:
+    import http.server
+    import threading
+
+    seen_paths: list[str] = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen_paths.append(self.path)
+            if self.path == "/redir":
+                self.send_response(302)
+                self.send_header("Location", "/secret-target")
+                self.end_headers()
+            elif self.path == "/huge":
+                payload = b"x" * (preflight_vps_deploy.MAX_PREFLIGHT_BODY_BYTES + 128)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            elif self.path == "/ok":
+                payload = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, *_args):
+            return
+
+    host = "127.0.0.1"
+    server = http.server.ThreadingHTTPServer((host, 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://{host}:{port}"
+        with pytest.raises(RuntimeError, match="REDIRECTS_FORBIDDEN:HTTP_302"):
+            preflight_vps_deploy._default_http_fetch(
+                f"{base}/redir", {"Authorization": "Bearer secret"}, 5.0
+            )
+        assert "/secret-target" not in seen_paths
+
+        with pytest.raises(RuntimeError, match="RESPONSE_BODY_TOO_LARGE"):
+            preflight_vps_deploy._default_http_fetch(f"{base}/huge", {}, 5.0)
+
+        status, body = preflight_vps_deploy._default_http_fetch(f"{base}/ok", {}, 5.0)
+        assert status == 200 and body == b'{"ok":true}'
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+

@@ -40,9 +40,20 @@ def _now_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise FilterResolutionError(
+                f"Duplicate JSON key forbidden in VENUE_RULES_V1: {key!r}"
+            )
+        obj[key] = val
+    return obj
+
+
 def _load_json_file(path: Path) -> Any:
     raw = path.read_text(encoding="utf-8")
-    return json.loads(raw, parse_float=str)
+    return json.loads(raw, parse_float=str, object_pairs_hook=_reject_duplicate_json_keys)
 
 
 def _parse_symbols_arg(raw: str | None) -> tuple[str, ...]:
@@ -70,7 +81,11 @@ def fetch_public_exchange_info(
     ) as client:
         resp = client.get(url, headers={"Accept": "application/json"})
         resp.raise_for_status()
-        payload = json.loads(resp.text, parse_float=str)
+        payload = json.loads(
+            resp.text,
+            parse_float=str,
+            object_pairs_hook=_reject_duplicate_json_keys,
+        )
     if not isinstance(payload, Mapping):
         raise FilterResolutionError("Public /fapi/v1/exchangeInfo response must be a JSON object")
     return payload

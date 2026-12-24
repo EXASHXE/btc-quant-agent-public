@@ -57,6 +57,33 @@ def _reject_json_float(token: str) -> Any:
     raise FilterResolutionError(f"Binary JSON float literal forbidden in VENUE_RULES_V1: {token!r}")
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise FilterResolutionError(
+                f"Duplicate JSON key forbidden in VENUE_RULES_V1: {key!r}"
+            )
+        obj[key] = val
+    return obj
+
+
+@exact_decimal
+def _check_boundary_continuity(sym: str, curr: MarginBracketTier, nxt: MarginBracketTier) -> None:
+    boundary = curr.notional_cap
+    mm_left = boundary * curr.maint_margin_ratio - curr.cum_maint_amount
+    mm_right = boundary * nxt.maint_margin_ratio - nxt.cum_maint_amount
+    if mm_left <= ZERO:
+        raise FilterResolutionError(
+            f"Symbol {sym} non-positive maintenance margin {mm_left} at boundary {boundary}"
+        )
+    if abs(mm_left - mm_right) > Decimal("1e-8"):
+        raise FilterResolutionError(
+            f"Symbol {sym} maintenance margin discontinuity at {boundary}: "
+            f"left={mm_left}, right={mm_right}"
+        )
+
+
 def _require_non_empty_str(value: Any, *, name: str) -> str:
     if type(value) is not str or not value.strip():
         raise FilterResolutionError(f"{name} must be a non-empty string, got {value!r}")
@@ -196,6 +223,11 @@ class SymbolMarginBracketSpec:
                 f"Symbol {sym} first margin bracket must start at notional_floor=0, "
                 f"got {by_bracket[0].notional_floor}"
             )
+        if by_bracket[0].cum_maint_amount != ZERO:
+            raise FilterResolutionError(
+                f"Symbol {sym} first margin bracket must have cum_maint_amount=0, "
+                f"got {by_bracket[0].cum_maint_amount}"
+            )
         for idx in range(len(by_bracket) - 1):
             curr = by_bracket[idx]
             nxt = by_bracket[idx + 1]
@@ -205,6 +237,22 @@ class SymbolMarginBracketSpec:
                     f"Symbol {sym} margin bracket {kind} between tier {curr.bracket} "
                     f"(cap={curr.notional_cap}) and tier {nxt.bracket} (floor={nxt.notional_floor})"
                 )
+            if nxt.initial_leverage > curr.initial_leverage:
+                raise FilterResolutionError(
+                    f"Symbol {sym} margin bracket initial_leverage increased from tier {curr.bracket} "
+                    f"({curr.initial_leverage}) to tier {nxt.bracket} ({nxt.initial_leverage})"
+                )
+            if nxt.maint_margin_ratio < curr.maint_margin_ratio:
+                raise FilterResolutionError(
+                    f"Symbol {sym} margin bracket maint_margin_ratio decreased from tier {curr.bracket} "
+                    f"({curr.maint_margin_ratio}) to tier {nxt.bracket} ({nxt.maint_margin_ratio})"
+                )
+            if nxt.cum_maint_amount < curr.cum_maint_amount:
+                raise FilterResolutionError(
+                    f"Symbol {sym} margin bracket cum_maint_amount decreased from tier {curr.bracket} "
+                    f"({curr.cum_maint_amount}) to tier {nxt.bracket} ({nxt.cum_maint_amount})"
+                )
+            _check_boundary_continuity(sym, curr, nxt)
 
         if type(self.source_note) is not str:
             raise FilterResolutionError("source_note must be str")
@@ -605,7 +653,11 @@ def load_venue_rules_snapshot(path: str | Path) -> VenueRulesSnapshot:
     except OSError as exc:
         raise FilterResolutionError(f"Failed to read venue rules snapshot {target}: {exc}") from exc
     try:
-        data = json.loads(raw_text, parse_float=_reject_json_float)
+        data = json.loads(
+            raw_text,
+            parse_float=_reject_json_float,
+            object_pairs_hook=_reject_duplicate_json_keys,
+        )
     except FilterResolutionError:
         raise
     except (ValueError, TypeError) as exc:

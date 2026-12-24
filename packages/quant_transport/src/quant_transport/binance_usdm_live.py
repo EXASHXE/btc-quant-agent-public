@@ -20,6 +20,7 @@ from .http_entity import json_body
 from .layer2 import (
     ACCOUNT,
     BALANCE,
+    HISTORY_WINDOW_MS,
     INCOME,
     OPEN_ALGO_ORDERS,
     OPEN_ORDERS,
@@ -46,6 +47,7 @@ TESTNET_HOST = "testnet.binancefuture.com"
 ALLOWED_LIVE_HOSTS = frozenset({HOST, TESTNET_HOST})
 _MAX_BODY_BYTES = 4_194_304
 _MAX_TIMEOUT_MS = 30_000
+_MAX_TRADE_HISTORY_WINDOWS = 4
 _READ = frozenset(
     {ACCOUNT, BALANCE, POSITION_RISK, OPEN_ORDERS, OPEN_ALGO_ORDERS, USER_TRADES, INCOME}
 )
@@ -783,7 +785,59 @@ class BinanceUsdmLiveAdapter:
             return None
         return signed_cost if net_qty == expected_pos else None
 
-    def capture(self, *, previous_ms=0) -> VenueSnapshot:
+    def _fetch_symbol_trades_windowed(
+        self,
+        symbol: str,
+        *,
+        end_ms: int,
+        open_ms: int,
+        seed_rows: list[dict],
+    ) -> list[dict]:
+        """Walk backward in bounded 7-day windows (up to 28d) for positions older than 7 days."""
+        by_id: dict[int, dict] = {}
+        for row in seed_rows:
+            by_id[int(venue_id(row.get("id")))] = row
+        floor_ms = max(open_ms, end_ms - _MAX_TRADE_HISTORY_WINDOWS * HISTORY_WINDOW_MS)
+        chunk_end = end_ms - HISTORY_WINDOW_MS
+        for _ in range(_MAX_TRADE_HISTORY_WINDOWS - 1):
+            if chunk_end < floor_ms:
+                break
+            chunk_start = max(floor_ms, chunk_end - HISTORY_WINDOW_MS + 1)
+            rows = _rows(
+                self._send(
+                    "GET",
+                    USER_TRADES,
+                    {
+                        "symbol": symbol,
+                        "startTime": chunk_start,
+                        "endTime": chunk_end,
+                        "limit": 1000,
+                    },
+                )
+            )
+            require(
+                len(rows) < 1000 and all(r.get("symbol") == symbol for r in rows),
+                "INCOMPLETE_TRADE_HISTORY",
+            )
+            for row in rows:
+                by_id[int(venue_id(row.get("id")))] = row
+            if chunk_start <= floor_ms:
+                break
+            chunk_end = chunk_start - 1
+        return sorted(
+            by_id.values(),
+            key=lambda r: (
+                r["time"] if type(r.get("time")) is int else -1,
+                int(venue_id(r.get("id"))),
+            ),
+        )
+
+    def capture(
+        self,
+        *,
+        previous_ms=0,
+        position_open_ms_by_symbol: dict[str, int] | None = None,
+    ) -> VenueSnapshot:
         with self._lock, localcontext(_MONEY):
             start = self.sync()
             account, wallet, fallback_cash, positions, marks = self._account()
@@ -808,12 +862,33 @@ class BinanceUsdmLiveAdapter:
             # rounding on non-terminating average fills does not create spurious cash_diff.
             exact_costs: list[Decimal] = []
             exact_ok = True
+            expanded = False
             for symbol, pos in positions.items():
                 cost = self._exact_symbol_cost(trades_by_symbol.get(symbol, []), pos)
+                if (
+                    cost is None
+                    and position_open_ms_by_symbol is not None
+                    and symbol in position_open_ms_by_symbol
+                ):
+                    open_ms = position_open_ms_by_symbol[symbol]
+                    if type(open_ms) is int and 0 <= open_ms < start.lower_ms - HISTORY_WINDOW_MS:
+                        merged = self._fetch_symbol_trades_windowed(
+                            symbol,
+                            end_ms=start.upper_ms,
+                            open_ms=open_ms,
+                            seed_rows=trades_by_symbol.get(symbol, []),
+                        )
+                        trades_by_symbol[symbol] = merged
+                        expanded = True
+                        cost = self._exact_symbol_cost(merged, pos)
                 if cost is None:
                     exact_ok = False
                     break
                 exact_costs.append(cost)
+            if expanded:
+                trades = [
+                    r for sym in sorted(self.caps.symbols) for r in trades_by_symbol.get(sym, [])
+                ]
             cash = wallet - sum(exact_costs, _ZERO) if exact_ok else fallback_cash
             income = _rows(self._send("GET", INCOME, {"limit": 1000}))
             require(len(income) < 1000, "INCOMPLETE_INCOME_HISTORY")

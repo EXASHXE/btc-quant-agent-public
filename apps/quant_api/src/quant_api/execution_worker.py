@@ -2070,9 +2070,22 @@ class LiveExecutionSupervisor:
                 submitted_ms=local.submit_ns // NS_PER_MS,
             )
         previous = engine.ledger.reconciliation_events
-        snap = self.adapter.capture(
-            previous_ms=previous[-1].checkpoint_ns // NS_PER_MS if previous else 0
-        )
+        open_ms_by_sym: dict[str, int] = {}
+        for sym, pos in engine.positions.items():
+            if pos != ZERO:
+                entry_times = [
+                    o.submit_ns // NS_PER_MS
+                    for o in engine.orders.values()
+                    if o.symbol == sym and o.intent_kind == IntentKind.ENTRY and o.submit_ns > 0
+                ]
+                if entry_times:
+                    open_ms_by_sym[sym] = min(entry_times)
+        capture_kw: dict[str, Any] = {
+            "previous_ms": previous[-1].checkpoint_ns // NS_PER_MS if previous else 0
+        }
+        if open_ms_by_sym:
+            capture_kw["position_open_ms_by_symbol"] = open_ms_by_sym
+        snap = self.adapter.capture(**capture_kw)
         engine.last_marks.update(snap.marks)
         # Record exchange exposure even when the trade stream lags the position snapshot.
         for symbol, pos in snap.positions.items():

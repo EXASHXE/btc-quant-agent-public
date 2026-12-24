@@ -524,7 +524,7 @@ def test_venue_rules_sync_parses_json_numeric_floats_as_decimals(
           {
             "bracket": 1,
             "initialLeverage": 125,
-            "notionalCap": 50000.0,
+            "notionalCap": 50500.0,
             "notionalFloor": 0,
             "maintMarginRatio": 0.004,
             "cum": 0.0
@@ -533,7 +533,7 @@ def test_venue_rules_sync_parses_json_numeric_floats_as_decimals(
             "bracket": 2,
             "initialLeverage": 100,
             "notionalCap": 250000.0,
-            "notionalFloor": 50000.0,
+            "notionalFloor": 50500.0,
             "maintMarginRatio": 0.005,
             "cum": 50.5
           }
@@ -581,3 +581,111 @@ def test_venue_rules_sync_parses_json_numeric_floats_as_decimals(
     _assert_no_floats(loaded_pub.as_dict())
     assert loaded_pub.filters["BTCUSDT"].tick_size == Decimal("0.1")
     assert loaded_pub.filters["BTCUSDT"].min_notional == Decimal("100")
+
+
+def test_harden_r1_sol_infra_01_02_and_nrule01_strict_validation(tmp_path: Path) -> None:
+    snap_ms = 1_760_000_000_000
+    # SOL-INFRA-01: opening tier with non-zero cum_maint_amount rejected (would yield -$950 MM at $10k)
+    with pytest.raises(FilterResolutionError, match="cum_maint_amount=0"):
+        SymbolMarginBracketSpec(
+            symbol="BTCUSDT",
+            snapshot_ms=snap_ms,
+            term_basis=TermBasis.VERIFIED_EXCHANGE_SPEC,
+            tiers=(
+                MarginBracketTier(
+                    bracket=1,
+                    initial_leverage=Decimal("20"),
+                    notional_floor=Decimal("0"),
+                    notional_cap=Decimal("50000"),
+                    maint_margin_ratio=Decimal("0.005"),
+                    cum_maint_amount=Decimal("1000"),
+                ),
+            ),
+        )
+
+    # SOL-INFRA-01: discontinuous boundary maintenance margin rejected
+    with pytest.raises(FilterResolutionError, match="maintenance margin discontinuity"):
+        SymbolMarginBracketSpec(
+            symbol="BTCUSDT",
+            snapshot_ms=snap_ms,
+            term_basis=TermBasis.VERIFIED_EXCHANGE_SPEC,
+            tiers=(
+                MarginBracketTier(
+                    bracket=1,
+                    initial_leverage=Decimal("20"),
+                    notional_floor=Decimal("0"),
+                    notional_cap=Decimal("50000"),
+                    maint_margin_ratio=Decimal("0.005"),
+                    cum_maint_amount=Decimal("0"),
+                ),
+                MarginBracketTier(
+                    bracket=2,
+                    initial_leverage=Decimal("10"),
+                    notional_floor=Decimal("50000"),
+                    notional_cap=Decimal("100000"),
+                    maint_margin_ratio=Decimal("0.01"),
+                    cum_maint_amount=Decimal("1000"),
+                ),
+            ),
+        )
+
+    # N-RULE-01: non-monotonic leverage/MMR across tiers rejected
+    with pytest.raises(FilterResolutionError, match="initial_leverage increased"):
+        SymbolMarginBracketSpec(
+            symbol="BTCUSDT",
+            snapshot_ms=snap_ms,
+            term_basis=TermBasis.VERIFIED_EXCHANGE_SPEC,
+            tiers=(
+                MarginBracketTier(1, Decimal("20"), Decimal("0"), Decimal("50000"), Decimal("0.005"), Decimal("0")),
+                MarginBracketTier(2, Decimal("50"), Decimal("50000"), Decimal("100000"), Decimal("0.01"), Decimal("250")),
+            ),
+        )
+    with pytest.raises(FilterResolutionError, match="maint_margin_ratio decreased"):
+        SymbolMarginBracketSpec(
+            symbol="BTCUSDT",
+            snapshot_ms=snap_ms,
+            term_basis=TermBasis.VERIFIED_EXCHANGE_SPEC,
+            tiers=(
+                MarginBracketTier(1, Decimal("20"), Decimal("0"), Decimal("50000"), Decimal("0.01"), Decimal("0")),
+                MarginBracketTier(2, Decimal("10"), Decimal("50000"), Decimal("100000"), Decimal("0.005"), Decimal("0")),
+            ),
+        )
+
+    # Valid multi-tier Binance BTCUSDT bracket has exact continuous maintenance margin at 50k and 250k
+    valid_spec = SymbolMarginBracketSpec(
+        symbol="BTCUSDT",
+        snapshot_ms=snap_ms,
+        term_basis=TermBasis.VERIFIED_EXCHANGE_SPEC,
+        tiers=(
+            MarginBracketTier(1, Decimal("125"), Decimal("0"), Decimal("50000"), Decimal("0.004"), Decimal("0")),
+            MarginBracketTier(2, Decimal("100"), Decimal("50000"), Decimal("250000"), Decimal("0.005"), Decimal("50")),
+            MarginBracketTier(3, Decimal("50"), Decimal("250000"), Decimal("1000000"), Decimal("0.01"), Decimal("1300")),
+        ),
+    )
+    for boundary, left_idx, right_idx, expected_mm in (
+        (Decimal("50000"), 0, 1, Decimal("200")),
+        (Decimal("250000"), 1, 2, Decimal("1200")),
+    ):
+        tl, tr = valid_spec.tiers[left_idx], valid_spec.tiers[right_idx]
+        assert boundary * tl.maint_margin_ratio - tl.cum_maint_amount == expected_mm
+        assert boundary * tr.maint_margin_ratio - tr.cum_maint_amount == expected_mm
+
+    # SOL-INFRA-02: duplicate JSON key rejected even when collapsed digest would match original seal
+    snap = venue_rules_sync.build_snapshot_from_payloads(
+        _sample_exchange_info(),
+        leverage_brackets=_sample_leverage_brackets(),
+        symbols=("BTCUSDT", "ETHUSDT"),
+        snapshot_ms=snap_ms,
+    )
+    snap_path = tmp_path / "valid_snap.json"
+    save_venue_rules_snapshot(snap, snap_path)
+    raw = snap_path.read_text(encoding="utf-8")
+    dup_raw = raw.replace('"lot_step":"0.001"', '"lot_step":"-1","lot_step":"0.001"', 1)
+    assert dup_raw != raw
+    dup_path = tmp_path / "dup_snap.json"
+    dup_path.write_text(dup_raw, encoding="utf-8")
+    with pytest.raises(FilterResolutionError, match="Duplicate JSON key"):
+        load_venue_rules_snapshot(dup_path)
+    with pytest.raises(FilterResolutionError, match="Duplicate JSON key"):
+        venue_rules_sync._load_json_file(dup_path)
+

@@ -315,7 +315,9 @@ def test_collector_full_parity_fault_isolation_and_cross_asset_frame(tmp_path: P
     assert after_fail["source_status"]["spy"]["ok"] is True
     assert after_fail["source_status"]["stablecoin_supply"]["ok"] is False
     assert after_fail["source_status"]["btc_etf_net_flow_musd"]["ok"] is False
-    assert len(after_fail["series"]["stablecoin_supply"]) == 2
+    # Day 2 (2026-12-23, avail 24T01:00Z > as_of) was dropped at ingest (N-INFRA-01); closed day 1 preserved.
+    assert cache_doc["source_status"]["stablecoin_supply"]["dropped_unclosed_count"] == 1
+    assert len(after_fail["series"]["stablecoin_supply"]) == 1
     assert len(after_fail["series"]["btc_etf_net_flow_musd"]) == 2
 
 
@@ -400,3 +402,63 @@ def test_p2_parity_farside_url_special_closure_and_macro_boundaries(tmp_path: Pa
         raise AssertionError("Expected ValueError for negative available_ms")
     except ValueError:
         pass
+
+
+def test_harden_r1_n_infra_01_blocks_forming_intraday_bar_and_duplicate_keys(tmp_path: Path) -> None:
+    # SOL-INFRA-02: duplicate JSON keys fail closed
+    try:
+        exogenous_feed._parse_json_preserve_decimals('{"a": "1", "a": "2"}')
+        raise AssertionError("Expected ValueError for duplicate JSON key")
+    except ValueError as exc:
+        assert "Duplicate JSON key" in str(exc)
+
+    # N-INFRA-01: intraday fetch at 2026-06-15T14:00Z (10:00 NY) MUST drop forming bar (avail=20:30Z)
+    intraday_ms = _utc_ms(2026, 6, 15, 14, 0)
+    prev_close_sec = _utc_ms(2026, 6, 12, 20, 0) // 1000  # Friday prior close (avail 20:30Z)
+    forming_sec = intraday_ms // 1000
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "finance.yahoo.com" in url:
+            body = json.dumps(
+                {
+                    "chart": {
+                        "error": None,
+                        "result": [
+                            {
+                                "timestamp": [prev_close_sec, forming_sec],
+                                "indicators": {"quote": [{"close": [495.5, 500.0]}]},
+                            }
+                        ],
+                    }
+                }
+            )
+            return httpx.Response(200, text=body, headers={"Content-Type": "application/json"})
+        if "llama.fi" in url:
+            # One closed day (Jun 13 -> avail Jun 14 01:00Z) + one forming day (Jun 15 -> avail Jun 16 01:00Z)
+            body = json.dumps(
+                [
+                    {"date": str(_utc_ms(2026, 6, 13, 0, 0) // 1000), "totalCirculatingUSD": {"peggedUSD": 190000000000}},
+                    {"date": str(_utc_ms(2026, 6, 15, 0, 0) // 1000), "totalCirculatingUSD": {"peggedUSD": 199999999999}},
+                ]
+            )
+            return httpx.Response(200, text=body, headers={"Content-Type": "application/json"})
+        return httpx.Response(503, text="unavailable")
+
+    collector = S2ExogenousCollector(
+        state_root=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    cache = collector.collect_once(now_ms=intraday_ms)
+    assert cache["source_status"]["spy"]["ok"] is True
+    assert cache["source_status"]["spy"]["dropped_unclosed_count"] == 1
+    assert [p["observation_date"] for p in cache["series"]["spy"]] == ["2026-06-12"]
+    assert cache["source_status"]["stablecoin_supply"]["dropped_unclosed_count"] == 1
+    assert [p["observation_date"] for p in cache["series"]["stablecoin_supply"]] == ["2026-06-13"]
+
+    # Even after 16:31 NY without a post-close refresh, the 10:00 AM forming bar MUST NOT appear
+    after_close_ms = _utc_ms(2026, 6, 15, 20, 31)
+    ctx = build_exogenous_context(after_close_ms, cache)
+    assert ctx["series"]["spy"]["observation_date"] == "2026-06-12"
+    assert ctx["series"]["spy"]["value"] == "495.5"
+

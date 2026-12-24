@@ -116,9 +116,34 @@ def _to_decimal_str(raw: Any, *, field_name: str) -> str:
     return rendered or "0"
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate JSON key forbidden in exogenous feed: {key!r}")
+        obj[key] = val
+    return obj
+
+
 def _parse_json_preserve_decimals(raw_text: str) -> Any:
     """Parse JSON while decoding float literals directly as decimal strings (zero IEEE floats)."""
-    return json.loads(raw_text, parse_float=str)
+    return json.loads(raw_text, parse_float=str, object_pairs_hook=_reject_duplicate_json_keys)
+
+
+def _filter_closed_points(
+    points: Sequence[Mapping[str, Any]],
+    *,
+    fetched_ms: int,
+) -> tuple[list[dict[str, Any]], int]:
+    closed: list[dict[str, Any]] = []
+    dropped = 0
+    for row in points:
+        avail = int(row["available_ms"])
+        if avail <= fetched_ms:
+            closed.append(dict(row))
+        else:
+            dropped += 1
+    return closed, dropped
 
 
 def _format_age_hours(age_ms: int) -> str:
@@ -502,12 +527,18 @@ class S2ExogenousCollector:
                     incoming = parse_yahoo_chart_payload(
                         payload, series_key=series_key, symbol=ticker
                     )
-                    series_map[series_key] = _merge_series_points(series_map[series_key], incoming)
+                    closed_incoming, dropped_unclosed = _filter_closed_points(
+                        incoming, fetched_ms=fetched_ms
+                    )
+                    series_map[series_key] = _merge_series_points(
+                        series_map[series_key], closed_incoming
+                    )
                     source_status[series_key] = {
                         "ok": True,
                         "source": f"yahoo:{ticker}",
                         "fetched_ms": fetched_ms,
                         "point_count": len(series_map[series_key]),
+                        "dropped_unclosed_count": dropped_unclosed,
                         "error": None,
                     }
                 except Exception as exc:  # noqa: BLE001 - intentional per-source fault isolation
@@ -525,14 +556,18 @@ class S2ExogenousCollector:
                 resp.raise_for_status()
                 payload = _parse_json_preserve_decimals(resp.text)
                 incoming = parse_defillama_stablecoin_payload(payload)
+                closed_incoming, dropped_unclosed = _filter_closed_points(
+                    incoming, fetched_ms=fetched_ms
+                )
                 series_map[DEFILLAMA_SERIES_KEY] = _merge_series_points(
-                    series_map[DEFILLAMA_SERIES_KEY], incoming
+                    series_map[DEFILLAMA_SERIES_KEY], closed_incoming
                 )
                 source_status[DEFILLAMA_SERIES_KEY] = {
                     "ok": True,
                     "source": "defillama:stablecoin_supply",
                     "fetched_ms": fetched_ms,
                     "point_count": len(series_map[DEFILLAMA_SERIES_KEY]),
+                    "dropped_unclosed_count": dropped_unclosed,
                     "error": None,
                 }
             except Exception as exc:  # noqa: BLE001 - intentional per-source fault isolation
@@ -549,14 +584,18 @@ class S2ExogenousCollector:
                 resp = client.get(FARSIDE_BTC_ETF_URL, headers={"Accept": "text/html"})
                 resp.raise_for_status()
                 incoming = parse_farside_btc_etf_html(resp.text)
+                closed_incoming, dropped_unclosed = _filter_closed_points(
+                    incoming, fetched_ms=fetched_ms
+                )
                 series_map[FARSIDE_SERIES_KEY] = _merge_series_points(
-                    series_map[FARSIDE_SERIES_KEY], incoming
+                    series_map[FARSIDE_SERIES_KEY], closed_incoming
                 )
                 source_status[FARSIDE_SERIES_KEY] = {
                     "ok": True,
                     "source": "farside:btc_etf_net_flow_musd",
                     "fetched_ms": fetched_ms,
                     "point_count": len(series_map[FARSIDE_SERIES_KEY]),
+                    "dropped_unclosed_count": dropped_unclosed,
                     "error": None,
                 }
             except Exception as exc:  # noqa: BLE001 - intentional per-source fault isolation

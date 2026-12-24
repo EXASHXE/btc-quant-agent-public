@@ -28,6 +28,7 @@ import argparse
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import urllib.error
@@ -91,6 +92,29 @@ def validate_url(raw_url: str, *, allow_loopback_http: bool = True) -> str:
     return raw_url.strip().rstrip("/")
 
 
+MAX_PREFLIGHT_BODY_BYTES = 1_048_576  # 1 MiB
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise RuntimeError(f"REDIRECTS_FORBIDDEN:HTTP_{code}")
+
+
+def _build_preflight_opener() -> urllib.request.OpenerDirector:
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.check_hostname = True
+    director = urllib.request.OpenerDirector()
+    director.add_handler(urllib.request.ProxyHandler({}))
+    director.add_handler(urllib.request.HTTPHandler())
+    director.add_handler(urllib.request.HTTPSHandler(context=ctx))
+    director.add_handler(_NoRedirectHandler())
+    director.add_handler(urllib.request.HTTPErrorProcessor())
+    director.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    return director
+
+
 def _default_http_fetch(
     url: str,
     headers: Mapping[str, str],
@@ -98,14 +122,31 @@ def _default_http_fetch(
     read_body: bool = True,
 ) -> tuple[int, bytes]:
     req = urllib.request.Request(url, method="GET", headers=dict(headers))
+    opener = _build_preflight_opener()
     try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        with opener.open(req, timeout=timeout_sec) as resp:
             status = int(resp.status)
-            body = resp.read() if read_body else b""
+            if 300 <= status < 400:
+                raise RuntimeError(f"REDIRECTS_FORBIDDEN:HTTP_{status}")
+            if not read_body:
+                return status, b""
+            body = resp.read(MAX_PREFLIGHT_BODY_BYTES + 1)
+            if len(body) > MAX_PREFLIGHT_BODY_BYTES:
+                raise RuntimeError("RESPONSE_BODY_TOO_LARGE")
             return status, body
     except urllib.error.HTTPError as exc:
-        body = exc.read() if read_body else b""
-        return int(exc.code), body
+        try:
+            status = int(exc.code)
+            if 300 <= status < 400:
+                raise RuntimeError(f"REDIRECTS_FORBIDDEN:HTTP_{status}") from exc
+            if not read_body:
+                return status, b""
+            body = exc.read(MAX_PREFLIGHT_BODY_BYTES + 1)
+            if len(body) > MAX_PREFLIGHT_BODY_BYTES:
+                raise RuntimeError("RESPONSE_BODY_TOO_LARGE") from exc
+            return status, body
+        finally:
+            exc.close()
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise RuntimeError(f"NETWORK_ERROR:{exc}") from exc
 
