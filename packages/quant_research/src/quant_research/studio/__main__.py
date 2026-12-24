@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from . import api
+from .compute.profiler import profile_evidence
 from .compute.runner import run
 
 
@@ -21,10 +22,16 @@ def main():
         "replay",
         "resume",
         "cancel",
+        "profile",
         "_worker",
     ):
         p = sub.add_parser(verb)
-        if verb in ("submit", "batch"):
+        if verb == "profile":
+            p.add_argument("--results", required=True)
+            p.add_argument("--output-dir", required=True)
+            p.add_argument("--corr")
+            p.add_argument("--ledger")
+        elif verb in ("submit", "batch"):
             p.add_argument("--spec", required=True, help="inline JSON or @file")
             p.add_argument("--capitals", type=float, nargs="+", default=api.DEFAULT_CAPITALS)
             p.add_argument("--workers", type=int, default=1)
@@ -47,7 +54,10 @@ def main():
         )
     if "source" in args:
         positional.append(Path(args.pop("source")))
-    result = (run if verb == "_worker" else getattr(api, verb))(*positional, **args)
+    if verb == "profile":
+        result = profile_evidence(**args)
+    else:
+        result = (run if verb == "_worker" else getattr(api, verb))(*positional, **args)
     print(json.dumps(result, separators=(",", ":"), allow_nan=False))
     if isinstance(result, dict) and result.get("state") in ("failed", "deferred"):
         sys.exit(1)

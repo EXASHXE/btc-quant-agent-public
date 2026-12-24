@@ -35,7 +35,6 @@ from ...step4.universe import DEV_24_SYMBOLS
 from ..data import MAJORS_3
 from ..data.exogenous import (
     DAY_MS,
-    HOUR_MS,
     NY_TZ,
     UTC_TZ,
     admit_exogenous_manifest,
@@ -192,9 +191,21 @@ def build_swarm_causal_panel(panel_1h: pd.DataFrame) -> SwarmCausalPanel:
     )
 
 
-def _rolling_median(x: np.ndarray, w: int, min_p: int | None = None) -> np.ndarray:
-    return pd.DataFrame(x).rolling(w, min_periods=min_p or w).median().to_numpy(dtype="float64")
-
+from .primitives import (
+    distinct_daily_return as compute_distinct_daily_return,
+)
+from .primitives import (
+    distinct_daily_sma as compute_distinct_daily_sma,
+)
+from .primitives import (
+    distinct_daily_sum as compute_distinct_daily_sum,
+)
+from .primitives import (
+    mask_daily_gaps as _mask_daily_gaps,  # noqa: F401
+)
+from .primitives import (
+    rolling_median as _rolling_median,
+)
 
 # =============================================================================
 # S2 Exogenous Distinct-Daily-Close Loaders (Zero Weekend Overweighting)
@@ -223,82 +234,7 @@ def _load_s2_raw_table(
     return df
 
 
-def _mask_daily_gaps(
-    out: np.ndarray, lag: int, available_ms: np.ndarray | None, max_gap_hours: float
-) -> np.ndarray:
-    """Both endpoints must lie in the same uninterrupted sequence of releases."""
-    if available_ms is None:
-        return out  # Value-only callers have no release clock.
-    avail = np.asarray(available_ms, dtype=np.int64)
-    if avail.shape != out.shape or np.any(np.diff(avail) <= 0):
-        raise ValueError("available_ms must match values and strictly increase")
-    if not math.isfinite(max_gap_hours) or max_gap_hours <= 0:
-        raise ValueError("max_gap_hours must be finite and positive")
-    if 0 < lag < len(out):
-        segment = np.cumsum(np.diff(avail, prepend=avail[0]) > max_gap_hours * HOUR_MS)
-        out[lag:][segment[lag:] != segment[:-lag]] = np.nan
-    return out
-
-
-def compute_distinct_daily_sma(
-    values: np.ndarray,
-    window: int,
-    *,
-    available_ms: np.ndarray | None = None,
-    max_gap_hours: float = 120.0,
-) -> np.ndarray:
-    """Compute strict-min_periods SMA on distinct published daily closes BEFORE align_asof."""
-    v = np.asarray(values, dtype="float64")
-    w = int(window)
-    if w <= 0:
-        raise ValueError("SMA window must be positive")
-    out = np.full(len(v), np.nan, dtype="float64")
-    for i in range(w - 1, len(v)):
-        seg = v[i - w + 1 : i + 1]
-        if np.all(np.isfinite(seg)):
-            out[i] = float(np.mean(seg))
-    return _mask_daily_gaps(out, w - 1, available_ms, max_gap_hours)
-
-
-def compute_distinct_daily_return(
-    values: np.ndarray,
-    lookback: int,
-    *,
-    available_ms: np.ndarray | None = None,
-    max_gap_hours: float = 120.0,
-) -> np.ndarray:
-    """Compute L-distinct-session return with dual-endpoint finite & positive checks."""
-    v = np.asarray(values, dtype="float64")
-    lag = int(lookback)
-    if lag <= 0:
-        raise ValueError("Return lookback must be positive")
-    out = np.full(len(v), np.nan, dtype="float64")
-    for i in range(lag, len(v)):
-        a = v[i - lag]
-        b = v[i]
-        if np.isfinite(a) and np.isfinite(b) and a > 0.0:
-            out[i] = float(b / a - 1.0)
-    return _mask_daily_gaps(out, lag, available_ms, max_gap_hours)
-
-
-def compute_distinct_daily_sum(
-    values: np.ndarray,
-    window: int,
-    *,
-    available_ms: np.ndarray | None = None,
-    max_gap_hours: float = 120.0,
-) -> np.ndarray:
-    """Compute strict-min_periods rolling sum on distinct published daily rows."""
-    v = np.asarray(values, dtype="float64")
-    w = int(window)
-    if w <= 0:
-        raise ValueError("Sum window must be positive")
-    out = np.full(len(v), np.nan, dtype="float64")
-    for i in range(w - 1, len(v)):
-        seg = v[i - w + 1 : i + 1]
-        if np.all(np.isfinite(seg)):
-            out[i] = float(np.sum(seg))
-    return _mask_daily_gaps(out, w - 1, available_ms, max_gap_hours)
+# Distinct daily close helpers re-exported from studio.sdk.primitives above.
 
 
 def compute_s2_qqq_riskoff(

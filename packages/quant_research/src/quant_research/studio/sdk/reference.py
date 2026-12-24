@@ -1385,58 +1385,14 @@ def build_purged_t11_coin_vintages(
     return vintages
 
 
-from .batch1_abc import BATCH1_ABC_CATALOG, build_batch1_policy
-from .swarm_r1 import SWARM_R1_CATALOG, build_swarm_r1_policy
-from .swarm_r2 import SWARM_R2_CATALOG, build_swarm_r2_policy
-from .swarm_r2b import SWARM_R2B_CATALOG, build_swarm_r2b_policy
+from .plugins import build_default_registry
 
 PACK2_CATALOG = ("SYS-A1", "SYS-A2", "SYS-B1", "COMP-A", "COMP-B1", "SYS-A1-WF")
-CATALOG = (
-    *PACK2_CATALOG,
-    *BATCH1_ABC_CATALOG,
-    *SWARM_R1_CATALOG,
-    *SWARM_R2_CATALOG,
-    *SWARM_R2B_CATALOG,
-)
 
 
-def reference(name, panel, window, capital, params=None, *, symbols=None):
-    """Frozen PACK-2 clocks + Batch 1 ABC Tier 1 + Swarm R1/R2/R2B policies."""
-    opts = (
-        params
-        if (name in SWARM_R1_CATALOG or name in SWARM_R2_CATALOG or name in SWARM_R2B_CATALOG)
-        else dict(params or {})
-    )
-    if name not in CATALOG:
-        raise ValueError(name)
-    if name in BATCH1_ABC_CATALOG:
-        policy = build_batch1_policy(name, panel, opts, start_ms=window[0])
-        return {
-            "decide": policy.decide,
-            "safety_decide": make_terminal_safety_decide(terminal_buffer_ms=2 * HOUR_MS),
-            "decision_timestamps_ms": policy.decision_timestamps(*window),
-        }
-    if name in SWARM_R1_CATALOG:
-        policy = build_swarm_r1_policy(name, panel, opts, start_ms=window[0], symbols=symbols)
-        return {
-            "decide": policy.decide,
-            "safety_decide": make_terminal_safety_decide(terminal_buffer_ms=2 * HOUR_MS),
-            "decision_timestamps_ms": policy.decision_timestamps(*window),
-        }
-    if name in SWARM_R2_CATALOG:
-        policy = build_swarm_r2_policy(name, panel, opts, start_ms=window[0], symbols=symbols)
-        return {
-            "decide": policy.decide,
-            "safety_decide": make_terminal_safety_decide(terminal_buffer_ms=2 * HOUR_MS),
-            "decision_timestamps_ms": policy.decision_timestamps(*window),
-        }
-    if name in SWARM_R2B_CATALOG:
-        policy = build_swarm_r2b_policy(name, panel, opts, start_ms=window[0], symbols=symbols)
-        return {
-            "decide": policy.decide,
-            "safety_decide": make_terminal_safety_decide(terminal_buffer_ms=2 * HOUR_MS),
-            "decision_timestamps_ms": policy.decision_timestamps(*window),
-        }
+def _build_pack2_policy(name, panel, window, capital, params=None, *, symbols=None):
+    _ = symbols
+    opts = dict(params or {})
     if name in ("SYS-A1", "SYS-A1-WF"):
         cfg = MajorsRVBreakoutConfig(**opts)
         base = MajorsRVBreakoutPolicy(panel, cfg)
@@ -1470,3 +1426,21 @@ def reference(name, panel, window, capital, params=None, *, symbols=None):
         "safety_decide": make_terminal_safety_decide(terminal_buffer_ms=2 * HOUR_MS),
         "decision_timestamps_ms": times,
     }
+
+
+REGISTRY = build_default_registry(
+    pack2_catalog=PACK2_CATALOG,
+    pack2_builder=_build_pack2_policy,
+    safety_factory=make_terminal_safety_decide,
+    hour_ms=HOUR_MS,
+)
+CATALOG = REGISTRY.names()
+
+
+def reference(name, panel, window, capital, params=None, *, symbols=None):
+    """Frozen PACK-2 clocks + Batch 1 ABC Tier 1 + Swarm R1/R2/R2B + plugin policies."""
+    if not REGISTRY.contains(name):
+        raise ValueError(name)
+    reg = REGISTRY.get(name)
+    opts = params if reg.pass_raw_params else dict(params or {})
+    return reg.builder(name, panel, window, capital, opts, symbols=symbols)

@@ -48,7 +48,6 @@ import pandas as pd
 from ...step4.universe import DEV_24_SYMBOLS
 from ..data import MAJORS_3
 from ..data.exogenous import (
-    ACTIVE_DEV_END_MS,
     DAY_MS,
     HOUR_MS,
     NY_TZ,
@@ -77,7 +76,6 @@ from .swarm_r1 import (
     _a1r_triggers,
     _load_s2_raw_table,
     _make_n3_01_scale,
-    _mask_daily_gaps,
     _rolling_median,
     _s1_triggers,
     build_swarm_causal_panel,
@@ -153,57 +151,15 @@ _ETH_SOL: tuple[str, ...] = ("ETHUSDT", "SOLUSDT")
 # =============================================================================
 
 
-def compute_distinct_daily_diff(
-    values: np.ndarray,
-    lookback: int,
-    *,
-    available_ms: np.ndarray | None = None,
-    max_gap_hours: float = 120.0,
-) -> np.ndarray:
-    """Compute L-distinct-session difference with dual-endpoint finite checks & gap guard."""
-    v = np.asarray(values, dtype="float64")
-    lag = int(lookback)
-    if lag <= 0:
-        raise ValueError("Diff lookback must be positive")
-    out = np.full(len(v), np.nan, dtype="float64")
-    for i in range(lag, len(v)):
-        a = v[i - lag]
-        b = v[i]
-        if np.isfinite(a) and np.isfinite(b):
-            out[i] = float(b - a)
-    return _mask_daily_gaps(out, lag, available_ms, max_gap_hours)
-
-
-def _apply_settlement_delay(avail_ms: np.ndarray, delay_hours: float) -> np.ndarray:
-    d_h = float(delay_hours)
-    if not math.isfinite(d_h) or d_h < 0.0:
-        raise ValueError("s2_settlement_delay_hours must be finite and non-negative")
-    return np.asarray(avail_ms, dtype=np.int64) + round(d_h * HOUR_MS)
-
-
-def _align_delayed_s2(
-    decision_ms: np.ndarray,
-    eff_avail: np.ndarray,
-    values: np.ndarray,
-    *,
-    max_staleness_hours: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Causal align_asof dropping any delayed observations released on/after ACTIVE_DEV_END_MS."""
-    keep = eff_avail < ACTIVE_DEV_END_MS
-    if not np.any(keep):
-        n = len(decision_ms)
-        return (
-            np.full(n, np.nan, dtype="float64"),
-            np.full(n, np.nan, dtype="float64"),
-            np.zeros(n, dtype=bool),
-        )
-    return align_asof(
-        decision_ms,
-        eff_avail[keep],
-        values[keep],
-        max_staleness_hours=max_staleness_hours,
-    )
-
+from .primitives import (
+    align_delayed_s2 as _align_delayed_s2,
+)
+from .primitives import (
+    apply_settlement_delay as _apply_settlement_delay,
+)
+from .primitives import (
+    distinct_daily_diff as compute_distinct_daily_diff,
+)
 
 # =============================================================================
 # Reserve Bench Type B Module Helpers: N2-04 (Revised ASV-TFE) & N3-02 (MFE)

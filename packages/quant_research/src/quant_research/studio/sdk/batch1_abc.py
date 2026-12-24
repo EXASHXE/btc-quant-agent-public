@@ -184,33 +184,24 @@ def build_causal_panel(panel_1h: pd.DataFrame) -> CausalMatrixPanel:
     )
 
 
-def _rolling_std(x: np.ndarray, w: int, min_p: int | None = None) -> np.ndarray:
-    return pd.DataFrame(x).rolling(w, min_periods=min_p or w).std().to_numpy(dtype="float64")
-
-
-def _rolling_mean(x: np.ndarray, w: int, min_p: int | None = None) -> np.ndarray:
-    return pd.DataFrame(x).rolling(w, min_periods=min_p or w).mean().to_numpy(dtype="float64")
-
-
-def _rolling_sum(x: np.ndarray, w: int, min_p: int | None = None) -> np.ndarray:
-    return pd.DataFrame(x).rolling(w, min_periods=min_p or w).sum().to_numpy(dtype="float64")
-
-
-def _rolling_max(x: np.ndarray, w: int, min_p: int | None = None) -> np.ndarray:
-    return pd.DataFrame(x).rolling(w, min_periods=min_p or w).max().to_numpy(dtype="float64")
-
-
-def _rolling_min(x: np.ndarray, w: int, min_p: int | None = None) -> np.ndarray:
-    return pd.DataFrame(x).rolling(w, min_periods=min_p or w).min().to_numpy(dtype="float64")
-
-
-def _shift(x: np.ndarray, n: int) -> np.ndarray:
-    out = np.full_like(x, np.nan, dtype="float64")
-    if n > 0:
-        out[n:] = x[:-n]
-    elif n == 0:
-        out[:] = x
-    return out
+from .primitives import (
+    rolling_max as _rolling_max,
+)
+from .primitives import (
+    rolling_mean as _rolling_mean,
+)
+from .primitives import (
+    rolling_min as _rolling_min,
+)
+from .primitives import (
+    rolling_std as _rolling_std,
+)
+from .primitives import (
+    rolling_sum as _rolling_sum,
+)
+from .primitives import (
+    shift as _shift,
+)
 
 
 def compute_abc_features(c: CausalMatrixPanel) -> dict[str, np.ndarray]:
