@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
@@ -161,6 +162,15 @@ def build_default_venue_registry() -> VenueStatusRegistry:
 
 def _reject_json_float(token: str) -> Any:
     raise ValueError(f"Binary JSON float literal forbidden in VENUE_RULES_V1: {token!r}")
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate JSON key forbidden in VENUE_RULES_V1: {key!r}")
+        obj[key] = val
+    return obj
 
 
 def _require_non_empty_str(value: Any, *, name: str) -> str:
@@ -327,7 +337,7 @@ def _parse_venue_margin_schedule(
     if not isinstance(raw_tiers, list) or not raw_tiers:
         raise ValueError(f"VENUE_RULES_V1 margin_brackets.{sym}.tiers must be a non-empty list")
 
-    parsed_tiers: list[tuple[int, Decimal, Decimal, Decimal, Decimal, Decimal]] = []
+    parsed_tiers: list[tuple[int, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal]] = []
     seen_brackets: set[int] = set()
     seen_floors: set[Decimal] = set()
     with localcontext(_VENUE_DECIMAL_CTX):
@@ -371,34 +381,97 @@ def _parse_venue_margin_schedule(
                 raise ValueError(f"VENUE_RULES_V1 margin_brackets.{sym} duplicate floor {floor}")
             seen_brackets.add(b_id)
             seen_floors.add(floor)
-            parsed_tiers.append((b_id, imr, floor, cap, mmr, cum))
+            parsed_tiers.append((b_id, init_lev, imr, floor, cap, mmr, cum))
 
-    by_bracket = sorted(parsed_tiers, key=lambda t: t[0])
-    by_floor = sorted(parsed_tiers, key=lambda t: t[2])
-    if by_bracket != by_floor:
-        raise ValueError(
-            f"VENUE_RULES_V1 margin_brackets.{sym} bracket ordering disagrees with notional_floor"
-        )
-    if by_bracket[0][2] != Decimal("0"):
-        raise ValueError(
-            f"VENUE_RULES_V1 margin_brackets.{sym} opening tier must start at notional_floor=0"
-        )
-    for i in range(len(by_bracket) - 1):
-        if by_bracket[i][3] != by_bracket[i + 1][2]:
+        by_bracket = sorted(parsed_tiers, key=lambda t: t[0])
+        by_floor = sorted(parsed_tiers, key=lambda t: t[3])
+        if by_bracket != by_floor:
             raise ValueError(
-                f"VENUE_RULES_V1 margin_brackets.{sym} non-contiguous tiers between "
-                f"bracket {by_bracket[i][0]} and {by_bracket[i + 1][0]}"
+                f"VENUE_RULES_V1 margin_brackets.{sym} bracket ordering disagrees with notional_floor"
             )
+        if by_bracket[0][3] != Decimal("0"):
+            raise ValueError(
+                f"VENUE_RULES_V1 margin_brackets.{sym} opening tier must start at notional_floor=0"
+            )
+        if by_bracket[0][6] != Decimal("0"):
+            raise ValueError(
+                f"VENUE_RULES_V1 margin_brackets.{sym} opening tier must have cum_maint_amount=0, "
+                f"got {by_bracket[0][6]}"
+            )
+        for i in range(len(by_bracket) - 1):
+            curr = by_bracket[i]
+            nxt = by_bracket[i + 1]
+            if curr[4] != nxt[3]:
+                raise ValueError(
+                    f"VENUE_RULES_V1 margin_brackets.{sym} non-contiguous tiers between "
+                    f"bracket {curr[0]} and {nxt[0]}"
+                )
+            if nxt[1] > curr[1]:
+                raise ValueError(
+                    f"VENUE_RULES_V1 margin_brackets.{sym} initial_leverage increased from "
+                    f"bracket {curr[0]} ({curr[1]}) to {nxt[0]} ({nxt[1]})"
+                )
+            if nxt[5] < curr[5]:
+                raise ValueError(
+                    f"VENUE_RULES_V1 margin_brackets.{sym} maint_margin_ratio decreased from "
+                    f"bracket {curr[0]} ({curr[5]}) to {nxt[0]} ({nxt[5]})"
+                )
+            if nxt[6] < curr[6]:
+                raise ValueError(
+                    f"VENUE_RULES_V1 margin_brackets.{sym} cum_maint_amount decreased from "
+                    f"bracket {curr[0]} ({curr[6]}) to {nxt[0]} ({nxt[6]})"
+                )
+            boundary = curr[4]
+            mm_left = boundary * curr[5] - curr[6]
+            mm_right = boundary * nxt[5] - nxt[6]
+            if mm_left <= Decimal("0"):
+                raise ValueError(
+                    f"VENUE_RULES_V1 margin_brackets.{sym} non-positive maintenance margin "
+                    f"{mm_left} at boundary {boundary}"
+                )
+            if abs(mm_left - mm_right) > Decimal("1e-8"):
+                raise ValueError(
+                    f"VENUE_RULES_V1 margin_brackets.{sym} maintenance margin discontinuity at "
+                    f"{boundary}: left={mm_left}, right={mm_right}"
+                )
 
-    tier_specs = tuple(
-        MarginTierSpec(
-            max_notional_usdt=float(cap),
-            init_margin_rate=float(imr),
-            maint_margin_rate=float(mmr),
-            maint_amount_usdt=float(cum),
+    tier_spec_list: list[MarginTierSpec] = []
+    prev_f_cap: float | None = None
+    prev_f_imr: float | None = None
+    prev_f_mmr: float | None = None
+    prev_f_cum: float | None = None
+    for b_id, _init_lev, imr, _floor, cap, mmr, cum in by_bracket:
+        f_cap = float(cap)
+        f_imr = float(imr)
+        f_mmr = float(mmr)
+        f_cum = float(cum)
+        if not all(math.isfinite(x) for x in (f_cap, f_imr, f_mmr, f_cum)):
+            raise ValueError(
+                f"VENUE_RULES_V1 margin_brackets.{sym} tier {b_id} overflows finite float"
+            )
+        if f_cap <= 0.0 or f_cum < 0.0 or not (0.0 < f_mmr < f_imr <= 1.0):
+            raise ValueError(
+                f"VENUE_RULES_V1 margin_brackets.{sym} tier {b_id} invalid after float conversion"
+            )
+        if prev_f_cap is not None and (
+            f_cap <= prev_f_cap
+            or f_mmr < prev_f_mmr  # type: ignore[operator]
+            or f_imr < prev_f_imr  # type: ignore[operator]
+            or f_cum < prev_f_cum  # type: ignore[operator]
+        ):
+            raise ValueError(
+                f"VENUE_RULES_V1 margin_brackets.{sym} tier {b_id} loses strict ordering after float conversion"
+            )
+        prev_f_cap, prev_f_imr, prev_f_mmr, prev_f_cum = f_cap, f_imr, f_mmr, f_cum
+        tier_spec_list.append(
+            MarginTierSpec(
+                max_notional_usdt=f_cap,
+                init_margin_rate=f_imr,
+                maint_margin_rate=f_mmr,
+                maint_amount_usdt=f_cum,
+            )
         )
-        for _b_id, imr, _floor, cap, mmr, cum in by_bracket
-    )
+    tier_specs = tuple(tier_spec_list)
     src_id = f"venue_rules_v1_snapshot:{source_origin}:{snapshot_sha256[:12]}"
     src_payload = {
         "schema_version": VENUE_RULES_V1_SCHEMA_VERSION,
@@ -410,7 +483,7 @@ def _parse_venue_margin_schedule(
         "symbol": sym,
         "tiers": [
             (str(b_id), str(floor), str(cap), str(imr), str(mmr), str(cum))
-            for b_id, imr, floor, cap, mmr, cum in by_bracket
+            for b_id, _init_lev, imr, floor, cap, mmr, cum in by_bracket
         ],
     }
     # Point-in-time snapshot cannot certify historical 2022-2026 margin dominance:
@@ -449,7 +522,11 @@ def load_venue_rules_v1_schedule(
         raise ValueError(f"Failed to read VENUE_RULES_V1 snapshot {target}: {exc}") from exc
 
     try:
-        data = json.loads(raw_text, parse_float=_reject_json_float)
+        data = json.loads(
+            raw_text,
+            parse_float=_reject_json_float,
+            object_pairs_hook=_reject_duplicate_json_keys,
+        )
     except ValueError:
         raise
     except TypeError as exc:

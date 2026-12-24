@@ -346,3 +346,71 @@ def test_profiler_read_only_r2_evidence_smoke(tmp_path: Path) -> None:
     assert doc["schema_version"] == SCHEMA_VERSION
     assert len(doc["profiles"]) >= 15
     assert doc["source_metadata"]["ledger"]["row_count"] > 0
+
+
+def test_harden_r1_h1_exact_skip_boundary_and_absent_5k_anchor() -> None:
+    payload = {
+        "stage3_pk_exact_5m": [
+            # 105 / 2099 = 5.00238% (rounds to 5.00% display, MUST NOT pass 5% viability gate)
+            {
+                "run_id": "c_boundary_5000",
+                "candidate_id": "C_BOUNDARY",
+                "bucket": "B1",
+                "role": "pk_sleeve",
+                "strategy": "S25-03",
+                "capital_usdt": 5000.0,
+                "scenario": "10bp",
+                "metrics_x": {
+                    "valid": True,
+                    "net_pct": 100.0,
+                    "sharpe": 1.5,
+                    "skip_info": {"total": 2099, "skipped": 105},
+                },
+            },
+            # 105 / 2100 = 5.00000% exact -> MUST pass 5% viability gate
+            {
+                "run_id": "c_boundary_1000",
+                "candidate_id": "C_BOUNDARY",
+                "bucket": "B1",
+                "role": "pk_sleeve",
+                "strategy": "S25-03",
+                "capital_usdt": 1000.0,
+                "scenario": "10bp",
+                "metrics_x": {
+                    "valid": True,
+                    "net_pct": 95.0,
+                    "sharpe": 1.4,
+                    "skip_info": {"total": 2100, "skipped": 105},
+                },
+            },
+            # $500-only candidate with NO $5,000/10bp baseline -> deltas MUST be None, NOT 0.0
+            {
+                "run_id": "c_500_only",
+                "candidate_id": "C_500_ONLY",
+                "bucket": "B2",
+                "role": "pk_sleeve",
+                "strategy": "SPACK1-B2-R2N101-MFE",
+                "capital_usdt": 500.0,
+                "scenario": "10bp",
+                "metrics_x": {
+                    "valid": True,
+                    "net_pct": 80.0,
+                    "sharpe": 1.2,
+                    "skip_info": {"total": 100, "skipped": 1},
+                },
+            },
+        ]
+    }
+    doc = build_strategy_profiles(payload)
+    by_id = {p["candidate_id"]: p for p in doc["profiles"]}
+
+    cb = by_id["C_BOUNDARY"]
+    assert cb["capacity_profile"]["tiers"]["5000"]["skip_info"]["skip_rate_pct"] == 5.0
+    # 5000 tier fails exact 5% test (105/2099 > 0.05), 1000 tier passes (105/2100 == 0.05)
+    assert cb["capacity_profile"]["min_viable_capital_usdt"] == 1000.0
+
+    c500 = by_id["C_500_ONLY"]
+    assert c500["capacity_profile"]["tiers"]["500"]["net_delta_vs_5000_pct"] is None
+    assert c500["capacity_profile"]["tiers"]["500"]["sharpe_delta_vs_5000"] is None
+    assert c500["capacity_profile"]["min_viable_capital_usdt"] == 500.0
+

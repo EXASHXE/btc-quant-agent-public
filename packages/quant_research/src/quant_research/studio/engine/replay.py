@@ -181,7 +181,11 @@ def replay(
         res.summary["max_peak_dd_pct"] = sink.stats[a]["max_peak_dd_pct"]
         if is_venue_snapshot:
             res.summary["precision_status"] = VENUE_RULES_V1_PRECISION_STATUS
-            if a != "E":
+            if a == "E":
+                # Preserve Arm E's economic execution_verification_status label,
+                # but never certify any arm under an unverified point-in-time snapshot.
+                results[a] = replace(res, certification_valid=False)
+            else:
                 exec_status = (
                     VENUE_RULES_V1_PRECISION_STATUS
                     if res.execution_verification_status == "EXACT_HISTORICAL"

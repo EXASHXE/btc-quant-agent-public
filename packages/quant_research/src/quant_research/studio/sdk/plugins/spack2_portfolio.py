@@ -28,6 +28,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -40,7 +41,6 @@ from ..batch1_abc import (
     AbcWeightPolicy,
     CausalMatrixPanel,
     compute_abc_features,
-    latch_weights_deadband,
 )
 from ..market_rules import APPROX_FILTER_SPECS
 from ..primitives import rolling_mean, rolling_sum, shift
@@ -54,8 +54,16 @@ SPACK2_PORTFOLIO_CATALOG: tuple[str, ...] = ("SPACK2-PORTFOLIO",)
 
 _ETH_SOL: tuple[str, ...] = ("ETHUSDT", "SOLUSDT")
 
+def _freeze_mapping(obj: Any) -> Any:
+    if isinstance(obj, Mapping):
+        return MappingProxyType({k: _freeze_mapping(v) for k, v in obj.items()})
+    if isinstance(obj, list):
+        return tuple(_freeze_mapping(v) for v in obj)
+    return obj
+
+
 # Immutable frozen 5-unit pool from PKG-STUDIO-SPACK1-20261224 (one-way freeze).
-FROZEN_UNIT_SPECS: dict[str, dict[str, Any]] = {
+FROZEN_UNIT_SPECS: Mapping[str, Mapping[str, Any]] = _freeze_mapping({
     "PK_B1_SYSA1_N301": {
         "bucket": "B1",
         "strategy": "SWARM_R1_SYS_A1_N3_01",
@@ -151,13 +159,13 @@ FROZEN_UNIT_SPECS: dict[str, dict[str, Any]] = {
             "symbols_subset": ["ETHUSDT", "SOLUSDT"],
         },
     },
-}
+})
 
-SATELLITE_CAPS: dict[str, float] = {
+SATELLITE_CAPS: Mapping[str, float] = MappingProxyType({
     uid: float(spec["cap"])
     for uid, spec in FROZEN_UNIT_SPECS.items()
     if spec["cap"] is not None
-}
+})
 
 _ARCHITECTURES: tuple[str, ...] = ("static_ew", "risk_budget", "barbell", "regime_derisk")
 _BASE_ARCHITECTURES: tuple[str, ...] = ("static_ew", "risk_budget", "barbell")
@@ -359,8 +367,10 @@ def normalize_spack2_portfolio_params(
     units = list(raw_units)
     opts["units"] = units
 
-    if type(opts["enforce_satellite_caps"]) is not bool:
-        raise ValueError("enforce_satellite_caps must be bool")
+    if opts["enforce_satellite_caps"] is not True:
+        raise ValueError(
+            "enforce_satellite_caps=False is forbidden on governed SPACK2-PORTFOLIO paths"
+        )
 
     opts["gross_scale"] = _finite_float("gross_scale", opts["gross_scale"])
     if opts["gross_scale"] <= 0.0:
@@ -475,6 +485,8 @@ def _compute_frozen_unit_weight(
     spec = FROZEN_UNIT_SPECS[unit_id]
     strat = spec["strategy"]
     params = dict(spec["params"])
+    if "symbols_subset" in params and isinstance(params["symbols_subset"], tuple):
+        params["symbols_subset"] = list(params["symbols_subset"])
     if spec["uses_exogenous"]:
         params.update(exog_kw)
     if strat in ("SWARM_R1_SYS_A1_N3_01", "S25-03"):
@@ -616,6 +628,114 @@ def _compute_causal_regime_derisk_scaler(
     return scaler
 
 
+def _enforce_row_leverage_caps(
+    cand: np.ndarray,
+    prev_held: np.ndarray,
+    *,
+    max_leg: float,
+    max_gross: float,
+    step_by_j: np.ndarray | None = None,
+    minn_by_j: np.ndarray | None = None,
+    px_row: np.ndarray | None = None,
+    ref_cap: float | None = None,
+    buf: float = 1.15,
+    step_round_aware: bool = False,
+    min_notional_aware: bool = False,
+) -> np.ndarray:
+    """Enforce per-leg and gross leverage caps on emitted weights (lot/min_notional aware)."""
+    row = np.clip(cand.astype("float64", copy=True), -max_leg, max_leg)
+    quantized = (
+        ref_cap is not None
+        and ref_cap > 0.0
+        and step_by_j is not None
+        and minn_by_j is not None
+        and px_row is not None
+        and (step_round_aware or min_notional_aware)
+    )
+
+    def _quantize_down(val: float, j: int, prev_val: float) -> float:
+        if not quantized or abs(val) <= 1e-12:
+            return 0.0 if abs(val) <= 1e-12 else val
+        px = float(px_row[j])  # type: ignore[index]
+        if not math.isfinite(px) or px <= 0.0:
+            return val
+        lot = float(step_by_j[j]) * px  # type: ignore[index]
+        min_n = float(minn_by_j[j])  # type: ignore[index]
+        min_exec = max(min_n, lot) * buf
+        notional = abs(val) * ref_cap  # type: ignore[operator]
+        if step_round_aware and lot > 0.0:
+            steps = math.floor((notional + 1e-12) / max(lot, EPS))
+            q_notional = steps * lot
+        else:
+            steps = 1
+            q_notional = notional
+        fillable = (
+            (not min_notional_aware or q_notional >= min_exec - 1e-12)
+            and (not step_round_aware or (steps >= 1 and q_notional >= min_n * buf - 1e-12))
+        )
+        if not fillable:
+            return 0.0
+        q_w = math.copysign(q_notional / ref_cap, val)  # type: ignore[operator]
+        if (
+            abs(prev_val) > 1e-12
+            and (prev_val * q_w) > 0.0
+            and abs(q_w) > abs(prev_val)
+            and abs(q_w - prev_val) * ref_cap < min_exec - 1e-12  # type: ignore[operator]
+        ):
+            return float(prev_val)
+        return q_w
+
+    # Fast path: bit-for-bit identical whenever caps are already satisfied.
+    gross = float(np.sum(np.abs(row)))
+    if gross <= max_gross + 1e-12:
+        return row
+
+    # Priority 1: Trim legs that increased abs exposure vs prev_held first (preserves reductions/exits).
+    excess = gross - max_gross
+    inc = np.maximum(0.0, np.abs(row) - np.abs(prev_held))
+    inc_sum = float(np.sum(inc))
+    if inc_sum > 1e-12:
+        for j in range(len(row)):
+            if inc[j] <= 1e-12:
+                continue
+            cut = min(float(inc[j]), excess * (float(inc[j]) / inc_sum))
+            new_mag = max(0.0, abs(float(row[j])) - cut)
+            new_val = math.copysign(new_mag, float(row[j])) if new_mag > 1e-12 else 0.0
+            row[j] = _quantize_down(new_val, j, float(prev_held[j]))
+
+    gross = float(np.sum(np.abs(row)))
+    if gross <= max_gross + 1e-12:
+        return row
+
+    # Priority 2: Proportionally scale all remaining non-zero legs down to max_gross.
+    scale = max_gross / max(gross, EPS)
+    for j in range(len(row)):
+        if abs(float(row[j])) <= 1e-12:
+            continue
+        row[j] = _quantize_down(float(row[j]) * scale, j, 0.0)
+
+    # Final deterministic safety loop (guarantees sum(|row|) <= max_gross + 1e-12 even with coarse lots).
+    while float(np.sum(np.abs(row))) > max_gross + 1e-12:
+        j_max = int(np.argmax(np.abs(row)))
+        if abs(float(row[j_max])) <= 1e-12:
+            break
+        if quantized and step_round_aware:
+            px = float(px_row[j_max])  # type: ignore[index]
+            lot = float(step_by_j[j_max]) * px  # type: ignore[index]
+            if math.isfinite(px) and px > 0.0 and lot > 0.0:
+                cur_steps = math.floor((abs(float(row[j_max])) * ref_cap + 1e-12) / max(lot, EPS))  # type: ignore[operator]
+                next_steps = cur_steps - 1
+                if next_steps <= 0 or (next_steps * lot < float(minn_by_j[j_max]) * buf - 1e-12):  # type: ignore[index]
+                    row[j_max] = 0.0
+                else:
+                    row[j_max] = math.copysign((next_steps * lot) / ref_cap, float(row[j_max]))  # type: ignore[operator]
+                continue
+        rem = float(np.sum(np.abs(row))) - max_gross
+        new_mag = max(0.0, abs(float(row[j_max])) - rem)
+        row[j_max] = math.copysign(new_mag, float(row[j_max])) if new_mag > 1e-12 else 0.0
+    return row
+
+
 def _apply_execution_profile(
     c: CausalMatrixPanel,
     net_weights: np.ndarray,
@@ -639,13 +759,36 @@ def _apply_execution_profile(
     scale = np.where(gross > max_gross, max_gross / np.maximum(gross, EPS), 1.0)
     w = w * scale
 
-    # 3. Post-netting rebalance deadband latch (eliminates continuous micro-churn)
-    if profile["deadband_abs"] > 0.0 or profile["deadband_rel"] > 0.0:
-        w = latch_weights_deadband(
-            w,
-            abs_tol=float(profile["deadband_abs"]),
-            rel_tol=float(profile["deadband_rel"]),
-        )
+    # 3. Post-netting rebalance deadband latch with per-bar gross/leg invariant enforcement
+    abs_tol = float(profile["deadband_abs"])
+    rel_tol = float(profile["deadband_rel"])
+    t_len, n_sym = w.shape
+    if abs_tol > 0.0 or rel_tol > 0.0:
+        w_db = np.zeros_like(w, dtype="float64")
+        held_db = np.zeros(n_sym, dtype="float64")
+        for t in range(t_len):
+            row = w[t]
+            cand_db = held_db.copy()
+            for j in range(n_sym):
+                tw = float(row[j])
+                cw = float(held_db[j])
+                if abs(tw) <= 1e-12:
+                    cand_db[j] = 0.0
+                elif (
+                    abs(cw) <= 1e-12
+                    or (cw * tw) < 0.0
+                    or abs(tw - cw) > max(abs_tol, rel_tol * abs(cw))
+                ):
+                    cand_db[j] = tw
+            capped_db = _enforce_row_leverage_caps(
+                cand_db,
+                held_db,
+                max_leg=max_leg,
+                max_gross=max_gross,
+            )
+            held_db[:] = capped_db
+            w_db[t] = held_db
+        w = w_db
 
     # 4. Causal min_notional & step-size aware quantization / delta latching
     ref_cap = (
@@ -658,7 +801,6 @@ def _apply_execution_profile(
 
     buf = float(profile["min_notional_buffer"])
     overrides = profile["filter_overrides"] or {}
-    t_len, n_sym = w.shape
     out = np.zeros_like(w, dtype="float64")
     held = np.zeros(n_sym, dtype="float64")
 
@@ -676,16 +818,18 @@ def _apply_execution_profile(
             minn_by_j[j] = float(minn_s)
 
     for t in range(t_len):
+        prev_held = held.copy()
+        cand = prev_held.copy()
         for j in range(n_sym):
             tw = float(w[t, j])
-            cw = float(held[j])
+            cw = float(prev_held[j])
             px = float(c.close[t, j])
             if abs(tw) <= 1e-12:
                 # Always allow full exit to flat (reduce-only bypasses min_notional)
-                held[j] = 0.0
+                cand[j] = 0.0
                 continue
             if not math.isfinite(px) or px <= 0.0:
-                out[t, j] = cw
+                cand[j] = cw
                 continue
 
             step = step_by_j[j]
@@ -695,19 +839,26 @@ def _apply_execution_profile(
 
             target_notional = abs(tw) * ref_cap
             # Check if target itself is fillable under step_size & min_notional
-            steps_target = math.floor(target_notional / max(lot_notional, EPS)) if profile["step_round_aware"] else 1
+            steps_target = (
+                math.floor(target_notional / max(lot_notional, EPS))
+                if profile["step_round_aware"]
+                else 1
+            )
             fillable_target = (
                 (not profile["min_notional_aware"] or target_notional >= min_exec_notional)
-                and (not profile["step_round_aware"] or (steps_target >= 1 and steps_target * lot_notional >= min_n * buf))
+                and (
+                    not profile["step_round_aware"]
+                    or (steps_target >= 1 and steps_target * lot_notional >= min_n * buf)
+                )
             )
 
             if not fillable_target:
                 # Suppress unfillable dust target cleanly on BOTH E and X (prevents skips & G->X drift)
                 if abs(cw) <= 1e-12 or (cw * tw) < 0.0:
-                    held[j] = 0.0
+                    cand[j] = 0.0
                 else:
                     # Keep existing position rather than emitting an unfillable tiny target
-                    held[j] = cw
+                    cand[j] = cw
                 continue
 
             # Quantize target weight onto exact causal step grid if step_round_aware
@@ -718,14 +869,28 @@ def _apply_execution_profile(
                 tw_eff = tw
 
             if abs(cw) <= 1e-12 or (cw * tw_eff) < 0.0:
-                held[j] = tw_eff
+                cand[j] = tw_eff
             else:
                 delta_notional = abs(tw_eff - cw) * ref_cap
                 is_add = abs(tw_eff) > abs(cw)
                 min_delta = min_exec_notional if is_add else max(lot_notional * buf, 1e-9)
                 if delta_notional >= min_delta:
-                    held[j] = tw_eff
+                    cand[j] = tw_eff
                 # Else: hold current weight to avoid unfillable/rounded-to-zero micro-resize
+        capped = _enforce_row_leverage_caps(
+            cand,
+            prev_held,
+            max_leg=max_leg,
+            max_gross=max_gross,
+            step_by_j=step_by_j,
+            minn_by_j=minn_by_j,
+            px_row=c.close[t],
+            ref_cap=ref_cap,
+            buf=buf,
+            step_round_aware=bool(profile["step_round_aware"]),
+            min_notional_aware=bool(profile["min_notional_aware"]),
+        )
+        held[:] = capped
         out[t] = held
     return out
 

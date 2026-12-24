@@ -557,3 +557,143 @@ def test_spack2_real_panel_prefix_truncation_2025_01_01():
     _, w_full, _, _ = compute_spack2_portfolio_weights("SPACK2-PORTFOLIO", panel_full, params)
     c_pref, w_pref, _, _ = compute_spack2_portfolio_weights("SPACK2-PORTFOLIO", panel_pref, params)
     np.testing.assert_array_equal(w_full[: len(c_pref.decision_ms)], w_pref)
+
+
+def test_harden_r1_v1_v3_nrule01_venue_rules_strict_validation(tmp_path):
+    # V1: opening cum_maint_amount != 0 rejected
+    doc1 = _build_sealed_venue_rules_v1_dict()
+    doc1["margin_brackets"]["BTCUSDT"]["tiers"][0]["cum_maint_amount"] = "1000"
+    doc1.pop("snapshot_sha256")
+    doc1["snapshot_sha256"] = _canonical_sha256(doc1)
+    p1 = tmp_path / "v1_open.json"
+    p1.write_text(json.dumps(doc1, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+    with pytest.raises(ValueError, match="opening tier must have cum_maint_amount=0"):
+        load_venue_rules_v1_schedule(p1, MAJORS_3)
+
+    # V1: boundary maintenance margin discontinuity rejected (50k * 0.005 - 0 = 250 vs 50k * 0.01 - 1000 = -500)
+    doc2 = _build_sealed_venue_rules_v1_dict()
+    doc2["margin_brackets"]["BTCUSDT"]["tiers"][1]["cum_maint_amount"] = "1000"
+    doc2.pop("snapshot_sha256")
+    doc2["snapshot_sha256"] = _canonical_sha256(doc2)
+    p2 = tmp_path / "v1_disc.json"
+    p2.write_text(json.dumps(doc2, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+    with pytest.raises(ValueError, match="maintenance margin discontinuity"):
+        load_venue_rules_v1_schedule(p2, MAJORS_3)
+
+    # V1: float overflow cap "1e400" rejected
+    doc3 = _build_sealed_venue_rules_v1_dict()
+    doc3["margin_brackets"]["BTCUSDT"]["tiers"][1]["notional_cap"] = "1e400"
+    doc3.pop("snapshot_sha256")
+    doc3["snapshot_sha256"] = _canonical_sha256(doc3)
+    p3 = tmp_path / "v1_inf.json"
+    p3.write_text(json.dumps(doc3, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+    with pytest.raises(ValueError, match="overflows finite float"):
+        load_venue_rules_v1_schedule(p3, MAJORS_3)
+
+    # N-RULE-01: non-monotonic leverage/MMR across tiers rejected
+    doc4 = _build_sealed_venue_rules_v1_dict()
+    doc4["margin_brackets"]["BTCUSDT"]["tiers"][1]["initial_leverage"] = "50"
+    doc4.pop("snapshot_sha256")
+    doc4["snapshot_sha256"] = _canonical_sha256(doc4)
+    p4 = tmp_path / "nrule01_lev.json"
+    p4.write_text(json.dumps(doc4, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+    with pytest.raises(ValueError, match="initial_leverage increased"):
+        load_venue_rules_v1_schedule(p4, MAJORS_3)
+
+    doc5 = _build_sealed_venue_rules_v1_dict()
+    doc5["margin_brackets"]["BTCUSDT"]["tiers"][0]["maint_margin_ratio"] = "0.01"
+    doc5["margin_brackets"]["BTCUSDT"]["tiers"][1]["maint_margin_ratio"] = "0.005"
+    doc5["margin_brackets"]["BTCUSDT"]["tiers"][1]["cum_maint_amount"] = "0"
+    doc5.pop("snapshot_sha256")
+    doc5["snapshot_sha256"] = _canonical_sha256(doc5)
+    p5 = tmp_path / "nrule01_mmr.json"
+    p5.write_text(json.dumps(doc5, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+    with pytest.raises(ValueError, match="maint_margin_ratio decreased"):
+        load_venue_rules_v1_schedule(p5, MAJORS_3)
+
+    # V3: duplicate JSON key rejected even when original sha256 would match collapsed object
+    valid_path = _write_sealed_fixture(tmp_path)
+    raw = valid_path.read_text(encoding="utf-8")
+    dup_raw = raw.replace('"lot_step":"0.001"', '"lot_step":"-1","lot_step":"0.001"', 1)
+    assert dup_raw != raw
+    p_dup = tmp_path / "v3_dup.json"
+    p_dup.write_text(dup_raw, encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate JSON key"):
+        load_venue_rules_v1_schedule(p_dup, MAJORS_3)
+
+
+def test_harden_r1_v2_snapshot_arm_e_never_certifies(tmp_path, monkeypatch):
+    snap_path = _write_sealed_fixture(tmp_path)
+    window = (T0, T0 + 8 * HOUR_MS)
+    synth = _synthetic_5m_inputs(MAJORS_3, T0, n_hours=8)
+    monkeypatch.setattr(replay_mod, "inputs", lambda symbols, win, cache=None: synth)
+    prepared = replay_mod.prepare(MAJORS_3, window, venue_rules_path=snap_path)
+
+    # 8-hour flat (no-fill) EGOX replay under snapshot
+    policy = {
+        "decide": lambda *_args, **_kwargs: [],
+        "safety_decide": lambda *_args, **_kwargs: [],
+        "decision_timestamps_ms": [T0 + h * HOUR_MS for h in range(8)],
+    }
+    results, _bridge, _stats = replay_mod.replay(prepared, policy, "v2_flat_egox", 5000.0, arms="EGOX")
+    for arm in ("E", "G", "O", "X"):
+        assert results[arm].certification_valid is False
+        assert results[arm].summary["precision_status"] == VENUE_RULES_V1_PRECISION_STATUS
+    # Arm E preserves its economic execution_verification_status label
+    assert results["E"].execution_verification_status != VENUE_RULES_V1_PRECISION_STATUS
+
+
+def test_harden_r1_g1_g2_post_latch_gross_cap_and_immutable_specs():
+    from quant_research.studio.sdk.plugins.spack2_portfolio import _apply_execution_profile
+
+    # G2: enforce_satellite_caps=False fails closed; FROZEN_UNIT_SPECS is deeply immutable
+    with pytest.raises(ValueError, match="enforce_satellite_caps=False is forbidden"):
+        normalize_spack2_portfolio_params(
+            "SPACK2-PORTFOLIO",
+            {
+                "architecture": "static_ew",
+                "units": ["SP1_B3_R2N202_ES_LIQ"],
+                "enforce_satellite_caps": False,
+            },
+        )
+    with pytest.raises(TypeError):
+        FROZEN_UNIT_SPECS["PK_B1_SYSA1_N301"]["params"]["use_etf"] = False  # type: ignore[index]
+    with pytest.raises(TypeError):
+        SATELLITE_CAPS["SP1_B3_R2N202_ES_LIQ"] = 1.0  # type: ignore[index]
+
+    # G1: Astra exact counterexample: prices (50000, 2000, 100), targets (.95, .90, 0) -> (.86, .90, .09)
+    panel = _synthetic_swarm_panel(MAJORS_3, n_hours=20, seed=901)
+    from quant_research.studio.sdk.swarm_r1 import build_swarm_causal_panel
+
+    c = build_swarm_causal_panel(panel).base
+    c.close[:, c.sym_to_idx["BTCUSDT"]] = 50_000.0
+    c.close[:, c.sym_to_idx["ETHUSDT"]] = 2_000.0
+    c.close[:, c.sym_to_idx["SOLUSDT"]] = 100.0
+
+    raw_w = np.zeros_like(c.close, dtype="float64")
+    btc_j, eth_j, sol_j = c.sym_to_idx["BTCUSDT"], c.sym_to_idx["ETHUSDT"], c.sym_to_idx["SOLUSDT"]
+    raw_w[0, [btc_j, eth_j, sol_j]] = [0.95, 0.90, 0.0]
+    raw_w[1:, [btc_j, eth_j, sol_j]] = [0.86, 0.90, 0.09]
+
+    for ref_cap in (5000.0, None):
+        prof = normalize_spack2_portfolio_params(
+            "SPACK2-PORTFOLIO",
+            {
+                "architecture": "barbell",
+                "units": ["PK_B1_SYSA1_N301"],
+                "allocations": {"PK_B1_SYSA1_N301": 1.0},
+                "execution_profile": {
+                    "profile_id": "g1_counterexample",
+                    "deadband_abs": 0.01,
+                    "deadband_rel": 0.12,
+                    "min_notional_buffer": 1.12,
+                    "max_leg_leverage": 0.95,
+                    "max_gross_leverage": 1.85,
+                    "reference_capital_usdt": ref_cap,
+                },
+            },
+        )["execution_profile"]
+        out = _apply_execution_profile(c, raw_w, prof, capital_usdt=ref_cap)
+        assert float(np.max(np.sum(np.abs(out), axis=1))) <= 1.85 + 1e-12
+        assert float(np.max(np.abs(out))) <= 0.95 + 1e-12
+

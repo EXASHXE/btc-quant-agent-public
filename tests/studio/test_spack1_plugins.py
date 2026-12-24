@@ -69,6 +69,10 @@ def test_spack1_fail_closed_params_and_r7_ledger(name, tmp_path):
     with pytest.raises(ValueError, match="Unknown"):
         norm(name, {"bogus_key": 1})
 
+    if name in SPACK1_CRISIS_CATALOG:
+        with pytest.raises(ValueError, match="lock_trail_vol"):
+            norm(name, {"lock_trail_vol": 3.0, "trail_vol_mult": 2.2})
+
     opts = norm(name, {}, for_ledger=True)
     assert norm(name, json.loads(json.dumps(opts)), for_ledger=True) == opts
 

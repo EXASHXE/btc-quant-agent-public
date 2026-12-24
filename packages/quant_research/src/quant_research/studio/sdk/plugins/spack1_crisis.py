@@ -101,6 +101,10 @@ def normalize_spack1_crisis_params(
         raise ValueError(f"Invalid exit_mode: {opts['exit_mode']!r}")
     if opts["flow_mode"] not in ("none", "spot_perp", "perp_only"):
         raise ValueError(f"Invalid flow_mode: {opts['flow_mode']!r}")
+    if opts["lock_trail_vol"] > opts["trail_vol_mult"]:
+        raise ValueError(
+            f"lock_trail_vol ({opts['lock_trail_vol']}) must be <= trail_vol_mult ({opts['trail_vol_mult']})"
+        )
     return opts
 
 

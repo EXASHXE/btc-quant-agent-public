@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -214,7 +215,9 @@ def _build_profile(
         if cap is not None:
             by_cap_scen[(cap, scen)] = row
 
-    anchor_row = by_cap_scen.get((PRIMARY_CAPITAL, PRIMARY_SCENARIO))
+    canonical_5k_row = by_cap_scen.get((PRIMARY_CAPITAL, PRIMARY_SCENARIO))
+    has_canonical_5k = canonical_5k_row is not None
+    anchor_row = canonical_5k_row
     if anchor_row is None:
         # Fall back deterministically to highest capital at 10bp, then first eligible row.
         ten_bp = sorted(
@@ -247,8 +250,9 @@ def _build_profile(
         sp: _finite_float(raw_sub.get(sp), digits=2) for sp in SUBPERIOD_ORDER
     }
 
-    base_net = primary["net_pct"]
-    base_sh = primary["sharpe"]
+    base_net_5k = primary["net_pct"] if has_canonical_5k else None
+    base_sh_5k = primary["sharpe"] if has_canonical_5k else None
+    threshold_dec = Decimal(str(SKIP_RATE_THRESHOLD_PCT))
     cap_entries: dict[str, Any] = {}
     viable_caps: list[float] = []
     for cap in CAPACITY_TIERS:
@@ -261,13 +265,13 @@ def _build_profile(
         cm = _row_metrics(crow)
         skip = _skip_metrics(cmx.get("skip_info"))
         net_delta = (
-            _finite_float(cm["net_pct"] - base_net, digits=2)
-            if (cm["net_pct"] is not None and base_net is not None)
+            _finite_float(cm["net_pct"] - base_net_5k, digits=2)
+            if (cm["net_pct"] is not None and base_net_5k is not None)
             else None
         )
         sh_delta = (
-            _finite_float(cm["sharpe"] - base_sh, digits=3)
-            if (cm["sharpe"] is not None and base_sh is not None)
+            _finite_float(cm["sharpe"] - base_sh_5k, digits=3)
+            if (cm["sharpe"] is not None and base_sh_5k is not None)
             else None
         )
         cap_entries[key] = {
@@ -282,8 +286,16 @@ def _build_profile(
             "min_headroom_usdt": cm["min_headroom_usdt"],
             "skip_info": skip,
         }
-        sr = skip["skip_rate_pct"]
-        if cm["valid"] is True and sr is not None and sr <= SKIP_RATE_THRESHOLD_PCT:
+        tot = skip["total"]
+        sk = skip["skipped"]
+        skip_ok = (
+            tot is not None
+            and tot > 0
+            and sk is not None
+            and sk >= 0
+            and (Decimal(sk) * Decimal("100") <= Decimal(tot) * threshold_dec)
+        )
+        if cm["valid"] is True and skip_ok:
             viable_caps.append(cap)
 
     min_viable = min(viable_caps) if viable_caps else None
