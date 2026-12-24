@@ -16,7 +16,8 @@ from ..data import sha256_json
 from ..data.market import PANEL_SHA, file_hash
 from ..engine.replay import TABLES
 
-VERSION = "studio-1-r3.1"
+VERSION = "studio-1-r3.2"
+PREVIOUS_VERSION = "studio-1-r3.1"
 
 
 def atomic(path, obj):
@@ -80,6 +81,7 @@ SUMMARY_FIELDS = {
     "liquidation_or_safety_breached",
     "max_adverse_dd_pct",
     "max_adverse_dd_usdt",
+    "max_peak_dd_pct",
     "min_adverse_equity_usdt",
     "min_maint_headroom_usdt",
     "n_fills",
@@ -112,7 +114,7 @@ RECONCILIATION_FIELDS = {
 }
 
 
-def validate(spec, result, artifacts):
+def validate(spec, result, artifacts, *, version=VERSION):
     stage = spec["stage"]
     expected = set()
     if stage.startswith("L3"):
@@ -130,6 +132,11 @@ def validate(spec, result, artifacts):
                 raise ValueError("missing bridge")
         elif result["bridge"] is not None:
             raise ValueError("unexpected bridge")
+        summary_fields = SUMMARY_FIELDS
+        risk_fields = {"max_drawdown", "max_peak_dd_pct", "peak", "rows"}
+        if version == PREVIOUS_VERSION:
+            summary_fields = summary_fields - {"max_peak_dd_pct"}
+            risk_fields.remove("max_peak_dd_pct")
         for k, arm in result["accounts"].items():
             if (
                 set(arm)
@@ -145,8 +152,8 @@ def validate(spec, result, artifacts):
                     "trials",
                     "block_mean_p05_p95",
                 }
-                or set(arm["summary"]) != SUMMARY_FIELDS
-                or set(arm["risk"]) != {"max_drawdown", "peak", "rows"}
+                or set(arm["summary"]) != summary_fields
+                or set(arm["risk"]) != risk_fields
                 or set(arm["reconciliation"]) != RECONCILIATION_FIELDS
             ):
                 raise ValueError("incomplete result")
@@ -189,13 +196,13 @@ def verified_result(path, spec, ids):
     doc = read(path / "result.json")
     if (
         set(doc) != {"schema", "ids", "spec", "result", "artifacts"}
-        or doc["schema"] != VERSION
+        or doc["schema"] not in (VERSION, PREVIOUS_VERSION)
         or doc["ids"] != ids
         or doc["spec"] != spec
         or sha256_json(doc) != read(path / "receipt.json")
     ):
         raise ValueError("checkpoint payload drift")
-    validate(spec, doc["result"], doc["artifacts"])
+    validate(spec, doc["result"], doc["artifacts"], version=doc["schema"])
     return doc
 
 

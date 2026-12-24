@@ -59,11 +59,14 @@ def screen(panel, strategy, stage, capital=1000, cost=10, *, capitals=DEFAULT_CA
     for i, s in enumerate(syms):
         ceiling = hard_ceiling_for_symbol(s)
         active = w[i] != 0
-        direction = np.sign(w[i])
+        # Forward-fill the last executable target. A missed flat cannot reset
+        # the clock. Keep the scalar guard for expiry and delisting precedence.
+        index = np.arange(len(ts))
+        last = np.maximum.accumulate(np.where(fill[i], index, -1))
+        direction = np.where(last >= 0, np.sign(w[i, last]), 0)
         reset = (direction == 0) | (direction != np.roll(direction, 1))
-        age = ts - ts[np.maximum.accumulate(np.where(reset, np.arange(len(ts)), 0))]
-        missing = ~fill[i] & (active | np.roll(active, 1))
-        if (age >= 504 * 3600000).any() or missing.any() or ceiling is not None:
+        age = ts - ts[np.maximum.accumulate(np.where(reset, index, 0))]
+        if (age >= 504 * 3600000).any() or direction[-1] or ceiling is not None:
             reason = exposure_guard(ts + 300000, w[i], fill[i], ceiling)
             if reason:
                 failures[s] = reason

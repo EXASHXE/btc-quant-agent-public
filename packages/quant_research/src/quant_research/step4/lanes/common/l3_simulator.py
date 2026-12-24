@@ -32,6 +32,7 @@ from ....studio.engine.intervals import RiskLog, boundaries, scan
 from ....studio.engine.ledger import (
     _CashJournal,
     _evaluate_portfolio_risk_state,
+    _FundingIndex,
     _mark_bar_valid_extrema,
     scalar_risk,
 )
@@ -2774,6 +2775,12 @@ def simulate_v2_replay(
             cands.append(int(term_ms))
         return min(cands) if cands else None
 
+    funding_checks = {
+        sym: _FundingIndex(led, end_cap - 1, int(config.funding_boundary_shift_ms))
+        if type(led) is FundingLedgerV2 else led
+        for sym, led in valid_funding_by_sym.items()
+    }
+
     def _validate_full_funding_spell(sym: str, pos: _MutablePosition, horizon_ms: int) -> None:
         """Validate completeness, cadence, duplicates, and marks across the ENTIRE held exposure spell."""
         if pos.spell_start_ms is None:
@@ -2785,7 +2792,7 @@ def simulate_v2_replay(
         eff_end = min(int(horizon_ms), cutoff) if cutoff is not None else int(horizon_ms)
         if eff_end <= int(pos.spell_start_ms):
             return
-        ok_cov, cov_reasons = led.validate_exposure_interval(int(pos.spell_start_ms), eff_end)
+        ok_cov, cov_reasons = funding_checks[sym].validate_exposure_interval(int(pos.spell_start_ms), eff_end)
         if not ok_cov:
             for r in cov_reasons:
                 if r not in pos.funding_spell_violations:
@@ -2812,6 +2819,8 @@ def simulate_v2_replay(
         if eff_end <= win_start_ms:
             return 0.0, 0.0
 
+        if type(led) is FundingLedgerV2 and not funding_checks[sym].has_settlement(win_start_ms, eff_end):
+            return 0.0, 0.0
         events = led.settlements_in(
             win_start_ms,
             eff_end,
@@ -3034,6 +3043,12 @@ def simulate_v2_replay(
         pos.ep_side = int(side)
         pos.ep_max_abs_qty = float(abs_qty)
 
+    # Opt-in retries belong to this live account, never the shared policy or
+    # frozen attribution tape. Legal lot/minimum skips are not rejections.
+    retry_clock = getattr(decide, "retry_clock_ms", 0) if tape_replay_actions is None else 0
+    retry_symbols: set[str] = set()
+    seen_rejections = 0
+
     def _invoke_decisions(decision_ms: int) -> None:
         nonlocal tape_seq, cohort_seq, pending_intents
         if tape_replay_actions is not None or int(decision_ms) < auth_start:
@@ -3054,7 +3069,11 @@ def simulate_v2_replay(
                 for mr in model_reasons:
                     _record_violation(decision_ms, "*", "MODEL_TIMING_VIOLATION", mr)
 
-        for a_int in decide(asof_view, filled_state, model_ref):
+        if retry_clock:
+            alpha = decide(asof_view, filled_state, model_ref, retry_symbols=retry_symbols)
+        else:
+            alpha = decide(asof_view, filled_state, model_ref)
+        for a_int in alpha:
             if int(a_int.decision_ms) != int(decision_ms):
                 _record_violation(
                     decision_ms,
@@ -3213,13 +3232,14 @@ def simulate_v2_replay(
             if i > j:
                 continue
             # A pending order may expire or execute. Never advance past it.
-            while pending_intents and i < j:
+            # A rejection can add a decision before the next static boundary.
+            while (pending_intents or retry_symbols) and i < j:
                 yield i, slot_grid[i]
                 i += 1
             block = None
             if j-i >= 2:
                 block = scan(slot_grid[i],j-i,positions,mark_idx_by_sym,valid_m_scheds,
-                             valid_funding_by_sym,cash_usdt,close_reserve_bp,peak_equity,
+                             funding_checks,cash_usdt,close_reserve_bp,peak_equity,
                              config.initial_capital_usdt,ceilings)
             if block is not None:
                 cols, last = block
@@ -4253,8 +4273,12 @@ def simulate_v2_replay(
             )
 
         # ---- Phase 7: Causal decision invocation at t_end (after 5m bar matures) ----
+        if retry_clock and len(rejection_rows) > seen_rejections:
+            retry_symbols.update(r["symbol"] for r in rejection_rows[seen_rejections:])
+            seen_rejections = len(rejection_rows)
         is_dec_pt = (
-            (explicit_dec_set is not None and t_end in explicit_dec_set)
+            (bool(retry_symbols) and t_end % retry_clock == 0)
+            or (explicit_dec_set is not None and t_end in explicit_dec_set)
             or (
                 explicit_dec_set is None
                 and config.decision_clock_ms > 0

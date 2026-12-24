@@ -1,9 +1,11 @@
 """Bounded Arrow readers. Historical panels are admitted by their frozen content identity."""
 
+import fcntl
 import hashlib
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -17,7 +19,7 @@ from ...step4.dev_loader import (
 from ...step4.lanes.common import HOUR_MS, FundingCoverageSpec, build_funding_ledger_v2
 from ...step4.universe import DEV_24_SYMBOLS, assert_dev_24_symbol
 from ...step4.workbench.panel_store import DEV, check_window, scoped
-from . import sha256_json
+from .digest import sha256_json
 
 PANEL_KEY = "72e27692238e82f290da878c4b288504d9cb1e61961b0bd99d78415dab575c15"
 PANEL_SHA = "b53db7b85aac2acc39cf26d3b7fd831204ddde7b94fc4e6e043111f41c0b517f"
@@ -115,6 +117,21 @@ def reference_panel(root, symbols, window, rotation=False, *, extended=False):
     ).to_pandas(split_blocks=True)
 
 
+@contextmanager
+def cache_writer(root):
+    """Serialize cold cache publication across siblings inside the R5 grant."""
+    if root is None:
+        yield
+        return
+    root.mkdir(parents=True, exist_ok=True)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def _cached(root, sym, window, feed, load):
     if root is None:
         return load()
@@ -130,25 +147,27 @@ def _cached(root, sym, window, feed, load):
     key = sha256_json(binding)
     root.mkdir(parents=True, exist_ok=True)
     index = root / (key + ".json")
+    if not index.exists() and not index.is_symlink():
+        with cache_writer(root):
+            if not index.exists() and not index.is_symlink():
+                frame = load()
+                with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
+                    feather.write_feather(
+                        frame, f, compression="uncompressed", chunksize=max(1, len(frame))
+                    )
+                tmp = Path(f.name)
+                meta = dict(binding, cache_key=key, sha256=file_hash(tmp))
+                os.replace(tmp, root / (key + ".feather"))
+                tmp.write_text(json.dumps(meta))
+                os.replace(tmp, index)
+                return frame
     if index.is_symlink():
         raise ValueError("cache metadata link")
-    if index.exists():
-        meta = json.loads(index.read_text())
-        if any(meta[k] != v for k, v in binding.items()):
-            raise ValueError("cache metadata drift")
-        path = payload(root, key + ".feather", meta, [sym], window, key, meta["sha256"])
-        return feather.read_table(path, memory_map=True, use_threads=False).to_pandas(
-            split_blocks=True
-        )
-    frame = load()
-    with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
-        feather.write_feather(frame, f, compression="uncompressed", chunksize=max(1, len(frame)))
-    tmp = Path(f.name)
-    meta = dict(binding, cache_key=key, sha256=file_hash(tmp))
-    os.replace(tmp, root / (key + ".feather"))
-    tmp.write_text(json.dumps(meta))
-    os.replace(tmp, index)
-    return frame
+    meta = json.loads(index.read_text())
+    if any(meta[k] != v for k, v in binding.items()):
+        raise ValueError("cache metadata drift")
+    path = payload(root, key + ".feather", meta, [sym], window, key, meta["sha256"])
+    return feather.read_table(path, memory_map=True, use_threads=False).to_pandas(split_blocks=True)
 
 
 def funding_ledger(sym, raw, marks, span):

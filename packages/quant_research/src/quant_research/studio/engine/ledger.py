@@ -14,6 +14,46 @@ if TYPE_CHECKING:
     from ...step4.lanes.common.l3_simulator import SymbolMarginSchedule
 
 
+class _FundingIndex:
+    """Replay-local successful coverage checks and shifted settlement boundaries."""
+
+    def __init__(self, ledger, end, shift):
+        self.ledger = ledger
+        self.end = end
+        self.times = ledger.times
+        self.shifted = self.times + shift if shift else self.times
+        self.spell = None
+
+    def validate_exposure_interval(self, start, end):
+        if self.spell == start and self.first <= end <= self.last:
+            return True, ()
+        # With the same start and no intervening event, the event set is
+        # identical and coverage, gap and trailing-cadence checks only tighten.
+        # Never infer a failure or its timestamp from a longer interval.
+        i = self.times.searchsorted(end, side="right")
+        last = self.end
+        if i < len(self.times):
+            last = min(last, int(self.times[i]) - 1)
+        if end < last and self.ledger.validate_exposure_interval(start, last)[0]:
+            self.spell, self.first, self.last = start, end, last
+            return True, ()
+        return self.ledger.validate_exposure_interval(start, end)
+
+    def has_settlement(self, start, end):
+        i = self.shifted.searchsorted(start, side="right")
+        return i < len(self.shifted) and self.shifted[i] <= end
+
+
+def _accumulate(total, correction, value):
+    # Match CPython sum() in insertion order, including 3.12+ compensation.
+    updated = total + value
+    if sys.version_info >= (3, 12):
+        correction += (
+            (total - updated) + value if abs(total) >= abs(value) else (value - updated) + total
+        )
+    return updated, correction
+
+
 class _CashJournal:
     """Cache released prefixes in insertion order. Delayed queries can rewind."""
 
@@ -26,25 +66,20 @@ class _CashJournal:
         self.known = True
         self.correction = 0.0
         self.running = 0.0
+        self.unpublished = (0.0, 0.0)
 
     def append(self, event):
         t, value = event
         if value > 0:
             self.positive.append(event)
             self.known &= t is not None
+            if t is None:
+                self.unpublished = _accumulate(*self.unpublished, value)
         if t is not None:
             self.ordered &= not self.times or t >= self.times[-1]
             self.times.append(t)
             self.events.append(event)
-            # CPython 3.12+ uses compensated sum for floats.
-            old = self.running
-            self.running += value
-            if sys.version_info >= (3, 12):
-                self.correction += (
-                    (old - self.running) + value
-                    if abs(old) >= abs(value)
-                    else (value - self.running) + old
-                )
+            self.running, self.correction = _accumulate(self.running, self.correction, value)
             self.prefix.append(self.running + self.correction)
 
     def released(self, t):
@@ -55,6 +90,8 @@ class _CashJournal:
         return self.prefix[bisect_right(self.times, t)]
 
     def withheld(self, t):
+        if not self.times:
+            return self.unpublished[0] + self.unpublished[1]
         if self.ordered and self.known:
             if not self.positive or self.positive[-1][0] <= t:
                 return 0.0

@@ -10,18 +10,25 @@ from types import ModuleType
 BASE = "3e7e528e8c710dfb3eb674362b840b23e8624128"
 
 
-def pinned(monkeypatch):
+def pinned(monkeypatch, ref=BASE):
     root = Path(__file__).resolve().parents[2]
-    prefix = "quant_research.step4.lanes.oracle"
-    for name in ("eval_harness", "l3_simulator"):
-        mod = ModuleType(prefix + "." + name)
-        mod.__package__ = prefix
+    modules = []
+    if ref != BASE:
+        modules.extend(
+            ("studio/engine", "studio.engine", n) for n in ("intervals", "ledger", "tape")
+        )
+    modules.extend(
+        ("step4/lanes/common", "step4.lanes.oracle", n) for n in ("eval_harness", "l3_simulator")
+    )
+    for directory, package, name in modules:
+        mod = ModuleType(f"quant_research.{package}.{name}")
+        mod.__package__ = mod.__name__.rsplit(".", 1)[0]
         monkeypatch.setitem(sys.modules, mod.__name__, mod)
         source = subprocess.check_output(
             [
                 "git",
                 "show",
-                f"{BASE}:packages/quant_research/src/quant_research/step4/lanes/common/{name}.py",
+                f"{ref}:packages/quant_research/src/quant_research/{directory}/{name}.py",
             ],
             cwd=root,
         )

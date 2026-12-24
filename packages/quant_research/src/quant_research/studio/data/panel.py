@@ -10,9 +10,9 @@ from ...step4.universe import hard_ceiling_for_symbol
 from ...step4.workbench.panel_store import CausalPanel as MarketPanel
 from ...step4.workbench.panel_store import load_panel as base_panel
 from ...step4.workbench.panel_store import scoped
-from . import sha256_json
+from .digest import sha256_json
 from .exogenous import load_exogenous_bundle
-from .market import _cached, admit
+from .market import _cached, admit, cache_writer
 
 # (dataset, market_type, frame, physical_col, schema_binding_key)
 FEED_SPECS = MappingProxyType(
@@ -88,7 +88,8 @@ def load_panel(
 ):
     root = admit(symbols, window, cache)
     bound = scoped(symbols, window)
-    panel = base_panel(symbols, clock, window, cache_dir=cache)
+    with cache_writer(root):
+        panel = base_panel(symbols, clock, window, cache_dir=cache)
     exog = None
     if exogenous_series or include_calendar:
         exog = load_exogenous_bundle(
