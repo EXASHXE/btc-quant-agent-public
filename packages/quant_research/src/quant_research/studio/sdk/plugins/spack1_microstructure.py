@@ -171,6 +171,8 @@ def simulate_plugin_directional(
     base_trail_vol: float | None = None,
     extra_long_exit: np.ndarray | None = None,
     extra_short_exit: np.ndarray | None = None,
+    long_rev: np.ndarray | None = None,
+    short_rev: np.ndarray | None = None,
     min_extra_exit_bars: int = 12,
     flatten_first: bool = True,
     allow_same_bar_reentry: bool = False,
@@ -191,15 +193,16 @@ def simulate_plugin_directional(
     weights = np.zeros((t_len, n_sym), dtype="float64")
     sym_idxs = [c.sym_to_idx[s] for s in symbols]
     per_sym_vol = target_port_vol / len(sym_idxs)
+    eff_long_rev = long_trig if long_rev is None else long_rev
+    eff_short_rev = short_trig if short_rev is None else short_rev
 
-    overlays: list[exits.ExitRule] = [
-        exits.TimeStopExit(
-            max_hold_bars=int(hold_hours),
-            clock_mode=exits.ExitClockMode.BAR_COUNT,
-            untradable_policy=exits.UntradableRowPolicy.COUNT_AND_DEFER,
-            block_same_bar_reentry=not allow_same_bar_reentry,
-        )
-    ]
+    time_stop = exits.TimeStopExit(
+        max_hold_bars=int(hold_hours),
+        clock_mode=exits.ExitClockMode.BAR_COUNT,
+        untradable_policy=exits.UntradableRowPolicy.COUNT_AND_DEFER,
+        block_same_bar_reentry=not allow_same_bar_reentry,
+    )
+    overlays: list[exits.ExitRule] = [time_stop]
     if mfe_arm_vol is not None and lock_trail_vol is not None:
         overlays.append(
             exits.MfeRatchetStop(
@@ -232,11 +235,7 @@ def simulate_plugin_directional(
 
             if pos_dir != 0:
                 assert clock is not None
-                clock = clock.advance(
-                    t_ms,
-                    exit_tradable=trad,
-                    untradable_policy=exits.UntradableRowPolicy.COUNT_AND_DEFER,
-                )
+                clock = time_stop.advance_clock(clock, t_ms, exit_tradable=trad)
 
             if not trad:
                 if pos_dir != 0 and clock is not None:
@@ -265,6 +264,7 @@ def simulate_plugin_directional(
 
             px = float(c.close[t, s])
             sig = 1 if long_trig[t, s] else (-1 if short_trig[t, s] else 0)
+            rev_sig = 1 if eff_long_rev[t, s] else (-1 if eff_short_rev[t, s] else 0)
             block_reentry = False
 
             if pos_dir != 0:
@@ -297,7 +297,7 @@ def simulate_plugin_directional(
                         exit_now = True
                         block_reentry = True
 
-                if flatten_first and sig == -pos_dir:
+                if flatten_first and rev_sig == -pos_dir:
                     exit_now = True
                     block_reentry = True
 
@@ -387,9 +387,8 @@ def compute_spack1_micro_weights(
         qvol_base = rolling_mean(qvol_pos, 168, 72)
         qflow = rolling_sum(qvol_pos * p_imb_1h, 12, 12) / (qvol_base + EPS)
 
-        entry_trad = (
+        raw_trad = (
             c.tradable
-            & liq_ok
             & np.isfinite(qvol_pos)
             & np.isfinite(am_rel)
             & np.isfinite(qflow)
@@ -398,12 +397,14 @@ def compute_spack1_micro_weights(
         )
         filt_ok = am_rel <= opts["amihud_rel_max"]
         q_thr = opts["qflow_shock_min"]
-        long_trig = entry_trad & filt_ok & (qflow >= q_thr) & (ret_12h > 0.0)
-        short_trig = entry_trad & filt_ok & (qflow <= -q_thr) & (ret_12h < 0.0)
+        long_raw = raw_trad & filt_ok & (qflow >= q_thr) & (ret_12h > 0.0)
+        short_raw = raw_trad & filt_ok & (qflow <= -q_thr) & (ret_12h < 0.0)
         if opts["use_prem_veto"]:
-            short_trig = short_trig & compute_n1_05_prem_pass(
+            short_raw = short_raw & compute_n1_05_prem_pass(
                 c, prem_floor_bps=opts["prem_floor_bps"]
             )
+        long_trig = long_raw & liq_ok
+        short_trig = short_raw & liq_ok
         w = simulate_plugin_directional(
             c,
             vol_7d_safe,
@@ -416,6 +417,8 @@ def compute_spack1_micro_weights(
             min_leg_lev=opts["min_leg_lev"],
             mfe_arm_vol=opts["mfe_arm_vol"],
             lock_trail_vol=opts["lock_trail_vol"],
+            long_rev=long_raw,
+            short_rev=short_raw,
             flatten_first=True,
             allow_same_bar_reentry=False,
             start_idx=168,
@@ -429,9 +432,8 @@ def compute_spack1_micro_weights(
             rolling_sum(c.taker_buy_vol + c.taker_sell_vol, 12, 12) + EPS
         )
 
-        entry_trad = (
+        raw_trad = (
             c.tradable
-            & liq_ok
             & np.isfinite(rv_rel)
             & np.isfinite(rv_burst)
             & np.isfinite(p_imb)
@@ -440,18 +442,21 @@ def compute_spack1_micro_weights(
         )
         rv_ok = (rv_rel >= opts["rv_rel_min"]) & (rv_burst <= opts["rv_burst_max"])
         p_thr = opts["p_imb_min"]
-        long_trig = entry_trad & rv_ok & (p_imb >= p_thr) & (ret_12h > 0.0)
-        short_trig = entry_trad & rv_ok & (p_imb <= -p_thr) & (ret_12h < 0.0)
+        long_raw = raw_trad & rv_ok & (p_imb >= p_thr) & (ret_12h > 0.0)
+        short_raw = raw_trad & rv_ok & (p_imb <= -p_thr) & (ret_12h < 0.0)
 
         if opts["require_trending_regime"]:
             f = compute_abc_features(c)
-            long_trig = long_trig & (f["a2_reg"] != 0)
-            short_trig = short_trig & (f["a2_reg"] != 0)
+            long_raw = long_raw & (f["a2_reg"] != 0)
+            short_raw = short_raw & (f["a2_reg"] != 0)
 
         if opts["use_prem_veto"]:
-            short_trig = short_trig & compute_n1_05_prem_pass(
+            short_raw = short_raw & compute_n1_05_prem_pass(
                 c, prem_floor_bps=opts["prem_floor_bps"]
             )
+
+        long_trig = long_raw & liq_ok
+        short_trig = short_raw & liq_ok
 
         ex_l = None
         ex_s = None
@@ -474,6 +479,8 @@ def compute_spack1_micro_weights(
             lock_trail_vol=opts["lock_trail_vol"],
             extra_long_exit=ex_l,
             extra_short_exit=ex_s,
+            long_rev=long_raw,
+            short_rev=short_raw,
             min_extra_exit_bars=12,
             flatten_first=True,
             allow_same_bar_reentry=False,
@@ -493,6 +500,13 @@ def build_spack1_micro_policy(
     symbols: tuple[str, ...] | list[str] | None = None,
 ) -> AbcWeightPolicy:
     """Build runnable V2 AbcWeightPolicy for any S-PACK-1 Track A microstructure plugin."""
+    opts = normalize_spack1_micro_params(strategy_name, params)
+    if symbols is not None:
+        declared_outside = sorted(set(opts["symbols_subset"]).difference(symbols))
+        if declared_outside:
+            raise ValueError(
+                f"{strategy_name} declared target(s) outside execution universe: {declared_outside}"
+            )
     c, weights, vol_7d, _ = compute_spack1_micro_weights(strategy_name, panel_1h, params)
     if symbols is not None:
         active = {c.symbols[j] for j in np.flatnonzero(np.any(weights != 0, axis=0))}

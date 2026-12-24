@@ -266,3 +266,147 @@ def test_p2_3_elapsed_ms_and_untradable_deferred_exit_flush():
         untradable_policy=exits.UntradableRowPolicy.FREEZE_CLOCK,
     )
     assert frozen.bars_held == 0 and frozen.elapsed_ms == HOUR_MS
+
+
+# =============================================================================
+# Astra QA closure tests (Fixes 1, 2, 5, 6)
+# =============================================================================
+
+
+def test_qa_fix1_rejects_explicit_null_exogenous_override_under_non_null_root():
+    s2_a = _synthetic_r2_s2_data(n_days=60)
+    s2_b = {k: v.copy() for k, v in s2_a.items()}
+    s2_b["vix"].loc[0, "value"] = float(s2_b["vix"].loc[0, "value"]) + 2.0
+
+    base = {
+        "strategy": "SWARM_R2_PORT_CUSTOM",
+        "scope": "FULL",
+        "stage": "L3_fast",
+        "git_head": "a" * 40,
+        "dirty_patch_sha256": None,
+        "plan_sha256": "b" * 64,
+    }
+    direct_null = {
+        "exogenous_data": s2_a,
+        "components": [
+            {"strategy": "SWARM-R2-N3-01", "weight": 1.0, "params": {"exogenous_data": None}}
+        ],
+    }
+    with pytest.raises(ValueError, match="exogenous_data=None"):
+        validate_r7_record(dict(base, params=direct_null))
+    with pytest.raises(ValueError, match="exogenous_data=None"):
+        sw2.normalize_swarm_r2_params("SWARM_R2_PORT_CUSTOM", direct_null)
+    with pytest.raises(ValueError, match="exogenous_data=None"):
+        panel = _synthetic_swarm_panel(("BTCUSDT", "ETHUSDT", "SOLUSDT"), n_hours=400, seed=17)
+        sw2.compute_swarm_r2_weights("SWARM_R2_PORT_CUSTOM", panel, direct_null)
+
+    # 3-level nesting: root sets s2_a, middle omits, grandchild explicitly sets None
+    nested_null = {
+        "exogenous_data": s2_a,
+        "components": [
+            {
+                "strategy": "SWARM_R2_PORT_CUSTOM",
+                "weight": 1.0,
+                "params": {
+                    "components": [
+                        {
+                            "strategy": "SWARM-R2-N3-01",
+                            "weight": 1.0,
+                            "params": {"exogenous_data": None},
+                        }
+                    ]
+                },
+            }
+        ],
+    }
+    with pytest.raises(ValueError, match="exogenous_data=None"):
+        validate_r7_record(dict(base, params=nested_null))
+    with pytest.raises(ValueError, match="exogenous_data=None"):
+        sw2.normalize_swarm_r2_params("SWARM_R2_PORT_CUSTOM", nested_null)
+
+    # Valid omission (inherits root) and valid non-null per-component override still pass
+    inherit_row = validate_r7_record(
+        dict(
+            base,
+            params={
+                "exogenous_data": s2_a,
+                "components": [{"strategy": "SWARM-R2-N3-01", "weight": 1.0, "params": {}}],
+            },
+        )
+    )
+    override_row = validate_r7_record(
+        dict(
+            base,
+            params={
+                "exogenous_data": s2_a,
+                "components": [
+                    {"strategy": "SWARM-R2-N3-01", "weight": 1.0, "params": {"exogenous_data": s2_b}}
+                ],
+            },
+        )
+    )
+    assert inherit_row["exogenous_data_sha256"] == exogenous_data_sha256(s2_a)
+    assert override_row["exogenous_data_sha256"] != inherit_row["exogenous_data_sha256"]
+    assert override_row["normalized_config_key"] != inherit_row["normalized_config_key"]
+
+
+def test_qa_fix2_r2_portfolio_r1_component_fails_closed_on_missing_major():
+    panel_eth = _synthetic_swarm_panel(("ETHUSDT",), n_hours=400, seed=19)
+    s2 = _synthetic_r2_s2_data(n_days=60)
+    params = {
+        "exogenous_data": s2,
+        "components": [{"strategy": "SWARM_R1_SYS_A1_N3_01", "weight": 1.0, "params": {}}],
+    }
+    with pytest.raises(ValueError, match="absent from panel"):
+        sw2.compute_swarm_r2_weights("SWARM_R2_PORT_CUSTOM", panel_eth, params)
+
+
+def test_qa_fix5_exit_clock_strict_policy_validation_and_binding():
+    entry_ms = 1_700_000_000_000
+    clock = exits.ExitClockState(entry_ms=entry_ms)
+
+    for bad_policy in ("FREEZE_CLOCK", "COUNT_AND_DEFER", "bogus", None, 123):
+        with pytest.raises(TypeError, match="UntradableRowPolicy"):
+            clock.advance(entry_ms + HOUR_MS, exit_tradable=False, untradable_policy=bad_policy)  # type: ignore[arg-type]
+
+    count_rule = exits.TimeStopExit(
+        max_hold_bars=5,
+        untradable_policy=exits.UntradableRowPolicy.COUNT_AND_DEFER,
+    )
+    freeze_rule = exits.TimeStopExit(
+        max_hold_bars=5,
+        untradable_policy=exits.UntradableRowPolicy.FREEZE_CLOCK,
+    )
+    c_count = count_rule.advance_clock(clock, entry_ms + HOUR_MS, exit_tradable=False)
+    c_freeze = freeze_rule.advance_clock(clock, entry_ms + HOUR_MS, exit_tradable=False)
+    assert c_count.bars_held == 1 and c_count.elapsed_ms == HOUR_MS
+    assert c_freeze.bars_held == 0 and c_freeze.elapsed_ms == HOUR_MS
+
+
+def test_qa_fix6_fixed_mode_inactive_defaults_canonicalize_sub_1e12_jitter():
+    base = {
+        "strategy": "SWARM_R2_PORT_CUSTOM",
+        "scope": "FULL",
+        "stage": "L3_fast",
+        "git_head": "a" * 40,
+        "dirty_patch_sha256": None,
+        "plan_sha256": "b" * 64,
+    }
+    comp = [{"strategy": "SWARM-R2-N2-01", "weight": 1.0, "params": {}}]
+    p_exact = {"components": comp, "weighting": "fixed"}
+    p_jitter = {
+        "components": comp,
+        "weighting": "fixed",
+        "gross_scale": 1.0 + 1e-13,
+        "deadband_abs": 0.005 - 1e-13,
+        "deadband_rel": 0.10 + 1e-13,
+    }
+    n_exact = sw2.normalize_swarm_r2_params("SWARM_R2_PORT_CUSTOM", p_exact, for_ledger=True)
+    n_jitter = sw2.normalize_swarm_r2_params("SWARM_R2_PORT_CUSTOM", p_jitter, for_ledger=True)
+    assert n_jitter["gross_scale"] == 1.0
+    assert n_jitter["deadband_abs"] == 0.005
+    assert n_jitter["deadband_rel"] == 0.10
+    assert n_jitter == n_exact
+    assert validate_r7_record(dict(base, params=p_exact))["normalized_config_key"] == (
+        validate_r7_record(dict(base, params=p_jitter))["normalized_config_key"]
+    )

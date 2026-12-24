@@ -99,6 +99,10 @@ class ExitClockState:
         untradable_policy: UntradableRowPolicy = UntradableRowPolicy.COUNT_AND_DEFER,
     ) -> ExitClockState:
         """Advance clock to current_ms under the declared untradable-row policy."""
+        if not isinstance(untradable_policy, UntradableRowPolicy):
+            raise TypeError(
+                f"untradable_policy must be UntradableRowPolicy, got {untradable_policy!r}"
+            )
         if type(current_ms) is not int or current_ms < self.entry_ms:
             raise ValueError(
                 f"current_ms ({current_ms!r}) must be an int >= entry_ms ({self.entry_ms})"
@@ -291,6 +295,20 @@ class TimeStopExit:
                 raise ValueError(
                     "ELAPSED_MS wall-clock mode is incompatible with UntradableRowPolicy.FREEZE_CLOCK"
                 )
+
+    def advance_clock(
+        self,
+        clock: ExitClockState,
+        current_ms: int,
+        *,
+        exit_tradable: bool = True,
+    ) -> ExitClockState:
+        """Advance clock using this rule's bound untradable_policy."""
+        return clock.advance(
+            current_ms,
+            exit_tradable=exit_tradable,
+            untradable_policy=self.untradable_policy,
+        )
 
     def evaluate(self, snapshot: PositionSnapshot) -> ExitDecision:
         if self.clock_mode == ExitClockMode.BAR_COUNT:

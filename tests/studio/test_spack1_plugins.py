@@ -27,9 +27,11 @@ from quant_research.studio.sdk.plugins.spack1_microstructure import (
     build_spack1_micro_policy,
     compute_spack1_micro_weights,
     normalize_spack1_micro_params,
+    simulate_plugin_directional,
 )
 from quant_research.studio.sdk.plugins.spack1_trend import (
     SPACK1_TREND_CATALOG,
+    build_spack1_trend_policy,
     compute_spack1_trend_weights,
     normalize_spack1_trend_params,
 )
@@ -162,13 +164,137 @@ def test_spack1_fail_closed_absent_symbol_and_universe_mismatch():
         compute_spack1_micro_weights("SPACK1-B3-N202-LIQ", panel_eth, {})
     with pytest.raises(ValueError, match="absent from panel"):
         compute_spack1_crisis_weights("SPACK1-B2-R2N101-MFE", panel_eth, {})
+    with pytest.raises(ValueError, match="absent from panel"):
+        compute_spack1_trend_weights("SPACK1-B1-DUAL-CORE", panel_eth, {})
 
     panel_full = _synthetic_swarm_panel(MAJORS_3, n_hours=1200, seed=614)
-    # Admitting only BTCUSDT when plugin emits ETH/SOL must raise ValueError
+    # Admitting only BTCUSDT when plugin declares ETH/SOL (even if all signals are zero) must fail
     with pytest.raises(ValueError, match="outside execution universe"):
-        build_spack1_micro_policy("SPACK1-B3-N201-REG", panel_full, {"use_liq_floor": False}, symbols=("BTCUSDT",))
+        build_spack1_micro_policy(
+            "SPACK1-B3-N201-REG",
+            panel_full,
+            {"rv_rel_min": 1e9},
+            symbols=("BTCUSDT",),
+        )
     with pytest.raises(ValueError, match="outside execution universe"):
-        build_spack1_crisis_policy("SPACK1-B2-R2N101-MFE", panel_full, {"rsj_min": 0.0, "dn_rat_min": 0.0}, symbols=("BTCUSDT",))
+        build_spack1_micro_policy(
+            "SPACK1-B3-N202-LIQ",
+            panel_full,
+            {"qflow_shock_min": 1e9},
+            symbols=("BTCUSDT",),
+        )
+    with pytest.raises(ValueError, match="outside execution universe"):
+        build_spack1_crisis_policy(
+            "SPACK1-B2-R2N101-MFE",
+            panel_full,
+            {"rsj_min": 1e9, "dn_rat_min": 1e9},
+            symbols=("BTCUSDT",),
+        )
+    with pytest.raises(ValueError, match="outside execution universe"):
+        build_spack1_trend_policy(
+            "SPACK1-B1-DUAL-CORE",
+            panel_full,
+            {},
+            symbols=("BTCUSDT", "ETHUSDT"),
+        )
+
+
+def test_spack1_upfront_universe_check_runs_before_compute(monkeypatch):
+    import quant_research.studio.sdk.plugins.spack1_crisis as crisis_mod
+    import quant_research.studio.sdk.plugins.spack1_microstructure as micro_mod
+    import quant_research.studio.sdk.plugins.spack1_trend as trend_mod
+
+    panel_short = _synthetic_swarm_panel(MAJORS_3, n_hours=50, seed=615)
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("compute should not be called when declared legs miss universe")
+
+    monkeypatch.setattr(micro_mod, "compute_spack1_micro_weights", _boom)
+    monkeypatch.setattr(crisis_mod, "compute_spack1_crisis_weights", _boom)
+    monkeypatch.setattr(trend_mod, "compute_spack1_trend_weights", _boom)
+
+    with pytest.raises(ValueError, match="outside execution universe"):
+        build_spack1_micro_policy("SPACK1-B3-N202-LIQ", panel_short, {}, symbols=("BTCUSDT",))
+    with pytest.raises(ValueError, match="outside execution universe"):
+        build_spack1_crisis_policy("SPACK1-B2-R2N101-MFE", panel_short, {}, symbols=("BTCUSDT",))
+    with pytest.raises(ValueError, match="outside execution universe"):
+        build_spack1_trend_policy("SPACK1-B1-TREND-ABL", panel_short, {}, symbols=("BTCUSDT",))
+
+
+def test_spack1_liquidity_floor_blocks_entry_not_reversal_exit():
+    panel = _synthetic_swarm_panel(("ETHUSDT",), n_hours=220, seed=616)
+    c = sw1.build_swarm_causal_panel(panel).base
+    t_len, n_sym = c.close.shape
+    vol = np.full((t_len, n_sym), 0.02, dtype="float64")
+    long_raw = np.zeros((t_len, n_sym), dtype=bool)
+    short_raw = np.zeros((t_len, n_sym), dtype=bool)
+    liq_ok = np.ones((t_len, n_sym), dtype=bool)
+
+    # Bar 170: long entry allowed (liq_ok=True)
+    long_raw[170, 0] = True
+    # Bar 175: opposite raw short fires while liq_ok=False -> MUST flatten, MUST NOT open short
+    short_raw[175, 0] = True
+    liq_ok[175, 0] = False
+    # Bar 180: new long raw fires while liq_ok=False -> MUST NOT open new entry
+    long_raw[180, 0] = True
+    liq_ok[180, 0] = False
+
+    w = simulate_plugin_directional(
+        c,
+        vol,
+        long_raw & liq_ok,
+        short_raw & liq_ok,
+        ("ETHUSDT",),
+        hold_hours=48,
+        target_port_vol=0.012,
+        max_leg_lev=0.45,
+        min_leg_lev=0.25,
+        long_rev=long_raw,
+        short_rev=short_raw,
+        flatten_first=True,
+        allow_same_bar_reentry=False,
+        start_idx=168,
+    )
+    assert w[170, 0] > 0.0
+    assert w[174, 0] > 0.0
+    assert w[175, 0] == 0.0
+    assert w[176, 0] == 0.0
+    assert w[180, 0] == 0.0
+
+
+@pytest.mark.parametrize("name", SPACK1_MICRO_CATALOG)
+def test_spack1_micro_passes_ungated_reversal_signals(name, monkeypatch):
+    import quant_research.studio.sdk.plugins.spack1_microstructure as micro_mod
+
+    captured: dict[str, object] = {}
+    orig = micro_mod.simulate_plugin_directional
+
+    def _spy(c, vol, long_trig, short_trig, symbols, **kwargs):
+        captured["long_trig"] = long_trig
+        captured["short_trig"] = short_trig
+        captured["long_rev"] = kwargs.get("long_rev")
+        captured["short_rev"] = kwargs.get("short_rev")
+        return orig(c, vol, long_trig, short_trig, symbols, **kwargs)
+
+    monkeypatch.setattr(micro_mod, "simulate_plugin_directional", _spy)
+    panel = _synthetic_swarm_panel(MAJORS_3, n_hours=400, seed=617)
+    # Impossible liquidity floor blocks ALL entries, while raw reversal masks must remain populated
+    _, w, _, _ = compute_spack1_micro_weights(
+        name,
+        panel,
+        {
+            "use_liq_floor": True,
+            "liq_168_min": 1e18,
+            "liq_24_min": 1e18,
+            "liq_1h_min": 1e18,
+            **({"amihud_rel_max": 100.0, "qflow_shock_min": 0.0} if "N202" in name else {"rv_rel_min": 0.0, "rv_burst_max": 100.0, "p_imb_min": 0.0, "require_trending_regime": False}),
+        },
+    )
+    assert np.all(w == 0.0)
+    assert not np.any(captured["long_trig"])
+    assert not np.any(captured["short_trig"])
+    assert captured["long_rev"] is not None and captured["short_rev"] is not None
+    assert np.any(captured["long_rev"]) or np.any(captured["short_rev"])
 
 
 @pytest.mark.skipif(

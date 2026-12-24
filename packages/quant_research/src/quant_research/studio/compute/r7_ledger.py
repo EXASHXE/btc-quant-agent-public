@@ -67,19 +67,36 @@ def exogenous_data_sha256(exogenous_data: dict[str, pd.DataFrame]) -> str:
     return sha256_json(payload)
 
 
-def _collect_exogenous_digests(params: dict[str, Any], prefix: str = "root") -> dict[str, str]:
+def _collect_exogenous_digests(
+    params: dict[str, Any],
+    prefix: str = "root",
+    *,
+    enclosing_non_null: bool = False,
+) -> dict[str, str]:
     found: dict[str, str] = {}
     if not isinstance(params, dict):
         return found
     exog = params.get("exogenous_data")
+    if "exogenous_data" in params and exog is None and enclosing_non_null:
+        raise ValueError(
+            f"{prefix} explicitly sets exogenous_data=None while an enclosing scope provides "
+            "non-null exogenous_data"
+        )
     if exog is not None:
         found[prefix] = exogenous_data_sha256(exog)
+    child_enclosing = enclosing_non_null or (exog is not None)
     comps = params.get("components")
     if isinstance(comps, (list, tuple)):
         for idx, comp in enumerate(comps):
             if isinstance(comp, dict) and isinstance(comp.get("params"), dict):
-                sub_prefix = f"{prefix}.components[{idx}]" if prefix != "root" else f"components[{idx}]"
-                found.update(_collect_exogenous_digests(comp["params"], sub_prefix))
+                sub_prefix = (
+                    f"{prefix}.components[{idx}]" if prefix != "root" else f"components[{idx}]"
+                )
+                found.update(
+                    _collect_exogenous_digests(
+                        comp["params"], sub_prefix, enclosing_non_null=child_enclosing
+                    )
+                )
     return found
 
 

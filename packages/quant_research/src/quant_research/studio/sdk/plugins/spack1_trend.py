@@ -149,6 +149,12 @@ def compute_spack1_trend_weights(
     if "exogenous_data" in opts:
         exog_kw["exogenous_data"] = opts["exogenous_data"]
 
+    sp = build_swarm_causal_panel(panel_1h)
+    c = sp.base
+    missing = [s for s in MAJORS_3 if s not in c.sym_to_idx]
+    if missing:
+        raise ValueError(f"{strategy_name} requested symbol(s) absent from panel: {missing}")
+
     if strategy_name == "SPACK1-B1-DUAL-CORE":
         c, w_a, v, _ = compute_swarm_r1_weights("SWARM_R1_SYS_A1_N3_01", panel_1h, exog_kw)
         _, w_b, _, _ = compute_swarm_r1_weights(
@@ -157,12 +163,6 @@ def compute_spack1_trend_weights(
         w = opts["w_sysa1"] * w_a + opts["w_veto"] * w_b
         w = np.nan_to_num(w.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0)
         return c, w, v, {"strategy": strategy_name, "params": opts}
-
-    sp = build_swarm_causal_panel(panel_1h)
-    c = sp.base
-    missing = [s for s in MAJORS_3 if s not in c.sym_to_idx]
-    if missing:
-        raise ValueError(f"{strategy_name} requested symbol(s) absent from panel: {missing}")
 
     f = compute_abc_features(c)
     v = f["vol_7d"]
@@ -243,6 +243,13 @@ def build_spack1_trend_policy(
     symbols: tuple[str, ...] | list[str] | None = None,
 ) -> AbcWeightPolicy:
     """Build runnable V2 AbcWeightPolicy for S-PACK-1 Track C plugins."""
+    normalize_spack1_trend_params(strategy_name, params)
+    if symbols is not None:
+        declared_outside = sorted(set(MAJORS_3).difference(symbols))
+        if declared_outside:
+            raise ValueError(
+                f"{strategy_name} declared target(s) outside execution universe: {declared_outside}"
+            )
     c, weights, vol_7d, _ = compute_spack1_trend_weights(strategy_name, panel_1h, params)
     if symbols is not None:
         active = {c.symbols[j] for j in np.flatnonzero(np.any(weights != 0, axis=0))}

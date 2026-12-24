@@ -1985,6 +1985,32 @@ def _validate_param_keys(name: str, params: Any) -> None:
         raise ValueError(f"{name} params must be a dict with string keys")
 
 
+def _reject_null_exogenous_overrides(
+    params: dict[str, Any],
+    *,
+    enclosing_non_null: bool = False,
+    prefix: str = "root",
+) -> None:
+    if not isinstance(params, dict):
+        return
+    if "exogenous_data" in params and params["exogenous_data"] is None and enclosing_non_null:
+        raise ValueError(
+            f"{prefix} explicitly sets exogenous_data=None while an enclosing scope provides "
+            "non-null exogenous_data"
+        )
+    child_non_null = enclosing_non_null or (params.get("exogenous_data") is not None)
+    comps = params.get("components")
+    if isinstance(comps, (list, tuple)):
+        for idx, comp in enumerate(comps):
+            if isinstance(comp, dict) and isinstance(comp.get("params"), dict):
+                sub_prefix = (
+                    f"{prefix}.components[{idx}]" if prefix != "root" else f"components[{idx}]"
+                )
+                _reject_null_exogenous_overrides(
+                    comp["params"], enclosing_non_null=child_non_null, prefix=sub_prefix
+                )
+
+
 def _normalize_r2_components(components: Any, for_ledger: bool) -> list[dict[str, Any]]:
     if not isinstance(components, (list, tuple)) or not components:
         raise ValueError("SWARM_R2_PORT_CUSTOM requires non-empty components")
@@ -2028,6 +2054,7 @@ def normalize_swarm_r2_params(
     unknown = params.keys() - defaults.keys() - {"exogenous_root", "exogenous_data"}
     if unknown:
         raise ValueError(f"Unknown {strategy_name} params: {sorted(unknown)}")
+    _reject_null_exogenous_overrides(params)
     opts = defaults | params
 
     for key, default in defaults.items():
@@ -2088,13 +2115,14 @@ def normalize_swarm_r2_params(
             raise ValueError(f"Invalid a1_04_mode: {opts['a1_04_mode']!r}")
     if strategy_name == "SWARM_R2_PORT_CUSTOM":
         if opts["weighting"] == "fixed":
+            fixed_defaults = (
+                ("gross_scale", 1.0),
+                ("deadband_abs", 0.005),
+                ("deadband_rel", 0.10),
+            )
             inactive_nondefaults = [
                 k
-                for k, dflt in (
-                    ("gross_scale", 1.0),
-                    ("deadband_abs", 0.005),
-                    ("deadband_rel", 0.10),
-                )
+                for k, dflt in fixed_defaults
                 if not math.isclose(opts[k], dflt, rel_tol=0.0, abs_tol=1e-12)
             ]
             if inactive_nondefaults:
@@ -2102,6 +2130,8 @@ def normalize_swarm_r2_params(
                     f"SWARM_R2_PORT_CUSTOM weighting='fixed' does not apply inactive "
                     f"invvol parameter(s): {inactive_nondefaults}"
                 )
+            for k, dflt in fixed_defaults:
+                opts[k] = dflt
         elif opts["weighting"] == "invvol" and opts["a1_04_mode"] != "NONE":
             raise ValueError("a1_04_mode requires weighting='fixed' with explicit sleeve weights")
     if strategy_name == "SWARM-R2-A1-01" and opts["W"] < 2:
@@ -2262,7 +2292,15 @@ def compute_swarm_r2_weights(
             cparams = dict(comp["params"])
             if "exogenous_root" in opts and "exogenous_root" not in cparams:
                 cparams["exogenous_root"] = opts["exogenous_root"]
-            if "exogenous_data" in opts and "exogenous_data" not in cparams:
+            if opts.get("exogenous_data") is not None:
+                if "exogenous_data" in cparams and cparams["exogenous_data"] is None:
+                    raise ValueError(
+                        f"SWARM_R2_PORT_CUSTOM component {cname!r} explicitly sets "
+                        "exogenous_data=None while root provides non-null exogenous_data"
+                    )
+                if "exogenous_data" not in cparams:
+                    cparams["exogenous_data"] = opts["exogenous_data"]
+            elif "exogenous_data" in opts and "exogenous_data" not in cparams:
                 cparams["exogenous_data"] = opts["exogenous_data"]
 
             if cname == "ABC_A1_A2REG_TRAIL_35V":
@@ -2300,6 +2338,12 @@ def compute_swarm_r2_weights(
                     max_hold_hours=504,
                 )
             elif cname in SWARM_R1_CATALOG:
+                missing = [s for s in MAJORS_3 if s not in c.sym_to_idx]
+                if missing:
+                    raise ValueError(
+                        f"SWARM_R2_PORT_CUSTOM component {cname!r} requested symbol(s) "
+                        f"absent from panel: {missing}"
+                    )
                 _, sw, _, _ = compute_swarm_r1_weights(cname, panel_1h, cparams)
             else:
                 _, sw, _, _ = compute_swarm_r2_weights(cname, panel_1h, cparams)

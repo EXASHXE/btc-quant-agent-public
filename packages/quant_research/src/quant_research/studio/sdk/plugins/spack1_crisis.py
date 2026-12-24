@@ -227,6 +227,13 @@ def build_spack1_crisis_policy(
     symbols: tuple[str, ...] | list[str] | None = None,
 ) -> AbcWeightPolicy:
     """Build runnable V2 AbcWeightPolicy for S-PACK-1 Track B crisis alpha plugin."""
+    normalize_spack1_crisis_params(strategy_name, params)
+    if symbols is not None:
+        declared_outside = sorted(set(_ETH_SOL).difference(symbols))
+        if declared_outside:
+            raise ValueError(
+                f"{strategy_name} declared target(s) outside execution universe: {declared_outside}"
+            )
     c, weights, vol_7d, _ = compute_spack1_crisis_weights(strategy_name, panel_1h, params)
     if symbols is not None:
         active = {c.symbols[j] for j in np.flatnonzero(np.any(weights != 0, axis=0))}
