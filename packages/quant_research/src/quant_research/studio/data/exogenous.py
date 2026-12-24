@@ -297,6 +297,27 @@ def macro_event_features(
     return out
 
 
+def validate_daily_series(name: str, df: pd.DataFrame) -> None:
+    """Check publication order and distinct event days before any daily lag or alignment."""
+    for key in ("event_ms", "available_ms"):
+        if key not in df or not pd.api.types.is_integer_dtype(df[key]) or df[key].isna().any():
+            raise ValueError(f"{name}.{key} must contain integer timestamps")
+        _assert_cutoff(df[key].to_numpy(dtype=np.int64), f"{name}.{key}")
+    events = df["event_ms"].to_numpy(dtype=np.int64)
+    avail = df["available_ms"].to_numpy(dtype=np.int64)
+    if np.any(events > avail):
+        raise ValueError(f"{name} requires event_ms <= available_ms")
+    if np.any(avail[1:] <= avail[:-1]):
+        raise ValueError(f"{name}.available_ms must be strictly increasing")
+    utc_days = events // DAY_MS
+    if np.any(utc_days[1:] <= utc_days[:-1]):
+        raise ValueError(f"{name} requires distinct increasing UTC event days")
+    if name != "stablecoin_supply":
+        local = pd.to_datetime(events, unit="ms", utc=True).tz_convert(NY_TZ)
+        if local.normalize().has_duplicates:
+            raise ValueError(f"{name} requires distinct ET event days")
+
+
 def load_exogenous_bundle(
     decision_ms: np.ndarray,
     *,
@@ -327,7 +348,7 @@ def load_exogenous_bundle(
         if meta.get("status") != "OK":
             raise ValueError(f"S2 series {name!r} is not available: {meta.get('status')}")
         df = pd.read_parquet(_safe_child(root, meta["filename"]))
-        _assert_cutoff(df["event_ms"].to_numpy(dtype=np.int64), f"{name}.event_ms")
+        validate_daily_series(name, df)
         val, age, mask = align_asof(
             dec,
             df["available_ms"].to_numpy(dtype=np.int64),

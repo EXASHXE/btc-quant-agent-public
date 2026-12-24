@@ -1,5 +1,6 @@
 """Separate hypothesis, scenario and execution identities. Checkpoints are write-once directories."""
 
+import hashlib
 import json
 import os
 import platform
@@ -35,11 +36,39 @@ def read(path):
     return json.loads(path.read_text())
 
 
+def _dirty_patch_sha256(root: Path) -> str | None:
+    """Include staged and unstaged changes, plus non-ignored untracked file content."""
+    patch = subprocess.check_output(
+        ["git", "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD", "--"],
+        cwd=root,
+    )
+    paths = subprocess.check_output(
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=root
+    )
+    if not patch and not paths:
+        return None
+    digest = hashlib.sha256(patch)
+    for name in sorted(paths.split(b"\0")[:-1]):
+        path = root / os.fsdecode(name)
+        if path.is_symlink():
+            content = b"link:" + os.fsencode(os.readlink(path))
+        elif path.is_file():
+            content = f"{path.stat().st_mode:o}:{file_hash(path)}".encode()
+        else:
+            raise ValueError(f"Unsupported untracked path: {path}")
+        digest.update(b"\0" + name + b"\0" + content)
+    return digest.hexdigest()
+
+
 def provenance():
     src = Path(__file__).resolve().parents[2]
+    root = subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"], cwd=src, text=True
+    ).strip()
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=src, text=True).strip()
     return {
         "code": sha,
+        "dirty_patch_sha256": _dirty_patch_sha256(Path(root)),
         "engine": VERSION,
         "runtime": [platform.python_version(), np.__version__, pd.__version__, pa.__version__],
         "data": [get_manifest_digest(), canonical_schema_registry_digest(), PANEL_SHA],
@@ -59,6 +88,9 @@ def identity(spec, prov):
     if "capital" in scenario:
         scenario["capital"] = float(scenario["capital"])
     eid = sha256_json([sid, scenario, prov["data"]])
+    # Clean trees retain the execution IDs of plans sealed before patch provenance.
+    if prov.get("dirty_patch_sha256") is None:
+        prov = {k: v for k, v in prov.items() if k != "dirty_patch_sha256"}
     return {
         "strategy_id": sid,
         "experiment_id": eid,

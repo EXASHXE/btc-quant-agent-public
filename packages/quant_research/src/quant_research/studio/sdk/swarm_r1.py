@@ -35,12 +35,13 @@ from ...step4.universe import DEV_24_SYMBOLS
 from ..data import MAJORS_3
 from ..data.exogenous import (
     DAY_MS,
+    HOUR_MS,
     NY_TZ,
     UTC_TZ,
-    _assert_cutoff,
     admit_exogenous_manifest,
     align_asof,
     nyse_session_bounds_ms,
+    validate_daily_series,
 )
 from .batch1_abc import (
     EPS,
@@ -218,16 +219,34 @@ def _load_s2_raw_table(
             raise ValueError(f"S2 series {name!r} unavailable in manifest")
         df = pd.read_parquet(root / series_map[name]["filename"])
     df = df.sort_values("available_ms", kind="mergesort").reset_index(drop=True)
-    if "event_ms" in df.columns:
-        _assert_cutoff(df["event_ms"].to_numpy(dtype=np.int64), f"{name}.event_ms")
-    avail = df["available_ms"].to_numpy(dtype=np.int64)
-    _assert_cutoff(avail, f"{name}.available_ms")
-    if len(avail) > 1 and not np.all(avail[1:] > avail[:-1]):
-        raise ValueError(f"{name}.available_ms must be strictly increasing")
+    validate_daily_series(name, df)
     return df
 
 
-def compute_distinct_daily_sma(values: np.ndarray, window: int) -> np.ndarray:
+def _mask_daily_gaps(
+    out: np.ndarray, lag: int, available_ms: np.ndarray | None, max_gap_hours: float
+) -> np.ndarray:
+    """Both endpoints must lie in the same uninterrupted sequence of releases."""
+    if available_ms is None:
+        return out  # Value-only callers have no release clock.
+    avail = np.asarray(available_ms, dtype=np.int64)
+    if avail.shape != out.shape or np.any(np.diff(avail) <= 0):
+        raise ValueError("available_ms must match values and strictly increase")
+    if not math.isfinite(max_gap_hours) or max_gap_hours <= 0:
+        raise ValueError("max_gap_hours must be finite and positive")
+    if 0 < lag < len(out):
+        segment = np.cumsum(np.diff(avail, prepend=avail[0]) > max_gap_hours * HOUR_MS)
+        out[lag:][segment[lag:] != segment[:-lag]] = np.nan
+    return out
+
+
+def compute_distinct_daily_sma(
+    values: np.ndarray,
+    window: int,
+    *,
+    available_ms: np.ndarray | None = None,
+    max_gap_hours: float = 120.0,
+) -> np.ndarray:
     """Compute strict-min_periods SMA on distinct published daily closes BEFORE align_asof."""
     v = np.asarray(values, dtype="float64")
     w = int(window)
@@ -238,10 +257,16 @@ def compute_distinct_daily_sma(values: np.ndarray, window: int) -> np.ndarray:
         seg = v[i - w + 1 : i + 1]
         if np.all(np.isfinite(seg)):
             out[i] = float(np.mean(seg))
-    return out
+    return _mask_daily_gaps(out, w - 1, available_ms, max_gap_hours)
 
 
-def compute_distinct_daily_return(values: np.ndarray, lookback: int) -> np.ndarray:
+def compute_distinct_daily_return(
+    values: np.ndarray,
+    lookback: int,
+    *,
+    available_ms: np.ndarray | None = None,
+    max_gap_hours: float = 120.0,
+) -> np.ndarray:
     """Compute L-distinct-session return with dual-endpoint finite & positive checks."""
     v = np.asarray(values, dtype="float64")
     lag = int(lookback)
@@ -253,19 +278,27 @@ def compute_distinct_daily_return(values: np.ndarray, lookback: int) -> np.ndarr
         b = v[i]
         if np.isfinite(a) and np.isfinite(b) and a > 0.0:
             out[i] = float(b / a - 1.0)
-    return out
+    return _mask_daily_gaps(out, lag, available_ms, max_gap_hours)
 
 
-def compute_distinct_daily_sum(values: np.ndarray, window: int) -> np.ndarray:
+def compute_distinct_daily_sum(
+    values: np.ndarray,
+    window: int,
+    *,
+    available_ms: np.ndarray | None = None,
+    max_gap_hours: float = 120.0,
+) -> np.ndarray:
     """Compute strict-min_periods rolling sum on distinct published daily rows."""
     v = np.asarray(values, dtype="float64")
     w = int(window)
+    if w <= 0:
+        raise ValueError("Sum window must be positive")
     out = np.full(len(v), np.nan, dtype="float64")
     for i in range(w - 1, len(v)):
         seg = v[i - w + 1 : i + 1]
         if np.all(np.isfinite(seg)):
             out[i] = float(np.sum(seg))
-    return out
+    return _mask_daily_gaps(out, w - 1, available_ms, max_gap_hours)
 
 
 def compute_s2_qqq_riskoff(
@@ -280,7 +313,7 @@ def compute_s2_qqq_riskoff(
     df = _load_s2_raw_table("qqq", exogenous_root=exogenous_root, exogenous_data=exogenous_data)
     avail = df["available_ms"].to_numpy(dtype=np.int64)
     vals = df["value"].to_numpy(dtype=np.float64)
-    sma = compute_distinct_daily_sma(vals, qqq_sma_days)
+    sma = compute_distinct_daily_sma(vals, qqq_sma_days, available_ms=avail, max_gap_hours=120.0)
 
     v_al, _, m_val = align_asof(decision_ms, avail, vals, max_staleness_hours=max_staleness_hours)
     s_al, _, m_sma = align_asof(decision_ms, avail, sma, max_staleness_hours=max_staleness_hours)
@@ -312,7 +345,9 @@ def compute_n3_01_macro_riskoff(
     )
     sc_avail = sc_df["available_ms"].to_numpy(dtype=np.int64)
     sc_vals = sc_df["value"].to_numpy(dtype=np.float64)
-    sc_ret = compute_distinct_daily_return(sc_vals, macro_lookback_days)
+    sc_ret = compute_distinct_daily_return(
+        sc_vals, macro_lookback_days, available_ms=sc_avail, max_gap_hours=72.0
+    )
     sc_al, _, sc_mask = align_asof(decision_ms, sc_avail, sc_ret, max_staleness_hours=72.0)
     sc_off = sc_mask & (sc_al < 0.0)
 
@@ -324,9 +359,9 @@ def compute_n3_01_macro_riskoff(
     )
     etf_avail = etf_df["available_ms"].to_numpy(dtype=np.int64)
     etf_vals = etf_df["value"].to_numpy(dtype=np.float64)
-    etf_sum5 = compute_distinct_daily_sum(etf_vals, 5)
+    etf_sum5 = compute_distinct_daily_sum(etf_vals, 5, available_ms=etf_avail, max_gap_hours=120.0)
     etf_al, _, etf_mask = align_asof(decision_ms, etf_avail, etf_sum5, max_staleness_hours=120.0)
-    # Fail-closed False prior to 5th ETF observation (2024-01-18 UTC)
+    # Fail-closed False prior to 5th ETF observation (2024-01-19 06:00 UTC)
     etf_outflow = etf_mask & (etf_al < 0.0)
 
     return qqq_off & (sc_off | etf_outflow)
@@ -927,10 +962,12 @@ def compute_n3_04_weights(
     coin_avail = coin_df["available_ms"].to_numpy(dtype=np.int64)
     mstr_avail = mstr_df["available_ms"].to_numpy(dtype=np.int64)
     coin_retL = compute_distinct_daily_return(
-        coin_df["value"].to_numpy(dtype=np.float64), int(proxy_lookback_days)
+        coin_df["value"].to_numpy(dtype=np.float64), int(proxy_lookback_days),
+        available_ms=coin_avail, max_gap_hours=120.0,
     )
     mstr_retL = compute_distinct_daily_return(
-        mstr_df["value"].to_numpy(dtype=np.float64), int(proxy_lookback_days)
+        mstr_df["value"].to_numpy(dtype=np.float64), int(proxy_lookback_days),
+        available_ms=mstr_avail, max_gap_hours=120.0,
     )
 
     c_al, c_age, c_mask = align_asof(c.decision_ms, coin_avail, coin_retL, max_staleness_hours=120.0)
@@ -1200,6 +1237,189 @@ def _s1_triggers(c: CausalMatrixPanel, f: dict[str, np.ndarray]) -> tuple[np.nda
     return l_s1, s_s1
 
 
+# These defaults are also the allowlists. Data sources are shared execution context
+# (callers can supply the same in-memory bundle to a whole catalog sweep).
+_N1_02 = {
+    "qqq_sma_days": 20,
+    "bd_lookback_h": 72,
+    "hold_hours": 72,
+    "trail_vol_mult": 2.5,
+    "use_spot_flow": True,
+    "use_qqq": True,
+    "prem_floor_bps": -5.0,
+}
+_N1_03 = {
+    "bo_lookback_h": 72,
+    "rel_lookback_d": 7,
+    "hold_hours": 120,
+    "trail_vol_mult": 3.0,
+    "max_leg_lev": 0.60,
+}
+_N2_01 = {"gk_rv_rel_min": 1.10, "sv_shock_min": 0.25, "hold_hours": 48, "max_leg_lev": 0.40}
+_N3_04 = {
+    "impulse_vol_z": 0.9,
+    "proxy_lookback_days": 5,
+    "hold_hours": 96,
+    "trail_vol_mult": 3.0,
+    "max_leg_lev": 0.40,
+    "use_proxy": True,
+}
+_A1_02 = {"F": 144_000_000.0, "D": 10}
+_MACRO = {
+    "macro_lookback_days": 21,
+    "qqq_only": False,
+    "use_etf": True,
+    "riskoff_long_scale": 0.25,
+    "constant_long_scale": None,
+}
+_PREM = {"n1_05_mode": "FULL", "prem_floor_bps": -5.0, "short_exit_ratio": 0.65}
+_OVERLAY = {"K": 2.0, "H": 24, "breadth_only": False, "constant_pos_scale": None}
+_DEFAULTS = {
+    "SWARM-R1-N1-02": dict(_N1_02, use_prem_veto=False),
+    "SWARM-R1-N1-03": dict(_N1_03, use_sb_ratio=True, use_spot_flow=True),
+    "SWARM-R1-N2-01": dict(
+        _N2_01,
+        use_gk_rv=True,
+        use_sv_shock=True,
+        use_spot_flow=True,
+        btc_perp_only_flow=False,
+        symbols_subset=MAJORS_3,
+    ),
+    "SWARM-R1-N3-04": _N3_04,
+    "SWARM-R1-A1-02": dict(_A1_02, rank_by_vol_control=False),
+    "S25-01": _MACRO,
+    "S25-02": _PREM,
+    "S25-03": _MACRO | _PREM,
+    "S25-04": dict(_PREM, n1_05_mode="VETO"),
+    "S25-05": _OVERLAY,
+    "S25-06": _N1_03 | _OVERLAY,
+    "S25-07": _N1_02,
+    "S25-08": dict(_N2_01, prem_floor_bps=-5.0),
+    "S25-09": _N2_01 | _MACRO,
+    "S25-10": _N3_04 | _PREM,
+    "S25-11": _A1_02 | _OVERLAY,
+    "S25-12": _OVERLAY,
+    "SWARM_R1_SYS_A1_N3_01": dict(_MACRO, neutral=False),
+    "SWARM_R1_PORT_CUSTOM": {
+        "components": (),
+        "weighting": "fixed",
+        "gross_scale": 1.0,
+        "deadband_abs": 0.005,
+        "deadband_rel": 0.10,
+        "apply_a1_03": False,
+        "K": 2.0,
+        "H": 24,
+    },
+}
+_BATCH_COMPONENTS = (
+    "ABC_A1_A2REG_TRAIL_35V",
+    "ABC_A1_A2REG_BASE",
+    "ABC_S1_BASE_48H",
+    "ABC_B1_168H",
+)
+
+
+def _finite_number(key: str, value: Any) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError(f"{key} must be a finite number")
+    return float(value)
+
+
+def _validate_param_keys(name: str, params: Any) -> None:
+    if not isinstance(params, dict) or any(not isinstance(k, str) for k in params):
+        raise ValueError(f"{name} params must be a dict with string keys")
+
+
+def _normalize_components(components: Any, for_ledger: bool) -> list[dict]:
+    if not isinstance(components, (list, tuple)) or not components:
+        raise ValueError("SWARM_R1_PORT_CUSTOM requires non-empty components")
+    result = []
+    for comp in components:
+        if not isinstance(comp, dict) or "strategy" not in comp:
+            raise ValueError("Each custom component must be a dict with a strategy")
+        unknown = comp.keys() - {"strategy", "weight", "params"}
+        if unknown:
+            raise ValueError(f"Unknown custom component keys: {unknown}")
+        name = comp.get("strategy")
+        params = comp.get("params", {})
+        _validate_param_keys(name, params)
+        if name in _BATCH_COMPONENTS:
+            if params:
+                raise ValueError(f"Unsupported {name} component params: {list(params)}")
+        else:
+            params = normalize_swarm_r1_params(name, params, for_ledger=for_ledger)
+        weight = _finite_number("weight", comp.get("weight", 1.0 / len(components)))
+        result.append({"strategy": name, "weight": weight, "params": params})
+    return result
+
+
+def normalize_swarm_r1_params(
+    strategy_name: str, params: dict | None = None, *, for_ledger: bool = False
+) -> dict:
+    """Validate and expand strategy defaults, recursively, without changing caller input.
+
+    For SWARM_R1_SYS_A1_N3_01, neutral=True fixes long scale at 1.0. Use this
+    matched wrapper for ablations: native reference SYS-A1 has different expiry logic.
+    Ledger mode drops in-memory frames while retaining explicit source paths.
+    """
+    if not isinstance(strategy_name, str) or strategy_name not in SWARM_R1_CATALOG:
+        raise ValueError(f"Unknown SWARM-R1 strategy: {strategy_name!r}")
+    if params is None:
+        params = {}
+    _validate_param_keys(strategy_name, params)
+    defaults = _DEFAULTS[strategy_name]
+    unknown = params.keys() - defaults.keys() - {"exogenous_root", "exogenous_data"}
+    if unknown:
+        raise ValueError(f"Unknown {strategy_name} params: {unknown}")
+    opts = defaults | params
+    for key, default in defaults.items():
+        value = opts[key]
+        if key == "components":
+            opts[key] = _normalize_components(value, for_ledger)
+        elif key == "symbols_subset":
+            if (
+                not isinstance(value, (list, tuple))
+                or not value
+                or any(s not in DEV_24_SYMBOLS for s in value)
+                or len(set(value)) != len(value)
+            ):
+                raise ValueError("symbols_subset requires distinct DEV symbols")
+            opts[key] = list(value)
+        elif type(default) is float or (default is None and value is not None):
+            opts[key] = _finite_number(key, value)
+        elif type(value) is not type(default) or (type(default) is int and value <= 0):
+            raise ValueError(f"Invalid {strategy_name} parameter {key}: {value!r}")
+    if "n1_05_mode" in opts:
+        opts["n1_05_mode"] = opts["n1_05_mode"].upper()
+        resolve_n1_05_params(
+            48 if strategy_name == "S25-04" else opts.get("hold_hours", 168),
+            None,
+            mode=opts["n1_05_mode"],
+            short_exit_ratio=opts["short_exit_ratio"],
+        )
+    if "weighting" in opts and opts["weighting"] not in ("fixed", "invvol"):
+        raise ValueError("weighting must be fixed or invvol")
+    if opts.get("neutral"):
+        if opts["constant_long_scale"] not in (None, 1.0):
+            raise ValueError("neutral=True conflicts with constant_long_scale")
+        opts["constant_long_scale"] = 1.0
+    if "neutral" in opts and opts["constant_long_scale"] == 1.0:
+        opts["neutral"] = True
+    if opts.get("exogenous_root") is not None:
+        if not isinstance(opts["exogenous_root"], (str, Path)) or not str(opts["exogenous_root"]):
+            raise ValueError("exogenous_root must be a path")
+        opts["exogenous_root"] = str(opts["exogenous_root"])
+    data = opts.get("exogenous_data")
+    if data is not None and (
+        not isinstance(data, dict)
+        or any(not isinstance(k, str) or not isinstance(v, pd.DataFrame) for k, v in data.items())
+    ):
+        raise ValueError("exogenous_data must map series names to DataFrames")
+    if for_ledger:
+        opts.pop("exogenous_data", None)
+    return opts
+
+
 def _make_n3_01_scale(
     decision_ms: np.ndarray, opts: dict[str, Any]
 ) -> np.ndarray | None:
@@ -1207,13 +1427,13 @@ def _make_n3_01_scale(
         return np.full(len(decision_ms), float(opts["constant_long_scale"]), dtype="float64")
     riskoff = compute_n3_01_macro_riskoff(
         decision_ms,
-        macro_lookback_days=int(opts.get("macro_lookback_days", 21)),
-        qqq_only=bool(opts.get("qqq_only", False)),
-        use_etf=bool(opts.get("use_etf", True)),
+        macro_lookback_days=opts["macro_lookback_days"],
+        qqq_only=opts["qqq_only"],
+        use_etf=opts["use_etf"],
         exogenous_root=opts.get("exogenous_root"),
         exogenous_data=opts.get("exogenous_data"),
     )
-    sc = float(opts.get("riskoff_long_scale", 0.25))
+    sc = opts["riskoff_long_scale"]
     return np.where(riskoff, sc, 1.0)
 
 
@@ -1223,9 +1443,7 @@ def compute_swarm_r1_weights(
     params: dict[str, Any] | None = None,
 ) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]:
     """Build strictly causal panel, weight matrix, daily vol, and metadata for any Swarm R1 strategy."""
-    if strategy_name not in SWARM_R1_CATALOG:
-        raise ValueError(f"Unknown SWARM-R1 strategy: {strategy_name!r}")
-    opts = dict(params or {})
+    opts = normalize_swarm_r1_params(strategy_name, params)
     sp = build_swarm_causal_panel(panel_1h)
     c = sp.base
     meta: dict[str, Any] = {"strategy": strategy_name}
@@ -1233,60 +1451,60 @@ def compute_swarm_r1_weights(
     if strategy_name == "SWARM-R1-N1-02":
         w, v = compute_n1_02_weights(
             sp,
-            qqq_sma_days=int(opts.get("qqq_sma_days", 20)),
-            bd_lookback_h=int(opts.get("bd_lookback_h", 72)),
-            hold_hours=int(opts.get("hold_hours", 72)),
-            trail_vol_mult=float(opts.get("trail_vol_mult", 2.5)),
-            use_spot_flow=bool(opts.get("use_spot_flow", True)),
-            use_qqq=bool(opts.get("use_qqq", True)),
-            use_prem_veto=bool(opts.get("use_prem_veto", False)),
-            prem_floor_bps=float(opts.get("prem_floor_bps", -5.0)),
+            qqq_sma_days=opts["qqq_sma_days"],
+            bd_lookback_h=opts["bd_lookback_h"],
+            hold_hours=opts["hold_hours"],
+            trail_vol_mult=opts["trail_vol_mult"],
+            use_spot_flow=opts["use_spot_flow"],
+            use_qqq=opts["use_qqq"],
+            use_prem_veto=opts["use_prem_veto"],
+            prem_floor_bps=opts["prem_floor_bps"],
             exogenous_root=opts.get("exogenous_root"),
             exogenous_data=opts.get("exogenous_data"),
         )
     elif strategy_name == "SWARM-R1-N1-03":
         w, v = compute_n1_03_weights(
             sp,
-            bo_lookback_h=int(opts.get("bo_lookback_h", 72)),
-            rel_lookback_d=int(opts.get("rel_lookback_d", 7)),
-            hold_hours=int(opts.get("hold_hours", 120)),
-            trail_vol_mult=float(opts.get("trail_vol_mult", 3.0)),
-            max_leg_lev=float(opts.get("max_leg_lev", 0.60)),
-            use_sb_ratio=bool(opts.get("use_sb_ratio", True)),
-            use_spot_flow=bool(opts.get("use_spot_flow", True)),
+            bo_lookback_h=opts["bo_lookback_h"],
+            rel_lookback_d=opts["rel_lookback_d"],
+            hold_hours=opts["hold_hours"],
+            trail_vol_mult=opts["trail_vol_mult"],
+            max_leg_lev=opts["max_leg_lev"],
+            use_sb_ratio=opts["use_sb_ratio"],
+            use_spot_flow=opts["use_spot_flow"],
         )
     elif strategy_name == "SWARM-R1-N2-01":
-        syms = tuple(opts.get("symbols_subset", MAJORS_3))
+        syms = tuple(opts["symbols_subset"])
         w, v = compute_n2_01_weights(
             sp,
-            gk_rv_rel_min=float(opts.get("gk_rv_rel_min", 1.10)),
-            sv_shock_min=float(opts.get("sv_shock_min", 0.25)),
-            hold_hours=int(opts.get("hold_hours", 48)),
-            max_leg_lev=float(opts.get("max_leg_lev", 0.40)),
-            use_gk_rv=bool(opts.get("use_gk_rv", True)),
-            use_sv_shock=bool(opts.get("use_sv_shock", True)),
-            use_spot_flow=bool(opts.get("use_spot_flow", True)),
-            btc_perp_only_flow=bool(opts.get("btc_perp_only_flow", False)),
+            gk_rv_rel_min=opts["gk_rv_rel_min"],
+            sv_shock_min=opts["sv_shock_min"],
+            hold_hours=opts["hold_hours"],
+            max_leg_lev=opts["max_leg_lev"],
+            use_gk_rv=opts["use_gk_rv"],
+            use_sv_shock=opts["use_sv_shock"],
+            use_spot_flow=opts["use_spot_flow"],
+            btc_perp_only_flow=opts["btc_perp_only_flow"],
             symbols=syms,
         )
     elif strategy_name == "SWARM-R1-N3-04":
         w, v = compute_n3_04_weights(
             sp,
-            impulse_vol_z=float(opts.get("impulse_vol_z", 0.9)),
-            proxy_lookback_days=int(opts.get("proxy_lookback_days", 5)),
-            hold_hours=int(opts.get("hold_hours", 96)),
-            trail_vol_mult=float(opts.get("trail_vol_mult", 3.0)),
-            max_leg_lev=float(opts.get("max_leg_lev", 0.40)),
-            use_proxy=bool(opts.get("use_proxy", True)),
+            impulse_vol_z=opts["impulse_vol_z"],
+            proxy_lookback_days=opts["proxy_lookback_days"],
+            hold_hours=opts["hold_hours"],
+            trail_vol_mult=opts["trail_vol_mult"],
+            max_leg_lev=opts["max_leg_lev"],
+            use_proxy=opts["use_proxy"],
             exogenous_root=opts.get("exogenous_root"),
             exogenous_data=opts.get("exogenous_data"),
         )
     elif strategy_name == "SWARM-R1-A1-02":
         w, v = compute_a1_02_weights(
             sp,
-            F=float(opts.get("F", 144_000_000.0)),
-            D=int(opts.get("D", 10)),
-            rank_by_vol_control=bool(opts.get("rank_by_vol_control", False)),
+            F=opts["F"],
+            D=opts["D"],
+            rank_by_vol_control=opts["rank_by_vol_control"],
         )
     elif strategy_name == "SWARM_R1_SYS_A1_N3_01":
         f = compute_abc_features(c)
@@ -1326,13 +1544,13 @@ def compute_swarm_r1_weights(
         f = compute_abc_features(c)
         v = f["vol_7d"]
         l_a1, s_a1 = _a1r_triggers(c, f)
-        mode = str(opts.get("n1_05_mode", "FULL"))
+        mode = opts["n1_05_mode"]
         use_veto, p_bps, s_hold, s_trail = resolve_n1_05_params(
             168,
             3.5,
             mode=mode,
-            prem_floor_bps=float(opts.get("prem_floor_bps", -5.0)),
-            short_exit_ratio=float(opts.get("short_exit_ratio", 0.65)),
+            prem_floor_bps=opts["prem_floor_bps"],
+            short_exit_ratio=opts["short_exit_ratio"],
         )
         if use_veto:
             s_a1 = s_a1 & compute_n1_05_prem_pass(c, prem_floor_bps=p_bps)
@@ -1354,13 +1572,13 @@ def compute_swarm_r1_weights(
         v = f["vol_7d"]
         l_a1, s_a1 = _a1r_triggers(c, f)
         l_scale = _make_n3_01_scale(c.decision_ms, opts)
-        mode = str(opts.get("n1_05_mode", "FULL"))
+        mode = opts["n1_05_mode"]
         use_veto, p_bps, s_hold, s_trail = resolve_n1_05_params(
             168,
             3.5,
             mode=mode,
-            prem_floor_bps=float(opts.get("prem_floor_bps", -5.0)),
-            short_exit_ratio=float(opts.get("short_exit_ratio", 0.65)),
+            prem_floor_bps=opts["prem_floor_bps"],
+            short_exit_ratio=opts["short_exit_ratio"],
         )
         if use_veto:
             s_a1 = s_a1 & compute_n1_05_prem_pass(c, prem_floor_bps=p_bps)
@@ -1382,13 +1600,13 @@ def compute_swarm_r1_weights(
         f = compute_abc_features(c)
         v = f["vol_7d"]
         l_s1, s_s1 = _s1_triggers(c, f)
-        mode = str(opts.get("n1_05_mode", "VETO"))
+        mode = opts["n1_05_mode"]
         use_veto, p_bps, s_hold, s_trail = resolve_n1_05_params(
             48,
             None,
             mode=mode,
-            prem_floor_bps=float(opts.get("prem_floor_bps", -5.0)),
-            short_exit_ratio=float(opts.get("short_exit_ratio", 0.65)),
+            prem_floor_bps=opts["prem_floor_bps"],
+            short_exit_ratio=opts["short_exit_ratio"],
         )
         if use_veto:
             s_s1 = s_s1 & compute_n1_05_prem_pass(c, prem_floor_bps=p_bps)
@@ -1415,89 +1633,89 @@ def compute_swarm_r1_weights(
         w, ov_meta = apply_a1_03_overlay(
             c,
             w_host,
-            K=float(opts.get("K", 2.0)),
-            H=int(opts.get("H", 24)),
-            breadth_only=bool(opts.get("breadth_only", False)),
-            constant_pos_scale=opts.get("constant_pos_scale"),
+            K=opts["K"],
+            H=opts["H"],
+            breadth_only=opts["breadth_only"],
+            constant_pos_scale=opts["constant_pos_scale"],
         )
         meta["overlay"] = ov_meta
     elif strategy_name == "S25-06":
         w_host, v = compute_n1_03_weights(
             sp,
-            bo_lookback_h=int(opts.get("bo_lookback_h", 72)),
-            rel_lookback_d=int(opts.get("rel_lookback_d", 7)),
-            hold_hours=int(opts.get("hold_hours", 120)),
-            trail_vol_mult=float(opts.get("trail_vol_mult", 3.0)),
-            max_leg_lev=float(opts.get("max_leg_lev", 0.60)),
+            bo_lookback_h=opts["bo_lookback_h"],
+            rel_lookback_d=opts["rel_lookback_d"],
+            hold_hours=opts["hold_hours"],
+            trail_vol_mult=opts["trail_vol_mult"],
+            max_leg_lev=opts["max_leg_lev"],
         )
         w, ov_meta = apply_a1_03_overlay(
             c,
             w_host,
-            K=float(opts.get("K", 2.0)),
-            H=int(opts.get("H", 24)),
-            breadth_only=bool(opts.get("breadth_only", False)),
-            constant_pos_scale=opts.get("constant_pos_scale"),
+            K=opts["K"],
+            H=opts["H"],
+            breadth_only=opts["breadth_only"],
+            constant_pos_scale=opts["constant_pos_scale"],
         )
         meta["overlay"] = ov_meta
     elif strategy_name == "S25-07":
         w, v = compute_n1_02_weights(
             sp,
-            qqq_sma_days=int(opts.get("qqq_sma_days", 20)),
-            bd_lookback_h=int(opts.get("bd_lookback_h", 72)),
-            hold_hours=int(opts.get("hold_hours", 72)),
-            trail_vol_mult=float(opts.get("trail_vol_mult", 2.5)),
-            use_spot_flow=bool(opts.get("use_spot_flow", True)),
-            use_qqq=bool(opts.get("use_qqq", True)),
+            qqq_sma_days=opts["qqq_sma_days"],
+            bd_lookback_h=opts["bd_lookback_h"],
+            hold_hours=opts["hold_hours"],
+            trail_vol_mult=opts["trail_vol_mult"],
+            use_spot_flow=opts["use_spot_flow"],
+            use_qqq=opts["use_qqq"],
             use_prem_veto=True,
-            prem_floor_bps=float(opts.get("prem_floor_bps", -5.0)),
+            prem_floor_bps=opts["prem_floor_bps"],
             exogenous_root=opts.get("exogenous_root"),
             exogenous_data=opts.get("exogenous_data"),
         )
     elif strategy_name == "S25-08":
         w, v = compute_n2_01_weights(
             sp,
-            gk_rv_rel_min=float(opts.get("gk_rv_rel_min", 1.10)),
-            sv_shock_min=float(opts.get("sv_shock_min", 0.25)),
-            hold_hours=int(opts.get("hold_hours", 48)),
-            max_leg_lev=float(opts.get("max_leg_lev", 0.40)),
+            gk_rv_rel_min=opts["gk_rv_rel_min"],
+            sv_shock_min=opts["sv_shock_min"],
+            hold_hours=opts["hold_hours"],
+            max_leg_lev=opts["max_leg_lev"],
             use_prem_veto=True,
-            prem_floor_bps=float(opts.get("prem_floor_bps", -5.0)),
+            prem_floor_bps=opts["prem_floor_bps"],
         )
     elif strategy_name == "S25-09":
         l_scale = _make_n3_01_scale(c.decision_ms, opts)
         w, v = compute_n2_01_weights(
             sp,
-            gk_rv_rel_min=float(opts.get("gk_rv_rel_min", 1.10)),
-            sv_shock_min=float(opts.get("sv_shock_min", 0.25)),
-            hold_hours=int(opts.get("hold_hours", 48)),
-            max_leg_lev=float(opts.get("max_leg_lev", 0.40)),
+            gk_rv_rel_min=opts["gk_rv_rel_min"],
+            sv_shock_min=opts["sv_shock_min"],
+            hold_hours=opts["hold_hours"],
+            max_leg_lev=opts["max_leg_lev"],
             long_entry_scale=l_scale,
         )
     elif strategy_name == "S25-10":
         w, v = compute_n3_04_weights(
             sp,
-            impulse_vol_z=float(opts.get("impulse_vol_z", 0.9)),
-            proxy_lookback_days=int(opts.get("proxy_lookback_days", 5)),
-            hold_hours=int(opts.get("hold_hours", 96)),
-            trail_vol_mult=float(opts.get("trail_vol_mult", 3.0)),
-            max_leg_lev=float(opts.get("max_leg_lev", 0.40)),
-            n1_05_mode=str(opts.get("n1_05_mode", "FULL")),
-            prem_floor_bps=float(opts.get("prem_floor_bps", -5.0)),
-            short_exit_ratio=float(opts.get("short_exit_ratio", 0.65)),
+            impulse_vol_z=opts["impulse_vol_z"],
+            proxy_lookback_days=opts["proxy_lookback_days"],
+            hold_hours=opts["hold_hours"],
+            trail_vol_mult=opts["trail_vol_mult"],
+            max_leg_lev=opts["max_leg_lev"],
+            n1_05_mode=opts["n1_05_mode"],
+            prem_floor_bps=opts["prem_floor_bps"],
+            short_exit_ratio=opts["short_exit_ratio"],
             exogenous_root=opts.get("exogenous_root"),
             exogenous_data=opts.get("exogenous_data"),
         )
     elif strategy_name == "S25-11":
         w_host, v = compute_a1_02_weights(
-            sp, F=float(opts.get("F", 144_000_000.0)), D=int(opts.get("D", 10))
+            sp, F=opts["F"], D=opts["D"]
         )
         w, ov_meta = apply_a1_03_overlay(
             c,
             w_host,
-            K=float(opts.get("K", 2.0)),
-            H=int(opts.get("H", 24)),
-            breadth_only=bool(opts.get("breadth_only", False)),
-            constant_pos_scale=opts.get("constant_pos_scale"),
+            K=opts["K"],
+            H=opts["H"],
+            breadth_only=opts["breadth_only"],
+            constant_pos_scale=opts["constant_pos_scale"],
         )
         meta["overlay"] = ov_meta
     elif strategy_name == "S25-12":
@@ -1525,23 +1743,21 @@ def compute_swarm_r1_weights(
         w, ov_meta = apply_a1_03_overlay(
             c,
             w_host,
-            K=float(opts.get("K", 2.0)),
-            H=int(opts.get("H", 24)),
-            breadth_only=bool(opts.get("breadth_only", False)),
-            constant_pos_scale=opts.get("constant_pos_scale"),
+            K=opts["K"],
+            H=opts["H"],
+            breadth_only=opts["breadth_only"],
+            constant_pos_scale=opts["constant_pos_scale"],
         )
         meta["overlay"] = ov_meta
     else:  # SWARM_R1_PORT_CUSTOM (Stage 3 flexible netted multi-sleeve portfolio builder)
-        components: list[dict[str, Any]] = list(opts.get("components", []))
-        if not components:
-            raise ValueError("SWARM_R1_PORT_CUSTOM requires non-empty params['components']")
+        components = opts["components"]
         f = compute_abc_features(c)
         v = f["vol_7d"]
         sleeve_mats: list[np.ndarray] = []
         weights_alloc: list[float] = []
         for comp in components:
-            cname = str(comp["strategy"])
-            cparams = dict(comp.get("params", {}))
+            cname = comp["strategy"]
+            cparams = dict(comp["params"])
             if "exogenous_root" in opts and "exogenous_root" not in cparams:
                 cparams["exogenous_root"] = opts["exogenous_root"]
             if "exogenous_data" in opts and "exogenous_data" not in cparams:
@@ -1583,30 +1799,30 @@ def compute_swarm_r1_weights(
             else:
                 _, sw, _, _ = compute_swarm_r1_weights(cname, panel_1h, cparams)
             sleeve_mats.append(sw)
-            weights_alloc.append(float(comp.get("weight", 1.0 / len(components))))
+            weights_alloc.append(comp["weight"])
 
-        mode = str(opts.get("weighting", "fixed"))
+        mode = opts["weighting"]
         if mode == "invvol":
-            gross_scale = float(opts.get("gross_scale", 1.0))
+            gross_scale = opts["gross_scale"]
             raw_w, _ = compute_invvol_weights(
                 c, sleeve_mats, lookback_hours=1440, min_periods=168, gross_scale=gross_scale
             )
             w = latch_weights_deadband(
                 raw_w,
-                abs_tol=float(opts.get("deadband_abs", 0.005)),
-                rel_tol=float(opts.get("deadband_rel", 0.10)),
+                abs_tol=opts["deadband_abs"],
+                rel_tol=opts["deadband_rel"],
             )
         else:
             w = np.zeros_like(sleeve_mats[0], dtype="float64")
             for alloc, sw in zip(weights_alloc, sleeve_mats, strict=True):
                 w += alloc * sw
 
-        if opts.get("apply_a1_03", False):
+        if opts["apply_a1_03"]:
             w, ov_meta = apply_a1_03_overlay(
                 c,
                 w,
-                K=float(opts.get("K", 2.0)),
-                H=int(opts.get("H", 24)),
+                K=opts["K"],
+                H=opts["H"],
             )
             meta["overlay"] = ov_meta
 
@@ -1620,9 +1836,15 @@ def build_swarm_r1_policy(
     params: dict[str, Any] | None = None,
     *,
     start_ms: int | None = None,
+    symbols: tuple[str, ...] | list[str] | None = None,
 ) -> AbcWeightPolicy:
     """Construct the runnable V2 AbcWeightPolicy for any SWARM-R1 strategy or portfolio."""
     c, weights, vol_7d, _ = compute_swarm_r1_weights(strategy_name, panel_1h, params)
+    if symbols is not None:
+        active = {c.symbols[j] for j in np.flatnonzero(np.any(weights != 0, axis=0))}
+        outside = active.difference(symbols)
+        if outside:
+            raise ValueError(f"{strategy_name} targets outside execution universe: {sorted(outside)}")
     return AbcWeightPolicy(
         policy_id=strategy_name,
         causal_panel=c,
@@ -1658,6 +1880,7 @@ __all__ = [
     "compute_n3_04_weights",
     "compute_s2_qqq_riskoff",
     "compute_swarm_r1_weights",
+    "normalize_swarm_r1_params",
     "resolve_n1_05_params",
     "simulate_directional_with_hooks",
 ]

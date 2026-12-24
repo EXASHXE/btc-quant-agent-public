@@ -63,7 +63,9 @@ def evaluate(spec, shared, output, strategy=None):
     name = spec.get("strategy", "template")
     params = spec.get("params", {})
     if strategy is None and name in CATALOG:
-        policy = reference(name, panel, spec["window"], cap, params)
+        policy = reference(
+            name, panel, spec["window"], cap, params, symbols=spec.get("symbols", MAJORS_3)
+        )
     else:
         if strategy is None:
             if name != "template":

@@ -61,7 +61,7 @@ def historical(name, root, symbols, window, capital, params=None):
         extended=name in BATCH1_ABC_CATALOG or name in SWARM_R1_CATALOG,
         swarm=name in SWARM_R1_CATALOG,
     )
-    return reference(name, panel, window, capital, params)
+    return reference(name, panel, window, capital, params, symbols=symbols)
 
 
 class Traces(ExitStack):
