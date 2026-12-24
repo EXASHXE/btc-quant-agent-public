@@ -11,7 +11,7 @@
 | **3 · Task-level evidence** | [PROJECT_STATE](project/PROJECT_STATE.md) (verified SHAs & structured Research Evidence Index) -> exact local `evidence/<PKG>/` files | When auditing, planning, reproducing, or referencing concrete experimental/QA artifacts |
 | **4 · Historical archive** | [DECISION_LOG](project/DECISION_LOG.md) · [Archive](archive/README.md) (incl. closed R2.2 `STRATEGY_RESEARCH_2_2_BLUEPRINT`, `S2_HYBRID_ML_PLAN`, `S3_HOLDOUT_PREREGISTRATION` under `docs/archive/legacy/project/`) | Never default context; provenance lookup only |
 
-## Active role bootstraps (stateless — 4 canonical roles)
+## Active role bootstraps (stateless — 5 canonical roles)
 
 | Role | Runtime / Model | Primary responsibility | Bootstrap |
 |---|---|---|---|
@@ -19,6 +19,7 @@
 | **Astra Local** | Local Codex `gpt-6.3-astra` | Principal Architect — periodic audits, planning, design, AGY/Gemini opposite-family QA | [ASTRA_LOCAL](prompts/bootstrap/ASTRA_LOCAL.md) |
 | **Neon WEB** | Gemini 4 Neon WEB | Unified Web/Mobile Controller — Strategy Research (`Studio V1`) & Infrastructure (`Infra 2.0`), light direct ops & remote T3 dispatch | [NEON_WEB](prompts/bootstrap/NEON_WEB.md) |
 | **Sol WEB** | ChatGPT GPT-6.2 Sol WEB | Optional Web/Mobile Controller — Strategy Research or Infrastructure, same scope as `Neon WEB` | [SOL_WEB](prompts/bootstrap/SOL_WEB.md) |
+| **Neon Windows** | Gemini 4 Neon Windows | Optional Dual-Track Controller via local Bridge | [NEON_WINDOWS](prompts/bootstrap/NEON_WINDOWS.md) |
 
 ## Authority map (single source of truth)
 
