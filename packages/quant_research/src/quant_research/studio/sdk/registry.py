@@ -22,6 +22,7 @@ class StrategyRegistration:
     extended_panel: bool = False
     swarm_panel: bool = False
     pass_raw_params: bool = False
+    normalize_params: Callable[..., dict[str, Any]] | None = None
 
 
 class StrategyRegistry:

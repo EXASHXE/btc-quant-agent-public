@@ -251,8 +251,15 @@ def simulate_r2_directional(
     """
     t_len, n_sym = c.close.shape
     weights = np.zeros((t_len, n_sym), dtype="float64")
-    sym_idxs = [c.sym_to_idx[s] for s in symbols if s in c.sym_to_idx]
-    per_sym_vol = target_port_vol / max(len(sym_idxs), 1)
+    if not symbols:
+        raise ValueError("simulate_r2_directional requires at least one symbol")
+    missing = [s for s in symbols if s not in c.sym_to_idx]
+    if missing:
+        raise ValueError(
+            f"Requested symbol(s) absent from panel: {missing} (available: {c.symbols})"
+        )
+    sym_idxs = [c.sym_to_idx[s] for s in symbols]
+    per_sym_vol = target_port_vol / len(sym_idxs)
     close = c.close
 
     h_long = int(hold_hours)
@@ -724,6 +731,9 @@ def compute_r2_n1_01_weights(
 ) -> tuple[np.ndarray, np.ndarray]:
     """SWARM-R2-N1-01 (B2): Crypto-Native Perp Downside Semivariance Panic Short (ETH/SOL)."""
     c = sp.base
+    missing = [s for s in _ETH_SOL if s not in c.sym_to_idx]
+    if missing:
+        raise ValueError(f"SWARM-R2-N1-01 requested symbol(s) absent from panel: {missing}")
     t_len, n_sym = c.close.shape
     log_c = np.log(np.where(c.close > 0.0, c.close, np.nan))
     r1 = np.diff(log_c, axis=0, prepend=np.nan)
@@ -920,14 +930,20 @@ def compute_r2_n2_01_weights(
     short_trig = entry_trad & rv_ok & burst_ok & (p_imb_12h <= -p_thr) & (ret_12h < 0.0)
 
     # Fixed per-symbol vol = 0.012, clipped strictly to [0.25, 0.45] for $500 BTC viability
+    req_syms = tuple(symbols)
+    if not req_syms:
+        raise ValueError("SWARM-R2-N2-01 requires at least one symbol")
+    missing = [s for s in req_syms if s not in c.sym_to_idx]
+    if missing:
+        raise ValueError(f"SWARM-R2-N2-01 requested symbol(s) absent from panel: {missing}")
     weights = simulate_r2_directional(
         c,
         vol_7d_safe,
         long_trig,
         short_trig,
-        tuple(symbols),
+        req_syms,
         hold_hours=int(hold_hours),
-        target_port_vol=0.012 * len(symbols),
+        target_port_vol=0.012 * len(req_syms),
         max_leg_lev=0.45,
         min_leg_lev=0.25,
         atr_trail_mult=None,
@@ -995,14 +1011,20 @@ def compute_r2_n2_02_weights(
     long_trig = entry_trad & filt_ok & (qflow_shock_12h >= q_thr) & (ret_12h > 0.0)
     short_trig = entry_trad & filt_ok & (qflow_shock_12h <= -q_thr) & (ret_12h < 0.0)
 
+    req_syms = tuple(symbols)
+    if not req_syms:
+        raise ValueError("SWARM-R2-N2-02 requires at least one symbol")
+    missing = [s for s in req_syms if s not in c.sym_to_idx]
+    if missing:
+        raise ValueError(f"SWARM-R2-N2-02 requested symbol(s) absent from panel: {missing}")
     weights = simulate_r2_directional(
         c,
         vol_7d_safe,
         long_trig,
         short_trig,
-        tuple(symbols),
+        req_syms,
         hold_hours=int(hold_hours),
-        target_port_vol=0.012 * len(symbols),
+        target_port_vol=0.012 * len(req_syms),
         max_leg_lev=0.45,
         min_leg_lev=0.25,
         atr_trail_mult=None,
@@ -2064,6 +2086,24 @@ def normalize_swarm_r2_params(
         opts["a1_04_mode"] = opts["a1_04_mode"].upper()
         if opts["a1_04_mode"] not in ("NONE", "LIVE", "MEAN_180D_CONTROL"):
             raise ValueError(f"Invalid a1_04_mode: {opts['a1_04_mode']!r}")
+    if strategy_name == "SWARM_R2_PORT_CUSTOM":
+        if opts["weighting"] == "fixed":
+            inactive_nondefaults = [
+                k
+                for k, dflt in (
+                    ("gross_scale", 1.0),
+                    ("deadband_abs", 0.005),
+                    ("deadband_rel", 0.10),
+                )
+                if not math.isclose(opts[k], dflt, rel_tol=0.0, abs_tol=1e-12)
+            ]
+            if inactive_nondefaults:
+                raise ValueError(
+                    f"SWARM_R2_PORT_CUSTOM weighting='fixed' does not apply inactive "
+                    f"invvol parameter(s): {inactive_nondefaults}"
+                )
+        elif opts["weighting"] == "invvol" and opts["a1_04_mode"] != "NONE":
+            raise ValueError("a1_04_mode requires weighting='fixed' with explicit sleeve weights")
     if strategy_name == "SWARM-R2-A1-01" and opts["W"] < 2:
         raise ValueError("SWARM-R2-A1-01 requires W >= 2 for interior excursion points")
 
@@ -2282,6 +2322,20 @@ def compute_swarm_r2_weights(
             if opts["a1_04_mode"] != "NONE":
                 raise ValueError("a1_04_mode requires weighting='fixed' with explicit sleeve weights")
         else:
+            inactive_nondefaults = [
+                k
+                for k, dflt in (
+                    ("gross_scale", 1.0),
+                    ("deadband_abs", 0.005),
+                    ("deadband_rel", 0.10),
+                )
+                if not math.isclose(opts[k], dflt, rel_tol=0.0, abs_tol=1e-12)
+            ]
+            if inactive_nondefaults:
+                raise ValueError(
+                    f"SWARM_R2_PORT_CUSTOM weighting='fixed' does not apply inactive "
+                    f"invvol parameter(s): {inactive_nondefaults}"
+                )
             weighted_mats = [
                 alloc * sw for alloc, sw in zip(weights_alloc, sleeve_mats, strict=True)
             ]
