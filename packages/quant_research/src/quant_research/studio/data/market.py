@@ -23,6 +23,28 @@ from .digest import sha256_json
 
 PANEL_KEY = "72e27692238e82f290da878c4b288504d9cb1e61961b0bd99d78415dab575c15"
 PANEL_SHA = "b53db7b85aac2acc39cf26d3b7fd831204ddde7b94fc4e6e043111f41c0b517f"
+PANEL_V1_MANIFEST = "44850fa232f5e9125224c3b4425584424f51bc1ad1315d562a4015cf8476ea7c"
+PANEL_V2_KEY = "46943fb195866ad0fcf7d93766337ca07e68e9087078a02b20381f83fcef064f"
+PANEL_V2_SHA = "e6f3fe1644627aca74ce2c693eee8ced54b4c11c90c2ece37cfbfc37bb43425b"
+PANEL_V2_MANIFEST = "3934179918db7921b4bfcf5b1e6087756978e9187bb420f95701f6e16648243c"
+
+
+def active_panel_sha() -> str:
+    """Return the admitted reference panel SHA-256 bound to the active DEV manifest."""
+    if get_manifest_digest() == PANEL_V2_MANIFEST:
+        return PANEL_V2_SHA
+    return PANEL_SHA
+
+
+def _resolve_admitted_panel(root: Path) -> tuple[str, str, Path]:
+    candidates = [
+        (PANEL_KEY, PANEL_SHA, root / f"shared_panel_meta_{PANEL_KEY}.json"),
+        (PANEL_V2_KEY, PANEL_V2_SHA, root / f"shared_panel_meta_{PANEL_V2_KEY}.json"),
+    ]
+    found = [(k, sha, idx) for k, sha, idx in candidates if idx.exists() or idx.is_symlink()]
+    if len(found) != 1:
+        raise ValueError(f"expected exactly 1 admitted reference panel metadata in {root}, found {len(found)}")
+    return found[0]
 BAR = ["open_ms", "close_ms", "open", "high", "low", "close"]
 FUNDS = ["funding_time_ms", "funding_rate", "interval_hours", "available_ms"]
 DAY = 24 * HOUR_MS
@@ -89,18 +111,26 @@ FORBIDDEN_CAUSAL_COLS = frozenset(
 
 def reference_panel(root, symbols, window, rotation=False, *, extended=False, swarm=False):
     root = admit(symbols, window, root)
-    index = root / f"shared_panel_meta_{PANEL_KEY}.json"
+    panel_key, panel_sha, index = _resolve_admitted_panel(root)
     if index.is_symlink():
         raise ValueError("metadata link")
-    meta = json.loads(index.read_text())["payload"]
+    envelope = json.loads(index.read_text())
+    panel_manifest = envelope.get("manifest_sha256")
+    if panel_manifest is not None:
+        active_manifest = get_manifest_digest()
+        if panel_manifest != active_manifest:
+            raise ValueError(
+                f"signal/execution manifest mismatch: panel={panel_manifest[:16]} active={active_manifest[:16]}"
+            )
+    meta = envelope["payload"]
     path = payload(
         root,
-        f"shared_panel_1h_{PANEL_KEY}.parquet",
+        f"shared_panel_1h_{panel_key}.parquet",
         meta,
         DEV_24_SYMBOLS,
         DEV,
-        PANEL_KEY,
-        PANEL_SHA,
+        panel_key,
+        panel_sha,
     )
     cols = ["decision_ms", "symbol", "close", "venue_tradable", "bar_valid", "hard_ceiling_vetoed"]
     if swarm:

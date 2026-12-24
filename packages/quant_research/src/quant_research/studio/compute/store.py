@@ -14,7 +14,7 @@ import pyarrow as pa
 
 from ...step4.dev_loader import canonical_schema_registry_digest, get_manifest_digest
 from ..data import sha256_json
-from ..data.market import PANEL_SHA, file_hash
+from ..data.market import active_panel_sha, file_hash
 from ..engine.replay import TABLES
 
 VERSION = "studio-1-r3.2"
@@ -71,7 +71,7 @@ def provenance():
         "dirty_patch_sha256": _dirty_patch_sha256(Path(root)),
         "engine": VERSION,
         "runtime": [platform.python_version(), np.__version__, pd.__version__, pa.__version__],
-        "data": [get_manifest_digest(), canonical_schema_registry_digest(), PANEL_SHA],
+        "data": [get_manifest_digest(), canonical_schema_registry_digest(), active_panel_sha()],
     }
 
 
