@@ -7,7 +7,6 @@ strategy_v2.py without mutating frozen B2 kernels or Gate J1 execution_kernel.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -15,6 +14,12 @@ from decimal import ROUND_DOWN, Decimal, localcontext
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
+from ._strict_json import (
+    loads_strict_json_object,
+    reject_json_constant,
+    reject_json_float,
+    unique_object_pairs_hook,
+)
 from .strategy_contracts import (
     ALL_ALLOWED_FRAMES,
     ALLOWED_CADENCES,
@@ -126,32 +131,37 @@ _MANIFEST_ALLOWED_KEYS: frozenset[str] = frozenset(
 
 
 def _reject_json_float(token: str) -> Any:
-    raise StrategyContractError("BINARY_FLOAT_FORBIDDEN", token)
+    reject_json_float(
+        token,
+        error_factory=lambda tok: StrategyContractError("BINARY_FLOAT_FORBIDDEN", tok),
+    )
 
 
 def _reject_json_constant(token: str) -> Any:
-    raise StrategyContractError("NON_FINITE_JSON_CONSTANT", token)
+    reject_json_constant(
+        token,
+        error_factory=lambda tok: StrategyContractError("NON_FINITE_JSON_CONSTANT", tok),
+    )
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for k, v in pairs:
-        if k in out:
-            raise StrategyContractError("DUPLICATE_JSON_KEY", k)
-        out[k] = v
-    return out
+    return unique_object_pairs_hook(
+        pairs,
+        error_factory=lambda key: StrategyContractError("DUPLICATE_JSON_KEY", key),
+    )
 
 
 def _loads_strict_json(raw: str) -> Any:
-    try:
-        return json.loads(
-            raw,
-            parse_float=_reject_json_float,
-            parse_constant=_reject_json_constant,
-            object_pairs_hook=_reject_duplicate_json_keys,
-        )
-    except json.JSONDecodeError as exc:
-        raise StrategyContractError("INVALID_MANIFEST_JSON", str(exc)) from None
+    return loads_strict_json_object(
+        raw,
+        parse_float=_reject_json_float,
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_reject_duplicate_json_keys,
+        require_object=False,
+        decode_error_factory=lambda exc: StrategyContractError(
+            "INVALID_MANIFEST_JSON", str(exc)
+        ),
+    )
 
 
 def _require_s2_key(value: object) -> str:
