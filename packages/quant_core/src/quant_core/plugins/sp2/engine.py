@@ -34,10 +34,8 @@ from .math_primitives import (
     append_capped,
     dec_buf,
     dec_float,
-    dec_packed_buf,
     enc_buf,
     enc_float,
-    enc_packed_buf,
     win_max,
     win_mean,
     win_median,
@@ -548,32 +546,30 @@ class SP2PortfolioEngine:
         for s in self.symbols:
             b = st["sym"][s]
             sym_out[s] = {
-                "log_c": enc_packed_buf(b["log_c"], assume_canonical=True),
-                "r1": enc_packed_buf(b["r1"], assume_canonical=True),
-                "high": enc_packed_buf(b["high"], assume_canonical=True),
-                "low": enc_packed_buf(b["low"], assume_canonical=True),
-                "close": enc_packed_buf(b["close"], assume_canonical=True),
+                "log_c": enc_buf(b["log_c"]),
+                "r1": enc_buf(b["r1"]),
+                "high": enc_buf(b["high"]),
+                "low": enc_buf(b["low"]),
+                "close": enc_buf(b["close"]),
                 "ffill_close": enc_float(b["ffill_close"]),
                 "prev_ffill_close": enc_float(b["prev_ffill_close"]),
                 "rv_5m": enc_buf(b["rv_5m"]),
                 "rv_derisk": (
-                    enc_packed_buf(b["rv_derisk"], assume_canonical=True)
-                    if self.architecture == "regime_derisk"
-                    else enc_packed_buf((), assume_canonical=True)
+                    enc_buf(b["rv_derisk"]) if self.architecture == "regime_derisk" else []
                 ),
                 "gk_5m": enc_buf(b["gk_5m"]),
-                "up_rv_5m": enc_packed_buf(b["up_rv_5m"], assume_canonical=True),
-                "dn_rv_5m": enc_packed_buf(b["dn_rv_5m"], assume_canonical=True),
-                "prem_mean": enc_packed_buf(b["prem_mean"], assume_canonical=True),
-                "qvol": enc_packed_buf(b["qvol"], assume_canonical=True),
-                "qvol_pos": enc_packed_buf(b["qvol_pos"], assume_canonical=True),
-                "amihud": enc_packed_buf(b["amihud"], assume_canonical=True),
-                "qflow_1h": enc_packed_buf(b["qflow_1h"], assume_canonical=True),
-                "tbuy": enc_packed_buf(b["tbuy"], assume_canonical=True),
-                "tsell": enc_packed_buf(b["tsell"], assume_canonical=True),
-                "rv_term_12": enc_packed_buf(b["rv_term_12"], assume_canonical=True),
-                "gk_term_12": enc_packed_buf(b["gk_term_12"], assume_canonical=True),
-                "tr24": enc_packed_buf(b["tr24"], assume_canonical=True),
+                "up_rv_5m": enc_buf(b["up_rv_5m"]),
+                "dn_rv_5m": enc_buf(b["dn_rv_5m"]),
+                "prem_mean": enc_buf(b["prem_mean"]),
+                "qvol": enc_buf(b["qvol"]),
+                "qvol_pos": enc_buf(b["qvol_pos"]),
+                "amihud": enc_buf(b["amihud"]),
+                "qflow_1h": enc_buf(b["qflow_1h"]),
+                "tbuy": enc_buf(b["tbuy"]),
+                "tsell": enc_buf(b["tsell"]),
+                "rv_term_12": enc_buf(b["rv_term_12"]),
+                "gk_term_12": enc_buf(b["gk_term_12"]),
+                "tr24": enc_buf(b["tr24"]),
                 "last_5m_open_ms": b["last_5m_open_ms"],
                 "last_5m_close": enc_float(b["last_5m_close"]),
             }
@@ -597,14 +593,9 @@ class SP2PortfolioEngine:
             "sym": sym_out,
             "unit_pos": upos_out,
             "prev_sleeve_w": {uid: enc_buf(st["prev_sleeve_w"][uid]) for uid in self.units},
-            "hp_buf": {
-                uid: enc_packed_buf(st["hp_buf"][uid], assume_canonical=True) for uid in self.units
-            },
+            "hp_buf": {uid: enc_buf(st["hp_buf"][uid]) for uid in self.units},
             "derisk_ratio_buf": (
-                {
-                    s: enc_packed_buf(st["derisk_ratio_buf"][s], assume_canonical=True)
-                    for s in self.anchor_symbols
-                }
+                {s: enc_buf(st["derisk_ratio_buf"][s]) for s in self.anchor_symbols}
                 if self.architecture == "regime_derisk"
                 else {}
             ),
@@ -644,28 +635,28 @@ class SP2PortfolioEngine:
             rs = raw_sym[s]
             raw_l5m = rs.get("last_5m_open_ms")
             st["sym"][s] = {
-                "log_c": dec_packed_buf(rs["log_c"]),
-                "r1": dec_packed_buf(rs["r1"]),
-                "high": dec_packed_buf(rs["high"]),
-                "low": dec_packed_buf(rs["low"]),
-                "close": dec_packed_buf(rs["close"]),
+                "log_c": dec_buf(rs["log_c"]),
+                "r1": dec_buf(rs["r1"]),
+                "high": dec_buf(rs["high"]),
+                "low": dec_buf(rs["low"]),
+                "close": dec_buf(rs["close"]),
                 "ffill_close": dec_float(rs["ffill_close"]),
                 "prev_ffill_close": dec_float(rs["prev_ffill_close"]),
-                "rv_5m": dec_packed_buf(rs["rv_5m"]),
-                "rv_derisk": dec_packed_buf(rs.get("rv_derisk", ())),
-                "gk_5m": dec_packed_buf(rs["gk_5m"]),
-                "up_rv_5m": dec_packed_buf(rs["up_rv_5m"]),
-                "dn_rv_5m": dec_packed_buf(rs["dn_rv_5m"]),
-                "prem_mean": dec_packed_buf(rs["prem_mean"]),
-                "qvol": dec_packed_buf(rs["qvol"]),
-                "qvol_pos": dec_packed_buf(rs["qvol_pos"]),
-                "amihud": dec_packed_buf(rs["amihud"]),
-                "qflow_1h": dec_packed_buf(rs["qflow_1h"]),
-                "tbuy": dec_packed_buf(rs["tbuy"]),
-                "tsell": dec_packed_buf(rs["tsell"]),
-                "rv_term_12": dec_packed_buf(rs["rv_term_12"]),
-                "gk_term_12": dec_packed_buf(rs["gk_term_12"]),
-                "tr24": dec_packed_buf(rs["tr24"]),
+                "rv_5m": dec_buf(rs["rv_5m"]),
+                "rv_derisk": dec_buf(rs.get("rv_derisk", ())),
+                "gk_5m": dec_buf(rs["gk_5m"]),
+                "up_rv_5m": dec_buf(rs["up_rv_5m"]),
+                "dn_rv_5m": dec_buf(rs["dn_rv_5m"]),
+                "prem_mean": dec_buf(rs["prem_mean"]),
+                "qvol": dec_buf(rs["qvol"]),
+                "qvol_pos": dec_buf(rs["qvol_pos"]),
+                "amihud": dec_buf(rs["amihud"]),
+                "qflow_1h": dec_buf(rs["qflow_1h"]),
+                "tbuy": dec_buf(rs["tbuy"]),
+                "tsell": dec_buf(rs["tsell"]),
+                "rv_term_12": dec_buf(rs["rv_term_12"]),
+                "gk_term_12": dec_buf(rs["gk_term_12"]),
+                "tr24": dec_buf(rs["tr24"]),
                 "last_5m_open_ms": (
                     None
                     if raw_l5m is None
@@ -687,11 +678,11 @@ class SP2PortfolioEngine:
                 "INVALID_PREV_SLEEVE_W",
             )
             st["prev_sleeve_w"][uid] = psw
-            st["hp_buf"][uid] = dec_packed_buf(payload["hp_buf"][uid])
+            st["hp_buf"][uid] = dec_buf(payload["hp_buf"][uid])
 
         if self.architecture == "regime_derisk":
             for s in self.anchor_symbols:
-                st["derisk_ratio_buf"][s] = dec_packed_buf(payload["derisk_ratio_buf"][s])
+                st["derisk_ratio_buf"][s] = dec_buf(payload["derisk_ratio_buf"][s])
                 st["derisk_prev_ratio_24"][s] = dec_float(payload["derisk_prev_ratio_24"][s])
         require_contract(type(payload["derisked"]) is bool, "INVALID_DERISKED_BOOL")
         st["derisked"] = payload["derisked"]
