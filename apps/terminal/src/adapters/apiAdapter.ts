@@ -144,10 +144,47 @@ export function adaptApi(input: Snapshots) {
     backfill_slot_count: intField(pb.backfill_slot_count),
     pending_notifications: intField(pb.pending_notifications),
   } : null;
+  const rawManifest = execution.portfolio_manifest ?? execution.candidate_manifest ?? ops.portfolio_manifest ?? risk.portfolio_manifest;
+  const pm = rawManifest && typeof rawManifest === 'object' && !Array.isArray(rawManifest) ? obj(rawManifest) : null;
+  const rawWeights = pm ? obj(pm.sleeve_weights ?? pm.target_weights) : {};
+  const portfolio_v2 = pm ? {
+    strategy_id: typeof pm.strategy_id === 'string' && pm.strategy_id.trim() ? pm.strategy_id.trim() : undefined,
+    strategy_version: typeof pm.strategy_version === 'string' && pm.strategy_version.trim() ? pm.strategy_version.trim() : undefined,
+    sleeve_weights: {
+      BTCUSDT: decimal(rawWeights.BTCUSDT ?? rawWeights.BTC),
+      ETHUSDT: decimal(rawWeights.ETHUSDT ?? rawWeights.ETH),
+      SOLUSDT: decimal(rawWeights.SOLUSDT ?? rawWeights.SOL),
+    },
+    gross_leverage: decimal(pm.gross_leverage ?? a.effective_leverage),
+    max_gross_leverage: decimal(pm.max_gross_leverage) === '—' ? '1.85' : decimal(pm.max_gross_leverage),
+    catastrophe_stop_status: typeof pm.catastrophe_stop_status === 'string'
+      ? pm.catastrophe_stop_status
+      : typeof pm.algo_sl_status === 'string'
+        ? pm.algo_sl_status
+        : undefined,
+  } : null;
+
+  const attrSnapshot = usable(input.attribution);
+  const attrComponents = obj(attrSnapshot.components);
+  const rawLvs = attrSnapshot.live_vs_shadow ?? attrComponents.live_vs_shadow;
+  const lvs = rawLvs && typeof rawLvs === 'object' && !Array.isArray(rawLvs) ? obj(rawLvs) : null;
+  const live_vs_shadow = lvs ? {
+    as_of_date: typeof lvs.as_of_date === 'string' && lvs.as_of_date.trim() ? lvs.as_of_date.trim() : undefined,
+    live_equity_usdt: decimal(lvs.live_equity_usdt),
+    shadow_equity_usdt: decimal(lvs.shadow_equity_usdt),
+    signal_parity: decimal(lvs.signal_parity),
+    min_notional_lot_gap: decimal(lvs.min_notional_lot_gap),
+    slippage_and_fee_diff: decimal(lvs.slippage_and_fee_diff),
+    funding_and_restart_diff: decimal(lvs.funding_and_restart_diff),
+    status: typeof lvs.status === 'string' ? lvs.status : typeof lvs.freshness_status === 'string' ? lvs.freshness_status : undefined,
+  } : null;
+
   return {account,positions,orders,fills,market,opportunities,bars:adaptBars(input.bars),
     health: input.health ?? unavailable(), risk, execution,
     ops:{radar:heartbeat(ops.radar),guardian:heartbeat(ops.guardian),execution_worker:heartbeat(ops.execution_worker),pilot_burnin},
     incidents:list(usable(input.incidents).incidents), notifications:list(usable(input.notifications).notifications),
-    attribution:obj(usable(input.attribution).components)};
+    attribution:attrComponents,
+    portfolio_v2,
+    live_vs_shadow};
 }
 export type LiveData = ReturnType<typeof adaptApi>;

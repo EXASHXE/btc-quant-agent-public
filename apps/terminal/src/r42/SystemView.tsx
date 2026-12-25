@@ -2,6 +2,7 @@ import { decimal, list, obj, safeSymbol, stamp } from "../contracts";
 import { chineseText } from "./labels";
 import type { Service } from "./session";
 import { label } from './labels';
+import { LiveVsShadowAttributionCard } from './PortfolioAttributionPanel';
 import { useRef, useState } from 'react';
 import { MARKET_SYMBOLS, OPPORTUNITIES, OPS_SNAPSHOT } from '../data/fixtures';
 import type { DisplayCurrency, UniverseSymbol } from '../types/terminal';
@@ -715,5 +716,6 @@ export function LiveSystemView({service,onSettings,hide}:{service:Service;onSett
         return <div key={key}><span>{name}</span><strong>{hide?'••••':value==='—'?summary:value}</strong></div>;
       })}</div>
     </section>
+    <LiveVsShadowAttributionCard attribution={data.live_vs_shadow} hide={hide} />
   </>;
 }

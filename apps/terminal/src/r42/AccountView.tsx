@@ -1,4 +1,5 @@
 import { label } from "./labels";
+import { PortfolioManifestCard } from "./PortfolioAttributionPanel";
 import { decimal, obj, safeSymbol } from "../contracts";
 import type { LiveData } from "../adapters/apiAdapter";
 import { useMemo, useRef, useState } from 'react';
@@ -1820,5 +1821,6 @@ export function LiveAccountView({data, hide, layout, mobile}: {
       {!fills.length && <p>尚未接入历史流水</p>}
       {fills.map((f,i)=><p key={i}>{asset(f.symbol)} · {label(f.side)} · {amount(f.qty)} × {f.price} · 手续费 {amount(f.fee_usdt)}</p>)}
     </section>
+    <PortfolioManifestCard portfolio={data.portfolio_v2} hide={hide} />
   </>;
 }
