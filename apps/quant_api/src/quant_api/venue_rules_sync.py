@@ -21,6 +21,7 @@ from typing import Any
 
 import httpx
 
+from quant_core._strict_json import loads_strict_json_object, unique_object_pairs_hook
 from quant_core.execution_kernel import (
     PINNED_PROXY_TERMINAL_FILTERS,
     FilterResolutionError,
@@ -41,19 +42,22 @@ def _now_ms() -> int:
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj: dict[str, Any] = {}
-    for key, val in pairs:
-        if key in obj:
-            raise FilterResolutionError(
-                f"Duplicate JSON key forbidden in VENUE_RULES_V1: {key!r}"
-            )
-        obj[key] = val
-    return obj
+    return unique_object_pairs_hook(
+        pairs,
+        error_factory=lambda key: FilterResolutionError(
+            f"Duplicate JSON key forbidden in VENUE_RULES_V1: {key!r}"
+        ),
+    )
 
 
 def _load_json_file(path: Path) -> Any:
     raw = path.read_text(encoding="utf-8")
-    return json.loads(raw, parse_float=str, object_pairs_hook=_reject_duplicate_json_keys)
+    return loads_strict_json_object(
+        raw,
+        parse_float=str,
+        object_pairs_hook=_reject_duplicate_json_keys,
+        require_object=False,
+    )
 
 
 def _parse_symbols_arg(raw: str | None) -> tuple[str, ...]:
@@ -81,13 +85,15 @@ def fetch_public_exchange_info(
     ) as client:
         resp = client.get(url, headers={"Accept": "application/json"})
         resp.raise_for_status()
-        payload = json.loads(
+        payload = loads_strict_json_object(
             resp.text,
             parse_float=str,
             object_pairs_hook=_reject_duplicate_json_keys,
+            require_object=True,
+            non_object_error_factory=lambda _: FilterResolutionError(
+                "Public /fapi/v1/exchangeInfo response must be a JSON object"
+            ),
         )
-    if not isinstance(payload, Mapping):
-        raise FilterResolutionError("Public /fapi/v1/exchangeInfo response must be a JSON object")
     return payload
 
 
