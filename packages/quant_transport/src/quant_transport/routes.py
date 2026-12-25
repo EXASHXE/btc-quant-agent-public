@@ -21,6 +21,7 @@ INTERVALS = MappingProxyType({"1d": 86_400_000, "4h": 14_400_000, "1h": 3_600_00
 TIME = "/fapi/v1/time"
 INSTRUMENTS = "/fapi/v1/exchangeInfo"
 KLINES = "/fapi/v1/klines"
+PREMIUM_KLINES = "/fapi/v1/premiumIndexKlines"
 TICKER = "/fapi/v1/ticker/24hr"
 QUOTE = "/fapi/v1/ticker/bookTicker"
 DEPTH = "/fapi/v1/depth"
@@ -42,6 +43,10 @@ ROUTES = MappingProxyType({
     FUNDING: frozenset(("symbol", "startTime", "endTime", "limit")),
     OI_HISTORY: frozenset(("symbol", "startTime", "endTime", "limit", "period")),
     **{route: frozenset(("symbol",)) for route in (TICKER, QUOTE, OI, MARK)},
+})
+PUBLIC_ROUTES = MappingProxyType({
+    **ROUTES,
+    PREMIUM_KLINES: frozenset(("symbol", "interval", "startTime", "endTime", "limit")),
 })
 WINDOW_MS = {"SECOND": 1000, "MINUTE": 60_000, "HOUR": 3_600_000, "DAY": 86_400_000}
 Params = Mapping[str, str | int]
@@ -91,9 +96,9 @@ class Request:
         object.__setattr__(self, "params", MappingProxyType(dict(self.params)))
 
     def validate(self, funding_debit: int, symbols: tuple[str, ...] = SYMBOLS) -> tuple[int, bytes]:
-        require(self.method == "GET" and type(self.route) is str and self.route in ROUTES, "FORBIDDEN_ROUTE")
+        require(self.method == "GET" and type(self.route) is str and self.route in PUBLIC_ROUTES, "FORBIDDEN_ROUTE")
         require(self.host == HOST and type(self.port) is int and self.port == PORT, "ORIGIN_NOT_APPROVED")
-        require(self.params.keys() == ROUTES[self.route], "FORBIDDEN_QUERY")
+        require(self.params.keys() == PUBLIC_ROUTES[self.route], "FORBIDDEN_QUERY")
         if "symbol" in self.params:
             require(is_symbol(self.params["symbol"]) and self.params["symbol"] in symbols, "FORBIDDEN_SYMBOL")
         weight = self._weight(funding_debit)
@@ -114,7 +119,7 @@ class Request:
             return DEPTH_WEIGHTS[limit]
         start, end = self.params["startTime"], self.params["endTime"]
         require(type(start) is int and type(end) is int and 0 < start <= end < 2**63, "FORBIDDEN_TIME_WINDOW")
-        if self.route == KLINES:
+        if self.route in (KLINES, PREMIUM_KLINES):
             interval = self.params["interval"]
             require(type(interval) is str and interval in INTERVALS, "FORBIDDEN_INTERVAL")
             width = INTERVALS[interval]
