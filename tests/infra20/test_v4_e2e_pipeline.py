@@ -675,14 +675,15 @@ def test_v4_full_e2e_pipeline_real_sp2_hotswap_suppression_recovery_and_api_cont
         assert pm is not None, f"Missing portfolio_manifest on /v1/{endpoint_name}"
         assert pm["strategy_id"] == "SP2_DEFENSIVE_RB5_R1B_3M"
         assert pm["strategy_version"] == "1.0.0"
-        assert pm["catastrophe_stop_status"] == "EXCHANGE_PROTECTED"
-        assert pm["algo_sl_status"] == "EXCHANGE_PROTECTED"
+        assert pm["catastrophe_stop_status"] == "SIMULATED_PROTECTED"
+        assert pm["algo_sl_status"] == "SIMULATED_PROTECTED"
         assert TERMINAL_DECIMAL_RE.fullmatch(pm["gross_leverage"]) is not None
         assert Decimal(pm["gross_leverage"]) <= Decimal("1.85")
         assert pm["max_gross_leverage"] == "1.85"
+        assert pm["sleeve_weights"] is None
         for sym in MAJORS_3:
             assert TERMINAL_DECIMAL_RE.fullmatch(pm["target_weights"][sym]) is not None
-            assert pm["sleeve_weights"][sym] == pm["target_weights"][sym]
+            assert pm["symbol_weights"][sym] == pm["target_weights"][sym]
 
     assert any(
         m["strategy_id"] == "SP2_DEFENSIVE_RB5_R1B_3M" and m["observation_mode"] == "SIMULATION"
@@ -757,5 +758,7 @@ def test_v4_full_e2e_pipeline_real_sp2_hotswap_suppression_recovery_and_api_cont
     _assert_no_floats(ops_bal)
     assert ops_bal["portfolio_manifest"]["strategy_id"] == "SP2_BALANCED_RB5_R1B_3M"
     assert ops_bal["portfolio_manifest"]["target_weights"] == bal_weights_cycle_2
-    assert ops_bal["portfolio_manifest"]["catastrophe_stop_status"] == "EXCHANGE_PROTECTED"
+    assert ops_bal["portfolio_manifest"]["symbol_weights"] == bal_weights_cycle_2
+    assert ops_bal["portfolio_manifest"]["sleeve_weights"] is None
+    assert ops_bal["portfolio_manifest"]["catastrophe_stop_status"] == "SIMULATED_PROTECTED"
     assert math.isfinite(float(ops_bal["portfolio_manifest"]["gross_leverage"]))

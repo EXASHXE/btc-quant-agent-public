@@ -187,30 +187,71 @@ def _derive_catastrophe_stop_status(
     worker_state: dict | None,
     active_stops: dict | None,
     has_catastrophe_spec: bool,
+    trade_mode: str | None = None,
 ) -> tuple[str, int]:
+    """Classify protective stop coverage without conflating config/sim with confirmed live stops.
+
+    States:
+      - ``CONFIGURED_FLAT``: catastrophe stop configured, no open positions.
+      - ``SIMULATED_PROTECTED``: open positions covered in simulation/shadow mode (not live-confirmed).
+      - ``PENDING_PROTECTION``: open positions with uncovered qty and in-flight protective stop order.
+      - ``CONFIRMED_PROTECTED``: open positions fully covered by confirmed live exchange stop orders.
+      - ``UNPROTECTED_FAULT``: open positions with uncovered qty and no pending protective stop order.
+      - ``UNKNOWN``: flat and no catastrophe stop specification configured.
+    """
     active_map = active_stops if isinstance(active_stops, dict) else {}
     positions = (worker_state or {}).get("positions") or []
+    open_orders = (worker_state or {}).get("open_orders") or []
+    effective_mode = str(trade_mode or (worker_state or {}).get("trade_mode") or "").upper()
+    is_simulated = effective_mode in ("", "DISABLED", "SIMULATION", "SIMULATED", "SHADOW", "SHADOW_OBSERVATION")
+
+    pending_stop_symbols = {
+        str(o.get("symbol"))
+        for o in open_orders
+        if str(o.get("intent_kind") or "") == "PROTECTIVE_STOP"
+        and str(o.get("state") or "")
+        in ("CREATED", "VALIDATED", "RESERVED", "SUBMIT_UNKNOWN", "CANCEL_PENDING")
+    }
+
     if not positions:
-        return ("ARMED" if has_catastrophe_spec else "UNKNOWN"), len(active_map)
+        return ("CONFIGURED_FLAT" if has_catastrophe_spec else "UNKNOWN"), len(active_map)
 
     covered_all = True
     covered_any = False
+    pending_any = False
     for pos in positions:
         sym = pos.get("symbol")
         req_qty = Decimal(str(pos.get("required_protection_qty") or pos.get("position_qty") or "0"))
-        cov_qty = Decimal(str(pos.get("protection_covered_qty") or "0"))
-        if cov_qty <= 0 and sym in active_map:
+        raw_cov = pos.get("protection_covered_qty")
+        if raw_cov is not None:
+            cov_qty = Decimal(str(raw_cov))
+        elif sym in active_map:
             cov_qty = Decimal(str((active_map.get(sym) or {}).get("qty") or "0"))
+        else:
+            cov_qty = Decimal("0")
+        pos_status = str(pos.get("protection_status") or "").upper()
         if cov_qty > 0:
             covered_any = True
-        if req_qty > 0 and cov_qty < req_qty:
+        uncovered = req_qty > 0 and cov_qty < req_qty
+        explicit_unconfirmed = pos_status in (
+            "UNPROTECTED",
+            "PARTIAL_PROTECTED",
+            "PARTIAL_PROTECTION",
+            "PENDING_PROTECTION",
+            "UNKNOWN",
+            "UNPROTECTED_FAULT",
+        )
+        if uncovered or explicit_unconfirmed:
             covered_all = False
+            if sym in pending_stop_symbols or pos_status == "PENDING_PROTECTION":
+                pending_any = True
 
     if covered_all and covered_any:
-        return "EXCHANGE_PROTECTED", max(len(active_map), len(positions))
-    if covered_any:
-        return "PARTIAL_PROTECTED", len(active_map)
-    return "UNPROTECTED", len(active_map)
+        state = "SIMULATED_PROTECTED" if is_simulated else "CONFIRMED_PROTECTED"
+        return state, max(len(active_map), len(positions))
+    if pending_any:
+        return "PENDING_PROTECTION", len(active_map)
+    return "UNPROTECTED_FAULT", len(active_map)
 
 
 def active_portfolio_manifest(config, now_ms) -> dict | None:
@@ -250,10 +291,12 @@ def active_portfolio_manifest(config, now_ms) -> dict | None:
         max_gross = amount(exec_prof.get("max_gross_leverage") or "1.85") or "1.85"
         max_leg = amount(exec_prof.get("max_leg_leverage") or "0.95") or "0.95"
         active_stops = saved.get("active_stops") if isinstance(saved.get("active_stops"), dict) else {}
+        effective_trade_mode = (worker_state or {}).get("trade_mode") or getattr(config, "trade_mode", "DISABLED")
         stop_status, stop_count = _derive_catastrophe_stop_status(
             worker_state=worker_state,
             active_stops=active_stops,
             has_catastrophe_spec=bool(cat_stop),
+            trade_mode=effective_trade_mode,
         )
         stop_prices = {
             sym: amount(info.get("stop_px"))
@@ -275,10 +318,14 @@ def active_portfolio_manifest(config, now_ms) -> dict | None:
             "strategy_version": saved["strategy_version"],
             "spec_sha256": saved["spec_sha256"],
             "artifact_sha256": saved["artifact_sha256"],
-            "observation_mode": "SIMULATION",
+            "observation_mode": "SIMULATION"
+            if str(effective_trade_mode).upper() in ("DISABLED", "SIMULATION", "SIMULATED", "SHADOW", "SHADOW_OBSERVATION")
+            else str(effective_trade_mode).upper(),
+            "trade_mode": effective_trade_mode,
             "symbols": symbols,
             "target_weights": target_weights,
-            "sleeve_weights": dict(target_weights),
+            "symbol_weights": dict(target_weights),
+            "sleeve_weights": None,
             "realized_weights": realized_weights,
             "gross_leverage": gross_leverage,
             "target_gross_leverage": target_gross,
@@ -332,7 +379,12 @@ def active_portfolio_manifest(config, now_ms) -> dict | None:
     except READ_ERRORS:
         pass
     target_gross = _sum_abs_weights(target_weights)
-    stop_status = "ARMED" if cat_stop else "UNKNOWN"
+    if not cat_stop:
+        stop_status = "UNKNOWN"
+    elif stop_prices:
+        stop_status = "SIMULATED_PROTECTED"
+    else:
+        stop_status = "CONFIGURED_FLAT"
     return {
         "abi_version": chosen.get("abi_version", "V4.0"),
         "strategy_id": chosen["strategy_id"],
@@ -342,7 +394,8 @@ def active_portfolio_manifest(config, now_ms) -> dict | None:
         "observation_mode": chosen.get("observation_mode", "SHADOW_OBSERVATION"),
         "symbols": symbols,
         "target_weights": target_weights,
-        "sleeve_weights": dict(target_weights),
+        "symbol_weights": dict(target_weights),
+        "sleeve_weights": None,
         "realized_weights": None,
         "gross_leverage": target_gross,
         "target_gross_leverage": target_gross,
@@ -350,7 +403,8 @@ def active_portfolio_manifest(config, now_ms) -> dict | None:
         "max_leg_leverage": amount(exec_prof.get("max_leg_leverage") or "0.95") or "0.95",
         "catastrophe_stop_status": stop_status,
         "algo_sl_status": stop_status,
-        "active_stop_count": len(stop_prices),
+        "active_stop_count": 0,
+        "proposed_stop_count": len(stop_prices),
         "catastrophe_stops": stop_prices,
         "as_of_ms": as_of_ms,
     }

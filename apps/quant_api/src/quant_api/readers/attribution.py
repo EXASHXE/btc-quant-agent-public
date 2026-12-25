@@ -241,14 +241,23 @@ def _decompose_four_way_day(
     *,
     shadow_same_tier: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Exact additive 4-way attribution: Live ($500) vs Shadow ($5,000 / $2,000 / $1,000).
+    """Exact additive attribution: Live ($500) or Shadow Proxy vs Shadow ($5,000 / $2,000 / $1,000).
 
     Identity:
       signal_parity.return_diff_bps
       + min_notional_lot_gap.return_diff_bps
       + slippage_and_fee_diff.return_diff_bps
       + funding_and_restart_diff.return_diff_bps
+      + unattributed_bps
       == live_return_bps - shadow_return_bps
+
+    Coverage:
+      Numeric ``parity_pct`` / ``signal_parity_pct`` requires ``overlap_decisions > 0``.
+      When ``overlap_decisions == 0``, parity fields are ``None`` and ``parity_status="NO_OVERLAP"``.
+
+    Honest residual:
+      Unexplained gross return differences are NEVER attributed to ``restart_diff_bps``
+      when ``restart_count == 0`` or evidence is missing; they are recorded in ``unattributed_bps``.
     """
     with localcontext() as ctx:
         ctx.prec = 40
@@ -284,17 +293,29 @@ def _decompose_four_way_day(
         # (1) Signal parity across shared bar cutoffs.
         l_cycles = live["cycles"]
         r_cycles = ref["cycles"]
-        shared_ts = sorted(set(l_cycles) & set(r_cycles))
+        l_keys = set(l_cycles)
+        r_keys = set(r_cycles)
+        shared_ts = sorted(l_keys & r_keys)
+        overlap_decisions = len(shared_ts)
+        total_decisions = len(l_keys | r_keys)
         matched = sum(1 for ts in shared_ts if l_cycles[ts] == r_cycles[ts])
-        mismatched = len(shared_ts) - matched
-        live_only = len(set(l_cycles) - set(r_cycles))
-        shadow_only = len(set(r_cycles) - set(l_cycles))
-        parity_ratio = (
-            Decimal(matched) / Decimal(len(shared_ts)) if shared_ts else Decimal("1")
-        )
+        mismatched = overlap_decisions - matched
+        live_only = len(l_keys - r_keys)
+        shadow_only = len(r_keys - l_keys)
+        if overlap_decisions == 0:
+            parity_ratio: Decimal | None = None
+            parity_pct: Decimal | None = None
+            parity_status = "NO_OVERLAP"
+        else:
+            parity_ratio = Decimal(matched) / Decimal(overlap_decisions)
+            parity_pct = parity_ratio * Decimal("100")
+            parity_status = "OK" if (live_only == 0 and shadow_only == 0) else "PARTIAL_OVERLAP"
         restart_count = int(live.get("restart_count", 0))
 
-        # (2) Min-notional / lot-floor gap vs signal parity vs restart drift.
+        # (2) Min-notional / lot-floor gap vs signal parity vs restart drift vs unattributed residual.
+        # NEVER fabricate restart_diff_bps when restart_count == 0 or evidence is missing.
+        restart_diff_bps = _ZERO
+        unattributed_bps = _ZERO
         if shadow_same_tier is not None and shadow_same_tier["start_equity_usdt"] > _ZERO:
             s_start = shadow_same_tier["start_equity_usdt"]
             s_end = shadow_same_tier["end_equity_usdt"]
@@ -308,39 +329,46 @@ def _decompose_four_way_day(
             rem_gross = gross_diff_bps - lot_gap_bps
             if mismatched > 0:
                 sig_diff_bps = rem_gross
-                restart_diff_bps = _ZERO
-            elif (live_only == 0 and shadow_only == 0) or restart_count > 0:
+            elif restart_count > 0 and rem_gross != _ZERO:
                 sig_diff_bps = _ZERO
                 restart_diff_bps = rem_gross
             else:
-                sig_diff_bps = rem_gross
-                restart_diff_bps = _ZERO
+                sig_diff_bps = _ZERO
+                unattributed_bps = rem_gross
         else:
             if mismatched > 0:
                 sig_diff_bps = gross_diff_bps
                 lot_gap_bps = _ZERO
-                restart_diff_bps = _ZERO
             elif restart_count > 0 and (live_only > 0 or shadow_only > 0):
                 sig_diff_bps = _ZERO
                 lot_gap_bps = _ZERO
                 restart_diff_bps = gross_diff_bps
+            elif overlap_decisions == 0:
+                sig_diff_bps = _ZERO
+                lot_gap_bps = _ZERO
+                unattributed_bps = gross_diff_bps
             else:
                 sig_diff_bps = _ZERO
                 lot_gap_bps = gross_diff_bps
-                restart_diff_bps = _ZERO
 
         funding_and_restart_bps = fund_diff_bps + restart_diff_bps
-        reconstructed = sig_diff_bps + lot_gap_bps + slip_and_fee_bps + funding_and_restart_bps
+        reconstructed = (
+            sig_diff_bps
+            + lot_gap_bps
+            + slip_and_fee_bps
+            + funding_and_restart_bps
+            + unattributed_bps
+        )
         residual = total_diff_bps - reconstructed
 
-        # Live-account USDT equivalents of each 4-way bps component (exact conservation):
+        # Live-account USDT equivalents of each component (exact conservation):
         # delta_usdt = (delta_bps / 10000) * live_start_equity
         total_diff_usdt = (total_diff_bps / _BPS) * l_start
         sig_diff_usdt = (sig_diff_bps / _BPS) * l_start
         lot_gap_usdt = (lot_gap_bps / _BPS) * l_start
         slip_and_fee_usdt = (slip_and_fee_bps / _BPS) * l_start
         funding_and_restart_usdt = (funding_and_restart_bps / _BPS) * l_start
-        parity_pct = parity_ratio * Decimal("100")
+        unattributed_usdt = (unattributed_bps / _BPS) * l_start
 
     live_sup = {k: int(v) for k, v in sorted(live["suppressed_by_symbol"].items()) if int(v) > 0}
     ref_sup = {k: int(v) for k, v in sorted(ref["suppressed_by_symbol"].items()) if int(v) > 0}
@@ -365,8 +393,12 @@ def _decompose_four_way_day(
             "mismatched_cycles": mismatched,
             "live_only_cycles": live_only,
             "shadow_only_cycles": shadow_only,
+            "overlap_decisions": overlap_decisions,
+            "total_decisions": total_decisions,
+            "parity_status": parity_status,
             "parity_ratio": amount(parity_ratio),
             "parity_pct": amount(parity_pct),
+            "signal_parity_pct": amount(parity_pct),
             "return_diff_bps": amount(sig_diff_bps),
             "return_diff_usdt": amount(sig_diff_usdt),
         },
@@ -398,6 +430,14 @@ def _decompose_four_way_day(
             "shadow_funding_bps": amount(ref_fund_bps),
             "live_restart_count": restart_count,
         },
+        "funding_bps": amount(fund_diff_bps),
+        "restart_bps": amount(restart_diff_bps),
+        "unattributed_bps": amount(unattributed_bps),
+        "unattributed_usdt": amount(unattributed_usdt),
+        "unattributed_diff": {
+            "return_diff_bps": amount(unattributed_bps),
+            "return_diff_usdt": amount(unattributed_usdt),
+        },
         "conservation_residual_bps": amount(residual),
         "conservation_passed": residual == _ZERO,
     }
@@ -423,6 +463,7 @@ def _compute_daily_four_way_attribution(
         return {
             "status": "UNAVAILABLE",
             "live_source": None,
+            "comparison_source": None,
             "live_tier_usdt": None,
             "primary_reference_tier_usdt": reference_tier or "5000",
             "reference_tiers_usdt": [],
@@ -434,8 +475,10 @@ def _compute_daily_four_way_attribution(
     # If live execution worker has no V4 checkpoint yet, use Shadow $500 tier as proxy live lane
     # so small-account attribution ($500 vs $5,000/$2,000/$1,000) stays observable in shadow-only mode.
     live_source = "EXECUTION_WORKER"
+    comparison_source = "LIVE_EXECUTION"
     if not live_days and sh_status == "AVAILABLE":
         live_source = "SHADOW_500_PROXY"
+        comparison_source = "SHADOW_500_PROXY"
         live_tier_usdt = "500"
         for (sid, spec, tier, day), bucket in shadow_days.items():
             if tier == "500":
@@ -462,6 +505,11 @@ def _compute_daily_four_way_attribution(
     tot_lot = _ZERO
     tot_slip_fee = _ZERO
     tot_fund_rst = _ZERO
+    tot_fund = _ZERO
+    tot_restart = _ZERO
+    tot_unattributed = _ZERO
+    tot_overlap = 0
+    tot_decisions = 0
     tot_sup_by_sym: dict[str, int] = defaultdict(int)
 
     for (sid, spec, day), live_b in sorted(live_days.items(), key=lambda kv: kv[0][2], reverse=True):
@@ -484,6 +532,11 @@ def _compute_daily_four_way_attribution(
         tot_lot += Decimal(primary_comp["min_notional_lot_gap"]["return_diff_bps"])
         tot_slip_fee += Decimal(primary_comp["slippage_and_fee_diff"]["return_diff_bps"])
         tot_fund_rst += Decimal(primary_comp["funding_and_restart_diff"]["return_diff_bps"])
+        tot_fund += Decimal(primary_comp["funding_bps"])
+        tot_restart += Decimal(primary_comp["restart_bps"])
+        tot_unattributed += Decimal(primary_comp["unattributed_bps"])
+        tot_overlap += int(primary_comp["signal_parity"]["overlap_decisions"])
+        tot_decisions += int(primary_comp["signal_parity"]["total_decisions"])
         for sk, sv in primary_comp["min_notional_lot_gap"]["unfillable_suppressed_by_symbol"].items():
             tot_sup_by_sym[sk] += int(sv)
 
@@ -493,6 +546,7 @@ def _compute_daily_four_way_attribution(
                 "utc_date": _utc_date_from_day(day),
                 "strategy_id": sid,
                 "spec_sha256": spec,
+                "comparison_source": comparison_source,
                 **primary_comp,
                 "comparisons_by_tier": comparisons,
             }
@@ -501,6 +555,7 @@ def _compute_daily_four_way_attribution(
     totals = (
         {
             "day_count": len(day_rows),
+            "comparison_source": comparison_source,
             "live_tier_usdt": live_tier_usdt,
             "reference_tier_usdt": primary_ref,
             "live_return_bps": amount(tot_live_ret),
@@ -510,10 +565,16 @@ def _compute_daily_four_way_attribution(
             "min_notional_lot_gap_bps": amount(tot_lot),
             "slippage_and_fee_diff_bps": amount(tot_slip_fee),
             "funding_and_restart_diff_bps": amount(tot_fund_rst),
+            "funding_bps": amount(tot_fund),
+            "restart_bps": amount(tot_restart),
+            "unattributed_bps": amount(tot_unattributed),
+            "overlap_decisions": tot_overlap,
+            "total_decisions": tot_decisions,
             "unfillable_suppressed_total": sum(tot_sup_by_sym.values()),
             "unfillable_suppressed_by_symbol": dict(sorted(tot_sup_by_sym.items())),
             "conservation_passed": (
-                (tot_live_ret - tot_ref_ret) == (tot_sig + tot_lot + tot_slip_fee + tot_fund_rst)
+                (tot_live_ret - tot_ref_ret)
+                == (tot_sig + tot_lot + tot_slip_fee + tot_fund_rst + tot_unattributed)
             ),
         }
         if day_rows
@@ -522,6 +583,7 @@ def _compute_daily_four_way_attribution(
     return {
         "status": "AVAILABLE" if (day_rows or tier_summary) else "UNAVAILABLE",
         "live_source": live_source if day_rows else None,
+        "comparison_source": comparison_source if day_rows else None,
         "live_tier_usdt": live_tier_usdt,
         "primary_reference_tier_usdt": primary_ref,
         "reference_tiers_usdt": ref_tiers,
@@ -538,20 +600,34 @@ def _build_live_vs_shadow_compat(four_way: dict[str, Any]) -> dict[str, Any] | N
     days = four_way.get("days") or []
     if days:
         latest = days[0]
+        sp = latest["signal_parity"]
+        live_src = four_way.get("live_source")
+        comp_src = four_way.get("comparison_source") or (
+            "LIVE_EXECUTION" if live_src == "EXECUTION_WORKER" else live_src
+        )
         return {
             "status": "AVAILABLE",
             "as_of_date": latest["utc_date"],
             "strategy_id": latest["strategy_id"],
-            "live_source": four_way.get("live_source"),
+            "live_source": live_src,
+            "comparison_source": comp_src,
             "live_tier_usdt": latest["live_tier_usdt"],
             "reference_tier_usdt": latest["reference_tier_usdt"],
             "live_equity_usdt": latest["live_equity_usdt"],
             "shadow_equity_usdt": latest["shadow_equity_usdt"],
-            "signal_parity": latest["signal_parity"]["parity_pct"],
+            "signal_parity": sp["parity_pct"],
+            "signal_parity_pct": sp["signal_parity_pct"],
+            "parity_status": sp["parity_status"],
+            "overlap_decisions": sp["overlap_decisions"],
+            "total_decisions": sp["total_decisions"],
             "min_notional_lot_gap": latest["min_notional_lot_gap"]["return_diff_usdt"],
             "slippage_and_fee_diff": latest["slippage_and_fee_diff"]["return_diff_usdt"],
             "funding_and_restart_diff": latest["funding_and_restart_diff"]["return_diff_usdt"],
-            "signal_parity_return_diff_bps": latest["signal_parity"]["return_diff_bps"],
+            "funding_bps": latest["funding_bps"],
+            "restart_bps": latest["restart_bps"],
+            "unattributed_bps": latest["unattributed_bps"],
+            "unattributed_usdt": latest["unattributed_usdt"],
+            "signal_parity_return_diff_bps": sp["return_diff_bps"],
             "min_notional_lot_gap_bps": latest["min_notional_lot_gap"]["return_diff_bps"],
             "slippage_and_fee_diff_bps": latest["slippage_and_fee_diff"]["return_diff_bps"],
             "funding_and_restart_diff_bps": latest["funding_and_restart_diff"]["return_diff_bps"],
@@ -571,20 +647,33 @@ def _build_live_vs_shadow_compat(four_way: dict[str, Any]) -> dict[str, Any] | N
     ref_tier = four_way.get("primary_reference_tier_usdt") or "5000"
     live_info = tiers.get(live_tier) or {}
     ref_info = tiers.get(ref_tier) or {}
+    live_src = four_way.get("live_source")
+    comp_src = four_way.get("comparison_source") or (
+        "LIVE_EXECUTION" if live_src == "EXECUTION_WORKER" else live_src
+    )
     return {
         "status": "AVAILABLE",
         "as_of_date": None,
         "strategy_id": live_info.get("strategy_id") or ref_info.get("strategy_id"),
-        "live_source": four_way.get("live_source"),
+        "live_source": live_src,
+        "comparison_source": comp_src,
         "live_tier_usdt": live_tier,
         "reference_tier_usdt": ref_tier,
         "live_equity_usdt": live_info.get("latest_equity_usdt"),
         "shadow_equity_usdt": ref_info.get("latest_equity_usdt"),
         "signal_parity": None,
+        "signal_parity_pct": None,
+        "parity_status": "NO_OVERLAP",
+        "overlap_decisions": 0,
+        "total_decisions": 0,
         "min_notional_lot_gap": None,
         "slippage_and_fee_diff": None,
         "funding_and_restart_diff": None,
-        "conservation_passed": True,
+        "funding_bps": None,
+        "restart_bps": None,
+        "unattributed_bps": None,
+        "unattributed_usdt": None,
+        "conservation_passed": None,
     }
 
 

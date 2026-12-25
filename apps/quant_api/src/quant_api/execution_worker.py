@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
@@ -55,8 +55,10 @@ from quant_core.execution_kernel import (
     parse_decimal,
 )
 from quant_core.manifest_loader import (
+    HOLD_STRATEGY_IDS,
     LoadedPortfolioPlugin,
     ManifestLoader,
+    ManifestLoadError,
     ManifestRegistry,
 )
 from quant_core.pilot1 import CHALLENGER, COMBINED_CAP, LEVERAGE, PRIMARY, SLEEVE_CAP, SYNC
@@ -64,8 +66,10 @@ from quant_core.pilot1_simulation import PilotSimulation
 from quant_core.portfolio_rebalancer import (
     DEFAULT_REBALANCE_IMPACT_BPS,
     REBALANCER_CHECKPOINT_KIND,
+    FlattenResult,
     PortfolioRebalancer,
     RebalanceCycleResult,
+    SimulatedTakerVenue,
     build_portfolio_safety_config,
 )
 from quant_core.portfolio_v2 import CandidateManifestV2
@@ -110,6 +114,92 @@ _DEFAULT_FILL_MARKS: dict[str, Decimal] = {
     "HYPEUSDT": Decimal("25"),
     "LINKUSDT": Decimal("18"),
 }
+
+
+ALLOWED_LAYER3_GOVERNANCE_CEILINGS: frozenset[str] = frozenset({"ELIGIBLE_ALLOWED"})
+
+
+def _is_hold_strategy(strategy_id: str | None) -> bool:
+    return isinstance(strategy_id, str) and strategy_id in HOLD_STRATEGY_IDS
+
+
+def validate_loaded_portfolio_plugin(
+    loaded: LoadedPortfolioPlugin,
+    *,
+    require_layer3_eligible: bool,
+) -> CandidateManifestV2:
+    """F3 defense-in-depth: enforce HOLD denylist, manifest-plugin binding, and bound ceiling."""
+    if not isinstance(loaded, LoadedPortfolioPlugin):
+        raise ManifestLoadError("INVALID_LOADED_PORTFOLIO_PLUGIN", type(loaded).__name__)
+    if _is_hold_strategy(loaded.strategy_id) or _is_hold_strategy(loaded.manifest.strategy_id):
+        raise ManifestLoadError("STRATEGY_ON_HOLD", loaded.strategy_id)
+    plugin = loaded.plugin
+    bound_manifest = getattr(plugin, "manifest_v2", None)
+    if not isinstance(bound_manifest, CandidateManifestV2):
+        raise ManifestLoadError("INVALID_PLUGIN_MANIFEST_ATTR", type(bound_manifest).__name__)
+    if _is_hold_strategy(bound_manifest.strategy_id):
+        raise ManifestLoadError("STRATEGY_ON_HOLD", bound_manifest.strategy_id)
+    if (
+        loaded.manifest != bound_manifest
+        or loaded.verified_spec_sha256 != bound_manifest.spec_sha256
+        or loaded.verified_artifact_sha256 != bound_manifest.artifact_sha256
+    ):
+        raise ManifestLoadError(
+            "PLUGIN_MANIFEST_MISMATCH",
+            f"outer={loaded.manifest.strategy_id}@{loaded.manifest.spec_sha256[:12]} "
+            f"!= bound={bound_manifest.strategy_id}@{bound_manifest.spec_sha256[:12]}",
+        )
+    if require_layer3_eligible:
+        # Enforce governance_ceiling strictly from the verified bound plugin manifest.
+        ceiling = bound_manifest.governance_ceiling
+        if ceiling == "SHADOW_ONLY":
+            raise ShadowIsolationError("SHADOW_ONLY_BLOCKED_FROM_LAYER3", bound_manifest.strategy_id)
+        if ceiling not in ALLOWED_LAYER3_GOVERNANCE_CEILINGS:
+            raise ShadowIsolationError(
+                "DISALLOWED_GOVERNANCE_CEILING",
+                f"{bound_manifest.strategy_id}:{ceiling}",
+            )
+    return bound_manifest
+
+
+def validate_manifest_registry(
+    registry: ManifestRegistry,
+    *,
+    require_primary_layer3_eligible: bool,
+) -> ManifestRegistry:
+    """Validate every shadow and primary plugin in a ManifestRegistry fail-closed."""
+    if not isinstance(registry, ManifestRegistry):
+        raise ManifestLoadError("INVALID_MANIFEST_REGISTRY", type(registry).__name__)
+    for item in registry.shadow:
+        validate_loaded_portfolio_plugin(item, require_layer3_eligible=False)
+    if registry.primary is not None:
+        validate_loaded_portfolio_plugin(
+            registry.primary,
+            require_layer3_eligible=require_primary_layer3_eligible,
+        )
+    return registry
+
+
+def _registry_identity_key(
+    registry: ManifestRegistry | None,
+) -> tuple[
+    tuple[str, str, str, str] | None,
+    tuple[tuple[str, str, str, str], ...],
+    tuple[Decimal, ...],
+]:
+    if registry is None:
+        return None, (), ()
+    p = registry.primary
+    pkey = (
+        (p.strategy_id, p.strategy_version, p.spec_sha256, p.artifact_sha256)
+        if p is not None
+        else None
+    )
+    skeys = tuple(
+        (s.strategy_id, s.strategy_version, s.spec_sha256, s.artifact_sha256)
+        for s in registry.shadow
+    )
+    return pkey, skeys, tuple(registry.shadow_tiers_usdt)
 
 
 class PersistenceQuarantineError(RuntimeError):
@@ -167,10 +257,14 @@ class ExecutionWorker:
         elif config.trade_mode == TradeMode.LIVE_OWNER_CONFIRMED.value:
             raise ExecutionDisabledError("LIVE_OWNER_CONFIRMED is blocked in API Config")
         if pilot_strategy_id is not None and (
-            primary_manifest is not None or manifest_config is not None
+            primary_manifest is not None
+            or manifest_config is not None
+            or (not self.live and (config.state_root / ACTIVE_MANIFESTS_RELPATH).is_file())
         ):
             raise ExecutionDisabledError("CONFLICTING_LEGACY_PILOT_AND_V4_MANIFEST")
         if pilot_strategy_id is not None:
+            if _is_hold_strategy(pilot_strategy_id):
+                raise ManifestLoadError("STRATEGY_ON_HOLD", pilot_strategy_id)
             if pilot_strategy_id != PRIMARY:
                 raise ShadowIsolationError("SHADOW_ONLY_BLOCKED_FROM_LAYER3", pilot_strategy_id)
             if config.trade_mode != TradeMode.SIMULATION.value:
@@ -178,6 +272,7 @@ class ExecutionWorker:
 
         self.manifest_registry: ManifestRegistry | None = None
         self.loaded_primary: LoadedPortfolioPlugin | None = None
+        self._portfolio_cursor_ms: int | None = None
         self._rebalance_impact_bps = parse_decimal(
             rebalance_impact_bps, name="rebalance_impact_bps"
         )
@@ -195,30 +290,38 @@ class ExecutionWorker:
                         observation_mode="SIMULATION",
                     )
                 )
-                if loaded.manifest.governance_ceiling == "SHADOW_ONLY":
-                    raise ShadowIsolationError("SHADOW_ONLY_BLOCKED_FROM_LAYER3", loaded.strategy_id)
+                validate_loaded_portfolio_plugin(loaded, require_layer3_eligible=True)
                 self.loaded_primary = loaded
             elif manifest_config is not None:
-                reg = loader.load_registry(manifest_config)
+                reg = (
+                    manifest_config
+                    if isinstance(manifest_config, ManifestRegistry)
+                    else loader.load_registry(manifest_config)
+                )
+                if reg.primary is not None and config.trade_mode != TradeMode.SIMULATION.value:
+                    raise ExecutionDisabledError("PORTFOLIO_REQUIRES_SIMULATION")
+                validate_manifest_registry(
+                    reg,
+                    require_primary_layer3_eligible=(
+                        reg.primary is not None and config.trade_mode == TradeMode.SIMULATION.value
+                    ),
+                )
                 self.manifest_registry = reg
                 if reg.primary is not None:
-                    if config.trade_mode != TradeMode.SIMULATION.value:
-                        raise ExecutionDisabledError("PORTFOLIO_REQUIRES_SIMULATION")
-                    if reg.primary.manifest.governance_ceiling == "SHADOW_ONLY":
-                        raise ShadowIsolationError(
-                            "SHADOW_ONLY_BLOCKED_FROM_LAYER3", reg.primary.strategy_id
-                        )
                     self.loaded_primary = reg.primary
             else:
                 active_cfg = config.state_root / ACTIVE_MANIFESTS_RELPATH
                 if active_cfg.is_file():
                     reg = loader.load_registry(active_cfg)
+                    validate_manifest_registry(
+                        reg,
+                        require_primary_layer3_eligible=(
+                            reg.primary is not None
+                            and config.trade_mode == TradeMode.SIMULATION.value
+                        ),
+                    )
                     self.manifest_registry = reg
                     if reg.primary is not None and config.trade_mode == TradeMode.SIMULATION.value:
-                        if reg.primary.manifest.governance_ceiling == "SHADOW_ONLY":
-                            raise ShadowIsolationError(
-                                "SHADOW_ONLY_BLOCKED_FROM_LAYER3", reg.primary.strategy_id
-                            )
                         self.loaded_primary = reg.primary
 
         self.config = config
@@ -237,8 +340,12 @@ class ExecutionWorker:
         self.portfolio_enabled = self.loaded_primary is not None
         if checkpoint:
             if checkpoint.get("kind") == REBALANCER_CHECKPOINT_KIND:
-                if not self.portfolio_enabled:
+                if self.pilot_enabled:
+                    raise ExecutionDisabledError("CONFLICTING_LEGACY_PILOT_AND_V4_MANIFEST")
+                if not self.portfolio_enabled and self.manifest_registry is None:
                     raise ExecutionDisabledError("PORTFOLIO_CHECKPOINT_REQUIRES_MANIFEST_WORKER")
+            elif self.portfolio_enabled or self.manifest_registry is not None:
+                raise ExecutionDisabledError("CONFLICTING_LEGACY_PILOT_AND_V4_MANIFEST")
             elif not self.pilot_enabled:
                 raise ExecutionDisabledError("PILOT_CHECKPOINT_REQUIRES_ISOLATED_P_WORKER")
         self.pilot = None
@@ -351,6 +458,8 @@ class ExecutionWorker:
                 )
                 if same_manifest:
                     self.rebalancer.restore(checkpoint)
+                    if self.rebalancer.last_decision_ms is not None:
+                        self._portfolio_cursor_ms = self.rebalancer.last_decision_ms
                 elif checkpoint.get("kind") == REBALANCER_CHECKPOINT_KIND:
                     # Config-only strategy hot-swap: permitted cleanly when flat.
                     recon_acct = ledger.reconstruct_accounting(self.initial_cash)
@@ -364,6 +473,10 @@ class ExecutionWorker:
                         int(checkpoint.get("child_seq", 0)),
                         max((oe.child_seq for oe in ledger.order_events), default=0),
                     )
+                    prev_last_ms = checkpoint.get("last_decision_ms")
+                    if type(prev_last_ms) is int:
+                        self.rebalancer.last_decision_ms = prev_last_ms
+                        self._portfolio_cursor_ms = prev_last_ms
                 else:
                     raise ExecutionDisabledError("PORTFOLIO_CHECKPOINT_KIND_MISMATCH")
         return engine
@@ -518,6 +631,7 @@ class ExecutionWorker:
         *,
         persist: bool = True,
         allow_recovery: bool = False,
+        record_portfolio_restart: bool = True,
     ) -> RecoveryResult:
         now_ns = self._now_ns()
         has_history = bool(
@@ -584,17 +698,26 @@ class ExecutionWorker:
             observed = self._build_observed_snapshot(now_ns)
             res = self._engine.run_restart_recovery(observed)
             if self.portfolio_enabled and self.rebalancer is not None:
-                self.rebalancer.record_restart(self.now())
+                if record_portfolio_restart:
+                    self.rebalancer.record_restart(self.now())
                 self.rebalancer.child_seq = max(
                     self.rebalancer.child_seq,
                     max((o.child_seq for o in self._engine.orders.values()), default=0),
                 )
+                if isinstance(self.rebalancer.venue, SimulatedTakerVenue):
+                    self.rebalancer.venue.sync_from_engine(self._engine)
         else:
             observed = self._build_observed_snapshot(now_ns)
             res = self._engine.bootstrap_and_reconcile(
                 checkpoint_ns=now_ns,
                 observed_snapshot=observed,
             )
+            if (
+                self.portfolio_enabled
+                and self.rebalancer is not None
+                and isinstance(self.rebalancer.venue, SimulatedTakerVenue)
+            ):
+                self.rebalancer.venue.sync_from_engine(self._engine)
         self._sync_kill_switch_and_daily_loss()
         if persist:
             self._persist_snapshot(
@@ -803,6 +926,177 @@ class ExecutionWorker:
     def engine(self) -> ExecutionSafetyEngine:
         return self._engine
 
+    @property
+    def portfolio_cursor_ms(self) -> int | None:
+        if self.rebalancer is not None and self.rebalancer.last_decision_ms is not None:
+            return self.rebalancer.last_decision_ms
+        return self._portfolio_cursor_ms
+
+    def initialize_portfolio_cursor(self, previous_slot_ms: int) -> None:
+        """Initialize the V4 portfolio cursor before the first burn-in cycle."""
+        with self._lock:
+            self._assert_not_quarantined()
+            if not self.portfolio_enabled or self.rebalancer is None:
+                raise ExecutionDisabledError("PORTFOLIO_REQUIRES_SIMULATION")
+            if self.portfolio_cursor_ms is None:
+                self._portfolio_cursor_ms = int(previous_slot_ms)
+                self.rebalancer.last_decision_ms = int(previous_slot_ms)
+                self._persist_snapshot()
+
+    def _open_exposure_and_orders_locked(self) -> tuple[dict[str, Decimal], list[str]]:
+        open_pos = {s: q for s, q in sorted(self._engine.positions.items()) if q != ZERO}
+        open_orders = sorted(
+            o.client_order_id
+            for o in self._engine.orders.values()
+            if o.state not in TERMINAL_ORDER_STATES
+        )
+        return open_pos, open_orders
+
+    def is_flat(self) -> bool:
+        with self._lock:
+            open_pos, open_orders = self._open_exposure_and_orders_locked()
+            return not open_pos and not open_orders
+
+    def reload_manifests(
+        self,
+        manifest_config: Path | str | Mapping[str, Any] | ManifestRegistry | None = None,
+    ) -> ManifestRegistry | None:
+        """Config-only hot-swap for V4 portfolio worker; fail-closed unless completely flat."""
+        with self._lock:
+            self._assert_not_quarantined()
+            if self.live:
+                raise ExecutionDisabledError("LIVE_HOT_SWAP_FORBIDDEN")
+            if self.pilot_enabled:
+                raise ExecutionDisabledError("CONFLICTING_LEGACY_PILOT_AND_V4_MANIFEST")
+
+            loader = ManifestLoader()
+            new_reg: ManifestRegistry | None
+            if manifest_config is not None:
+                new_reg = (
+                    manifest_config
+                    if isinstance(manifest_config, ManifestRegistry)
+                    else loader.load_registry(manifest_config)
+                )
+            else:
+                active_cfg = self.config.state_root / ACTIVE_MANIFESTS_RELPATH
+                new_reg = loader.load_registry(active_cfg) if active_cfg.is_file() else None
+
+            if new_reg is not None:
+                if (
+                    new_reg.primary is not None
+                    and self.config.trade_mode != TradeMode.SIMULATION.value
+                ):
+                    raise ExecutionDisabledError("PORTFOLIO_REQUIRES_SIMULATION")
+                validate_manifest_registry(
+                    new_reg,
+                    require_primary_layer3_eligible=(
+                        new_reg.primary is not None
+                        and self.config.trade_mode == TradeMode.SIMULATION.value
+                    ),
+                )
+
+            cur_reg = self.manifest_registry
+            if cur_reg is None and self.loaded_primary is not None:
+                cur_reg = ManifestRegistry(primary=self.loaded_primary)
+            if _registry_identity_key(cur_reg) == _registry_identity_key(new_reg):
+                return self.manifest_registry
+
+            open_pos, open_orders = self._open_exposure_and_orders_locked()
+            if open_pos:
+                raise StrategyContractError(
+                    "HOT_SWAP_REQUIRES_FLAT_POSITIONS",
+                    f"Open positions {sorted(open_pos)} must be flattened before manifest hot-swap",
+                )
+            if open_orders:
+                raise StrategyContractError(
+                    "HOT_SWAP_REQUIRES_FLAT_POSITIONS",
+                    f"Open orders {open_orders} must be closed before manifest hot-swap",
+                )
+
+            prev_state = (
+                self.manifest_registry,
+                self.loaded_primary,
+                self.portfolio_enabled,
+                self.policy,
+                self._engine,
+                self.rebalancer,
+                self._portfolio_cursor_ms,
+            )
+            prev_cursor_ms = self.portfolio_cursor_ms
+            prev_child_seq = max(
+                self.rebalancer.child_seq if self.rebalancer is not None else 0,
+                max((o.child_seq for o in self._engine.orders.values()), default=0),
+            )
+            prev_marks = dict(self._engine.last_marks)
+            try:
+                self.manifest_registry = new_reg
+                new_primary = (
+                    new_reg.primary
+                    if (
+                        new_reg is not None
+                        and new_reg.primary is not None
+                        and self.config.trade_mode == TradeMode.SIMULATION.value
+                    )
+                    else None
+                )
+                self.loaded_primary = new_primary
+                self.portfolio_enabled = new_primary is not None
+                if new_primary is not None:
+                    self.policy = AutomationPolicy(
+                        strategy_allowlist=(new_primary.strategy_id,),
+                        max_isolated_leverage=max(
+                            Decimal("1"),
+                            new_primary.manifest.execution_profile.max_gross_leverage,
+                        ),
+                    )
+                    ledger = self.store.load_ledger()
+                    engine_cfg = build_portfolio_safety_config(
+                        new_primary.manifest,
+                        run_id=f"v4-{self.config.build_pin}",
+                        sink=ExecutionSinkKind.SYNTHETIC_LIVE,
+                        initial_cash=self.initial_cash,
+                        config_hash=self.config.build_pin,
+                        daily_loss_limit_fraction=self.policy.daily_loss_d1_fraction,
+                    )
+                    new_engine = ExecutionSafetyEngine(engine_cfg, ledger=ledger)
+                    new_rebalancer = PortfolioRebalancer(
+                        new_primary,
+                        engine=new_engine,
+                        filter_resolver=self.filter_resolver,
+                        initial_cash=self.initial_cash,
+                        impact_bps=self._rebalance_impact_bps,
+                        sink=ExecutionSinkKind.SYNTHETIC_LIVE,
+                    )
+                    new_rebalancer.child_seq = prev_child_seq
+                    if prev_cursor_ms is not None:
+                        new_rebalancer.last_decision_ms = prev_cursor_ms
+                    self._portfolio_cursor_ms = prev_cursor_ms
+                    new_engine.last_marks.update(prev_marks)
+                    new_rebalancer.latest_marks.update(prev_marks)
+                    self._engine = new_engine
+                    self.rebalancer = new_rebalancer
+                    self._bootstrap_or_recover(
+                        persist=True,
+                        allow_recovery=False,
+                        record_portfolio_restart=False,
+                    )
+                else:
+                    self.rebalancer = None
+                    self._portfolio_cursor_ms = prev_cursor_ms
+                    self._persist_snapshot()
+            except Exception:
+                (
+                    self.manifest_registry,
+                    self.loaded_primary,
+                    self.portfolio_enabled,
+                    self.policy,
+                    self._engine,
+                    self.rebalancer,
+                    self._portfolio_cursor_ms,
+                ) = prev_state
+                raise
+            return self.manifest_registry
+
     def initialize_pilot_cursor(self, previous_slot_ms: int) -> None:
         """Persist the first slot to attempt before either shadow lane can write."""
         with self._lock:
@@ -848,8 +1142,13 @@ class ExecutionWorker:
         """Drive the manifest-loaded ABI-V4 PortfolioRebalancer from completed frames."""
         with self._lock:
             self._assert_not_quarantined()
-            if self.rebalancer is None or self.config.trade_mode != TradeMode.SIMULATION.value:
+            if (
+                self.rebalancer is None
+                or self.loaded_primary is None
+                or self.config.trade_mode != TradeMode.SIMULATION.value
+            ):
                 raise ExecutionDisabledError("PORTFOLIO_REQUIRES_SIMULATION")
+            validate_loaded_portfolio_plugin(self.loaded_primary, require_layer3_eligible=True)
             if self._kill_switch_armed or self._engine.account_state not in (
                 AccountState.ACTIVE,
                 AccountState.READY,
@@ -862,6 +1161,7 @@ class ExecutionWorker:
                     atr_24h=atr_24h,
                     funding=funding,
                 )
+                self._portfolio_cursor_ms = frame.bar_cutoff_ms
                 self._persist_snapshot()
             except Exception:
                 self._persistence_uncertain = True
@@ -883,7 +1183,12 @@ class ExecutionWorker:
         """Register a pending user action and dispatch S1-08 OPPORTUNITY push."""
         with self._lock:
             self._assert_not_quarantined()
-            if (detail or {}).get("strategy_id") == CHALLENGER or episode_id.startswith(CHALLENGER + ":"):
+            detail_sid = (detail or {}).get("strategy_id")
+            if _is_hold_strategy(detail_sid) or any(
+                episode_id.startswith(f"{hid}:") for hid in HOLD_STRATEGY_IDS
+            ):
+                raise ManifestLoadError("STRATEGY_ON_HOLD", str(detail_sid or episode_id))
+            if detail_sid == CHALLENGER or episode_id.startswith(CHALLENGER + ":"):
                 raise ShadowIsolationError("SHADOW_ONLY_BLOCKED_FROM_LAYER3", CHALLENGER)
             now_ms = self.now()
             self._staged_pending_actions.append(
@@ -943,8 +1248,16 @@ class ExecutionWorker:
             ks_codes = self._engine.evaluate_kill_switches(marks=parsed_marks, now_ns=t_ns)
             triggered = bool(ks_codes) or self._engine.daily_loss_triggered
             flattened = 0
+            flatten_detail: dict[str, Any] | None = None
             if assessment.tier == DailyLossTier.D2:
-                flattened = self._flatten_all_positions_locked(now_ms=t_ms, reason="DAILY_LOSS_D2")
+                flatten_detail = self._flatten_all_positions_detail_locked(
+                    now_ms=t_ms, reason="DAILY_LOSS_D2"
+                )
+                flattened = (
+                    int(flatten_detail["flattened_positions"])
+                    if flatten_detail is not None
+                    else 0
+                )
             self._persist_snapshot()
             if triggered or assessment.tier != DailyLossTier.D0:
                 self._emit_push(
@@ -952,13 +1265,17 @@ class ExecutionWorker:
                     code="DAILY_LOSS_LIMIT",
                     dedupe_key=f"daily_loss_{assessment.tier.value}_{self._engine.last_utc_day or 0}",
                 )
-            return {
+            out = {
                 "tier": assessment.tier.value,
                 "triggered": triggered,
                 "flattened_positions": flattened,
                 "account_state": self._engine.account_state.value,
                 "daily_loss_used_pct": amount(assessment.utilization_pct),
             }
+            if flatten_detail is not None:
+                out["all_flattened"] = flatten_detail["all_flattened"]
+                out["outstanding_positions"] = flatten_detail["outstanding_positions"]
+            return out
 
     def recover_on_restart(self) -> RecoveryResult:
         """Reload persisted ledger from SQLite and execute full 7-step EXEC-08 recovery."""
@@ -1051,9 +1368,19 @@ class ExecutionWorker:
                 "TRIGGER_RECONCILE": self._cmd_reconcile,
             }
             handler = handlers.get(command_type)
-            if payload.get("strategy_id") == CHALLENGER or str(
-                payload.get("episode_id")
-            ).startswith(CHALLENGER + ":"):
+            payload_sid = payload.get("strategy_id")
+            payload_ep = str(payload.get("episode_id") or "")
+            if _is_hold_strategy(payload_sid) or any(
+                payload_ep.startswith((f"{hid}:", f"SIMULATION:{hid}:"))
+                for hid in HOLD_STRATEGY_IDS
+            ):
+                result = {
+                    "accepted": False,
+                    "status": "REJECTED",
+                    "reason": "STRATEGY_ON_HOLD",
+                    "rejection_reasons": ["STRATEGY_ON_HOLD"],
+                }
+            elif payload_sid == CHALLENGER or payload_ep.startswith(CHALLENGER + ":"):
                 result = {
                     "accepted": False,
                     "status": "REJECTED",
@@ -1148,7 +1475,7 @@ class ExecutionWorker:
             )
             for cmd in page:
                 if cmd["idempotency_key"] in executed:
-                    if self.pilot_enabled:
+                    if self.pilot_enabled or self.portfolio_enabled:
                         durable = self.store.get_command_execution(cmd["idempotency_key"])
                         terminal_store.update_command_status(
                             cmd["idempotency_key"], status=durable["status"], result=durable["result"],
@@ -1160,7 +1487,7 @@ class ExecutionWorker:
                     command_type=cmd["command_type"],
                     payload=cmd["payload"],
                 )
-                if self.pilot_enabled:
+                if self.pilot_enabled or self.portfolio_enabled:
                     durable = self.store.get_command_execution(cmd["idempotency_key"])
                     if durable is not None:
                         terminal_store.update_command_status(
@@ -1676,7 +2003,174 @@ class ExecutionWorker:
             "snooze_until_ms": int(snooze_until),
         }
 
-    def _flatten_all_positions_locked(self, *, now_ms: int, reason: str) -> int | None:
+    def _collect_post_flatten_verification_locked(
+        self,
+        *,
+        candidate_flattened: Sequence[str],
+        partial_exits: Mapping[str, Any] | None = None,
+        blocked_symbols: Mapping[str, str] | None = None,
+        fault_codes: Sequence[str] = (),
+        faults: Sequence[Mapping[str, Any]] = (),
+        symbol_statuses: Mapping[str, Any] | None = None,
+        pending_cancel_stop_ids: Mapping[str, Sequence[str]] | None = None,
+        raw_all_flattened: bool | None = None,
+    ) -> dict[str, Any]:
+        """Verify final positions are ZERO and zero open/pending exits exist before reporting flat."""
+        outstanding_positions: dict[str, str] = {
+            sym: amount(qty)
+            for sym, qty in sorted(self._engine.positions.items())
+            if qty != ZERO
+        }
+        remaining_qty: dict[str, str] = {
+            sym: amount(abs(qty))
+            for sym, qty in sorted(self._engine.positions.items())
+            if qty != ZERO
+        }
+        pending_exit_orders: list[str] = []
+        pending_exit_symbols: set[str] = set()
+        for o in sorted(self._engine.orders.values(), key=lambda x: x.client_order_id):
+            if (
+                o.intent_kind
+                in (IntentKind.EXIT, IntentKind.FLATTEN, IntentKind.EMERGENCY_REDUCE)
+                and o.state not in TERMINAL_ORDER_STATES
+            ):
+                pending_exit_orders.append(o.client_order_id)
+                pending_exit_symbols.add(o.symbol)
+
+        blocked_map: dict[str, str] = {
+            str(sym): str(code) for sym, code in sorted((blocked_symbols or {}).items())
+        }
+        partial_map: dict[str, str] = {}
+        for sym, val in sorted((partial_exits or {}).items()):
+            if isinstance(val, Mapping):
+                rem = val.get("remaining_qty", remaining_qty.get(str(sym), "0"))
+                partial_map[str(sym)] = str(rem)
+            elif isinstance(val, Decimal):
+                partial_map[str(sym)] = amount(abs(val)) or "0"
+            else:
+                partial_map[str(sym)] = str(val)
+
+        # Any symbol with an outstanding position or open exit order that wasn't already flagged
+        # as blocked is an incomplete/partial exit.
+        for sym in sorted(set(outstanding_positions) | pending_exit_symbols):
+            if sym not in blocked_map and sym not in partial_map:
+                partial_map[sym] = remaining_qty.get(sym, "0")
+
+        # Only report a symbol as flattened when its final position is genuinely ZERO
+        # AND it has zero open/pending exit orders and is not blocked/partial.
+        verified_flattened = sorted(
+            {
+                str(sym)
+                for sym in candidate_flattened
+                if self._engine.positions.get(str(sym), ZERO) == ZERO
+                and str(sym) not in pending_exit_symbols
+                and str(sym) not in blocked_map
+                and str(sym) not in partial_map
+            }
+        )
+
+        codes: list[str] = []
+        for c in fault_codes:
+            sc = str(c)
+            if sc and sc not in codes:
+                codes.append(sc)
+        for code in blocked_map.values():
+            if code not in codes:
+                codes.append(code)
+        if partial_map or pending_exit_orders:
+            if "PARTIAL_EXIT" not in codes:
+                codes.append("PARTIAL_EXIT")
+            if "FLATTEN_INCOMPLETE" not in codes:
+                codes.append("FLATTEN_INCOMPLETE")
+
+        all_flattened = (
+            not outstanding_positions
+            and not pending_exit_orders
+            and not blocked_map
+            and not partial_map
+            and (raw_all_flattened is not False)
+        )
+        if not all_flattened and "FLATTEN_INCOMPLETE" not in codes:
+            codes.append("FLATTEN_INCOMPLETE")
+
+        if all_flattened:
+            status = "FLATTENED"
+            reason = None
+        elif any(c == "FILTER_UNAVAILABLE_EXIT_BLOCKED" for c in codes) and not partial_map:
+            status = "FILTER_UNAVAILABLE_EXIT_BLOCKED"
+            reason = "FILTER_UNAVAILABLE_EXIT_BLOCKED"
+        elif partial_map and not blocked_map:
+            status = "FLATTEN_INCOMPLETE"
+            reason = "PARTIAL_EXIT"
+        else:
+            status = "FLATTEN_INCOMPLETE"
+            reason = codes[0] if codes else "FLATTEN_INCOMPLETE"
+
+        serialized_statuses: dict[str, Any] = {}
+        for sym, st in sorted((symbol_statuses or {}).items()):
+            serialized_statuses[str(sym)] = st.to_dict() if hasattr(st, "to_dict") else dict(st)
+        for sym in verified_flattened:
+            serialized_statuses.setdefault(
+                sym,
+                {
+                    "symbol": sym,
+                    "status": "FLATTENED",
+                    "remaining_qty": "0",
+                    "open_exit_order_ids": [],
+                },
+            )
+        for sym, code in blocked_map.items():
+            serialized_statuses.setdefault(
+                sym,
+                {
+                    "symbol": sym,
+                    "status": code,
+                    "remaining_qty": remaining_qty.get(sym, "0"),
+                    "open_exit_order_ids": [],
+                },
+            )
+        for sym, rem in partial_map.items():
+            serialized_statuses.setdefault(
+                sym,
+                {
+                    "symbol": sym,
+                    "status": "PARTIAL_EXIT",
+                    "remaining_qty": rem,
+                    "open_exit_order_ids": [
+                        o.client_order_id
+                        for o in self._engine.orders.values()
+                        if o.symbol == sym
+                        and o.intent_kind
+                        in (IntentKind.EXIT, IntentKind.FLATTEN, IntentKind.EMERGENCY_REDUCE)
+                        and o.state not in TERMINAL_ORDER_STATES
+                    ],
+                },
+            )
+
+        return {
+            "accepted": all_flattened,
+            "status": status,
+            "all_flattened": all_flattened,
+            "flattened_positions": len(verified_flattened),
+            "flattened_symbols": verified_flattened,
+            "outstanding_positions": outstanding_positions,
+            "remaining_qty": remaining_qty,
+            "partial_exits": partial_map,
+            "blocked_symbols": blocked_map,
+            "pending_exit_orders": pending_exit_orders,
+            "pending_cancel_stop_ids": {
+                str(s): list(cids) for s, cids in sorted((pending_cancel_stop_ids or {}).items())
+            },
+            "symbol_statuses": serialized_statuses,
+            "faults": [dict(f) for f in faults],
+            "fault_codes": codes,
+            **({"reason": reason} if reason is not None else {}),
+            "account_state": self._engine.account_state.value,
+        }
+
+    def _flatten_all_positions_detail_locked(
+        self, *, now_ms: int, reason: str
+    ) -> dict[str, Any] | None:
         del reason
         now_ns = now_ms * NS_PER_MS
         # If halted ONLY by manual owner Kill Switch (zero integrity/durability faults),
@@ -1698,21 +2192,48 @@ class ExecutionWorker:
                     checkpoint_ns=now_ns, observed_snapshot=observed
                 )
             else:
-                return None if self.pilot is not None else 0
+                if self.pilot is not None or self.rebalancer is not None:
+                    return None
+                return self._collect_post_flatten_verification_locked(candidate_flattened=())
 
         try:
             if self.pilot is None and self.rebalancer is None:
-                return self._flatten_fixture_positions_locked(now_ms)
+                cand, blocked = self._flatten_fixture_positions_locked(now_ms)
+                return self._collect_post_flatten_verification_locked(
+                    candidate_flattened=cand,
+                    blocked_symbols=blocked,
+                )
             if not self._engine.connection_known or self._engine.sticky_halt_reasons or (
-                self._engine.account_state not in (
-                    AccountState.READY, AccountState.ACTIVE, AccountState.DEGRADED,
+                self._engine.account_state
+                not in (
+                    AccountState.READY,
+                    AccountState.ACTIVE,
+                    AccountState.DEGRADED,
                     AccountState.REDUCE_ONLY,
                 )
             ):
                 return None
             if self.rebalancer is not None:
-                return len(self.rebalancer.flatten_all(now_ms=now_ms))
-            return len(self.pilot.flatten(now_ms))
+                raw_res = self.rebalancer.flatten_all(now_ms=now_ms)
+                if isinstance(raw_res, FlattenResult):
+                    return self._collect_post_flatten_verification_locked(
+                        candidate_flattened=raw_res.flattened_symbols,
+                        partial_exits=raw_res.partial_exits,
+                        blocked_symbols=raw_res.blocked_symbols,
+                        fault_codes=raw_res.fault_codes,
+                        faults=raw_res.faults,
+                        symbol_statuses=raw_res.symbol_statuses,
+                        pending_cancel_stop_ids=raw_res.pending_cancel_stop_ids,
+                        raw_all_flattened=raw_res.all_flattened,
+                    )
+                cand_syms = tuple(str(s) for s in raw_res)
+                return self._collect_post_flatten_verification_locked(
+                    candidate_flattened=cand_syms,
+                )
+            pilot_syms = self.pilot.flatten(now_ms)
+            return self._collect_post_flatten_verification_locked(
+                candidate_flattened=tuple(str(s) for s in pilot_syms),
+            )
         finally:
             if restore_manual_halt:
                 self._engine.sticky_halt_reasons.add("MANUAL_KILL_SWITCH")
@@ -1721,7 +2242,13 @@ class ExecutionWorker:
                         AccountState.HALTED, reason="RESTORE_MANUAL_KILL_SWITCH_AFTER_FLATTEN"
                     )
 
-    def _flatten_fixture_positions_locked(self, now_ms: int) -> int:
+    def _flatten_all_positions_locked(self, *, now_ms: int, reason: str) -> int | None:
+        detail = self._flatten_all_positions_detail_locked(now_ms=now_ms, reason=reason)
+        if detail is None:
+            return None
+        return int(detail["flattened_positions"])
+
+    def _flatten_fixture_positions_locked(self, now_ms: int) -> tuple[list[str], dict[str, str]]:
         now_ns = now_ms * NS_PER_MS
         # First cancel any working ENTRY orders.
         for o in list(self._engine.orders.values()):
@@ -1737,7 +2264,8 @@ class ExecutionWorker:
                     )
 
         marks = self._current_marks()
-        flattened = 0
+        flattened_syms: list[str] = []
+        blocked_syms: dict[str, str] = {}
         for sym, qty in sorted(self._engine.positions.items()):
             if qty == ZERO:
                 continue
@@ -1747,10 +2275,11 @@ class ExecutionWorker:
             px = marks.get(sym, Decimal("100"))
             filter_spec = self.filters.get(sym)
             if filter_spec is None:
+                blocked_syms[sym] = "FILTER_UNAVAILABLE_EXIT_BLOCKED"
                 continue
             flatten_sig = SignalIntent(
                 strategy_hash="flatten_reduce_only",
-                signal_id=f"flatten_{sym}_{now_ms}_{flattened}",
+                signal_id=f"flatten_{sym}_{now_ms}_{len(flattened_syms)}",
                 symbol=sym,
                 side=exit_side_int,
                 origin_ms=now_ms,
@@ -1773,6 +2302,7 @@ class ExecutionWorker:
                 marks=marks,
             )
             if not adm.admitted or adm.client_order_id is None or adm.order_request is None:
+                blocked_syms[sym] = "FLATTEN_ORDER_NOT_ADMITTED"
                 continue
             cid = adm.client_order_id
             self._order_meta[cid] = {"intent_kind": IntentKind.FLATTEN.value}
@@ -1817,40 +2347,42 @@ class ExecutionWorker:
                     receive_ns=now_ns,
                     processing_ns=now_ns,
                 )
-                # Cancel now-obsolete protective stops on flat symbol.
-                for sl_cid in list(self._engine.active_protection_by_symbol.get(sym, [])):
-                    sl_ord = self._engine.orders.get(sl_cid)
-                    if sl_ord and sl_ord.state in (OrderState.ACKNOWLEDGED, OrderState.PARTIAL):
-                        self._engine.request_cancel(sl_cid, cancel_request_ns=now_ns)
-                        c_sl = self.fixture.cancel(sym, sl_cid, is_algo=True)
-                        if c_sl.status is TradeOrderState.CANCELED:
-                            self._engine.on_cancel_ack(
-                                sl_cid, cancel_ack_ns=now_ns, exchange_event_ns=now_ns
-                            )
-                flattened += 1
+                # Cancel protective stops ONLY if symbol is actually flat!
+                if self._engine.positions.get(sym, ZERO) == ZERO:
+                    for sl_cid in list(self._engine.active_protection_by_symbol.get(sym, [])):
+                        sl_ord = self._engine.orders.get(sl_cid)
+                        if sl_ord and sl_ord.state in (OrderState.ACKNOWLEDGED, OrderState.PARTIAL):
+                            self._engine.request_cancel(sl_cid, cancel_request_ns=now_ns)
+                            c_sl = self.fixture.cancel(sym, sl_cid, is_algo=True)
+                            if c_sl.status is TradeOrderState.CANCELED:
+                                self._engine.on_cancel_ack(
+                                    sl_cid, cancel_ack_ns=now_ns, exchange_event_ns=now_ns
+                                )
+                    flattened_syms.append(sym)
                 self._emit_push(
                     severity=Severity.INFO,
                     code="FILL",
                     dedupe_key=f"flatten_{last_fill.fill_id}",
                     symbol=sym,
                 )
-        return flattened
+        return flattened_syms, blocked_syms
 
     def _cmd_flatten(
         self, *, command_id: str, payload: dict[str, Any], now_ms: int
     ) -> dict[str, Any]:
         del command_id
-        count = self._flatten_all_positions_locked(
+        detail = self._flatten_all_positions_detail_locked(
             now_ms=now_ms, reason=str(payload.get("reason") or "OWNER_FLATTEN")
         )
-        if count is None:
-            return {"accepted": False, "status": "REJECTED", "reason": "PILOT_ACCOUNT_BLOCKED"}
-        return {
-            "accepted": True,
-            "status": "FLATTENED",
-            "flattened_positions": count,
-            "account_state": self._engine.account_state.value,
-        }
+        if detail is None:
+            return {
+                "accepted": False,
+                "status": "REJECTED",
+                "reason": "PILOT_ACCOUNT_BLOCKED",
+                "all_flattened": False,
+                "account_state": self._engine.account_state.value,
+            }
+        return detail
 
     def _cmd_arm_kill_switch(
         self, *, command_id: str, payload: dict[str, Any], now_ms: int

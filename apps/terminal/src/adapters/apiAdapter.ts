@@ -40,15 +40,31 @@ function metricDecimal(value: unknown): string {
   return '—';
 }
 function signalParityDecimal(value: unknown): string {
+  if (value === null || value === undefined) return '—';
   const direct = decimal(value);
   if (direct !== '—') return direct;
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const sp = obj(value);
-    const pct = decimal(sp.parity_pct);
+    if (sp.parity_status === 'NO_OVERLAP') return '—';
+    if (typeof sp.overlap_decisions === 'number' && sp.overlap_decisions === 0) return '—';
+    const pct = decimal(sp.signal_parity_pct ?? sp.parity_pct);
     if (pct !== '—') return pct;
     return ratioToPct(sp.parity_ratio);
   }
   return '—';
+}
+function nonNegInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+function optStr(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+function normalizeComparisonSource(comparisonSource: unknown, liveSource: unknown): string | undefined {
+  const comp = optStr(comparisonSource);
+  if (comp) return comp;
+  const live = optStr(liveSource);
+  if (live === 'EXECUTION_WORKER') return 'LIVE_EXECUTION';
+  return live;
 }
 export function adaptBars(snapshot?: Snapshot): PriceBar[] {
   const data = usable(snapshot);
@@ -191,7 +207,9 @@ export function adaptApi(input: Snapshots) {
     ?? null;
   const rawManifest = execution.portfolio_manifest ?? execution.candidate_manifest ?? ops.portfolio_manifest ?? risk.portfolio_manifest ?? fallbackV4Manifest;
   const pm = rawManifest && typeof rawManifest === 'object' && !Array.isArray(rawManifest) ? obj(rawManifest) : null;
-  const rawWeights = pm ? obj(pm.sleeve_weights ?? pm.target_weights ?? pm.realized_weights) : {};
+  const rawSymbolWeights = pm ? obj(pm.symbol_weights ?? pm.target_weights ?? pm.realized_weights) : {};
+  const hasTrueSleeveWeights = Boolean(pm && pm.sleeve_weights && typeof pm.sleeve_weights === 'object' && !Array.isArray(pm.sleeve_weights));
+  const rawSleeveWeights = hasTrueSleeveWeights ? obj(pm!.sleeve_weights) : null;
   const pmExecProf = pm ? obj(pm.execution_profile) : {};
   const pmFilterMeta = pm ? obj(pm.filter_meta) : {};
   const pmCatStop = pm ? obj(pm.catastrophe_stop) : {};
@@ -199,11 +217,14 @@ export function adaptApi(input: Snapshots) {
   const portfolio_v2 = pm ? {
     strategy_id: typeof pm.strategy_id === 'string' && pm.strategy_id.trim() ? pm.strategy_id.trim() : undefined,
     strategy_version: typeof pm.strategy_version === 'string' && pm.strategy_version.trim() ? pm.strategy_version.trim() : undefined,
-    sleeve_weights: {
-      BTCUSDT: decimal(rawWeights.BTCUSDT ?? rawWeights.BTC),
-      ETHUSDT: decimal(rawWeights.ETHUSDT ?? rawWeights.ETH),
-      SOLUSDT: decimal(rawWeights.SOLUSDT ?? rawWeights.SOL),
+    symbol_weights: {
+      BTCUSDT: decimal(rawSymbolWeights.BTCUSDT ?? rawSymbolWeights.BTC),
+      ETHUSDT: decimal(rawSymbolWeights.ETHUSDT ?? rawSymbolWeights.ETH),
+      SOLUSDT: decimal(rawSymbolWeights.SOLUSDT ?? rawSymbolWeights.SOL),
     },
+    sleeve_weights: rawSleeveWeights
+      ? Object.fromEntries(Object.entries(rawSleeveWeights).map(([k, v]) => [k, decimal(v)]))
+      : null,
     gross_leverage: decimal(pm.gross_leverage ?? a.effective_leverage),
     max_gross_leverage: maxGrossRaw === '—' ? '1.85' : maxGrossRaw,
     catastrophe_stop_status: typeof pm.catastrophe_stop_status === 'string'
@@ -211,7 +232,7 @@ export function adaptApi(input: Snapshots) {
       : typeof pm.algo_sl_status === 'string'
         ? pm.algo_sl_status
         : Object.keys(pmCatStop).length > 0
-          ? 'ARMED'
+          ? 'CONFIGURED_FLAT'
           : undefined,
   } : null;
 
@@ -223,40 +244,100 @@ export function adaptApi(input: Snapshots) {
   const fourWay = rawFourWay && typeof rawFourWay === 'object' && !Array.isArray(rawFourWay) ? obj(rawFourWay) : null;
   let live_vs_shadow: {
     as_of_date: string | undefined;
+    live_source: string | undefined;
+    comparison_source: string | undefined;
+    live_tier_usdt: string | undefined;
+    reference_tier_usdt: string | undefined;
     live_equity_usdt: string;
     shadow_equity_usdt: string;
     signal_parity: string;
+    signal_parity_pct: string | null;
+    parity_status: string | undefined;
+    overlap_decisions: number | undefined;
+    total_decisions: number | undefined;
     min_notional_lot_gap: string;
     slippage_and_fee_diff: string;
     funding_and_restart_diff: string;
+    funding_bps: string;
+    restart_bps: string;
+    unattributed_bps: string;
+    unattributed_usdt: string;
     status: string | undefined;
   } | null = null;
   if (lvsDirect && lvsDirect.status !== 'UNAVAILABLE') {
+    const overlap = nonNegInt(lvsDirect.overlap_decisions);
+    const total = nonNegInt(lvsDirect.total_decisions);
+    const parityRaw = lvsDirect.parity_status === 'NO_OVERLAP' || overlap === 0
+      ? '—'
+      : signalParityDecimal(lvsDirect.signal_parity_pct ?? lvsDirect.signal_parity);
+    const parityStatus = optStr(lvsDirect.parity_status) ?? (overlap === 0 ? 'NO_OVERLAP' : undefined);
+    const liveSource = optStr(lvsDirect.live_source ?? fourWay?.live_source);
+    const comparisonSource = normalizeComparisonSource(
+      lvsDirect.comparison_source ?? fourWay?.comparison_source,
+      liveSource,
+    );
     live_vs_shadow = {
-      as_of_date: typeof lvsDirect.as_of_date === 'string' && lvsDirect.as_of_date.trim() ? lvsDirect.as_of_date.trim() : undefined,
+      as_of_date: optStr(lvsDirect.as_of_date),
+      live_source: liveSource,
+      comparison_source: comparisonSource,
+      live_tier_usdt: optStr(lvsDirect.live_tier_usdt ?? fourWay?.live_tier_usdt),
+      reference_tier_usdt: optStr(lvsDirect.reference_tier_usdt ?? fourWay?.primary_reference_tier_usdt),
       live_equity_usdt: decimal(lvsDirect.live_equity_usdt),
       shadow_equity_usdt: decimal(lvsDirect.shadow_equity_usdt),
-      signal_parity: signalParityDecimal(lvsDirect.signal_parity),
+      signal_parity: parityRaw,
+      signal_parity_pct: parityRaw === '—' ? null : parityRaw,
+      parity_status: parityStatus,
+      overlap_decisions: overlap,
+      total_decisions: total,
       min_notional_lot_gap: metricDecimal(lvsDirect.min_notional_lot_gap),
       slippage_and_fee_diff: metricDecimal(lvsDirect.slippage_and_fee_diff),
       funding_and_restart_diff: metricDecimal(lvsDirect.funding_and_restart_diff),
-      status: typeof lvsDirect.status === 'string' ? lvsDirect.status : typeof lvsDirect.freshness_status === 'string' ? lvsDirect.freshness_status : undefined,
+      funding_bps: decimal(lvsDirect.funding_bps),
+      restart_bps: decimal(lvsDirect.restart_bps),
+      unattributed_bps: decimal(lvsDirect.unattributed_bps),
+      unattributed_usdt: decimal(lvsDirect.unattributed_usdt),
+      status: optStr(lvsDirect.status) ?? optStr(lvsDirect.freshness_status),
     };
   } else if (fourWay && (fourWay.status === 'AVAILABLE' || list(fourWay.days).length > 0)) {
     const days = list(fourWay.days);
     const latestDay = days[0];
+    const sp = obj(latestDay?.signal_parity);
     const tiers = obj(fourWay.shadow_tiers_summary);
-    const liveTier = typeof fourWay.live_tier_usdt === 'string' && fourWay.live_tier_usdt.trim() ? fourWay.live_tier_usdt : '500';
-    const refTier = typeof fourWay.primary_reference_tier_usdt === 'string' && fourWay.primary_reference_tier_usdt.trim() ? fourWay.primary_reference_tier_usdt : '5000';
+    const liveTier = optStr(latestDay?.live_tier_usdt ?? fourWay.live_tier_usdt);
+    const refTier = optStr(latestDay?.reference_tier_usdt ?? fourWay.primary_reference_tier_usdt);
+    const overlap = nonNegInt(sp.overlap_decisions);
+    const total = nonNegInt(sp.total_decisions);
+    const parityRaw = sp.parity_status === 'NO_OVERLAP' || overlap === 0
+      ? '—'
+      : signalParityDecimal(latestDay?.signal_parity);
+    const parityStatus = optStr(sp.parity_status) ?? (overlap === 0 ? 'NO_OVERLAP' : undefined);
+    const liveSource = optStr(fourWay.live_source);
+    const comparisonSource = normalizeComparisonSource(
+      latestDay?.comparison_source ?? fourWay.comparison_source,
+      liveSource,
+    );
+    const fr = obj(latestDay?.funding_and_restart_diff);
     live_vs_shadow = {
-      as_of_date: typeof latestDay?.utc_date === 'string' && latestDay.utc_date.trim() ? latestDay.utc_date.trim() : undefined,
-      live_equity_usdt: decimal(latestDay?.live_equity_usdt ?? obj(tiers[liveTier]).latest_equity_usdt),
-      shadow_equity_usdt: decimal(latestDay?.shadow_equity_usdt ?? obj(tiers[refTier]).latest_equity_usdt),
-      signal_parity: signalParityDecimal(latestDay?.signal_parity),
+      as_of_date: optStr(latestDay?.utc_date),
+      live_source: liveSource,
+      comparison_source: comparisonSource,
+      live_tier_usdt: liveTier,
+      reference_tier_usdt: refTier,
+      live_equity_usdt: decimal(latestDay?.live_equity_usdt ?? (liveTier ? obj(tiers[liveTier]).latest_equity_usdt : undefined)),
+      shadow_equity_usdt: decimal(latestDay?.shadow_equity_usdt ?? (refTier ? obj(tiers[refTier]).latest_equity_usdt : undefined)),
+      signal_parity: parityRaw,
+      signal_parity_pct: parityRaw === '—' ? null : parityRaw,
+      parity_status: parityStatus,
+      overlap_decisions: overlap,
+      total_decisions: total,
       min_notional_lot_gap: metricDecimal(latestDay?.min_notional_lot_gap),
       slippage_and_fee_diff: metricDecimal(latestDay?.slippage_and_fee_diff),
       funding_and_restart_diff: metricDecimal(latestDay?.funding_and_restart_diff),
-      status: typeof fourWay.status === 'string' ? fourWay.status : 'AVAILABLE',
+      funding_bps: decimal(latestDay?.funding_bps ?? fr.funding_diff_bps),
+      restart_bps: decimal(latestDay?.restart_bps ?? fr.restart_diff_bps),
+      unattributed_bps: decimal(latestDay?.unattributed_bps),
+      unattributed_usdt: decimal(latestDay?.unattributed_usdt),
+      status: optStr(fourWay.status) ?? 'AVAILABLE',
     };
   }
 

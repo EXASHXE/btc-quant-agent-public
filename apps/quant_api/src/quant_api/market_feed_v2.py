@@ -20,6 +20,7 @@ Strictly zero ``quant_research`` imports and zero binary ``float`` values inside
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import time
 from collections import deque
@@ -40,6 +41,8 @@ from quant_core.execution_kernel import (
     load_venue_rules_snapshot,
     save_venue_rules_snapshot,
 )
+from quant_core.plugins.sp2_portfolio_core import EPS as _FLOAT_EPS
+from quant_core.plugins.sp2_portfolio_core import compute_gk_from_ohlc
 from quant_core.portfolio_v2 import (
     DEFAULT_S2_MAX_STALENESS_MS,
     EXOGENOUS_S2_CONTEXT_KEY,
@@ -113,6 +116,10 @@ FEATURE_CACHE_USER_VERSION = 1
 # 20 fractional digits stays strictly within strategy_v2.DECIMAL_STR_RE (<= 24 decimals)
 # while exceeding IEEE-754 float64 precision (~1e-16).
 DERIVED_QUANT = Decimal("0.00000000000000000001")
+# Maximum ABI-V4 fractional precision accepted by strategy_v2.DECIMAL_STR_RE (<= 24 decimals).
+_ABI_MAX_FRAC_QUANT = Decimal("0.000000000000000000000001")
+# Documented venue rounding tolerance for taker volume identity validation.
+TAKER_VOLUME_REL_TOL = Decimal("1e-8")
 
 V2_PUBLIC_ROUTES = frozenset((TIME, INSTRUMENTS, KLINES, PREMIUM_KLINES, MARK, FUNDING))
 _REANCHOR_CLOCK_CODES = frozenset(
@@ -179,6 +186,74 @@ def _quant_derived(value: Decimal) -> Decimal:
     return ZERO if q == ZERO else q
 
 
+def _kahan_sum(values: Sequence[float]) -> float:
+    """IEEE-754 float64 Kahan compensated sum matching studio_ref_panel_v2 groupby().sum() bit-for-bit."""
+    total = 0.0
+    comp = 0.0
+    for val in values:
+        y = val - comp
+        t = total + y
+        comp = (t - total) - y
+        total = t
+    return total
+
+
+def _float_to_abi_decimal(value: float) -> Decimal:
+    """Convert finite IEEE-754 float64 to a lossless ABI-V4 fixed-point Decimal (<= 24 decimals).
+
+    Preserves exact ``float(Decimal(format_canonical_decimal(d))) == value`` bit-for-bit for all
+    values whose shortest decimal representation has <= 24 fractional digits, and rounds sub-1e-24
+    tails cleanly onto ``_ABI_MAX_FRAC_QUANT`` so ``strategy_v2.DECIMAL_STR_RE`` always holds.
+    """
+    if not math.isfinite(value):
+        raise ValueError(f"NON_FINITE_FLOAT:{value!r}")
+    if value == 0.0:
+        return ZERO
+    dec = Decimal(repr(value))
+    exp = dec.as_tuple().exponent
+    if isinstance(exp, int) and exp < -24:
+        dec = dec.quantize(_ABI_MAX_FRAC_QUANT, rounding=ROUND_HALF_EVEN)
+    if dec == ZERO:
+        return ZERO
+    rendered = format_canonical_decimal(dec)
+    assert rendered is not None
+    return Decimal(rendered)
+
+
+def validate_taker_volume_identity(
+    volume: Any,
+    taker_buy_volume: Any,
+    taker_sell_volume: Any = None,
+) -> Decimal:
+    """Validate taker volume identity within documented venue rounding tolerance.
+
+    Rejects impossible identities (``taker_buy_volume > volume + tol``,
+    ``taker_sell_volume > volume + tol``, or explicit ``abs((buy + sell) - volume) > tol``)
+    with ``ValueError("INVALID_TAKER_VOLUME_IDENTITY:...")``. Clamps derived
+    ``taker_sell_volume`` to ``Decimal("0")`` only when ``taker_buy_volume`` exceeds
+    ``volume`` within ``tol = Decimal("1e-8") * max(Decimal("1"), volume)``.
+    """
+    vol = _parse_binance_decimal(volume, "kline.volume", nonnegative=True)
+    tbv = _parse_binance_decimal(taker_buy_volume, "kline.taker_buy_volume", nonnegative=True)
+    tol = TAKER_VOLUME_REL_TOL * max(Decimal("1"), vol)
+    if tbv > vol + tol:
+        raise ValueError(
+            f"INVALID_TAKER_VOLUME_IDENTITY:taker_buy_volume={tbv}>volume={vol}+tol={tol}"
+        )
+    if taker_sell_volume is None:
+        return ZERO if tbv >= vol else (vol - tbv)
+    tsv = _parse_binance_decimal(taker_sell_volume, "kline.taker_sell_volume", nonnegative=True)
+    if tsv > vol + tol:
+        raise ValueError(
+            f"INVALID_TAKER_VOLUME_IDENTITY:taker_sell_volume={tsv}>volume={vol}+tol={tol}"
+        )
+    if abs((tbv + tsv) - vol) > tol:
+        raise ValueError(
+            f"INVALID_TAKER_VOLUME_IDENTITY:taker_buy_volume={tbv}+taker_sell_volume={tsv}!=volume={vol}"
+        )
+    return tsv
+
+
 def _parse_binance_decimal(
     value: Any,
     field_name: str,
@@ -213,10 +288,13 @@ def parse_binance_kline_row(
     *,
     width_ms: int,
     cutoff_ms: int,
+    taker_sell_volume: Any = None,
 ) -> dict[str, Any] | None:
     """Parse one Binance USD-M /fapi/v1/klines row into pure-Decimal fields.
 
     Strictly excludes forming/unclosed candles (``end_ms > cutoff_ms``) by returning ``None``.
+    Rejects impossible taker volume identities (``INVALID_TAKER_VOLUME_IDENTITY``) before
+    any cache write or downstream evaluation.
     """
     if not isinstance(row, (list, tuple)) or len(row) < 10:
         raise ValueError("INVALID_KLINE_ROW_SCHEMA")
@@ -242,7 +320,7 @@ def parse_binance_kline_row(
     vol = _parse_binance_decimal(row[5], "kline.volume", nonnegative=True)
     qvol = _parse_binance_decimal(row[7], "kline.quote_volume", nonnegative=True)
     tbv = _parse_binance_decimal(row[9], "kline.taker_buy_volume", nonnegative=True)
-    tsv = max(ZERO, vol - tbv)
+    tsv = validate_taker_volume_identity(vol, tbv, taker_sell_volume)
     return {
         "open_ms": opened,
         "end_ms": end_ms,
@@ -306,17 +384,13 @@ def compute_hourly_rv_semivariance(
     prev_5m_close: Decimal | None = None,
     require_complete: bool = True,
 ) -> tuple[Decimal, Decimal, Decimal]:
-    """Compute pure-Decimal causal 5m->1h (rv_5m, up_rv_5m, dn_rv_5m) matching studio_ref_panel_v2.
+    """Compute causal 5m->1h (rv_5m, up_rv_5m, dn_rv_5m) matching studio_ref_panel_v2 bit-for-bit.
 
-    For each completed 5m bar inside ``[hour_open_ms, hour_end_ms]``:
-      ``r_i = ln(close_i / close_{i-1})``
-      ``up_rv_5m = sum(r_i^2 for r_i > 0)``
-      ``dn_rv_5m = sum(r_i^2 for r_i < 0)``
-      ``rv_5m = up_rv_5m + dn_rv_5m``
-
-    When the immediately preceding 5m bar ``[hour_open_ms - 5m, hour_open_ms]`` is present
-    (either inside ``bars_5m`` or via ``prev_5m_close``), all 12 close-to-close returns in
-    the hour are included, matching ``studio_ref_panel_v2`` to ``< 1e-12``.
+    Uses IEEE-754 float64 ``math.log`` differences and Kahan compensated summation identically
+    to ``build_ref_panel_v2.py`` / ``sp2_portfolio_core.aggregate_5m_bars_for_hour``, then
+    serializes lossless fixed-point ABI-V4 ``Decimal`` values (zero binary floats exposed):
+      ``r_i = math.log(max(close_i, 1e-12)) - math.log(max(close_{i-1}, 1e-12))``
+      ``rv_5m = sum(r_i^2)``, ``up_rv_5m = sum(r_i^2 for r_i > 0)``, ``dn_rv_5m = sum(r_i^2 for r_i < 0)``
     """
     require_exact_int(hour_open_ms, "hour_open_ms", minimum=0)
     require_exact_int(hour_end_ms, "hour_end_ms", minimum=1)
@@ -324,6 +398,7 @@ def compute_hourly_rv_semivariance(
         raise ValueError("INVALID_HOUR_WINDOW")
 
     parsed_prev = parse_strict_decimal(prev_5m_close, "prev_5m_close", allow_none=True, positive=True)
+    explicit_prev = parsed_prev is not None
     in_hour: dict[int, tuple[int, Decimal]] = {}
     pre_open_ms = hour_open_ms - FIVE_MIN_MS
 
@@ -332,7 +407,7 @@ def compute_hourly_rv_semivariance(
         if e_ms - o_ms != FIVE_MIN_MS:
             raise ValueError("INVALID_5M_BAR_WIDTH")
         if o_ms == pre_open_ms and e_ms == hour_open_ms:
-            if parsed_prev is None:
+            if not explicit_prev:
                 parsed_prev = close
         elif hour_open_ms <= o_ms and e_ms <= hour_end_ms:
             in_hour[o_ms] = (e_ms, close)
@@ -347,31 +422,31 @@ def compute_hourly_rv_semivariance(
         if not ordered:
             raise FeedGap(f"EMPTY_5M_WINDOW:{hour_open_ms}:{hour_end_ms}")
 
-    up_rv = ZERO
-    dn_rv = ZERO
-    with localcontext() as ctx:
-        ctx.prec = 40
-        prev_end: int | None = hour_open_ms if parsed_prev is not None else None
-        prev_close: Decimal | None = parsed_prev
-        for o_ms, e_ms, close in ordered:
-            if prev_close is not None and prev_end == o_ms:
-                ret = (close / prev_close).ln()
-                sq = ret * ret
-                if ret > ZERO:
-                    up_rv += sq
-                elif ret < ZERO:
-                    dn_rv += sq
-            prev_end = e_ms
-            prev_close = close
+    rv_terms: list[float] = []
+    up_terms: list[float] = []
+    dn_terms: list[float] = []
+    prev_end: int | None = hour_open_ms if parsed_prev is not None else None
+    prev_close_f: float | None = float(parsed_prev) if parsed_prev is not None else None
+    for o_ms, e_ms, close in ordered:
+        close_f = float(close)
+        if prev_close_f is not None and prev_end == o_ms:
+            ret = math.log(max(close_f, _FLOAT_EPS)) - math.log(max(prev_close_f, _FLOAT_EPS))
+            sq = ret * ret
+            rv_terms.append(sq)
+            up_terms.append(sq if ret > 0.0 else 0.0)
+            dn_terms.append(sq if ret < 0.0 else 0.0)
+        else:
+            rv_terms.append(0.0)
+            up_terms.append(0.0)
+            dn_terms.append(0.0)
+        prev_end = e_ms
+        prev_close_f = close_f
 
-    up_q = _quant_derived(up_rv)
-    dn_q = _quant_derived(dn_rv)
-    rv_q = up_q + dn_q
-    return rv_q, up_q, dn_q
-
-
-_GK_EPS = Decimal("1e-12")
-_GK_HL_COEFF = Decimal("0.5")
+    return (
+        _float_to_abi_decimal(_kahan_sum(rv_terms)),
+        _float_to_abi_decimal(_kahan_sum(up_terms)),
+        _float_to_abi_decimal(_kahan_sum(dn_terms)),
+    )
 
 
 def _extract_bar_ohlc_fields(
@@ -406,12 +481,13 @@ def compute_hourly_gk_variance(
     hour_end_ms: int,
     require_complete: bool = True,
 ) -> Decimal:
-    """Compute pure-Decimal causal 5m->1h Garman-Klass variance (gk_5m) matching studio_ref_panel_v2.
+    """Compute causal 5m->1h Garman-Klass variance (gk_5m) matching studio_ref_panel_v2 bit-for-bit.
 
-    For each completed 5m perp bar inside ``[hour_open_ms, hour_end_ms]``:
-      ``hl_i = ln(max(high_i, 1e-12) / max(low_i, 1e-12))``
-      ``co_i = ln(max(close_i, 1e-12) / max(open_i, 1e-12))``
-      ``gk_i = max(0.5 * hl_i^2 - (2 * ln(2) - 1) * co_i^2, 0)``
+    Uses IEEE-754 float64 ``compute_gk_from_ohlc`` and Kahan compensated summation identically
+    to ``build_ref_panel_v2.py``, then serializes a lossless fixed-point ABI-V4 ``Decimal``:
+      ``hl_i = math.log(max(high_i, 1e-12) / max(low_i, 1e-12))``
+      ``co_i = math.log(max(close_i, 1e-12) / max(open_i, 1e-12))``
+      ``gk_i = max(0.5 * hl_i^2 - (2 * math.log(2) - 1) * co_i^2, 0.0)``
       ``gk_5m = sum(gk_i for i in 1..12)``
 
     Deduplicates 5m bars by ``open_ms`` (keeping latest, matching ``build_ref_panel_v2.py``)
@@ -440,22 +516,11 @@ def compute_hourly_gk_variance(
         if not ordered:
             raise FeedGap(f"EMPTY_5M_WINDOW:{hour_open_ms}:{hour_end_ms}")
 
-    gk_sum = ZERO
-    with localcontext() as ctx:
-        ctx.prec = 40
-        gk_co_coeff = Decimal("2") * Decimal("2").ln() - Decimal("1")
-        for o, h, low_p, c in ordered:
-            h_eff = max(_GK_EPS, h)
-            l_eff = max(_GK_EPS, low_p)
-            c_eff = max(_GK_EPS, c)
-            o_eff = max(_GK_EPS, o)
-            hl = (h_eff / l_eff).ln()
-            co = (c_eff / o_eff).ln()
-            term = _GK_HL_COEFF * hl * hl - gk_co_coeff * co * co
-            if term > ZERO:
-                gk_sum += term
-
-    return _quant_derived(gk_sum)
+    gk_terms = [
+        compute_gk_from_ohlc(float(o), float(h), float(low_p), float(c))
+        for o, h, low_p, c in ordered
+    ]
+    return _float_to_abi_decimal(_kahan_sum(gk_terms))
 
 
 def compute_hourly_prem_mean(
@@ -585,6 +650,9 @@ class HourlyFeatureCacheV2:
                 raise TypeError(f"Expected HourlyFeatureBarV2, got {type(bar).__name__}")
             if bar.end_ms - bar.open_ms != ONE_HOUR_MS or bar.open_ms % ONE_HOUR_MS != 0:
                 raise ValueError("INVALID_HOURLY_FEATURE_BAR_ALIGNMENT")
+            validate_taker_volume_identity(
+                bar.volume, bar.taker_buy_volume, bar.taker_sell_volume
+            )
             source_dict = dict(bar.source)
             raw_gk = source_dict.get("gk_5m")
             gk_str: str | None = None
@@ -829,7 +897,9 @@ def build_s2_snapshot_from_cache(
     Enforces:
       - ``0 <= available_ms <= fetched_ms <= updated_ms`` (legacy points missing ``fetched_ms``
         or violating provenance order are rejected fail-closed).
-      - Strict causality ``available_ms <= as_of_ms``.
+      - Strict causality on BOTH publication and acquisition: ``available_ms <= as_of_ms``
+        AND ``fetched_ms <= as_of_ms`` (cached points available before cutoff but acquired
+        after cutoff are excluded until ``as_of_ms >= fetched_ms``).
       - Deterministic freshness evaluation under ``max_staleness_ms`` (default ``120h``).
       - Zero Python ``float`` values anywhere in snapshot or status payload.
     """
@@ -840,6 +910,7 @@ def build_s2_snapshot_from_cache(
 
     dropped_unverified: dict[str, int] = {k: 0 for k in target_keys}
     dropped_future: dict[str, int] = {k: 0 for k in target_keys}
+    dropped_future_acquisition: dict[str, int] = {k: 0 for k in target_keys}
     source_errors: dict[str, str] = {}
     series_points: dict[str, tuple[S2SeriesPointV2, ...]] = {k: () for k in target_keys}
 
@@ -891,6 +962,10 @@ def build_s2_snapshot_from_cache(
                 if avail > as_of_ms:
                     dropped_future[key] += 1
                     continue
+                if fetched > as_of_ms:
+                    dropped_future[key] += 1
+                    dropped_future_acquisition[key] += 1
+                    continue
                 try:
                     val = parse_strict_decimal(raw_val, f"s2.{key}.value")
                 except Exception:  # noqa: BLE001
@@ -940,6 +1015,7 @@ def build_s2_snapshot_from_cache(
         "series_status": per_series_status,
         "dropped_unverified_counts": dropped_unverified,
         "dropped_future_counts": dropped_future,
+        "dropped_future_acquisition_counts": dropped_future_acquisition,
         "source_errors": source_errors,
     }
     return snapshot, status_summary
@@ -1693,7 +1769,13 @@ class MarketFeedV2:
             now = self.clock()
             if now >= self._exogenous_refresh_at:
                 try:
-                    cache_doc = self.exogenous_collector.collect_once(now_ms=now)
+                    # Live poll right after bar close ([as_of_ms, as_of_ms + FIVE_MIN_MS))
+                    # binds collection watermark to as_of_ms so points already closed by
+                    # as_of_ms satisfy available_ms <= fetched_ms <= as_of_ms without
+                    # admitting (as_of_ms, now] releases. Any later replay wall clock stamps
+                    # true acquisition time `now`, so late acquisitions fail closed at as_of_ms.
+                    collect_ms = as_of_ms if as_of_ms <= now < as_of_ms + FIVE_MIN_MS else now
+                    cache_doc = self.exogenous_collector.collect_once(now_ms=collect_ms)
                     self._exogenous_refresh_at = now + self.exogenous_refresh_ms
                 except Exception:  # noqa: BLE001 - fail closed via empty/cached snapshot below
                     cache_doc = None
