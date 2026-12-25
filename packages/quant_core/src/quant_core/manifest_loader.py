@@ -423,8 +423,7 @@ class ManifestLoader:
 
         require_contract(isinstance(raw, Mapping), "INVALID_MANIFEST_CONFIG")
         schema = raw.get("schema_version")
-        if schema is not None:
-            require_contract(schema == ACTIVE_MANIFESTS_SCHEMA, "INVALID_MANIFEST_CONFIG_SCHEMA")
+        require_contract(schema == ACTIVE_MANIFESTS_SCHEMA, "INVALID_MANIFEST_CONFIG_SCHEMA")
 
         def _load_entry(entry: Any, *, mode: str) -> LoadedPortfolioPlugin:
             if isinstance(entry, LoadedPortfolioPlugin):

@@ -759,28 +759,34 @@ class PortfolioRebalancer:
                 # Tighter of manifest catastrophe spec and explicit decision stop.
                 candidate = max(candidate, q_dec) if side == 1 else min(candidate, q_dec)
 
-        # EXEC-05 P0-02 non-loosening anchor: never loosen below/above existing authorized stop.
-        anchors: list[Decimal] = []
-        if existing_stop is not None and existing_stop > ZERO:
-            anchors.append(existing_stop)
-        eng_auth = self.engine.position_stop_px.get(symbol)
-        if eng_auth is not None and eng_auth > ZERO:
-            anchors.append(eng_auth)
-        tracked = self._active_stop_px.get(symbol)
-        if tracked is not None and tracked > ZERO:
-            anchors.append(tracked)
+        # EXEC-05 P0-02 non-loosening anchor: never loosen below/above existing authorized stop
+        # for an open same-direction position (never inherit a stale opposite-direction stop).
+        cur_pos = self.engine.positions.get(symbol, ZERO)
+        same_dir_open = cur_pos != ZERO and (
+            (cur_pos > ZERO and side == 1) or (cur_pos < ZERO and side == -1)
+        )
+        if same_dir_open:
+            anchors: list[Decimal] = []
+            if existing_stop is not None and existing_stop > ZERO:
+                anchors.append(existing_stop)
+            eng_auth = self.engine.position_stop_px.get(symbol)
+            if eng_auth is not None and eng_auth > ZERO:
+                anchors.append(eng_auth)
+            tracked = self._active_stop_px.get(symbol)
+            if tracked is not None and tracked > ZERO:
+                anchors.append(tracked)
 
-        for anchor in anchors:
-            if side == 1:
-                candidate = max(candidate, anchor)
-            else:
-                candidate = min(candidate, anchor)
+            for anchor in anchors:
+                if side == 1:
+                    candidate = max(candidate, anchor)
+                else:
+                    candidate = min(candidate, anchor)
         return candidate
 
-    def _cancel_order_clean(self, cid: str, *, now_ms: int) -> None:
+    def _cancel_order_clean(self, cid: str, *, now_ms: int) -> bool:
         order = self.engine.orders.get(cid)
         if order is None or order.state in TERMINAL_ORDER_STATES:
-            return
+            return True
         req_ns = self._ns(now_ms)
         self.engine.request_cancel(cid, cancel_request_ns=req_ns)
         canceled = self.venue.cancel_order(
@@ -792,6 +798,8 @@ class PortfolioRebalancer:
         if canceled:
             ack_ns = self._ns(now_ms)
             self.engine.on_cancel_ack(cid, cancel_ack_ns=ack_ns, exchange_event_ns=ack_ns)
+            return True
+        return False
 
     def _sync_protective_stop(
         self,
@@ -811,18 +819,18 @@ class PortfolioRebalancer:
         old_cid = self._active_stop_order_id(symbol)
         if pos == ZERO:
             if old_cid is not None:
-                self._cancel_order_clean(old_cid, now_ms=now_ms)
+                canceled = self._cancel_order_clean(old_cid, now_ms=now_ms)
                 self._active_stop_px.pop(symbol, None)
                 stop_actions.append(
                     ProtectiveStopAction(
                         symbol=symbol,
-                        action="CANCELED",
+                        action="CANCELED" if canceled else "CANCEL_PENDING",
                         new_client_order_id=None,
                         old_client_order_id=old_cid,
                         stop_px=None,
                         qty=ZERO,
                         uncovered_qty_after=ZERO,
-                        detail="POSITION_FLAT",
+                        detail="POSITION_FLAT" if canceled else "POSITION_FLAT_CANCEL_UNCONFIRMED",
                     )
                 )
             else:
@@ -1266,6 +1274,10 @@ class PortfolioRebalancer:
         phase2_entries: list[tuple[str, int, Decimal, bool, EffectiveFilterSpec, Decimal]] = []
         filters_by_sym: dict[str, EffectiveFilterSpec] = {}
         atr_map = atr_24h or {}
+        cur_gross_weight = sum(
+            (abs(self.engine.positions.get(s, ZERO)) * parsed_marks[s] / equity_before for s in all_symbols),
+            ZERO,
+        )
 
         for sym in all_symbols:
             ref_px = parsed_marks[sym]
@@ -1315,8 +1327,8 @@ class PortfolioRebalancer:
             is_flip = cur_qty != ZERO and cur_sign != target_sign
 
             # Deadband check for same-direction resizes (never suppresses opens, flips, or full closes;
-            # never blocks risk reduction if held position exceeds max_leg_cap).
-            if same_dir and abs(cur_weight) <= max_leg_cap:
+            # never blocks risk reduction if held position exceeds max_leg_cap or portfolio exceeds max_gross_cap).
+            if same_dir and abs(cur_weight) <= max_leg_cap and cur_gross_weight <= max_gross_cap:
                 tol = max(self.profile.deadband_abs, self.profile.deadband_rel * abs(cur_weight))
                 if tol > ZERO and abs(w - cur_weight) <= tol:
                     deadband_held.append(sym)
@@ -1508,6 +1520,70 @@ class PortfolioRebalancer:
             if cur_nav <= ZERO:
                 break
 
+            # Fail closed on direction flip if Phase-1 REDUCE_ONLY_EXIT did not flatten the opposite leg.
+            cur_pos = self.engine.positions.get(sym, ZERO)
+            if cur_pos != ZERO and (
+                (cur_pos > ZERO and entry_side < 0) or (cur_pos < ZERO and entry_side > 0)
+            ):
+                min_notional_floor = eff.min_notional * self.profile.min_notional_buffer
+                self._record_suppressed(
+                    UnfillableSuppressedEvent(
+                        symbol=sym,
+                        decision_ms=decision.decision_ms,
+                        reason="OPPOSITE_POSITION_NOT_FLAT",
+                        action="SUPPRESSED_OPPOSITE_EXIT_INCOMPLETE",
+                        target_weight=target_w,
+                        equity_usdt=cur_nav,
+                        ref_px=ref_px,
+                        raw_qty=req_qty,
+                        floored_qty=ZERO,
+                        raw_notional_usdt=req_qty * ref_px,
+                        floored_notional_usdt=ZERO,
+                        min_qty=eff.min_qty,
+                        step_size=eff.lot_step,
+                        min_notional=eff.min_notional,
+                        min_notional_buffer=self.profile.min_notional_buffer,
+                        min_notional_floor_usdt=min_notional_floor,
+                    ),
+                    daily,
+                    suppressed_events,
+                )
+                continue
+
+            # Fail closed if a stale opposite-direction protective stop failed to cancel after close.
+            if cur_pos == ZERO:
+                stale_opposite_stop = any(
+                    (ord_obj := self.engine.orders.get(cid)) is not None
+                    and ord_obj.state not in TERMINAL_ORDER_STATES
+                    and ord_obj.side == entry_side
+                    for cid in self.engine.active_protection_by_symbol.get(sym, ())
+                )
+                if stale_opposite_stop:
+                    min_notional_floor = eff.min_notional * self.profile.min_notional_buffer
+                    self._record_suppressed(
+                        UnfillableSuppressedEvent(
+                            symbol=sym,
+                            decision_ms=decision.decision_ms,
+                            reason="STALE_OPPOSITE_STOP_PENDING_CANCEL",
+                            action="SUPPRESSED_STALE_OPPOSITE_STOP",
+                            target_weight=target_w,
+                            equity_usdt=cur_nav,
+                            ref_px=ref_px,
+                            raw_qty=req_qty,
+                            floored_qty=ZERO,
+                            raw_notional_usdt=req_qty * ref_px,
+                            floored_notional_usdt=ZERO,
+                            min_qty=eff.min_qty,
+                            step_size=eff.lot_step,
+                            min_notional=eff.min_notional,
+                            min_notional_buffer=self.profile.min_notional_buffer,
+                            min_notional_floor_usdt=min_notional_floor,
+                        ),
+                        daily,
+                        suppressed_events,
+                    )
+                    continue
+
             # Reserve estimated execution cost of this and remaining Phase-2 entries from NAV denominator.
             rem_cost = sum(remaining_cost_by_idx[idx_p2:], ZERO)
             eff_nav = cur_nav - rem_cost
@@ -1519,7 +1595,7 @@ class PortfolioRebalancer:
                 (abs(q) * parsed_marks[s] for s, q in self.engine.positions.items() if q != ZERO),
                 ZERO,
             )
-            cur_sym_notional = abs(self.engine.positions.get(sym, ZERO)) * ref_px
+            cur_sym_notional = abs(cur_pos) * ref_px
             max_add_notional_leg = max(ZERO, max_leg_cap * eff_nav - cur_sym_notional)
             max_add_notional_gross = max(ZERO, max_gross_cap * eff_nav - held_notional)
             max_add_notional = min(max_add_notional_leg, max_add_notional_gross)
@@ -1558,7 +1634,7 @@ class PortfolioRebalancer:
                 )
                 continue
 
-            old_cid = self._active_stop_order_id(sym)
+            old_cid = self._active_stop_order_id(sym) if cur_pos != ZERO else None
             old_stop = self.engine.orders[old_cid].stop_px if old_cid else None
             proj_leg_lev = (cur_sym_notional + entry_qty * ref_px) / cur_nav
             stop_px = self._compute_target_stop(
@@ -1737,7 +1813,6 @@ class PortfolioRebalancer:
         )
         resolved_marks = _extract_marks_from_frame(frame, all_syms, marks)
         resolved_atr = _estimate_atr_24h_from_frame(frame, all_syms, atr_24h)
-        equity_now = self.engine.marked_nav(resolved_marks)
 
         filter_specs_map: dict[str, dict[str, Decimal]] = {}
         for sym in self.manifest.symbols:
@@ -1760,11 +1835,14 @@ class PortfolioRebalancer:
         cur_positions = MappingProxyType(
             {s: q for s, q in sorted(self.engine.positions.items()) if q != ZERO}
         )
+        # Keep signal evaluation capital-tier-agnostic (matching PortfolioShadowLaneV2) so
+        # PortfolioRebalancer owns honest ROUND_FLOOR + min_notional*buffer suppression and
+        # Live vs Shadow 4-way attribution preserves exact 100% signal parity.
         decision = self.plugin.evaluate_portfolio_v2(
             frame,
             state=prior_state,
             positions=cur_positions,
-            equity_usdt=equity_now,
+            equity_usdt=None,
             filter_specs=filter_specs_map,
         )
         require_contract(isinstance(decision, PortfolioTargetDecisionV2), "INVALID_PORTFOLIO_DECISION")

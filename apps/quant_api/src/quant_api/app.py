@@ -185,6 +185,8 @@ def create_app(
     @app.get("/v1/execution")
     def get_execution(request: Request, limit: int = Query(50, ge=1, le=200)):
         authenticate(request)
+        now_ms = app.state.now()
+        portfolio_manifest = ops.active_portfolio_manifest(config, now_ms)
         snap = app.state.execution_reader.read_snapshot(limit=limit)
         if snap is None:
             return envelope(
@@ -199,6 +201,7 @@ def create_app(
                 commands=app.state.store.list_commands(limit=limit),
                 pending_user_actions=[],
                 execution_lift=app.state.execution_reader.read_execution_lift(),
+                portfolio_manifest=portfolio_manifest,
             )
         ws = snap["worker_state"]
         return envelope(
@@ -214,6 +217,7 @@ def create_app(
             commands=snap["commands"],
             pending_user_actions=snap["pending_user_actions"],
             execution_lift=app.state.execution_reader.read_execution_lift(),
+            portfolio_manifest=portfolio_manifest,
         )
 
     @app.post("/v1/commands")

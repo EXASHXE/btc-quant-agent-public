@@ -29,12 +29,15 @@ from quant_api.exogenous_feed import (
 )
 from quant_api.market_feed_v2 import (
     DEFAULT_WARMUP_HOURS,
+    FEATURE_CACHE_APP_ID,
+    FEATURE_CACHE_USER_VERSION,
     FIVE_MIN_MS,
     ONE_HOUR_MS,
     HourlyFeatureCacheV2,
     MarketFeedV2,
     S2UnavailableError,
     build_s2_snapshot_from_cache,
+    compute_hourly_gk_variance,
     compute_hourly_rv_semivariance,
     parse_binance_kline_row,
 )
@@ -544,6 +547,18 @@ def test_hourly_feature_math_matches_studio_ref_panel_v2_and_zero_lookahead(tmp_
         ref_prem = sum(
             float(_synthetic_5m_premium("BTCUSDT", h_open + k * FIVE_MIN_MS)) for k in range(12)
         ) / 12.0
+        # Exact studio_ref_panel_v2 Garman-Klass formula over the same 12 completed 5m perp bars.
+        gk_co = 2.0 * math.log(2.0) - 1.0
+        ref_gk = 0.0
+        for k in range(12):
+            o5_ts = h_open + k * FIVE_MIN_MS
+            c5 = float(_synthetic_5m_price("BTCUSDT", o5_ts))
+            o5 = float(_synthetic_5m_price("BTCUSDT", o5_ts - FIVE_MIN_MS))
+            h5 = max(o5, c5) + 1.50
+            l5 = min(o5, c5) - 1.25
+            hl5 = math.log(max(h5, 1e-12) / max(l5, 1e-12))
+            co5 = math.log(max(c5, 1e-12) / max(o5, 1e-12))
+            ref_gk += max(0.5 * hl5 * hl5 - gk_co * co5 * co5, 0.0)
 
         assert bar.rv_5m is not None and bar.up_rv_5m is not None and bar.dn_rv_5m is not None
         assert bar.prem_mean is not None
@@ -552,6 +567,10 @@ def test_hourly_feature_math_matches_studio_ref_panel_v2_and_zero_lookahead(tmp_
         assert abs(float(bar.up_rv_5m) - ref_up) < 1e-12
         assert abs(float(bar.dn_rv_5m) - ref_dn) < 1e-12
         assert abs(float(bar.prem_mean) - ref_prem) < 1e-12
+        assert "gk_5m" in bar.source
+        assert type(bar.source["gk_5m"]) is str
+        assert "e" not in bar.source["gk_5m"].lower()
+        assert abs(float(Decimal(bar.source["gk_5m"])) - ref_gk) < 1e-12
 
         # Quote volume & taker_buy / derived taker_sell_volume exact parity.
         assert bar.volume == Decimal("150")
@@ -707,6 +726,9 @@ def test_1440h_paginated_cold_start_sqlite_delete_journal_and_byte_identical_rel
         cold_encoded = canonical_encode([b.to_canonical_dict() for b in cold_frame.bars[sym]["1h"]])
         warm_encoded = canonical_encode([b.to_canonical_dict() for b in warm_frame.bars[sym]["1h"]])
         assert warm_encoded == cold_encoded
+        assert [b.source["gk_5m"] for b in warm_frame.bars[sym]["1h"]] == [
+            b.source["gk_5m"] for b in cold_frame.bars[sym]["1h"]
+        ]
     assert canonical_encode(dict(warm_frame.context[EXOGENOUS_S2_CONTEXT_KEY])) == canonical_encode(
         dict(cold_frame.context[EXOGENOUS_S2_CONTEXT_KEY])
     )
@@ -1113,3 +1135,208 @@ def test_pilot1_feed_v1_backward_compat_and_v2_factory_hook(tmp_path: Path) -> N
 
     is_transient, code, reason = classify_poll_error(S2UnavailableError("S2_REQUIRED_SERIES_UNAVAILABLE:qqq"))
     assert is_transient is True and code == "PILOT_FEED_FAILED" and "qqq" in reason
+
+
+# ----------------------------------------------------------------------
+# 8. Seam Fix 1: Exact gk_5m Parity, Canonical String, Cache Round-Trip & Legacy DB Migration
+# ----------------------------------------------------------------------
+
+
+def test_gk_5m_exact_studio_parity_edge_cases_and_legacy_sqlite_migration(tmp_path: Path) -> None:
+    import sqlite3
+
+    from quant_core.plugins.sp2_portfolio_core import compute_gk_from_ohlc
+    from quant_core.strategy_v2 import DECIMAL_STR_RE, format_canonical_decimal
+
+    h_open = DEV_SLOT_MS - ONE_HOUR_MS
+    h_end = DEV_SLOT_MS
+
+    # A. Exact 0-diff parity vs sp2_portfolio_core.compute_gk_from_ohlc / build_ref_panel_v2.py
+    #    including prior-hour anchor bar (must be ignored), forming future bar (must be ignored),
+    #    duplicate open_ms (keep latest), and scientific notation string input.
+    bars_5m: list[dict[str, Any]] = [
+        # Prior-hour anchor bar (should NOT contribute to gk_5m of [h_open, h_end])
+        {
+            "open_ms": h_open - FIVE_MIN_MS,
+            "end_ms": h_open,
+            "open": "100",
+            "high": "200",
+            "low": "50",
+            "close": "100",
+        },
+        # Duplicate bar for k=0 (superseded by the later entry below)
+        {
+            "open_ms": h_open,
+            "end_ms": h_open + FIVE_MIN_MS,
+            "open": "100",
+            "high": "300",
+            "low": "10",
+            "close": "100",
+        },
+    ]
+    expected_ref = 0.0
+    for k in range(12):
+        o_ms = h_open + k * FIVE_MIN_MS
+        o = Decimal("50000") + Decimal(k * 10)
+        c = o + (Decimal("25") if k % 2 == 0 else Decimal("-18"))
+        h = max(o, c) + Decimal("14.5")
+        low_p = min(o, c) - Decimal("11.25")
+        # Include scientific notation string on k=3 to verify canonical parsing without floats.
+        bars_5m.append(
+            {
+                "open_ms": o_ms,
+                "end_ms": o_ms + FIVE_MIN_MS,
+                "open": f"{o:.4E}" if k == 3 else str(o),
+                "high": str(h),
+                "low": str(low_p),
+                "close": str(c),
+            }
+        )
+        expected_ref += compute_gk_from_ohlc(float(o), float(h), float(low_p), float(c))
+
+    # Forming / future bar outside [h_open, h_end] MUST be ignored!
+    bars_5m.append(
+        {
+            "open_ms": h_end,
+            "end_ms": h_end + FIVE_MIN_MS,
+            "open": "50000",
+            "high": "999999",
+            "low": "1",
+            "close": "50000",
+        }
+    )
+
+    gk_dec = compute_hourly_gk_variance(bars_5m, hour_open_ms=h_open, hour_end_ms=h_end)
+    gk_str = format_canonical_decimal(gk_dec)
+    assert gk_str is not None
+    assert DECIMAL_STR_RE.fullmatch(gk_str) is not None
+    assert "e" not in gk_str.lower()
+    assert abs(float(gk_dec) - expected_ref) < 1e-15
+
+    # B. Edge cases: H == L == O == C -> exact "0"; <12 bars -> FeedGap; binary float -> rejected.
+    flat_bars = [
+        {
+            "open_ms": h_open + k * FIVE_MIN_MS,
+            "end_ms": h_open + (k + 1) * FIVE_MIN_MS,
+            "open": "2500",
+            "high": "2500",
+            "low": "2500",
+            "close": "2500",
+        }
+        for k in range(12)
+    ]
+    gk_flat = compute_hourly_gk_variance(flat_bars, hour_open_ms=h_open, hour_end_ms=h_end)
+    assert gk_flat == Decimal("0")
+    assert format_canonical_decimal(gk_flat) == "0"
+
+    with pytest.raises(market_feed_v2.FeedGap, match="INCOMPLETE_5M_WINDOW"):
+        compute_hourly_gk_variance(flat_bars[:11], hour_open_ms=h_open, hour_end_ms=h_end)
+
+    float_bars = [dict(flat_bars[0], high=2501.5), *flat_bars[1:]]
+    with pytest.raises(Exception, match="BINARY_FLOAT_FORBIDDEN"):
+        compute_hourly_gk_variance(float_bars, hour_open_ms=h_open, hour_end_ms=h_end)
+
+    # C. Phase A P3 hygiene: reject JSON NaN/Infinity and malformed kline OHLC (high < low).
+    with pytest.raises(ValueError, match="NON_FINITE_JSON_CONSTANT"):
+        market_feed_v2._loads_no_float('{"x": NaN}')
+    with pytest.raises(ValueError, match="NON_FINITE_JSON_CONSTANT"):
+        market_feed_v2._loads_no_float('{"x": Infinity}')
+    with pytest.raises(ValueError, match="INVALID_KLINE_OHLC_ENVELOPE"):
+        parse_binance_kline_row(
+            [h_open, "100", "95", "105", "100", "10", h_end - 1, "1000", 5, "5", "500", "0"],
+            width_ms=ONE_HOUR_MS,
+            cutoff_ms=h_end,
+        )
+
+    # D. Legacy SQLite DB migration (table created WITHOUT gk_5m column) + DELETE journal + auto backfill!
+    legacy_root = tmp_path / "legacy_migration_state"
+    legacy_root.mkdir(parents=True, exist_ok=True)
+    legacy_db_path = legacy_root / market_feed_v2.FEATURE_CACHE_DB
+    with sqlite3.connect(legacy_db_path) as db:
+        db.execute("PRAGMA journal_mode=DELETE")
+        db.execute(f"PRAGMA application_id={FEATURE_CACHE_APP_ID}")
+        db.execute(f"PRAGMA user_version={FEATURE_CACHE_USER_VERSION}")
+        db.execute(
+            """
+            CREATE TABLE hourly_feature_bars_v2 (
+                symbol TEXT NOT NULL,
+                open_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL,
+                open TEXT NOT NULL,
+                high TEXT NOT NULL,
+                low TEXT NOT NULL,
+                close TEXT NOT NULL,
+                volume TEXT NOT NULL,
+                quote_volume TEXT NOT NULL,
+                taker_buy_volume TEXT NOT NULL,
+                taker_sell_volume TEXT NOT NULL,
+                rv_5m TEXT,
+                up_rv_5m TEXT,
+                dn_rv_5m TEXT,
+                prem_mean TEXT,
+                tradable INTEGER NOT NULL DEFAULT 1,
+                source_json TEXT NOT NULL,
+                PRIMARY KEY (symbol, open_ms)
+            ) WITHOUT ROWID
+            """
+        )
+        db.execute(
+            """
+            INSERT INTO hourly_feature_bars_v2 VALUES (
+                'BTCUSDT', ?, ?, '50000', '50100', '49900', '50050', '150',
+                '7507500', '88.5', '61.5', '0.0001', '0.00006', '0.00004', '0.00001',
+                1, '{"finality":"COMPLETE"}'
+            )
+            """,
+            (h_open, h_end),
+        )
+        db.commit()
+
+    # Open migrated cache twice -> idempotent migration, DELETE journal preserved, legacy row intact!
+    migrated = HourlyFeatureCacheV2(legacy_db_path)
+    migrated_again = HourlyFeatureCacheV2(legacy_db_path)
+    assert migrated.journal_mode() == "delete"
+    assert migrated_again.journal_mode() == "delete"
+
+    with sqlite3.connect(legacy_db_path) as db:
+        cols = {row[1] for row in db.execute("PRAGMA table_info(hourly_feature_bars_v2)").fetchall()}
+        assert "gk_5m" in cols
+
+    loaded_legacy = migrated.load_range("BTCUSDT", h_open, h_end)
+    assert h_open in loaded_legacy and "gk_5m" not in loaded_legacy[h_open].source
+    # require_features=True detects missing gk_5m and triggers clean backfill!
+    assert migrated.load_contiguous_window("BTCUSDT", h_end, 1, require_features=True) is None
+    assert migrated.missing_hour_ranges("BTCUSDT", h_open, h_end, require_features=True) == [
+        (h_open, h_open)
+    ]
+
+    # MarketFeedV2 automatically backfills gk_5m into the migrated DB and caches it cleanly!
+    clock = FakeClock(wall_ms=h_end + 5_000)
+    venue = SyntheticV4BinanceVenue(clock)
+    feed = MarketFeedV2(
+        state_root=legacy_root,
+        symbols=("BTCUSDT",),
+        warmup_hours=2,
+        transport=httpx.MockTransport(venue),
+        clock=clock.now,
+        sampler=clock.sample,
+        sleep=lambda _: None,
+    )
+    with feed.client:
+        bars = feed.warmup_hourly_features(h_end)["BTCUSDT"]
+    assert len(bars) == 2
+    for b in bars:
+        assert type(b.source["gk_5m"]) is str
+        assert DECIMAL_STR_RE.fullmatch(b.source["gk_5m"]) is not None
+        assert Decimal(b.source["gk_5m"]) > Decimal("0")
+
+    # Verify SQLite column gk_5m itself is populated and matches bar.source["gk_5m"] after round-trip!
+    with sqlite3.connect(legacy_db_path) as db:
+        db_vals = db.execute(
+            "SELECT open_ms, gk_5m FROM hourly_feature_bars_v2 WHERE symbol='BTCUSDT' ORDER BY open_ms"
+        ).fetchall()
+    assert len(db_vals) == 2
+    assert [v[1] for v in db_vals] == [b.source["gk_5m"] for b in bars]
+    reloaded = migrated.load_contiguous_window("BTCUSDT", h_end, 2, require_features=True)
+    assert reloaded is not None
+    assert [b.source["gk_5m"] for b in reloaded] == [b.source["gk_5m"] for b in bars]

@@ -1457,6 +1457,23 @@ class PortfolioShadowLaneV2:
             tier_snapshots=MappingProxyType(tiers),
         )
 
+    @contextmanager
+    def _atomic_tier_write(self, manifest: CandidateManifestV2):
+        """Transactionally guard SQLite write and evict mutated tier caches on rollback."""
+        pkey = self._plugin_key(manifest)
+        tier_keys = [
+            (pkey, format_canonical_decimal(t) or str(t))
+            for t in self.capital_tiers_usdt
+        ]
+        try:
+            with self._write() as db:
+                yield db
+        except BaseException:
+            for ck in tier_keys:
+                self._tier_rebalancers.pop(ck, None)
+                self._cum_slippage.pop(ck, None)
+            raise
+
     def run_cycle(
         self,
         frame: CrossAssetFrameV2,
@@ -1473,7 +1490,7 @@ class PortfolioShadowLaneV2:
         utc_day = frame.cycle_ms // DAY_MS
 
         for manifest, plugin in self._plugins.values():
-            with self._write() as db:
+            with self._atomic_tier_write(manifest) as db:
                 db.row_factory = sqlite3.Row
                 existing = db.execute(
                     f"""SELECT * FROM {PORTFOLIO_SHADOW_CYCLES_TABLE}

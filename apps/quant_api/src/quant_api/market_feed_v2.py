@@ -136,6 +136,7 @@ _CACHE_DDL: tuple[str, ...] = (
         rv_5m TEXT,
         up_rv_5m TEXT,
         dn_rv_5m TEXT,
+        gk_5m TEXT,
         prem_mean TEXT,
         tradable INTEGER NOT NULL DEFAULT 1,
         source_json TEXT NOT NULL,
@@ -164,9 +165,13 @@ class SyncStatsV2:
     elapsed_ms: int
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"NON_FINITE_JSON_CONSTANT:{token}")
+
+
 def _loads_no_float(raw_text: str) -> Any:
-    """Decode JSON strictly preserving floating-point tokens as strings (zero IEEE floats)."""
-    return json.loads(raw_text, parse_float=str)
+    """Decode JSON strictly preserving floating-point tokens as strings (zero IEEE floats/NaN/Inf)."""
+    return json.loads(raw_text, parse_float=str, parse_constant=_reject_json_constant)
 
 
 def _quant_derived(value: Decimal) -> Decimal:
@@ -232,6 +237,8 @@ def parse_binance_kline_row(
     h = _parse_binance_decimal(row[2], "kline.high", positive=True)
     low_p = _parse_binance_decimal(row[3], "kline.low", positive=True)
     c = _parse_binance_decimal(row[4], "kline.close", positive=True)
+    if not (low_p <= min(o, c) <= max(o, c) <= h):
+        raise ValueError("INVALID_KLINE_OHLC_ENVELOPE")
     vol = _parse_binance_decimal(row[5], "kline.volume", nonnegative=True)
     qvol = _parse_binance_decimal(row[7], "kline.quote_volume", nonnegative=True)
     tbv = _parse_binance_decimal(row[9], "kline.taker_buy_volume", nonnegative=True)
@@ -363,6 +370,94 @@ def compute_hourly_rv_semivariance(
     return rv_q, up_q, dn_q
 
 
+_GK_EPS = Decimal("1e-12")
+_GK_HL_COEFF = Decimal("0.5")
+
+
+def _extract_bar_ohlc_fields(
+    bar: Mapping[str, Any] | BarV2 | HourlyFeatureBarV2,
+) -> tuple[int, int, Decimal, Decimal, Decimal, Decimal]:
+    if isinstance(bar, Mapping):
+        open_ms = bar["open_ms"]
+        end_ms = bar["end_ms"]
+        raw_o, raw_h, raw_l, raw_c = bar["open"], bar["high"], bar["low"], bar["close"]
+    else:
+        open_ms = bar.open_ms
+        end_ms = bar.end_ms
+        raw_o, raw_h, raw_l, raw_c = bar.open, bar.high, bar.low, bar.close
+    o = _parse_binance_decimal(raw_o, "bar.open", positive=True)
+    h = _parse_binance_decimal(raw_h, "bar.high", positive=True)
+    low_p = _parse_binance_decimal(raw_l, "bar.low", positive=True)
+    c = _parse_binance_decimal(raw_c, "bar.close", positive=True)
+    return (
+        require_exact_int(open_ms, "open_ms", minimum=0),
+        require_exact_int(end_ms, "end_ms", minimum=1),
+        o,
+        h,
+        low_p,
+        c,
+    )
+
+
+def compute_hourly_gk_variance(
+    bars_5m: Sequence[Mapping[str, Any] | BarV2 | HourlyFeatureBarV2],
+    *,
+    hour_open_ms: int,
+    hour_end_ms: int,
+    require_complete: bool = True,
+) -> Decimal:
+    """Compute pure-Decimal causal 5m->1h Garman-Klass variance (gk_5m) matching studio_ref_panel_v2.
+
+    For each completed 5m perp bar inside ``[hour_open_ms, hour_end_ms]``:
+      ``hl_i = ln(max(high_i, 1e-12) / max(low_i, 1e-12))``
+      ``co_i = ln(max(close_i, 1e-12) / max(open_i, 1e-12))``
+      ``gk_i = max(0.5 * hl_i^2 - (2 * ln(2) - 1) * co_i^2, 0)``
+      ``gk_5m = sum(gk_i for i in 1..12)``
+
+    Deduplicates 5m bars by ``open_ms`` (keeping latest, matching ``build_ref_panel_v2.py``)
+    and strictly excludes any prior-hour anchor or forming/future 5m bar.
+    """
+    require_exact_int(hour_open_ms, "hour_open_ms", minimum=0)
+    require_exact_int(hour_end_ms, "hour_end_ms", minimum=1)
+    if hour_end_ms - hour_open_ms != ONE_HOUR_MS:
+        raise ValueError("INVALID_HOUR_WINDOW")
+
+    in_hour: dict[int, tuple[Decimal, Decimal, Decimal, Decimal]] = {}
+    for bar in bars_5m:
+        o_ms, e_ms, o, h, low_p, c = _extract_bar_ohlc_fields(bar)
+        if e_ms - o_ms != FIVE_MIN_MS:
+            raise ValueError("INVALID_5M_BAR_WIDTH")
+        if hour_open_ms <= o_ms and e_ms <= hour_end_ms:
+            in_hour[o_ms] = (o, h, low_p, c)
+
+    expected_opens = [hour_open_ms + k * FIVE_MIN_MS for k in range(12)]
+    if require_complete:
+        if len(in_hour) != 12 or any(o not in in_hour for o in expected_opens):
+            raise FeedGap(f"INCOMPLETE_5M_WINDOW:{hour_open_ms}:{hour_end_ms}")
+        ordered = [in_hour[o] for o in expected_opens]
+    else:
+        ordered = [in_hour[o] for o in sorted(in_hour)]
+        if not ordered:
+            raise FeedGap(f"EMPTY_5M_WINDOW:{hour_open_ms}:{hour_end_ms}")
+
+    gk_sum = ZERO
+    with localcontext() as ctx:
+        ctx.prec = 40
+        gk_co_coeff = Decimal("2") * Decimal("2").ln() - Decimal("1")
+        for o, h, low_p, c in ordered:
+            h_eff = max(_GK_EPS, h)
+            l_eff = max(_GK_EPS, low_p)
+            c_eff = max(_GK_EPS, c)
+            o_eff = max(_GK_EPS, o)
+            hl = (h_eff / l_eff).ln()
+            co = (c_eff / o_eff).ln()
+            term = _GK_HL_COEFF * hl * hl - gk_co_coeff * co * co
+            if term > ZERO:
+                gk_sum += term
+
+    return _quant_derived(gk_sum)
+
+
 def compute_hourly_prem_mean(
     prem_points: Sequence[tuple[int, int, Decimal]],
     *,
@@ -453,6 +548,23 @@ class HourlyFeatureCacheV2:
             mode = str(db.execute("PRAGMA journal_mode").fetchone()[0]).lower()
             if mode != "delete":
                 raise sqlite3.DatabaseError(f"EXPECTED_DELETE_JOURNAL_MODE:{mode}")
+            # Idempotent legacy schema migration: add gk_5m TEXT column if missing.
+            cols = {
+                str(r[1])
+                for r in db.execute("PRAGMA table_info(hourly_feature_bars_v2)").fetchall()
+            }
+            if "gk_5m" not in cols:
+                db.execute("ALTER TABLE hourly_feature_bars_v2 ADD COLUMN gk_5m TEXT")
+
+    @staticmethod
+    def _has_complete_features(bar: HourlyFeatureBarV2) -> bool:
+        return (
+            bar.rv_5m is not None
+            and bar.up_rv_5m is not None
+            and bar.dn_rv_5m is not None
+            and bar.prem_mean is not None
+            and bar.source.get("gk_5m") is not None
+        )
 
     def journal_mode(self) -> str:
         with open_readonly_sqlite(
@@ -473,6 +585,15 @@ class HourlyFeatureCacheV2:
                 raise TypeError(f"Expected HourlyFeatureBarV2, got {type(bar).__name__}")
             if bar.end_ms - bar.open_ms != ONE_HOUR_MS or bar.open_ms % ONE_HOUR_MS != 0:
                 raise ValueError("INVALID_HOURLY_FEATURE_BAR_ALIGNMENT")
+            source_dict = dict(bar.source)
+            raw_gk = source_dict.get("gk_5m")
+            gk_str: str | None = None
+            if raw_gk is not None:
+                gk_dec = parse_strict_decimal(raw_gk, "bar.source.gk_5m", nonnegative=True)
+                assert gk_dec is not None
+                gk_str = format_canonical_decimal(gk_dec)
+                assert gk_str is not None
+                source_dict["gk_5m"] = gk_str
             rows_to_write.append(
                 (
                     sym,
@@ -489,9 +610,10 @@ class HourlyFeatureCacheV2:
                     format_canonical_decimal(bar.rv_5m),
                     format_canonical_decimal(bar.up_rv_5m),
                     format_canonical_decimal(bar.dn_rv_5m),
+                    gk_str,
                     format_canonical_decimal(bar.prem_mean),
                     1 if bar.tradable else 0,
-                    canonical_encode(dict(bar.source)),
+                    canonical_encode(source_dict),
                 )
             )
         with open_rw_sqlite(
@@ -508,8 +630,8 @@ class HourlyFeatureCacheV2:
                 INSERT OR REPLACE INTO hourly_feature_bars_v2 (
                     symbol, open_ms, end_ms, open, high, low, close, volume,
                     quote_volume, taker_buy_volume, taker_sell_volume,
-                    rv_5m, up_rv_5m, dn_rv_5m, prem_mean, tradable, source_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    rv_5m, up_rv_5m, dn_rv_5m, gk_5m, prem_mean, tradable, source_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows_to_write,
             )
@@ -531,11 +653,19 @@ class HourlyFeatureCacheV2:
             rv,
             up_rv,
             dn_rv,
+            gk_col,
             prem,
             tradable,
             source_json,
         ) = row
         source_map = _loads_no_float(source_json)
+        if not isinstance(source_map, dict):
+            source_map = {}
+        raw_gk = gk_col if gk_col is not None else source_map.get("gk_5m")
+        if raw_gk is not None:
+            gk_dec = parse_strict_decimal(raw_gk, "gk_5m", nonnegative=True)
+            assert gk_dec is not None
+            source_map["gk_5m"] = format_canonical_decimal(gk_dec)
         return HourlyFeatureBarV2(
             open_ms=open_ms,
             end_ms=end_ms,
@@ -574,7 +704,7 @@ class HourlyFeatureCacheV2:
                 """
                 SELECT open_ms, end_ms, open, high, low, close, volume,
                        quote_volume, taker_buy_volume, taker_sell_volume,
-                       rv_5m, up_rv_5m, dn_rv_5m, prem_mean, tradable, source_json
+                       rv_5m, up_rv_5m, dn_rv_5m, gk_5m, prem_mean, tradable, source_json
                 FROM hourly_feature_bars_v2
                 WHERE symbol=? AND open_ms>=? AND end_ms<=?
                 ORDER BY open_ms ASC
@@ -606,12 +736,7 @@ class HourlyFeatureCacheV2:
             bar = cached.get(expected_open)
             if bar is None or bar.end_ms != expected_open + ONE_HOUR_MS:
                 return None
-            if require_features and (
-                bar.rv_5m is None
-                or bar.up_rv_5m is None
-                or bar.dn_rv_5m is None
-                or bar.prem_mean is None
-            ):
+            if require_features and not self._has_complete_features(bar):
                 return None
             bars.append(bar)
         return tuple(bars)
@@ -637,15 +762,7 @@ class HourlyFeatureCacheV2:
             complete = (
                 bar is not None
                 and bar.end_ms == open_ms + ONE_HOUR_MS
-                and (
-                    not require_features
-                    or (
-                        bar.rv_5m is not None
-                        and bar.up_rv_5m is not None
-                        and bar.dn_rv_5m is not None
-                        and bar.prem_mean is not None
-                    )
-                )
+                and (not require_features or self._has_complete_features(bar))
             )
             if not complete:
                 missing_opens.append(open_ms)
@@ -1404,6 +1521,14 @@ class MarketFeedV2:
                 prev_5m_close=prev_5m_close,
                 require_complete=True,
             )
+            gk_5m = compute_hourly_gk_variance(
+                hour_5m,
+                hour_open_ms=h_open,
+                hour_end_ms=h_end,
+                require_complete=True,
+            )
+            gk_5m_str = format_canonical_decimal(gk_5m)
+            assert gk_5m_str is not None
             prem_mean = compute_hourly_prem_mean(
                 by_hour_prem.get(h_open, ()),
                 hour_open_ms=h_open,
@@ -1432,6 +1557,7 @@ class MarketFeedV2:
                         "finality": "COMPLETE",
                         "venue": HOST,
                         "premium_interval": self.premium_interval,
+                        "gk_5m": gk_5m_str,
                     },
                 )
             )
@@ -1663,7 +1789,14 @@ class MarketFeedV2:
         publication_payload = {
             "bars": {
                 sym: {
-                    frame_name: [bar.to_canonical_dict() for bar in seq]
+                    frame_name: [
+                        (
+                            {**bar.to_canonical_dict(), "gk_5m": bar.source["gk_5m"]}
+                            if isinstance(bar, HourlyFeatureBarV2) and "gk_5m" in bar.source
+                            else bar.to_canonical_dict()
+                        )
+                        for bar in seq
+                    ]
                     for frame_name, seq in sorted(frame_map.items())
                 }
                 for sym, frame_map in sorted(bars.items())
