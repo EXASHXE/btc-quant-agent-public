@@ -620,6 +620,15 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
   - **Retain legacy fallback until replacement push passes:** Keep legacy WSL `quant-s6-radar` / `hermes` / `quant_agent_bridge` intact until real Android push & missed-receipt escalation pass `T1–T6`.
   - **Active offline queue order:** `P0-A` `PKG-R22-S3-HARNESS-R2` (`AGY-A` -> mandatory `Astra` QA), `P0-B` `PKG-INFRA20-BURNIN-HARDEN`, `P0-C` `PKG-INFRA20-ANDROID-PUSH-R3`, `P1-A` `PKG-INFRA20-VPS-DEPLOY`, and `P1-B` `PKG-INFRA20-STAGE-B-ADAPTER` (`Astra xHigh` -> `Neon` QA), followed by Owner-gated one-shot S3 reveal -> `>= 7d` burn-in & `T1–T6` -> legacy retirement -> Stage B (`J4 -> J5`) if qualified. All four hard boundaries remain intact (`Holdout` locked, `TRADE_MODE=DISABLED`, Registry `v0.3.12`, zero `git push`).
 
+## 2026-12-20 — Tiered T3 Worker Routing Amendment (`OPERATING_CONTRACT` V2.3, Option A)
+
+- **Verified T3 MCP catalog (`orchestrator_capabilities(refresh=true)`):** Confirmed `AGY-A` (`antigravity`) exposes `gemini-4-neon`, `gemini-helium`, and `gemini-pro-orchestrator-neon` (opaque single model ID with zero `options` / no `exec` parameter); `AGY-B` (`agy_b`) exposes `gemini-4-neon` and `gemini-helium` (no `Orchestrator (Neon)`); `AGY-C` (`antigravity_agy_c`) exposes `gemini-4-neon` and `gemini-4-hydrogen` (no `gemini-helium` or orchestrator).
+- **Owner-ratified tiered routing (Option A, synced across `OPERATING_CONTRACT.md`, `AGENTS.md`, `INDEX.md`, `ACTIVE_QUEUE.md`, and all 6 role bootstraps):**
+  - **Simple / mechanical tasks:** Direct `gemini-helium` (`medium`/`high`) on `AGY-A`/`AGY-B` (`AGY-C` fallback: `gemini-4-hydrogen`).
+  - **Moderate tasks not requiring end-to-end Neon:** Either `AGY-A` `gemini-pro-orchestrator-neon` (noting no `exec` option exposed) or explicit Neon Controller contract -> `gemini-helium` (`high`/`xhigh`) on `AGY-A`/`AGY-B`.
+  - **Complex / core tasks:** End-to-end `gemini-4-neon` (`high`/`xhigh`, `AGY-A -> AGY-B -> AGY-C`).
+  - **Extreme-difficulty tasks, periodic audits & opposite-family QA of major AGY work:** `codex / gpt-6.3-astra` (`high`/`xhigh`), or explicit Owner request. Documentation-only local sync; all four hard boundaries unchanged.
+
 ## 2026-12-21 UTC+08 — Astra keeps S3 reveal on HOLD after R2 QA
 
 - Independent QA on `4172a87` validated the zero-signal fix and 32/32 DEV trace matches, but found four P0 and one P1; see [PROJECT_STATE](PROJECT_STATE.md). The subsequent R3 `88ec698` is a worker delivery pending exact-head re-audit. Frozen preregistration, the one-shot grant requirement, and the locked Holdout remain unchanged.
@@ -747,3 +756,13 @@ Sol accepted WP3-B+C R2 `4a9de232` offline (`QA-SOL-R21-WP3-BC-R2-20261213`; 195
 - Data R1B 9/9 seals verified; 93/93 valid worker replays and provisional ES/3M system comparisons. No independent QA or candidate promotion.
 - Bridge V4.1 acceptance reports 43 PASS, 1 BLOCKED (cold boot), 0 FAIL. Keep local path mapping and hard boundaries, public bootstrap uses deployment-relative paths.
 - Owner states broad refactoring can follow current strategy selection and live operation. Controller's lean revalidation and consolidated QA proposal recorded as planning (not execution authorization).
+
+## 2026-12-25 UTC+08 — Consolidated Astra stage QA and isolated P1 closure
+
+- Original stage QA HOLD (0 P0, 3 P1, 6 P2); Pack A/Sweep R2 ACCEPT_WITH_ADVISORIES. P1-R1 supplement 25/25 verified seals and 3/3 P1 closure on isolated patched copies; original heads unchanged, integration pending. Six P2 remain open.
+- Only Defensive and Balanced R1B-3M independent DEV finalist eligibility for isolated $5k J3 preparation; Alpha HOLD. No export, strategy/Registry promotion, physical qualification or live authorization. Preserve CASH, Holdout lock and J4 HOLD.
+
+## 2026-12-25 UTC+08 — Track 2 `cdebdff` Integration & V3.1 Documentation Consolidation
+
+- **Track 2 `P1-R1/infra.patch` verified on `t3/7f925b71 @ cdebdff`:** Byte-identical integration of `S2_UPGRADE` per-observation `fetched_ms` cache provenance guard over `41cd86e`; directly `REPRODUCED_OFFLINE` under outer R5 `flock` (`261/261` full `tests/infra20/`, `9/9` S2 focused, `ruff` clean, `72/72` pure-stdlib AST `0` violations, `5/5` frozen Core intact, heartbeat `100755`, `0` OOM, `0` non-loopback).
+- **V3.1 Documentation Slimming & Stateless Contract Refactor:** Reconciled all active Tier 1-3 docs (`AGENTS`, `INDEX`, `CURRENT_CONTEXT`, `ACTIVE_QUEUE`, `PROJECT_STATE`, `RESEARCH_REGISTRY`, `PRODUCT_ROADMAP`, `SYSTEM_OVERVIEW`, `OPERATING_CONTRACT`, `STEP42_POST_R1_RESEARCH_PLAN`, `INFRA20_CONTRACTS`, and all 5 role bootstraps) to the `2026-12-25` baseline; removed superseded interim checkpoints, completed queue rows, stale `workers=1`/`M_v21=+4` pins, volatile SHAs and repeated routing/boundary blocks from static contracts/bootstraps, and the host-specific absolute path in `NEON_WINDOWS.md`. Codified zero-T3-quota direct Controller fallback and QA read-only isolation/patch-integration rules in `OPERATING_CONTRACT` (V2.6) and added `NEON_WINDOWS.md` to `scripts/validate_docs.py`. Full pre-slimming active docs remain preserved verbatim in Git history at `ee66c4d`; all evidence digests, closed identities, immutable counters, and four hard boundaries preserved intact.
