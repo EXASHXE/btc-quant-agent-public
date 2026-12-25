@@ -5,7 +5,11 @@ from types import MappingProxyType
 
 import numpy as np
 
-from ...step4.dev_loader import CANONICAL_SCHEMA_BINDINGS, load_scoped_dev_dataset
+from ...step4.dev_loader import (
+    CANONICAL_SCHEMA_BINDINGS,
+    get_manifest_digest,
+    load_scoped_dev_dataset,
+)
 from ...step4.universe import hard_ceiling_for_symbol
 from ...step4.workbench.panel_store import CausalPanel as MarketPanel
 from ...step4.workbench.panel_store import load_panel as base_panel
@@ -137,6 +141,7 @@ def load_panel(
     )
     out = replace(panel, decision=MappingProxyType(decision), fingerprint=fp)
     object.__setattr__(out, "feed_provenance", feed_provenance(feeds))
+    object.__setattr__(out, "manifest_sha256", get_manifest_digest())
     if exog is not None:
         object.__setattr__(out, "exogenous_provenance", exog["provenance"])
     return out

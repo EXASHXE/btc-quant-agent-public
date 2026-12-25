@@ -2,12 +2,14 @@
 
 import fcntl
 import hashlib
+import io
 import json
 import os
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 from pyarrow import feather
 
@@ -19,14 +21,17 @@ from ...step4.dev_loader import (
 from ...step4.lanes.common import HOUR_MS, FundingCoverageSpec, build_funding_ledger_v2
 from ...step4.universe import DEV_24_SYMBOLS, assert_dev_24_symbol
 from ...step4.workbench.panel_store import DEV, check_window, scoped
-from .digest import sha256_json
+from .digest import read_verified_bytes, sha256_bytes, sha256_json
 
 PANEL_KEY = "72e27692238e82f290da878c4b288504d9cb1e61961b0bd99d78415dab575c15"
 PANEL_SHA = "b53db7b85aac2acc39cf26d3b7fd831204ddde7b94fc4e6e043111f41c0b517f"
 PANEL_V1_MANIFEST = "44850fa232f5e9125224c3b4425584424f51bc1ad1315d562a4015cf8476ea7c"
 PANEL_V2_KEY = "46943fb195866ad0fcf7d93766337ca07e68e9087078a02b20381f83fcef064f"
 PANEL_V2_SHA = "e6f3fe1644627aca74ce2c693eee8ced54b4c11c90c2ece37cfbfc37bb43425b"
+_PINNED_PANEL_V2_SHA = PANEL_V2_SHA
 PANEL_V2_MANIFEST = "3934179918db7921b4bfcf5b1e6087756978e9187bb420f95701f6e16648243c"
+PANEL_V2_META_SHA = "cb8fd4aab04a2f5ed61a760f6a3b7b8cfe04defada73557be6e7c6369a2ac6dc"
+PANEL_V2_BREADTH_SHA = "deae93679235cc8dce881072246f073996ba568bc38da9a235764bd78b3eb8fe"
 
 
 def active_panel_sha() -> str:
@@ -52,6 +57,9 @@ def _resolve_admitted_panel(root: Path) -> tuple[str, str, str, Path]:
     found = [(k, sha, mf, idx) for k, sha, mf, idx in candidates if idx.exists() or idx.is_symlink()]
     if len(found) != 1:
         raise ValueError(f"expected exactly 1 admitted reference panel metadata in {root}, found {len(found)}")
+    all_metas = sorted(root.glob("shared_panel_meta_*.json"))
+    if all_metas != [found[0][3]]:
+        raise ValueError(f"ambiguous reference panel metadata files in {root}")
     return found[0]
 BAR = ["open_ms", "close_ms", "open", "high", "low", "close"]
 FUNDS = ["funding_time_ms", "funding_rate", "interval_hours", "available_ms"]
@@ -87,7 +95,7 @@ def payload(root, name, meta, symbols, window, key, digest):
     ):
         raise ValueError("cache binding mismatch")
     path = root / name
-    if path.is_symlink() or path.resolve().parent != root or file_hash(path) != digest:
+    if path.is_symlink() or path.resolve() != path or path.resolve().parent != root or file_hash(path) != digest:
         raise ValueError("cache integrity")
     return path
 
@@ -117,33 +125,7 @@ FORBIDDEN_CAUSAL_COLS = frozenset(
 )
 
 
-def reference_panel(root, symbols, window, rotation=False, *, extended=False, swarm=False):
-    root = admit(symbols, window, root)
-    panel_key, panel_sha, expected_manifest, index = _resolve_admitted_panel(root)
-    if index.is_symlink():
-        raise ValueError("metadata link")
-    envelope = json.loads(index.read_text())
-    panel_manifest = envelope.get("manifest_sha256")
-    if not isinstance(panel_manifest, str) or panel_manifest != expected_manifest:
-        raise ValueError(
-            "reference panel manifest binding missing or invalid: "
-            f"panel={panel_manifest!r} expected={expected_manifest[:16]}"
-        )
-    active_manifest = get_manifest_digest()
-    if active_manifest != expected_manifest:
-        raise ValueError(
-            f"signal/execution manifest mismatch: panel={panel_manifest[:16]} active={active_manifest[:16]}"
-        )
-    meta = envelope["payload"]
-    path = payload(
-        root,
-        f"shared_panel_1h_{panel_key}.parquet",
-        meta,
-        DEV_24_SYMBOLS,
-        DEV,
-        panel_key,
-        panel_sha,
-    )
+def _panel_columns(rotation=False, *, extended=False, swarm=False):
     cols = ["decision_ms", "symbol", "close", "venue_tradable", "bar_valid", "hard_ceiling_vetoed"]
     if swarm:
         cols += list(EXTENDED_CAUSAL_COLS) + list(SWARM_CAUSAL_COLS)
@@ -157,8 +139,143 @@ def reference_panel(root, symbols, window, rotation=False, *, extended=False, sw
         )
     if FORBIDDEN_CAUSAL_COLS & set(cols):
         raise ValueError("forbidden execution column requested from reference panel")
+    return cols
+
+
+def _validate_panel_envelope(envelope, panel_key, expected_manifest, panel_sha, *, require_payload_binding=False):
+    panel_manifest = envelope.get("manifest_sha256")
+    if not isinstance(panel_manifest, str) or panel_manifest != expected_manifest:
+        raise ValueError(
+            "reference panel manifest binding missing or invalid: "
+            f"panel={panel_manifest!r} expected={expected_manifest[:16]}"
+        )
+    meta = envelope.get("payload")
+    if not isinstance(meta, dict):
+        raise ValueError("reference panel metadata payload missing or invalid")  # noqa: TRY004
+    if require_payload_binding:
+        if (
+            envelope.get("cache_key") != panel_key
+            or meta.get("manifest_sha256") != expected_manifest
+            or meta.get("cache_key") != panel_key
+            or meta.get("panel_parquet_sha256") != panel_sha
+        ):
+            raise ValueError("reference panel manifest, cache key, or panel hash mismatch")
+    elif "panel_parquet_sha256" in meta and meta["panel_parquet_sha256"] != panel_sha:
+        raise ValueError("reference panel metadata panel_parquet_sha256 mismatch")
+    if (
+        meta.get("cache_key") != panel_key
+        or int(meta["start_ms"]) > DEV[0]
+        or int(meta["end_ms"]) < DEV[1]
+        or sorted(meta["symbols"]) != sorted(DEV_24_SYMBOLS)
+    ):
+        raise ValueError("cache binding mismatch")
+    return meta
+
+
+def reference_panel_and_breadth(
+    root,
+    symbols,
+    window,
+    *,
+    rotation=False,
+    extended=False,
+    swarm=False,
+    expected_meta_sha=None,
+    expected_breadth_sha=None,
+    panel_columns=None,
+    breadth_columns=None,
+):
+    """Authenticate manifest, metadata, panel, and breadth byte streams before decoding either."""
+    root = admit(symbols, window, root)
+    panel_key, panel_sha, expected_manifest, index = _resolve_admitted_panel(root)
+    active_manifest = get_manifest_digest()
+    if active_manifest != expected_manifest:
+        raise ValueError(
+            f"signal/execution manifest mismatch: expected={expected_manifest[:16]} active={active_manifest[:16]}"
+        )
+    meta_sha = expected_meta_sha if expected_meta_sha is not None else (
+        PANEL_V2_META_SHA if panel_key == PANEL_V2_KEY else None
+    )
+    if meta_sha is None:
+        raise ValueError(f"missing pinned metadata sha256 for panel key {panel_key}")
+    meta_bytes = read_verified_bytes(root, "shared_panel_meta_*.json", index.name, meta_sha)
+    envelope = json.loads(meta_bytes)
+    meta = _validate_panel_envelope(
+        envelope, panel_key, expected_manifest, panel_sha, require_payload_binding=True
+    )
+    panel_name = meta.get("panel_parquet")
+    breadth_name = meta.get("breadth_parquet")
+    breadth_sha = meta.get("breadth_parquet_sha256")
+    pinned_breadth_sha = expected_breadth_sha if expected_breadth_sha is not None else (
+        PANEL_V2_BREADTH_SHA if panel_key == PANEL_V2_KEY else None
+    )
+    if pinned_breadth_sha is not None and breadth_sha != pinned_breadth_sha:
+        raise ValueError(
+            f"breadth hash binding mismatch: meta={breadth_sha!r} pinned={pinned_breadth_sha[:16]}"
+        )
+    if not panel_name or not breadth_name or not breadth_sha:
+        raise ValueError("missing panel or breadth filename/hash in reference metadata")
+    # Authenticate both parquet byte streams completely before decoding either one.
+    panel_bytes = read_verified_bytes(root, "shared_panel_1h_*.parquet", panel_name, panel_sha)
+    breadth_bytes = read_verified_bytes(root, "shared_breadth_1h_*.parquet", breadth_name, breadth_sha)
+    cols = (
+        list(panel_columns)
+        if panel_columns is not None
+        else _panel_columns(rotation=rotation, extended=extended, swarm=swarm)
+    )
+    if FORBIDDEN_CAUSAL_COLS & set(cols):
+        raise ValueError("forbidden execution column requested from reference panel")
+    panel_df = pq.read_table(
+        io.BytesIO(panel_bytes),
+        columns=cols,
+        filters=[
+            ("symbol", "in", list(DEV_24_SYMBOLS if rotation else symbols)),
+            ("decision_ms", "<", window[1]),
+        ],
+        use_threads=False,
+    ).to_pandas(split_blocks=True)
+    breadth_df = pq.read_table(
+        io.BytesIO(breadth_bytes),
+        columns=list(breadth_columns) if breadth_columns is not None else None,
+        filters=[("decision_ms", "<", window[1])],
+        use_threads=False,
+    ).to_pandas(split_blocks=True)
+    seal = {
+        "cache_key": panel_key,
+        "manifest_sha256": active_manifest,
+        "meta_sha256": meta_sha,
+        "panel_sha256": panel_sha,
+        "breadth_sha256": breadth_sha,
+    }
+    return panel_df, breadth_df, seal
+
+
+def reference_panel(root, symbols, window, rotation=False, *, extended=False, swarm=False):
+    root = admit(symbols, window, root)
+    panel_key, panel_sha, expected_manifest, index = _resolve_admitted_panel(root)
+    if index.is_symlink() or index.resolve() != index:
+        raise ValueError("metadata link")
+    active_manifest = get_manifest_digest()
+    if active_manifest != expected_manifest:
+        raise ValueError(
+            f"signal/execution manifest mismatch: expected={expected_manifest[:16]} active={active_manifest[:16]}"
+        )
+    if panel_key == PANEL_V2_KEY and panel_sha == _PINNED_PANEL_V2_SHA:
+        meta_bytes = read_verified_bytes(root, "shared_panel_meta_*.json", index.name, PANEL_V2_META_SHA)
+    else:
+        meta_bytes = index.read_bytes()
+    envelope = json.loads(meta_bytes)
+    meta = _validate_panel_envelope(envelope, panel_key, expected_manifest, panel_sha)
+    a, b = check_window((meta["start_ms"], meta["end_ms"]))
+    if not (a <= window[0] < window[1] <= b):
+        raise ValueError("cache binding mismatch")
+    panel_name = meta.get("panel_parquet", f"shared_panel_1h_{panel_key}.parquet")
+    if panel_name != f"shared_panel_1h_{panel_key}.parquet":
+        raise ValueError("cache binding mismatch")
+    panel_bytes = read_verified_bytes(root, "shared_panel_1h_*.parquet", panel_name, panel_sha)
+    cols = _panel_columns(rotation=rotation, extended=extended, swarm=swarm)
     return pq.read_table(
-        path,
+        io.BytesIO(panel_bytes),
         columns=cols,
         filters=[
             ("symbol", "in", list(DEV_24_SYMBOLS if rotation else symbols)),
@@ -212,13 +329,27 @@ def _cached(root, sym, window, feed, load):
                 tmp.write_text(json.dumps(meta))
                 os.replace(tmp, index)
                 return frame
-    if index.is_symlink():
+    if index.is_symlink() or index.resolve() != index:
         raise ValueError("cache metadata link")
     meta = json.loads(index.read_text())
     if any(meta[k] != v for k, v in binding.items()):
         raise ValueError("cache metadata drift")
-    path = payload(root, key + ".feather", meta, [sym], window, key, meta["sha256"])
-    return feather.read_table(path, memory_map=True, use_threads=False).to_pandas(split_blocks=True)
+    path = root / (key + ".feather")
+    a, b = check_window((meta["start_ms"], meta["end_ms"]))
+    if not (
+        a <= window[0] < window[1] <= b
+        and sorted(meta["symbols"]) == sorted([sym])
+        and meta["cache_key"] == key
+    ):
+        raise ValueError("cache binding mismatch")
+    if path.is_symlink() or path.resolve() != path or not path.is_file():
+        raise ValueError("cache integrity")
+    data = path.read_bytes()
+    if sha256_bytes(data) != meta["sha256"]:
+        raise ValueError("cache integrity")
+    return feather.read_table(pa.BufferReader(data), memory_map=False, use_threads=False).to_pandas(
+        split_blocks=True
+    )
 
 
 def funding_ledger(sym, raw, marks, span):

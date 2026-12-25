@@ -1970,7 +1970,25 @@ class FundingLedgerV2:
             if hi > 0:
                 last_t = int(self.times[hi - 1])
                 last_iv_h = int(self.df["interval_hours"].iloc[hi - 1])
-                if (e_ms - last_t) > (last_iv_h * HOUR_MS + cov.jitter_tolerance_ms):
+                allowed_iv_h = last_iv_h
+                if hi < len(self.times):
+                    next_t = int(self.times[hi])
+                    next_iv_h = int(self.df["interval_hours"].iloc[hi])
+                    next_dt = next_t - last_t
+                    # Reconcile trailing check with build_funding_ledger_v2's transition rule:
+                    # on clean cadence increases (e.g., SOL 2h -> 8h) with no gap inside
+                    # coverage, allow up to the incoming cadence; real funding holes still fail.
+                    if (
+                        next_iv_h > last_iv_h
+                        and next_t <= cov.coverage_end_ms
+                        and abs(next_dt - next_iv_h * HOUR_MS) <= cov.jitter_tolerance_ms
+                        and not any(
+                            g_prev == last_t and g_next == next_t
+                            for g_prev, g_next, _exp_ms, _act_ms in self.audit.cadence_gap_intervals
+                        )
+                    ):
+                        allowed_iv_h = next_iv_h
+                if (e_ms - last_t) > (allowed_iv_h * HOUR_MS + cov.jitter_tolerance_ms):
                     reasons.append(f"missing_funding_after:{last_t}")
             else:
                 first_t = int(self.times[0])
