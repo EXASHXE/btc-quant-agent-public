@@ -42,7 +42,7 @@ from .batch1_abc import (
     _rolling_std,
     build_causal_panel,
 )
-from .swarm_r1 import _load_s2_raw_table
+from .swarm_common import _load_s2_raw_table
 
 SWARM_R2B_CATALOG: tuple[str, ...] = (
     "SWARM-R2B-A1-01",

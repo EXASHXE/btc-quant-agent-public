@@ -144,7 +144,17 @@ def test_reserve_and_budgets():
 
 @pytest.mark.filterwarnings("error::DeprecationWarning")
 def test_spawn_exact_hashes(tmp_path, monkeypatch):
+    from quant_research.studio.compute import runner
+
     monkeypatch.setenv("PYTHONWARNINGS", "error::DeprecationWarning")
+    lock_dir = tmp_path / "r5_gate_lock"
+    orig_gate = runner.tier2_heavy_exclusive
+
+    def _isolated_gate(**kwargs):
+        kwargs.setdefault("lock_dir", lock_dir)
+        return orig_gate(**kwargs)
+
+    monkeypatch.setattr(runner, "tier2_heavy_exclusive", _isolated_gate)
     specs = [
         {
             "stage": "L3_fast",
@@ -169,6 +179,7 @@ def test_spawn_exact_hashes(tmp_path, monkeypatch):
         return {p.parent.name: p.read_bytes() for p in root.glob("*/result.json")}
 
     assert run(1) == run(4)
+    assert (lock_dir / "quant_r5_heavy.lock").is_file()
 
 
 def test_funding_cache_never_masks_a_gap_or_shift():

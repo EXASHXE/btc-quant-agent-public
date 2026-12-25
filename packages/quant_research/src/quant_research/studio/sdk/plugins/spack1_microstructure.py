@@ -21,7 +21,6 @@ import numpy as np
 import pandas as pd
 
 from ....step4.universe import DEV_24_SYMBOLS
-from ...data.exogenous import HOUR_MS
 from .. import exits
 from ..batch1_abc import EPS, AbcWeightPolicy, CausalMatrixPanel, compute_abc_features
 from ..primitives import (
@@ -32,9 +31,17 @@ from ..primitives import (
     rolling_sum,
     shift,
 )
-from ..reference import make_terminal_safety_decide
-from ..registry import StrategyRegistration, StrategyRegistry
-from ..swarm_r1 import build_swarm_causal_panel, compute_n1_05_prem_pass
+from ..registry import StrategyRegistry
+from ..swarm_common import build_swarm_causal_panel, compute_n1_05_prem_pass
+from ._common import (
+    finite_float as _finite_float,
+)
+from ._common import (
+    make_plugin_policy_adapter,
+    register_plugin_catalog,
+    validate_active_symbols,
+    validate_declared_symbols,
+)
 
 SPACK1_MICRO_CATALOG: tuple[str, ...] = (
     "SPACK1-B3-N202-LIQ",
@@ -96,12 +103,6 @@ _NON_NEGATIVE: frozenset[str] = frozenset(
     }
 )
 _POSITIVE: frozenset[str] = frozenset({"max_leg_lev", "mfe_arm_vol", "lock_trail_vol"})
-
-
-def _finite_float(key: str, value: Any) -> float:
-    if type(value) not in (int, float) or not math.isfinite(value):
-        raise ValueError(f"{key} must be a finite number, got {value!r}")
-    return float(value)
 
 
 def normalize_spack1_micro_params(
@@ -501,18 +502,9 @@ def build_spack1_micro_policy(
 ) -> AbcWeightPolicy:
     """Build runnable V2 AbcWeightPolicy for any S-PACK-1 Track A microstructure plugin."""
     opts = normalize_spack1_micro_params(strategy_name, params)
-    if symbols is not None:
-        declared_outside = sorted(set(opts["symbols_subset"]).difference(symbols))
-        if declared_outside:
-            raise ValueError(
-                f"{strategy_name} declared target(s) outside execution universe: {declared_outside}"
-            )
+    validate_declared_symbols(strategy_name, opts["symbols_subset"], symbols)
     c, weights, vol_7d, _ = compute_spack1_micro_weights(strategy_name, panel_1h, params)
-    if symbols is not None:
-        active = {c.symbols[j] for j in np.flatnonzero(np.any(weights != 0, axis=0))}
-        outside = active.difference(symbols)
-        if outside:
-            raise ValueError(f"{strategy_name} targets outside execution universe: {sorted(outside)}")
+    validate_active_symbols(strategy_name, c, weights, symbols)
     return AbcWeightPolicy(
         policy_id=strategy_name,
         causal_panel=c,
@@ -524,38 +516,17 @@ def build_spack1_micro_policy(
     )
 
 
-def _policy_adapter(
-    name: str,
-    panel: Any,
-    window: Any,
-    capital: Any,
-    params: Any,
-    *,
-    symbols: Any = None,
-) -> dict[str, Any]:
-    _ = capital
-    policy = build_spack1_micro_policy(name, panel, params, start_ms=window[0], symbols=symbols)
-    return {
-        "decide": policy.decide,
-        "safety_decide": make_terminal_safety_decide(terminal_buffer_ms=2 * HOUR_MS),
-        "decision_timestamps_ms": policy.decision_timestamps(*window),
-    }
+_policy_adapter = make_plugin_policy_adapter(build_spack1_micro_policy)
 
 
 def register(registry: StrategyRegistry) -> None:
     """Self-register S-PACK-1 Track A microstructure plugins into StrategyRegistry."""
-    registry.register_many(
-        StrategyRegistration(
-            name=name,
-            builder=_policy_adapter,
-            family="spack1_microstructure",
-            needs_24_context=False,
-            extended_panel=True,
-            swarm_panel=True,
-            pass_raw_params=True,
-            normalize_params=normalize_spack1_micro_params,
-        )
-        for name in SPACK1_MICRO_CATALOG
+    register_plugin_catalog(
+        registry,
+        catalog=SPACK1_MICRO_CATALOG,
+        builder=_policy_adapter,
+        family="spack1_microstructure",
+        normalize_params=normalize_spack1_micro_params,
     )
 
 

@@ -55,7 +55,6 @@ from quant_core.plugins.sp2_portfolio_core import (
 )
 from quant_core.portfolio_v2 import WEIGHT_QUANT
 
-from ...data.exogenous import HOUR_MS
 from ..batch1_abc import (
     EPS,
     AbcWeightPolicy,
@@ -64,8 +63,19 @@ from ..batch1_abc import (
 )
 from ..market_rules import APPROX_FILTER_SPECS
 from ..primitives import rolling_mean, rolling_sum, shift
-from ..registry import StrategyRegistration, StrategyRegistry
-from ..swarm_r1 import build_swarm_causal_panel, compute_swarm_r1_weights
+from ..registry import StrategyRegistry
+from ..swarm_common import build_swarm_causal_panel
+from ..swarm_directional import compute_frozen_b1_host_weights
+from ._common import (
+    finite_float as _finite_float,
+)
+from ._common import (
+    make_plugin_policy_adapter,
+    normalize_exogenous_opts,
+    register_plugin_catalog,
+    validate_active_symbols,
+    validate_declared_symbols,
+)
 
 SPACK2_PORTFOLIO_CATALOG: tuple[str, ...] = ("SPACK2-PORTFOLIO",)
 
@@ -191,12 +201,6 @@ _DEFAULTS: dict[str, Any] = {
     "enforce_satellite_caps": True,
     "execution_profile": None,
 }
-
-
-def _finite_float(key: str, value: Any) -> float:
-    if type(value) not in (int, float) or not math.isfinite(value):
-        raise ValueError(f"{key} must be a finite number, got {value!r}")
-    return float(value)
 
 
 def _normalize_execution_profile(raw: Any) -> dict[str, Any]:
@@ -438,18 +442,7 @@ def normalize_spack2_portfolio_params(
 
     opts["execution_profile"] = _normalize_execution_profile(opts["execution_profile"])
 
-    if opts.get("exogenous_root") is not None:
-        if not isinstance(opts["exogenous_root"], (str, Path)) or not str(opts["exogenous_root"]):
-            raise ValueError("exogenous_root must be a non-empty path")
-        opts["exogenous_root"] = str(opts["exogenous_root"])
-    data = opts.get("exogenous_data")
-    if data is not None and (
-        not isinstance(data, dict)
-        or any(not isinstance(k, str) or not isinstance(v, pd.DataFrame) for k, v in data.items())
-    ):
-        raise ValueError("exogenous_data must map series names to DataFrames")
-    if for_ledger:
-        opts.pop("exogenous_data", None)
+    normalize_exogenous_opts(opts, for_ledger=for_ledger)
     return opts
 
 
@@ -476,7 +469,7 @@ def _compute_frozen_unit_weight(
     if spec["uses_exogenous"]:
         params.update(exog_kw)
     if strat in ("SWARM_R1_SYS_A1_N3_01", "S25-03"):
-        c, w, v, _ = compute_swarm_r1_weights(strat, panel_1h, params)
+        c, w, v, _ = compute_frozen_b1_host_weights(strat, panel_1h, params)
     elif strat == "SPACK1-B2-R2N101-MFE":
         from .spack1_crisis import compute_spack1_crisis_weights
 
@@ -788,22 +781,11 @@ def build_spack2_portfolio_policy(
     declared = declared_symbols_for_units(
         opts["units"], btc_policy=opts["execution_profile"]["btc_policy"]
     )
-    if symbols is not None:
-        declared_outside = sorted(set(declared).difference(symbols))
-        if declared_outside:
-            raise ValueError(
-                f"{strategy_name} declared target(s) outside execution universe: {declared_outside}"
-            )
+    validate_declared_symbols(strategy_name, declared, symbols)
     c, weights, vol_7d, _ = compute_spack2_portfolio_weights(
         strategy_name, panel_1h, params, capital_usdt=capital_usdt
     )
-    if symbols is not None:
-        active = {c.symbols[j] for j in np.flatnonzero(np.any(weights != 0, axis=0))}
-        outside = active.difference(symbols)
-        if outside:
-            raise ValueError(
-                f"{strategy_name} targets outside execution universe: {sorted(outside)}"
-            )
+    validate_active_symbols(strategy_name, c, weights, symbols)
     return AbcWeightPolicy(
         policy_id=strategy_name,
         causal_panel=c,
@@ -815,46 +797,17 @@ def build_spack2_portfolio_policy(
     )
 
 
-def _policy_adapter(
-    name: str,
-    panel: Any,
-    window: Any,
-    capital: Any,
-    params: Any,
-    *,
-    symbols: Any = None,
-) -> dict[str, Any]:
-    from ..reference import make_terminal_safety_decide
-
-    policy = build_spack2_portfolio_policy(
-        name,
-        panel,
-        params,
-        start_ms=window[0],
-        symbols=symbols,
-        capital_usdt=float(capital) if capital is not None else None,
-    )
-    return {
-        "decide": policy.decide,
-        "safety_decide": make_terminal_safety_decide(terminal_buffer_ms=2 * HOUR_MS),
-        "decision_timestamps_ms": policy.decision_timestamps(*window),
-    }
+_policy_adapter = make_plugin_policy_adapter(build_spack2_portfolio_policy, pass_capital=True)
 
 
 def register(registry: StrategyRegistry) -> None:
     """Self-register SPACK2-PORTFOLIO plugin into StrategyRegistry."""
-    registry.register_many(
-        StrategyRegistration(
-            name=name,
-            builder=_policy_adapter,
-            family="spack2_portfolio",
-            needs_24_context=False,
-            extended_panel=True,
-            swarm_panel=True,
-            pass_raw_params=True,
-            normalize_params=normalize_spack2_portfolio_params,
-        )
-        for name in SPACK2_PORTFOLIO_CATALOG
+    register_plugin_catalog(
+        registry,
+        catalog=SPACK2_PORTFOLIO_CATALOG,
+        builder=_policy_adapter,
+        family="spack2_portfolio",
+        normalize_params=normalize_spack2_portfolio_params,
     )
 
 

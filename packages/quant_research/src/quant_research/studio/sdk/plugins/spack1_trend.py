@@ -11,29 +11,37 @@ untouched while providing:
 
 from __future__ import annotations
 
-import math
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from ...data import MAJORS_3
-from ...data.exogenous import HOUR_MS
 from ..batch1_abc import EPS, AbcWeightPolicy, CausalMatrixPanel, compute_abc_features
 from ..primitives import rolling_mean, rolling_sum, shift
-from ..reference import make_terminal_safety_decide
-from ..registry import StrategyRegistration, StrategyRegistry
-from ..swarm_r1 import (
+from ..registry import StrategyRegistry
+from ..swarm_common import (
     _a1r_triggers,
     _make_n3_01_scale,
     _sys_a1_triggers,
     build_swarm_causal_panel,
     compute_n1_05_prem_pass,
-    compute_swarm_r1_weights,
-    normalize_swarm_r1_params,
 )
-from ..swarm_r2 import simulate_r2_directional
+from ..swarm_directional import (
+    compute_frozen_b1_host_weights,
+    normalize_frozen_b1_host_params,
+    simulate_r2_directional,
+)
+from ._common import (
+    finite_float as _finite_float,
+)
+from ._common import (
+    make_plugin_policy_adapter,
+    normalize_exogenous_opts,
+    register_plugin_catalog,
+    validate_active_symbols,
+    validate_declared_symbols,
+)
 
 SPACK1_TREND_CATALOG: tuple[str, ...] = (
     "SPACK1-B1-TREND-ABL",
@@ -61,12 +69,6 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
         "w_veto": 0.50,
     },
 }
-
-
-def _finite_float(key: str, value: Any) -> float:
-    if type(value) not in (int, float) or not math.isfinite(value):
-        raise ValueError(f"{key} must be a finite number, got {value!r}")
-    return float(value)
 
 
 def normalize_spack1_trend_params(
@@ -121,18 +123,7 @@ def normalize_spack1_trend_params(
         if opts["w_sysa1"] < 0.0 or opts["w_veto"] < 0.0 or (opts["w_sysa1"] + opts["w_veto"]) <= 0.0:
             raise ValueError("Dual-core weights must be non-negative with positive sum")
 
-    if opts.get("exogenous_root") is not None:
-        if not isinstance(opts["exogenous_root"], (str, Path)) or not str(opts["exogenous_root"]):
-            raise ValueError("exogenous_root must be a non-empty path")
-        opts["exogenous_root"] = str(opts["exogenous_root"])
-    data = opts.get("exogenous_data")
-    if data is not None and (
-        not isinstance(data, dict)
-        or any(not isinstance(k, str) or not isinstance(v, pd.DataFrame) for k, v in data.items())
-    ):
-        raise ValueError("exogenous_data must map series names to DataFrames")
-    if for_ledger:
-        opts.pop("exogenous_data", None)
+    normalize_exogenous_opts(opts, for_ledger=for_ledger)
     return opts
 
 
@@ -156,8 +147,8 @@ def compute_spack1_trend_weights(
         raise ValueError(f"{strategy_name} requested symbol(s) absent from panel: {missing}")
 
     if strategy_name == "SPACK1-B1-DUAL-CORE":
-        c, w_a, v, _ = compute_swarm_r1_weights("SWARM_R1_SYS_A1_N3_01", panel_1h, exog_kw)
-        _, w_b, _, _ = compute_swarm_r1_weights(
+        c, w_a, v, _ = compute_frozen_b1_host_weights("SWARM_R1_SYS_A1_N3_01", panel_1h, exog_kw)
+        _, w_b, _, _ = compute_frozen_b1_host_weights(
             "S25-03", panel_1h, {"n1_05_mode": "VETO", **exog_kw}
         )
         w = opts["w_sysa1"] * w_a + opts["w_veto"] * w_b
@@ -173,7 +164,7 @@ def compute_spack1_trend_weights(
         l_trig, s_trig = _a1r_triggers(c, f)
         base_trail = 3.5
 
-    n3_opts = normalize_swarm_r1_params(
+    n3_opts = normalize_frozen_b1_host_params(
         "SWARM_R1_SYS_A1_N3_01",
         {
             "macro_lookback_days": opts["macro_lookback_days"],
@@ -244,18 +235,9 @@ def build_spack1_trend_policy(
 ) -> AbcWeightPolicy:
     """Build runnable V2 AbcWeightPolicy for S-PACK-1 Track C plugins."""
     normalize_spack1_trend_params(strategy_name, params)
-    if symbols is not None:
-        declared_outside = sorted(set(MAJORS_3).difference(symbols))
-        if declared_outside:
-            raise ValueError(
-                f"{strategy_name} declared target(s) outside execution universe: {declared_outside}"
-            )
+    validate_declared_symbols(strategy_name, MAJORS_3, symbols)
     c, weights, vol_7d, _ = compute_spack1_trend_weights(strategy_name, panel_1h, params)
-    if symbols is not None:
-        active = {c.symbols[j] for j in np.flatnonzero(np.any(weights != 0, axis=0))}
-        outside = active.difference(symbols)
-        if outside:
-            raise ValueError(f"{strategy_name} targets outside execution universe: {sorted(outside)}")
+    validate_active_symbols(strategy_name, c, weights, symbols)
     return AbcWeightPolicy(
         policy_id=strategy_name,
         causal_panel=c,
@@ -267,38 +249,17 @@ def build_spack1_trend_policy(
     )
 
 
-def _policy_adapter(
-    name: str,
-    panel: Any,
-    window: Any,
-    capital: Any,
-    params: Any,
-    *,
-    symbols: Any = None,
-) -> dict[str, Any]:
-    _ = capital
-    policy = build_spack1_trend_policy(name, panel, params, start_ms=window[0], symbols=symbols)
-    return {
-        "decide": policy.decide,
-        "safety_decide": make_terminal_safety_decide(terminal_buffer_ms=2 * HOUR_MS),
-        "decision_timestamps_ms": policy.decision_timestamps(*window),
-    }
+_policy_adapter = make_plugin_policy_adapter(build_spack1_trend_policy)
 
 
 def register(registry: StrategyRegistry) -> None:
     """Self-register S-PACK-1 Track C plugins into StrategyRegistry."""
-    registry.register_many(
-        StrategyRegistration(
-            name=name,
-            builder=_policy_adapter,
-            family="spack1_trend",
-            needs_24_context=False,
-            extended_panel=True,
-            swarm_panel=True,
-            pass_raw_params=True,
-            normalize_params=normalize_spack1_trend_params,
-        )
-        for name in SPACK1_TREND_CATALOG
+    register_plugin_catalog(
+        registry,
+        catalog=SPACK1_TREND_CATALOG,
+        builder=_policy_adapter,
+        family="spack1_trend",
+        normalize_params=normalize_spack1_trend_params,
     )
 
 
