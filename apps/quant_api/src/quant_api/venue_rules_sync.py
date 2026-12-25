@@ -21,7 +21,7 @@ from typing import Any
 
 import httpx
 
-from quant_core._strict_json import loads_strict_json_object, unique_object_pairs_hook
+from quant_core._strict_json import unique_object_pairs_hook
 from quant_core.execution_kernel import (
     PINNED_PROXY_TERMINAL_FILTERS,
     FilterResolutionError,
@@ -52,12 +52,7 @@ def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _load_json_file(path: Path) -> Any:
     raw = path.read_text(encoding="utf-8")
-    return loads_strict_json_object(
-        raw,
-        parse_float=str,
-        object_pairs_hook=_reject_duplicate_json_keys,
-        require_object=False,
-    )
+    return json.loads(raw, parse_float=str, object_pairs_hook=_reject_duplicate_json_keys)
 
 
 def _parse_symbols_arg(raw: str | None) -> tuple[str, ...]:
@@ -85,15 +80,13 @@ def fetch_public_exchange_info(
     ) as client:
         resp = client.get(url, headers={"Accept": "application/json"})
         resp.raise_for_status()
-        payload = loads_strict_json_object(
+        payload = json.loads(
             resp.text,
             parse_float=str,
             object_pairs_hook=_reject_duplicate_json_keys,
-            require_object=True,
-            non_object_error_factory=lambda _: FilterResolutionError(
-                "Public /fapi/v1/exchangeInfo response must be a JSON object"
-            ),
         )
+    if not isinstance(payload, Mapping):
+        raise FilterResolutionError("Public /fapi/v1/exchangeInfo response must be a JSON object")
     return payload
 
 

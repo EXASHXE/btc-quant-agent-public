@@ -127,30 +127,47 @@ def measure_command(cmd: list[str], *, interval_ms: int = 100) -> dict[str, Any]
 
     peak_pss_kb = 0
     peak_uss_kb = 0
+    peak_vmrss_kb = 0
     peak_tree_pids = 0
     samples = 0
+    smaps_samples = 0
+    vmrss_samples = 0
     sources_used: set[str] = set()
 
     t0 = time.monotonic()
     proc = subprocess.Popen(cmd)
 
     def _take_sample() -> None:
-        nonlocal mem_min, peak_pss_kb, peak_uss_kb, peak_tree_pids, samples
+        nonlocal mem_min, peak_pss_kb, peak_uss_kb, peak_vmrss_kb, peak_tree_pids
+        nonlocal samples, smaps_samples, vmrss_samples
         pids = _collect_tree_pids(proc.pid)
         tree_pss = 0
         tree_uss = 0
+        tree_vmrss = 0
         alive = 0
+        saw_smaps = False
+        saw_vmrss = False
         for pid in pids:
             pss, uss, src = _sample_pid_memory_kb(pid)
             if src != "none":
                 alive += 1
                 sources_used.add(src)
-                tree_pss += pss
-                tree_uss += uss
+                if src == "smaps_rollup":
+                    saw_smaps = True
+                    tree_pss += pss
+                    tree_uss += uss
+                else:
+                    saw_vmrss = True
+                    tree_vmrss += pss
         if alive > 0:
             samples += 1
-            peak_pss_kb = max(peak_pss_kb, tree_pss)
-            peak_uss_kb = max(peak_uss_kb, tree_uss)
+            if saw_smaps:
+                smaps_samples += 1
+                peak_pss_kb = max(peak_pss_kb, tree_pss + tree_vmrss)
+                peak_uss_kb = max(peak_uss_kb, tree_uss + tree_vmrss)
+            if saw_vmrss:
+                vmrss_samples += 1
+                peak_vmrss_kb = max(peak_vmrss_kb, tree_vmrss)
             peak_tree_pids = max(peak_tree_pids, alive)
         avail = _read_mem_available_mb()
         if avail is not None and (mem_min is None or avail < mem_min):
@@ -173,20 +190,35 @@ def measure_command(cmd: list[str], *, interval_ms: int = 100) -> dict[str, Any]
     wall_s = time.monotonic() - t0
     mem_end = _read_mem_available_mb()
     oom_end = _read_oom_kill_count()
-    oom_delta = (oom_end - oom_start) if (oom_start is not None and oom_end is not None) else 0
+    oom_available = oom_start is not None and oom_end is not None
+    oom_delta: int | None = (oom_end - oom_start) if oom_available else None
+
+    pss_uss_exact = smaps_samples > 0 and vmrss_samples == 0
+    peak_pss_mb: float | None = (
+        round(peak_pss_kb / _KB_TO_MB, 3) if smaps_samples > 0 else None
+    )
+    peak_uss_mb: float | None = (
+        round(peak_uss_kb / _KB_TO_MB, 3) if smaps_samples > 0 else None
+    )
+    peak_vmrss_fallback_mb: float | None = (
+        round(peak_vmrss_kb / _KB_TO_MB, 3) if vmrss_samples > 0 else None
+    )
 
     return {
         "command": cmd,
         "returncode": returncode,
         "wall_s": round(wall_s, 4),
-        "peak_pss_mb": round(peak_pss_kb / _KB_TO_MB, 3),
-        "peak_uss_mb": round(peak_uss_kb / _KB_TO_MB, 3),
+        "peak_pss_mb": peak_pss_mb,
+        "peak_uss_mb": peak_uss_mb,
+        "peak_vmrss_fallback_mb": peak_vmrss_fallback_mb,
+        "pss_uss_exact": pss_uss_exact,
         "peak_tree_pids": peak_tree_pids,
         "samples": samples,
         "sampling_source": ",".join(sorted(sources_used)) if sources_used else "none",
         "mem_available_start_mb": round(mem_start, 2) if mem_start is not None else None,
         "mem_available_min_mb": round(mem_min, 2) if mem_min is not None else None,
         "mem_available_end_mb": round(mem_end, 2) if mem_end is not None else None,
+        "oom_telemetry_available": oom_available,
         "host_oom_delta": oom_delta,
     }
 
@@ -220,11 +252,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.json_out is not None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(payload + "\n", encoding="utf-8")
+    pss_txt = f"{report['peak_pss_mb']:.2f}" if report["peak_pss_mb"] is not None else "unknown"
+    uss_txt = f"{report['peak_uss_mb']:.2f}" if report["peak_uss_mb"] is not None else "unknown"
+    oom_txt = (
+        str(report["host_oom_delta"])
+        if report["host_oom_delta"] is not None
+        else "unknown"
+    )
+    vmrss_part = (
+        f" peak_vmrss_fallback_mb={report['peak_vmrss_fallback_mb']:.2f}"
+        if report["peak_vmrss_fallback_mb"] is not None
+        else ""
+    )
     summary = (
         f"[R5-MEM] rc={report['returncode']} wall_s={report['wall_s']:.3f} "
-        f"peak_pss_mb={report['peak_pss_mb']:.2f} peak_uss_mb={report['peak_uss_mb']:.2f} "
+        f"peak_pss_mb={pss_txt} peak_uss_mb={uss_txt}{vmrss_part} "
         f"mem_avail_min_mb={report['mem_available_min_mb']} "
-        f"host_oom_delta={report['host_oom_delta']} samples={report['samples']} "
+        f"host_oom_delta={oom_txt} samples={report['samples']} "
         f"src={report['sampling_source']}"
     )
     print(summary, file=sys.stderr)

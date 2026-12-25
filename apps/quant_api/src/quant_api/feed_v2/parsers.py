@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from quant_core._strict_json import loads_strict_json_object, reject_json_constant
+from quant_core._strict_json import reject_json_constant
 from quant_core.strategy_contracts import require_exact_int
 from quant_core.strategy_v2 import ZERO, parse_strict_decimal
 from quant_transport.routes import (
@@ -100,12 +101,7 @@ def _reject_json_constant(token: str) -> Any:
 
 def _loads_no_float(raw_text: str) -> Any:
     """Decode JSON strictly preserving floating-point tokens as strings (zero IEEE floats/NaN/Inf)."""
-    return loads_strict_json_object(
-        raw_text,
-        parse_float=str,
-        parse_constant=_reject_json_constant,
-        require_object=False,
-    )
+    return json.loads(raw_text, parse_float=str, parse_constant=_reject_json_constant)
 
 
 def _parse_binance_decimal(

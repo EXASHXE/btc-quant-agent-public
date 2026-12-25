@@ -53,6 +53,9 @@ def _build_synthetic_repo(tmp_path: Path) -> Path:
         "from __future__ import annotations\nimport json\nVALUE = json.dumps({'ok': True})\n",
         encoding="utf-8",
     )
+    _copy_file(REPO_ROOT, root, "packages/quant_core/src/quant_core/__init__.py")
+    _copy_file(REPO_ROOT, root, "packages/quant_core/src/quant_core/_strict_json.py")
+    _copy_file(REPO_ROOT, root, "packages/quant_core/src/quant_core/strategy_contracts.py")
     _copy_file(REPO_ROOT, root, "packages/quant_core/src/quant_core/portfolio_v2.py")
     _copy_file(REPO_ROOT, root, "packages/quant_core/src/quant_core/manifest_loader.py")
 
@@ -248,4 +251,101 @@ def test_measure_r5_mem_produces_valid_telemetry(tmp_path: Path) -> None:
     assert data["wall_s"] >= 0.0
     assert data["peak_pss_mb"] >= 0.0
     assert data["peak_uss_mb"] >= 0.0
+    assert data["oom_telemetry_available"] is True
     assert isinstance(data["host_oom_delta"], int)
+
+
+def test_l0_catches_aliased_builtins_and_unconstrained_importlib_call(tmp_path: Path) -> None:
+    """R1-F6 regression: catch aliased builtins.__import__ and research import_module in loader."""
+    root = _build_synthetic_repo(tmp_path)
+    sneaky = root / "packages/quant_core/src/quant_core/sneaky_builtins.py"
+    sneaky.write_text(
+        "import builtins as b\n"
+        "mod = b.__import__('numpy')\n",
+        encoding="utf-8",
+    )
+    loader = root / "packages/quant_core/src/quant_core/manifest_loader.py"
+    loader.write_text(
+        loader.read_text(encoding="utf-8")
+        + "\ndef _sneaky():\n    return importlib.import_module('quant_research')\n",
+        encoding="utf-8",
+    )
+    rc, report, _ = _run_l0(root, skip_ruff=True)
+    assert rc != 0
+    chk = _check_by_name(report, "pure_stdlib_ast")
+    assert chk["status"] == "FAIL"
+    joined = "\n".join(chk["witnesses"])
+    assert "FORBIDDEN_BUILTINS_IMPORT" in joined and "sneaky_builtins.py" in joined
+    assert "UNALLOWED_IMPORTLIB_CALL" in joined and "manifest_loader.py" in joined
+
+
+def test_l0_catches_removed_loader_hold_calls_and_nested_configs_hold(tmp_path: Path) -> None:
+    """R1-F6 regression: removing _assert_not_hold calls or hiding ACTIVE Alpha in configs/ list fails."""
+    root = _build_synthetic_repo(tmp_path)
+    loader = root / "packages/quant_core/src/quant_core/manifest_loader.py"
+    src = loader.read_text(encoding="utf-8")
+    # Replace all invocations of _assert_not_hold(...) with `pass` while leaving its def intact.
+    replaced_lines = []
+    for ln in src.splitlines():
+        if "_assert_not_hold(" in ln and not ln.lstrip().startswith("def "):
+            indent = ln[: len(ln) - len(ln.lstrip())]
+            replaced_lines.append(f"{indent}pass")
+        else:
+            replaced_lines.append(ln)
+    loader.write_text("\n".join(replaced_lines) + "\n", encoding="utf-8")
+
+    nested_cfg = root / "configs" / "active_list.json"
+    nested_cfg.parent.mkdir(parents=True, exist_ok=True)
+    nested_cfg.write_text(
+        json.dumps([{"strategy_id": "SP2_ALPHA_SC4_R1B_3M", "status": "ACTIVE"}]),
+        encoding="utf-8",
+    )
+
+    rc, report, _ = _run_l0(root, skip_ruff=True)
+    assert rc != 0
+    chk = _check_by_name(report, "hold_strategy_ids")
+    assert chk["status"] == "FAIL"
+    assert chk["details"]["loader_blocks_hold"] is False
+    joined = "\n".join(chk["witnesses"])
+    assert "LOADER_MISSING_HOLD_CALL" in joined
+    assert "LOADER_RUNTIME_HOLD_CHECK_FAILED" in joined
+    assert "EXPORTABLE_HOLD_MANIFEST" in joined and "configs/active_list.json" in joined
+
+
+def test_l0_catches_reassigned_hold_strategy_ids(tmp_path: Path) -> None:
+    """R1-F6 regression: later reassignment clearing HOLD_STRATEGY_IDS must fail L0."""
+    root = _build_synthetic_repo(tmp_path)
+    pv2 = root / "packages/quant_core/src/quant_core/portfolio_v2.py"
+    pv2.write_text(
+        pv2.read_text(encoding="utf-8") + "\nHOLD_STRATEGY_IDS = frozenset()\n",
+        encoding="utf-8",
+    )
+    rc, report, _ = _run_l0(root, skip_ruff=True)
+    assert rc != 0
+    chk = _check_by_name(report, "hold_strategy_ids")
+    assert chk["status"] == "FAIL"
+    joined = "\n".join(chk["witnesses"])
+    assert "REASSIGNED_HOLD_STRATEGY_IDS" in joined
+    assert "MISSING_HOLD_IDS" in joined
+
+
+def test_measure_r5_mem_missing_oom_and_vmrss_fallback_reported_explicitly(
+    monkeypatch: Any,
+) -> None:
+    """R1-F7 regression: missing /proc/vmstat returns unknown (None), and VmRSS is never labeled PSS/USS."""
+    spec = importlib.util.spec_from_file_location("measure_r5_mem_mod", MEASURE_MEM_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    monkeypatch.setattr(mod, "_read_oom_kill_count", lambda: None)
+    monkeypatch.setattr(mod, "_sample_pid_memory_kb", lambda _pid: (4096, 4096, "VmRSS"))
+
+    report = mod.measure_command([sys.executable, "-c", "import time; time.sleep(0.05)"], interval_ms=10)
+    assert report["returncode"] == 0
+    assert report["oom_telemetry_available"] is False
+    assert report["host_oom_delta"] is None
+    assert report["pss_uss_exact"] is False
+    assert report["peak_pss_mb"] is None
+    assert report["peak_uss_mb"] is None
+    assert report["peak_vmrss_fallback_mb"] is not None and report["peak_vmrss_fallback_mb"] > 0.0

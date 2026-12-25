@@ -486,14 +486,18 @@ def test_routes_premium_index_klines_allowlist_and_pure_stdlib() -> None:
 
 
 def test_market_feed_v2_never_imports_quant_research() -> None:
-    path = Path(market_feed_v2.__file__ or "")
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                assert alias.name.split(".")[0] != "quant_research"
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            assert node.module.split(".")[0] != "quant_research"
+    facade_path = Path(market_feed_v2.__file__ or "").resolve()
+    impl_dir = facade_path.parent / "feed_v2"
+    targets = [facade_path, *sorted(p for p in impl_dir.rglob("*.py") if "__pycache__" not in p.parts)]
+    assert len(targets) >= 5, f"Expected facade + feed_v2 implementation modules, got {targets}"
+    for path in targets:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name.split(".")[0] != "quant_research", f"{path}:{node.lineno}"
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert node.module.split(".")[0] != "quant_research", f"{path}:{node.lineno}"
 
 
 # ----------------------------------------------------------------------
@@ -1360,3 +1364,36 @@ def test_gk_5m_exact_studio_parity_edge_cases_and_legacy_sqlite_migration(tmp_pa
     reloaded = migrated.load_contiguous_window("BTCUSDT", h_end, 2, require_features=True)
     assert reloaded is not None
     assert [b.source["gk_5m"] for b in reloaded] == [b.source["gk_5m"] for b in bars]
+
+
+def test_r1_f4_api_json_parsers_preserve_baseline_malformed_input_semantics(tmp_path: Path) -> None:
+    """R1-F4 regression: preserve exact a77e8cc JSON parser behavior across API helpers."""
+    from quant_api import exogenous_feed, venue_rules_sync
+    from quant_api.feed_v2 import parsers as feed_parsers
+
+    # 1. exogenous_feed: extra NaN outside events does not raise (matches baseline json.loads),
+    #    while duplicate keys still raise ValueError and floats stay canonical strings.
+    cal = exogenous_feed._parse_json_preserve_decimals('{"events": [], "extra": NaN, "num": 1.25}')
+    assert cal["events"] == []
+    assert cal["num"] == "1.25"
+    with pytest.raises(ValueError, match="Duplicate JSON key"):
+        exogenous_feed._parse_json_preserve_decimals('{"a": 1, "a": 2}')
+
+    # 2. venue_rules_sync: _load_json_file preserves baseline NaN handling while rejecting duplicates.
+    vf = tmp_path / "venue.json"
+    vf.write_text('{"symbols": [], "extra": NaN, "step": 0.001}', encoding="utf-8")
+    loaded = venue_rules_sync._load_json_file(vf)
+    assert loaded["symbols"] == []
+    assert loaded["step"] == "0.001"
+    vf_dup = tmp_path / "venue_dup.json"
+    vf_dup.write_text('{"a": 1, "a": 2}', encoding="utf-8")
+    with pytest.raises(venue_rules_sync.FilterResolutionError, match="Duplicate JSON key"):
+        venue_rules_sync._load_json_file(vf_dup)
+
+    # 3. feed_v2.parsers._loads_no_float: last-value-wins on duplicate keys (baseline),
+    #    while rejecting NaN/Infinity and preserving floats as strings.
+    parsed = feed_parsers._loads_no_float('{"symbol": "ETHUSDT", "symbol": "BTCUSDT", "px": 1.5}')
+    assert parsed["symbol"] == "BTCUSDT"
+    assert parsed["px"] == "1.5"
+    with pytest.raises(ValueError, match="NON_FINITE_JSON_CONSTANT"):
+        feed_parsers._loads_no_float('{"x": NaN}')

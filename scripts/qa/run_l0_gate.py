@@ -136,7 +136,26 @@ GMS_RE = re.compile(
 REQUIRED_HOLD_STRATEGY_IDS: frozenset[str] = frozenset(
     {"SP2_ALPHA_SC4_R1B_3M", "SP2_ALPHA_SC4"}
 )
-MANIFEST_SCAN_DIRS: tuple[str, ...] = ("packages", "apps", "infrastructure", "config")
+MANIFEST_SCAN_DIRS: tuple[str, ...] = ("packages", "apps", "infrastructure", "config", "configs")
+FORBIDDEN_BUILTINS_MODULES: frozenset[str] = frozenset({"builtins"})
+ALLOWED_IMPORTLIB_CALLS: dict[str, dict[tuple[str | None, str | None], frozenset[str]]] = {
+    "packages/quant_core/src/quant_core/manifest_loader.py": {
+        ("ManifestLoader", "resolve_artifact_path"): frozenset({"importlib.util.find_spec"}),
+        ("ManifestLoader", "_load_verified_module"): frozenset(
+            {
+                "importlib.import_module",
+                "importlib.util.spec_from_file_location",
+                "importlib.util.module_from_spec",
+            }
+        ),
+    }
+}
+REQUIRED_LOADER_HOLD_CALLERS: tuple[str, ...] = (
+    "load_manifest",
+    "resolve_artifact_path",
+    "load",
+    "load_registry",
+)
 
 
 def _sha256_file(path: Path) -> str:
@@ -251,6 +270,80 @@ def _check_pinned_hashes(
     )
 
 
+def _attr_dotted_name(node: ast.expr) -> str | None:
+    parts: list[str] = []
+    cur: ast.expr = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+        return ".".join(reversed(parts))
+    return None
+
+
+class _ImportlibCallVisitor(ast.NodeVisitor):
+    """Verify every importlib call/reference inside an allowlisted file stays within allowed sites."""
+
+    def __init__(
+        self,
+        rel: str,
+        allowed_sites: dict[tuple[str | None, str | None], frozenset[str]],
+        importlib_aliases: set[str],
+    ) -> None:
+        self.rel = rel
+        self.allowed_sites = allowed_sites
+        self.importlib_aliases = importlib_aliases
+        self.class_stack: list[str] = []
+        self.func_stack: list[str] = []
+        self.import_module_calls = 0
+        self.witnesses: list[str] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.class_stack.append(node.name)
+        self.generic_visit(node)
+        self.class_stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.func_stack.append(node.name)
+        self.generic_visit(node)
+        self.func_stack.pop()
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.func_stack.append(node.name)
+        self.generic_visit(node)
+        self.func_stack.pop()
+
+    def visit_Call(self, node: ast.Call) -> None:
+        dotted = _attr_dotted_name(node.func)
+        if dotted is not None and dotted.split(".")[0] in self.importlib_aliases:
+            ctx = (
+                self.class_stack[-1] if self.class_stack else None,
+                self.func_stack[-1] if self.func_stack else None,
+            )
+            allowed_here = self.allowed_sites.get(ctx, frozenset())
+            if dotted not in allowed_here:
+                self.witnesses.append(
+                    f"UNALLOWED_IMPORTLIB_CALL: {self.rel}:{node.lineno} {dotted} in {ctx}"
+                )
+            elif dotted == "importlib.import_module":
+                self.import_module_calls += 1
+                if self.import_module_calls > 1:
+                    self.witnesses.append(
+                        f"EXTRA_IMPORTLIB_IMPORT_MODULE: {self.rel}:{node.lineno}"
+                    )
+                if (
+                    len(node.args) != 1
+                    or node.keywords
+                    or not isinstance(node.args[0], ast.Name)
+                    or node.args[0].id != "mod_name"
+                ):
+                    self.witnesses.append(
+                        f"UNCONSTRAINED_IMPORT_MODULE_ARG: {self.rel}:{node.lineno}"
+                    )
+        self.generic_visit(node)
+
+
 def _check_pure_stdlib_ast(repo_root: Path) -> dict[str, Any]:
     t0 = time.perf_counter()
     witnesses: list[str] = []
@@ -279,33 +372,46 @@ def _check_pure_stdlib_ast(repo_root: Path) -> dict[str, Any]:
                 continue
 
             allowed_importlib = IMPORTLIB_ALLOWLIST.get(rel, frozenset())
+            importlib_aliases: set[str] = set()
 
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         mod = alias.name
                         top = mod.split(".")[0]
-                        if top == "importlib":
-                            if mod in allowed_importlib:
+                        if top in FORBIDDEN_BUILTINS_MODULES:
+                            witnesses.append(
+                                f"FORBIDDEN_BUILTINS_IMPORT: {rel}:{node.lineno} import {mod}"
+                            )
+                        elif top == "importlib":
+                            if mod in allowed_importlib and alias.asname is None:
                                 allowlisted_importlib_hits += 1
+                                importlib_aliases.add("importlib")
                             else:
-                                witnesses.append(f"UNALLOWED_IMPORTLIB: {rel}:{node.lineno} import {mod}")
+                                witnesses.append(
+                                    f"UNALLOWED_IMPORTLIB: {rel}:{node.lineno} import {mod}"
+                                )
                         elif top in FORBIDDEN_CORE_PACKAGES:
                             witnesses.append(f"FORBIDDEN_IMPORT: {rel}:{node.lineno} import {mod}")
                         elif top not in allowed_stdlib:
-                            witnesses.append(f"THIRD_PARTY_IMPORT: {rel}:{node.lineno} import {mod}")
+                            witnesses.append(
+                                f"THIRD_PARTY_IMPORT: {rel}:{node.lineno} import {mod}"
+                            )
                 elif isinstance(node, ast.ImportFrom):
                     if node.level > 0:
                         continue
                     mod = node.module or ""
                     top = mod.split(".")[0]
-                    if top == "importlib":
-                        if mod in allowed_importlib:
-                            allowlisted_importlib_hits += 1
-                        else:
-                            witnesses.append(
-                                f"UNALLOWED_IMPORTLIB: {rel}:{node.lineno} from {mod} import ..."
-                            )
+                    if top in FORBIDDEN_BUILTINS_MODULES:
+                        witnesses.append(
+                            f"FORBIDDEN_BUILTINS_IMPORT: {rel}:{node.lineno} from {mod} import ..."
+                        )
+                    elif top == "importlib":
+                        # Disallow `from importlib import ...` even in allowlisted files so
+                        # call sites remain strictly auditable as `importlib.*`.
+                        witnesses.append(
+                            f"UNALLOWED_IMPORTLIB: {rel}:{node.lineno} from {mod} import ..."
+                        )
                     elif top in FORBIDDEN_CORE_PACKAGES:
                         witnesses.append(
                             f"FORBIDDEN_IMPORT: {rel}:{node.lineno} from {mod} import ..."
@@ -314,11 +420,28 @@ def _check_pure_stdlib_ast(repo_root: Path) -> dict[str, Any]:
                         witnesses.append(
                             f"THIRD_PARTY_IMPORT: {rel}:{node.lineno} from {mod} import ..."
                         )
-                elif isinstance(node, ast.Call) and (
-                    (isinstance(node.func, ast.Name) and node.func.id == "__import__")
-                    or (isinstance(node.func, ast.Attribute) and node.func.attr == "__import__")
+                elif (
+                    (isinstance(node, ast.Name) and node.id == "__import__")
+                    or (isinstance(node, ast.Attribute) and node.attr == "__import__")
+                    or (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id == "getattr"
+                        and len(node.args) >= 2
+                        and isinstance(node.args[1], ast.Constant)
+                        and node.args[1].value == "__import__"
+                    )
                 ):
                     witnesses.append(f"FORBIDDEN_DUNDER_IMPORT: {rel}:{node.lineno}")
+
+            if importlib_aliases:
+                visitor = _ImportlibCallVisitor(
+                    rel=rel,
+                    allowed_sites=ALLOWED_IMPORTLIB_CALLS.get(rel, {}),
+                    importlib_aliases=importlib_aliases,
+                )
+                visitor.visit(tree)
+                witnesses.extend(visitor.witnesses)
 
     return _result(
         name="pure_stdlib_ast",
@@ -499,6 +622,110 @@ def _extract_string_set(node: ast.expr) -> set[str] | None:
     return None
 
 
+def _walk_json_for_active_hold(node: Any, rel: str, path_prefix: str = "$") -> list[str]:
+    """Recursively inspect arbitrary JSON objects/arrays for ACTIVE/exportable HOLD strategy IDs."""
+    hits: list[str] = []
+    if isinstance(node, dict):
+        active_sid = node.get("active_strategy_id")
+        if isinstance(active_sid, str) and active_sid in REQUIRED_HOLD_STRATEGY_IDS:
+            hits.append(
+                f"EXPORTABLE_HOLD_MANIFEST: {rel}@{path_prefix} active_strategy_id={active_sid}"
+            )
+        sid = node.get("strategy_id") or node.get("portfolio_id")
+        if isinstance(sid, str) and sid in REQUIRED_HOLD_STRATEGY_IDS:
+            status = str(node.get("status", "")).upper()
+            exportable = bool(node.get("exportable", False))
+            if exportable or status in {"ACTIVE", "EXPORTED", "LIVE", "PAPER"}:
+                hits.append(f"EXPORTABLE_HOLD_MANIFEST: {rel}@{path_prefix} strategy_id={sid}")
+        for k, v in node.items():
+            hits.extend(_walk_json_for_active_hold(v, rel, f"{path_prefix}.{k}"))
+    elif isinstance(node, list):
+        for idx, item in enumerate(node):
+            hits.extend(_walk_json_for_active_hold(item, rel, f"{path_prefix}[{idx}]"))
+    return hits
+
+
+def _probe_loader_runtime_blocks_hold(repo_root: Path) -> tuple[bool, list[str]]:
+    """Invoke ManifestLoader in isolated python -I -S -B to confirm HOLD IDs are actually rejected."""
+    core_src = repo_root / "packages/quant_core/src"
+    required_files = (
+        core_src / "quant_core/manifest_loader.py",
+        core_src / "quant_core/portfolio_v2.py",
+        core_src / "quant_core/strategy_contracts.py",
+        core_src / "quant_core/strategy_v2.py",
+        core_src / "quant_core/_strict_json.py",
+    )
+    if not all(p.is_file() for p in required_files):
+        return False, []
+    probe_code = (
+        "import json, sys\n"
+        "from decimal import Decimal\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from quant_core.manifest_loader import ManifestLoader, ManifestLoadError\n"
+        "from quant_core.portfolio_v2 import (\n"
+        "    CandidateManifestV2, CatastropheStopSpecV2, ExecutionProfileSpecV2,\n"
+        "    HOLD_STRATEGY_IDS, REQUIRED_S2_SERIES_WAVE0,\n"
+        ")\n"
+        "loader = ManifestLoader()\n"
+        "required = sorted(json.loads(sys.argv[2]))\n"
+        "missing = sorted(set(required) - set(HOLD_STRATEGY_IDS))\n"
+        "if missing:\n"
+        "    print('MISSING_RUNTIME_HOLD_IDS:' + ','.join(missing))\n"
+        "    raise SystemExit(2)\n"
+        "for hid in required:\n"
+        "    m = CandidateManifestV2.build(\n"
+        "        strategy_id=hid,\n"
+        "        strategy_version='1.0.0',\n"
+        "        plugin_module='candidate.py',\n"
+        "        plugin_class='PortfolioPlugin',\n"
+        "        symbols=('BTCUSDT', 'ETHUSDT', 'SOLUSDT'),\n"
+        "        primary_cadence='1h',\n"
+        "        active_cadence='5m',\n"
+        "        warmup_bars={'1h': 1440, '5m': 12},\n"
+        "        required_s2_series=REQUIRED_S2_SERIES_WAVE0,\n"
+        "        parameters={},\n"
+        "        execution_profile=ExecutionProfileSpecV2(\n"
+        "            profile_id='p', max_gross_leverage=Decimal('1.85'),\n"
+        "            max_leg_leverage=Decimal('0.95'),\n"
+        "        ),\n"
+        "        catastrophe_stop=CatastropheStopSpecV2(),\n"
+        "        governance_ceiling='SHADOW_ONLY',\n"
+        "        artifact_sha256='0' * 64,\n"
+        "        data_pins={},\n"
+        "    )\n"
+        "    try:\n"
+        "        loader.load_manifest(m)\n"
+        "    except ManifestLoadError as exc:\n"
+        "        if exc.code != 'STRATEGY_ON_HOLD':\n"
+        "            print(f'WRONG_HOLD_CODE:{hid}:{exc.code}')\n"
+        "            raise SystemExit(3)\n"
+        "    else:\n"
+        "        print(f'LOADER_RUNTIME_HOLD_BYPASS:{hid}')\n"
+        "        raise SystemExit(4)\n"
+        "print('OK')\n"
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-B",
+            "-c",
+            probe_code,
+            str(core_src),
+            json.dumps(sorted(REQUIRED_HOLD_STRATEGY_IDS)),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if proc.returncode != 0 or proc.stdout.strip() != "OK":
+        detail = (proc.stdout.strip() or proc.stderr.strip() or f"rc={proc.returncode}")[:300]
+        return True, [f"LOADER_RUNTIME_HOLD_CHECK_FAILED: {detail}"]
+    return True, []
+
+
 def _check_hold_strategy_ids(repo_root: Path) -> dict[str, Any]:
     t0 = time.perf_counter()
     witnesses: list[str] = []
@@ -511,37 +738,50 @@ def _check_hold_strategy_ids(repo_root: Path) -> dict[str, Any]:
         witnesses.append(f"MISSING: {portfolio_v2_rel}")
     else:
         try:
-            tree = ast.parse(portfolio_v2_path.read_text(encoding="utf-8"), filename=portfolio_v2_rel)
-            found_def = False
+            tree = ast.parse(
+                portfolio_v2_path.read_text(encoding="utf-8"), filename=portfolio_v2_rel
+            )
+            assignments: list[tuple[int, ast.expr | None]] = []
             for node in tree.body:
-                value: ast.expr | None = None
                 if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                     if node.target.id == "HOLD_STRATEGY_IDS":
-                        value = node.value
+                        assignments.append((node.lineno, node.value))
                 elif isinstance(node, ast.Assign):
                     for tgt in node.targets:
                         if isinstance(tgt, ast.Name) and tgt.id == "HOLD_STRATEGY_IDS":
-                            value = node.value
-                if value is not None:
-                    found_def = True
-                    extracted = _extract_string_set(value)
-                    if extracted is not None:
-                        found_hold_ids = extracted
-                    break
-            if not found_def:
+                            assignments.append((node.lineno, node.value))
+                elif isinstance(node, ast.Delete):
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name) and tgt.id == "HOLD_STRATEGY_IDS":
+                            witnesses.append(
+                                f"DELETED_HOLD_STRATEGY_IDS: {portfolio_v2_rel}:{node.lineno}"
+                            )
+            if not assignments:
                 witnesses.append(f"MISSING_HOLD_STRATEGY_IDS: {portfolio_v2_rel}")
             else:
-                missing_ids = sorted(REQUIRED_HOLD_STRATEGY_IDS - found_hold_ids)
-                if missing_ids:
+                if len(assignments) > 1:
+                    lines = [ln for ln, _ in assignments]
                     witnesses.append(
-                        f"MISSING_HOLD_IDS: {portfolio_v2_rel} missing={missing_ids}"
+                        f"REASSIGNED_HOLD_STRATEGY_IDS: {portfolio_v2_rel} lines={lines}"
                     )
+                _last_ln, last_val = assignments[-1]
+                extracted = _extract_string_set(last_val) if last_val is not None else None
+                if extracted is None:
+                    witnesses.append(f"NON_LITERAL_HOLD_STRATEGY_IDS: {portfolio_v2_rel}")
+                else:
+                    found_hold_ids = extracted
+                    missing_ids = sorted(REQUIRED_HOLD_STRATEGY_IDS - found_hold_ids)
+                    if missing_ids:
+                        witnesses.append(
+                            f"MISSING_HOLD_IDS: {portfolio_v2_rel} missing={missing_ids}"
+                        )
         except SyntaxError as exc:
             witnesses.append(f"SYNTAX_ERROR: {portfolio_v2_rel}:{exc.lineno}: {exc.msg}")
 
     loader_rel = "packages/quant_core/src/quant_core/manifest_loader.py"
     loader_path = repo_root / loader_rel
     loader_blocks_hold = False
+    runtime_probed = False
     if not loader_path.is_file():
         witnesses.append(f"MISSING: {loader_rel}")
     else:
@@ -549,20 +789,72 @@ def _check_hold_strategy_ids(repo_root: Path) -> dict[str, Any]:
             loader_src = loader_path.read_text(encoding="utf-8")
             loader_tree = ast.parse(loader_src, filename=loader_rel)
             imports_hold = False
-            has_hold_guard = False
-            for node in ast.walk(loader_tree):
+            guard_defs: list[ast.FunctionDef] = []
+            loader_methods: dict[str, ast.FunctionDef] = {}
+
+            for node in loader_tree.body:
                 if isinstance(node, ast.ImportFrom) and node.names:
                     if any(a.name == "HOLD_STRATEGY_IDS" for a in node.names):
                         imports_hold = True
                 elif isinstance(node, ast.FunctionDef) and node.name == "_assert_not_hold":
-                    fn_src = ast.get_source_segment(loader_src, node) or ""
-                    if "HOLD_STRATEGY_IDS" in fn_src and "STRATEGY_ON_HOLD" in fn_src:
-                        has_hold_guard = True
-            loader_blocks_hold = imports_hold and has_hold_guard
+                    guard_defs.append(node)
+                elif isinstance(node, ast.ClassDef) and node.name == "ManifestLoader":
+                    for item in node.body:
+                        if isinstance(item, ast.FunctionDef):
+                            loader_methods[item.name] = item
+
+            has_valid_guard = False
+            if len(guard_defs) == 1:
+                fn = guard_defs[0]
+                refs_hold = any(
+                    isinstance(n, ast.Name) and n.id == "HOLD_STRATEGY_IDS"
+                    for n in ast.walk(fn)
+                )
+                raises_hold = any(
+                    isinstance(n, ast.Raise)
+                    and isinstance(n.exc, ast.Call)
+                    and isinstance(n.exc.func, ast.Name)
+                    and n.exc.func.id == "ManifestLoadError"
+                    and any(
+                        isinstance(a, ast.Constant) and a.value == "STRATEGY_ON_HOLD"
+                        for a in n.exc.args
+                    )
+                    for n in ast.walk(fn)
+                )
+                has_valid_guard = refs_hold and raises_hold
+            elif len(guard_defs) > 1:
+                witnesses.append(f"REDEFINED_HOLD_GUARD: {loader_rel}")
+
+            missing_callers: list[str] = []
+            for method_name in REQUIRED_LOADER_HOLD_CALLERS:
+                mnode = loader_methods.get(method_name)
+                if mnode is None:
+                    missing_callers.append(method_name)
+                    continue
+                calls_guard = any(
+                    isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Name)
+                    and n.func.id == "_assert_not_hold"
+                    for n in ast.walk(mnode)
+                )
+                if not calls_guard:
+                    missing_callers.append(method_name)
+
             if not imports_hold:
                 witnesses.append(f"LOADER_MISSING_HOLD_IMPORT: {loader_rel}")
-            if not has_hold_guard:
+            if not has_valid_guard:
                 witnesses.append(f"LOADER_MISSING_HOLD_GUARD: {loader_rel}")
+            for mname in missing_callers:
+                witnesses.append(f"LOADER_MISSING_HOLD_CALL: {loader_rel}:ManifestLoader.{mname}")
+
+            runtime_probed, runtime_witnesses = _probe_loader_runtime_blocks_hold(repo_root)
+            witnesses.extend(runtime_witnesses)
+            loader_blocks_hold = (
+                imports_hold
+                and has_valid_guard
+                and not missing_callers
+                and not runtime_witnesses
+            )
         except SyntaxError as exc:
             witnesses.append(f"SYNTAX_ERROR: {loader_rel}:{exc.lineno}: {exc.msg}")
 
@@ -584,21 +876,17 @@ def _check_hold_strategy_ids(repo_root: Path) -> dict[str, Any]:
                     continue
                 if not any(hid in raw for hid in REQUIRED_HOLD_STRATEGY_IDS):
                     continue
+                rel = fpath.relative_to(repo_root).as_posix()
                 if fname.endswith(".json"):
                     try:
                         parsed = json.loads(raw)
                     except json.JSONDecodeError:
                         continue
-                    sid = parsed.get("strategy_id") or parsed.get("portfolio_id") if isinstance(parsed, dict) else None
-                    if sid in REQUIRED_HOLD_STRATEGY_IDS:
-                        status = str(parsed.get("status", "")).upper()
-                        exportable = bool(parsed.get("exportable", False))
-                        if exportable or status in {"ACTIVE", "EXPORTED", "LIVE", "PAPER"}:
-                            exportable_hits += 1
-                            rel = fpath.relative_to(repo_root).as_posix()
-                            witnesses.append(f"EXPORTABLE_HOLD_MANIFEST: {rel} strategy_id={sid}")
+                    hits = _walk_json_for_active_hold(parsed, rel)
+                    exportable_hits += len(hits)
+                    witnesses.extend(hits)
                 else:
-                    rel = fpath.relative_to(repo_root).as_posix()
+                    exportable_hits += 1
                     witnesses.append(f"HOLD_ID_IN_TOML_MANIFEST: {rel}")
 
     return _result(
@@ -609,6 +897,7 @@ def _check_hold_strategy_ids(repo_root: Path) -> dict[str, Any]:
         details={
             "found_hold_ids": sorted(found_hold_ids),
             "loader_blocks_hold": loader_blocks_hold,
+            "runtime_probed": runtime_probed,
             "exportable_hits": exportable_hits,
         },
     )

@@ -32,7 +32,7 @@ from urllib.parse import quote
 
 import httpx
 
-from quant_core._strict_json import loads_strict_json_object, unique_object_pairs_hook
+from quant_core._strict_json import unique_object_pairs_hook
 
 from .exogenous_calendar import (
     KNOWN_MACRO_EVENT_TYPES,
@@ -129,12 +129,7 @@ def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _parse_json_preserve_decimals(raw_text: str) -> Any:
     """Parse JSON while decoding float literals directly as decimal strings (zero IEEE floats)."""
-    return loads_strict_json_object(
-        raw_text,
-        parse_float=str,
-        object_pairs_hook=_reject_duplicate_json_keys,
-        require_object=False,
-    )
+    return json.loads(raw_text, parse_float=str, object_pairs_hook=_reject_duplicate_json_keys)
 
 
 def _filter_closed_points(
