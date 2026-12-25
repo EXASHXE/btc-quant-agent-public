@@ -88,6 +88,8 @@ def create_app(
     max_critical_attempts: int = 3,
     ai_provider: AIProvider | None = None,
     execution_worker: ExecutionWorker | None = None,
+    manifest_config=None,
+    shadow_tiers_usdt=None,
 ):
     # Enable interactive /docs and /openapi.json on 127.0.0.1 for personal dev ergonomics.
     app = FastAPI(title="QUANT API", version="2.0.0")
@@ -105,7 +107,12 @@ def create_app(
     )
     app.state.execution_reader = ExecutionReader(config.execution_db)
     app.state.execution_worker = execution_worker
-    app.state.pilot = PilotRuntime(config, execution_worker)
+    app.state.pilot = PilotRuntime(
+        config,
+        execution_worker,
+        manifest_config=manifest_config,
+        shadow_tiers_usdt=shadow_tiers_usdt,
+    )
     if execution_worker is not None and execution_worker.notifier is None:
         execution_worker.notifier = app.state.notifier
     app.state.toolbox = ToolBox(config, app.state.store, app.state.now)
@@ -523,18 +530,24 @@ def create_app(
         request: Request,
         symbol: str | None = Query(None),
         episode_id: str | None = Query(None),
+        strategy_id: str | None = Query(None),
+        reference_tier: str | None = Query(None),
     ):
         authenticate(request)
         if symbol is not None and symbol not in config.symbols:
             return JSONResponse(envelope([], reason="INVALID_SYMBOL"), status_code=422)
         if episode_id is not None and len(episode_id) > 128:
             return JSONResponse(envelope([], reason="INVALID_EPISODE"), status_code=422)
+        if strategy_id is not None and len(strategy_id) > 64:
+            return JSONResponse(envelope([], reason="INVALID_STRATEGY_ID"), status_code=422)
         return attribution.attribution(
             config,
             app.state.store,
             app.state.now(),
             symbol=symbol,
             episode_id=episode_id,
+            strategy_id=strategy_id,
+            reference_tier=reference_tier,
         )
 
     @app.get("/v1/events")
@@ -570,6 +583,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--trade-mode", default="DISABLED", choices=["DISABLED", "SIMULATION"])
     parser.add_argument("--pilot-observer", action="store_true", help="Queue commands for the Pilot burn-in worker")
+    parser.add_argument(
+        "--manifest-config",
+        type=Path,
+        default=None,
+        help="Path to declarative active_manifests.json for config-only V4 strategy loading",
+    )
+    parser.add_argument(
+        "--primary-manifest",
+        type=Path,
+        default=None,
+        help="Path to a single CandidateManifestV2 JSON for SIMULATION primary execution",
+    )
     add_ntfy_cli_args(parser)
     return parser
 
@@ -619,7 +644,11 @@ def build_cli_runtime(
 
     push_adapter = resolve_cli_push_adapter(config, token_env=args.ntfy_token_env)
     worker = (
-        ExecutionWorker(config)
+        ExecutionWorker(
+            config,
+            manifest_config=args.manifest_config,
+            primary_manifest=args.primary_manifest,
+        )
         if config.trade_mode == "SIMULATION" and not args.pilot_observer
         else None
     )

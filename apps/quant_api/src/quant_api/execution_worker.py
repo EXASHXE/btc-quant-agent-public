@@ -54,9 +54,23 @@ from quant_core.execution_kernel import (
     exact_decimal,
     parse_decimal,
 )
+from quant_core.manifest_loader import (
+    LoadedPortfolioPlugin,
+    ManifestLoader,
+    ManifestRegistry,
+)
 from quant_core.pilot1 import CHALLENGER, COMBINED_CAP, LEVERAGE, PRIMARY, SLEEVE_CAP, SYNC
 from quant_core.pilot1_simulation import PilotSimulation
+from quant_core.portfolio_rebalancer import (
+    DEFAULT_REBALANCE_IMPACT_BPS,
+    REBALANCER_CHECKPOINT_KIND,
+    PortfolioRebalancer,
+    RebalanceCycleResult,
+    build_portfolio_safety_config,
+)
+from quant_core.portfolio_v2 import CandidateManifestV2
 from quant_core.shadow_v2 import ShadowIsolationError
+from quant_core.strategy_contracts import StrategyContractError
 from quant_transport.binance_usdm_live import (
     BinanceUsdmLiveAdapter,
     VenueOrder,
@@ -77,7 +91,7 @@ from quant_transport.trade_routes import (
 
 from .config import Config
 from .execution_store import ExecutionReader, ExecutionStore
-from .pilot1 import observed_paper_snapshot
+from .pilot1 import ACTIVE_MANIFESTS_RELPATH, observed_paper_snapshot
 from .push.notifier import Notification, PushNotifier, Severity
 from .push.ntfy import (
     add_ntfy_cli_args,
@@ -129,6 +143,12 @@ class ExecutionWorker:
         auto_bootstrap: bool = True,
         pilot_strategy_id: str | None = None,
         filter_resolver: Callable[[str, int], EffectiveFilterSpec | None] | None = None,
+        primary_manifest: (
+            Path | str | Mapping[str, Any] | CandidateManifestV2 | LoadedPortfolioPlugin | None
+        ) = None,
+        primary_plugin_path: Path | str | None = None,
+        manifest_config: Path | str | Mapping[str, Any] | ManifestRegistry | None = None,
+        rebalance_impact_bps: Decimal = DEFAULT_REBALANCE_IMPACT_BPS,
     ) -> None:
         self.live: LiveExecutionSupervisor | None = None
         if isinstance(config, StageBWorkerConfig) or live_adapter is not None:
@@ -146,11 +166,61 @@ class ExecutionWorker:
             now = live_adapter.local_ms
         elif config.trade_mode == TradeMode.LIVE_OWNER_CONFIRMED.value:
             raise ExecutionDisabledError("LIVE_OWNER_CONFIRMED is blocked in API Config")
+        if pilot_strategy_id is not None and (
+            primary_manifest is not None or manifest_config is not None
+        ):
+            raise ExecutionDisabledError("CONFLICTING_LEGACY_PILOT_AND_V4_MANIFEST")
         if pilot_strategy_id is not None:
             if pilot_strategy_id != PRIMARY:
                 raise ShadowIsolationError("SHADOW_ONLY_BLOCKED_FROM_LAYER3", pilot_strategy_id)
             if config.trade_mode != TradeMode.SIMULATION.value:
                 raise ExecutionDisabledError("PILOT_REQUIRES_SIMULATION")
+
+        self.manifest_registry: ManifestRegistry | None = None
+        self.loaded_primary: LoadedPortfolioPlugin | None = None
+        self._rebalance_impact_bps = parse_decimal(
+            rebalance_impact_bps, name="rebalance_impact_bps"
+        )
+        if not self.live and pilot_strategy_id is None:
+            loader = ManifestLoader()
+            if primary_manifest is not None:
+                if config.trade_mode != TradeMode.SIMULATION.value:
+                    raise ExecutionDisabledError("PORTFOLIO_REQUIRES_SIMULATION")
+                loaded = (
+                    primary_manifest
+                    if isinstance(primary_manifest, LoadedPortfolioPlugin)
+                    else loader.load(
+                        primary_manifest,
+                        plugin_path=primary_plugin_path,
+                        observation_mode="SIMULATION",
+                    )
+                )
+                if loaded.manifest.governance_ceiling == "SHADOW_ONLY":
+                    raise ShadowIsolationError("SHADOW_ONLY_BLOCKED_FROM_LAYER3", loaded.strategy_id)
+                self.loaded_primary = loaded
+            elif manifest_config is not None:
+                reg = loader.load_registry(manifest_config)
+                self.manifest_registry = reg
+                if reg.primary is not None:
+                    if config.trade_mode != TradeMode.SIMULATION.value:
+                        raise ExecutionDisabledError("PORTFOLIO_REQUIRES_SIMULATION")
+                    if reg.primary.manifest.governance_ceiling == "SHADOW_ONLY":
+                        raise ShadowIsolationError(
+                            "SHADOW_ONLY_BLOCKED_FROM_LAYER3", reg.primary.strategy_id
+                        )
+                    self.loaded_primary = reg.primary
+            else:
+                active_cfg = config.state_root / ACTIVE_MANIFESTS_RELPATH
+                if active_cfg.is_file():
+                    reg = loader.load_registry(active_cfg)
+                    self.manifest_registry = reg
+                    if reg.primary is not None and config.trade_mode == TradeMode.SIMULATION.value:
+                        if reg.primary.manifest.governance_ceiling == "SHADOW_ONLY":
+                            raise ShadowIsolationError(
+                                "SHADOW_ONLY_BLOCKED_FROM_LAYER3", reg.primary.strategy_id
+                            )
+                        self.loaded_primary = reg.primary
+
         self.config = config
         self.now = now or (lambda: time.time_ns() // 1_000_000)
         self.notifier = notifier
@@ -164,9 +234,15 @@ class ExecutionWorker:
                 self.live.restore_exposure(saved["positions"])
         checkpoint = reader.pilot_checkpoint()
         self.pilot_enabled = pilot_strategy_id == PRIMARY
-        if checkpoint and not self.pilot_enabled:
-            raise ExecutionDisabledError("PILOT_CHECKPOINT_REQUIRES_ISOLATED_P_WORKER")
+        self.portfolio_enabled = self.loaded_primary is not None
+        if checkpoint:
+            if checkpoint.get("kind") == REBALANCER_CHECKPOINT_KIND:
+                if not self.portfolio_enabled:
+                    raise ExecutionDisabledError("PORTFOLIO_CHECKPOINT_REQUIRES_MANIFEST_WORKER")
+            elif not self.pilot_enabled:
+                raise ExecutionDisabledError("PILOT_CHECKPOINT_REQUIRES_ISOLATED_P_WORKER")
         self.pilot = None
+        self.rebalancer: PortfolioRebalancer | None = None
         self.filter_resolver = filter_resolver
         if self.pilot_enabled:
             if policy is not None:
@@ -176,6 +252,15 @@ class ExecutionWorker:
                 per_trade_risk_fraction=SYNC,
                 max_isolated_leverage=LEVERAGE,
                 combined_risk_cap_fraction=COMBINED_CAP,
+            )
+        elif self.portfolio_enabled:
+            assert self.loaded_primary is not None
+            self.policy = policy or AutomationPolicy(
+                strategy_allowlist=(self.loaded_primary.strategy_id,),
+                max_isolated_leverage=max(
+                    Decimal("1"),
+                    self.loaded_primary.manifest.execution_profile.max_gross_leverage,
+                ),
             )
         else:
             self.policy = policy or AutomationPolicy(
@@ -229,6 +314,16 @@ class ExecutionWorker:
                 sleeve_a_gross_cap_fraction=SLEEVE_CAP,
                 max_lot_distortion=Decimal(".75"),
             )
+        if self.portfolio_enabled:
+            assert self.loaded_primary is not None
+            engine_cfg = build_portfolio_safety_config(
+                self.loaded_primary.manifest,
+                run_id=f"v4-{self.config.build_pin}",
+                sink=ExecutionSinkKind.SYNTHETIC_LIVE,
+                initial_cash=self.initial_cash,
+                config_hash=self.config.build_pin,
+                daily_loss_limit_fraction=self.policy.daily_loss_d1_fraction,
+            )
         engine = ExecutionSafetyEngine(engine_cfg, ledger=ledger)
         if self.pilot_enabled:
             self.pilot = PilotSimulation(PRIMARY, self.now(), engine=engine, filter_resolver=self.filter_resolver)
@@ -237,6 +332,40 @@ class ExecutionWorker:
                 self.pilot.restore(checkpoint)
             elif ledger.intent_events:
                 raise ExecutionDisabledError("PILOT_REQUIRES_ISOLATED_LEDGER")
+        elif self.portfolio_enabled:
+            assert self.loaded_primary is not None
+            self.rebalancer = PortfolioRebalancer(
+                self.loaded_primary,
+                engine=engine,
+                filter_resolver=self.filter_resolver,
+                initial_cash=self.initial_cash,
+                impact_bps=self._rebalance_impact_bps,
+                sink=ExecutionSinkKind.SYNTHETIC_LIVE,
+            )
+            checkpoint = ExecutionReader(self.config.execution_db).pilot_checkpoint()
+            if checkpoint:
+                same_manifest = (
+                    checkpoint.get("kind") == REBALANCER_CHECKPOINT_KIND
+                    and checkpoint.get("spec_sha256") == self.loaded_primary.spec_sha256
+                    and checkpoint.get("artifact_sha256") == self.loaded_primary.artifact_sha256
+                )
+                if same_manifest:
+                    self.rebalancer.restore(checkpoint)
+                elif checkpoint.get("kind") == REBALANCER_CHECKPOINT_KIND:
+                    # Config-only strategy hot-swap: permitted cleanly when flat.
+                    recon_acct = ledger.reconstruct_accounting(self.initial_cash)
+                    open_pos = {s: q for s, q in recon_acct.positions.items() if q != ZERO}
+                    if open_pos:
+                        raise StrategyContractError(
+                            "HOT_SWAP_REQUIRES_FLAT_POSITIONS",
+                            f"Open positions {sorted(open_pos)} must be flattened before manifest hot-swap",
+                        )
+                    self.rebalancer.child_seq = max(
+                        int(checkpoint.get("child_seq", 0)),
+                        max((oe.child_seq for oe in ledger.order_events), default=0),
+                    )
+                else:
+                    raise ExecutionDisabledError("PORTFOLIO_CHECKPOINT_KIND_MISMATCH")
         return engine
 
     def _next_notif_rev(self, dedupe_key: str) -> int:
@@ -277,7 +406,7 @@ class ExecutionWorker:
 
     def _build_observed_snapshot(self, checkpoint_ns: int) -> ObservedAccountSnapshot:
         """Translate FixtureExchange authoritative state into ObservedAccountSnapshot for EXEC-08."""
-        if self.pilot_enabled:
+        if self.pilot_enabled or self.portfolio_enabled:
             row = ExecutionReader(self.config.execution_db).read_worker_state()
             if row:
                 self._engine.last_marks.update({p["symbol"]: Decimal(p["mark_price"]) for p in row["positions"]})
@@ -454,6 +583,12 @@ class ExecutionWorker:
         if has_history:
             observed = self._build_observed_snapshot(now_ns)
             res = self._engine.run_restart_recovery(observed)
+            if self.portfolio_enabled and self.rebalancer is not None:
+                self.rebalancer.record_restart(self.now())
+                self.rebalancer.child_seq = max(
+                    self.rebalancer.child_seq,
+                    max((o.child_seq for o in self._engine.orders.values()), default=0),
+                )
         else:
             observed = self._build_observed_snapshot(now_ns)
             res = self._engine.bootstrap_and_reconcile(
@@ -618,6 +753,8 @@ class ExecutionWorker:
         worker_state = self._build_worker_state_dict(now_ms)
         if self.pilot is not None:
             worker_state["pilot"] = self.pilot.checkpoint()
+        elif self.rebalancer is not None:
+            worker_state["pilot"] = self.rebalancer.checkpoint()
         pending_actions = list(self._staged_pending_actions)
         execution_lifts = list(self._staged_execution_lifts)
         try:
@@ -699,6 +836,38 @@ class ExecutionWorker:
             self.pilot.postings.clear()
             self.pilot.decisions = self.pilot.checkpoint()["decisions"]
             return decisions
+
+    def run_portfolio_cycle(
+        self,
+        frame,
+        *,
+        marks=None,
+        atr_24h=None,
+        funding=(),
+    ) -> RebalanceCycleResult:
+        """Drive the manifest-loaded ABI-V4 PortfolioRebalancer from completed frames."""
+        with self._lock:
+            self._assert_not_quarantined()
+            if self.rebalancer is None or self.config.trade_mode != TradeMode.SIMULATION.value:
+                raise ExecutionDisabledError("PORTFOLIO_REQUIRES_SIMULATION")
+            if self._kill_switch_armed or self._engine.account_state not in (
+                AccountState.ACTIVE,
+                AccountState.READY,
+            ):
+                raise ExecutionDisabledError("PORTFOLIO_ACCOUNT_BLOCKED")
+            try:
+                result = self.rebalancer.run_cycle(
+                    frame,
+                    marks=marks,
+                    atr_24h=atr_24h,
+                    funding=funding,
+                )
+                self._persist_snapshot()
+            except Exception:
+                self._persistence_uncertain = True
+                self._quarantined_engine = self._engine
+                raise
+            return result
 
     def register_pending_opportunity(
         self,
@@ -890,6 +1059,12 @@ class ExecutionWorker:
                     "status": "REJECTED",
                     "reason": "SHADOW_ONLY_BLOCKED_FROM_LAYER3",
                     "rejection_reasons": ["SHADOW_ONLY_BLOCKED_FROM_LAYER3"],
+                }
+            elif self.portfolio_enabled and command_type in ("CONFIRM", "TWEAK", "CANCEL"):
+                result = {
+                    "accepted": False,
+                    "status": "REJECTED",
+                    "reason": "PORTFOLIO_REQUIRES_STRATEGY_CYCLE",
                 }
             elif (
                 (not self.pilot_enabled or command_type != "FLATTEN_REDUCE_ONLY") and (
@@ -1526,7 +1701,7 @@ class ExecutionWorker:
                 return None if self.pilot is not None else 0
 
         try:
-            if self.pilot is None:
+            if self.pilot is None and self.rebalancer is None:
                 return self._flatten_fixture_positions_locked(now_ms)
             if not self._engine.connection_known or self._engine.sticky_halt_reasons or (
                 self._engine.account_state not in (
@@ -1535,6 +1710,8 @@ class ExecutionWorker:
                 )
             ):
                 return None
+            if self.rebalancer is not None:
+                return len(self.rebalancer.flatten_all(now_ms=now_ms))
             return len(self.pilot.flatten(now_ms))
         finally:
             if restore_manual_halt:
@@ -1688,6 +1865,9 @@ class ExecutionWorker:
             ):
                 if self.pilot is not None:
                     self.pilot.cancel_entry(o.symbol, now_ms)
+                    continue
+                if self.rebalancer is not None:
+                    self.rebalancer._cancel_order_clean(o.client_order_id, now_ms=now_ms)
                     continue
                 self._engine.request_cancel(o.client_order_id, cancel_request_ns=now_ns)
                 c_ack = self.fixture.cancel(o.symbol, o.client_order_id, is_algo=False)
@@ -2482,6 +2662,8 @@ def build_worker_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--state-root", type=Path, required=True)
     parser.add_argument("--trade-mode", default="DISABLED", choices=["DISABLED", "SIMULATION"])
     parser.add_argument("--poll-seconds", type=float, default=1.0)
+    parser.add_argument("--manifest-config", type=Path, default=None)
+    parser.add_argument("--primary-manifest", type=Path, default=None)
     parser.add_argument("--once", action="store_true")
     add_ntfy_cli_args(parser)
     return parser
@@ -2499,7 +2681,12 @@ def main() -> None:
     term_store = TerminalStore(config.terminal_db)
     push_adapter = resolve_cli_push_adapter(config, token_env=args.ntfy_token_env)
     notifier = PushNotifier(term_store, push_adapter, lambda: time.time_ns() // 1_000_000)
-    worker = ExecutionWorker(config, notifier=notifier)
+    worker = ExecutionWorker(
+        config,
+        notifier=notifier,
+        manifest_config=args.manifest_config,
+        primary_manifest=args.primary_manifest,
+    )
     if args.once:
         worker.poll_terminal_commands(term_store)
         return
