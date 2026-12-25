@@ -122,3 +122,42 @@
 :root:is([data-theme='ancient-light'],[data-theme='ouroboros']) .r42-pos-module {
   box-shadow:inset 0 1px 0 var(--polish-edge),0 2px 7px var(--polish-shadow);
 }
+
+/* V4 multi-sleeve portfolio & leverage meter (reusing R4.2 TOTK design tokens). */
+.r42-v4-sleeves {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(140px,1fr));
+  gap:10px;
+  margin-bottom:12px;
+}
+.r42-v4-sleeve-row,
+.r42-v4-leverage {
+  display:flex;
+  flex-direction:column;
+  gap:5px;
+}
+.r42-v4-leverage {
+  margin-bottom:12px;
+}
+.r42-v4-sleeve-head {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  font-size:12px;
+}
+.r42-v4-meter {
+  height:6px;
+  border-radius:999px;
+  background:var(--r42-surface-2);
+  overflow:hidden;
+}
+.r42-v4-meter-fill {
+  display:block;
+  height:100%;
+  border-radius:999px;
+  transition:width 180ms ease;
+}
+.r42-v4-meter-fill.accent { background:var(--r42-accent); }
+.r42-v4-meter-fill.profit { background:var(--r42-profit); }
+.r42-v4-meter-fill.loss { background:var(--r42-loss); }
