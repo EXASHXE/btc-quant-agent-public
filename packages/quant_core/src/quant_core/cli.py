@@ -34,7 +34,6 @@ from quant_transport.scope import (
     load_personal_config,
     open_directory,
     personal_scope,
-    protected_file,
     reject_environment,
     require_foreground,
     secure_dir_stat,
@@ -43,7 +42,7 @@ from quant_transport.transport_v3 import TransportV3
 
 from . import __version__
 from .admission import CausalAdapter, publication_row, read_store
-from .collector import CANARY, ORIGIN_FIXTURE, ORIGIN_GENUINE, collect, completed_end, plan_a
+from .collector import CANARY, ORIGIN_FIXTURE, ORIGIN_GENUINE, collect, plan_a
 from .engine_v1 import Engine
 from .fixtures import VENUE_START_MS, FixtureClock, FixtureTransport
 from .journal import Journal
@@ -106,21 +105,16 @@ def offline_scope(stage, clock, symbols=SYMBOLS, budget=None):
                  digest(ident), symbols)
 
 
-def _evaluate_unlocked(state, scan, *, origin=None, symbol=None, symbols=None, radar_reader=None):
+def _evaluate_unlocked(state, scan, *, origin=None, symbol=None, symbols=None):
     require_b2_writer(state)
     journal_path = state / "decision.sqlite"
-    if radar_reader is not None:
-        check(radar_reader.path == journal_path.absolute(), "RADAR_CHECKPOINT_PATH_MISMATCH")
     if journal_path.exists():
-        (radar_reader or CoreJournalReader(journal_path)).refresh()
+        CoreJournalReader(journal_path).refresh()
     journal = Journal(journal_path, create=True, policy=DEFAULT_POLICY)
     adapter = CausalAdapter(state / "market_evidence.sqlite", lineage_origin=origin)
     engine = Engine(adapter, journal)
     selected = symbols if symbols is not None else (symbol,) if symbol else adapter.qualified_symbols(scan)
-    cards = [engine.evaluate(s, scan=scan) for s in selected]
-    if radar_reader is not None:
-        radar_reader.refresh()  # attest the newly published exact snapshot
-    return cards
+    return [engine.evaluate(s, scan=scan) for s in selected]
 
 
 def evaluate(state, scan, *, origin=None, symbol=None, symbols=None):
@@ -129,29 +123,6 @@ def evaluate(state, scan, *, origin=None, symbol=None, symbols=None):
 
 
 def scan(args):
-    radar_v2 = getattr(args, "radar_v2", False)
-    scheduler_tick = getattr(args, "radar_tick_ms", None)
-    config_pin = getattr(args, "radar_config_sha256", None)
-    normal_minutes = getattr(args, "radar_normal_minutes", None)
-    require(normal_minutes is None or scheduler_tick is not None, "RADAR_SCHEDULER_BINDING_REQUIRED")
-    require(
-        (scheduler_tick is None and config_pin is None)
-        or (radar_v2 and args.live and args.yes and args.stage == "S3_PLAN_A"
-            and scheduler_tick is not None and config_pin is not None),
-        "RADAR_SCHEDULER_BINDING_REQUIRED",
-    )
-
-    def result(state, payload, cards, origin):
-        response = scan_result(payload, cards)
-        if radar_v2:
-            from .radar_runtime import assemble_contexts
-
-            response["radar_v2"] = {
-                "scan": "PUBLISHED" if cards else "NOT_EVALUATED",
-                "cards": assemble_contexts(state, payload, cards, origin=origin) if cards else [],
-            }
-        return response
-
     rehearsal_symbols = getattr(args, "symbols", None)
     require(rehearsal_symbols is None or (not args.live and args.state is None),
             "SYMBOLS_REQUIRE_STATELESS_REHEARSAL")
@@ -162,10 +133,9 @@ def scan(args):
         if args.state is None:
             symbols = parse_symbols(rehearsal_symbols) if rehearsal_symbols is not None else SYMBOLS
             nominal = CANARY if stage == "S2_CANARY" else (*CANARY, *plan_a(VENUE_START_MS, symbols))
-            return ({"mode": "OFFLINE_REHEARSAL", "stage": stage, "planned_gets": len(nominal),
+            return {"mode": "OFFLINE_REHEARSAL", "stage": stage, "planned_gets": len(nominal),
                     "market_status": "NOT_EVALUATED", "attempts": 0, "retry": 0, "cards": 0,
                     "routes": [request.route for request in nominal]}
-                    | ({"radar_v2": {"scan": "NOT_RUN", "cards": []}} if radar_v2 else {}))
         state = private_state(state_path(args.state))
         path = state / "market_evidence.sqlite"
         with scan_lock(state):
@@ -184,16 +154,9 @@ def scan(args):
             universe = parse_symbols(config.get("symbols", SYMBOLS))
             budget = Budget.parse(config["budget"], universe) if config else None
             scope = offline_scope(stage, clock, universe, budget)
-            options = {}
-            if radar_v2 and stage == "S3_PLAN_A":
-                from .radar_runtime import collection_cache
-                options["cache"] = collection_cache(state, ORIGIN_FIXTURE)
             payload = collect(BudgetLedger(path, clock=clock, boot="fixture"), scope, FixtureTransport(clock, universe),
-                              origin=ORIGIN_FIXTURE, **options)
-            cards = (_evaluate_unlocked(state, payload["scan"], origin=ORIGIN_FIXTURE,
-                                        symbols=tuple(payload["fast_age_ms"]))
-                     if radar_v2 and stage == "S3_PLAN_A" else [])
-            return result(state, payload, cards, ORIGIN_FIXTURE)
+                              origin=ORIGIN_FIXTURE)
+            return scan_result(payload, [])
     require(args.state is None and ((args.scope is None) != (args.stage is None)),
             "LIVE_SCOPE_AND_FIXED_STATE_REQUIRED")
     require(not args.yes or args.stage is not None, "YES_REQUIRES_LIVE_STAGE")
@@ -207,62 +170,27 @@ def scan(args):
     with scan_lock(state):
         require_b2_writer(state)
         if wire is None:
-            scope = _personal_scan_scope(state, args.stage, config_pin)
-        symbols = scope.symbols
-        radar_reader = None
-        if scheduler_tick is not None:
-            from .radar_journal import radar_reader_from_env
-
-            radar_reader = radar_reader_from_env(state)
-            now = SystemClock().sample().wall_ms
-            require(scheduler_tick % 300_000 == 0 and 15_000 <= now - scheduler_tick <= 45_000,
-                    "RADAR_TICK_WINDOW_CLOSED")
-            if scheduler_tick % ((normal_minutes or 15) * 60_000):
-                from .radar_runtime import active_symbols
-
-                journal = state / "decision.sqlite"
-                previous = (radar_reader.latest_cards() if radar_reader is not None
-                            else CoreJournalReader(journal).cards()) if journal.exists() else []
-                symbols = active_symbols(previous, now, symbols=scope.symbols)
-                if not symbols:
-                    return {"radar_v2": {"scan": "SKIPPED_NO_ACTIVE", "cards": []}, "attempts": 0}
-        if wire is None:
+            scope = _personal_scan_scope(state, args.stage)
             wire = TransportV3(confirm_personal(scope, yes=args.yes))
-        payload = _collect_live(state, scope, wire, scheduler_tick, incremental=radar_v2)
+        payload = _collect_live(state, scope, wire)
         cards = (_evaluate_unlocked(state, payload["scan"], origin=ORIGIN_GENUINE,
-                                    symbols=tuple(symbol for symbol in symbols if symbol in payload["fast_age_ms"]),
-                                    **({"radar_reader": radar_reader} if radar_reader is not None else {}))
+                                    symbols=tuple(symbol for symbol in scope.symbols if symbol in payload["fast_age_ms"]))
                  if scope.stage == "S3_PLAN_A" else [])
-        return result(state, payload, cards, ORIGIN_GENUINE)
+        return scan_result(payload, cards)
 
 
-def _personal_scan_scope(state, stage, config_pin):
-    scope = personal_scope(state / "config.json", stage, SystemClock().sample().wall_ms)
-    if config_pin is not None:
-        raw = protected_file(state / "config.json")
-        require(hashlib.sha256(raw).hexdigest() == config_pin
-                and hashlib.sha256(raw + b"\0" + scope.run_id.encode()).hexdigest() == scope.sha256,
-                "RADAR_CONFIG_BINDING_CHANGED")
-    return scope
+def _personal_scan_scope(state, stage):
+    return personal_scope(state / "config.json", stage, SystemClock().sample().wall_ms)
 
 
-def _collect_live(state, scope, wire, scheduler_tick, *, incremental=False):
+def _collect_live(state, scope, wire):
     prior_daily_spend = require_archived_budget_expired(state)
     options = {"prior_daily_spend": prior_daily_spend} if prior_daily_spend and any(prior_daily_spend) else {}
     ledger = BudgetLedger(state / "market_evidence.sqlite", **options)
     with ledger.connection() as db:
         require(not db.execute("SELECT 1 FROM runs WHERE origin<>? LIMIT 1", (ORIGIN_GENUINE,)).fetchone(),
                 "SOURCE_LINEAGE_CONFLICT")
-    options = {}
-    if incremental and scope.stage == "S3_PLAN_A":
-        from .radar_runtime import collection_cache
-
-        options["cache"] = collection_cache(state, ORIGIN_GENUINE)
-    payload = collect(ledger, scope, wire, origin=ORIGIN_GENUINE, **options)
-    if scheduler_tick is not None:
-        require(completed_end("5m", payload["bar_cutoff_ms"]) == scheduler_tick,
-                "RADAR_TICK_VENUE_ALIGNMENT_FAILED")
-    return payload
+    return collect(ledger, scope, wire, origin=ORIGIN_GENUINE)
 
 
 def s9_market_publication(state, scan):
@@ -436,10 +364,6 @@ def parser():
     commands.add_parser("doctor", allow_abbrev=False)
     command = commands.add_parser("scan", allow_abbrev=False)
     command.add_argument("--live", action="store_true")
-    command.add_argument("--radar-v2", action="store_true")
-    command.add_argument("--radar-tick-ms", type=int, help=argparse.SUPPRESS)
-    command.add_argument("--radar-config-sha256", help=argparse.SUPPRESS)
-    command.add_argument("--radar-normal-minutes", type=int, choices=(15, 30), help=argparse.SUPPRESS)
     command.add_argument("--scope")
     command.add_argument("--stage", choices=STAGES)
     command.add_argument("--symbols", nargs="+", help="symbols for the stateless offline rehearsal")

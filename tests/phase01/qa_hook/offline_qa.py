@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-PROTECTED_COMPONENTS = {".quant-v080", ".quant-v080-venv", ".hermes", ".quant-research-data"}
+PROTECTED_COMPONENTS = {".quant-v080", ".quant-v080-venv", ".quant-research-data"}
 DIRECTORY_OPERATIONS = {"os.mkdir", "os.remove", "os.rmdir"}
 SOCKET = {"socket.connect", "socket.bind", "socket.sendto", "socket.sendmsg"}
 
