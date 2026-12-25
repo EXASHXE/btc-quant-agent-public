@@ -3,6 +3,7 @@ minversion = "8.0"
 testpaths = [
   "tests/phase01",
   "tests/phase02",
+  "packages/quant_research/tests",
   "packages/quant_runtime/tests",
   "infrastructure/runtime-foundation/tests",
   "infrastructure/feishu-relay/tests",

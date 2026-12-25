@@ -1,0 +1,85 @@
+"""Pure stdlib and the destination ABI. No research runtime dependency."""
+
+from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
+
+from quant_core.strategy_v2 import (
+    DataRequirementsV2,
+    ExecutionPolicyHint,
+    ExitPolicySpec,
+    StrategyDecisionV2,
+    StrategySpecV2,
+    StrategyStateV2,
+)
+
+
+class Plugin:
+    def __init__(self):
+        self.spec_v2 = StrategySpecV2(
+            NAME,
+            "1.0",
+            PARAMS,
+            DataRequirementsV2((SYMBOL,), (CLOCK,), {CLOCK: PARAMS["lookback"] + 1}, CLOCK, CLOCK),
+            "SHADOW_ONLY",
+            sha256(Path(__file__).read_bytes()).hexdigest(),
+            {"rule": RULE_HASH},
+            default_exit_policy=ExitPolicySpec(
+                "SYSTEM_EXIT", False, params=PARAMS, summary="Strategy-managed exit"
+            ),
+            default_execution_hint=ExecutionPolicyHint("TAKER"),
+            description="Offline candidate",
+        )
+
+    def initial_state(self, symbol, cycle_ms):
+        if symbol != SYMBOL:
+            raise ValueError("undeclared symbol")
+        return StrategyStateV2(NAME, "1.0", self.spec_v2.spec_sha256, symbol, 1, cycle_ms)
+
+    def evaluate_v2(self, frame, symbol, *, state=None, position=None):
+        now = frame.cycle_ms
+        spec = self.spec_v2
+        state = state or self.initial_state(symbol, now)
+        if (
+            symbol != SYMBOL
+            or state.symbol != symbol
+            or state.spec_sha256 != spec.spec_sha256
+            or state.strategy_id != NAME
+            or state.strategy_version != spec.version
+            or state.updated_ms > now
+            or (position and (position.as_of_ms > now or position.symbol != symbol))
+        ):
+            raise ValueError("invalid state binding")
+        bars = frame.bars.get(symbol, {}).get(CLOCK, ())
+        if not bars or bars[-1].end_ms != now or not spec.data_requirements.accepts_entry_time(now):
+            return StrategyDecisionV2("DEFER", symbol, next_state=state)
+        pos = (
+            None
+            if position is None
+            else dict(
+                opened_ms=position.opened_ms,
+                units=float(position.remaining_qty) * (1 if position.side == "LONG" else -1),
+                entry=float(position.entry_vwap),
+            )
+        )
+        closes = tuple(float(b.close) for b in bars[-PARAMS["lookback"] - 1 :])
+        target, payload = rule(closes, now, pos, dict(state.payload), PARAMS)
+        new = StrategyStateV2(NAME, "1.0", spec.spec_sha256, symbol, 1, now, payload)
+        meta = {"target_bp": target, "decision_ms": now}
+        if not target:
+            kind = "EXIT_INTENT" if target == 0 and position else "NO_ACTION"
+            return StrategyDecisionV2(kind, symbol, next_state=new, filter_meta=meta)
+        price = bars[-1].close
+        stop = Decimal(PARAMS["stop_bp"]) / 10000
+        return StrategyDecisionV2(
+            "ENTRY_INTENT",
+            symbol,
+            direction="LONG" if target > 0 else "SHORT",
+            entry_price=price,
+            stop_price=price * (1 - stop if target > 0 else 1 + stop),
+            requested_risk_fraction=abs(Decimal(target)) * stop / 10000,
+            exit_policy=spec.default_exit_policy,
+            execution_hint=spec.default_execution_hint,
+            filter_meta=meta,
+            next_state=new,
+        )
