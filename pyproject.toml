@@ -18,6 +18,10 @@ pythonpath = [
   "infrastructure/feishu-relay",
 ]
 addopts = "-q -ra -p no:cacheprovider"
+markers = [
+  "l2_golden: slow real-DEV golden parity, full-span 4.25yr replays, and isolated multi-window locks",
+  "slow: slow integration or subprocess-heavy tests",
+]
 
 [tool.ruff]
 line-length = 100

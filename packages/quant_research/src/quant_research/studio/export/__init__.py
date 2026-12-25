@@ -385,9 +385,9 @@ def export_portfolio_v2(
                 )
             pins[sk] = sv
 
-    # Verify all quant_core/plugins/*.py files are 100% pure stdlib + quant_core only.
+    # Verify all quant_core/plugins/**/*.py files are 100% pure stdlib + quant_core only.
     plugins_dir = core_src / "quant_core" / "plugins"
-    for py_file in sorted(plugins_dir.glob("*.py")):
+    for py_file in sorted(plugins_dir.rglob("*.py")):
         _assert_pure_stdlib_ast(
             py_file.read_text(encoding="utf-8"),
             allow_quant_core=True,

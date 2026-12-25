@@ -22,8 +22,8 @@ import hashlib
 import importlib.util
 import json
 import math
-import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -39,10 +39,10 @@ if importlib.util.find_spec("quant_core") is None and str(QUANT_CORE_SRC) not in
 
 from quant_research.step4.lanes.common.l3_simulator import BINANCE_USDM_FILTERS
 from quant_research.studio.data import MAJORS_3
-from quant_research.studio.data.exogenous import ACTIVE_DEV_END_MS, HARD_WALL_MS, HOUR_MS
-from quant_research.studio.data.market import PANEL_V2_MANIFEST, PANEL_V2_SHA, reference_panel
+from quant_research.studio.data.exogenous import ACTIVE_DEV_END_MS, HOUR_MS
+from quant_research.studio.data.market import PANEL_V2_MANIFEST, PANEL_V2_SHA
 from quant_research.studio.engine.diagnostics import utc_close_daily_returns
-from quant_research.studio.engine.replay import prepare, replay
+from quant_research.studio.engine.replay import replay
 from quant_research.studio.export import (
     _assert_pure_stdlib_ast,
     export_portfolio_v2,
@@ -52,7 +52,6 @@ from quant_research.studio.export.verify_portfolio_v2_parity import (
     AnchoredStopEpisodeState,
     advance_anchored_episode_stop,
     build_isolated_frames_from_panel,
-    load_s2_tables_for_export,
 )
 from quant_research.studio.sdk.plugins.spack2_portfolio import (
     compute_spack2_portfolio_weights,
@@ -260,22 +259,6 @@ def _reject_json_float_or_const(token: str) -> Any:
     raise ValueError(f"Binary float or non-standard JSON constant forbidden: {token!r}")
 
 
-def _resolve_dev_paths() -> tuple[Path, Path, Path] | None:
-    ref_p = Path(os.environ.get("REF", "/root/workspace/quant/data/active/studio_ref_panel_v2"))
-    exog_p = Path(
-        os.environ.get("QUANT_EXOGENOUS_ROOT", "/root/workspace/quant/data/active/exogenous_s2_v1")
-    )
-    mf_p = Path(
-        os.environ.get(
-            "QUANT_DEV_MANIFEST",
-            "/root/workspace/quant/evidence/PKG-STUDIO-DATA-INTEGRITY-R1B-20261224/dev_file_manifest_r1b_repaired.json",
-        )
-    )
-    if ref_p.is_dir() and exog_p.is_dir() and mf_p.is_file():
-        return ref_p, exog_p, mf_p
-    return None
-
-
 def _hash_canonical_weight_matrix(
     decision_ms: np.ndarray,
     symbols: tuple[str, ...],
@@ -356,78 +339,123 @@ def _aggregate_5m_extrema_to_1h(
 
 
 @pytest.fixture(scope="module")
-def dev_ctx(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
-    paths = _resolve_dev_paths()
-    if paths is None:
-        pytest.skip("requires local read-only DEV studio_ref_panel_v2 and exogenous_s2_v1")
-    ref_p, exog_p, mf_p = paths
-
-    # Strictly guard DEV < 2026-04-01 UTC (< HARD_WALL_MS 2026-05-01 UTC).
-    assert ACTIVE_DEV_END_MS == 1_775_001_600_000
-    assert ACTIVE_DEV_END_MS < HARD_WALL_MS
-    for wname, (ws, we, _warm) in GOLDEN_WINDOWS.items():
-        assert ws < we <= ACTIVE_DEV_END_MS, f"window {wname} crosses DEV boundary"
-
-    prev_env = {
-        k: os.environ.get(k) for k in ("QUANT_DEV_MANIFEST", "QUANT_EXOGENOUS_ROOT", "REF")
-    }
-    os.environ["QUANT_DEV_MANIFEST"] = str(mf_p)
-    os.environ["QUANT_EXOGENOUS_ROOT"] = str(exog_p)
-    os.environ["REF"] = str(ref_p)
-    try:
-        panel_full = reference_panel(
-            ref_p, MAJORS_3, (FULL_DEV_START_MS, ACTIVE_DEV_END_MS), False, extended=True, swarm=True
+def golden_window_frames(
+    dev_panel_full: Any, dev_s2_tables: dict[str, Any]
+) -> dict[str, tuple[pd.DataFrame, list[dict[str, Any]]]]:
+    """Build immutable pure-Decimal ABI-V4 frames once per GOLDEN_WINDOW (shared across finalists)."""
+    cache: dict[str, tuple[pd.DataFrame, list[dict[str, Any]]]] = {}
+    for window_name, (ws, we, warm) in GOLDEN_WINDOWS.items():
+        sub = dev_panel_full.loc[
+            (dev_panel_full["decision_ms"] >= ws) & (dev_panel_full["decision_ms"] < we)
+        ].reset_index(drop=True)
+        assert int(sub["decision_ms"].max()) < ACTIVE_DEV_END_MS
+        _, base_frames = build_isolated_frames_from_panel(
+            sub, dev_s2_tables, warmup_bars=warm, equity_usdt=None
         )
-        assert int(panel_full["decision_ms"].max()) < ACTIVE_DEV_END_MS
-        s2_tables = load_s2_tables_for_export(exogenous_root=exog_p)
-        for sname, sdf in s2_tables.items():
-            assert int(sdf["available_ms"].max()) < ACTIVE_DEV_END_MS, f"S2 {sname} crossed DEV wall"
+        cache[window_name] = (sub, base_frames)
+    return cache
 
-        # Fresh standalone pure-stdlib exports for BOTH DEF-3M and BAL-3M.
-        export_root = tmp_path_factory.mktemp("s_clean_4_exports")
-        exports: dict[str, tuple[Path, CandidateManifestV2]] = {}
-        for sid in FINALISTS:
-            out_dir = export_root / sid
-            manifest = export_portfolio_v2(
-                sid, out_dir, quant_core_path=QUANT_CORE_SRC, exogenous_root=exog_p
-            )
-            exports[sid] = (out_dir, manifest)
 
-        # Shared full 4.25-year Research weights across all 2 x 5 = 10 (strategy, mode) cells
-        # covering all 4 explicit capital tiers ($500/$1k/$2k/$5k) AND common-signal (None).
-        full_weights: dict[tuple[str, int | None], tuple[Any, np.ndarray]] = {}
-        for sid in FINALISTS:
-            for cap in CAPITAL_MODES:
-                cap_f = float(cap) if cap is not None else None
-                r_params = get_finalist_portfolio_params(sid, capital_usdt=cap_f)
-                r_params["exogenous_root"] = str(exog_p)
-                c, w_res, _, _ = compute_spack2_portfolio_weights(
-                    "SPACK2-PORTFOLIO", panel_full, r_params, capital_usdt=cap_f
-                )
-                full_weights[(sid, cap)] = (c, w_res)
-
-        # Shared full 4.25-year 5m perp + 5m mark tape (reused for BOTH 5m SL audit & L3 replay).
-        tape_full = prepare(MAJORS_3, (FULL_DEV_START_MS, ACTIVE_DEV_END_MS), cache=None)
-        for sym in MAJORS_3:
-            assert int(tape_full["raw_5m_perp_by_symbol"][sym]["open_ms"].max()) < ACTIVE_DEV_END_MS
-            assert int(tape_full["raw_5m_mark_by_symbol"][sym]["open_ms"].max()) < ACTIVE_DEV_END_MS
-
-        yield {
-            "ref_p": ref_p,
-            "exog_p": exog_p,
-            "mf_p": mf_p,
-            "panel_full": panel_full,
-            "s2_tables": s2_tables,
-            "exports": exports,
-            "full_weights": full_weights,
-            "tape_full": tape_full,
+@pytest.fixture(scope="module")
+def golden_isolated_reports(
+    dev_v4_exports: dict[str, tuple[Path, Any]],
+    golden_window_frames: dict[str, tuple[pd.DataFrame, list[dict[str, Any]]]],
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Pre-run the 8 pure-stdlib `python -I -S -B` window calls (<=4 workers, ~25MB USS each)."""
+    runs_payload = [
+        {
+            "run_id": "common" if cap is None else str(cap),
+            "equity_usdt": None if cap is None else str(cap),
+            "restart_at_indices": [12, 32],
+            "verify_restart_equivalence": True,
         }
-    finally:
-        for k, v in prev_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        for cap in CAPITAL_MODES
+    ]
+    tasks = [
+        (window_name, sid, dev_v4_exports[sid][0], golden_window_frames[window_name][1])
+        for window_name in ("FULL_SLICE", "EARLY", "MID", "RECENT")
+        for sid in FINALISTS
+    ]
+
+    def _run_one(item: tuple[str, str, Path, list[dict[str, Any]]]) -> tuple[tuple[str, str], dict[str, Any]]:
+        wname, sid, out_dir, frames = item
+        rep = isolated_portfolio(
+            out_dir,
+            QUANT_CORE_SRC,
+            {"frames": frames, "runs": runs_payload},
+            timeout=300,
+        )
+        return (wname, sid), rep
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(pool.map(_run_one, tasks))
+
+
+@pytest.fixture(scope="module")
+def s2_degraded_ctx(
+    dev_panel_full: Any,
+    dev_s2_tables: dict[str, Any],
+    dev_v4_exports: dict[str, tuple[Path, Any]],
+) -> dict[str, Any]:
+    """Build EARLY window S2 missing/stale frames and run pure-stdlib checks (<=4 workers)."""
+    ws, we, warm = GOLDEN_WINDOWS["EARLY"]  # 100% live S2 risk-off active during eval
+    sub = dev_panel_full.loc[
+        (dev_panel_full["decision_ms"] >= ws) & (dev_panel_full["decision_ms"] < we)
+    ].reset_index(drop=True)
+    empty_s2 = {
+        k: pd.DataFrame(
+            {
+                "event_ms": pd.Series([], dtype="int64"),
+                "available_ms": pd.Series([], dtype="int64"),
+                "value": pd.Series([], dtype="float64"),
+            }
+        )
+        for k in REQUIRED_S2_SERIES_WAVE0
+    }
+    stale_cutoff_ms = ws - 150 * HOUR_MS  # strictly > 120h stale before every bar in window
+    stale_s2 = {
+        k: df.loc[df["available_ms"] <= stale_cutoff_ms].reset_index(drop=True)
+        for k, df in dev_s2_tables.items()
+    }
+    _, frames_missing = build_isolated_frames_from_panel(
+        sub, None, warmup_bars=warm, equity_usdt=Decimal("5000")
+    )
+    _, frames_stale = build_isolated_frames_from_panel(
+        sub, stale_s2, warmup_bars=warm, equity_usdt=Decimal("5000")
+    )
+    modes = (
+        ("missing", empty_s2, frames_missing),
+        ("stale_gt_120h", stale_s2, frames_stale),
+    )
+    tasks = [
+        (sid, mode, dev_v4_exports[sid][0], frames)
+        for sid in FINALISTS
+        for mode, _s2, frames in modes
+    ]
+
+    def _run_deg(
+        item: tuple[str, str, Path, list[dict[str, Any]]]
+    ) -> tuple[tuple[str, str], dict[str, Any]]:
+        sid, mode, out_dir, frames = item
+        rep = isolated_portfolio(
+            out_dir,
+            QUANT_CORE_SRC,
+            {
+                "frames": frames,
+                "restart_at_indices": [16, 36],
+                "verify_restart_equivalence": True,
+            },
+            timeout=300,
+        )
+        return (sid, mode), rep
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        reports = dict(pool.map(_run_deg, tasks))
+    return {
+        "sub": sub,
+        "modes": modes,
+        "reports": reports,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -436,11 +464,11 @@ def dev_ctx(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
 
 
 def test_s_clean_4_fresh_export_hygiene_and_hold_gate(
-    dev_ctx: dict[str, Any], tmp_path: Path
+    dev_v4_exports: dict[str, tuple[Path, Any]], tmp_path: Path
 ) -> None:
     """Verify fresh pure-stdlib standalone exports for DEF-3M & BAL-3M and Alpha HOLD gates."""
     for sid in FINALISTS:
-        out_dir, manifest = dev_ctx["exports"][sid]
+        out_dir, manifest = dev_v4_exports[sid]
         cand_path = out_dir / "candidate.py"
         manifest_path = out_dir / "candidate_manifest.json"
         assert cand_path.is_file() and manifest_path.is_file()
@@ -495,45 +523,22 @@ def test_s_clean_4_fresh_export_hygiene_and_hold_gate(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.l2_golden
+@pytest.mark.slow
 @pytest.mark.parametrize("window_name", ["FULL_SLICE", "EARLY", "MID", "RECENT"])
 @pytest.mark.parametrize("strategy_id", FINALISTS)
 def test_s_clean_4_isolated_multi_window_4tier_j3_parity_and_restart(
-    dev_ctx: dict[str, Any],
+    dev_env: tuple[Path, Path, Path],
+    dev_full_4y_weights: dict[tuple[str, int | None], tuple[Any, np.ndarray]],
+    golden_window_frames: dict[str, tuple[pd.DataFrame, list[dict[str, Any]]]],
+    golden_isolated_reports: dict[tuple[str, str], dict[str, Any]],
     window_name: str,
     strategy_id: str,
 ) -> None:
     """Prove exact 0-diff J3 parity + crash/restart equivalence across 4 windows x 4 capital tiers."""
-    panel_full = dev_ctx["panel_full"]
-    s2_tables = dev_ctx["s2_tables"]
-    out_dir, _ = dev_ctx["exports"][strategy_id]
-    ws, we, warm = GOLDEN_WINDOWS[window_name]
-
-    sub = panel_full.loc[(panel_full["decision_ms"] >= ws) & (panel_full["decision_ms"] < we)].reset_index(
-        drop=True
-    )
-    assert int(sub["decision_ms"].max()) < ACTIVE_DEV_END_MS
-
-    # Build immutable pure-Decimal ABI-V4 frames once per (window, strategy); run all 5 modes
-    # ($500/$1k/$2k/$5k + common-signal None) as independent cold-start executions inside one
-    # `python -I -S -B` process.
-    _, base_frames = build_isolated_frames_from_panel(
-        sub, s2_tables, warmup_bars=warm, equity_usdt=None
-    )
-    runs_payload = [
-        {
-            "run_id": "common" if cap is None else str(cap),
-            "equity_usdt": None if cap is None else str(cap),
-            "restart_at_indices": [12, 32],
-            "verify_restart_equivalence": True,
-        }
-        for cap in CAPITAL_MODES
-    ]
-    report = isolated_portfolio(
-        out_dir,
-        QUANT_CORE_SRC,
-        {"frames": base_frames, "runs": runs_payload},
-        timeout=180,
-    )
+    _ref_p, exog_p, _mf_p = dev_env
+    sub, _base_frames = golden_window_frames[window_name]
+    report = golden_isolated_reports[(window_name, strategy_id)]
     assert report["isolated"] is True
 
     for cap in CAPITAL_MODES:
@@ -546,11 +551,11 @@ def test_s_clean_4_isolated_multi_window_4tier_j3_parity_and_restart(
 
         # Reference Research weights: FULL_SLICE checks directly against the full 4.25yr trajectory!
         if window_name == "FULL_SLICE":
-            c_ref, w_ref = dev_ctx["full_weights"][(strategy_id, cap)]
+            c_ref, w_ref = dev_full_4y_weights[(strategy_id, cap)]
         else:
             cap_f = float(cap) if cap is not None else None
             r_params = get_finalist_portfolio_params(strategy_id, capital_usdt=cap_f)
-            r_params["exogenous_root"] = str(dev_ctx["exog_p"])
+            r_params["exogenous_root"] = str(exog_p)
             c_ref, w_ref, _, _ = compute_spack2_portfolio_weights(
                 "SPACK2-PORTFOLIO", sub, r_params, capital_usdt=cap_f
             )
@@ -588,43 +593,20 @@ def test_s_clean_4_isolated_multi_window_4tier_j3_parity_and_restart(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.l2_golden
+@pytest.mark.slow
 @pytest.mark.parametrize("strategy_id", FINALISTS)
 def test_s_clean_4_s2_stale_and_missing_degradation_parity(
-    dev_ctx: dict[str, Any],
+    s2_degraded_ctx: dict[str, Any],
     strategy_id: str,
 ) -> None:
     """Verify exact 0-diff vs Research when S2 is missing or stale (>120h) during active risk-off."""
-    panel_full = dev_ctx["panel_full"]
-    s2_tables = dev_ctx["s2_tables"]
-    out_dir, _ = dev_ctx["exports"][strategy_id]
-    ws, we, warm = GOLDEN_WINDOWS["EARLY"]  # 100% live S2 risk-off active during eval
-    sub = panel_full.loc[(panel_full["decision_ms"] >= ws) & (panel_full["decision_ms"] < we)].reset_index(
-        drop=True
-    )
-
-    empty_s2 = {
-        k: pd.DataFrame(
-            {
-                "event_ms": pd.Series([], dtype="int64"),
-                "available_ms": pd.Series([], dtype="int64"),
-                "value": pd.Series([], dtype="float64"),
-            }
-        )
-        for k in REQUIRED_S2_SERIES_WAVE0
-    }
-    stale_cutoff_ms = ws - 150 * HOUR_MS  # strictly > 120h stale before every bar in window
-    stale_s2 = {
-        k: df.loc[df["available_ms"] <= stale_cutoff_ms].reset_index(drop=True)
-        for k, df in s2_tables.items()
-    }
+    sub = s2_degraded_ctx["sub"]
 
     live_early_sha = GOLDEN_ISOLATED_DECISION_SHAS[("EARLY", strategy_id, 5000)]
     degraded_shas: dict[str, str] = {}
 
-    for mode, research_s2, iso_s2 in (
-        ("missing", empty_s2, None),
-        ("stale_gt_120h", stale_s2, stale_s2),
-    ):
+    for mode, research_s2, _frames in s2_degraded_ctx["modes"]:
         r_params = get_finalist_portfolio_params(strategy_id, capital_usdt=5000.0)
         r_params["exogenous_data"] = research_s2
         c_d, w_d, _, _ = compute_spack2_portfolio_weights(
@@ -632,18 +614,7 @@ def test_s_clean_4_s2_stale_and_missing_degradation_parity(
         )
         ms_to_idx = {int(t): i for i, t in enumerate(c_d.decision_ms)}
 
-        _, frames = build_isolated_frames_from_panel(
-            sub, iso_s2, warmup_bars=warm, equity_usdt=Decimal("5000")
-        )
-        rep = isolated_portfolio(
-            out_dir,
-            QUANT_CORE_SRC,
-            {
-                "frames": frames,
-                "restart_at_indices": [16, 36],
-                "verify_restart_equivalence": True,
-            },
-        )
+        rep = s2_degraded_ctx["reports"][(strategy_id, mode)]
         assert rep["isolated"] is True
         assert rep["restart_diff_count"] == 0
         assert len(rep["restart_checkpoints"]) == 2
@@ -672,11 +643,14 @@ def test_s_clean_4_s2_stale_and_missing_degradation_parity(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.l2_golden
+@pytest.mark.slow
 def test_s_clean_4_full_4y_5m_catastrophe_sl_zero_triggers_and_liquidation_headroom(
-    dev_ctx: dict[str, Any],
+    dev_full_4y_weights: dict[tuple[str, int | None], tuple[Any, np.ndarray]],
+    dev_tape_full: dict[str, Any],
 ) -> None:
     """Audit CatastropheStopSpecV2 against exact 5m perp & mark highs/lows across full 4.25yr DEV."""
-    tape_full = dev_ctx["tape_full"]
+    tape_full = dev_tape_full
     perp_5m = tape_full["raw_5m_perp_by_symbol"]
     mark_5m = tape_full["raw_5m_mark_by_symbol"]
 
@@ -691,7 +665,7 @@ def test_s_clean_4_full_4y_5m_catastrophe_sl_zero_triggers_and_liquidation_headr
     }
 
     # Precompute 168h rolling mean of 24h TR once (identical causal OHLC across strategies/tiers).
-    c0, _ = dev_ctx["full_weights"][(FINALISTS[0], 5000)]
+    c0, _ = dev_full_4y_weights[(FINALISTS[0], 5000)]
     t_len, n_sym = c0.close.shape
     ms_arr = c0.decision_ms
     eval_idxs = np.flatnonzero(ms_arr >= FULL_DEV_START_MS)
@@ -742,7 +716,7 @@ def test_s_clean_4_full_4y_5m_catastrophe_sl_zero_triggers_and_liquidation_headr
 
     for sid in FINALISTS:
         for cap in CAPITAL_MODES:
-            c, w_res = dev_ctx["full_weights"][(sid, cap)]
+            c, w_res = dev_full_4y_weights[(sid, cap)]
             # Zero-tolerance float64 & Decimal leverage bounds over full 4.25yr DEV span.
             assert float(np.max(np.sum(np.abs(w_res), axis=1))) <= float(DEFAULT_MAX_GROSS_LEVERAGE)
             assert float(np.max(np.abs(w_res))) <= float(DEFAULT_MAX_LEG_LEVERAGE)
@@ -896,14 +870,22 @@ def test_s_clean_4_full_4y_5m_catastrophe_sl_zero_triggers_and_liquidation_headr
 # ---------------------------------------------------------------------------
 
 
-def test_s_clean_4_golden_full_4y_weight_digests_and_l3_metrics(dev_ctx: dict[str, Any]) -> None:
+@pytest.mark.l2_golden
+@pytest.mark.slow
+def test_s_clean_4_golden_full_4y_weight_digests_and_l3_metrics(
+    dev_env: tuple[Path, Path, Path],
+    dev_panel_full: Any,
+    dev_full_4y_weights: dict[tuple[str, int | None], tuple[Any, np.ndarray]],
+    dev_tape_full: dict[str, Any],
+) -> None:
     """Lock full 4.25-year canonical weight SHA-256 digests, tier invariants, and L3 metrics."""
+    _ref_p, exog_p, _mf_p = dev_env
     # 1. Full 4.25-year canonical target-weight SHA-256 & exposure invariants across all 10 cells
     # (4 explicit capital tiers + common-signal None).
     for sid in FINALISTS:
         tier_shas: set[str] = set()
         for cap in CAPITAL_MODES:
-            c, w_res = dev_ctx["full_weights"][(sid, cap)]
+            c, w_res = dev_full_4y_weights[(sid, cap)]
             sha, active_bars, max_g, max_l = _hash_canonical_weight_matrix(
                 c.decision_ms, c.symbols, w_res, eval_start_ms=FULL_DEV_START_MS
             )
@@ -919,13 +901,13 @@ def test_s_clean_4_golden_full_4y_weight_digests_and_l3_metrics(dev_ctx: dict[st
         assert len(tier_shas) == 5
 
     # 2. Full 4.25-year exact l3_simulator.py replay ($5,000, 10bp, 1xF) golden metric lock.
-    panel_full = dev_ctx["panel_full"]
-    tape_full = dev_ctx["tape_full"]
+    panel_full = dev_panel_full
+    tape_full = dev_tape_full
     w_full = (FULL_DEV_START_MS, ACTIVE_DEV_END_MS)
 
     for sid in FINALISTS:
         r_params = get_finalist_portfolio_params(sid, capital_usdt=5000.0)
-        r_params["exogenous_root"] = str(dev_ctx["exog_p"])
+        r_params["exogenous_root"] = str(exog_p)
         pol = reference("SPACK2-PORTFOLIO", panel_full, w_full, 5000.0, r_params, symbols=MAJORS_3)
         results, _bridge, stats = replay(
             tape_full, pol, f"golden_l3_{sid}", 5000.0, arms="X", cost=10.0, funding=1.0
