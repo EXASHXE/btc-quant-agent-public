@@ -1,10 +1,10 @@
-"""Locked Layer 3 order types and offline transport mode gate."""
+"""Locked Layer 3 order types and explicit transport mode gate."""
 
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
 from .routes import SourceBlocked, require
 from .trade_routes import (
+    TradeCredentials,
     TradeMode,
     TradeOrderAckV1,
     TradeOrderRequestV1,
@@ -12,6 +12,8 @@ from .trade_routes import (
 )
 
 if TYPE_CHECKING:
+    from .binance_usdm_live import BinanceUsdmLiveAdapter, LiveOpener, LiveRiskCaps
+    from .clock import SystemClock
     from .trade_fixture import FixtureExchange
 
 
@@ -28,16 +30,8 @@ class TradeTransport(Protocol):
     def cancel(self, symbol: str, client_order_id: str, *, is_algo: bool = False) -> TradeOrderAckV1: ...
 
 
-@dataclass(frozen=True, slots=True)
-class TradeCredentials:
-    """Explicit Layer 3 credentials. The offline adapter has no credential loader."""
-
-    api_key: str = field(repr=False)
-    api_secret: str = field(repr=False)
-
-
 class TradeTransportAdapter:
-    """Dispatch only to an isolated fixture after enforcing the operating mode."""
+    """No dispatch by default. Live construction has no implicit credentials or network."""
 
     def __init__(
         self,
@@ -46,6 +40,10 @@ class TradeTransportAdapter:
         fixture: "FixtureExchange | None" = None,
         live_opt_in: bool = False,
         trade_credentials: TradeCredentials | None = None,
+        risk_caps: "LiveRiskCaps | None" = None,
+        opener: "LiveOpener | None" = None,
+        clock: "SystemClock | None" = None,
+        recv_window: int = 5000,
     ) -> None:
         try:
             self._mode = TradeMode(mode)
@@ -53,17 +51,14 @@ class TradeTransportAdapter:
             raise SourceBlocked("TRADE_MODE_INVALID") from None
 
         self._fixture: FixtureExchange | None = None
+        self._live: BinanceUsdmLiveAdapter | None = None
         if self._mode is TradeMode.LIVE_OWNER_CONFIRMED:
-            require(live_opt_in is True, "TRADE_LIVE_OPT_IN_REQUIRED")
-            require(
-                type(trade_credentials) is TradeCredentials
-                and all(
-                    type(value) is str and value.strip() not in ("", "NOT_CONFIGURED")
-                    for value in (trade_credentials.api_key, trade_credentials.api_secret)
-                ),
-                "TRADE_LIVE_CREDENTIALS_REQUIRED",
+            from .binance_usdm_live import BinanceUsdmLiveAdapter as _Live
+
+            self._live = _Live(
+                mode=self._mode, live_opt_in=live_opt_in, trade_credentials=trade_credentials,
+                risk_caps=risk_caps, opener=opener, clock=clock, recv_window=recv_window,
             )
-            raise SourceBlocked("TRADE_LIVE_UNAVAILABLE")
 
         if self._mode is TradeMode.SIMULATION:
             from .trade_fixture import FixtureExchange as _FixtureExchange
@@ -75,7 +70,15 @@ class TradeTransportAdapter:
     def mode(self) -> TradeMode:
         return self._mode
 
-    def _exchange(self) -> "FixtureExchange":
+    @property
+    def live(self) -> "BinanceUsdmLiveAdapter":
+        if self._live is None:
+            raise SourceBlocked("TRADE_DISABLED")
+        return self._live
+
+    def _exchange(self) -> "FixtureExchange | BinanceUsdmLiveAdapter":
+        if self._live is not None:
+            return self._live
         if self._fixture is None:
             raise SourceBlocked("TRADE_DISABLED")
         return self._fixture

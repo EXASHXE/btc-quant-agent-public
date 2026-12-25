@@ -1,0 +1,124 @@
+/* Preferred theme refinement: warm ceramic glass / deep jade glass. */
+:root[data-theme='ancient-light'] {
+  --r42-ink:#29332d;
+  --r42-ink-2:#50574e;
+  --r42-ink-3:#626057;
+  --r42-line:#d9cfba;
+  --r42-line-strong:#c6b899;
+  --r42-profit:#08764f;
+  --r42-loss:#bd3046;
+  --r42-warn:#99500e;
+  --signature-glass:rgba(252,251,247,.76);
+  --signature-glass-line:#ac986855;
+  --signature-highlight:#ffffffed;
+  --signature-elevation:0 8px 24px #67532e14;
+  --signature-hero:radial-gradient(ellipse at 100% 0%,#dcc07a62,transparent 54%),radial-gradient(ellipse at 0% 100%,#ffffffc4,transparent 72%),linear-gradient(115deg,#fdfbf4,#f6efdf 65%,#f0e4c9);
+  --signature-ai:radial-gradient(ellipse at 100% 0%,#e3c88b45,transparent 64%),linear-gradient(135deg,#fdfbf6,#f5eedf);
+  --signature-reflection:linear-gradient(117deg,#ffffffa8 0%,#ffffff25 23%,transparent 43%,#fff7df40 78%,transparent);
+  --polish-edge:#ffffffd9;
+  --polish-bottom:#a38d6026;
+  --polish-shadow:#6f5b3414;
+  --polish-data:linear-gradient(145deg,#fffefa,#faf7ef);
+  --polish-subtle:linear-gradient(150deg,#faf7ef,#f2ede1);
+  --polish-selected:linear-gradient(125deg,#e3eee5,#fdfbf5);
+  --polish-focus:#167d5c;
+}
+:root[data-theme='ouroboros'] {
+  --r42-canvas:#141f1b;
+  --r42-surface:#1b2b25;
+  --r42-surface-quiet:#17251f;
+  --r42-surface-2:#243a31;
+  --r42-surface-3:#30483d;
+  --r42-hover:#2a4036;
+  --r42-line:#344c41;
+  --r42-line-strong:#4c6a5a;
+  --r42-ink:#e0ebe4;
+  --r42-ink-2:#bbcfc3;
+  --r42-ink-3:#a6b9ae;
+  --r42-accent:#8bd9b4;
+  --r42-accent-soft:#8bd9b418;
+  --r42-accent-line:#8bd9b46b;
+  --r42-cta-bg:#8bd9b4;
+  --r42-cta-fg:#153026;
+  --r42-cta-hover:#a6e8c9;
+  --r42-cta-border:#8bd9b45c;
+  --r42-profit:#42c99a;
+  --r42-loss:#f08b95;
+  --r42-warn:#e3b66b;
+  --signature-canvas-glow:radial-gradient(ellipse at 88% 0%,#407c5c42,transparent 48%),radial-gradient(ellipse at 0% 36%,#3c67543b,transparent 48%);
+  --signature-hero:radial-gradient(ellipse at 93% 0%,#75b99937,transparent 56%),linear-gradient(120deg,#304e40e8,#22392ee6 62%,#294839e0);
+  --signature-ai:radial-gradient(ellipse at 100% 0%,#6bb99725,transparent 64%),linear-gradient(135deg,#2a4438e6,#20342be8);
+  --signature-glass:rgba(25,43,35,.74);
+  --signature-glass-line:#8bd9b43d;
+  --signature-highlight:#d6f9e333;
+  --signature-elevation:0 10px 30px #07140e55;
+  --signature-reflection:linear-gradient(118deg,#e3fff22b 0%,#e3fff209 22%,transparent 46%,#a5e6c516 80%,transparent);
+  --signature-frost:linear-gradient(145deg,#2a4035,#1d2e26);
+  --polish-edge:#c9f6db24;
+  --polish-bottom:#050d0950;
+  --polish-shadow:#07130e40;
+  --polish-data:linear-gradient(145deg,#20332a,#1b2b25);
+  --polish-subtle:linear-gradient(150deg,#23382e,#1a2b23);
+  --polish-selected:linear-gradient(125deg,#304e40,#223a30);
+  --polish-focus:#8bd9b4;
+}
+:root:is([data-theme='ancient-light'],[data-theme='ouroboros']) :is(.r42-topbar,.r42-bottom-nav) {
+  background:var(--signature-reflection),var(--signature-glass);
+  backdrop-filter:blur(24px) saturate(140%);
+  -webkit-backdrop-filter:blur(24px) saturate(140%);
+  box-shadow:inset 0 1px var(--polish-edge),inset 0 -1px var(--polish-bottom),0 5px 20px var(--polish-shadow);
+}
+:root:is([data-theme='ancient-light'],[data-theme='ouroboros']) :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble) {
+  border-color:var(--signature-glass-line);
+  box-shadow:inset 0 1px 0 var(--polish-edge),inset 1px 0 0 var(--polish-edge),inset 0 -1px 0 var(--polish-bottom),var(--signature-elevation);
+}
+:root:is([data-theme='ancient-light'],[data-theme='ouroboros']) :is(.r42-surface,.r42-surface-quiet,.r42-pos-card,.r42-market-chart-panel,.r42-m-chart-shell) {
+  box-shadow:inset 0 1px 0 var(--polish-edge),0 3px 12px var(--polish-shadow);
+}
+:root:is([data-theme='ancient-light'],[data-theme='ouroboros']) :is(.r42-perf-main,.r42-market-chart-panel,.r42-m-chart-shell) {background:var(--r42-surface);}
+:root:is([data-theme='ancient-light'],[data-theme='ouroboros']) :is(.r42-risk-aside,.r42-pos-card,.r42-pos-module) {background:var(--polish-subtle);}
+:root:is([data-theme='ancient-light'],[data-theme='ouroboros']) :is(.r42-nav-btn.active,.r42-bnav-btn.active,.r42-theme-btn.active,.r42-period-btn.active) {
+  background:var(--polish-selected);
+  box-shadow:inset 0 1px var(--polish-edge),0 1px 5px var(--polish-shadow);
+}
+:root:is([data-theme='ancient-light'],[data-theme='ouroboros']) :is(.r42-utab.active,.r42-nav-btn.active,.r42-bnav-btn.active) {color:var(--r42-accent);}
+:root:is([data-theme='ancient-light'],[data-theme='ouroboros']) .r42-calendar-day[type=button]:hover {border-color:var(--r42-accent);box-shadow:inset 0 1px var(--polish-edge);}
+:root[data-theme='ancient-light'] .r42-shell::before {opacity:.09;}
+:root[data-theme='ouroboros'] .r42-shell::before {opacity:.09;}
+:root[data-theme='ancient-light'] .r42-m-hero::before {opacity:.085;}
+:root[data-theme='ouroboros'] .r42-m-hero::before {opacity:.10;}
+/* Stable desktop performance stage: equal panel height across metrics and month selections. */
+.r42-calendar-selection {min-height:29px;align-items:center;}
+.r42-calendar-hint {color:var(--r42-ink-3);}
+@media(min-width:961px) {
+  .r42-perf-grid.calendar-mode {align-items:stretch;}
+  .r42-perf-main {min-height:360px;}
+  .r42-perf-main .r42-chart-foot {margin-top:auto;}
+  .r42-perf-main .r42-toolbar {min-height:29px;}
+  .r42-perf-main .r42-underline-tabs {gap:2px;}
+  .r42-perf-main .r42-utab {min-width:90px;justify-content:center;}
+  .r42-calendar {gap:4px;}
+  .r42-calendar-grid {gap:3px;}
+  .r42-calendar-week {padding:0;line-height:17px;}
+  .r42-calendar-day {min-height:28px;height:28px;padding:4px 7px;flex-direction:row;align-items:center;gap:4px;}
+  .r42-calendar-date {font-size:11px;}
+  .r42-calendar-pnl {font-size:12px;}
+  .r42-calendar-note {line-height:15px;}
+}
+@media(max-width:960px) {
+  .r42-calendar-day.trailing-week {display:none;}
+  .r42-calendar-day {min-height:44px;}
+  .r42-calendar-selection {min-height:32px;}
+}
+@media(prefers-reduced-transparency:reduce) {
+  :root:is([data-theme='ancient-light'],[data-theme='ouroboros']) :is(.r42-topbar,.r42-bottom-nav,.r42-masthead,.r42-m-hero,.r42-assistant-bubble) {background:var(--r42-surface);backdrop-filter:none;-webkit-backdrop-filter:none;}
+  :root:is([data-theme='ancient-light'],[data-theme='ouroboros']) :is(.r42-shell,.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item)::before {opacity:0;}
+}
+@supports not (backdrop-filter:blur(1px)) {
+  :root:is([data-theme='ancient-light'],[data-theme='ouroboros']) :is(.r42-topbar,.r42-bottom-nav) {background:var(--r42-surface);}
+}
+
+/* Slight inset reflection, not a luminous perimeter on position tiles. */
+:root:is([data-theme='ancient-light'],[data-theme='ouroboros']) .r42-pos-module {
+  box-shadow:inset 0 1px 0 var(--polish-edge),0 2px 7px var(--polish-shadow);
+}

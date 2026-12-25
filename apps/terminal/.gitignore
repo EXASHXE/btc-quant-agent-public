@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.vite/
+coverage/
+*.local
+
+.gradle/
+.kotlin/
+/android/app/build/
+*.apk

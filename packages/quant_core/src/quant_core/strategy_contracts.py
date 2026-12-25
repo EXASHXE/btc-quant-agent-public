@@ -128,7 +128,10 @@ EPISODE_DOMAIN_DISCLAIMER = (
 )
 
 MAX_INT64 = (1 << 63) - 1
-STRATEGY_ID_RE = re.compile(r"\A[A-Z][A-Z0-9_]{2,63}\Z")
+# The single-character J2 primary is the sole exception to the legacy ID grammar.
+PILOT_PRIMARY = "P"
+PILOT_CHALLENGER = "ALPHA_01_ANY_HI_PLUS_04"
+STRATEGY_ID_RE = re.compile(r"\A(?:P|[A-Z][A-Z0-9_]{2,63})\Z")
 VERSION_RE = re.compile(r"\A[0-9]+(?:\.[0-9]+){0,2}\Z")
 SYMBOL_RE = re.compile(r"\A[A-Z0-9]{4,20}\Z")
 SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")

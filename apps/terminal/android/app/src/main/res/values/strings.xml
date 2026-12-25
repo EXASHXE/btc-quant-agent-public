@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">QUANT Terminal</string>
+    <string name="title_activity_main">QUANT Terminal</string>
+    <string name="package_name">com.quant.terminal</string>
+    <string name="custom_url_scheme">com.quant.terminal</string>
+</resources>

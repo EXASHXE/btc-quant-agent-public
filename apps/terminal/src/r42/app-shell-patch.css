@@ -1,0 +1,608 @@
+/* === R4.2 App Shell Refinements === */
+
+/* 1. Fixed permanent header bar (immune to overflow-x ancestors on Android WebView) */
+.r42-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  height: calc(54px + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.r42-main {
+  padding-top: calc(72px + env(safe-area-inset-top, 0px));
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) .r42-shell::before {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+}
+
+/* 2. Remove harsh tap/click boxes; keep soft, refined feedback & accessible focus */
+html, body, body * {
+  -webkit-tap-highlight-color: transparent;
+}
+:focus {
+  outline: none;
+}
+:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--r42-accent) 42%, transparent);
+}
+.r42-calendar-day[type=button]:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--r42-accent) 52%, transparent);
+}
+.r42-calendar-day.selected {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--r42-accent);
+}
+button:active, [role='button']:active, .r42-pos-card:active, .r42-pos-module:active {
+  outline: none;
+}
+@media (hover:none) and (pointer:coarse) {
+  :root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light'])
+    :is(button:not(:disabled),a[href],[role='button'],.r42-pos-card,.r42-pos-module) {
+    touch-action: manipulation;
+    transition: opacity 0.12s ease, filter 0.12s ease, background-color 0.12s ease;
+  }
+  :root[data-theme='ancient-light']
+    :is(button:not(:disabled),a[href],[role='button'],.r42-pos-card,.r42-pos-module):active {
+    box-shadow: none;
+    filter: brightness(0.96);
+    opacity: 0.9;
+  }
+  :root:is([data-theme='ancient'],[data-theme='ouroboros'])
+    :is(button:not(:disabled),a[href],[role='button'],.r42-pos-card,.r42-pos-module):active {
+    box-shadow: none;
+    filter: brightness(1.07);
+    opacity: 0.92;
+  }
+}
+
+/* 3. Deeper dark palettes + enhanced frosted glassmorphism across themes */
+:root[data-theme='ouroboros'] {
+  --r42-canvas: #080d0b;
+  --r42-surface: #0c1411;
+  --r42-surface-quiet: #09100d;
+  --r42-surface-2: #111c17;
+  --r42-surface-3: #182720;
+  --r42-hover: #14211b;
+  --r42-line: #1d2d26;
+  --r42-line-strong: #2b4238;
+  --signature-canvas-glow:
+    radial-gradient(ellipse at 86% -4%, #24725040, transparent 52%),
+    radial-gradient(ellipse at 0% 34%, #1a544034, transparent 50%),
+    radial-gradient(ellipse at 50% 96%, #1848362c, transparent 58%);
+  --signature-glass: rgba(10, 20, 16, 0.78);
+  --signature-glass-line: rgba(142, 228, 186, 0.30);
+  --signature-highlight: rgba(218, 255, 236, 0.28);
+  --signature-reflection: linear-gradient(
+    126deg,
+    rgba(220, 255, 238, 0.19) 0%,
+    rgba(220, 255, 238, 0.05) 26%,
+    transparent 48%,
+    rgba(132, 220, 178, 0.09) 82%,
+    transparent
+  );
+  --signature-hero:
+    radial-gradient(ellipse at 92% 0%, rgba(84, 178, 134, 0.24), transparent 56%),
+    linear-gradient(125deg, rgba(16, 33, 25, 0.58), rgba(10, 21, 16, 0.54) 60%, rgba(14, 28, 22, 0.58));
+  --signature-ai:
+    radial-gradient(ellipse at 100% 0%, rgba(84, 178, 134, 0.19), transparent 64%),
+    linear-gradient(135deg, rgba(16, 31, 24, 0.58), rgba(10, 20, 16, 0.54));
+  --r42-glass-surface: rgba(12, 23, 18, 0.54);
+  --r42-glass-surface-quiet: rgba(9, 17, 13, 0.50);
+  --r42-sheet-surface: rgba(10, 18, 14, 0.93);
+  --signature-elevation: 0 14px 36px rgba(0, 0, 0, 0.52);
+  --polish-edge: rgba(212, 252, 230, 0.20);
+  --polish-edge-side: rgba(204, 248, 224, 0.11);
+  --polish-bottom: rgba(0, 0, 0, 0.46);
+  --polish-shadow: rgba(0, 0, 0, 0.44);
+  --polish-subtle: linear-gradient(150deg, rgba(16, 28, 22, 0.56), rgba(10, 18, 14, 0.50));
+}
+:root[data-theme='ancient'] {
+  --r42-canvas: #090d0a;
+  --r42-surface: #0e1511;
+  --r42-surface-quiet: #0b110d;
+  --r42-surface-2: #141e18;
+  --r42-surface-3: #1c2921;
+  --r42-hover: #17231c;
+  --r42-line: #202e25;
+  --r42-line-strong: #304337;
+  --signature-canvas-glow:
+    radial-gradient(ellipse at 6% -2%, #326b4438, transparent 52%),
+    radial-gradient(ellipse at 98% 8%, #8f723230, transparent 50%),
+    radial-gradient(ellipse at 50% 96%, #26483226, transparent 58%);
+  --signature-glass: rgba(11, 20, 15, 0.78);
+  --signature-glass-line: rgba(164, 200, 158, 0.30);
+  --signature-highlight: rgba(226, 248, 224, 0.25);
+  --signature-reflection: linear-gradient(
+    126deg,
+    rgba(222, 246, 214, 0.18) 0%,
+    rgba(222, 246, 214, 0.05) 26%,
+    transparent 48%,
+    rgba(196, 166, 102, 0.08) 82%,
+    transparent
+  );
+  --signature-hero:
+    radial-gradient(ellipse at 90% 0%, rgba(164, 134, 68, 0.22), transparent 56%),
+    linear-gradient(120deg, rgba(20, 32, 24, 0.58), rgba(11, 20, 14, 0.54) 64%, rgba(20, 30, 22, 0.58));
+  --signature-ai:
+    radial-gradient(ellipse at 100% 0%, rgba(102, 150, 104, 0.19), transparent 64%),
+    linear-gradient(135deg, rgba(18, 28, 22, 0.58), rgba(11, 19, 14, 0.54));
+  --r42-glass-surface: rgba(13, 22, 17, 0.56);
+  --r42-glass-surface-quiet: rgba(10, 17, 13, 0.52);
+  --r42-sheet-surface: rgba(11, 17, 13, 0.93);
+  --signature-elevation: 0 14px 36px rgba(0, 0, 0, 0.52);
+  --polish-edge: rgba(220, 246, 216, 0.19);
+  --polish-edge-side: rgba(216, 242, 212, 0.10);
+  --polish-bottom: rgba(0, 0, 0, 0.46);
+  --polish-shadow: rgba(0, 0, 0, 0.44);
+  --polish-subtle: linear-gradient(150deg, rgba(17, 26, 20, 0.56), rgba(10, 17, 13, 0.50));
+}
+:root[data-theme='ancient-light'] {
+  --signature-canvas-glow:
+    radial-gradient(ellipse at 8% -2%, #e1c67f66, transparent 52%),
+    radial-gradient(ellipse at 98% 12%, #ecd2926e, transparent 50%),
+    radial-gradient(ellipse at 70% 88%, #b9dbca52, transparent 58%);
+  --signature-glass: rgba(253, 251, 246, 0.80);
+  --signature-glass-line: rgba(176, 146, 86, 0.36);
+  --signature-highlight: rgba(255, 255, 255, 0.96);
+  --signature-reflection: linear-gradient(
+    122deg,
+    rgba(255, 255, 255, 0.82) 0%,
+    rgba(255, 255, 255, 0.24) 27%,
+    transparent 50%,
+    rgba(255, 244, 212, 0.38) 84%,
+    transparent
+  );
+  --signature-hero:
+    radial-gradient(ellipse at 98% 4%, rgba(224, 192, 118, 0.42), transparent 54%),
+    radial-gradient(ellipse at 0% 100%, rgba(255, 255, 255, 0.78), transparent 68%),
+    linear-gradient(120deg, rgba(253, 251, 245, 0.64), rgba(246, 239, 223, 0.60) 64%, rgba(241, 230, 204, 0.62));
+  --signature-ai:
+    radial-gradient(ellipse at 100% 0%, rgba(228, 198, 134, 0.32), transparent 64%),
+    linear-gradient(135deg, rgba(253, 251, 246, 0.64), rgba(245, 238, 222, 0.60));
+  --r42-glass-surface: rgba(253, 251, 245, 0.62);
+  --r42-glass-surface-quiet: rgba(249, 245, 235, 0.58);
+  --r42-sheet-surface: rgba(252, 250, 245, 0.93);
+  --polish-edge: rgba(255, 255, 255, 0.92);
+  --polish-edge-side: rgba(255, 255, 255, 0.55);
+  --polish-bottom: rgba(154, 130, 82, 0.20);
+  --polish-shadow: rgba(94, 76, 40, 0.13);
+  --polish-subtle: linear-gradient(150deg, rgba(253, 251, 245, 0.64), rgba(244, 237, 222, 0.56));
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) :is(.r42-topbar,.r42-bottom-nav) {
+  background: var(--signature-reflection), var(--signature-glass);
+  backdrop-filter: blur(28px) saturate(195%);
+  -webkit-backdrop-filter: blur(28px) saturate(195%);
+  border-color: var(--signature-glass-line);
+  box-shadow:
+    inset 0 1px 0 var(--signature-highlight),
+    inset 1px 0 0 var(--polish-edge-side),
+    inset 0 -1px 0 var(--polish-bottom),
+    0 8px 28px var(--polish-shadow);
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros']) .r42-bnav-btn.active {
+  background: color-mix(in srgb, var(--r42-accent) 18%, rgba(255, 255, 255, 0.06));
+  border-color: color-mix(in srgb, var(--r42-accent) 40%, var(--signature-highlight));
+  box-shadow:
+    inset 0 1px 0 var(--signature-highlight),
+    inset 0 -1px 0 color-mix(in srgb, var(--polish-bottom) 55%, transparent),
+    0 2px 10px color-mix(in srgb, var(--polish-shadow) 55%, transparent);
+  color: var(--r42-accent);
+}
+:root[data-theme='ancient-light'] .r42-bnav-btn.active {
+  background: rgba(22, 125, 92, 0.14);
+  border-color: color-mix(in srgb, var(--r42-accent) 40%, var(--signature-highlight));
+  box-shadow:
+    inset 0 1px 0 var(--signature-highlight),
+    inset 0 -1px 0 color-mix(in srgb, var(--polish-bottom) 45%, transparent),
+    0 2px 8px color-mix(in srgb, var(--polish-shadow) 50%, transparent);
+  color: #12684c;
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble) {
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  border-color: var(--signature-glass-line);
+  box-shadow:
+    inset 0 1px 0 var(--signature-highlight),
+    inset 1px 0 0 var(--polish-edge-side),
+    inset 0 -1px 0 var(--polish-bottom),
+    var(--signature-elevation);
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light'])
+  :is(.r42-surface,.r42-m-sym-bar,.r42-m-chart-shell,.r42-market-chart-panel,.r42-opp-item,.r42-pos-module) {
+  background: var(--signature-reflection), var(--r42-glass-surface);
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  border-color: var(--signature-glass-line);
+  box-shadow:
+    inset 0 1px 0 var(--polish-edge),
+    inset 1px 0 0 var(--polish-edge-side),
+    inset 0 -1px 0 var(--polish-bottom),
+    0 8px 24px var(--polish-shadow);
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light'])
+  :is(.r42-drawer-panel,.r42-sheet-panel,.r42-settings) {
+  background: var(--r42-sheet-surface);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  border-color: var(--signature-glass-line);
+  box-shadow:
+    inset 0 1px 0 var(--signature-highlight),
+    inset 0 -1px 0 var(--polish-bottom),
+    0 12px 34px var(--polish-shadow);
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) .r42-surface-quiet {
+  background: var(--r42-glass-surface-quiet);
+  border-color: var(--signature-glass-line);
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) .r42-m-cards {
+  background: transparent;
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) .r42-pos-card:not(.is-unprotected) {
+  background: transparent;
+  box-shadow: none;
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) .r42-pos-card.is-unprotected {
+  border-left: 3px solid var(--r42-warn);
+  background: color-mix(in srgb, var(--r42-warn) 8%, transparent);
+  box-shadow: none;
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) .r42-pos-card + .r42-pos-card {
+  border-top: 1px solid color-mix(in srgb, var(--signature-glass-line) 75%, transparent);
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros']) :is(.r42-alert-box,.r42-ai-metric,.r42-btn.subtle) {
+  background: color-mix(in srgb, var(--r42-surface-2) 72%, transparent);
+}
+:root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light']) :is(.r42-alert-box,.r42-curr-group,.r42-icon-btn,.r42-btn.subtle) {
+  border-color: color-mix(in srgb, var(--signature-glass-line) 85%, transparent);
+}
+:root[data-theme='ouroboros'] .r42-pos-module:not(.is-unprotected) {
+  border-color: color-mix(in srgb, var(--signature-glass-line) 85%, transparent);
+}
+:root[data-theme='ouroboros'] .r42-pos-module:not(.is-unprotected):hover {
+  border-color: var(--signature-glass-line);
+}
+@media(prefers-reduced-transparency:reduce) {
+  :root:is([data-theme='ancient'],[data-theme='ouroboros'],[data-theme='ancient-light'])
+    :is(.r42-topbar,.r42-bottom-nav,.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-surface,.r42-m-sym-bar,.r42-m-chart-shell,.r42-market-chart-panel,.r42-opp-item,.r42-pos-module,.r42-drawer-panel,.r42-sheet-panel,.r42-settings) {
+    background: var(--r42-surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+/* 4. Tighter, smaller typography aligned with original HTML */
+html, body {
+  font-size: 12.5px;
+  line-height: 1.44;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+@media (max-width: 960px) {
+  html, body {
+    font-size: 12px;
+    line-height: 1.42;
+  }
+  .r42-topbar {
+    height: calc(46px + env(safe-area-inset-top, 0px));
+  }
+  .r42-main {
+    padding: calc(56px + env(safe-area-inset-top, 0px)) 10px calc(78px + env(safe-area-inset-bottom, 0px));
+  }
+  .r42-bottom-nav {
+    left: 10px;
+    right: 10px;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    height: auto;
+    min-height: 58px;
+    padding: 5px;
+    gap: 4px;
+    align-items: stretch;
+    border-radius: 20px;
+    box-sizing: border-box;
+  }
+  .r42-stack {
+    gap: 10px;
+  }
+  .r42-brand-word strong {
+    font-size: 12.5px;
+    letter-spacing: 0.06em;
+  }
+  .r42-brand-sub {
+    font-size: 10px;
+    padding: 1px 4.5px;
+  }
+  .r42-curr-btn {
+    font-size: 10.5px;
+    padding: 0 7px;
+    height: 30px;
+  }
+  .r42-icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .r42-m-hero {
+    padding: 10px 11px;
+    gap: 6.5px;
+  }
+  .r42-m-equity {
+    font-size: 21px;
+    letter-spacing: -0.02em;
+  }
+  .r42-m-equity-frac {
+    font-size: 13px;
+  }
+  .r42-m-pnl-col {
+    font-size: 10.5px;
+    gap: 1.5px;
+  }
+  .r42-m-pnl-col strong {
+    font-size: 11.5px;
+  }
+  .r42-m-cap-row {
+    gap: 5px;
+    padding-top: 5.5px;
+  }
+  .r42-m-cap-row span {
+    font-size: 11px;
+  }
+  .r42-m-cap-row strong {
+    font-size: 11.5px;
+  }
+  .r42-m-spark-head {
+    font-size: 11px;
+  }
+  .r42-alert-box {
+    font-size: 11px;
+    padding: 6.5px 9px;
+  }
+  .r42-label {
+    font-size: 11px;
+  }
+  .r42-muted-xs {
+    font-size: 10.5px;
+  }
+  .r42-row-sub {
+    font-size: 11px;
+  }
+  .r42-utab {
+    padding: 6px 6px;
+    font-size: 11.5px;
+  }
+  .r42-pos-card {
+    padding: 10px 11px;
+    gap: 6px;
+  }
+  .r42-sym-name {
+    font-size: 12px;
+  }
+  .r42-pill {
+    font-size: 10.5px;
+    padding: 1px 5.5px;
+  }
+  .r42-card-more {
+    font-size: 11px;
+  }
+  .r42-pos-card-pnl span {
+    font-size: 11px;
+  }
+  .r42-pos-card-pnl strong {
+    font-size: 15px;
+  }
+  .r42-pos-card-metrics span {
+    font-size: 11px;
+  }
+  .r42-pos-card-metrics strong {
+    font-size: 12px;
+  }
+  .r42-pos-card-prot {
+    font-size: 11px;
+    padding-top: 5px;
+  }
+  .r42-btn.sm {
+    font-size: 11px;
+    height: 30px;
+    padding: 0 9px;
+  }
+  .r42-pos-card-btns .r42-btn.sm {
+    height: 36px;
+  }
+  .r42-bnav-btn {
+    height: 100%;
+    min-height: 46px;
+    margin: 0;
+    padding: 4px 2px;
+    border: 1px solid transparent;
+    border-radius: 15px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    gap: 2px;
+  }
+  .r42-section-head h3 {
+    font-size: 13px;
+  }
+  .r42-mark-price strong {
+    font-size: 17px;
+  }
+  .r42-mark-price span {
+    font-size: 11.5px;
+  }
+  .r42-market-pos-hero strong {
+    font-size: 18px;
+  }
+  .r42-market-pos-hero .r42-market-roi strong {
+    font-size: 14px;
+  }
+  .r42-market-pos-grid strong {
+    font-size: 12px;
+  }
+  .r42-opp-item-metrics span {
+    font-size: 10.5px;
+  }
+  .r42-opp-item-metrics strong {
+    font-size: 12px;
+  }
+  .r42-opp-watch-note,
+  .r42-opp-nosetup-note {
+    font-size: 11.5px;
+  }
+  .r42-opp-hero-strip strong {
+    font-size: 13px;
+  }
+  .r42-prompt-btn strong {
+    font-size: 11px;
+  }
+  .r42-user-bubble,
+  .r42-ai-summary,
+  .r42-ai-bullets-list {
+    font-size: 12px;
+  }
+  .r42-ai-metric span {
+    font-size: 11px;
+  }
+  .r42-ai-metric strong {
+    font-size: 12px;
+  }
+}
+@media (max-width: 380px) {
+  .r42-main {
+    padding: calc(52px + env(safe-area-inset-top, 0px)) 8px calc(78px + env(safe-area-inset-bottom, 0px));
+  }
+  .r42-m-equity {
+    font-size: 19.5px;
+  }
+  .r42-m-equity-frac {
+    font-size: 12px;
+  }
+  .r42-pos-card-pnl strong {
+    font-size: 13.5px;
+  }
+  .r42-utab {
+    font-size: 10.5px;
+    padding: 5.5px 5px;
+  }
+}
+
+/* 7. Faint background swirl texture vs sharper circular seal icon contrast */
+:root[data-theme='ancient-light'] {
+  --relic-hero-opacity: .24;
+  --relic-mobile-opacity: .175;
+  --relic-ai-opacity: .16;
+  --relic-card-opacity: .12;
+}
+:root[data-theme='ancient'] {
+  --relic-hero-opacity: .21;
+  --relic-mobile-opacity: .155;
+  --relic-ai-opacity: .135;
+  --relic-card-opacity: .10;
+}
+:root[data-theme='ouroboros'] {
+  --relic-hero-opacity: .19;
+  --relic-mobile-opacity: .145;
+  --relic-ai-opacity: .125;
+  --relic-card-opacity: .095;
+}
+:root[data-theme='ancient-light'] .r42-shell::before { opacity: .022; }
+:root:is([data-theme='ancient'],[data-theme='ouroboros']) .r42-shell::before { opacity: .014; }
+:root[data-theme='ancient-light'] :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup))::before { opacity: .007; }
+:root:is([data-theme='ancient'],[data-theme='ouroboros']) :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup))::before { opacity: .005; }
+:root[data-texture-mode="vivid"][data-theme='ancient-light'] .r42-shell::before { opacity: .075; }
+:root[data-texture-mode="vivid"]:is([data-theme='ancient'],[data-theme='ouroboros']) .r42-shell::before { opacity: .055; }
+:root[data-texture-mode="vivid"] :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup))::before { opacity: .024; }
+:root[data-texture-mode="off"] :is(.r42-shell,.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup))::before,
+:root[data-texture-mode="off"] :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item.active:not(.state-no_setup))::after { opacity: 0; }
+
+/* Settings sheet & layout guards */
+.r42-overlay.is-sheet .r42-settings { max-height: 88dvh; }
+.r42-settings .r42-drawer-head strong { font-size: 16px; font-weight: 700; }
+.r42-settings .r42-drawer-body { padding-bottom: calc(22px + env(safe-area-inset-bottom)); }
+.r42-settings section, .r42-settings details {
+  display: grid;
+  gap: 12px;
+  padding: 15px 0;
+  border-bottom: 1px solid var(--r42-line);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.r42-settings h3, .r42-settings p { margin: 0; }
+.r42-settings h3, .r42-settings summary { font-size: 13px; font-weight: 600; }
+.r42-settings summary { cursor: pointer; }
+.r42-settings label, .r42-settings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.r42-settings input.r42-input { width: 100%; }
+.r42-settings select.r42-input { width: auto; min-width: 116px; font-size: 12.5px; font-weight: 500; height: 34px; }
+.r42-settings input[type=checkbox] { accent-color: var(--r42-accent); width: 18px; height: 18px; }
+.r42-settings input[type=checkbox].r42-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 40px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--r42-surface-3);
+  border: 1px solid var(--r42-line-strong);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.r42-settings input[type=checkbox].r42-switch::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--r42-ink-2);
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+.r42-settings input[type=checkbox].r42-switch:checked {
+  background: var(--r42-accent);
+  border-color: var(--r42-accent);
+}
+.r42-settings input[type=checkbox].r42-switch:checked::before {
+  transform: translateX(18px);
+  background: var(--r42-cta-fg);
+}
+.r42-settings-actions { justify-content: flex-start; }
+.r42-settings .r42-segmented button { flex: 1; }
+@media (min-width: 961px) and (max-width: 1360px) {
+  .r42-top-controls .r42-theme-seg { display: flex; }
+  .r42-top-controls .r42-theme-btn span { display: none; }
+  .r42-top-controls .r42-theme-btn svg { display: block; }
+}
+.r42-main .r42-ledger-kv > div { min-width: 0; overflow-wrap: anywhere; }
+.r42-main .r42-ledger-kv input { min-width: 0; max-width: 60%; }
+.r42-main .r42-assistant-bubble { overflow-wrap: anywhere; }
+
+/* 8. Horizontal swipe clipping & inner stage layout preservation */
+.r42-ledger,
+.r42-m-market,
+.r42-market-chart-panel,
+[data-testid='system-view-root'] {
+  overflow-x: clip;
+}
+.r42-m-market > .r42-tab-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.r42-market-chart-panel > .r42-tab-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
