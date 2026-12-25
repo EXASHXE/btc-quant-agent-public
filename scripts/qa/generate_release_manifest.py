@@ -21,15 +21,10 @@ SCHEMA = "QUANT_S5_UNIFIED_RELEASE_V1"
 PACKAGES = {
     "quant_transport": ((), None),
     "quant_core": (("quant-transport",), "quant"),
-    "quant_agent_bridge": (("quant-core", "quant-transport"), "quant-bridge"),
     "quant_runtime": ((), None),
 }
 DISTRIBUTION_SET_VERSION = 3
-V15_CORE_PROFILE = "V15_CORE_4PKG_SINGLE_HEAD"
-RADAR = "infrastructure/s6-radar/"
-RADAR_SCRIPTS = ("run_radar", "radar_approval", "preflight_radar", "cadence_policy", "run_guardian", "bootstrap_daily_use")
-RADAR_ASSETS = tuple(RADAR + name + ".py" for name in RADAR_SCRIPTS)
-RELAY_GATEWAY_FILES = ("run_feishu_gateway.py", "relay_common.py", "README.md")
+V15_CORE_PROFILE = "V15_CORE_3PKG_SINGLE_HEAD"
 INSTALLER_FILES = ("INSTALLER", "RECORD", "REQUESTED", "direct_url.json")
 
 
@@ -193,7 +188,6 @@ def wheel_sha256sums(wheels):
 
 
 def single_head_manifest(head, tree, assets, wheels, payloads):
-    _require(set(assets) == set(RADAR_ASSETS), "single-HEAD managed radar assets differ")
     return {
         "schema": SCHEMA,
         "release_profile": V15_CORE_PROFILE,
@@ -214,7 +208,7 @@ def single_head_manifest(head, tree, assets, wheels, payloads):
 
 
 def generate(repo, commit, wheel_dir, venv):
-    """Verify the four wheels and installed venv against the repository HEAD."""
+    """Verify the three wheels and installed venv against the repository HEAD."""
     def git(*args):
         return subprocess.check_output(["git", "--no-replace-objects", "-C", repo, *args])
 
@@ -245,7 +239,7 @@ def generate(repo, commit, wheel_dir, venv):
         payloads.update(wheels[name]["payload_sha256"])
     return single_head_manifest(
         commit, git("rev-parse", f"{commit}^{{tree}}").decode().strip(),
-        {path: _digest(blob(path)) for path in RADAR_ASSETS}, wheels, payloads,
+        {}, wheels, payloads,
     ), receipts
 
 
@@ -256,7 +250,6 @@ def main(argv=None):
     parser.add_argument("--commit", required=True)
     parser.add_argument("--install-receipt", type=Path)
     parser.add_argument("--verify", action="store_true")
-    parser.add_argument("--runtime-foundation", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     document, receipts = generate(args.repo.resolve(), args.commit, args.wheel_dir.absolute(), args.venv.absolute())
     raw = canonical_json(document)

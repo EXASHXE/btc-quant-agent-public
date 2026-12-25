@@ -193,14 +193,14 @@ def test_tampered_and_extra_execution_kernel_fails(tmp_path: Path) -> None:
 
 def test_non_executable_ops_script_fails(tmp_path: Path) -> None:
     root = _build_synthetic_repo(tmp_path)
-    script = root / "infrastructure/runtime-foundation/quantctl.py"
+    script = root / "infrastructure/infra20/preflight_vps_deploy.py"
     mode = script.stat().st_mode
     os.chmod(script, mode & ~stat.S_IXUSR & ~stat.S_IXGRP & ~stat.S_IXOTH)
     rc, report, _ = _run_l0(root, skip_ruff=True)
     assert rc != 0
     chk = _check_by_name(report, "ops_scripts_executable")
     assert chk["status"] == "FAIL"
-    assert any("NOT_EXECUTABLE" in w and "quantctl.py" in w for w in chk["witnesses"])
+    assert any("NOT_EXECUTABLE" in w and "preflight_vps_deploy.py" in w for w in chk["witnesses"])
 
 
 def test_removed_hold_strategy_ids_fails(tmp_path: Path) -> None:

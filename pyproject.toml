@@ -2,20 +2,16 @@
 minversion = "8.0"
 testpaths = [
   "tests/phase01",
-  "tests/phase02",
-  "packages/quant_research/tests",
+  "tests/infra20",
+  "tests/studio",
+  "tests/step4",
   "packages/quant_runtime/tests",
-  "infrastructure/runtime-foundation/tests",
-  "infrastructure/feishu-relay/tests",
 ]
 pythonpath = [
   "tests/phase01",
   "tests/phase01/oracle",
   "tests/phase01/qa_hook",
-  "tests/phase02",
-  "tests/qa",
   "tests/fixtures/v080_oracle",
-  "infrastructure/feishu-relay",
 ]
 addopts = "-q -ra -p no:cacheprovider"
 markers = [
@@ -29,8 +25,9 @@ target-version = "py311"
 src = [
   "packages/quant_transport/src",
   "packages/quant_core/src",
-  "packages/quant_agent_bridge/src",
   "packages/quant_runtime/src",
+  "packages/quant_research/src",
+  "apps/quant_api/src",
   "tests",
 ]
 extend-exclude = [
@@ -45,7 +42,3 @@ extend-exclude = [
 
 [tool.ruff.lint]
 ignore = ["FURB157"]
-
-[tool.ruff.lint.per-file-ignores]
-# Hermes discovers the plugin by this installed directory name.
-"packages/quant_agent_bridge/hermes_assets/plugins/quant-s5*/__init__.py" = ["N999"]

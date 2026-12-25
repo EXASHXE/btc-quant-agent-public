@@ -19,10 +19,10 @@ Resolve canonical docs root dynamically:
 - **Frozen Core (SHA-256 immutable — `Skip` unconditionally):**
   - `packages/quant_core/src/quant_core/{model,engine_v1,strategy_v1,risk_v1}.py`
   - `packages/quant_transport/src/quant_transport/clock.py`
-- **Frozen Gate `J1` Kernel & Legacy Fallback (`Skip` / `Architect-RFC` required):**
+- **Frozen Gate `J1` Kernel (`Skip` / `Architect-RFC` required):**
   - `packages/quant_core/src/quant_core/execution_kernel/` (Gate J1 frozen safety kernel)
   - `packages/quant_core/src/quant_core/strategy_v2.py`
-  - `packages/quant_agent_bridge/` (frozen production fallback until physical Android 15 `T1-T6` passes per `CURRENT_CONTEXT.md`)
+  - *(Retired: `packages/quant_agent_bridge/` archived at tag `archive/infra-1.0-v13-final`.)*
 - **Frozen ABI Surface (`Architect-RFC` required for any external/ABI change):**
   - `packages/quant_core/src/quant_core/portfolio_v2.py`
 - **`J3`-Sealed Economic & Runtime Surfaces (require full-span 0-diff Golden Replay + opposite-family Astra QA on any internal refactor):**

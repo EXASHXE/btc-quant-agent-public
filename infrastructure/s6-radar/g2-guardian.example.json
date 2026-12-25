@@ -1,8 +1,0 @@
-{
-  "enabled": false,
-  "state": "/var/lib/quant/radar",
-  "layer2": {"enabled": false, "mode": "LIVE_READONLY"},
-  "feishu_config_path": "/etc/quant/policies/guardian-feishu.json",
-  "feishu_config_sha256": "REPLACE_WITH_OWNER_APPROVED_SHA256",
-  "receive_id": "REPLACE_WITH_OWNER_APPROVED_DESTINATION"
-}
