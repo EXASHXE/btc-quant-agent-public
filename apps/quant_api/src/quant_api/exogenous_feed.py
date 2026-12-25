@@ -32,6 +32,8 @@ from urllib.parse import quote
 
 import httpx
 
+from quant_core._strict_json import loads_strict_json_object, unique_object_pairs_hook
+
 from .exogenous_calendar import (
     KNOWN_MACRO_EVENT_TYPES,
     MS_PER_HOUR,
@@ -117,17 +119,22 @@ def _to_decimal_str(raw: Any, *, field_name: str) -> str:
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj: dict[str, Any] = {}
-    for key, val in pairs:
-        if key in obj:
-            raise ValueError(f"Duplicate JSON key forbidden in exogenous feed: {key!r}")
-        obj[key] = val
-    return obj
+    return unique_object_pairs_hook(
+        pairs,
+        error_factory=lambda key: ValueError(
+            f"Duplicate JSON key forbidden in exogenous feed: {key!r}"
+        ),
+    )
 
 
 def _parse_json_preserve_decimals(raw_text: str) -> Any:
     """Parse JSON while decoding float literals directly as decimal strings (zero IEEE floats)."""
-    return json.loads(raw_text, parse_float=str, object_pairs_hook=_reject_duplicate_json_keys)
+    return loads_strict_json_object(
+        raw_text,
+        parse_float=str,
+        object_pairs_hook=_reject_duplicate_json_keys,
+        require_object=False,
+    )
 
 
 def _filter_closed_points(
