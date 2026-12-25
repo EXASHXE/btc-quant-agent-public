@@ -26,8 +26,6 @@ src = [
   "packages/quant_transport/src",
   "packages/quant_core/src",
   "packages/quant_runtime/src",
-  "packages/quant_research/src",
-  "apps/quant_api/src",
   "tests",
 ]
 extend-exclude = [
