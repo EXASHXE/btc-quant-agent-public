@@ -140,7 +140,7 @@ def _filter_closed_points(
     for row in points:
         avail = int(row["available_ms"])
         if avail <= fetched_ms:
-            closed.append(dict(row))
+            closed.append(dict(row, fetched_ms=fetched_ms))
         else:
             dropped += 1
     return closed, dropped
@@ -163,6 +163,19 @@ def _day_start_utc_ms(d: date) -> int:
     return int(dt.timestamp()) * 1000
 
 
+def _closed_at_fetch(point: Mapping[str, Any], updated_ms: Any) -> bool:
+    # Refresh timestamps can advance on provider failures. Never infer a legacy
+    # observation's acquisition time from the cache or source status.
+    available = point.get("available_ms")
+    fetched = point.get("fetched_ms")
+    return (
+        type(available) is int
+        and type(fetched) is int
+        and type(updated_ms) is int
+        and 0 <= available <= fetched <= updated_ms
+    )
+
+
 def _merge_series_points(
     existing: Sequence[Mapping[str, Any]],
     incoming: Sequence[Mapping[str, Any]],
@@ -177,6 +190,8 @@ def _merge_series_points(
             "value": _to_decimal_str(row["value"], field_name=f"point[{obs_date}].value"),
             "available_ms": int(row["available_ms"]),
         }
+        if "fetched_ms" in row:
+            by_date[obs_date]["fetched_ms"] = row["fetched_ms"]
     return [by_date[k] for k in sorted(by_date)]
 
 
@@ -463,7 +478,14 @@ def load_exogenous_cache(cache_path: Path) -> dict[str, Any]:
     if not isinstance(series_raw, Mapping):
         raise TypeError("exogenous cache 'series' must be a mapping")
     series = {
-        key: _merge_series_points((), series_raw.get(key, []))
+        key: _merge_series_points(
+            (),
+            [
+                point
+                for point in series_raw.get(key, [])
+                if isinstance(point, Mapping) and _closed_at_fetch(point, raw.get("updated_ms"))
+            ],
+        )
         for key in ALL_SERIES_KEYS
     }
     status_raw = raw.get("source_status", {})
@@ -680,7 +702,7 @@ def build_exogenous_context(
         eligible: list[tuple[int, str, str]] = []
         if isinstance(points, Sequence) and not isinstance(points, (str, bytes)):
             for pt in points:
-                if not isinstance(pt, Mapping):
+                if not isinstance(pt, Mapping) or not _closed_at_fetch(pt, cache_doc.get("updated_ms")):
                     continue
                 avail_ms = pt.get("available_ms")
                 obs_date = pt.get("observation_date")

@@ -247,6 +247,7 @@ def test_collector_full_parity_fault_isolation_and_cross_asset_frame(tmp_path: P
     spy_tue = next(p for p in reloaded["series"]["spy"] if p["observation_date"] == "2026-12-22")
     assert spy_tue["available_ms"] == nyse_close_available_ms(date(2026, 12, 22), 30)
     assert spy_tue["value"] == "598.25"
+    assert spy_tue["fetched_ms"] == as_of
 
     defi_day1 = next(
         p for p in reloaded["series"]["stablecoin_supply"] if p["observation_date"] == "2026-12-22"
@@ -462,3 +463,49 @@ def test_harden_r1_n_infra_01_blocks_forming_intraday_bar_and_duplicate_keys(tmp
     assert ctx["series"]["spy"]["observation_date"] == "2026-06-12"
     assert ctx["series"]["spy"]["value"] == "495.5"
 
+
+
+def test_upgrade_rejects_legacy_points_even_after_failed_refresh(tmp_path: Path) -> None:
+    now = _utc_ms(2024, 1, 2, 14)
+    close = _utc_ms(2024, 1, 2, 21, 30)
+    collector = S2ExogenousCollector(
+        tmp_path, transport=httpx.MockTransport(lambda _: httpx.Response(503))
+    )
+    collector.cache_path.parent.mkdir(parents=True)
+    doc = exogenous_feed._empty_cache_doc()
+    doc["updated_ms"] = now
+    doc["series"]["spy"] = [
+        {"observation_date": "2024-01-02", "value": "505", "available_ms": close}
+    ]
+    doc["source_status"]["spy"] = {"ok": True, "fetched_ms": now}
+    collector.cache_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    assert build_exogenous_context(close + 1, doc)["series"]["spy"]["status"] == "UNAVAILABLE"
+    assert load_exogenous_cache(collector.cache_path)["series"]["spy"] == []
+    for refresh in (now + 1, close + 1):
+        collector.collect_once(now_ms=refresh)
+        persisted = json.loads(collector.cache_path.read_text(encoding="utf-8"))
+        assert persisted["series"]["spy"] == []
+        assert build_exogenous_context(close + 2, persisted)["series"]["spy"]["status"] == "UNAVAILABLE"
+
+
+def test_only_verified_points_survive_cache_merge_and_reload(tmp_path: Path) -> None:
+    close = _utc_ms(2024, 1, 2, 21, 30)
+    base = {"observation_date": "2024-01-02", "value": "505", "available_ms": close}
+    doc = exogenous_feed._empty_cache_doc()
+    doc["updated_ms"] = close + 10
+    doc["source_status"]["spy"] = {"ok": False, "fetched_ms": close + 10}
+    path = tmp_path / "cache.json"
+    for stamp in (None, True, str(close), close - 1, close + 11):
+        doc["series"]["spy"] = [dict(base, fetched_ms=stamp)]
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        assert load_exogenous_cache(path)["series"]["spy"] == []
+        assert build_exogenous_context(close + 20, doc)["series"]["spy"]["status"] == "UNAVAILABLE"
+
+    closed, dropped = exogenous_feed._filter_closed_points([base], fetched_ms=close)
+    assert dropped == 0
+    doc["series"]["spy"] = [*closed, dict(base, value="999")]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    loaded = load_exogenous_cache(path)
+    assert loaded["series"]["spy"] == [dict(base, fetched_ms=close)]
+    assert build_exogenous_context(close, loaded)["series"]["spy"]["value"] == "505"
