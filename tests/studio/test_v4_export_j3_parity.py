@@ -1,0 +1,772 @@
+"""Offline AST, ABI-V4 export, 0-diff parity, restart, G1_EPS, and catastrophe-SL tests."""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import json
+import math
+import os
+import sys
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+QUANT_CORE_SRC = REPO_ROOT / "packages/quant_core/src"
+if importlib.util.find_spec("quant_core") is None and str(QUANT_CORE_SRC) not in sys.path:
+    sys.path.insert(0, str(QUANT_CORE_SRC))
+
+from quant_research.studio.data import MAJORS_3
+from quant_research.studio.data.exogenous import ACTIVE_DEV_END_MS
+from quant_research.studio.data.market import PANEL_V2_MANIFEST, PANEL_V2_SHA, reference_panel
+from quant_research.studio.export import (
+    export,
+    export_portfolio_v2,
+    isolated_portfolio,
+)
+from quant_research.studio.export.verify_portfolio_v2_parity import (
+    build_isolated_frames_from_panel,
+    verify_portfolio_v2_parity,
+)
+from quant_research.studio.sdk.plugins.spack2_portfolio import (
+    ALL_SATELLITE_CAPS,
+    FROZEN_UNIT_SPECS,
+    SATELLITE_CAPS,
+    UNIT_SPECS_ALL,
+    _apply_execution_profile,
+    compute_spack2_portfolio_weights,
+    get_finalist_portfolio_params,
+    normalize_spack2_portfolio_params,
+)
+from quant_research.studio.sdk.swarm_r1 import build_swarm_causal_panel
+from quant_research.studio.sdk.template import template
+
+from quant_core.plugins import (
+    DEFAULT_CATASTROPHE_STOP_V4,
+    EXPORTABLE_PORTFOLIO_PRESETS,
+    HOLD_PORTFOLIO_IDS,
+    TA2_3M_UNIT_ID,
+    SP2PortfolioPlugin,
+    quantize_row_down_zero_tolerance,
+)
+from quant_core.portfolio_v2 import (
+    EXOGENOUS_S2_CONTEXT_KEY,
+    PORTFOLIO_STATE_SYMBOL,
+    REQUIRED_S2_SERIES_WAVE0,
+    CandidateManifestV2,
+    ExecutionProfileSpecV2,
+    HourlyFeatureBarV2,
+    PortfolioPluginV2,
+    S2SeriesPointV2,
+    S2SnapshotV2,
+)
+from quant_core.strategy_contracts import HOUR_MS, StrategyContractError
+from quant_core.strategy_v2 import BarV2, CrossAssetFrameV2
+
+from .test_swarm_r1 import T0, _synthetic_swarm_panel
+from .test_swarm_r2 import _synthetic_r2_s2_data
+
+_FORBIDDEN_IO_MODULES = frozenset(
+    {"os", "pathlib", "time", "datetime", "socket", "http", "urllib", "subprocess", "shutil", "tempfile"}
+)
+
+
+def _reject_json_float(token: str) -> Any:
+    raise ValueError(f"Binary JSON float literal forbidden: {token!r}")
+
+
+# ---------------------------------------------------------------------------
+# 1. Pure-Stdlib AST & Zero-IO Contract Audit
+# ---------------------------------------------------------------------------
+
+
+def test_quant_core_plugins_ast_pure_stdlib_and_zero_io() -> None:
+    plugins_dir = QUANT_CORE_SRC / "quant_core/plugins"
+    py_files = sorted(plugins_dir.glob("*.py"))
+    assert [p.name for p in py_files] == [
+        "__init__.py",
+        "sp2_portfolio_core.py",
+        "sp2_portfolio_plugin.py",
+    ]
+    for path in py_files:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root = alias.name.split(".")[0]
+                    assert root in sys.stdlib_module_names, f"{path}: non-stdlib import {alias.name}"
+                    assert root not in _FORBIDDEN_IO_MODULES, f"{path}: forbidden IO import {alias.name}"
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 0:
+                    continue
+                root = (node.module or "").split(".")[0]
+                assert root in sys.stdlib_module_names, f"{path}: non-stdlib import-from {node.module}"
+                assert root not in _FORBIDDEN_IO_MODULES, f"{path}: forbidden IO import-from {node.module}"
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                assert node.func.id != "open", f"{path}: open() forbidden in pure-stdlib plugin"
+
+
+# ---------------------------------------------------------------------------
+# 2. Explicit 3M Config, ES Preservation & Alpha HOLD Guard
+# ---------------------------------------------------------------------------
+
+
+def test_explicit_3m_unit_config_and_es_preservation(tmp_path: Path) -> None:
+    # Frozen ES definitions preserved untouched
+    assert set(FROZEN_UNIT_SPECS.keys()) == {
+        "PK_B1_SYSA1_N301",
+        "PK_B1_S2503_VETO",
+        "SP1_B2_R2N101_MFE",
+        "SP1_B3_R2N202_ES_LIQ",
+        "SP1_B3_R2N201_ES_REG",
+    }
+    assert SATELLITE_CAPS == {
+        "SP1_B2_R2N101_MFE": 0.30,
+        "SP1_B3_R2N202_ES_LIQ": 0.25,
+        "SP1_B3_R2N201_ES_REG": 0.30,
+    }
+    # First-class 3M unit declaratively registered without monkey-patching
+    assert TA2_3M_UNIT_ID in UNIT_SPECS_ALL
+    assert UNIT_SPECS_ALL[TA2_3M_UNIT_ID]["symbols"] == MAJORS_3
+    assert UNIT_SPECS_ALL[TA2_3M_UNIT_ID]["params"]["hold_hours"] == 42
+    assert ALL_SATELLITE_CAPS[TA2_3M_UNIT_ID] == 0.30
+
+    # Selecting both ES and 3M variants of bucket B3b fails closed
+    with pytest.raises(ValueError, match="Cannot select both"):
+        normalize_spack2_portfolio_params(
+            "SPACK2-PORTFOLIO",
+            {
+                "architecture": "static_ew",
+                "units": ["PK_B1_SYSA1_N301", "SP1_B3_R2N201_ES_REG", TA2_3M_UNIT_ID],
+            },
+        )
+
+    # Wave-0 allowlist strictly allows DEF-3M & BAL-3M ONLY; Alpha stays on HOLD
+    assert set(EXPORTABLE_PORTFOLIO_PRESETS.keys()) == {
+        "SP2_DEFENSIVE_RB5_R1B_3M",
+        "SP2_BALANCED_RB5_R1B_3M",
+    }
+    for held in sorted(HOLD_PORTFOLIO_IDS):
+        with pytest.raises(ValueError, match="HOLD"):
+            export_portfolio_v2(held, tmp_path / f"blocked_{held}", quant_core_path=QUANT_CORE_SRC)
+        with pytest.raises(ValueError, match="HOLD"):
+            get_finalist_portfolio_params(held)
+
+    with pytest.raises(ValueError, match="Unsupported strategy_id"):
+        export_portfolio_v2(
+            "SP2_UNKNOWN_SYSTEM", tmp_path / "blocked_unknown", quant_core_path=QUANT_CORE_SRC
+        )
+
+
+# ---------------------------------------------------------------------------
+# 3. Zero-Tolerance G1_EPS Closure & Strict Binary-Float Rejection
+# ---------------------------------------------------------------------------
+
+
+def test_g1_eps_zero_tolerance_adversarial_counterexamples() -> None:
+    panel = _synthetic_swarm_panel(MAJORS_3, n_hours=10, seed=919)
+    c = build_swarm_causal_panel(panel).base
+    btc_j, eth_j, sol_j = c.sym_to_idx["BTCUSDT"], c.sym_to_idx["ETHUSDT"], c.sym_to_idx["SOLUSDT"]
+    c.close[:, btc_j] = 50_000.0
+    c.close[:, eth_j] = 2_000.0
+    c.close[:, sol_j] = 100.0
+
+    # Adversarial cases:
+    # 1) Astra P2 G1_EPS exact: (.95, .80, 0) -> (.86, .80, .1000000000005) => deadband latches .95 => 1.8500000000005
+    # 2) ABI-V4 counterexample: (.95, .80, 0) -> (.86, .80, .1900000000005)
+    # 3) IEEE-754 1-ULP overshoot triple: (0.832891, 0.930807, 0.086302) -> float sum 1.8500000000000003
+    adversarial_cases = [
+        ([0.95, 0.80, 0.0], [0.86, 0.80, 0.1000000000005]),
+        ([0.95, 0.80, 0.0], [0.86, 0.80, 0.1900000000005]),
+        ([0.95, 0.90, 0.0], [0.86, 0.90, 0.09]),
+        ([0.832891, 0.930807, 0.086302], [0.832891, 0.930807, 0.086302]),
+    ]
+    for bar0, bar1 in adversarial_cases:
+        raw_w = np.zeros_like(c.close, dtype="float64")
+        raw_w[0, [btc_j, eth_j, sol_j]] = bar0
+        raw_w[1:, [btc_j, eth_j, sol_j]] = bar1
+
+        for ref_cap in (5000.0, 1000.0, 500.0, None):
+            prof = normalize_spack2_portfolio_params(
+                "SPACK2-PORTFOLIO",
+                {
+                    "architecture": "barbell",
+                    "units": ["PK_B1_SYSA1_N301"],
+                    "allocations": {"PK_B1_SYSA1_N301": 1.0},
+                    "execution_profile": {
+                        "profile_id": "g1_eps_zero_tol",
+                        "deadband_abs": 0.01,
+                        "deadband_rel": 0.12,
+                        "min_notional_buffer": 1.12,
+                        "max_leg_leverage": 0.95,
+                        "max_gross_leverage": 1.85,
+                        "reference_capital_usdt": ref_cap,
+                    },
+                },
+            )["execution_profile"]
+            out = _apply_execution_profile(c, raw_w, prof, capital_usdt=ref_cap)
+            # Literal zero tolerance in BOTH float64 and exact Decimal!
+            assert float(np.max(np.sum(np.abs(out), axis=1))) <= 1.85
+            assert float(np.max(np.abs(out))) <= 0.95
+            for row in out:
+                dec_gross = sum((abs(Decimal(repr(float(x)))) for x in row), Decimal("0"))
+                assert dec_gross <= Decimal("1.85")
+
+    # Direct Core helper check on 1-ULP IEEE-754 overshoot triple
+    q = quantize_row_down_zero_tolerance(
+        {
+            "BTCUSDT": Decimal("0.832891"),
+            "ETHUSDT": Decimal("0.930807"),
+            "SOLUSDT": Decimal("0.086302"),
+        }
+    )
+    assert sum((abs(v) for v in q.values()), Decimal("0")) <= Decimal("1.85")
+    assert sum(abs(float(v)) for v in q.values()) <= 1.85
+
+
+def test_abi_v4_boundary_rejects_binary_floats(tmp_path: Path) -> None:
+    out_dir = tmp_path / "def_3m_float_check"
+    manifest = export_portfolio_v2(
+        "SP2_DEFENSIVE_RB5_R1B_3M", out_dir, quant_core_path=QUANT_CORE_SRC
+    )
+    plugin = SP2PortfolioPlugin(manifest)
+    assert isinstance(plugin, PortfolioPluginV2)
+    state = plugin.initial_state(0)
+    assert state.symbol == PORTFOLIO_STATE_SYMBOL
+
+    bar = HourlyFeatureBarV2(
+        open_ms=T0 - HOUR_MS,
+        end_ms=T0,
+        open=Decimal("42000"),
+        high=Decimal("42500"),
+        low=Decimal("41900"),
+        close=Decimal("42300"),
+        volume=Decimal("100"),
+        quote_volume=Decimal("4220000"),
+        taker_buy_volume=Decimal("60"),
+        rv_5m=Decimal("0.00012"),
+        up_rv_5m=Decimal("0.00008"),
+        dn_rv_5m=Decimal("0.00004"),
+        prem_mean=Decimal("0.0002"),
+    )
+    frame = CrossAssetFrameV2(
+        generation_id="0" * 64,
+        cycle_ms=T0,
+        bar_cutoff_ms=T0,
+        symbols=MAJORS_3,
+        evidence_lane="DEV",
+        source_origin="test",
+        source_publication_sha256="0" * 64,
+        bars={s: {"1h": (bar,)} for s in MAJORS_3},
+    )
+
+    with pytest.raises(StrategyContractError, match="BINARY_FLOAT_FORBIDDEN"):
+        plugin.evaluate_portfolio_v2(frame, state=state, equity_usdt=5000.0)  # type: ignore[arg-type]
+
+    with pytest.raises(StrategyContractError, match="BINARY_FLOAT_FORBIDDEN"):
+        plugin.evaluate_portfolio_v2(frame, state=state, positions={"BTCUSDT": 0.1})  # type: ignore[dict-item]
+
+    with pytest.raises(StrategyContractError, match="BINARY_FLOAT_FORBIDDEN"):
+        plugin.evaluate_portfolio_v2(
+            frame,
+            state=state,
+            filter_specs={"BTCUSDT": {"step_size": 0.001, "min_notional": Decimal("100")}},  # type: ignore[dict-item]
+        )
+
+
+# ---------------------------------------------------------------------------
+# 4. Export v2 Manifest Contract, Tamper Rejection & Legacy Backward Compat
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("strategy_id", ["SP2_DEFENSIVE_RB5_R1B_3M", "SP2_BALANCED_RB5_R1B_3M"])
+def test_export_portfolio_v2_manifest_and_tamper_rejection(
+    strategy_id: str, tmp_path: Path
+) -> None:
+    out_dir = tmp_path / strategy_id
+    manifest = export_portfolio_v2(
+        strategy_id,
+        out_dir,
+        quant_core_path=QUANT_CORE_SRC,
+        reference_capital_usdt="5000",
+    )
+    raw_manifest = (out_dir / "candidate_manifest.json").read_text(encoding="utf-8")
+    # Zero binary floats in emitted JSON manifest
+    doc = json.loads(raw_manifest, parse_float=_reject_json_float)
+    restored = CandidateManifestV2.from_json(raw_manifest)
+    assert restored == manifest
+
+    assert manifest.strategy_id == strategy_id
+    assert manifest.warmup_bars == {"1h": 1440, "5m": 12}
+    assert manifest.required_s2_series == REQUIRED_S2_SERIES_WAVE0
+    assert manifest.execution_profile.rounding_mode == "ROUND_FLOOR"
+    assert manifest.execution_profile.max_gross_leverage == Decimal("1.85")
+    assert manifest.execution_profile.max_leg_leverage == Decimal("0.95")
+    assert manifest.catastrophe_stop == DEFAULT_CATASTROPHE_STOP_V4
+    assert manifest.parameters["ta2_unit_id"] == TA2_3M_UNIT_ID
+    assert TA2_3M_UNIT_ID in manifest.parameters["units"]
+    assert manifest.parameters["unit_specs"][TA2_3M_UNIT_ID]["symbols"] == tuple(MAJORS_3)
+    assert manifest.data_pins["panel_v2_sha256"] == PANEL_V2_SHA
+    assert manifest.data_pins["dev_manifest_sha256"] == PANEL_V2_MANIFEST
+    assert doc["spec_sha256"] == manifest.spec_sha256
+
+    # Tampered artifact fails closed in isolated -I -S -B verification
+    cand_path = out_dir / "candidate.py"
+    orig_code = cand_path.read_text(encoding="utf-8")
+    cand_path.write_text(orig_code + "\n# tampered\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="artifact_sha256 mismatch"):
+        isolated_portfolio(out_dir, QUANT_CORE_SRC)
+    cand_path.write_text(orig_code, encoding="utf-8")
+
+    # Tampered manifest fails closed
+    bad_manifest = raw_manifest.replace("SP1_B3_R2N201_3M_H42", "SP1_B3_R2N201_ES_REG", 1)
+    (out_dir / "candidate_manifest.json").write_text(bad_manifest, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="MANIFEST_SPEC_SHA256_MISMATCH"):
+        isolated_portfolio(out_dir, QUANT_CORE_SRC)
+
+
+def test_legacy_single_symbol_export_backward_compatible(tmp_path: Path) -> None:
+    out_dir = tmp_path / "legacy_single"
+    manifest = export(template(), out_dir, quant_core_v2_path=QUANT_CORE_SRC)
+    assert (out_dir / "candidate.py").is_file()
+    assert (out_dir / "candidate_manifest.json").is_file()
+    assert manifest["strategy_id"] == template().name
+
+
+# ---------------------------------------------------------------------------
+# 5. Synthetic Full-Stack Parity, S2 Stale/Missing Degradation, 5m & Derisk
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("strategy_id", ["SP2_DEFENSIVE_RB5_R1B_3M", "SP2_BALANCED_RB5_R1B_3M"])
+def test_synthetic_isolated_parity_restart_and_s2_degradation(
+    strategy_id: str, tmp_path: Path
+) -> None:
+    panel = _synthetic_swarm_panel(MAJORS_3, n_hours=1700, seed=404)
+    s2_data = _synthetic_r2_s2_data()
+    out_dir = tmp_path / f"export_{strategy_id}"
+    export_portfolio_v2(strategy_id, out_dir, quant_core_path=QUANT_CORE_SRC)
+
+    report = verify_portfolio_v2_parity(
+        out_dir,
+        strategy_id,
+        panel,
+        exogenous_data=s2_data,
+        quant_core_path=QUANT_CORE_SRC,
+        warmup_bars=1440,
+        capital_usdt=5000.0,
+        restart_offsets=(20, 120, 220),
+    )
+    assert report["isolated"] is True
+    assert report["weight_diff_count"] == 0, report["weight_diffs_sample"]
+    assert report["max_weight_diff"] == "0"
+    assert report["restart_diff_count"] == 0
+    assert len(report["restart_checkpoints"]) == 3
+    assert report["nonzero_bars"] > 0
+    assert Decimal(report["max_gross_observed"]) <= Decimal("1.85")
+    assert Decimal(report["max_leg_observed"]) <= Decimal("0.95")
+
+    # S2 missing & stale (>120h) deterministic degradation (zero crash, riskoff=False, s2_degraded=True)
+    _, frames_no_s2 = build_isolated_frames_from_panel(
+        panel.loc[panel["decision_ms"] < T0 + 1500 * HOUR_MS].copy(),
+        s2_tables=None,
+        warmup_bars=1440,
+        equity_usdt=Decimal("5000"),
+    )
+    rep_missing = isolated_portfolio(
+        out_dir, QUANT_CORE_SRC, {"frames": frames_no_s2[:15], "restart_at_indices": [5]}
+    )
+    assert rep_missing["isolated"] is True
+    for dec in rep_missing["decisions"]:
+        assert dec["diagnostics"]["s2_degraded"] is True
+        assert dec["diagnostics"]["s2_riskoff"] is False
+        assert Decimal(dec["gross_leverage"]) <= Decimal("1.85")
+
+    # Stale S2 (> 120h older than bar_cutoff_ms)
+    stale_ms = T0 + 1000 * HOUR_MS
+    stale_s2_payload = {
+        "schema_version": "QUANT_S2_SNAPSHOT_V2",
+        "as_of_ms": stale_ms,
+        "max_staleness_ms": 120 * HOUR_MS,
+        "series": {
+            "qqq": [
+                {
+                    "available_ms": stale_ms - (25 - k) * 24 * HOUR_MS,
+                    "fetched_ms": stale_ms - (25 - k) * 24 * HOUR_MS,
+                    "updated_ms": stale_ms - (25 - k) * 24 * HOUR_MS,
+                    "value": "400" if k < 24 else "350",
+                    "source": "stale_test",
+                }
+                for k in range(25)
+            ],
+            "stablecoin_supply": [
+                {
+                    "available_ms": stale_ms - (25 - k) * 24 * HOUR_MS,
+                    "fetched_ms": stale_ms - (25 - k) * 24 * HOUR_MS,
+                    "updated_ms": stale_ms - (25 - k) * 24 * HOUR_MS,
+                    "value": "150000000000" if k < 24 else "140000000000",
+                    "source": "stale_test",
+                }
+                for k in range(25)
+            ],
+            "btc_etf_net_flow_musd": [],
+        },
+    }
+    frames_stale = [dict(f, s2_snapshot=stale_s2_payload) for f in frames_no_s2[:5]]
+    rep_stale = isolated_portfolio(
+        out_dir, QUANT_CORE_SRC, {"frames": frames_stale, "restart_at_indices": []}
+    )
+    for dec in rep_stale["decisions"]:
+        assert dec["diagnostics"]["s2_degraded"] is True
+        assert dec["diagnostics"]["s2_riskoff"] is False
+
+
+def test_regime_derisk_and_5m_aggregation_and_off_cadence_hold() -> None:
+    panel = _synthetic_swarm_panel(MAJORS_3, n_hours=1650, seed=777)
+    s2_data = _synthetic_r2_s2_data()
+    # Validate regime_derisk exact parity between Research spack2_portfolio & Core SP2PortfolioPlugin
+    units = [
+        "PK_B1_SYSA1_N301",
+        "PK_B1_S2503_VETO",
+        "SP1_B2_R2N101_MFE",
+        "SP1_B3_R2N202_ES_LIQ",
+        TA2_3M_UNIT_ID,
+    ]
+    r_params = {
+        "architecture": "regime_derisk",
+        "base_architecture": "risk_budget",
+        "units": units,
+        "risk_budgets": {u: 0.20 for u in units},
+        "gross_scale": 1.15,
+        "derisk_vol_ratio": 1.25,
+        "derisk_scale": 0.65,
+        "derisk_short_hours": 168,
+        "derisk_long_hours": 1440,
+        "derisk_hysteresis": 0.15,
+        "execution_profile": {"reference_capital_usdt": 5000.0, "min_notional_buffer": 1.12},
+        "exogenous_data": s2_data,
+    }
+    c, w_res, _, meta = compute_spack2_portfolio_weights(
+        "SPACK2-PORTFOLIO", panel, r_params, capital_usdt=5000.0
+    )
+    assert meta["architecture"] == "regime_derisk"
+
+    manifest = CandidateManifestV2.build(
+        strategy_id="SP2_DERISK_TEST_3M",
+        strategy_version="1.0.0",
+        plugin_module="candidate.py",
+        symbols=MAJORS_3,
+        warmup_bars={"1h": 1440, "5m": 12},
+        required_s2_series=REQUIRED_S2_SERIES_WAVE0,
+        parameters={
+            "architecture": "regime_derisk",
+            "base_architecture": "risk_budget",
+            "units": units,
+            "risk_budgets": {u: "0.2" for u in units},
+            "gross_scale": "1.15",
+            "vol_lookback_hours": 1440,
+            "vol_min_periods": 168,
+            "vol_floor": "0.0005",
+            "vol_default": "0.002",
+            "derisk_vol_ratio": "1.25",
+            "derisk_scale": "0.65",
+            "derisk_short_hours": 168,
+            "derisk_long_hours": 1440,
+            "derisk_hysteresis": "0.15",
+            "enforce_satellite_caps": True,
+        },
+        execution_profile=ExecutionProfileSpecV2(min_notional_buffer=Decimal("1.12")),
+        catastrophe_stop=DEFAULT_CATASTROPHE_STOP_V4,
+        artifact_sha256="b" * 64,
+    )
+    plugin = SP2PortfolioPlugin(manifest)
+    state = plugin.initial_state(0)
+
+    s2_pts = {
+        k: tuple(
+            S2SeriesPointV2(
+                available_ms=int(r.available_ms),
+                fetched_ms=int(r.available_ms),
+                updated_ms=int(r.available_ms),
+                value=Decimal(repr(float(r.value))).quantize(Decimal("0.000001")),
+                source=k,
+            )
+            for r in s2_data[k].sort_values("available_ms").itertuples(index=False)
+        )
+        for k in REQUIRED_S2_SERIES_WAVE0
+    }
+    by_t: dict[int, dict[str, HourlyFeatureBarV2]] = {}
+    for r in panel.itertuples(index=False):
+        t_ms = int(r.decision_ms)
+        by_t.setdefault(t_ms, {})[str(r.symbol)] = HourlyFeatureBarV2(
+            open_ms=t_ms - HOUR_MS,
+            end_ms=t_ms,
+            open=Decimal(repr(float(r.open))),
+            high=Decimal(repr(float(r.high))),
+            low=Decimal(repr(float(r.low))),
+            close=Decimal(repr(float(r.close))),
+            volume=Decimal(repr(float(r.taker_buy_volume + r.taker_sell_volume))),
+            quote_volume=Decimal(repr(float(r.quote_volume))),
+            taker_buy_volume=Decimal(repr(float(r.taker_buy_volume))),
+            taker_sell_volume=Decimal(repr(float(r.taker_sell_volume))),
+            rv_5m=Decimal(repr(float(r.rv_5m))),
+            up_rv_5m=Decimal(repr(float(r.up_rv_5m))),
+            dn_rv_5m=Decimal(repr(float(r.dn_rv_5m))),
+            prem_mean=Decimal(repr(float(r.prem_mean))),
+            tradable=True,
+            source={"finality": "COMPLETE", "gk_5m": Decimal(repr(float(r.gk_5m)))},
+        )
+
+    grid = [int(t) for t in c.decision_ms]
+    warm_end = grid[1499]
+    s2_w = S2SnapshotV2(
+        as_of_ms=warm_end,
+        series={k: tuple(pt for pt in pts if pt.available_ms <= warm_end) for k, pts in s2_pts.items()},
+    )
+    frame_w = CrossAssetFrameV2(
+        generation_id="0" * 64,
+        cycle_ms=warm_end,
+        bar_cutoff_ms=warm_end,
+        symbols=MAJORS_3,
+        evidence_lane="DEV",
+        source_origin="test",
+        source_publication_sha256="0" * 64,
+        bars={s: {"1h": tuple(by_t[t][s] for t in grid[:1500])} for s in MAJORS_3},
+        context={EXOGENOUS_S2_CONTEXT_KEY: s2_w.to_context_payload()},
+    )
+    dec = plugin.evaluate_portfolio_v2(frame_w, state=state, equity_usdt=Decimal("5000"))
+    state = dec.next_state
+
+    for idx in range(1500, len(grid)):
+        t_ms = grid[idx]
+        s2_now = S2SnapshotV2(
+            as_of_ms=t_ms,
+            series={k: tuple(pt for pt in pts if pt.available_ms <= t_ms)[-30:] for k, pts in s2_pts.items()},
+        )
+        frame = CrossAssetFrameV2(
+            generation_id="0" * 64,
+            cycle_ms=t_ms,
+            bar_cutoff_ms=t_ms,
+            symbols=MAJORS_3,
+            evidence_lane="DEV",
+            source_origin="test",
+            source_publication_sha256="0" * 64,
+            bars={s: {"1h": (by_t[t_ms][s],)} for s in MAJORS_3},
+            context={EXOGENOUS_S2_CONTEXT_KEY: s2_now.to_context_payload()},
+        )
+        dec = plugin.evaluate_portfolio_v2(frame, state=state, equity_usdt=Decimal("5000"))
+        state = dec.next_state
+        for j, sym in enumerate(c.symbols):
+            rw = Decimal(repr(float(w_res[idx, j]))) if w_res[idx, j] != 0.0 else Decimal("0")
+            assert dec.target_weights[sym] == rw, f"regime_derisk drift at {idx} {sym}: {rw} vs {dec.target_weights[sym]}"
+
+    # Off-cadence 5m call holds latched target weights without mutating bar_count
+    off_ms = grid[-1] + 300_000
+    frame_off = CrossAssetFrameV2(
+        generation_id="0" * 64,
+        cycle_ms=off_ms,
+        bar_cutoff_ms=grid[-1],
+        symbols=MAJORS_3,
+        evidence_lane="DEV",
+        source_origin="test",
+        source_publication_sha256="0" * 64,
+        bars={s: {"1h": (by_t[grid[-1]][s],)} for s in MAJORS_3},
+    )
+    dec_off = plugin.evaluate_portfolio_v2(frame_off, state=state, equity_usdt=Decimal("5000"))
+    assert dec_off.diagnostics["off_cadence_hold"] is True
+    assert dec_off.target_weights == dec.target_weights
+
+    # 5m bar aggregation when rv_5m/gk_5m omitted on HourlyFeatureBarV2
+    b5_list = tuple(
+        BarV2(
+            open_ms=T0 + i * 300_000,
+            end_ms=T0 + (i + 1) * 300_000,
+            open=Decimal("100") + Decimal(i),
+            high=Decimal("102") + Decimal(i),
+            low=Decimal("99") + Decimal(i),
+            close=Decimal("101") + Decimal(i),
+            volume=Decimal("10"),
+        )
+        for i in range(12)
+    )
+    b1 = HourlyFeatureBarV2(
+        open_ms=T0,
+        end_ms=T0 + HOUR_MS,
+        open=Decimal("100"),
+        high=Decimal("113"),
+        low=Decimal("99"),
+        close=Decimal("112"),
+        volume=Decimal("120"),
+        quote_volume=Decimal("12000"),
+        taker_buy_volume=Decimal("70"),
+    )
+    frame_5m = CrossAssetFrameV2(
+        generation_id="0" * 64,
+        cycle_ms=T0 + HOUR_MS,
+        bar_cutoff_ms=T0 + HOUR_MS,
+        symbols=MAJORS_3,
+        evidence_lane="DEV",
+        source_origin="test_5m",
+        source_publication_sha256="0" * 64,
+        bars={s: {"1h": (b1,), "5m": b5_list} for s in MAJORS_3},
+    )
+    fresh_state = plugin.initial_state(0)
+    dec_5m = plugin.evaluate_portfolio_v2(frame_5m, state=fresh_state, equity_usdt=Decimal("5000"))
+    assert dec_5m.next_state is not None
+    rv_stored = dec_5m.next_state.payload["sym"]["BTCUSDT"]["rv_5m"][0]
+    gk_stored = dec_5m.next_state.payload["sym"]["BTCUSDT"]["gk_5m"][0]
+    assert rv_stored is not None and float(rv_stored) > 0.0
+    assert gk_stored is not None and float(gk_stored) > 0.0
+
+
+# ---------------------------------------------------------------------------
+# 6. Real DEV studio_ref_panel_v2 Multi-Week Parity, Restart & Catastrophe-SL Audit
+# ---------------------------------------------------------------------------
+
+
+def _resolve_dev_paths() -> tuple[Path, Path, Path] | None:
+    ref_p = Path(os.environ.get("REF", "/root/workspace/quant/data/active/studio_ref_panel_v2"))
+    exog_p = Path(
+        os.environ.get("QUANT_EXOGENOUS_ROOT", "/root/workspace/quant/data/active/exogenous_s2_v1")
+    )
+    mf_p = Path(
+        os.environ.get(
+            "QUANT_DEV_MANIFEST",
+            "/root/workspace/quant/evidence/PKG-STUDIO-DATA-INTEGRITY-R1B-20261224/dev_file_manifest_r1b_repaired.json",
+        )
+    )
+    if ref_p.is_dir() and exog_p.is_dir() and mf_p.is_file():
+        return ref_p, exog_p, mf_p
+    return None
+
+
+@pytest.mark.parametrize("strategy_id", ["SP2_DEFENSIVE_RB5_R1B_3M", "SP2_BALANCED_RB5_R1B_3M"])
+def test_real_dev_panel_v2_isolated_parity_restart_and_catastrophe_sl(
+    strategy_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _resolve_dev_paths()
+    if paths is None:
+        pytest.skip("requires local read-only DEV studio_ref_panel_v2 and exogenous_s2_v1")
+    ref_p, exog_p, mf_p = paths
+    monkeypatch.setenv("QUANT_DEV_MANIFEST", str(mf_p))
+    monkeypatch.setenv("QUANT_EXOGENOUS_ROOT", str(exog_p))
+
+    # Multi-week DEV window strictly < 2026-04-01 UTC:
+    # 2024-01-01 .. 2024-04-15 (2,520 hours = 1,440h warmup + 45 days multi-week eval across ETF launch & QQQ shifts)
+    start_ms = 1_704_067_200_000  # 2024-01-01T00:00:00Z
+    end_ms = 1_713_139_200_000    # 2024-04-15T00:00:00Z
+    assert end_ms < ACTIVE_DEV_END_MS
+
+    panel = reference_panel(ref_p, MAJORS_3, (start_ms, end_ms), False, extended=True, swarm=True)
+    panel = panel.loc[panel["decision_ms"] >= start_ms].reset_index(drop=True)
+
+    out_dir = tmp_path / f"real_dev_{strategy_id}"
+    manifest = export_portfolio_v2(
+        strategy_id,
+        out_dir,
+        quant_core_path=QUANT_CORE_SRC,
+        exogenous_root=exog_p,
+    )
+    assert "exogenous_s2_manifest_sha256" in manifest.data_pins
+
+    report = verify_portfolio_v2_parity(
+        out_dir,
+        strategy_id,
+        panel,
+        exogenous_root=exog_p,
+        quant_core_path=QUANT_CORE_SRC,
+        warmup_bars=1440,
+        capital_usdt=5000.0,
+        restart_offsets=(100, 500, 900),
+    )
+    assert report["isolated"] is True
+    assert report["eval_decisions"] > 1000
+    assert report["nonzero_bars"] > 500
+    assert report["weight_diff_count"] == 0, report["weight_diffs_sample"]
+    assert report["max_weight_diff"] == "0"
+    assert report["restart_diff_count"] == 0
+    assert len(report["restart_checkpoints"]) == 3
+    assert report["catastrophe_stop_trigger_count"] == 0, report["catastrophe_stop_triggers_sample"]
+    assert Decimal(report["max_gross_observed"]) <= Decimal("1.85")
+    assert Decimal(report["max_leg_observed"]) <= Decimal("0.95")
+
+
+def test_real_dev_full_4y_catastrophe_sl_zero_triggers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify calibrated CatastropheStopSpecV2 has 0 triggers across full 2022-2026 DEV history."""
+    paths = _resolve_dev_paths()
+    if paths is None:
+        pytest.skip("requires local read-only DEV studio_ref_panel_v2 and exogenous_s2_v1")
+    ref_p, exog_p, mf_p = paths
+    monkeypatch.setenv("QUANT_DEV_MANIFEST", str(mf_p))
+    monkeypatch.setenv("QUANT_EXOGENOUS_ROOT", str(exog_p))
+
+    start_ms = 1_640_995_200_000  # 2022-01-01T00:00:00Z
+    panel = reference_panel(
+        ref_p, MAJORS_3, (start_ms, ACTIVE_DEV_END_MS), False, extended=True, swarm=True
+    )
+
+    for strategy_id in ("SP2_DEFENSIVE_RB5_R1B_3M", "SP2_BALANCED_RB5_R1B_3M"):
+        r_params = get_finalist_portfolio_params(strategy_id, capital_usdt=5000.0)
+        r_params["exogenous_root"] = str(exog_p)
+        c, w_res, _, _ = compute_spack2_portfolio_weights(
+            "SPACK2-PORTFOLIO", panel, r_params, capital_usdt=5000.0
+        )
+
+        # Literal zero-tolerance G1_EPS check across entire 4.25-year DEV span
+        assert float(np.max(np.sum(np.abs(w_res), axis=1))) <= 1.85
+        assert float(np.max(np.abs(w_res))) <= 0.95
+
+        # Compute exact same 168h rolling mean of 24h TR used by SP2PortfolioPlugin
+        t_len, n_sym = c.close.shape
+        atr_mat = np.full((t_len, n_sym), np.nan, dtype="float64")
+        for j in range(n_sym):
+            hi_s = pd.Series(c.high[:, j])
+            lo_s = pd.Series(c.low[:, j])
+            cl_s = pd.Series(c.close[:, j])
+            hi24 = hi_s.rolling(24, min_periods=12).max()
+            lo24 = lo_s.rolling(24, min_periods=12).min()
+            c24 = cl_s.shift(24)
+            tr24 = np.maximum(hi24 - lo24, np.maximum((hi24 - c24).abs(), (lo24 - c24).abs()))
+            atr168 = tr24.rolling(168, min_periods=24).mean()
+            atr_mat[:, j] = np.where(np.isfinite(atr168), atr168, tr24)
+
+        eval_mask = c.decision_ms >= start_ms
+        triggers = 0
+        active_checks = 0
+        for t in np.flatnonzero(eval_mask):
+            if t + 1 >= t_len:
+                continue
+            row = w_res[t]
+            gross = float(np.sum(np.abs(row)))
+            if gross <= 0.0:
+                continue
+            lev_d = Decimal(repr(gross)) if gross > 1.0 else Decimal("1")
+            for j in range(n_sym):
+                w = float(row[j])
+                if w == 0.0:
+                    continue
+                px = float(c.close[t, j])
+                if not math.isfinite(px) or px <= 0.0:
+                    continue
+                atr_v = float(atr_mat[t, j])
+                stop_px = DEFAULT_CATASTROPHE_STOP_V4.compute_stop_price(
+                    side=1 if w > 0.0 else -1,
+                    reference_px=Decimal(repr(px)),
+                    atr_24h=Decimal(repr(atr_v)) if (math.isfinite(atr_v) and atr_v > 0.0) else None,
+                    leverage=lev_d,
+                )
+                active_checks += 1
+                nxt_low = float(c.low[t + 1, j])
+                nxt_high = float(c.high[t + 1, j])
+                if (
+                    (w > 0.0 and math.isfinite(nxt_low) and Decimal(repr(nxt_low)) <= stop_px)
+                    or (w < 0.0 and math.isfinite(nxt_high) and Decimal(repr(nxt_high)) >= stop_px)
+                ):
+                    triggers += 1
+        assert active_checks > 20_000
+        assert triggers == 0, f"{strategy_id} had {triggers} catastrophe-SL triggers across full DEV"

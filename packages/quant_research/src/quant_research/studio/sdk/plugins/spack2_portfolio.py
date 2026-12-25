@@ -25,8 +25,11 @@ and ``step_size`` aware quantization/latching, and explicit micro-tier handling
 
 from __future__ import annotations
 
+import importlib.util
 import math
+import sys
 from collections.abc import Mapping
+from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -34,7 +37,23 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ...data import MAJORS_3
+if importlib.util.find_spec("quant_core") is None:
+    _core_src = Path(__file__).resolve().parents[6] / "quant_core" / "src"
+    if _core_src.is_dir() and str(_core_src) not in sys.path:
+        sys.path.insert(0, str(_core_src))
+
+from quant_core.plugins.sp2_portfolio_core import (
+    CANONICAL_SATELLITE_CAPS,
+    EXPORTABLE_PORTFOLIO_PRESETS,
+    HOLD_PORTFOLIO_IDS,
+    TA2_3M_UNIT_ID,
+    TA2_ES_UNIT_ID,
+    apply_execution_profile_step,
+    canonical_unit_specs_as_float,
+    enforce_row_leverage_caps,
+)
+from quant_core.portfolio_v2 import WEIGHT_QUANT
+
 from ...data.exogenous import HOUR_MS
 from ..batch1_abc import (
     EPS,
@@ -52,7 +71,6 @@ from .spack1_microstructure import compute_spack1_micro_weights
 
 SPACK2_PORTFOLIO_CATALOG: tuple[str, ...] = ("SPACK2-PORTFOLIO",)
 
-_ETH_SOL: tuple[str, ...] = ("ETHUSDT", "SOLUSDT")
 
 def _freeze_mapping(obj: Any) -> Any:
     if isinstance(obj, Mapping):
@@ -62,110 +80,76 @@ def _freeze_mapping(obj: Any) -> Any:
     return obj
 
 
-# Immutable frozen 5-unit pool from PKG-STUDIO-SPACK1-20261224 (one-way freeze).
-FROZEN_UNIT_SPECS: Mapping[str, Mapping[str, Any]] = _freeze_mapping({
-    "PK_B1_SYSA1_N301": {
-        "bucket": "B1",
-        "strategy": "SWARM_R1_SYS_A1_N3_01",
-        "symbols": MAJORS_3,
-        "uses_exogenous": True,
-        "cap": None,
-        "params": {
-            "macro_lookback_days": 21,
-            "riskoff_long_scale": 0.25,
-            "use_etf": True,
-            "qqq_only": False,
-            "neutral": False,
-            "constant_long_scale": None,
-        },
-    },
-    "PK_B1_S2503_VETO": {
-        "bucket": "B1",
-        "strategy": "S25-03",
-        "symbols": MAJORS_3,
-        "uses_exogenous": True,
-        "cap": None,
-        "params": {
-            "n1_05_mode": "VETO",
-            "prem_floor_bps": -5.0,
-            "short_exit_ratio": 0.65,
-            "macro_lookback_days": 21,
-            "riskoff_long_scale": 0.25,
-            "use_etf": True,
-            "qqq_only": False,
-            "constant_long_scale": None,
-        },
-    },
-    "SP1_B2_R2N101_MFE": {
-        "bucket": "B2",
-        "strategy": "SPACK1-B2-R2N101-MFE",
-        "symbols": _ETH_SOL,
-        "uses_exogenous": False,
-        "cap": 0.30,
-        "params": {
-            "rsj_min": 0.25,
-            "dn_rat_min": 0.75,
-            "hold_hours": 72,
-            "trail_vol_mult": 2.2,
-            "mfe_arm_vol": 1.5,
-            "lock_trail_vol": 0.9,
-            "exit_mode": "mfe_ratchet",
-            "flow_mode": "none",
-            "use_prem_veto": True,
-            "prem_floor_bps": -5.0,
-            "max_leg_lev": 0.50,
-        },
-    },
-    "SP1_B3_R2N202_ES_LIQ": {
-        "bucket": "B3a",
-        "strategy": "SPACK1-B3-N202-LIQ",
-        "symbols": _ETH_SOL,
-        "uses_exogenous": False,
-        "cap": 0.25,
-        "params": {
-            "amihud_rel_max": 0.70,
-            "qflow_shock_min": 0.85,
-            "hold_hours": 48,
-            "use_liq_floor": True,
-            "liq_168_min": 10_000_000.0,
-            "liq_24_min": 8_000_000.0,
-            "liq_1h_min": 5_000_000.0,
-            "use_prem_veto": False,
-            "prem_floor_bps": -5.0,
-            "max_leg_lev": 0.45,
-            "min_leg_lev": 0.25,
-            "symbols_subset": ["ETHUSDT", "SOLUSDT"],
-        },
-    },
-    "SP1_B3_R2N201_ES_REG": {
-        "bucket": "B3b",
-        "strategy": "SPACK1-B3-N201-REG",
-        "symbols": _ETH_SOL,
-        "uses_exogenous": False,
-        "cap": 0.30,
-        "params": {
-            "rv_rel_min": 1.40,
-            "rv_burst_max": 3.50,
-            "p_imb_min": 0.035,
-            "hold_hours": 42,
-            "require_trending_regime": True,
-            "use_liq_floor": True,
-            "liq_168_min": 10_000_000.0,
-            "liq_24_min": 8_000_000.0,
-            "liq_1h_min": 5_000_000.0,
-            "use_prem_veto": False,
-            "max_leg_lev": 0.45,
-            "min_leg_lev": 0.25,
-            "symbols_subset": ["ETHUSDT", "SOLUSDT"],
-        },
-    },
-})
+# Immutable frozen 5-unit ES pool from PKG-STUDIO-SPACK1-20261224 (derived from single-source Core).
+FROZEN_UNIT_SPECS: Mapping[str, Mapping[str, Any]] = canonical_unit_specs_as_float(include_3m=False)
+
+# Extended canonical unit pool adding first-class declarative 3M unit SP1_B3_R2N201_3M_H42
+# (replaces Global V1 _swap_n201_to_3m harness monkey-patch while keeping ES comparators frozen).
+UNIT_SPECS_ALL: Mapping[str, Mapping[str, Any]] = canonical_unit_specs_as_float(include_3m=True)
 
 SATELLITE_CAPS: Mapping[str, float] = MappingProxyType({
     uid: float(spec["cap"])
     for uid, spec in FROZEN_UNIT_SPECS.items()
     if spec["cap"] is not None
 })
+
+ALL_SATELLITE_CAPS: Mapping[str, float] = MappingProxyType({
+    uid: float(cap) for uid, cap in CANONICAL_SATELLITE_CAPS.items()
+})
+
+
+def get_finalist_portfolio_params(
+    strategy_id: str,
+    *,
+    capital_usdt: float | None = 5000.0,
+    min_notional_buffer: float | None = None,
+) -> dict[str, Any]:
+    """Return canonical SPACK2-PORTFOLIO params for an exportable 3M finalist from single-source Core."""
+    if strategy_id in HOLD_PORTFOLIO_IDS:
+        raise ValueError(f"{strategy_id} is on HOLD and cannot be materialized as a Wave-0 finalist")
+    if strategy_id not in EXPORTABLE_PORTFOLIO_PRESETS:
+        raise ValueError(
+            f"Unknown Wave-0 finalist {strategy_id!r}; expected one of "
+            f"{sorted(EXPORTABLE_PORTFOLIO_PRESETS)}"
+        )
+    preset = EXPORTABLE_PORTFOLIO_PRESETS[strategy_id]
+    buf = (
+        float(min_notional_buffer)
+        if min_notional_buffer is not None
+        else float(preset["default_min_notional_buffer"])
+    )
+    return {
+        "architecture": str(preset["architecture"]),
+        "base_architecture": str(preset["base_architecture"]),
+        "units": list(preset["units"]),
+        "allocations": None,
+        "risk_budgets": {u: float(v) for u, v in preset["risk_budgets"].items()},
+        "gross_scale": float(preset["gross_scale"]),
+        "vol_lookback_hours": int(preset["vol_lookback_hours"]),
+        "vol_min_periods": int(preset["vol_min_periods"]),
+        "vol_floor": float(preset["vol_floor"]),
+        "vol_default": float(preset["vol_default"]),
+        "derisk_vol_ratio": float(preset["derisk_vol_ratio"]),
+        "derisk_scale": float(preset["derisk_scale"]),
+        "derisk_short_hours": int(preset["derisk_short_hours"]),
+        "derisk_long_hours": int(preset["derisk_long_hours"]),
+        "derisk_hysteresis": float(preset["derisk_hysteresis"]),
+        "enforce_satellite_caps": bool(preset["enforce_satellite_caps"]),
+        "execution_profile": {
+            "profile_id": str(preset["default_profile_id"]),
+            "netting_mode": "unified_net",
+            "deadband_abs": 0.01,
+            "deadband_rel": 0.12,
+            "min_notional_aware": True,
+            "step_round_aware": True,
+            "min_notional_buffer": buf,
+            "reference_capital_usdt": float(capital_usdt) if capital_usdt is not None else None,
+            "max_gross_leverage": 1.85,
+            "max_leg_leverage": 0.95,
+            "btc_policy": "allow",
+            "filter_overrides": None,
+        },
+    }
 
 _ARCHITECTURES: tuple[str, ...] = ("static_ew", "risk_budget", "barbell", "regime_derisk")
 _BASE_ARCHITECTURES: tuple[str, ...] = ("static_ew", "risk_budget", "barbell")
@@ -306,7 +290,7 @@ def _check_satellite_caps(weights: dict[str, float], *, gross_scale: float) -> N
     if total <= 0.0:
         raise ValueError("Portfolio total weight must be positive")
     for uid, w in weights.items():
-        cap = SATELLITE_CAPS.get(uid)
+        cap = ALL_SATELLITE_CAPS.get(uid)
         if cap is None:
             continue
         eff_w = w * gross_scale
@@ -358,13 +342,17 @@ def normalize_spack2_portfolio_params(
     if (
         not isinstance(raw_units, (list, tuple))
         or not raw_units
-        or any(not isinstance(u, str) or u not in FROZEN_UNIT_SPECS for u in raw_units)
+        or any(not isinstance(u, str) or u not in UNIT_SPECS_ALL for u in raw_units)
         or len(set(raw_units)) != len(raw_units)
     ):
         raise ValueError(
-            f"units must be a non-empty list of distinct frozen S-PACK-1 unit IDs, got {raw_units!r}"
+            f"units must be a non-empty list of distinct canonical S-PACK-1 unit IDs, got {raw_units!r}"
         )
     units = list(raw_units)
+    if TA2_ES_UNIT_ID in units and TA2_3M_UNIT_ID in units:
+        raise ValueError(
+            f"Cannot select both {TA2_ES_UNIT_ID} and {TA2_3M_UNIT_ID} in the same portfolio"
+        )
     opts["units"] = units
 
     if opts["enforce_satellite_caps"] is not True:
@@ -442,8 +430,8 @@ def normalize_spack2_portfolio_params(
             rb = _validate_unit_map(opts["risk_budgets"], units, name="risk_budgets", allow_zero=False)
         if (
             opts["enforce_satellite_caps"]
-            and all(u in SATELLITE_CAPS for u in units)
-            and sum(SATELLITE_CAPS[u] for u in units) + 1e-12 < opts["gross_scale"]
+            and all(u in ALL_SATELLITE_CAPS for u in units)
+            and sum(ALL_SATELLITE_CAPS[u] for u in units) + 1e-12 < opts["gross_scale"]
         ):
             raise ValueError(
                 "All units are capped satellites and aggregate cap < gross_scale"
@@ -468,10 +456,10 @@ def normalize_spack2_portfolio_params(
 
 
 def declared_symbols_for_units(units: list[str], btc_policy: str = "allow") -> tuple[str, ...]:
-    """Return sorted tuple of symbols declared by the selected frozen units."""
+    """Return sorted tuple of symbols declared by the selected canonical units."""
     syms: set[str] = set()
     for uid in units:
-        syms.update(FROZEN_UNIT_SPECS[uid]["symbols"])
+        syms.update(UNIT_SPECS_ALL[uid]["symbols"])
     if btc_policy == "exclude":
         syms.discard("BTCUSDT")
     return tuple(sorted(syms))
@@ -482,7 +470,7 @@ def _compute_frozen_unit_weight(
     panel_1h: pd.DataFrame,
     exog_kw: dict[str, Any],
 ) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray]:
-    spec = FROZEN_UNIT_SPECS[unit_id]
+    spec = UNIT_SPECS_ALL[unit_id]
     strat = spec["strategy"]
     params = dict(spec["params"])
     if "symbols_subset" in params and isinstance(params["symbols_subset"], tuple):
@@ -514,7 +502,7 @@ def _clamp_shares_to_caps(
     max_shares = np.ones(n_u, dtype="float64")
     has_cap = False
     for k, uid in enumerate(units):
-        cap = SATELLITE_CAPS.get(uid)
+        cap = ALL_SATELLITE_CAPS.get(uid)
         if cap is not None:
             has_cap = True
             max_shares[k] = min(cap, cap / max(gross_scale, 1.0))
@@ -642,98 +630,21 @@ def _enforce_row_leverage_caps(
     step_round_aware: bool = False,
     min_notional_aware: bool = False,
 ) -> np.ndarray:
-    """Enforce per-leg and gross leverage caps on emitted weights (lot/min_notional aware)."""
-    row = np.clip(cand.astype("float64", copy=True), -max_leg, max_leg)
-    quantized = (
-        ref_cap is not None
-        and ref_cap > 0.0
-        and step_by_j is not None
-        and minn_by_j is not None
-        and px_row is not None
-        and (step_round_aware or min_notional_aware)
+    """Delegate row cap enforcement to single-source pure-stdlib zero-tolerance kernel."""
+    capped = enforce_row_leverage_caps(
+        [float(v) for v in cand],
+        [float(v) for v in prev_held],
+        max_leg=float(max_leg),
+        max_gross=float(max_gross),
+        step_by_j=[float(v) for v in step_by_j] if step_by_j is not None else None,
+        minn_by_j=[float(v) for v in minn_by_j] if minn_by_j is not None else None,
+        px_row=[float(v) for v in px_row] if px_row is not None else None,
+        ref_cap=float(ref_cap) if ref_cap is not None else None,
+        buf=float(buf),
+        step_round_aware=bool(step_round_aware),
+        min_notional_aware=bool(min_notional_aware),
     )
-
-    def _quantize_down(val: float, j: int, prev_val: float) -> float:
-        if not quantized or abs(val) <= 1e-12:
-            return 0.0 if abs(val) <= 1e-12 else val
-        px = float(px_row[j])  # type: ignore[index]
-        if not math.isfinite(px) or px <= 0.0:
-            return val
-        lot = float(step_by_j[j]) * px  # type: ignore[index]
-        min_n = float(minn_by_j[j])  # type: ignore[index]
-        min_exec = max(min_n, lot) * buf
-        notional = abs(val) * ref_cap  # type: ignore[operator]
-        if step_round_aware and lot > 0.0:
-            steps = math.floor((notional + 1e-12) / max(lot, EPS))
-            q_notional = steps * lot
-        else:
-            steps = 1
-            q_notional = notional
-        fillable = (
-            (not min_notional_aware or q_notional >= min_exec - 1e-12)
-            and (not step_round_aware or (steps >= 1 and q_notional >= min_n * buf - 1e-12))
-        )
-        if not fillable:
-            return 0.0
-        q_w = math.copysign(q_notional / ref_cap, val)  # type: ignore[operator]
-        if (
-            abs(prev_val) > 1e-12
-            and (prev_val * q_w) > 0.0
-            and abs(q_w) > abs(prev_val)
-            and abs(q_w - prev_val) * ref_cap < min_exec - 1e-12  # type: ignore[operator]
-        ):
-            return float(prev_val)
-        return q_w
-
-    # Fast path: bit-for-bit identical whenever caps are already satisfied.
-    gross = float(np.sum(np.abs(row)))
-    if gross <= max_gross + 1e-12:
-        return row
-
-    # Priority 1: Trim legs that increased abs exposure vs prev_held first (preserves reductions/exits).
-    excess = gross - max_gross
-    inc = np.maximum(0.0, np.abs(row) - np.abs(prev_held))
-    inc_sum = float(np.sum(inc))
-    if inc_sum > 1e-12:
-        for j in range(len(row)):
-            if inc[j] <= 1e-12:
-                continue
-            cut = min(float(inc[j]), excess * (float(inc[j]) / inc_sum))
-            new_mag = max(0.0, abs(float(row[j])) - cut)
-            new_val = math.copysign(new_mag, float(row[j])) if new_mag > 1e-12 else 0.0
-            row[j] = _quantize_down(new_val, j, float(prev_held[j]))
-
-    gross = float(np.sum(np.abs(row)))
-    if gross <= max_gross + 1e-12:
-        return row
-
-    # Priority 2: Proportionally scale all remaining non-zero legs down to max_gross.
-    scale = max_gross / max(gross, EPS)
-    for j in range(len(row)):
-        if abs(float(row[j])) <= 1e-12:
-            continue
-        row[j] = _quantize_down(float(row[j]) * scale, j, 0.0)
-
-    # Final deterministic safety loop (guarantees sum(|row|) <= max_gross + 1e-12 even with coarse lots).
-    while float(np.sum(np.abs(row))) > max_gross + 1e-12:
-        j_max = int(np.argmax(np.abs(row)))
-        if abs(float(row[j_max])) <= 1e-12:
-            break
-        if quantized and step_round_aware:
-            px = float(px_row[j_max])  # type: ignore[index]
-            lot = float(step_by_j[j_max]) * px  # type: ignore[index]
-            if math.isfinite(px) and px > 0.0 and lot > 0.0:
-                cur_steps = math.floor((abs(float(row[j_max])) * ref_cap + 1e-12) / max(lot, EPS))  # type: ignore[operator]
-                next_steps = cur_steps - 1
-                if next_steps <= 0 or (next_steps * lot < float(minn_by_j[j_max]) * buf - 1e-12):  # type: ignore[index]
-                    row[j_max] = 0.0
-                else:
-                    row[j_max] = math.copysign((next_steps * lot) / ref_cap, float(row[j_max]))  # type: ignore[operator]
-                continue
-        rem = float(np.sum(np.abs(row))) - max_gross
-        new_mag = max(0.0, abs(float(row[j_max])) - rem)
-        row[j_max] = math.copysign(new_mag, float(row[j_max])) if new_mag > 1e-12 else 0.0
-    return row
+    return np.asarray(capped, dtype="float64")
 
 
 def _apply_execution_profile(
@@ -743,155 +654,65 @@ def _apply_execution_profile(
     *,
     capital_usdt: float | None = None,
 ) -> np.ndarray:
-    """Apply declarative post-netting execution profile (caps, deadband, filter-aware latch)."""
-    w = np.nan_to_num(net_weights.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0).copy()
+    """Apply single-source declarative post-netting profile with zero-tolerance G1_EPS closure."""
+    w_in = np.nan_to_num(net_weights.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0)
+    t_len, n_sym = w_in.shape
+    out = np.zeros((t_len, n_sym), dtype="float64")
 
-    # 1. Explicit BTC micro-tier exclusion policy if declared
-    btc_policy = profile["btc_policy"]
-    if btc_policy == "exclude" and "BTCUSDT" in c.sym_to_idx:
-        w[:, c.sym_to_idx["BTCUSDT"]] = 0.0
-
-    # 2. Per-leg and portfolio gross leverage caps (fail-safe <= 2.0x)
-    max_leg = float(profile["max_leg_leverage"])
-    w = np.clip(w, -max_leg, max_leg)
-    max_gross = float(profile["max_gross_leverage"])
-    gross = np.sum(np.abs(w), axis=1, keepdims=True)
-    scale = np.where(gross > max_gross, max_gross / np.maximum(gross, EPS), 1.0)
-    w = w * scale
-
-    # 3. Post-netting rebalance deadband latch with per-bar gross/leg invariant enforcement
+    max_leg_dec = Decimal(repr(float(profile["max_leg_leverage"])))
+    max_gross_dec = Decimal(repr(float(profile["max_gross_leverage"])))
     abs_tol = float(profile["deadband_abs"])
     rel_tol = float(profile["deadband_rel"])
-    t_len, n_sym = w.shape
-    if abs_tol > 0.0 or rel_tol > 0.0:
-        w_db = np.zeros_like(w, dtype="float64")
-        held_db = np.zeros(n_sym, dtype="float64")
-        for t in range(t_len):
-            row = w[t]
-            cand_db = held_db.copy()
-            for j in range(n_sym):
-                tw = float(row[j])
-                cw = float(held_db[j])
-                if abs(tw) <= 1e-12:
-                    cand_db[j] = 0.0
-                elif (
-                    abs(cw) <= 1e-12
-                    or (cw * tw) < 0.0
-                    or abs(tw - cw) > max(abs_tol, rel_tol * abs(cw))
-                ):
-                    cand_db[j] = tw
-            capped_db = _enforce_row_leverage_caps(
-                cand_db,
-                held_db,
-                max_leg=max_leg,
-                max_gross=max_gross,
-            )
-            held_db[:] = capped_db
-            w_db[t] = held_db
-        w = w_db
+    btc_policy = str(profile["btc_policy"])
+    min_notional_aware = bool(profile["min_notional_aware"])
+    step_round_aware = bool(profile["step_round_aware"])
+    buf = float(profile["min_notional_buffer"])
 
-    # 4. Causal min_notional & step-size aware quantization / delta latching
     ref_cap = (
         float(profile["reference_capital_usdt"])
         if profile["reference_capital_usdt"] is not None
         else (float(capital_usdt) if capital_usdt is not None else None)
     )
-    if ref_cap is None or (not profile["min_notional_aware"] and not profile["step_round_aware"]):
-        return w
 
-    buf = float(profile["min_notional_buffer"])
     overrides = profile["filter_overrides"] or {}
-    out = np.zeros_like(w, dtype="float64")
-    held = np.zeros(n_sym, dtype="float64")
-
-    step_by_j = np.zeros(n_sym, dtype="float64")
-    minn_by_j = np.zeros(n_sym, dtype="float64")
-    for j, sym in enumerate(c.symbols):
+    step_by_j: list[float] = []
+    minn_by_j: list[float] = []
+    for sym in c.symbols:
         if sym in overrides:
-            step_by_j[j] = float(overrides[sym]["step_size"])
-            minn_by_j[j] = float(overrides[sym]["min_notional"])
+            step_by_j.append(float(overrides[sym]["step_size"]))
+            minn_by_j.append(float(overrides[sym]["min_notional"]))
         else:
             step_s, _, _, _, minn_s = APPROX_FILTER_SPECS.get(
                 sym, ("0.001", "0.01", "0.001", "1000", "100")
             )
-            step_by_j[j] = float(step_s)
-            minn_by_j[j] = float(minn_s)
+            step_by_j.append(float(step_s))
+            minn_by_j.append(float(minn_s))
 
+    held_db = [0.0] * n_sym
+    held_exec = [0.0] * n_sym
+    syms = tuple(c.symbols)
     for t in range(t_len):
-        prev_held = held.copy()
-        cand = prev_held.copy()
-        for j in range(n_sym):
-            tw = float(w[t, j])
-            cw = float(prev_held[j])
-            px = float(c.close[t, j])
-            if abs(tw) <= 1e-12:
-                # Always allow full exit to flat (reduce-only bypasses min_notional)
-                cand[j] = 0.0
-                continue
-            if not math.isfinite(px) or px <= 0.0:
-                cand[j] = cw
-                continue
-
-            step = step_by_j[j]
-            min_n = minn_by_j[j]
-            lot_notional = step * px
-            min_exec_notional = max(min_n, lot_notional) * buf
-
-            target_notional = abs(tw) * ref_cap
-            # Check if target itself is fillable under step_size & min_notional
-            steps_target = (
-                math.floor(target_notional / max(lot_notional, EPS))
-                if profile["step_round_aware"]
-                else 1
-            )
-            fillable_target = (
-                (not profile["min_notional_aware"] or target_notional >= min_exec_notional)
-                and (
-                    not profile["step_round_aware"]
-                    or (steps_target >= 1 and steps_target * lot_notional >= min_n * buf)
-                )
-            )
-
-            if not fillable_target:
-                # Suppress unfillable dust target cleanly on BOTH E and X (prevents skips & G->X drift)
-                if abs(cw) <= 1e-12 or (cw * tw) < 0.0:
-                    cand[j] = 0.0
-                else:
-                    # Keep existing position rather than emitting an unfillable tiny target
-                    cand[j] = cw
-                continue
-
-            # Quantize target weight onto exact causal step grid if step_round_aware
-            if profile["step_round_aware"] and lot_notional > 0.0:
-                q_notional = steps_target * lot_notional
-                tw_eff = math.copysign(q_notional / ref_cap, tw)
-            else:
-                tw_eff = tw
-
-            if abs(cw) <= 1e-12 or (cw * tw_eff) < 0.0:
-                cand[j] = tw_eff
-            else:
-                delta_notional = abs(tw_eff - cw) * ref_cap
-                is_add = abs(tw_eff) > abs(cw)
-                min_delta = min_exec_notional if is_add else max(lot_notional * buf, 1e-9)
-                if delta_notional >= min_delta:
-                    cand[j] = tw_eff
-                # Else: hold current weight to avoid unfillable/rounded-to-zero micro-resize
-        capped = _enforce_row_leverage_caps(
-            cand,
-            prev_held,
-            max_leg=max_leg,
-            max_gross=max_gross,
+        quantized, held_db, held_exec = apply_execution_profile_step(
+            syms,
+            w_in[t].tolist(),
+            c.close[t].tolist(),
+            held_db,
+            held_exec,
+            btc_policy=btc_policy,
+            deadband_abs=abs_tol,
+            deadband_rel=rel_tol,
+            max_gross_leverage=max_gross_dec,
+            max_leg_leverage=max_leg_dec,
+            min_notional_aware=min_notional_aware,
+            step_round_aware=step_round_aware,
+            min_notional_buffer=buf,
+            ref_cap=ref_cap,
             step_by_j=step_by_j,
             minn_by_j=minn_by_j,
-            px_row=c.close[t],
-            ref_cap=ref_cap,
-            buf=buf,
-            step_round_aware=bool(profile["step_round_aware"]),
-            min_notional_aware=bool(profile["min_notional_aware"]),
+            weight_quant=WEIGHT_QUANT,
         )
-        held[:] = capped
-        out[t] = held
+        for j, sym in enumerate(syms):
+            out[t, j] = float(quantized[sym])
     return out
 
 
@@ -1061,12 +882,16 @@ def register(registry: StrategyRegistry) -> None:
 
 
 __all__ = [
+    "ALL_SATELLITE_CAPS",
     "FROZEN_UNIT_SPECS",
     "SATELLITE_CAPS",
     "SPACK2_PORTFOLIO_CATALOG",
+    "TA2_3M_UNIT_ID",
+    "UNIT_SPECS_ALL",
     "build_spack2_portfolio_policy",
     "compute_spack2_portfolio_weights",
     "declared_symbols_for_units",
+    "get_finalist_portfolio_params",
     "normalize_spack2_portfolio_params",
     "register",
 ]
