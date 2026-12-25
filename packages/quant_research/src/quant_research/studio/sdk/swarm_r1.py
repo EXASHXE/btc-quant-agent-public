@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import datetime as dt
 import math
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -37,14 +36,11 @@ from ..data.exogenous import (
     DAY_MS,
     NY_TZ,
     UTC_TZ,
-    admit_exogenous_manifest,
     align_asof,
     nyse_session_bounds_ms,
-    validate_daily_series,
 )
 from .batch1_abc import (
     EPS,
-    FORBIDDEN_EXEC_COLS,
     AbcWeightPolicy,
     CausalMatrixPanel,
     _rolling_max,
@@ -53,11 +49,46 @@ from .batch1_abc import (
     _rolling_std,
     _rolling_sum,
     _shift,
-    build_causal_panel,
     compute_abc_features,
     compute_invvol_weights,
     latch_weights_deadband,
     run_b1_exact_causal,
+)
+from .primitives import (
+    distinct_daily_return as compute_distinct_daily_return,
+)
+from .primitives import (
+    distinct_daily_sma as compute_distinct_daily_sma,
+)
+from .primitives import (
+    distinct_daily_sum as compute_distinct_daily_sum,
+)
+from .primitives import (
+    mask_daily_gaps as _mask_daily_gaps,  # noqa: F401
+)
+from .primitives import (
+    rolling_median as _rolling_median,
+)
+from .swarm_common import (
+    SWARM_R1_EXTRA_COLS,
+    SwarmCausalPanel,
+    _a1r_triggers,
+    _finite_number,
+    _load_s2_raw_table,
+    _make_n3_01_scale,
+    _s1_triggers,
+    _sys_a1_triggers,  # noqa: F401
+    _validate_param_keys,
+    build_swarm_causal_panel,
+    compute_n1_05_prem_pass,
+    compute_n3_01_macro_riskoff,
+    compute_s2_qqq_riskoff,
+    resolve_n1_05_params,
+)
+from .swarm_directional import (
+    compute_s25_03_weights,
+    compute_sys_a1_n3_01_weights,
+    simulate_directional_with_hooks,
 )
 
 SWARM_R1_TYPE_A: tuple[str, ...] = (
@@ -107,345 +138,15 @@ SWARM_R1_NEEDS_24_CONTEXT: frozenset[str] = frozenset(
     }
 )
 
-SWARM_R1_EXTRA_COLS: tuple[str, ...] = (
-    "up_rv_5m",
-    "dn_rv_5m",
-    "spot_taker_buy_volume",
-    "spot_taker_sell_volume",
-    "spot_ready",
-)
-
 # Anchor for A1-02 14-day schedule: 2021-12-01T00:00:00Z
 A1_02_ANCHOR_MS: int = 1638316800000
 
 
-@dataclass(frozen=True)
-class SwarmCausalPanel:
-    """Strictly causal (T, S) matrices extending CausalMatrixPanel with spot/semivariance."""
-
-    base: CausalMatrixPanel
-    up_rv_5m: np.ndarray
-    dn_rv_5m: np.ndarray
-    spot_taker_buy_vol: np.ndarray
-    spot_taker_sell_vol: np.ndarray
-    spot_ready: np.ndarray
-
-    @property
-    def decision_ms(self) -> np.ndarray:
-        return self.base.decision_ms
-
-    @property
-    def symbols(self) -> list[str]:
-        return self.base.symbols
-
-    @property
-    def sym_to_idx(self) -> dict[str, int]:
-        return self.base.sym_to_idx
-
-    @property
-    def tradable(self) -> np.ndarray:
-        return self.base.tradable
-
-
-def build_swarm_causal_panel(panel_1h: pd.DataFrame) -> SwarmCausalPanel:
-    """Build strictly causal Swarm panel; physically ignores any forbidden future-fill columns."""
-    base = build_causal_panel(panel_1h)
-    safe_cols = [c for c in panel_1h.columns if c not in FORBIDDEN_EXEC_COLS]
-    df = panel_1h.loc[:, safe_cols]
-
-    t_len, n_sym = base.close.shape
-    ms_to_idx = {int(t): i for i, t in enumerate(base.decision_ms)}
-    t_idx = df["decision_ms"].map(ms_to_idx).to_numpy(dtype="int64")
-    s_idx = df["symbol"].map(base.sym_to_idx).to_numpy(dtype="int64")
-
-    def _fmat(col: str) -> np.ndarray:
-        arr = np.full((t_len, n_sym), np.nan, dtype="float64")
-        if col in df.columns:
-            arr[t_idx, s_idx] = df[col].to_numpy(dtype="float64")
-        return arr
-
-    def _bmat(col: str) -> np.ndarray:
-        arr = np.zeros((t_len, n_sym), dtype=bool)
-        if col in df.columns:
-            arr[t_idx, s_idx] = df[col].fillna(False).to_numpy(dtype=bool)
-        return arr
-
-    spot_ready = _bmat("spot_ready") & base.tradable
-    up_rv = _fmat("up_rv_5m")
-    dn_rv = _fmat("dn_rv_5m")
-    up_rv[~base.tradable] = np.nan
-    dn_rv[~base.tradable] = np.nan
-
-    stbuy = _fmat("spot_taker_buy_volume")
-    stsell = _fmat("spot_taker_sell_volume")
-    stbuy[~spot_ready] = np.nan
-    stsell[~spot_ready] = np.nan
-
-    return SwarmCausalPanel(
-        base=base,
-        up_rv_5m=up_rv,
-        dn_rv_5m=dn_rv,
-        spot_taker_buy_vol=stbuy,
-        spot_taker_sell_vol=stsell,
-        spot_ready=spot_ready,
-    )
-
-
-from .primitives import (
-    distinct_daily_return as compute_distinct_daily_return,
-)
-from .primitives import (
-    distinct_daily_sma as compute_distinct_daily_sma,
-)
-from .primitives import (
-    distinct_daily_sum as compute_distinct_daily_sum,
-)
-from .primitives import (
-    mask_daily_gaps as _mask_daily_gaps,  # noqa: F401
-)
-from .primitives import (
-    rolling_median as _rolling_median,
-)
-
 # =============================================================================
-# S2 Exogenous Distinct-Daily-Close Loaders (Zero Weekend Overweighting)
+# Type B Module Helper: A1-03 (Downside-Tail Trim)
 # =============================================================================
-
-
-def _load_s2_raw_table(
-    name: str,
-    *,
-    exogenous_root: Path | str | None = None,
-    exogenous_data: dict[str, pd.DataFrame] | None = None,
-) -> pd.DataFrame:
-    """Load raw sorted daily S2 table (event_ms, available_ms, value) with cutoff checks."""
-    if name in ("dxy", "macro_calendar"):
-        raise ValueError(f"S2 series {name!r} is excluded in SWARM-R1")
-    if exogenous_data is not None and name in exogenous_data:
-        df = exogenous_data[name].copy()
-    else:
-        root, doc, _ = admit_exogenous_manifest(exogenous_root)
-        series_map = doc.get("series", {})
-        if name not in series_map or series_map[name].get("status") != "OK":
-            raise ValueError(f"S2 series {name!r} unavailable in manifest")
-        df = pd.read_parquet(root / series_map[name]["filename"])
-    df = df.sort_values("available_ms", kind="mergesort").reset_index(drop=True)
-    validate_daily_series(name, df)
-    return df
-
-
-# Distinct daily close helpers re-exported from studio.sdk.primitives above.
-
-
-def compute_s2_qqq_riskoff(
-    decision_ms: np.ndarray,
-    *,
-    qqq_sma_days: int = 20,
-    max_staleness_hours: float = 120.0,
-    exogenous_root: Path | str | None = None,
-    exogenous_data: dict[str, pd.DataFrame] | None = None,
-) -> np.ndarray:
-    """Causal QQQ < M-distinct-NYSE-close SMA risk-off mask (fail-closed False if stale)."""
-    df = _load_s2_raw_table("qqq", exogenous_root=exogenous_root, exogenous_data=exogenous_data)
-    avail = df["available_ms"].to_numpy(dtype=np.int64)
-    vals = df["value"].to_numpy(dtype=np.float64)
-    sma = compute_distinct_daily_sma(vals, qqq_sma_days, available_ms=avail, max_gap_hours=120.0)
-
-    v_al, _, m_val = align_asof(decision_ms, avail, vals, max_staleness_hours=max_staleness_hours)
-    s_al, _, m_sma = align_asof(decision_ms, avail, sma, max_staleness_hours=max_staleness_hours)
-    return m_val & m_sma & (v_al < s_al)
-
-
-def compute_n3_01_macro_riskoff(
-    decision_ms: np.ndarray,
-    *,
-    macro_lookback_days: int = 21,
-    qqq_only: bool = False,
-    use_etf: bool = True,
-    exogenous_root: Path | str | None = None,
-    exogenous_data: dict[str, pd.DataFrame] | None = None,
-) -> np.ndarray:
-    """Pure S2 dual QQQ + (Stablecoin | ETF) macro-liquidity risk-off boolean mask."""
-    qqq_off = compute_s2_qqq_riskoff(
-        decision_ms,
-        qqq_sma_days=macro_lookback_days,
-        max_staleness_hours=120.0,
-        exogenous_root=exogenous_root,
-        exogenous_data=exogenous_data,
-    )
-    if qqq_only:
-        return qqq_off
-
-    sc_df = _load_s2_raw_table(
-        "stablecoin_supply", exogenous_root=exogenous_root, exogenous_data=exogenous_data
-    )
-    sc_avail = sc_df["available_ms"].to_numpy(dtype=np.int64)
-    sc_vals = sc_df["value"].to_numpy(dtype=np.float64)
-    sc_ret = compute_distinct_daily_return(
-        sc_vals, macro_lookback_days, available_ms=sc_avail, max_gap_hours=72.0
-    )
-    sc_al, _, sc_mask = align_asof(decision_ms, sc_avail, sc_ret, max_staleness_hours=72.0)
-    sc_off = sc_mask & (sc_al < 0.0)
-
-    if not use_etf:
-        return qqq_off & sc_off
-
-    etf_df = _load_s2_raw_table(
-        "btc_etf_net_flow_musd", exogenous_root=exogenous_root, exogenous_data=exogenous_data
-    )
-    etf_avail = etf_df["available_ms"].to_numpy(dtype=np.int64)
-    etf_vals = etf_df["value"].to_numpy(dtype=np.float64)
-    etf_sum5 = compute_distinct_daily_sum(etf_vals, 5, available_ms=etf_avail, max_gap_hours=120.0)
-    etf_al, _, etf_mask = align_asof(decision_ms, etf_avail, etf_sum5, max_staleness_hours=120.0)
-    # Fail-closed False prior to 5th ETF observation (2024-01-19 06:00 UTC)
-    etf_outflow = etf_mask & (etf_al < 0.0)
-
-    return qqq_off & (sc_off | etf_outflow)
-
-
-# =============================================================================
-# Generalized Causal Simulator Supporting Asymmetric Short Exits & Entry Scaling
-# =============================================================================
-
-
-def simulate_directional_with_hooks(
-    c: CausalMatrixPanel,
-    vol_7d: np.ndarray,
-    long_trig: np.ndarray,
-    short_trig: np.ndarray,
-    symbols: tuple[str, ...],
-    *,
-    hold_hours: int = 168,
-    short_hold_hours: int | None = None,
-    target_port_vol: float = 0.030,
-    max_leg_lev: float = 0.80,
-    atr_trail_mult: float | None = None,
-    short_trail_mult: float | None = None,
-    flatten_first: bool = False,
-    long_entry_scale: np.ndarray | None = None,
-    start_idx: int = 168,
-) -> np.ndarray:
-    """Strictly causal stateful simulator supporting N3-01 entry scaling, N1-05 asymmetric
-    short exit compression, and flatten-first flips.
-
-    - Open position exits depend ONLY on c.tradable[t, s] (exit_tradable).
-    - long_entry_scale (shape (T,) or (T, S)) scales NEW long entries ONLY (never exits/shorts).
-    - If long_entry_scale == 0.0 on bar t, the new long entry is skipped.
-    """
-    t_len, n_sym = c.close.shape
-    weights = np.zeros((t_len, n_sym), dtype="float64")
-    sym_idxs = [c.sym_to_idx[s] for s in symbols if s in c.sym_to_idx]
-    per_sym_vol = target_port_vol / max(len(sym_idxs), 1)
-    close = c.close
-
-    h_long = int(hold_hours)
-    h_short = int(short_hold_hours) if short_hold_hours is not None else h_long
-    tr_long = atr_trail_mult
-    tr_short = short_trail_mult if short_trail_mult is not None else atr_trail_mult
-
-    for s in sym_idxs:
-        pos_dir = 0
-        pos_w = 0.0
-        rem = 0
-        best_px = 0.0
-
-        for t in range(start_idx, t_len):
-            if not c.tradable[t, s]:
-                weights[t, s] = pos_w
-                if rem > 0:
-                    rem -= 1
-                continue
-
-            px = close[t, s]
-            sig = 1 if long_trig[t, s] else (-1 if short_trig[t, s] else 0)
-            just_flattened_opposite = False
-
-            # 1) Exit check first (depends strictly on exit_tradable = c.tradable)
-            if pos_dir != 0:
-                rem -= 1
-                d_vol = max(float(vol_7d[t, s]), 0.005)
-                if pos_dir == 1:
-                    best_px = max(best_px, px)
-                    dd = (best_px - px) / max(best_px, EPS)
-                    tr = tr_long
-                else:
-                    best_px = min(best_px, px)
-                    dd = (px - best_px) / max(best_px, EPS)
-                    tr = tr_short
-
-                exit_now = rem <= 0
-                if tr is not None and dd >= tr * d_vol:
-                    exit_now = True
-                if flatten_first and sig == -pos_dir:
-                    exit_now = True
-                    just_flattened_opposite = True
-
-                if exit_now:
-                    pos_dir = 0
-                    pos_w = 0.0
-                    rem = 0
-
-            # 2) Entry check (respecting flatten_first: never open opposite on same bar)
-            if sig != 0 and not just_flattened_opposite and (pos_dir == 0 or pos_dir != sig):
-                base_sz = min(max_leg_lev, per_sym_vol / max(float(vol_7d[t, s]), 0.005))
-                if sig == 1 and long_entry_scale is not None:
-                    sc = (
-                        float(long_entry_scale[t, s])
-                        if long_entry_scale.ndim == 2
-                        else float(long_entry_scale[t])
-                    )
-                    if sc <= 0.0:
-                        weights[t, s] = pos_w
-                        continue
-                    base_sz *= sc
-                pos_dir = sig
-                pos_w = sig * base_sz
-                rem = h_long if sig == 1 else h_short
-                best_px = px
-
-            weights[t, s] = pos_w
-    return weights
-
-
-# =============================================================================
-# Type B Module Helpers: N1-05 (VETO & FULL) and A1-03 (Downside-Tail Trim)
-# =============================================================================
-
-
-def compute_n1_05_prem_pass(c: CausalMatrixPanel, prem_floor_bps: float = -5.0) -> np.ndarray:
-    """Vectorized fail-open backwardation predicate: NaN or prem_24h > prem_floor_bps * 1e-4."""
-    prem_24h = _rolling_mean(c.prem_mean, 24, 12)
-    return (~np.isfinite(prem_24h)) | (prem_24h > float(prem_floor_bps) * 1e-4)
-
-
-def resolve_n1_05_params(
-    host_hold_hours: int,
-    host_trail_mult: float | None,
-    *,
-    mode: str = "VETO",
-    prem_floor_bps: float = -5.0,
-    short_exit_ratio: float = 0.65,
-) -> tuple[bool, float, int, float | None]:
-    """Validate N1-05 mode and compute (use_veto, prem_floor_bps, short_hold, short_trail).
-
-    Fail-closed ValueError if FULL or COMPRESS_ONLY is invoked on a host with hold_hours < 96.
-    """
-    m = str(mode).upper()
-    if m not in ("VETO", "FULL", "COMPRESS_ONLY"):
-        raise ValueError(f"Unsupported N1-05 mode: {mode!r}")
-    if m in ("FULL", "COMPRESS_ONLY") and int(host_hold_hours) < 96:
-        raise ValueError(
-            f"N1-05-{m} strictly requires host.hold_hours >= 96 (got {host_hold_hours})"
-        )
-    use_veto = m in ("VETO", "FULL")
-    if m in ("FULL", "COMPRESS_ONLY"):
-        r = float(short_exit_ratio)
-        s_hold = round(int(host_hold_hours) * r)
-        s_trail = (float(host_trail_mult) * r) if host_trail_mult is not None else None
-    else:
-        s_hold = int(host_hold_hours)
-        s_trail = host_trail_mult
-    return use_veto, float(prem_floor_bps), s_hold, s_trail
+# Panel, S2 exogenous loaders, N1-05 helpers, triggers, and directional
+# simulators are re-exported from studio.sdk.swarm_common / swarm_directional.
 
 
 def apply_a1_03_overlay(
@@ -1103,76 +804,6 @@ def compute_a1_02_weights(
     return weights, vol_7d_safe
 
 
-# =============================================================================
-# Host Trigger Builders for Type B Modules & Stage 2.5 Synthesis
-# =============================================================================
-
-
-def _a1r_triggers(c: CausalMatrixPanel, f: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
-    quiet_a1 = (f["rv12_pmin48"] <= 0.78) | (f["gk12_pmin48"] <= 0.78)
-    exp_a1 = (f["rv_term_12"] >= 1.15) & (f["gk_term_12"] >= 1.10)
-    l_a1 = (
-        quiet_a1
-        & exp_a1
-        & (f["ret12"] > 0.0)
-        & (f["er12"] >= 0.42)
-        & (f["clv12"] >= 0.50)
-        & c.tradable
-        & (f["a2_reg"] >= 0)
-    )
-    s_a1 = (
-        quiet_a1
-        & exp_a1
-        & (f["ret12"] < 0.0)
-        & (f["er12"] >= 0.42)
-        & (f["clv12"] <= -0.50)
-        & c.tradable
-        & (f["a2_reg"] <= 0)
-    )
-    return l_a1, s_a1
-
-
-def _sys_a1_triggers(c: CausalMatrixPanel, f: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
-    quiet_a1 = (f["rv12_pmin48"] < 0.78) | (f["gk12_pmin48"] < 0.78)
-    exp_a1 = (f["rv_term_12"] > 1.15) & (f["gk_term_12"] > 1.10)
-    l_a1 = (
-        quiet_a1
-        & exp_a1
-        & (f["ret12"] > 0.0)
-        & (f["er12"] >= 0.42)
-        & (f["clv12"] >= 0.50)
-        & c.tradable
-    )
-    s_a1 = (
-        quiet_a1
-        & exp_a1
-        & (f["ret12"] < 0.0)
-        & (f["er12"] >= 0.42)
-        & (f["clv12"] <= -0.50)
-        & c.tradable
-    )
-    return l_a1, s_a1
-
-
-def _s1_triggers(c: CausalMatrixPanel, f: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
-    sq6 = (f["rv6_pmin24"] <= 0.78) & (f["rv_term_6_72"] >= 1.20)
-    l_s1 = (
-        sq6
-        & (f["ret6"] > 0.0)
-        & (f["clv6"] >= 0.45)
-        & (f["taker_imb_6h"] > 0.04)
-        & c.tradable
-    )
-    s_s1 = (
-        sq6
-        & (f["ret6"] < 0.0)
-        & (f["clv6"] <= -0.45)
-        & (f["taker_imb_6h"] < -0.04)
-        & c.tradable
-    )
-    return l_s1, s_s1
-
-
 # These defaults are also the allowlists. Data sources are shared execution context
 # (callers can supply the same in-memory bundle to a whole catalog sweep).
 _N1_02 = {
@@ -1253,17 +884,6 @@ _BATCH_COMPONENTS = (
     "ABC_S1_BASE_48H",
     "ABC_B1_168H",
 )
-
-
-def _finite_number(key: str, value: Any) -> float:
-    if type(value) not in (int, float) or not math.isfinite(value):
-        raise ValueError(f"{key} must be a finite number")
-    return float(value)
-
-
-def _validate_param_keys(name: str, params: Any) -> None:
-    if not isinstance(params, dict) or any(not isinstance(k, str) for k in params):
-        raise ValueError(f"{name} params must be a dict with string keys")
 
 
 def _normalize_components(components: Any, for_ledger: bool) -> list[dict]:
@@ -1356,23 +976,6 @@ def normalize_swarm_r1_params(
     return opts
 
 
-def _make_n3_01_scale(
-    decision_ms: np.ndarray, opts: dict[str, Any]
-) -> np.ndarray | None:
-    if opts.get("constant_long_scale") is not None:
-        return np.full(len(decision_ms), float(opts["constant_long_scale"]), dtype="float64")
-    riskoff = compute_n3_01_macro_riskoff(
-        decision_ms,
-        macro_lookback_days=opts["macro_lookback_days"],
-        qqq_only=opts["qqq_only"],
-        use_etf=opts["use_etf"],
-        exogenous_root=opts.get("exogenous_root"),
-        exogenous_data=opts.get("exogenous_data"),
-    )
-    sc = opts["riskoff_long_scale"]
-    return np.where(riskoff, sc, 1.0)
-
-
 def compute_swarm_r1_weights(
     strategy_name: str,
     panel_1h: pd.DataFrame,
@@ -1443,22 +1046,7 @@ def compute_swarm_r1_weights(
             rank_by_vol_control=opts["rank_by_vol_control"],
         )
     elif strategy_name == "SWARM_R1_SYS_A1_N3_01":
-        f = compute_abc_features(c)
-        v = f["vol_7d"]
-        l_a1, s_a1 = _sys_a1_triggers(c, f)
-        l_scale = _make_n3_01_scale(c.decision_ms, opts)
-        w = simulate_directional_with_hooks(
-            c,
-            v,
-            l_a1,
-            s_a1,
-            MAJORS_3,
-            hold_hours=168,
-            target_port_vol=0.030,
-            max_leg_lev=0.80,
-            atr_trail_mult=None,
-            long_entry_scale=l_scale,
-        )
+        w, v = compute_sys_a1_n3_01_weights(c, opts)
     elif strategy_name == "S25-01":
         f = compute_abc_features(c)
         v = f["vol_7d"]
@@ -1504,34 +1092,7 @@ def compute_swarm_r1_weights(
             short_trail_mult=s_trail,
         )
     elif strategy_name == "S25-03":
-        f = compute_abc_features(c)
-        v = f["vol_7d"]
-        l_a1, s_a1 = _a1r_triggers(c, f)
-        l_scale = _make_n3_01_scale(c.decision_ms, opts)
-        mode = opts["n1_05_mode"]
-        use_veto, p_bps, s_hold, s_trail = resolve_n1_05_params(
-            168,
-            3.5,
-            mode=mode,
-            prem_floor_bps=opts["prem_floor_bps"],
-            short_exit_ratio=opts["short_exit_ratio"],
-        )
-        if use_veto:
-            s_a1 = s_a1 & compute_n1_05_prem_pass(c, prem_floor_bps=p_bps)
-        w = simulate_directional_with_hooks(
-            c,
-            v,
-            l_a1,
-            s_a1,
-            MAJORS_3,
-            hold_hours=168,
-            short_hold_hours=s_hold,
-            target_port_vol=0.030,
-            max_leg_lev=0.80,
-            atr_trail_mult=3.5,
-            short_trail_mult=s_trail,
-            long_entry_scale=l_scale,
-        )
+        w, v = compute_s25_03_weights(c, opts)
     elif strategy_name == "S25-04":
         f = compute_abc_features(c)
         v = f["vol_7d"]
