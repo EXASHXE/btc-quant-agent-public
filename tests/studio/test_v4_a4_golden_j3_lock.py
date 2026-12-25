@@ -39,7 +39,7 @@ if importlib.util.find_spec("quant_core") is None and str(QUANT_CORE_SRC) not in
 
 from quant_research.step4.lanes.common.l3_simulator import BINANCE_USDM_FILTERS
 from quant_research.studio.data import MAJORS_3
-from quant_research.studio.data.exogenous import ACTIVE_DEV_END_MS, HOUR_MS
+from quant_research.studio.data.exogenous import ACTIVE_DEV_END_MS, HARD_WALL_MS, HOUR_MS
 from quant_research.studio.data.market import PANEL_V2_MANIFEST, PANEL_V2_SHA
 from quant_research.studio.engine.diagnostics import utc_close_daily_returns
 from quant_research.studio.engine.replay import replay
@@ -340,17 +340,23 @@ def _aggregate_5m_extrema_to_1h(
 
 @pytest.fixture(scope="module")
 def golden_window_frames(
-    dev_panel_full: Any, dev_s2_tables: dict[str, Any]
+    _session_dev_panel_full: Any, _session_dev_s2_tables: dict[str, Any]
 ) -> dict[str, tuple[pd.DataFrame, list[dict[str, Any]]]]:
     """Build immutable pure-Decimal ABI-V4 frames once per GOLDEN_WINDOW (shared across finalists)."""
+    assert ACTIVE_DEV_END_MS == 1_775_001_600_000
+    assert ACTIVE_DEV_END_MS < HARD_WALL_MS
+    for window_name, (ws, we, _warm) in GOLDEN_WINDOWS.items():
+        assert ws < we <= ACTIVE_DEV_END_MS, f"window {window_name} crosses DEV boundary"
+
     cache: dict[str, tuple[pd.DataFrame, list[dict[str, Any]]]] = {}
     for window_name, (ws, we, warm) in GOLDEN_WINDOWS.items():
-        sub = dev_panel_full.loc[
-            (dev_panel_full["decision_ms"] >= ws) & (dev_panel_full["decision_ms"] < we)
+        sub = _session_dev_panel_full.loc[
+            (_session_dev_panel_full["decision_ms"] >= ws)
+            & (_session_dev_panel_full["decision_ms"] < we)
         ].reset_index(drop=True)
         assert int(sub["decision_ms"].max()) < ACTIVE_DEV_END_MS
         _, base_frames = build_isolated_frames_from_panel(
-            sub, dev_s2_tables, warmup_bars=warm, equity_usdt=None
+            sub, _session_dev_s2_tables, warmup_bars=warm, equity_usdt=None
         )
         cache[window_name] = (sub, base_frames)
     return cache
@@ -358,7 +364,7 @@ def golden_window_frames(
 
 @pytest.fixture(scope="module")
 def golden_isolated_reports(
-    dev_v4_exports: dict[str, tuple[Path, Any]],
+    _session_dev_v4_exports: dict[str, tuple[Path, Any]],
     golden_window_frames: dict[str, tuple[pd.DataFrame, list[dict[str, Any]]]],
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Pre-run the 8 pure-stdlib `python -I -S -B` window calls (<=4 workers, ~25MB USS each)."""
@@ -372,7 +378,7 @@ def golden_isolated_reports(
         for cap in CAPITAL_MODES
     ]
     tasks = [
-        (window_name, sid, dev_v4_exports[sid][0], golden_window_frames[window_name][1])
+        (window_name, sid, _session_dev_v4_exports[sid][0], golden_window_frames[window_name][1])
         for window_name in ("FULL_SLICE", "EARLY", "MID", "RECENT")
         for sid in FINALISTS
     ]
@@ -393,14 +399,15 @@ def golden_isolated_reports(
 
 @pytest.fixture(scope="module")
 def s2_degraded_ctx(
-    dev_panel_full: Any,
-    dev_s2_tables: dict[str, Any],
-    dev_v4_exports: dict[str, tuple[Path, Any]],
+    _session_dev_panel_full: Any,
+    _session_dev_s2_tables: dict[str, Any],
+    _session_dev_v4_exports: dict[str, tuple[Path, Any]],
 ) -> dict[str, Any]:
     """Build EARLY window S2 missing/stale frames and run pure-stdlib checks (<=4 workers)."""
     ws, we, warm = GOLDEN_WINDOWS["EARLY"]  # 100% live S2 risk-off active during eval
-    sub = dev_panel_full.loc[
-        (dev_panel_full["decision_ms"] >= ws) & (dev_panel_full["decision_ms"] < we)
+    sub = _session_dev_panel_full.loc[
+        (_session_dev_panel_full["decision_ms"] >= ws)
+        & (_session_dev_panel_full["decision_ms"] < we)
     ].reset_index(drop=True)
     empty_s2 = {
         k: pd.DataFrame(
@@ -415,7 +422,7 @@ def s2_degraded_ctx(
     stale_cutoff_ms = ws - 150 * HOUR_MS  # strictly > 120h stale before every bar in window
     stale_s2 = {
         k: df.loc[df["available_ms"] <= stale_cutoff_ms].reset_index(drop=True)
-        for k, df in dev_s2_tables.items()
+        for k, df in _session_dev_s2_tables.items()
     }
     _, frames_missing = build_isolated_frames_from_panel(
         sub, None, warmup_bars=warm, equity_usdt=Decimal("5000")
@@ -428,7 +435,7 @@ def s2_degraded_ctx(
         ("stale_gt_120h", stale_s2, frames_stale),
     )
     tasks = [
-        (sid, mode, dev_v4_exports[sid][0], frames)
+        (sid, mode, _session_dev_v4_exports[sid][0], frames)
         for sid in FINALISTS
         for mode, _s2, frames in modes
     ]

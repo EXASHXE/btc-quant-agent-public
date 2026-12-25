@@ -2,10 +2,11 @@
 
 Run a historical B2 diagnostic from local Binance USD-M Data Vision archives. The package uses the frozen `quant_core` B2 kernels and their default policy. It runs without network credentials, live market endpoints, account data, or order paths.
 
-The active package includes causal replay and evaluation under
-`quant_research.ml_research.empirical` and the feature and dataset store under
-`quant_research.ml_data`. The `archive/research-1.0-v1.5-final` Git tag contains
-the Research 1.0 commands and trial modules.
+The active research workbench lives under `quant_research.studio` (alongside the
+retained `quant_research.exit_contract` definitions and B2 archive diagnostics).
+Historical Research 1.0/2.0 trial modules (including the retired `ml_research`
+and `ml_data` prototypes) remain preserved in Git history and the
+`archive/research-1.0-v1.5-final` tag.
 
 ## Install and run
 

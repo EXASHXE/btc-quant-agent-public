@@ -7,6 +7,7 @@ import importlib.util
 import json
 import sys
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -327,6 +328,8 @@ def verify_portfolio_v2_parity(
     capital_usdt: float | None = 5000.0,
     restart_offsets: Sequence[int] = (),
     min_notional_buffer: float | None = None,
+    preloaded_s2_tables: Mapping[str, pd.DataFrame] | None = None,
+    precomputed_frames: tuple[Sequence[int], Sequence[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Verify exact 0-diff parity (common-signal or explicit-capital), restart equivalence,
     zero-tolerance caps, and 0 continuous-episode anchored catastrophe-SL triggers."""
@@ -354,22 +357,65 @@ def verify_portfolio_v2_parity(
     )
     ms_to_idx = {int(t): i for i, t in enumerate(c.decision_ms)}
 
-    # 2. Build pure-Decimal ABI-V4 frames and execute in isolated `python -I -S -B`
-    s2_tables = load_s2_tables_for_export(
-        exogenous_root=exogenous_root, exogenous_data=exogenous_data
-    )
+    # 2. Build (or reuse) pure-Decimal ABI-V4 frames and execute in isolated `python -I -S -B`
     equity_dec = Decimal(repr(float(capital_usdt))) if capital_usdt is not None else None
-    decision_times, frames = build_isolated_frames_from_panel(
-        panel_1h,
-        s2_tables,
-        symbols=tuple(manifest_doc["symbols"]),
-        warmup_bars=warmup_bars,
-        equity_usdt=equity_dec,
-    )
+    if precomputed_frames is not None:
+        decision_times = [int(t) for t in precomputed_frames[0]]
+        frames = list(precomputed_frames[1])
+    else:
+        s2_tables = (
+            preloaded_s2_tables
+            if preloaded_s2_tables is not None
+            else load_s2_tables_for_export(
+                exogenous_root=exogenous_root, exogenous_data=exogenous_data
+            )
+        )
+        decision_times, frames = build_isolated_frames_from_panel(
+            panel_1h,
+            s2_tables,
+            symbols=tuple(manifest_doc["symbols"]),
+            warmup_bars=warmup_bars,
+            equity_usdt=equity_dec,
+        )
 
-    rep_cont = isolated_portfolio(
-        root, core_src, {"frames": frames, "restart_at_indices": []}
+    restart_idxs = (
+        sorted({int(i) for i in restart_offsets if 0 <= int(i) < len(frames)})
+        if restart_offsets
+        else []
     )
+    if precomputed_frames is not None:
+        mode_id = "common_signal" if capital_usdt is None else f"explicit_{capital_usdt:g}"
+        iso_rep = isolated_portfolio(
+            root,
+            core_src,
+            {
+                "frames": frames,
+                "runs": [
+                    {
+                        "run_id": mode_id,
+                        "equity_usdt": (
+                            format(equity_dec, "f") if equity_dec is not None else None
+                        ),
+                        "restart_at_indices": restart_idxs,
+                        "verify_restart_equivalence": bool(restart_idxs),
+                    }
+                ],
+            },
+            timeout=300,
+        )
+        run_rep = iso_rep["runs"][mode_id]
+        rep_cont = {"isolated": iso_rep["isolated"], **run_rep}
+    else:
+        rep_cont = isolated_portfolio(
+            root,
+            core_src,
+            {
+                "frames": frames,
+                "restart_at_indices": restart_idxs,
+                "verify_restart_equivalence": bool(restart_idxs),
+            },
+            timeout=300,
+        )
     decisions_cont = rep_cont["decisions"]
     assert len(decisions_cont) == len(decision_times)
 
@@ -503,23 +549,9 @@ def verify_portfolio_v2_parity(
         if bar_active:
             nonzero_bars += 1
 
-    # 4. Mid-run StrategyStateV2.to_json()/from_json() restart equivalence check
-    restart_diff_count = 0
-    restart_checkpoints: list[dict[str, Any]] = []
-    if restart_offsets:
-        restart_idxs = sorted({int(i) for i in restart_offsets if 0 <= int(i) < len(frames)})
-        rep_rst = isolated_portfolio(
-            root, core_src, {"frames": frames, "restart_at_indices": restart_idxs}
-        )
-        restart_checkpoints = rep_rst["restart_checkpoints"]
-        for d_c, d_r in zip(decisions_cont, rep_rst["decisions"], strict=True):
-            if (
-                d_c["decision_sha256"] != d_r["decision_sha256"]
-                or d_c["state_sha256"] != d_r["state_sha256"]
-                or d_c["target_weights"] != d_r["target_weights"]
-                or d_c["catastrophe_stops"] != d_r["catastrophe_stops"]
-            ):
-                restart_diff_count += 1
+    # 4. Mid-run StrategyStateV2.to_json()/from_json() restart equivalence telemetry
+    restart_diff_count = int(rep_cont.get("restart_diff_count", 0))
+    restart_checkpoints = list(rep_cont.get("restart_checkpoints", ()))
 
     return {
         "strategy_id": strategy_id,
@@ -559,12 +591,35 @@ def verify_portfolio_v2_parity_modes(
     warmup_bars: int = 1440,
     restart_offsets: Sequence[int] = (),
     min_notional_buffer: float | None = None,
+    preloaded_s2_tables: Mapping[str, pd.DataFrame] | None = None,
+    precomputed_frames: tuple[Sequence[int], Sequence[dict[str, Any]]] | None = None,
+    max_workers: int = 1,
 ) -> dict[str, dict[str, Any]]:
     """Verify exact 0-diff parity across common-signal (None) and explicit-capital tiers."""
-    reports: dict[str, dict[str, Any]] = {}
-    for cap in capital_modes:
+    root = Path(output_dir).resolve()
+    manifest_doc = json.loads((root / "candidate_manifest.json").read_text(encoding="utf-8"))
+    s2_tables = (
+        preloaded_s2_tables
+        if preloaded_s2_tables is not None
+        else load_s2_tables_for_export(
+            exogenous_root=exogenous_root, exogenous_data=exogenous_data
+        )
+    )
+    shared_frames = (
+        precomputed_frames
+        if precomputed_frames is not None
+        else build_isolated_frames_from_panel(
+            panel_1h,
+            s2_tables,
+            symbols=tuple(manifest_doc["symbols"]),
+            warmup_bars=warmup_bars,
+            equity_usdt=None,
+        )
+    )
+
+    def _run_mode(cap: float | None) -> tuple[str, dict[str, Any]]:
         label = "common_signal" if cap is None else f"explicit_{cap:g}"
-        reports[label] = verify_portfolio_v2_parity(
+        rep = verify_portfolio_v2_parity(
             output_dir,
             strategy_id,
             panel_1h,
@@ -575,8 +630,16 @@ def verify_portfolio_v2_parity_modes(
             capital_usdt=cap,
             restart_offsets=restart_offsets,
             min_notional_buffer=min_notional_buffer,
+            preloaded_s2_tables=s2_tables,
+            precomputed_frames=shared_frames,
         )
-    return reports
+        return label, rep
+
+    workers = max(1, min(int(max_workers), len(capital_modes))) if capital_modes else 1
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return dict(pool.map(_run_mode, capital_modes))
+    return dict(_run_mode(cap) for cap in capital_modes)
 
 
 def _parse_capital_arg(raw: str) -> float | None:

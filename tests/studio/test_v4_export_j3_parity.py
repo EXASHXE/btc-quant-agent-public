@@ -32,6 +32,8 @@ from quant_research.studio.export.verify_portfolio_v2_parity import (
     AnchoredStopEpisodeState,
     advance_anchored_episode_stop,
     build_isolated_frames_from_panel,
+    verify_portfolio_v2_parity,
+    verify_portfolio_v2_parity_modes,
 )
 from quant_research.studio.sdk.plugins.spack2_portfolio import (
     ALL_SATELLITE_CAPS,
@@ -548,18 +550,6 @@ def _synthetic_isolated_reports(
         tasks.append(
             (
                 sid,
-                "main",
-                out_dir,
-                {
-                    "frames": _synthetic_parity_ctx["frames_s2"],
-                    "restart_at_indices": [20, 120, 220],
-                    "verify_restart_equivalence": True,
-                },
-            )
-        )
-        tasks.append(
-            (
-                sid,
                 "missing",
                 out_dir,
                 {"frames": _synthetic_parity_ctx["frames_no_s2_15"], "restart_at_indices": [5]},
@@ -593,54 +583,28 @@ def test_synthetic_isolated_parity_restart_and_s2_degradation(
     panel = _synthetic_parity_ctx["panel"]
     s2_data = _synthetic_parity_ctx["s2_data"]
     decision_times = _synthetic_parity_ctx["decision_times"]
-    _out_dir, manifest = _synthetic_isolated_reports["exports"][strategy_id]
+    out_dir, _manifest = _synthetic_isolated_reports["exports"][strategy_id]
 
-    r_params = get_finalist_portfolio_params(strategy_id, capital_usdt=5000.0)
-    r_params["exogenous_data"] = dict(s2_data)
-    c, w_res, _, _ = compute_spack2_portfolio_weights(
-        "SPACK2-PORTFOLIO", panel, r_params, capital_usdt=5000.0
+    report = verify_portfolio_v2_parity(
+        out_dir,
+        strategy_id,
+        panel,
+        exogenous_data=s2_data,
+        quant_core_path=QUANT_CORE_SRC,
+        warmup_bars=1440,
+        capital_usdt=5000.0,
+        restart_offsets=(20, 120, 220),
+        precomputed_frames=(decision_times, _synthetic_parity_ctx["frames_s2"]),
     )
-    ms_to_idx = {int(t): i for i, t in enumerate(c.decision_ms)}
-
-    report = _synthetic_isolated_reports["reports"][(strategy_id, "main")]
     assert report["isolated"] is True
-    decisions = report["decisions"]
-    assert len(decisions) == len(decision_times)
+    assert report["eval_decisions"] == len(decision_times)
+    assert report["weight_diff_count"] == 0, report["weight_diffs_sample"]
+    assert report["max_weight_diff"] == "0"
     assert report["restart_diff_count"] == 0
     assert len(report["restart_checkpoints"]) == 3
-
-    weight_diffs = []
-    max_weight_diff = Decimal("0")
-    max_gross_observed = Decimal("0")
-    max_leg_observed = Decimal("0")
-    nonzero_bars = 0
-    for dec in decisions:
-        t_ms = int(dec["decision_ms"])
-        r_idx = ms_to_idx[t_ms]
-        gross = Decimal("0")
-        bar_active = False
-        for sym in manifest.symbols:
-            j = c.sym_to_idx[sym]
-            rw_f = float(w_res[r_idx, j])
-            rw = Decimal(repr(rw_f)) if rw_f != 0.0 else Decimal("0")
-            pw = Decimal(dec["target_weights"][sym])
-            diff = abs(rw - pw)
-            max_weight_diff = max(max_weight_diff, diff)
-            if diff != Decimal("0"):
-                weight_diffs.append({"decision_ms": t_ms, "symbol": sym, "r": str(rw), "p": str(pw)})
-            max_leg_observed = max(max_leg_observed, abs(pw))
-            gross += abs(pw)
-            if pw != Decimal("0"):
-                bar_active = True
-        max_gross_observed = max(max_gross_observed, gross)
-        if bar_active:
-            nonzero_bars += 1
-
-    assert len(weight_diffs) == 0, weight_diffs[:5]
-    assert max_weight_diff == Decimal("0")
-    assert nonzero_bars > 0
-    assert max_gross_observed <= Decimal("1.85")
-    assert max_leg_observed <= Decimal("0.95")
+    assert report["nonzero_bars"] > 0
+    assert Decimal(report["max_gross_observed"]) <= Decimal("1.85")
+    assert Decimal(report["max_leg_observed"]) <= Decimal("0.95")
 
     # S2 missing & stale (>120h) deterministic degradation (zero crash, riskoff=False, s2_degraded=True)
     rep_missing = _synthetic_isolated_reports["reports"][(strategy_id, "missing")]
@@ -654,6 +618,89 @@ def test_synthetic_isolated_parity_restart_and_s2_degradation(
     for dec in rep_stale["decisions"]:
         assert dec["diagnostics"]["s2_degraded"] is True
         assert dec["diagnostics"]["s2_riskoff"] is False
+
+
+@pytest.mark.parametrize("strategy_id", ["SP2_DEFENSIVE_RB5_R1B_3M", "SP2_BALANCED_RB5_R1B_3M"])
+def test_sp2_state_v4_wire_format_uses_baseline_arrays_no_f64le_packing(
+    strategy_id: str, tmp_path: Path
+) -> None:
+    """R1-F1 regression: SP2_ENGINE_STATE_V4 must emit a77e8cc-compatible string arrays, never f64le:."""
+    out_dir = tmp_path / f"wire_{strategy_id}"
+    manifest = export_portfolio_v2(strategy_id, out_dir, quant_core_path=QUANT_CORE_SRC)
+    plugin = SP2PortfolioPlugin(manifest)
+    st = plugin.initial_state(0)
+    bar_t = T0 + HOUR_MS
+    bars = {
+        sym: {
+            "1h": (
+                HourlyFeatureBarV2(
+                    open_ms=T0,
+                    end_ms=bar_t,
+                    open=Decimal("100"),
+                    high=Decimal("101"),
+                    low=Decimal("99"),
+                    close=Decimal("100.5"),
+                    volume=Decimal("1000"),
+                    quote_volume=Decimal("100500"),
+                    taker_buy_volume=Decimal("550"),
+                    taker_sell_volume=Decimal("450"),
+                    rv_5m=Decimal("0.002"),
+                    up_rv_5m=Decimal("0.001"),
+                    dn_rv_5m=Decimal("0.001"),
+                    prem_mean=Decimal("0.0001"),
+                    tradable=True,
+                    source={"finality": "COMPLETE", "gk_5m": Decimal("0.0015")},
+                ),
+            )
+        }
+        for sym in MAJORS_3
+    }
+    frame = CrossAssetFrameV2(
+        generation_id="0" * 64,
+        cycle_ms=bar_t,
+        bar_cutoff_ms=bar_t,
+        symbols=MAJORS_3,
+        evidence_lane="DEV",
+        source_origin="wire_compat_test",
+        source_publication_sha256="0" * 64,
+        bars=bars,
+        availability_mask={},
+        context={},
+    )
+    dec = plugin.evaluate_portfolio_v2(frame, state=st, equity_usdt=Decimal("5000"))
+    assert dec.next_state is not None
+    raw_json = dec.next_state.to_json()
+    assert "f64le:" not in raw_json
+    parsed = json.loads(raw_json)
+    payload = parsed["payload"]
+    assert payload["schema"] == "SP2_ENGINE_STATE_V4"
+    for sym in MAJORS_3:
+        sym_entry = payload["sym"][sym]
+        for key in (
+            "log_c",
+            "r1",
+            "high",
+            "low",
+            "close",
+            "rv_5m",
+            "rv_derisk",
+            "gk_5m",
+            "up_rv_5m",
+            "dn_rv_5m",
+            "prem_mean",
+            "qvol",
+            "qvol_pos",
+            "amihud",
+            "qflow_1h",
+            "tbuy",
+            "tsell",
+            "rv_term_12",
+            "gk_term_12",
+            "tr24",
+        ):
+            assert isinstance(sym_entry[key], list), f"{sym}.{key} must be baseline JSON list"
+    for uid, buf in payload["hp_buf"].items():
+        assert isinstance(buf, list), f"hp_buf[{uid}] must be baseline JSON list"
 
 
 def test_regime_derisk_and_5m_aggregation_and_off_cadence_hold() -> None:
@@ -864,57 +911,22 @@ _REAL_DEV_MW_END_MS = 1_713_139_200_000    # 2024-04-15T00:00:00Z
 
 @pytest.fixture(scope="module")
 def _real_dev_multiweek_ctx(
-    dev_panel_full: Any,
-    dev_s2_tables: dict[str, Any],
-    dev_v4_exports: dict[str, tuple[Path, Any]],
+    _session_dev_panel_full: Any,
+    _session_dev_s2_tables: dict[str, Any],
 ) -> dict[str, Any]:
-    """Slice multi-week DEV panel, build ABI-V4 frames once, and run 6 pure-stdlib calls (<=4 workers)."""
+    """Slice multi-week DEV panel and build pure-Decimal ABI-V4 frames once across finalists."""
     assert _REAL_DEV_MW_END_MS < ACTIVE_DEV_END_MS
-    panel = dev_panel_full.loc[
-        (dev_panel_full["decision_ms"] >= _REAL_DEV_MW_START_MS)
-        & (dev_panel_full["decision_ms"] < _REAL_DEV_MW_END_MS)
+    panel = _session_dev_panel_full.loc[
+        (_session_dev_panel_full["decision_ms"] >= _REAL_DEV_MW_START_MS)
+        & (_session_dev_panel_full["decision_ms"] < _REAL_DEV_MW_END_MS)
     ].reset_index(drop=True)
     decision_times, base_frames = build_isolated_frames_from_panel(
-        panel, dev_s2_tables, warmup_bars=1440, equity_usdt=None
+        panel, _session_dev_s2_tables, warmup_bars=1440, equity_usdt=None
     )
-    capital_modes: tuple[float | None, ...] = (None, 5000.0, 500.0)
-    restart_idxs = [i for i in (100, 500, 900) if 0 <= i < len(base_frames)]
-    sids = ("SP2_DEFENSIVE_RB5_R1B_3M", "SP2_BALANCED_RB5_R1B_3M")
-    tasks: list[tuple[str, str, Path, dict[str, Any]]] = []
-    for sid in sids:
-        out_dir, _ = dev_v4_exports[sid]
-        for cap in capital_modes:
-            mode_label = "common_signal" if cap is None else f"explicit_{cap:g}"
-            tasks.append(
-                (
-                    sid,
-                    mode_label,
-                    out_dir,
-                    {
-                        "frames": base_frames,
-                        "runs": [
-                            {
-                                "run_id": mode_label,
-                                "equity_usdt": None if cap is None else repr(float(cap)),
-                                "restart_at_indices": restart_idxs,
-                                "verify_restart_equivalence": True,
-                            }
-                        ],
-                    },
-                )
-            )
-
-    def _run_one(item: tuple[str, str, Path, dict[str, Any]]) -> tuple[tuple[str, str], dict[str, Any]]:
-        sid, mode_label, out_dir, payload = item
-        return (sid, mode_label), isolated_portfolio(out_dir, QUANT_CORE_SRC, payload, timeout=300)
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        reports = dict(pool.map(_run_one, tasks))
     return {
         "panel": panel,
         "decision_times": decision_times,
-        "capital_modes": capital_modes,
-        "reports": reports,
+        "base_frames": base_frames,
     }
 
 
@@ -924,131 +936,48 @@ def _real_dev_multiweek_ctx(
 def test_real_dev_panel_v2_isolated_parity_restart_and_catastrophe_sl(
     strategy_id: str,
     dev_env: tuple[Path, Path, Path],
-    dev_v4_exports: dict[str, tuple[Path, Any]],
+    dev_s2_tables: Any,
+    dev_v4_exports: Any,
     _real_dev_multiweek_ctx: dict[str, Any],
 ) -> None:
     _ref_p, exog_p, _mf_p = dev_env
-    _out_dir, manifest = dev_v4_exports[strategy_id]
+    out_dir, manifest = dev_v4_exports[strategy_id]
     assert "exogenous_s2_manifest_sha256" in manifest.data_pins
 
     panel = _real_dev_multiweek_ctx["panel"]
     decision_times = _real_dev_multiweek_ctx["decision_times"]
-    capital_modes = _real_dev_multiweek_ctx["capital_modes"]
+    base_frames = _real_dev_multiweek_ctx["base_frames"]
 
-    max_gross_cap = manifest.execution_profile.max_gross_leverage
-    max_leg_cap = manifest.execution_profile.max_leg_leverage
-    cat_stop = manifest.catastrophe_stop
-
-    for cap in capital_modes:
-        mode_label = "common_signal" if cap is None else f"explicit_{cap:g}"
-        iso_report = _real_dev_multiweek_ctx["reports"][(strategy_id, mode_label)]
-        assert iso_report["isolated"] is True
-        run_rep = iso_report["runs"][mode_label]
-        decisions = run_rep["decisions"]
-        assert len(decisions) == len(decision_times), mode_label
-        assert len(decisions) > 1000, mode_label
-        assert run_rep["restart_diff_count"] == 0, mode_label
-        assert len(run_rep["restart_checkpoints"]) == 3, mode_label
-
-        r_params = get_finalist_portfolio_params(strategy_id, capital_usdt=cap)
-        r_params["exogenous_root"] = str(exog_p)
-        c, w_res, _, _ = compute_spack2_portfolio_weights(
-            "SPACK2-PORTFOLIO", panel, r_params, capital_usdt=cap
+    reports = verify_portfolio_v2_parity_modes(
+        out_dir,
+        strategy_id,
+        panel,
+        capital_modes=(None, 5000.0, 500.0),
+        exogenous_root=exog_p,
+        quant_core_path=QUANT_CORE_SRC,
+        warmup_bars=1440,
+        restart_offsets=(100, 500, 900),
+        preloaded_s2_tables=dev_s2_tables,
+        precomputed_frames=(decision_times, base_frames),
+        max_workers=3,
+    )
+    for mode_label, report in reports.items():
+        assert report["isolated"] is True, mode_label
+        assert report["eval_decisions"] == len(decision_times), mode_label
+        assert report["eval_decisions"] > 1000, mode_label
+        assert report["nonzero_bars"] > 500, mode_label
+        assert report["weight_diff_count"] == 0, (mode_label, report["weight_diffs_sample"])
+        assert report["max_weight_diff"] == "0", mode_label
+        assert report["restart_diff_count"] == 0, mode_label
+        assert len(report["restart_checkpoints"]) == 3, mode_label
+        assert report["anchored_episode_count"] > 0, mode_label
+        assert report["catastrophe_stop_trigger_count"] == 0, (
+            mode_label,
+            report["catastrophe_stop_triggers_sample"],
         )
-        ms_to_idx = {int(t): i for i, t in enumerate(c.decision_ms)}
-
-        max_weight_diff = Decimal("0")
-        weight_diffs: list[dict[str, Any]] = []
-        max_gross_observed = Decimal("0")
-        max_leg_observed = Decimal("0")
-        nonzero_bars = 0
-        stop_triggers: list[dict[str, Any]] = []
-        fresh_stop_triggers: list[dict[str, Any]] = []
-        anchored_episode_count = 0
-        ep_states = {sym: AnchoredStopEpisodeState() for sym in manifest.symbols}
-
-        for dec in decisions:
-            t_ms = int(dec["decision_ms"])
-            r_idx = ms_to_idx[t_ms]
-            bar_weights = {sym: Decimal(dec["target_weights"][sym]) for sym in manifest.symbols}
-            gross = sum((abs(w) for w in bar_weights.values()), Decimal("0"))
-            bar_active = False
-
-            for sym in manifest.symbols:
-                j = c.sym_to_idx[sym]
-                rw_f = float(w_res[r_idx, j])
-                rw = Decimal(repr(rw_f)) if rw_f != 0.0 else Decimal("0")
-                pw = bar_weights[sym]
-                diff = abs(rw - pw)
-                max_weight_diff = max(max_weight_diff, diff)
-                if diff != Decimal("0"):
-                    weight_diffs.append(
-                        {"decision_ms": t_ms, "symbol": sym, "research": str(rw), "plugin": str(pw)}
-                    )
-                abs_pw = abs(pw)
-                max_leg_observed = max(max_leg_observed, abs_pw)
-                assert abs_pw <= max_leg_cap, (mode_label, t_ms, sym, pw)
-                if pw != Decimal("0"):
-                    bar_active = True
-
-                close_f = float(c.close[r_idx, j])
-                if pw == Decimal("0"):
-                    advance_anchored_episode_stop(
-                        ep_states[sym],
-                        weight=Decimal("0"),
-                        ref_px=Decimal("1"),
-                        leverage=Decimal("1"),
-                        catastrophe_stop=cat_stop,
-                    )
-                    continue
-
-                stop_str = dec["catastrophe_stops"].get(sym)
-                assert stop_str is not None, (mode_label, t_ms, sym)
-                prop_stop_px = Decimal(stop_str)
-                if not math.isfinite(close_f) or close_f <= 0.0:
-                    continue
-                ref_px = Decimal(repr(close_f))
-                entry_px, anchored_stop_px, opened_new = advance_anchored_episode_stop(
-                    ep_states[sym],
-                    weight=pw,
-                    ref_px=ref_px,
-                    leverage=max(Decimal("1"), gross),
-                    catastrophe_stop=cat_stop,
-                    entry_stop_override=prop_stop_px,
-                )
-                if opened_new:
-                    anchored_episode_count += 1
-                assert entry_px is not None and anchored_stop_px is not None
-
-                if (r_idx + 1) < len(c.decision_ms):
-                    nxt_low = float(c.low[r_idx + 1, j])
-                    nxt_high = float(c.high[r_idx + 1, j])
-                    if pw > Decimal("0") and math.isfinite(nxt_low):
-                        nl = Decimal(repr(nxt_low))
-                        if nl <= anchored_stop_px:
-                            stop_triggers.append({"decision_ms": t_ms, "symbol": sym, "side": "LONG"})
-                        if nl <= prop_stop_px:
-                            fresh_stop_triggers.append({"decision_ms": t_ms, "symbol": sym, "side": "LONG"})
-                    if pw < Decimal("0") and math.isfinite(nxt_high):
-                        nh = Decimal(repr(nxt_high))
-                        if nh >= anchored_stop_px:
-                            stop_triggers.append({"decision_ms": t_ms, "symbol": sym, "side": "SHORT"})
-                        if nh >= prop_stop_px:
-                            fresh_stop_triggers.append({"decision_ms": t_ms, "symbol": sym, "side": "SHORT"})
-
-            max_gross_observed = max(max_gross_observed, gross)
-            assert gross <= max_gross_cap, (mode_label, t_ms, gross)
-            if bar_active:
-                nonzero_bars += 1
-
-        assert nonzero_bars > 500, mode_label
-        assert len(weight_diffs) == 0, (mode_label, weight_diffs[:5])
-        assert max_weight_diff == Decimal("0"), mode_label
-        assert anchored_episode_count > 0, mode_label
-        assert len(stop_triggers) == 0, (mode_label, stop_triggers[:5])
-        assert len(fresh_stop_triggers) == 0, mode_label
-        assert max_gross_observed <= Decimal("1.85"), mode_label
-        assert max_leg_observed <= Decimal("0.95"), mode_label
+        assert report["fresh_stop_trigger_count"] == 0, mode_label
+        assert Decimal(report["max_gross_observed"]) <= Decimal("1.85"), mode_label
+        assert Decimal(report["max_leg_observed"]) <= Decimal("0.95"), mode_label
 
 
 @pytest.mark.l2_golden
