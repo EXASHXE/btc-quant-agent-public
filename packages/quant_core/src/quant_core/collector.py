@@ -1,6 +1,5 @@
 """Sequential two-tier collection and durable causal publication."""
 
-import sqlite3
 import time
 from dataclasses import asdict
 from hashlib import sha256
@@ -29,7 +28,6 @@ from .collection_primitives import (
     frame_candles,  # noqa: F401 - public re-export
     initial_limits,
     kline_receipts,  # noqa: F401 - public re-export
-    read_store,
     receipt_body,
 )
 from .plan_manifest import (
@@ -49,9 +47,9 @@ from .plan_manifest import (
 __all__ = ['CANARY', 'WARM_BARS', 'completed_end', 'kline_request', 'observation_plan', 'observation_request', 'plan_a', 'windows']
 
 
-def collect(ledger, scope, transport, *, origin, cache=None, oi_policy=None, warmup_frames=None):
+def collect(ledger, scope, transport, *, origin, cache=None, warmup_frames=None):
     try:
-        return _collect(ledger, scope, transport, origin=origin, cache=cache, oi_policy=oi_policy,
+        return _collect(ledger, scope, transport, origin=origin, cache=cache,
                         warmup_frames=parse_warmup_frames(warmup_frames))
     finally:
         close = getattr(transport, "close", None)
@@ -59,7 +57,7 @@ def collect(ledger, scope, transport, *, origin, cache=None, oi_policy=None, war
             close()
 
 
-def _collect(ledger, scope, transport, *, origin, cache, oi_policy, warmup_frames):
+def _collect(ledger, scope, transport, *, origin, cache, warmup_frames):
     require(origin in ORIGINS, "INVALID_ORIGIN")
     clock = ledger.clock
     stage = scope.stage
@@ -148,22 +146,6 @@ def _collect(ledger, scope, transport, *, origin, cache, oi_policy, warmup_frame
             payload["symbols"] = list(symbols)
         if errors:
             payload["symbol_errors"] = errors
-        if closing and oi_policy is not None:
-            from .admission import CausalAdapter
-            from .oi_publication import project_publication
-
-            try:
-                with read_store(ledger.path) as db:
-                    projected = project_publication(
-                        db, CausalAdapter(ledger.path, lineage_origin=origin), scan=scan, origin=origin,
-                        first=first, closing=closing, receipts=receipts,
-                        stamp=stamp, cutoff=cutoff, visible=effective, markets=markets, trust=oi_policy,
-                    )
-            except (ValueError, KeyError, TypeError, sqlite3.Error, OSError):
-                # A certification failure cannot suppress the legacy publication.
-                pass
-            else:
-                payload["certified_oi"] = {"policy_sha256": oi_policy.sha256, "symbols": projected}
         durable = ledger.stage_publication(scan, payload)
         check_elapsed(stamp, durable, TIMING_MODEL)
         require(durable.mono_ms - begin.mono_ms <= TIMING_MODEL.scan_timeout_ms, "SCAN_DEADLINE")

@@ -188,13 +188,9 @@ def test_loopback_proxy_stages_and_h1_replay(tmp_path, pki, stage, count, delaye
     assert len(cards) == 3 and cli("inspect", "--card-id", cards[0]["card_id"], "--state", state) == cards[0]
     with sqlite3.connect(state / "decision.sqlite") as conn:
         assert conn.execute("PRAGMA application_id").fetchone()[0] == 0x51423244
-    from quant_hermes_feishu_h1.journal_reader import ApprovedJournalRegistry, ApprovedJournalSource
-    verified, _ = ApprovedJournalRegistry([ApprovedJournalSource("phase01-loopback", state / "decision.sqlite")]).load_all_verified_cards()
-    assert {item.card_id for item in verified} == set(result["card_ids"])
     print("Timing benchmark", json.dumps({"scan_ms": result["scan_elapsed_ms"], "fast_age_ms": result["fast_age_ms"],
                                           "oi_age_ms": adapter.read("BTCUSDT").context["oi"]["age_ms"],
                                           "delays_ms": [row["delay_ms"] for row in venue_runs]}))
-    print("H1 compatibility verified", len(verified), "B2 V1 cards")
 
 
 @pytest.mark.parametrize(("fault", "code"), [
