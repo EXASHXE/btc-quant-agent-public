@@ -39,12 +39,19 @@ def _resolve_quant_core_src(quant_core_path: str | Path | None = None) -> Path:
     raise ValueError("provide quant_core V2/V4 source path")
 
 
+_FORBIDDEN_DYNAMIC_CALLS = frozenset({"__import__", "eval", "exec", "compile"})
+_FORBIDDEN_DYNAMIC_ATTRS = frozenset({"import_module", "__import__"})
+_FORBIDDEN_DYNAMIC_MODULES = frozenset({"importlib"})
+
+
 def _assert_pure_stdlib_ast(source_text: str, *, allow_quant_core: bool = True, label: str = "<src>") -> None:
     tree = ast.parse(source_text, filename=label)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 root = alias.name.split(".")[0]
+                if root in _FORBIDDEN_DYNAMIC_MODULES:
+                    raise ValueError(f"dynamic import module {alias.name!r} forbidden in {label}")
                 if root in sys.stdlib_module_names:
                     continue
                 if allow_quant_core and root == "quant_core":
@@ -54,11 +61,18 @@ def _assert_pure_stdlib_ast(source_text: str, *, allow_quant_core: bool = True, 
             if node.level > 0:
                 continue
             root = (node.module or "").split(".")[0]
+            if root in _FORBIDDEN_DYNAMIC_MODULES:
+                raise ValueError(f"dynamic import module {node.module!r} forbidden in {label}")
             if root in sys.stdlib_module_names:
                 continue
             if allow_quant_core and root == "quant_core":
                 continue
             raise ValueError(f"non-stdlib import-from {node.module!r} in {label}")
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in _FORBIDDEN_DYNAMIC_CALLS:
+                raise ValueError(f"dynamic call {node.func.id!r} forbidden in {label}")
+            if isinstance(node.func, ast.Attribute) and node.func.attr in _FORBIDDEN_DYNAMIC_ATTRS:
+                raise ValueError(f"dynamic import attribute {node.func.attr!r} forbidden in {label}")
 
 
 def isolated(path, core, records=()):
@@ -339,7 +353,14 @@ def export_portfolio_v2(
         _, _, exog_sha = admit_exogenous_manifest(exog_dir)
         pins["exogenous_s2_manifest_sha256"] = exog_sha
     if data_pins:
-        pins.update({str(k): str(v) for k, v in data_pins.items()})
+        reserved = set(pins.keys())
+        for k, v in data_pins.items():
+            sk, sv = str(k), str(v)
+            if sk in reserved and sv != pins[sk]:
+                raise ValueError(
+                    f"Cannot overwrite reserved data_pin {sk!r}: expected={pins[sk]} got={sv}"
+                )
+            pins[sk] = sv
 
     # Verify all quant_core/plugins/*.py files are 100% pure stdlib + quant_core only.
     plugins_dir = core_src / "quant_core" / "plugins"

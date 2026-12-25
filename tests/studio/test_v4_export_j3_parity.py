@@ -770,3 +770,112 @@ def test_real_dev_full_4y_catastrophe_sl_zero_triggers(monkeypatch: pytest.Monke
                     triggers += 1
         assert active_checks > 20_000
         assert triggers == 0, f"{strategy_id} had {triggers} catastrophe-SL triggers across full DEV"
+
+
+def test_adversarial_qa_surface3_regressions(tmp_path: Path) -> None:
+    """Targeted regression lock for all 6 Surface 3 QA findings (#12-#17)."""
+    import itertools
+    import subprocess
+
+    from quant_research.studio.export import _assert_pure_stdlib_ast
+
+    from quant_core.plugins.sp2_portfolio_core import (
+        aggregate_5m_bars_for_hour,
+        enforce_row_leverage_caps,
+    )
+
+    # Bug #12a: enforce_row_leverage_caps sanitizes NaN / +Inf / -Inf to 0.0 (never +max_leg)
+    assert enforce_row_leverage_caps(
+        [float("nan"), 0.0, 0.0], [0.0, 0.0, 0.0], max_leg=0.95, max_gross=1.85
+    ) == [0.0, 0.0, 0.0]
+    assert enforce_row_leverage_caps(
+        [float("inf"), float("-inf"), float("nan")], [0.0, 0.0, 0.0], max_leg=0.95, max_gross=1.85
+    ) == [0.0, 0.0, 0.0]
+
+    # Bug #12b: enforce_row_leverage_caps closes IEEE-754 float64 addition-order ULP overshoot
+    tricky = [0.8753382356603933, 0.5285121484608293, 0.44614961587877766]
+    capped = enforce_row_leverage_caps(tricky, [0.0, 0.0, 0.0], max_leg=0.95, max_gross=1.85)
+    for perm in itertools.permutations(abs(x) for x in capped):
+        acc = 0.0
+        for v in perm:
+            acc += v
+        assert acc <= 1.85
+    assert float(np.sum(np.abs(np.asarray(capped, dtype="float64")))) <= 1.85
+
+    # Bug #13: deserialize_state rejects "NaN"/"Infinity" strings and bool bar_count
+    exp_dir = tmp_path / "exp_s3"
+    manifest = export_portfolio_v2("SP2_DEFENSIVE_RB5_R1B_3M", exp_dir, quant_core_path=QUANT_CORE_SRC)
+    plugin = SP2PortfolioPlugin(manifest)
+    st0 = plugin.initial_state(T0)
+    bar_ok = HourlyFeatureBarV2(
+        open_ms=T0 - HOUR_MS,
+        end_ms=T0,
+        open=Decimal("50000"),
+        high=Decimal("50100"),
+        low=Decimal("49900"),
+        close=Decimal("50050"),
+        volume=Decimal("100"),
+        quote_volume=Decimal("5000000"),
+        taker_buy_volume=Decimal("50"),
+    )
+    frame_ok = CrossAssetFrameV2(
+        generation_id="0" * 64,
+        cycle_ms=T0,
+        bar_cutoff_ms=T0,
+        symbols=MAJORS_3,
+        evidence_lane="DEV",
+        source_origin="qa",
+        source_publication_sha256="0" * 64,
+        bars={s: {"1h": (bar_ok,)} for s in MAJORS_3},
+    )
+    for bad_patch in (
+        {"held_db": ["NaN", "0", "0"]},
+        {"held_exec": ["Infinity", "0", "0"]},
+        {"bar_count": True},
+    ):
+        bad_payload = dict(st0.payload) | bad_patch
+        bad_state = st0.with_payload(bad_payload, updated_ms=T0)
+        with pytest.raises(StrategyContractError):
+            plugin.evaluate_portfolio_v2(frame_ok, state=bad_state)
+
+    # Bug #14: isolated_portfolio rejects JSON NaN/Infinity tokens and bool equity_usdt
+    iso_script = REPO_ROOT / "packages/quant_research/src/quant_research/studio/export/isolated_portfolio.py"
+    for bad_in in (
+        '{"frames":[{"cycle_ms":1704067200000,"bar_cutoff_ms":1704067200000,"bars":{},"extra_nan":NaN}],"restart_at_indices":[]}',
+        '{"frames":[{"cycle_ms":1704067200000,"bar_cutoff_ms":1704067200000,"bars":{},"equity_usdt":true}],"restart_at_indices":[]}',
+    ):
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", str(iso_script), str(exp_dir / "candidate_manifest.json"), str(QUANT_CORE_SRC)],
+            input=bad_in,
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert proc.returncode != 0
+
+    # Bug #15: export_portfolio_v2 forbids overwriting reserved data_pins
+    with pytest.raises(ValueError, match="Cannot overwrite reserved data_pin"):
+        export_portfolio_v2(
+            "SP2_DEFENSIVE_RB5_R1B_3M",
+            tmp_path / "spoof_pins",
+            quant_core_path=QUANT_CORE_SRC,
+            data_pins={"panel_v2_sha256": "0" * 64},
+        )
+
+    # Bug #16: _assert_pure_stdlib_ast rejects importlib.import_module, __import__, eval, exec
+    for bad_code in (
+        'import importlib\nimportlib.import_module("numpy")\n',
+        'x = __import__("pandas")\n',
+        'eval("1+1")\n',
+        'exec("pass")\n',
+    ):
+        with pytest.raises(ValueError, match="forbidden"):
+            _assert_pure_stdlib_ast(bad_code, label="evil.py")
+
+    # Bug #17: aggregate_5m_bars_for_hour is order-invariant on unsorted 5m bars
+    b1 = BarV2(open_ms=T0 - HOUR_MS, end_ms=T0 - HOUR_MS + 300_000, open=Decimal("100"), high=Decimal("102"), low=Decimal("99"), close=Decimal("101"), volume=Decimal("1"))
+    b2 = BarV2(open_ms=T0 - HOUR_MS + 300_000, end_ms=T0 - HOUR_MS + 600_000, open=Decimal("101"), high=Decimal("105"), low=Decimal("100"), close=Decimal("104"), volume=Decimal("1"))
+    assert aggregate_5m_bars_for_hour([b1, b2], T0 - HOUR_MS, T0, None, math.nan) == (
+        aggregate_5m_bars_for_hour([b2, b1], T0 - HOUR_MS, T0, None, math.nan)
+    )

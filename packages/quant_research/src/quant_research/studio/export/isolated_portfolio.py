@@ -18,12 +18,25 @@ def _reject_json_float(token: str) -> Any:
     raise ValueError(f"Binary JSON float literal forbidden at ABI-V4 boundary: {token!r}")
 
 
+def _dec_strict(raw: Any, label: str) -> Decimal:
+    if type(raw) is not str:
+        raise ValueError(f"Expected canonical decimal string for {label}, got {type(raw).__name__}")
+    val = Decimal(raw)
+    if not val.is_finite():
+        raise ValueError(f"Non-finite decimal for {label}: {raw!r}")
+    return val
+
+
 def _dec_or_none(raw: Any) -> Decimal | None:
     if raw is None:
         return None
-    if type(raw) is not str:
-        raise ValueError(f"Expected canonical decimal string or null, got {type(raw).__name__}")
-    return Decimal(raw)
+    return _dec_strict(raw, "optional_decimal")
+
+
+def _exact_int(raw: Any, label: str) -> int:
+    if type(raw) is not int:
+        raise ValueError(f"Expected exact int for {label}, got {type(raw).__name__}")
+    return raw
 
 
 def _file_sha256(path: Path) -> str:
@@ -57,8 +70,8 @@ def main() -> None:
         raise RuntimeError(f"unexpected quant_core location: {p_abi.__file__}")
 
     raw_manifest = manifest_path.read_text(encoding="utf-8")
-    # Strict zero-float JSON check on candidate_manifest.json itself.
-    json.loads(raw_manifest, parse_float=_reject_json_float)
+    # Strict zero-float & zero-NaN/Infinity JSON check on candidate_manifest.json itself.
+    json.loads(raw_manifest, parse_float=_reject_json_float, parse_constant=_reject_json_float)
     manifest = p_abi.CandidateManifestV2.from_json(raw_manifest)
 
     artifact_name = manifest.plugin_module
@@ -92,19 +105,18 @@ def main() -> None:
 
     stdin_text = sys.stdin.read().strip()
     payload = (
-        json.loads(stdin_text, parse_float=_reject_json_float)
+        json.loads(stdin_text, parse_float=_reject_json_float, parse_constant=_reject_json_float)
         if stdin_text
         else {"frames": [], "restart_at_indices": []}
     )
     frames = payload.get("frames", [])
-    restart_at = {int(i) for i in payload.get("restart_at_indices", [])}
 
-    decisions_out: list[dict[str, Any]] = []
-    restart_checkpoints: list[dict[str, Any]] = []
-
-    for idx, row in enumerate(frames):
-        cycle_ms = int(row["cycle_ms"])
-        cutoff_ms = int(row.get("bar_cutoff_ms", cycle_ms))
+    # Parse immutable CrossAssetFrameV2 objects once so optional multi-run batches
+    # (e.g. 4 independent cold-start capital tiers) reuse identical read-only market frames.
+    parsed_frames: list[tuple[Any, Decimal | None, dict[str, Decimal] | None, dict[str, dict[str, Decimal]] | None]] = []
+    for row in frames:
+        cycle_ms = _exact_int(row["cycle_ms"], "cycle_ms")
+        cutoff_ms = _exact_int(row.get("bar_cutoff_ms", cycle_ms), "bar_cutoff_ms")
         bars_in: dict[str, dict[str, tuple[Any, ...]]] = {}
         for sym, fmap in row["bars"].items():
             sym_frames: dict[str, tuple[Any, ...]] = {}
@@ -172,64 +184,157 @@ def main() -> None:
         )
 
         eq_raw = row.get("equity_usdt")
-        eq_dec = Decimal(eq_raw) if eq_raw is not None else None
+        eq_dec = _dec_strict(eq_raw, "equity_usdt") if eq_raw is not None else None
 
         pos_raw = row.get("positions")
-        pos_dec = {k: Decimal(v) for k, v in pos_raw.items()} if pos_raw is not None else None
+        if pos_raw is not None:
+            if not isinstance(pos_raw, Mapping):
+                raise ValueError("positions must be a mapping")
+            pos_dec: dict[str, Decimal] | None = {
+                str(k): _dec_strict(v, f"positions[{k}]") for k, v in pos_raw.items()
+            }
+        else:
+            pos_dec = None
 
         fs_raw = row.get("filter_specs")
-        fs_dec = (
-            {
-                sym: {fk: Decimal(fv) for fk, fv in fdict.items()}
-                for sym, fdict in fs_raw.items()
-            }
-            if fs_raw is not None
-            else None
-        )
+        if fs_raw is not None:
+            if not isinstance(fs_raw, Mapping):
+                raise ValueError("filter_specs must be a mapping")
+            fs_dec: dict[str, dict[str, Decimal]] | None = {}
+            for sym, fdict in fs_raw.items():
+                if not isinstance(fdict, Mapping):
+                    raise ValueError(f"filter_specs[{sym}] must be a mapping")  # noqa: TRY004
+                fs_dec[str(sym)] = {
+                    str(fk): _dec_strict(fv, f"filter_specs[{sym}][{fk}]")
+                    for fk, fv in fdict.items()
+                }
+        else:
+            fs_dec = None
+        parsed_frames.append((frame, eq_dec, pos_dec, fs_dec))
 
-        dec = plugin.evaluate_portfolio_v2(
-            frame,
-            state=state,
-            positions=pos_dec,
-            equity_usdt=eq_dec,
-            filter_specs=fs_dec,
-        )
-        assert dec.next_state is not None
-        state = dec.next_state
-
-        if idx in restart_at:
-            st_json = state.to_json()
-            json.loads(st_json, parse_float=_reject_json_float)
-            restored = s_abi.StrategyStateV2.from_json(
-                st_json, expected_sha256=state.state_sha256
+    def _run_sequence(
+        *,
+        equity_override: Decimal | None,
+        restart_at: set[int],
+        verify_restart: bool,
+    ) -> dict[str, Any]:
+        run_plugin = plugin_cls(manifest)
+        run_state = run_plugin.initial_state(0)
+        if run_state.symbol != p_abi.PORTFOLIO_STATE_SYMBOL:
+            raise RuntimeError(
+                f"expected symbol={p_abi.PORTFOLIO_STATE_SYMBOL!r}, got {run_state.symbol!r}"
             )
-            if restored.state_sha256 != state.state_sha256:
-                raise RuntimeError("StrategyStateV2 restart sha256 mismatch")
-            state = restored
-            restart_checkpoints.append(
+        state_cont: Any = run_state
+        restart_forked = False
+        restart_diff_count = 0
+        decisions_out: list[dict[str, Any]] = []
+        restart_checkpoints: list[dict[str, Any]] = []
+
+        for idx, (frame, frame_eq, pos_dec, fs_dec) in enumerate(parsed_frames):
+            eff_eq = equity_override if equity_override is not None else frame_eq
+            dec = run_plugin.evaluate_portfolio_v2(
+                frame,
+                state=run_state,
+                positions=pos_dec,
+                equity_usdt=eff_eq,
+                filter_specs=fs_dec,
+            )
+            assert dec.next_state is not None
+            run_state = dec.next_state
+
+            if verify_restart:
+                if restart_forked:
+                    dec_cont = run_plugin.evaluate_portfolio_v2(
+                        frame,
+                        state=state_cont,
+                        positions=pos_dec,
+                        equity_usdt=eff_eq,
+                        filter_specs=fs_dec,
+                    )
+                    assert dec_cont.next_state is not None
+                    state_cont = dec_cont.next_state
+                    if (
+                        dec.decision_sha256 != dec_cont.decision_sha256
+                        or run_state.state_sha256 != state_cont.state_sha256
+                        or dec.target_weights != dec_cont.target_weights
+                        or dec.catastrophe_stops != dec_cont.catastrophe_stops
+                    ):
+                        restart_diff_count += 1
+                else:
+                    state_cont = run_state
+
+            if idx in restart_at:
+                st_json = run_state.to_json()
+                json.loads(
+                    st_json, parse_float=_reject_json_float, parse_constant=_reject_json_float
+                )
+                restored = s_abi.StrategyStateV2.from_json(
+                    st_json, expected_sha256=run_state.state_sha256
+                )
+                if restored.state_sha256 != run_state.state_sha256:
+                    raise RuntimeError("StrategyStateV2 restart sha256 mismatch")
+                run_state = restored
+                if verify_restart:
+                    restart_forked = True
+                restart_checkpoints.append(
+                    {
+                        "index": idx,
+                        "decision_ms": dec.decision_ms,
+                        "state_sha256": run_state.state_sha256,
+                    }
+                )
+
+            decisions_out.append(
                 {
-                    "index": idx,
                     "decision_ms": dec.decision_ms,
-                    "state_sha256": state.state_sha256,
+                    "target_weights": {
+                        s: s_abi.format_canonical_decimal(w)
+                        for s, w in sorted(dec.target_weights.items())
+                    },
+                    "catastrophe_stops": {
+                        s: s_abi.format_canonical_decimal(p)
+                        for s, p in sorted(dec.catastrophe_stops.items())
+                    },
+                    "gross_leverage": s_abi.format_canonical_decimal(dec.gross_leverage),
+                    "decision_sha256": dec.decision_sha256,
+                    "state_sha256": run_state.state_sha256,
+                    "diagnostics": _unfreeze(dec.diagnostics),
                 }
             )
+        return {
+            "decisions_count": len(decisions_out),
+            "restart_checkpoints": restart_checkpoints,
+            "restart_diff_count": restart_diff_count,
+            "decisions": decisions_out,
+        }
 
-        decisions_out.append(
-            {
-                "decision_ms": dec.decision_ms,
-                "target_weights": {
-                    s: s_abi.format_canonical_decimal(w)
-                    for s, w in sorted(dec.target_weights.items())
-                },
-                "catastrophe_stops": {
-                    s: s_abi.format_canonical_decimal(p)
-                    for s, p in sorted(dec.catastrophe_stops.items())
-                },
-                "gross_leverage": s_abi.format_canonical_decimal(dec.gross_leverage),
-                "decision_sha256": dec.decision_sha256,
-                "state_sha256": state.state_sha256,
-                "diagnostics": _unfreeze(dec.diagnostics),
-            }
+    runs_spec = payload.get("runs")
+    if runs_spec is not None:
+        if not isinstance(runs_spec, list) or not runs_spec:
+            raise ValueError("runs must be a non-empty list when provided")
+        runs_out: dict[str, Any] = {}
+        for rspec in runs_spec:
+            if not isinstance(rspec, Mapping):
+                raise ValueError("each runs entry must be a mapping")  # noqa: TRY004
+            rid = str(rspec["run_id"])
+            eq_ov = _dec_strict(rspec["equity_usdt"], f"runs[{rid}].equity_usdt") if rspec.get("equity_usdt") is not None else None
+            r_at = {_exact_int(i, f"runs[{rid}].restart_at_indices") for i in rspec.get("restart_at_indices", [])}
+            r_ver = bool(rspec.get("verify_restart_equivalence", False))
+            runs_out[rid] = _run_sequence(
+                equity_override=eq_ov,
+                restart_at=r_at,
+                verify_restart=r_ver,
+            )
+        body: dict[str, Any] = {"runs": runs_out}
+    else:
+        restart_at = {
+            _exact_int(i, "restart_at_indices") for i in payload.get("restart_at_indices", [])
+        }
+        verify_restart = bool(payload.get("verify_restart_equivalence", False))
+        body = _run_sequence(
+            equity_override=None,
+            restart_at=restart_at,
+            verify_restart=verify_restart,
         )
 
     leaked = sorted(_FORBIDDEN_MODULES & set(sys.modules))
@@ -247,9 +352,7 @@ def main() -> None:
                 "symbols": list(manifest.symbols),
                 "warmup_bars": dict(manifest.warmup_bars),
                 "required_s2_series": list(manifest.required_s2_series),
-                "decisions_count": len(decisions_out),
-                "restart_checkpoints": restart_checkpoints,
-                "decisions": decisions_out,
+                **body,
             },
             sort_keys=True,
             separators=(",", ":"),

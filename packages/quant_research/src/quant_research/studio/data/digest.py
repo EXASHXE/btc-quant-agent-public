@@ -13,6 +13,11 @@ def _is_sha256_hex(value):
     )
 
 
+def reject_json_constant(token: str):
+    """Fail-closed json.loads parse_constant hook rejecting NaN/Infinity/-Infinity."""
+    raise ValueError(f"non-standard JSON constant rejected: {token!r}")
+
+
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -56,10 +61,10 @@ def admit_cached_job(path: Path, expected_binding: dict) -> dict | None:
         raise ValueError(f"unsafe cached job path rejected: {p}")
     if not isinstance(expected_binding, dict) or not expected_binding:
         raise ValueError("expected_binding must be a non-empty dict")
-    doc = json.loads(p.read_text())
+    doc = json.loads(p.read_text(encoding="utf-8"), parse_constant=reject_json_constant)
     if not isinstance(doc, dict) or not isinstance(doc.get("binding"), dict):
         raise ValueError(f"unbound cached job rejected: {p.name}")  # noqa: TRY004
     actual_binding = doc["binding"]
-    if actual_binding != expected_binding:
+    if sha256_json(actual_binding) != sha256_json(expected_binding):
         raise ValueError(f"cached job binding drift rejected: {p.name}")
     return doc

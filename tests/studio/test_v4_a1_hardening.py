@@ -628,3 +628,180 @@ def test_summary_separates_peak_exposure_guards_first_and_max_breach():
         "MISSING_HELD_EXTREMA": 6,
     }
     assert s["missing_marks_only_jobs"] == ["SWARM-R2B-A1-01"]
+
+
+def test_adversarial_qa_surface1_and_surface2_regressions(tmp_path: Path, monkeypatch):
+    """Targeted regression lock for all 11 Surface 1 & Surface 2 QA findings (#1-#11)."""
+    # Bug #1: Caller expected_meta_sha/expected_breadth_sha cannot override pinned V2 hashes
+    d_flip = tmp_path / "flip_override"
+    info = _build_pair_fixture(d_flip)
+    monkeypatch.setattr(market, "get_manifest_digest", lambda: market.PANEL_V2_MANIFEST)
+    monkeypatch.setattr(market, "PANEL_V2_SHA", info["panel_sha"])
+    monkeypatch.setattr(market, "PANEL_V2_META_SHA", info["meta_sha"])
+    monkeypatch.setattr(market, "PANEL_V2_BREADTH_SHA", info["breadth_sha"])
+    _rewrite_breadth(d_flip, info, update_meta=True)
+    new_b_sha = sha256_bytes((d_flip / info["breadth_name"]).read_bytes())
+    new_m_sha = sha256_bytes((d_flip / info["meta_name"]).read_bytes())
+    with pytest.raises(ValueError, match="expected_meta_sha override mismatch"):
+        market.reference_panel_and_breadth(
+            d_flip,
+            ["BTCUSDT"],
+            (T0, T0 + 4 * HOUR_MS),
+            expected_meta_sha=new_m_sha,
+            expected_breadth_sha=new_b_sha,
+        )
+
+    # Bug #2: V1 reference_panel rejects forged envelope.cache_key and omitted panel_parquet_sha256
+    d_v1 = tmp_path / "v1_forged"
+    d_v1.mkdir()
+    p_v1_name = f"shared_panel_1h_{market.PANEL_KEY}.parquet"
+    pq.write_table(
+        pa.Table.from_pandas(
+            pd.DataFrame(
+                [
+                    {
+                        "decision_ms": T0,
+                        "symbol": sym,
+                        "open": 100.0,
+                        "high": 101.0,
+                        "low": 99.0,
+                        "close": 100.5,
+                        "rv_5m": 1e-4,
+                        "gk_5m": 1e-4,
+                        "funding_rate_hour": 0.0,
+                        "venue_tradable": True,
+                        "bar_valid": True,
+                        "hard_ceiling_vetoed": False,
+                    }
+                    for sym in sorted(DEV_24_SYMBOLS)
+                ]
+            ),
+            preserve_index=False,
+        ),
+        d_v1 / p_v1_name,
+    )
+    v1_sha = sha256_bytes((d_v1 / p_v1_name).read_bytes())
+    monkeypatch.setattr(market, "PANEL_SHA", v1_sha)
+    monkeypatch.setattr(market, "get_manifest_digest", lambda: market.PANEL_V1_MANIFEST)
+    forged_env = {
+        "cache_key": "FORGED_KEY",
+        "manifest_sha256": market.PANEL_V1_MANIFEST,
+        "payload": {
+            "cache_key": market.PANEL_KEY,
+            "start_ms": int(market.DEV[0]),
+            "end_ms": int(market.DEV[1]),
+            "symbols": list(DEV_24_SYMBOLS),
+        },
+    }
+    (d_v1 / f"shared_panel_meta_{market.PANEL_KEY}.json").write_text(json.dumps(forged_env))
+    with pytest.raises(ValueError, match="cache key, or panel hash mismatch"):
+        market.reference_panel(d_v1, ["BTCUSDT"], (T0, T0 + HOUR_MS))
+
+    # Bug #3: admit_cached_job rejects bool/int/float type confusion and JSON NaN
+    j_type = tmp_path / "job_type_trick.json"
+    j_type.write_text(json.dumps({"binding": {"capped": 1, "capital": 5000.0}, "ok": True}))
+    with pytest.raises(ValueError, match="binding drift"):
+        admit_cached_job(j_type, {"capped": True, "capital": 5000})
+    j_nan = tmp_path / "job_nan.json"
+    j_nan.write_text('{"binding":{"k":"v"},"metrics":{"sharpe":NaN}}')
+    with pytest.raises(ValueError, match="non-standard JSON constant"):
+        admit_cached_job(j_nan, {"k": "v"})
+
+    # Bug #4: market._cached rejects float type confusion, missing keys (ValueError), and JSON NaN
+    c_dir = tmp_path / "cached_types"
+    span = (T0, T0 + HOUR_MS)
+    market._cached(c_dir, "BTCUSDT", span, "klines", lambda: pd.DataFrame({"open_ms": [T0], "close": [100.0]}))
+    idx_file = next(c_dir.glob("*.json"))
+    orig_meta = json.loads(idx_file.read_text())
+    float_meta = dict(orig_meta, start_ms=float(orig_meta["start_ms"]), version=2.0)
+    idx_file.write_text(json.dumps(float_meta))
+    with pytest.raises(ValueError, match="cache metadata drift"):
+        market._cached(c_dir, "BTCUSDT", span, "klines", lambda: pd.DataFrame())
+    miss_meta = dict(orig_meta)
+    del miss_meta["manifest"]
+    idx_file.write_text(json.dumps(miss_meta))
+    with pytest.raises(ValueError, match="cache metadata drift"):
+        market._cached(c_dir, "BTCUSDT", span, "klines", lambda: pd.DataFrame())
+
+    # Bug #5: utc_close_daily_returns rejects epoch seconds, NaN bar_pct, duplicate timestamps
+    with pytest.raises(ValueError, match="UTC epoch milliseconds"):
+        utc_close_daily_returns(pd.DataFrame({"close_ms": [1704067200, 1704070800], "bar_pct": [0.01, 0.02]}), bar_pct_col="bar_pct")
+    with pytest.raises(ValueError, match="non-finite"):
+        utc_close_daily_returns(pd.DataFrame({"close_ms": [T0 + HOUR_MS], "bar_pct": [float("nan")]}), bar_pct_col="bar_pct")
+    with pytest.raises(ValueError, match="duplicate timestamps"):
+        utc_close_daily_returns(pd.DataFrame({"close_ms": [T0 + HOUR_MS, T0 + HOUR_MS], "bar_pct": [0.01, 0.01]}), bar_pct_col="bar_pct")
+
+    # Bug #6: compare_fees_and_netting rejects window/cost mismatch, missing binding, NaN/negative fees
+    pf_m = {"n_fills": 100, "fees_usdt": 50.0, "capital": 5000, "allocation_digest": "a1", "window_name": "B1_W1", "cost_bps": 10}
+    un_bad = {"n_fills": 200, "fees_usdt": 200.0, "capital": 5000, "allocation_digest": "a1", "window_name": "B1_W2", "cost_bps": 20}
+    with pytest.raises(ValueError, match="window_name mismatch"):
+        compare_fees_and_netting(pf_m, [{"n_fills": 100, "fees_usdt": 50.0}], matched_unnetted_metrics=un_bad)
+    with pytest.raises(ValueError, match="requires non-null"):
+        compare_fees_and_netting({"n_fills": 100, "fees_usdt": 50.0, "capital": 5000}, [], matched_unnetted_metrics={"n_fills": 100, "fees_usdt": 50.0})
+    with pytest.raises(ValueError, match="non-finite"):
+        compare_fees_and_netting({"n_fills": 10, "fees_usdt": float("nan")}, [])
+    with pytest.raises(ValueError, match=">= 0.0"):
+        compare_fees_and_netting({"n_fills": 10, "fees_usdt": -1.0}, [])
+
+    # Bug #7: summarize_jobs_payload rejects non-finite peak_exposure / breach values
+    with pytest.raises(ValueError, match="non-finite"):
+        summarize_jobs_payload([{"job_id": "j_nan", "metrics": {"valid": False, "peak_exposure": float("nan")}}], exposure_limit=1.85)
+
+    # Bug #8: validate_pooled_aggregate rejects max_peak_dd_pct_3w mismatch & bool/float counts
+    jobs = _make_3w_jobs()
+    agg_bad_dd = {
+        "valid_all_3w": True,
+        "sharpe_3w": 1.0,
+        "net_pct_sum_3w": 10.0,
+        "max_peak_dd_pct_3w": 5.0,
+        "n_fills_3w": 30,
+        "n_violations_3w": 0,
+        "n_rejections_3w": 0,
+    }
+    with pytest.raises(ValueError, match="disagree"):
+        validate_pooled_aggregate("S42_COMP_B1", jobs, agg_bad_dd)
+    with pytest.raises(ValueError, match=">= 0.0"):
+        validate_pooled_aggregate("S42_COMP_B1", jobs, dict(agg_bad_dd, max_peak_dd_pct_3w=-10.0))
+    with pytest.raises(ValueError, match="must be int"):
+        validate_pooled_aggregate("S42_COMP_B1", jobs, dict(agg_bad_dd, max_peak_dd_pct_3w=14.0, n_fills_3w=True))
+
+    # Bug #9: pool_multi_window_daily normalizes date keys, enforces strict types, rejects overflow
+    dmap_iso = {
+        "B1_W1": {"2024-01-01": 0.01, "2024-01-02": -0.005},
+        "B1_W2": {"2024-01-01T00:00:00Z": 0.02, "2024-01-03": 0.005},
+        "B1_W3": {"2024-01-04": 0.003},
+    }
+    with pytest.raises(ValueError, match="overlapping date"):
+        pool_multi_window_daily("S42_COMP_B1", jobs, dmap_iso)
+    bad_type_jobs = [dict(j, capped="false", lag_minutes=True) for j in jobs]
+    with pytest.raises(ValueError, match="must be bool"):
+        pool_multi_window_daily("S42_COMP_B1", bad_type_jobs, {"B1_W1": {"2024-01-01": 0.01}, "B1_W2": {"2024-01-02": 0.01}, "B1_W3": {"2024-01-03": 0.01}})
+    with pytest.raises(ValueError, match="non-finite"):
+        pool_multi_window_daily(
+            "S42_COMP_B1",
+            jobs,
+            {"B1_W1": {"2024-01-01": 1e308}, "B1_W2": {"2024-01-02": -1e308}, "B1_W3": {"2024-01-03": 1e308}},
+        )
+
+    # Bug #10: rank_strategy_rows rejects non-bool valid, bool sharpe, negative lag, and optional mixed windows
+    with pytest.raises(ValueError, match="must be bool"):
+        rank_strategy_rows([{"strategy_id": "X", "valid": "false", "sharpe": 1.0, "window": "W1"}])
+    with pytest.raises(ValueError, match="non-numeric sharpe"):
+        rank_strategy_rows([{"strategy_id": "X", "valid": True, "sharpe": True, "window": "W1"}])
+    with pytest.raises(ValueError, match=">= 0"):
+        rank_strategy_rows([{"strategy_id": "X", "valid": True, "sharpe": 1.0, "window": "W1", "lag_minutes": -10}])
+    with pytest.raises(ValueError, match="mismatched windows"):
+        rank_strategy_rows(
+            [
+                {"strategy_id": "A", "valid": True, "sharpe": 2.0, "window": "W1"},
+                {"strategy_id": "B", "valid": True, "sharpe": 1.0, "window": "W2"},
+            ],
+            require_same_window=True,
+        )
+
+    # Bug #11: btc_turnover_share_pct rejects non-positive multiplier / fill_price
+    neg_df = pd.DataFrame(
+        [{"symbol": "BTCUSDT", "turnover_usdt": 500.0, "delta_units": 0.01, "multiplier": -1.0, "fill_price": -50000.0}]
+    )
+    with pytest.raises(ValueError, match="non-positive multiplier or fill_price"):
+        btc_turnover_share_pct(neg_df)

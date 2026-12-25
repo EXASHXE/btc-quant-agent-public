@@ -206,12 +206,14 @@ def test_reference_panel_extended_opt_in_and_no_future_cols(tmp_path: Path, monk
     pq.write_table(pa.Table.from_pandas(df, preserve_index=False), p_path)
     p_sha = market.file_hash(p_path)
     meta = {
+        "cache_key": market.PANEL_KEY,
         "manifest_sha256": market.PANEL_V1_MANIFEST,
         "payload": {
             "start_ms": int(market.DEV[0]),
             "end_ms": int(market.DEV[1]),
             "symbols": list(DEV_24_SYMBOLS),
             "cache_key": market.PANEL_KEY,
+            "panel_parquet_sha256": p_sha,
         },
     }
     (tmp_path / f"shared_panel_meta_{market.PANEL_KEY}.json").write_text(json.dumps(meta))

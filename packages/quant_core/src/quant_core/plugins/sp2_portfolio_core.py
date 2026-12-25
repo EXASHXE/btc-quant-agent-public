@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from ..strategy_contracts import (
     StrategyContractError,
     freeze_value,
     require_contract,
+    require_exact_int,
     require_symbol,
 )
 from ..strategy_v2 import ZERO, format_canonical_decimal, parse_strict_decimal
@@ -380,12 +382,21 @@ def _dec_float(val: object) -> float:
     if val is None:
         return math.nan
     if isinstance(val, Decimal):
-        return float(val)
-    if type(val) is int:
-        return float(val)
-    if type(val) is str:
-        return float(val)
-    raise StrategyContractError("INVALID_ENCODED_NUMBER", repr(val))
+        if not val.is_finite():
+            raise StrategyContractError("NON_FINITE_ENCODED_NUMBER", repr(val))
+        fv = float(val)
+    elif type(val) is int:
+        fv = float(val)
+    elif type(val) is str:
+        try:
+            fv = float(val)
+        except ValueError as exc:
+            raise StrategyContractError("INVALID_ENCODED_NUMBER", repr(val)) from exc
+    else:
+        raise StrategyContractError("INVALID_ENCODED_NUMBER", repr(val))
+    if not math.isfinite(fv):
+        raise StrategyContractError("NON_FINITE_ENCODED_NUMBER", repr(val))
+    return fv
 
 
 def _enc_buf(buf: Sequence[float]) -> list[str | None]:
@@ -470,6 +481,31 @@ def _win_std(buf: Sequence[float], w: int, min_p: int) -> float:
 # ---------------------------------------------------------------------------
 
 
+def _worst_float64_gross(abs_vals: Sequence[float], max_gross: float) -> float:
+    """Return worst-case float64 sum across addition orders (O(n) fast path off boundary)."""
+    s_comp = sum(abs_vals)
+    # Away from the boundary, no float64 addition order can cross max_gross.
+    if s_comp <= max_gross - 1e-13:
+        return s_comp
+    mx = max(s_comp, math.fsum(abs_vals))
+    n = len(abs_vals)
+    if n <= 6:
+        for perm in itertools.permutations(abs_vals):
+            acc = 0.0
+            for x in perm:
+                acc += x
+            mx = max(mx, acc)
+    else:
+        for seq in (abs_vals, reversed(abs_vals), sorted(abs_vals), sorted(abs_vals, reverse=True)):
+            acc = 0.0
+            for x in seq:
+                acc += x
+            mx = max(mx, acc)
+        # Conservative rounding bound for large vectors near the boundary.
+        mx = max(mx, s_comp + n * 2.220446049250313e-16 * max(1.0, max_gross))
+    return mx
+
+
 def quantize_row_down_zero_tolerance(
     raw_weights: Mapping[str, Decimal | float | str | int],
     *,
@@ -481,7 +517,7 @@ def quantize_row_down_zero_tolerance(
 
     Delegates exact Decimal truncation to quant_core.portfolio_v2.quantize_portfolio_weights_down
     and additionally guarantees IEEE-754 float64 sum(|float(w_i)|) <= float(max_gross_leverage)
-    (closing both exact Decimal and binary float64 1-ULP boundary overshoots, Astra P2 G1_EPS).
+    across all addition orders (closing both exact Decimal and binary float64 1-ULP overshoots).
     """
     dec_inputs: dict[str, Decimal] = {}
     for sym, raw_val in sorted(raw_weights.items()):
@@ -513,19 +549,7 @@ def quantize_row_down_zero_tolerance(
             w = ZERO if abs(w) <= wq else (w - wq if w > ZERO else w + wq)
         quantized[s] = w
 
-    def _max_float64_gross(qmap: Mapping[str, Decimal]) -> float:
-        vals = [abs(float(v)) for v in qmap.values()]
-        # Check compensated sum, left-to-right float64 sum (matches np.sum), and reverse order.
-        s_comp = sum(vals)
-        s_fwd = 0.0
-        for x in vals:
-            s_fwd += x
-        s_rev = 0.0
-        for x in reversed(vals):
-            s_rev += x
-        return max(s_comp, s_fwd, s_rev)
-
-    while _max_float64_gross(quantized) > m_gross_f:
+    while _worst_float64_gross([abs(float(v)) for v in quantized.values()], m_gross_f) > m_gross_f:
         largest = max(quantized, key=lambda k: (abs(quantized[k]), k))
         cur = quantized[largest]
         if cur == ZERO:
@@ -550,7 +574,14 @@ def enforce_row_leverage_caps(
 ) -> list[float]:
     """Enforce zero-tolerance per-leg and gross leverage caps (ROUND_FLOOR lot/min-notional aware)."""
     n = len(cand)
-    row = [max(-max_leg, min(max_leg, float(v))) for v in cand]
+    row = [
+        max(-max_leg, min(max_leg, float(v))) if math.isfinite(float(v)) else 0.0
+        for v in cand
+    ]
+    prev_clean = [
+        float(v) if math.isfinite(float(v)) else 0.0
+        for v in prev_held
+    ]
     quantized = (
         ref_cap is not None
         and ref_cap > 0.0
@@ -561,6 +592,8 @@ def enforce_row_leverage_caps(
     )
 
     def _quantize_down(val: float, j: int, prev_val: float) -> float:
+        if not math.isfinite(val):
+            return 0.0
         if not quantized or abs(val) <= 1e-12:
             return 0.0 if abs(val) <= 1e-12 else val
         assert px_row is not None and step_by_j is not None and minn_by_j is not None
@@ -594,14 +627,14 @@ def enforce_row_leverage_caps(
             return float(prev_val)
         return q_w
 
-    # Zero-tolerance fast path (closes Astra P2 G1_EPS: strictly <= max_gross, never + 1e-12).
-    gross = sum(abs(v) for v in row)
+    # Zero-tolerance fast path across ALL float64 summation orders (closes Astra P2 G1_EPS).
+    gross = _worst_float64_gross([abs(v) for v in row], max_gross)
     if gross <= max_gross:
         return row
 
     # Priority 1: Trim legs that increased abs exposure vs prev_held first.
     excess = gross - max_gross
-    inc = [max(0.0, abs(row[j]) - abs(float(prev_held[j]))) for j in range(n)]
+    inc = [max(0.0, abs(row[j]) - abs(prev_clean[j])) for j in range(n)]
     inc_sum = sum(inc)
     if inc_sum > 1e-12:
         for j in range(n):
@@ -610,9 +643,9 @@ def enforce_row_leverage_caps(
             cut = min(inc[j], excess * (inc[j] / inc_sum))
             new_mag = max(0.0, abs(row[j]) - cut)
             new_val = math.copysign(new_mag, row[j]) if new_mag > 1e-12 else 0.0
-            row[j] = _quantize_down(new_val, j, float(prev_held[j]))
+            row[j] = _quantize_down(new_val, j, prev_clean[j])
 
-    gross = sum(abs(v) for v in row)
+    gross = _worst_float64_gross([abs(v) for v in row], max_gross)
     if gross <= max_gross:
         return row
 
@@ -623,10 +656,15 @@ def enforce_row_leverage_caps(
             continue
         row[j] = _quantize_down(row[j] * scale, j, 0.0)
 
-    # Final deterministic safety loop guaranteeing sum(|row|) <= max_gross with zero tolerance.
-    while sum(abs(v) for v in row) > max_gross:
+    # Final deterministic safety loop guaranteeing worst-order sum(|row|) <= max_gross with zero tolerance.
+    while True:
+        worst_gross = _worst_float64_gross([abs(v) for v in row], max_gross)
+        if worst_gross <= max_gross:
+            break
         j_max = max(range(n), key=lambda k: (abs(row[k]), k))
-        if abs(row[j_max]) <= 1e-12:
+        cur_mag = abs(row[j_max])
+        if cur_mag <= 1e-12:
+            row[j_max] = 0.0
             break
         if quantized and step_round_aware:
             assert px_row is not None and step_by_j is not None and minn_by_j is not None
@@ -634,15 +672,17 @@ def enforce_row_leverage_caps(
             px = float(px_row[j_max])
             lot = float(step_by_j[j_max]) * px
             if math.isfinite(px) and px > 0.0 and lot > 0.0:
-                cur_steps = math.floor((abs(row[j_max]) * ref_cap) / max(lot, EPS))
+                cur_steps = math.floor((cur_mag * ref_cap) / max(lot, EPS))
                 next_steps = cur_steps - 1
                 if next_steps <= 0 or (next_steps * lot < float(minn_by_j[j_max]) * buf):
                     row[j_max] = 0.0
                 else:
                     row[j_max] = math.copysign((next_steps * lot) / ref_cap, row[j_max])
                 continue
-        rem = sum(abs(v) for v in row) - max_gross
-        new_mag = max(0.0, abs(row[j_max]) - rem)
+        rem = worst_gross - max_gross
+        new_mag = max(0.0, cur_mag - rem)
+        if new_mag >= cur_mag:
+            new_mag = math.nextafter(cur_mag, 0.0)
         row[j_max] = math.copysign(new_mag, row[j_max]) if new_mag > 1e-12 else 0.0
     return row
 
@@ -945,11 +985,18 @@ def aggregate_5m_bars_for_hour(
     count = 0
     last_oms = prev_5m_open_ms
     last_c = prev_5m_close
-    for b in bars_5m:
+    in_hour = [
+        b
+        for b in bars_5m
+        if int(b.open_ms) >= hour_open_ms and int(b.end_ms) <= hour_end_ms
+    ]
+    in_hour.sort(key=lambda b: int(b.open_ms))
+    seen_oms: set[int] = set()
+    for b in in_hour:
         oms = int(b.open_ms)
-        ems = int(b.end_ms)
-        if oms < hour_open_ms or ems > hour_end_ms:
-            continue
+        if oms in seen_oms:
+            raise StrategyContractError("DUPLICATE_5M_BAR_OPEN_MS", str(oms))
+        seen_oms.add(oms)
         o5 = float(b.open)
         h5 = float(b.high)
         l5 = float(b.low)
@@ -1461,12 +1508,18 @@ class SP2PortfolioEngine:
             "INVALID_SP2_STATE_SCHEMA",
         )
         st = self.fresh_state_dict()
-        st["bar_count"] = int(payload["bar_count"])
-        st["last_end_ms"] = payload["last_end_ms"]
+        st["bar_count"] = require_exact_int(payload["bar_count"], "bar_count", minimum=0)
+        raw_last_end = payload["last_end_ms"]
+        st["last_end_ms"] = (
+            None
+            if raw_last_end is None
+            else require_exact_int(raw_last_end, "last_end_ms", minimum=1)
+        )
 
         raw_sym = payload["sym"]
         for s in self.symbols:
             rs = raw_sym[s]
+            raw_l5m = rs.get("last_5m_open_ms")
             st["sym"][s] = {
                 "log_c": _dec_buf(rs["log_c"]),
                 "r1": _dec_buf(rs["r1"]),
@@ -1490,7 +1543,11 @@ class SP2PortfolioEngine:
                 "rv_term_12": _dec_buf(rs["rv_term_12"]),
                 "gk_term_12": _dec_buf(rs["gk_term_12"]),
                 "tr24": _dec_buf(rs["tr24"]),
-                "last_5m_open_ms": rs.get("last_5m_open_ms"),
+                "last_5m_open_ms": (
+                    None
+                    if raw_l5m is None
+                    else require_exact_int(raw_l5m, f"sym[{s}].last_5m_open_ms", minimum=0)
+                ),
                 "last_5m_close": _dec_float(rs.get("last_5m_close")),
             }
 
@@ -1499,45 +1556,76 @@ class SP2PortfolioEngine:
             is_b1 = uid in ("PK_B1_SYSA1_N301", "PK_B1_S2503_VETO")
             for s in st["unit_pos"][uid]:
                 rp = raw_upos[uid][s]
+                pdir = require_exact_int(rp["pos_dir"], f"unit_pos[{uid}][{s}].pos_dir")
+                require_contract(pdir in (-1, 0, 1), "INVALID_POS_DIR", f"{uid}:{s}")
+                pw = _dec_float(rp["pos_w"])
+                bpx = _dec_float(rp["best_px"])
+                require_contract(math.isfinite(pw) and math.isfinite(bpx), "NON_FINITE_POS_STATE")
                 if is_b1:
                     st["unit_pos"][uid][s] = {
-                        "pos_dir": int(rp["pos_dir"]),
-                        "pos_w": _dec_float(rp["pos_w"]),
-                        "rem": int(rp["rem"]),
-                        "best_px": _dec_float(rp["best_px"]),
+                        "pos_dir": pdir,
+                        "pos_w": pw,
+                        "rem": require_exact_int(rp["rem"], f"unit_pos[{uid}][{s}].rem", minimum=0),
+                        "best_px": bpx,
                     }
                 else:
+                    epx = _dec_float(rp["entry_px"])
+                    require_contract(math.isfinite(epx), "NON_FINITE_POS_STATE")
+                    require_contract(type(rp["mfe_armed"]) is bool, "INVALID_MFE_ARMED_BOOL")
+                    require_contract(type(rp["pending_exit"]) is bool, "INVALID_PENDING_EXIT_BOOL")
                     st["unit_pos"][uid][s] = {
-                        "pos_dir": int(rp["pos_dir"]),
-                        "pos_w": _dec_float(rp["pos_w"]),
-                        "entry_px": _dec_float(rp["entry_px"]),
-                        "best_px": _dec_float(rp["best_px"]),
-                        "mfe_armed": bool(rp["mfe_armed"]),
-                        "entry_ms": int(rp["entry_ms"]),
-                        "bars_held": int(rp["bars_held"]),
-                        "elapsed_ms": int(rp["elapsed_ms"]),
-                        "pending_exit": bool(rp["pending_exit"]),
+                        "pos_dir": pdir,
+                        "pos_w": pw,
+                        "entry_px": epx,
+                        "best_px": bpx,
+                        "mfe_armed": rp["mfe_armed"],
+                        "entry_ms": require_exact_int(rp["entry_ms"], "entry_ms", minimum=0),
+                        "bars_held": require_exact_int(rp["bars_held"], "bars_held", minimum=0),
+                        "elapsed_ms": require_exact_int(rp["elapsed_ms"], "elapsed_ms", minimum=0),
+                        "pending_exit": rp["pending_exit"],
                     }
 
         for uid in self.units:
-            st["prev_sleeve_w"][uid] = _dec_buf(payload["prev_sleeve_w"][uid])
+            psw = _dec_buf(payload["prev_sleeve_w"][uid])
+            require_contract(
+                len(psw) == len(self.symbols) and all(math.isfinite(v) for v in psw),
+                "INVALID_PREV_SLEEVE_W",
+            )
+            st["prev_sleeve_w"][uid] = psw
             st["hp_buf"][uid] = _dec_buf(payload["hp_buf"][uid])
 
         if self.architecture == "regime_derisk":
             for s in self.anchor_symbols:
                 st["derisk_ratio_buf"][s] = _dec_buf(payload["derisk_ratio_buf"][s])
                 st["derisk_prev_ratio_24"][s] = _dec_float(payload["derisk_prev_ratio_24"][s])
-        st["derisked"] = bool(payload["derisked"])
-        st["held_db"] = _dec_buf(payload["held_db"])
-        st["held_exec"] = _dec_buf(payload["held_exec"])
+        require_contract(type(payload["derisked"]) is bool, "INVALID_DERISKED_BOOL")
+        st["derisked"] = payload["derisked"]
+        held_db = _dec_buf(payload["held_db"])
+        held_exec = _dec_buf(payload["held_exec"])
+        require_contract(
+            len(held_db) == len(self.symbols) and all(math.isfinite(v) for v in held_db),
+            "INVALID_HELD_DB_STATE",
+        )
+        require_contract(
+            len(held_exec) == len(self.symbols) and all(math.isfinite(v) for v in held_exec),
+            "INVALID_HELD_EXEC_STATE",
+        )
+        st["held_db"] = held_db
+        st["held_exec"] = held_exec
         st["last_target_weights"] = {s: str(payload["last_target_weights"][s]) for s in self.symbols}
         st["last_close"] = {s: payload["last_close"][s] for s in self.symbols}
         st["last_atr_24h"] = {s: payload["last_atr_24h"][s] for s in self.symbols}
         raw_s2 = payload.get("s2_history") or {}
-        st["s2_history"] = {
-            k: [(int(pair[0]), _dec_float(pair[1])) for pair in raw_s2.get(k, ())]
-            for k in REQUIRED_S2_SERIES_WAVE0
-        }
+        s2_hist: dict[str, list[tuple[int, float]]] = {}
+        for k in REQUIRED_S2_SERIES_WAVE0:
+            entries: list[tuple[int, float]] = []
+            for pair in raw_s2.get(k, ()):
+                ms_i = require_exact_int(pair[0], f"s2_history[{k}].ms", minimum=0)
+                val_f = _dec_float(pair[1])
+                require_contract(math.isfinite(val_f), "NON_FINITE_S2_HISTORY", k)
+                entries.append((ms_i, val_f))
+            s2_hist[k] = entries
+        st["s2_history"] = s2_hist
         return st
 
     def _evaluate_s2(

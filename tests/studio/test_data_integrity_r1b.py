@@ -56,12 +56,15 @@ def _write_fixture_panel(root: Path, panel_key: str, manifest_sha: str) -> str:
     pq.write_table(pa.Table.from_pandas(pd.DataFrame(rows), preserve_index=False), p_path)
     p_sha = market.file_hash(p_path)
     envelope = {
+        "cache_key": panel_key,
         "manifest_sha256": manifest_sha,
         "payload": {
             "start_ms": int(market.DEV[0]),
             "end_ms": int(market.DEV[1]),
             "symbols": list(DEV_24_SYMBOLS),
             "cache_key": panel_key,
+            "manifest_sha256": manifest_sha,
+            "panel_parquet_sha256": p_sha,
         },
     }
     (root / f"shared_panel_meta_{panel_key}.json").write_text(json.dumps(envelope))

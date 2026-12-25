@@ -21,11 +21,14 @@ from ...step4.dev_loader import (
 from ...step4.lanes.common import HOUR_MS, FundingCoverageSpec, build_funding_ledger_v2
 from ...step4.universe import DEV_24_SYMBOLS, assert_dev_24_symbol
 from ...step4.workbench.panel_store import DEV, check_window, scoped
-from .digest import read_verified_bytes, sha256_bytes, sha256_json
+from .digest import read_verified_bytes, reject_json_constant, sha256_bytes, sha256_json
 
 PANEL_KEY = "72e27692238e82f290da878c4b288504d9cb1e61961b0bd99d78415dab575c15"
 PANEL_SHA = "b53db7b85aac2acc39cf26d3b7fd831204ddde7b94fc4e6e043111f41c0b517f"
+_PINNED_PANEL_SHA = PANEL_SHA
 PANEL_V1_MANIFEST = "44850fa232f5e9125224c3b4425584424f51bc1ad1315d562a4015cf8476ea7c"
+PANEL_V1_META_SHA = "6c25169733bed1916e7810dd5194c9f2c8891a36fba25a76cbef4a9bac315341"
+PANEL_V1_BREADTH_SHA = "5d1c1da836f085eab2d531af88b9b05440a8c6d464f66559bdce197dce41884b"
 PANEL_V2_KEY = "46943fb195866ad0fcf7d93766337ca07e68e9087078a02b20381f83fcef064f"
 PANEL_V2_SHA = "e6f3fe1644627aca74ce2c693eee8ced54b4c11c90c2ece37cfbfc37bb43425b"
 _PINNED_PANEL_V2_SHA = PANEL_V2_SHA
@@ -143,30 +146,38 @@ def _panel_columns(rotation=False, *, extended=False, swarm=False):
 
 
 def _validate_panel_envelope(envelope, panel_key, expected_manifest, panel_sha, *, require_payload_binding=False):
+    if not isinstance(envelope, dict):
+        raise ValueError("reference panel metadata envelope missing or invalid")  # noqa: TRY004
     panel_manifest = envelope.get("manifest_sha256")
     if not isinstance(panel_manifest, str) or panel_manifest != expected_manifest:
         raise ValueError(
             "reference panel manifest binding missing or invalid: "
             f"panel={panel_manifest!r} expected={expected_manifest[:16]}"
         )
+    if envelope.get("cache_key") != panel_key:
+        raise ValueError("reference panel manifest, cache key, or panel hash mismatch")
     meta = envelope.get("payload")
     if not isinstance(meta, dict):
         raise ValueError("reference panel metadata payload missing or invalid")  # noqa: TRY004
-    if require_payload_binding:
-        if (
-            envelope.get("cache_key") != panel_key
-            or meta.get("manifest_sha256") != expected_manifest
-            or meta.get("cache_key") != panel_key
-            or meta.get("panel_parquet_sha256") != panel_sha
-        ):
-            raise ValueError("reference panel manifest, cache key, or panel hash mismatch")
-    elif "panel_parquet_sha256" in meta and meta["panel_parquet_sha256"] != panel_sha:
-        raise ValueError("reference panel metadata panel_parquet_sha256 mismatch")
     if (
         meta.get("cache_key") != panel_key
-        or int(meta["start_ms"]) > DEV[0]
-        or int(meta["end_ms"]) < DEV[1]
-        or sorted(meta["symbols"]) != sorted(DEV_24_SYMBOLS)
+        or meta.get("panel_parquet_sha256") != panel_sha
+    ):
+        raise ValueError("reference panel manifest, cache key, or panel hash mismatch")
+    if (require_payload_binding or panel_key == PANEL_V2_KEY or "manifest_sha256" in meta) and (
+        meta.get("manifest_sha256") != expected_manifest
+    ):
+        raise ValueError("reference panel manifest, cache key, or panel hash mismatch")
+    start_ms = meta.get("start_ms")
+    end_ms = meta.get("end_ms")
+    syms = meta.get("symbols")
+    if (
+        type(start_ms) is not int
+        or type(end_ms) is not int
+        or not isinstance(syms, list)
+        or start_ms > DEV[0]
+        or end_ms < DEV[1]
+        or sorted(syms) != sorted(DEV_24_SYMBOLS)
     ):
         raise ValueError("cache binding mismatch")
     return meta
@@ -193,28 +204,59 @@ def reference_panel_and_breadth(
         raise ValueError(
             f"signal/execution manifest mismatch: expected={expected_manifest[:16]} active={active_manifest[:16]}"
         )
-    meta_sha = expected_meta_sha if expected_meta_sha is not None else (
-        PANEL_V2_META_SHA if panel_key == PANEL_V2_KEY else None
-    )
+    if panel_key == PANEL_V2_KEY:
+        if expected_meta_sha is not None and expected_meta_sha != PANEL_V2_META_SHA:
+            raise ValueError(
+                f"expected_meta_sha override mismatch against pinned PANEL_V2_META_SHA: "
+                f"got={expected_meta_sha!r} pinned={PANEL_V2_META_SHA[:16]}"
+            )
+        if expected_breadth_sha is not None and expected_breadth_sha != PANEL_V2_BREADTH_SHA:
+            raise ValueError(
+                f"expected_breadth_sha override mismatch against pinned PANEL_V2_BREADTH_SHA: "
+                f"got={expected_breadth_sha!r} pinned={PANEL_V2_BREADTH_SHA[:16]}"
+            )
+        meta_sha = PANEL_V2_META_SHA
+        pinned_breadth_sha = PANEL_V2_BREADTH_SHA
+    elif panel_key == PANEL_KEY and panel_sha == _PINNED_PANEL_SHA:
+        if expected_meta_sha is not None and expected_meta_sha != PANEL_V1_META_SHA:
+            raise ValueError(
+                f"expected_meta_sha override mismatch against pinned PANEL_V1_META_SHA: "
+                f"got={expected_meta_sha!r} pinned={PANEL_V1_META_SHA[:16]}"
+            )
+        if expected_breadth_sha is not None and expected_breadth_sha != PANEL_V1_BREADTH_SHA:
+            raise ValueError(
+                f"expected_breadth_sha override mismatch against pinned PANEL_V1_BREADTH_SHA: "
+                f"got={expected_breadth_sha!r} pinned={PANEL_V1_BREADTH_SHA[:16]}"
+            )
+        meta_sha = PANEL_V1_META_SHA
+        pinned_breadth_sha = PANEL_V1_BREADTH_SHA
+    else:
+        meta_sha = expected_meta_sha
+        pinned_breadth_sha = expected_breadth_sha
     if meta_sha is None:
         raise ValueError(f"missing pinned metadata sha256 for panel key {panel_key}")
     meta_bytes = read_verified_bytes(root, "shared_panel_meta_*.json", index.name, meta_sha)
-    envelope = json.loads(meta_bytes)
+    envelope = json.loads(meta_bytes, parse_constant=reject_json_constant)
     meta = _validate_panel_envelope(
-        envelope, panel_key, expected_manifest, panel_sha, require_payload_binding=True
+        envelope,
+        panel_key,
+        expected_manifest,
+        panel_sha,
+        require_payload_binding=(panel_key == PANEL_V2_KEY),
     )
     panel_name = meta.get("panel_parquet")
     breadth_name = meta.get("breadth_parquet")
     breadth_sha = meta.get("breadth_parquet_sha256")
-    pinned_breadth_sha = expected_breadth_sha if expected_breadth_sha is not None else (
-        PANEL_V2_BREADTH_SHA if panel_key == PANEL_V2_KEY else None
-    )
     if pinned_breadth_sha is not None and breadth_sha != pinned_breadth_sha:
         raise ValueError(
             f"breadth hash binding mismatch: meta={breadth_sha!r} pinned={pinned_breadth_sha[:16]}"
         )
-    if not panel_name or not breadth_name or not breadth_sha:
-        raise ValueError("missing panel or breadth filename/hash in reference metadata")
+    if (
+        panel_name != f"shared_panel_1h_{panel_key}.parquet"
+        or breadth_name != f"shared_breadth_1h_{panel_key}.parquet"
+        or not breadth_sha
+    ):
+        raise ValueError("missing or invalid panel/breadth filename or hash in reference metadata")
     # Authenticate both parquet byte streams completely before decoding either one.
     panel_bytes = read_verified_bytes(root, "shared_panel_1h_*.parquet", panel_name, panel_sha)
     breadth_bytes = read_verified_bytes(root, "shared_breadth_1h_*.parquet", breadth_name, breadth_sha)
@@ -262,9 +304,11 @@ def reference_panel(root, symbols, window, rotation=False, *, extended=False, sw
         )
     if panel_key == PANEL_V2_KEY and panel_sha == _PINNED_PANEL_V2_SHA:
         meta_bytes = read_verified_bytes(root, "shared_panel_meta_*.json", index.name, PANEL_V2_META_SHA)
+    elif panel_key == PANEL_KEY and panel_sha == _PINNED_PANEL_SHA:
+        meta_bytes = read_verified_bytes(root, "shared_panel_meta_*.json", index.name, PANEL_V1_META_SHA)
     else:
         meta_bytes = index.read_bytes()
-    envelope = json.loads(meta_bytes)
+    envelope = json.loads(meta_bytes, parse_constant=reject_json_constant)
     meta = _validate_panel_envelope(envelope, panel_key, expected_manifest, panel_sha)
     a, b = check_window((meta["start_ms"], meta["end_ms"]))
     if not (a <= window[0] < window[1] <= b):
@@ -331,15 +375,19 @@ def _cached(root, sym, window, feed, load):
                 return frame
     if index.is_symlink() or index.resolve() != index:
         raise ValueError("cache metadata link")
-    meta = json.loads(index.read_text())
-    if any(meta[k] != v for k, v in binding.items()):
-        raise ValueError("cache metadata drift")
+    meta = json.loads(index.read_text(encoding="utf-8"), parse_constant=reject_json_constant)
+    if not isinstance(meta, dict):
+        raise ValueError("cache metadata drift")  # noqa: TRY004
+    for k, v in binding.items():
+        if k not in meta or sha256_json(meta[k]) != sha256_json(v):
+            raise ValueError("cache metadata drift")
     path = root / (key + ".feather")
     a, b = check_window((meta["start_ms"], meta["end_ms"]))
     if not (
         a <= window[0] < window[1] <= b
         and sorted(meta["symbols"]) == sorted([sym])
-        and meta["cache_key"] == key
+        and meta.get("cache_key") == key
+        and isinstance(meta.get("sha256"), str)
     ):
         raise ValueError("cache binding mismatch")
     if path.is_symlink() or path.resolve() != path or not path.is_file():
