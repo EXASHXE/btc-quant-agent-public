@@ -1193,3 +1193,266 @@ def test_dotted_module_loading_and_flip_to_unfillable_closes_opposite(tmp_path: 
     with pytest.raises(ManifestLoadError, match="ARTIFACT_SHA256_MISMATCH"):
         loader.load(manifest)
 
+
+# ---------------------------------------------------------------------------
+# 11. Phase A Adversarial Regressions & Seam Fix 2 Backend Key Alignment
+# ---------------------------------------------------------------------------
+
+
+class _PartialExitFaultVenue(SimulatedTakerVenue):
+    """Venue that optionally fills only 50% of REDUCE_ONLY_EXIT or fails stop cancel."""
+
+    def __init__(self, *, initial_cash: Decimal, impact_bps: Decimal = ZERO) -> None:
+        super().__init__(initial_cash=initial_cash, impact_bps=impact_bps)
+        self.partial_exit_fraction: Decimal | None = None
+        self.fail_stop_cancel: bool = False
+
+    def submit_order(
+        self,
+        request: SinkOrderRequest,
+        *,
+        ref_px: Decimal,
+        filter_spec: EffectiveFilterSpec,
+        now_ms: int,
+    ) -> VenueOrderResult:
+        if request.intent_kind == IntentKind.EXIT and self.partial_exit_fraction is not None:
+            fill_qty = request.qty * self.partial_exit_fraction
+            self._fill_seq += 1
+            from quant_core.execution_kernel import LiquidityRole, ObservedFillRecord
+
+            fee_usdt = fill_qty * ref_px * filter_spec.taker_fee_bps / Decimal("10000")
+            fill_ns = request.submit_ns + 200
+            rec = ObservedFillRecord(
+                fill_id=f"pfill:{request.client_order_id}:{now_ms}:{self._fill_seq}",
+                client_order_id=request.client_order_id,
+                symbol=request.symbol,
+                side=request.side,
+                fill_ns=fill_ns,
+                fill_px=ref_px,
+                fill_qty=fill_qty,
+                aggressor_side=request.side,
+                liquidity_role=LiquidityRole.TAKER,
+                fee_amount=fee_usdt,
+                fee_asset="USDT",
+                fee_usdt=fee_usdt,
+                arrival_mid=ref_px,
+                reference_px=ref_px,
+                exchange_event_ns=fill_ns,
+                receive_ns=fill_ns,
+            )
+            signed_delta = Decimal(request.side) * fill_qty
+            self.positions[request.symbol] = self.positions.get(request.symbol, ZERO) + signed_delta
+            self.cash -= signed_delta * ref_px + fee_usdt
+            self.total_fees_usdt += fee_usdt
+            self.fills.append(rec)
+            return VenueOrderResult(
+                accepted=True,
+                order_state=OrderState.ACKNOWLEDGED,
+                fills=(rec,),
+                exchange_event_ns=request.submit_ns + 100,
+            )
+        return super().submit_order(request, ref_px=ref_px, filter_spec=filter_spec, now_ms=now_ms)
+
+    def cancel_order(
+        self,
+        client_order_id: str,
+        *,
+        symbol: str,
+        is_algo: bool,
+        now_ms: int,
+    ) -> bool:
+        if is_algo and self.fail_stop_cancel:
+            return False
+        return super().cancel_order(client_order_id, symbol=symbol, is_algo=is_algo, now_ms=now_ms)
+
+
+def test_phase_a_regressions_partial_flip_gross_drift_shadow_rollback_and_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. P1: Direction flip when Phase-1 REDUCE_ONLY_EXIT only partially fills AND mark gaps past old stop!
+    m_flip, _, _ = _write_mock_strategy(
+        tmp_path / "flip_partial",
+        strategy_id="FLIP_PARTIAL_REG",
+        plugin_filename="flip_partial.py",
+        schedule=[
+            {"ETHUSDT": "0.60"},   # Open LONG 1.50 ETH at $2000 (equity=$5000, stop=$1700)
+            {"ETHUSDT": "-0.60"},  # Flip to SHORT while mark gaps to $1600 (< $1700) & EXIT only fills 50%!
+        ],
+        symbols=("ETHUSDT",),
+        execution_profile=ExecutionProfileSpecV2(deadband_abs=Decimal("0"), deadband_rel=Decimal("0")),
+        catastrophe_stop=CatastropheStopSpecV2(floor_pct=Decimal("0.15"), atr_24h_mult=Decimal("0")),
+    )
+    venue = _PartialExitFaultVenue(initial_cash=Decimal("5000"), impact_bps=ZERO)
+    reb = PortfolioRebalancer(
+        ManifestLoader().load(m_flip),
+        venue=venue,
+        initial_cash=Decimal("5000"),
+        filter_resolver=_btc100_filter_resolver,
+        start_ms=BASE_MS - HOUR_MS,
+        impact_bps=ZERO,
+    )
+    r1 = reb.run_cycle(_make_frame(BASE_MS, {"ETHUSDT": Decimal("2000")}))
+    assert r1.positions_after["ETHUSDT"] == Decimal("1.500")
+    assert r1.uncovered_protection_qty == ZERO
+
+    venue.partial_exit_fraction = Decimal("0.5")
+    r2 = reb.run_cycle(_make_frame(BASE_MS + HOUR_MS, {"ETHUSDT": Decimal("1600")}))
+    # Phase-2 opposite ENTRY MUST be suppressed (ONLY the REDUCE_ONLY_EXIT executed!).
+    assert [o.phase for o in r2.executed_orders] == ["REDUCE_ONLY_EXIT"]
+    assert r2.positions_after["ETHUSDT"] == Decimal("0.750")
+    assert any(s.reason == "OPPOSITE_POSITION_NOT_FLAT" for s in r2.suppressed)
+    assert r2.uncovered_protection_qty == ZERO
+
+    # Also verify stale opposite stop cancel failure blocks opposite ENTRY on full flip close.
+    m_cancel, _, _ = _write_mock_strategy(
+        tmp_path / "flip_cancel_fail",
+        strategy_id="FLIP_CANCEL_FAIL",
+        plugin_filename="flip_cancel.py",
+        schedule=[{"ETHUSDT": "0.50"}, {"ETHUSDT": "-0.50"}],
+        symbols=("ETHUSDT",),
+        execution_profile=ExecutionProfileSpecV2(deadband_abs=Decimal("0"), deadband_rel=Decimal("0")),
+    )
+    venue_cf = _PartialExitFaultVenue(initial_cash=Decimal("5000"), impact_bps=ZERO)
+    reb_cf = PortfolioRebalancer(
+        ManifestLoader().load(m_cancel),
+        venue=venue_cf,
+        initial_cash=Decimal("5000"),
+        filter_resolver=_btc100_filter_resolver,
+        start_ms=BASE_MS - HOUR_MS,
+        impact_bps=ZERO,
+    )
+    reb_cf.run_cycle(_make_frame(BASE_MS, {"ETHUSDT": Decimal("2000")}))
+    venue_cf.fail_stop_cancel = True
+    r_cf = reb_cf.run_cycle(_make_frame(BASE_MS + HOUR_MS, {"ETHUSDT": Decimal("1600")}))
+    assert [o.phase for o in r_cf.executed_orders] == ["REDUCE_ONLY_EXIT"]
+    assert r_cf.positions_after == {}
+    assert any(a.action == "CANCEL_PENDING" for a in r_cf.protective_stop_actions)
+    assert any(s.reason == "STALE_OPPOSITE_STOP_PENDING_CANCEL" for s in r_cf.suppressed)
+
+    # 2. P2: Portfolio-level >1.85x gross leverage drift bypasses deadband and trims back <= 1.85!
+    m_drift, _, _ = _write_mock_strategy(
+        tmp_path / "gross_drift",
+        strategy_id="GROSS_DRIFT_REG",
+        plugin_filename="gross_drift.py",
+        schedule=[
+            {"BTCUSDT": "0.92", "ETHUSDT": "0.92"},
+            {"BTCUSDT": "0.925", "ETHUSDT": "0.925"},
+        ],
+        symbols=("BTCUSDT", "ETHUSDT"),
+        execution_profile=ExecutionProfileSpecV2(
+            deadband_abs=Decimal("0.05"),
+            deadband_rel=Decimal("0.12"),
+            max_gross_leverage=Decimal("1.85"),
+            max_leg_leverage=Decimal("0.95"),
+        ),
+    )
+    reb_d = PortfolioRebalancer(
+        ManifestLoader().load(m_drift),
+        initial_cash=Decimal("10000"),
+        filter_resolver=_btc100_filter_resolver,
+        start_ms=BASE_MS - HOUR_MS,
+        impact_bps=ZERO,
+    )
+    d1 = reb_d.run_cycle(
+        _make_frame(BASE_MS, {"BTCUSDT": Decimal("50000"), "ETHUSDT": Decimal("2500")})
+    )
+    assert d1.gross_leverage_after <= Decimal("1.85")
+    # Drop marks by -2% -> drifted gross > 1.85! Deadband must NOT hold > 1.85!
+    d2 = reb_d.run_cycle(
+        _make_frame(BASE_MS + HOUR_MS, {"BTCUSDT": Decimal("49000"), "ETHUSDT": Decimal("2450")})
+    )
+    assert d2.deadband_held == ()
+    assert d2.gross_leverage_after <= Decimal("1.85")
+    assert d2.uncovered_protection_qty == ZERO
+
+    # 3. P1: PortfolioShadowLaneV2 mid-cycle rollback evicts mutated in-memory tier cache!
+    m_sh, _, _ = _write_mock_strategy(
+        tmp_path / "shadow_rollback",
+        strategy_id="SHADOW_ROLLBACK_REG",
+        plugin_filename="shadow_rb.py",
+        weights={"ETHUSDT": "0.40"},
+        symbols=("ETHUSDT",),
+    )
+    lane = PortfolioShadowLaneV2(
+        tmp_path / "rollback_scorecard.sqlite",
+        capital_tiers_usdt=(Decimal("500"), Decimal("5000")),
+        filter_resolver=_btc100_filter_resolver,
+    )
+    lane.register(ManifestLoader().load(m_sh))
+    orig_reb_dec = PortfolioRebalancer.rebalance_decision
+    call_count = [0]
+
+    def _fail_second_tier(self_reb, *args, **kwargs):
+        call_count[0] += 1
+        if call_count[0] == 2:
+            raise RuntimeError("injected tier 5000 failure")
+        return orig_reb_dec(self_reb, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(PortfolioRebalancer, "rebalance_decision", _fail_second_tier)
+        with pytest.raises(RuntimeError, match="injected tier 5000 failure"):
+            lane.run_cycle(_make_frame(BASE_MS, {"ETHUSDT": Decimal("2500")}))
+    assert lane.list_portfolio_cycles() == ()
+    assert lane._tier_rebalancers == {}
+    assert lane._cum_slippage == {}
+
+    # Next cycle succeeds cleanly with zero stale in-memory cash/position/slippage leakage!
+    recs = lane.run_cycle(_make_frame(BASE_MS, {"ETHUSDT": Decimal("2500")}))
+    assert len(recs) == 1
+    assert Decimal(recs[0].tier_snapshots["500"].equity_before_usdt) == Decimal("500")
+    assert Decimal(recs[0].tier_snapshots["5000"].equity_before_usdt) == Decimal("5000")
+
+    # 4. P3: ManifestLoader.load_registry requires schema_version (fail closed when omitted).
+    with pytest.raises(StrategyContractError, match="INVALID_MANIFEST_CONFIG_SCHEMA"):
+        ManifestLoader().load_registry({"primary_manifest": str(m_sh)})
+
+    # 5. Seam Fix 2: /v1/ops exposes portfolio_manifest & registered_manifests, /v1/attribution exposes live_vs_shadow!
+    sr = tmp_path / "seam2_api_state"
+    mf = sr / ACTIVE_MANIFESTS_RELPATH
+    mf.parent.mkdir(parents=True, exist_ok=True)
+    mf.write_text(
+        json.dumps(
+            {
+                "schema_version": ACTIVE_MANIFESTS_SCHEMA,
+                "primary_manifest": str(m_sh),
+                "shadow_manifests": [str(m_sh)],
+                "shadow_tiers_usdt": ["500", "5000"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Config(sr, trade_mode="SIMULATION")
+    worker = ExecutionWorker(
+        cfg, now=lambda: BASE_MS, initial_cash=Decimal("500"), filter_resolver=_btc100_filter_resolver
+    )
+    rt = PilotRuntime(cfg, worker, filter_resolver=_btc100_filter_resolver)
+    rt.run_cycle(_make_frame(BASE_MS, {"ETHUSDT": Decimal("2500")}), marks={"ETHUSDT": Decimal("2500")})
+    app = create_app(cfg, now=lambda: BASE_MS, execution_worker=worker)
+    client = TestClient(app)
+
+    ops_body = client.get("/v1/ops").json()
+    _assert_no_floats(ops_body)
+    assert str(sr) not in json.dumps(ops_body)
+    assert ops_body["freshness_status"] == "AVAILABLE"
+    pm = ops_body["portfolio_manifest"]
+    assert pm is not None
+    assert pm["strategy_id"] == "SHADOW_ROLLBACK_REG"
+    assert pm["target_weights"]["ETHUSDT"] == "0.4"
+    assert pm["sleeve_weights"]["ETHUSDT"] == "0.4"
+    assert pm["max_gross_leverage"] == "1.85"
+    assert pm["catastrophe_stop_status"] == "EXCHANGE_PROTECTED"
+    assert len(ops_body["registered_manifests"]) >= 2
+
+    exec_body = client.get("/v1/execution").json()
+    _assert_no_floats(exec_body)
+    assert exec_body["portfolio_manifest"]["strategy_id"] == "SHADOW_ROLLBACK_REG"
+
+    attr_body = client.get("/v1/attribution").json()
+    _assert_no_floats(attr_body)
+    lvs = attr_body["live_vs_shadow"]
+    assert lvs is not None
+    assert lvs["status"] == "AVAILABLE"
+    assert lvs["signal_parity"] == "100"
+    assert lvs == attr_body["components"]["live_vs_shadow"]
+    assert attr_body["daily_portfolio_attribution"] == attr_body["components"]["portfolio_four_way_attribution"]
+

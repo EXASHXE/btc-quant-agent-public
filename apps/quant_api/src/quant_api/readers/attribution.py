@@ -333,6 +333,15 @@ def _decompose_four_way_day(
         reconstructed = sig_diff_bps + lot_gap_bps + slip_and_fee_bps + funding_and_restart_bps
         residual = total_diff_bps - reconstructed
 
+        # Live-account USDT equivalents of each 4-way bps component (exact conservation):
+        # delta_usdt = (delta_bps / 10000) * live_start_equity
+        total_diff_usdt = (total_diff_bps / _BPS) * l_start
+        sig_diff_usdt = (sig_diff_bps / _BPS) * l_start
+        lot_gap_usdt = (lot_gap_bps / _BPS) * l_start
+        slip_and_fee_usdt = (slip_and_fee_bps / _BPS) * l_start
+        funding_and_restart_usdt = (funding_and_restart_bps / _BPS) * l_start
+        parity_pct = parity_ratio * Decimal("100")
+
     live_sup = {k: int(v) for k, v in sorted(live["suppressed_by_symbol"].items()) if int(v) > 0}
     ref_sup = {k: int(v) for k, v in sorted(ref["suppressed_by_symbol"].items()) if int(v) > 0}
     sup_notional = {
@@ -343,19 +352,27 @@ def _decompose_four_way_day(
     return {
         "live_tier_usdt": live["tier_usdt"],
         "reference_tier_usdt": ref["tier_usdt"],
+        "live_start_equity_usdt": amount(l_start),
+        "live_equity_usdt": amount(l_end),
+        "shadow_start_equity_usdt": amount(r_start),
+        "shadow_equity_usdt": amount(r_end),
         "live_return_bps": amount(live_ret_bps),
         "shadow_return_bps": amount(ref_ret_bps),
         "total_return_diff_bps": amount(total_diff_bps),
+        "total_return_diff_usdt": amount(total_diff_usdt),
         "signal_parity": {
             "matched_cycles": matched,
             "mismatched_cycles": mismatched,
             "live_only_cycles": live_only,
             "shadow_only_cycles": shadow_only,
             "parity_ratio": amount(parity_ratio),
+            "parity_pct": amount(parity_pct),
             "return_diff_bps": amount(sig_diff_bps),
+            "return_diff_usdt": amount(sig_diff_usdt),
         },
         "min_notional_lot_gap": {
             "return_diff_bps": amount(lot_gap_bps),
+            "return_diff_usdt": amount(lot_gap_usdt),
             "live_unfillable_suppressed_total": sum(live_sup.values()),
             "shadow_unfillable_suppressed_total": sum(ref_sup.values()),
             "unfillable_suppressed_by_symbol": live_sup,
@@ -364,6 +381,7 @@ def _decompose_four_way_day(
         },
         "slippage_and_fee_diff": {
             "return_diff_bps": amount(slip_and_fee_bps),
+            "return_diff_usdt": amount(slip_and_fee_usdt),
             "fee_diff_bps": amount(fee_diff_bps),
             "slippage_diff_bps": amount(slip_diff_bps),
             "live_fee_drag_bps": amount(live_fee_drag_bps),
@@ -373,6 +391,7 @@ def _decompose_four_way_day(
         },
         "funding_and_restart_diff": {
             "return_diff_bps": amount(funding_and_restart_bps),
+            "return_diff_usdt": amount(funding_and_restart_usdt),
             "funding_diff_bps": amount(fund_diff_bps),
             "restart_diff_bps": amount(restart_diff_bps),
             "live_funding_bps": amount(live_fund_bps),
@@ -509,6 +528,63 @@ def _compute_daily_four_way_attribution(
         "shadow_tiers_summary": tier_summary,
         "days": day_rows,
         "totals": totals,
+    }
+
+
+def _build_live_vs_shadow_compat(four_way: dict[str, Any]) -> dict[str, Any] | None:
+    """Build flat terminal-compatible live_vs_shadow summary from canonical 4-way attribution."""
+    if four_way.get("status") != "AVAILABLE":
+        return None
+    days = four_way.get("days") or []
+    if days:
+        latest = days[0]
+        return {
+            "status": "AVAILABLE",
+            "as_of_date": latest["utc_date"],
+            "strategy_id": latest["strategy_id"],
+            "live_source": four_way.get("live_source"),
+            "live_tier_usdt": latest["live_tier_usdt"],
+            "reference_tier_usdt": latest["reference_tier_usdt"],
+            "live_equity_usdt": latest["live_equity_usdt"],
+            "shadow_equity_usdt": latest["shadow_equity_usdt"],
+            "signal_parity": latest["signal_parity"]["parity_pct"],
+            "min_notional_lot_gap": latest["min_notional_lot_gap"]["return_diff_usdt"],
+            "slippage_and_fee_diff": latest["slippage_and_fee_diff"]["return_diff_usdt"],
+            "funding_and_restart_diff": latest["funding_and_restart_diff"]["return_diff_usdt"],
+            "signal_parity_return_diff_bps": latest["signal_parity"]["return_diff_bps"],
+            "min_notional_lot_gap_bps": latest["min_notional_lot_gap"]["return_diff_bps"],
+            "slippage_and_fee_diff_bps": latest["slippage_and_fee_diff"]["return_diff_bps"],
+            "funding_and_restart_diff_bps": latest["funding_and_restart_diff"]["return_diff_bps"],
+            "total_return_diff_bps": latest["total_return_diff_bps"],
+            "unfillable_suppressed_total": latest["min_notional_lot_gap"][
+                "live_unfillable_suppressed_total"
+            ],
+            "unfillable_suppressed_by_symbol": latest["min_notional_lot_gap"][
+                "unfillable_suppressed_by_symbol"
+            ],
+            "conservation_passed": latest["conservation_passed"],
+        }
+    tiers = four_way.get("shadow_tiers_summary") or {}
+    if not tiers:
+        return None
+    live_tier = four_way.get("live_tier_usdt") or "500"
+    ref_tier = four_way.get("primary_reference_tier_usdt") or "5000"
+    live_info = tiers.get(live_tier) or {}
+    ref_info = tiers.get(ref_tier) or {}
+    return {
+        "status": "AVAILABLE",
+        "as_of_date": None,
+        "strategy_id": live_info.get("strategy_id") or ref_info.get("strategy_id"),
+        "live_source": four_way.get("live_source"),
+        "live_tier_usdt": live_tier,
+        "reference_tier_usdt": ref_tier,
+        "live_equity_usdt": live_info.get("latest_equity_usdt"),
+        "shadow_equity_usdt": ref_info.get("latest_equity_usdt"),
+        "signal_parity": None,
+        "min_notional_lot_gap": None,
+        "slippage_and_fee_diff": None,
+        "funding_and_restart_diff": None,
+        "conservation_passed": True,
     }
 
 
@@ -852,6 +928,7 @@ def attribution(
         strategy_id=strategy_id,
         reference_tier=reference_tier,
     )
+    live_vs_shadow = _build_live_vs_shadow_compat(four_way)
     mem = StructuredMemory(store)
     ai_runs = mem.list_ai_runs(episode_id=episode_id, symbol=symbol, limit=100)
     card_to_ep = _card_to_episode_map(config)
@@ -939,6 +1016,7 @@ def attribution(
             },
             "execution_lift": exec_lift,
             "portfolio_four_way_attribution": four_way,
+            "live_vs_shadow": live_vs_shadow,
             "manual_journal_tweaks": {
                 "status": mj_status,
                 "count": len(manual_events),
@@ -957,5 +1035,6 @@ def attribution(
             },
         },
         daily_portfolio_attribution=four_way,
+        live_vs_shadow=live_vs_shadow,
         linked_episodes=sorted(episodes.values(), key=lambda x: x["episode_id"]),
     )

@@ -1,9 +1,14 @@
 """Read-only probes and sanitized operational projections."""
 
+import json
 from decimal import Decimal
 
 from quant_core.pilot1 import STEP
-from quant_core.shadow_v2 import SHADOW_OBSERVATIONS_TABLE
+from quant_core.portfolio_rebalancer import REBALANCER_CHECKPOINT_KIND
+from quant_core.shadow_v2 import (
+    PORTFOLIO_SHADOW_CYCLES_TABLE,
+    SHADOW_OBSERVATIONS_TABLE,
+)
 from quant_core.strategy_b2_adapter import B2_STRATEGY_SPEC
 from quant_transport.sqlite_util import open_readonly_sqlite, sqlite_table_exists
 
@@ -166,6 +171,191 @@ def active_strategy_manifests(config, now_ms) -> list[dict]:
     return manifests
 
 
+def _sum_abs_weights(weights: dict | None) -> str:
+    if not isinstance(weights, dict):
+        return "0"
+    total = Decimal("0")
+    for raw in weights.values():
+        if raw is None:
+            continue
+        total += abs(Decimal(str(raw)))
+    return amount(total) or "0"
+
+
+def _derive_catastrophe_stop_status(
+    *,
+    worker_state: dict | None,
+    active_stops: dict | None,
+    has_catastrophe_spec: bool,
+) -> tuple[str, int]:
+    active_map = active_stops if isinstance(active_stops, dict) else {}
+    positions = (worker_state or {}).get("positions") or []
+    if not positions:
+        return ("ARMED" if has_catastrophe_spec else "UNKNOWN"), len(active_map)
+
+    covered_all = True
+    covered_any = False
+    for pos in positions:
+        sym = pos.get("symbol")
+        req_qty = Decimal(str(pos.get("required_protection_qty") or pos.get("position_qty") or "0"))
+        cov_qty = Decimal(str(pos.get("protection_covered_qty") or "0"))
+        if cov_qty <= 0 and sym in active_map:
+            cov_qty = Decimal(str((active_map.get(sym) or {}).get("qty") or "0"))
+        if cov_qty > 0:
+            covered_any = True
+        if req_qty > 0 and cov_qty < req_qty:
+            covered_all = False
+
+    if covered_all and covered_any:
+        return "EXCHANGE_PROTECTED", max(len(active_map), len(positions))
+    if covered_any:
+        return "PARTIAL_PROTECTED", len(active_map)
+    return "UNPROTECTED", len(active_map)
+
+
+def active_portfolio_manifest(config, now_ms) -> dict | None:
+    """Return sanitized active ABI-V4 portfolio_manifest summary for terminal/ops alignment."""
+    reader = ExecutionReader(config.execution_db)
+    saved = None
+    worker_state = None
+    try:
+        saved = reader.pilot_checkpoint()
+        worker_state = reader.read_worker_state()
+    except READ_ERRORS:
+        saved = None
+        worker_state = None
+
+    # Priority 1: Live/Simulation V4 PortfolioRebalancer checkpoint in trade_execution.sqlite.
+    if isinstance(saved, dict) and saved.get("kind") == REBALANCER_CHECKPOINT_KIND:
+        manifest_meta = saved.get("manifest") or {}
+        exec_prof = manifest_meta.get("execution_profile") or {}
+        cat_stop = manifest_meta.get("catastrophe_stop") or {}
+        symbols = list(manifest_meta.get("symbols") or ())
+        latest = saved.get("latest_decision") if isinstance(saved.get("latest_decision"), dict) else {}
+        raw_targets = latest.get("target_weights") if isinstance(latest.get("target_weights"), dict) else {}
+        target_weights = {
+            sym: amount(raw_targets.get(sym, "0")) or "0"
+            for sym in (sorted(raw_targets) if raw_targets else symbols)
+        }
+        raw_realized = latest.get("realized_weights") if isinstance(latest.get("realized_weights"), dict) else None
+        realized_weights = (
+            {sym: amount(raw_realized.get(sym, "0")) or "0" for sym in sorted(raw_realized)}
+            if raw_realized is not None
+            else None
+        )
+        target_gross = _sum_abs_weights(target_weights)
+        gross_leverage = (
+            _sum_abs_weights(realized_weights) if realized_weights is not None else target_gross
+        )
+        max_gross = amount(exec_prof.get("max_gross_leverage") or "1.85") or "1.85"
+        max_leg = amount(exec_prof.get("max_leg_leverage") or "0.95") or "0.95"
+        active_stops = saved.get("active_stops") if isinstance(saved.get("active_stops"), dict) else {}
+        stop_status, stop_count = _derive_catastrophe_stop_status(
+            worker_state=worker_state,
+            active_stops=active_stops,
+            has_catastrophe_spec=bool(cat_stop),
+        )
+        stop_prices = {
+            sym: amount(info.get("stop_px"))
+            for sym, info in sorted(active_stops.items())
+            if isinstance(info, dict) and info.get("stop_px") is not None
+        }
+        if not stop_prices and isinstance(latest.get("catastrophe_stops"), dict):
+            stop_prices = {
+                sym: amount(px)
+                for sym, px in sorted(latest["catastrophe_stops"].items())
+                if px is not None
+            }
+        as_of = latest.get("as_of_ms", latest.get("decision_ms"))
+        if type(as_of) is not int:
+            as_of = (worker_state or {}).get("updated_ms")
+        return {
+            "abi_version": manifest_meta.get("abi_version", "V4.0"),
+            "strategy_id": saved["strategy_id"],
+            "strategy_version": saved["strategy_version"],
+            "spec_sha256": saved["spec_sha256"],
+            "artifact_sha256": saved["artifact_sha256"],
+            "observation_mode": "SIMULATION",
+            "symbols": symbols,
+            "target_weights": target_weights,
+            "sleeve_weights": dict(target_weights),
+            "realized_weights": realized_weights,
+            "gross_leverage": gross_leverage,
+            "target_gross_leverage": target_gross,
+            "max_gross_leverage": max_gross,
+            "max_leg_leverage": max_leg,
+            "catastrophe_stop_status": stop_status,
+            "algo_sl_status": stop_status,
+            "active_stop_count": stop_count,
+            "catastrophe_stops": stop_prices,
+            "as_of_ms": as_of,
+        }
+
+    # Priority 2: Declarative V4 manifest configured in active_manifests.json (shadow/pre-first-cycle).
+    try:
+        reg = registered_manifests(config, now_ms)
+    except READ_ERRORS:
+        reg = []
+    v4_entries = [m for m in reg if m.get("abi_version") == "V4.0"]
+    if not v4_entries:
+        return None
+    chosen = next((m for m in v4_entries if m.get("observation_mode") == "SIMULATION"), v4_entries[0])
+    symbols = list(chosen.get("symbols") or ())
+    exec_prof = chosen.get("execution_profile") or {}
+    cat_stop = chosen.get("catastrophe_stop") or {}
+    target_weights = {sym: "0" for sym in symbols}
+    stop_prices: dict[str, str | None] = {}
+    as_of_ms = None
+    try:
+        with source(config, "prospective_scorecard") as db:
+            if sqlite_table_exists(db, PORTFOLIO_SHADOW_CYCLES_TABLE):
+                row = db.execute(
+                    f"""SELECT cycle_ms, target_weights_json, catastrophe_stops_json
+                        FROM {PORTFOLIO_SHADOW_CYCLES_TABLE}
+                        WHERE strategy_id=? AND spec_sha256=? AND cycle_ms<=?
+                        ORDER BY cycle_ms DESC LIMIT 1""",
+                    (chosen["strategy_id"], chosen["spec_sha256"], now_ms),
+                ).fetchone()
+                if row is not None:
+                    as_of_ms = int(row["cycle_ms"])
+                    parsed_w = json.loads(row["target_weights_json"])
+                    if isinstance(parsed_w, dict):
+                        target_weights = {
+                            sym: amount(parsed_w.get(sym, "0")) or "0"
+                            for sym in sorted(parsed_w)
+                        }
+                    parsed_s = json.loads(row["catastrophe_stops_json"])
+                    if isinstance(parsed_s, dict):
+                        stop_prices = {
+                            sym: amount(px) for sym, px in sorted(parsed_s.items()) if px is not None
+                        }
+    except READ_ERRORS:
+        pass
+    target_gross = _sum_abs_weights(target_weights)
+    stop_status = "ARMED" if cat_stop else "UNKNOWN"
+    return {
+        "abi_version": chosen.get("abi_version", "V4.0"),
+        "strategy_id": chosen["strategy_id"],
+        "strategy_version": chosen["strategy_version"],
+        "spec_sha256": chosen["spec_sha256"],
+        "artifact_sha256": chosen["artifact_sha256"],
+        "observation_mode": chosen.get("observation_mode", "SHADOW_OBSERVATION"),
+        "symbols": symbols,
+        "target_weights": target_weights,
+        "sleeve_weights": dict(target_weights),
+        "realized_weights": None,
+        "gross_leverage": target_gross,
+        "target_gross_leverage": target_gross,
+        "max_gross_leverage": amount(exec_prof.get("max_gross_leverage") or "1.85") or "1.85",
+        "max_leg_leverage": amount(exec_prof.get("max_leg_leverage") or "0.95") or "0.95",
+        "catastrophe_stop_status": stop_status,
+        "algo_sl_status": stop_status,
+        "active_stop_count": len(stop_prices),
+        "catastrophe_stops": stop_prices,
+        "as_of_ms": as_of_ms,
+    }
+
+
 def pilot_burnin_status(config, *, store=None) -> dict | None:
     """Read persisted PILOT-1 burn-in telemetry strictly read-only from terminal_app.sqlite."""
     row = None
@@ -274,17 +464,29 @@ def ops(config, now_ms, *, store=None):
         except READ_ERRORS:
             pass
 
+    portfolio_manifest = active_portfolio_manifest(config, now_ms)
+    reg_manifests = registered_manifests(config, now_ms)
+
     stamps = [h["as_of_ms"] for h in (radar, guardian) if h["as_of_ms"] is not None]
-    state = (
-        "UNAVAILABLE"
-        if not stamps
-        else "AVAILABLE"
-        if all(h["freshness_status"] == "AVAILABLE" for h in (radar, guardian))
-        else "STALE"
-    )
+    if stamps:
+        state = (
+            "AVAILABLE"
+            if all(h["freshness_status"] == "AVAILABLE" for h in (radar, guardian))
+            else "STALE"
+        )
+        ops_as_of = min(stamps)
+    elif exec_worker["as_of_ms"] is not None:
+        state = exec_worker["freshness_status"]
+        ops_as_of = exec_worker["as_of_ms"]
+    elif portfolio_manifest is not None:
+        state = "AVAILABLE"
+        ops_as_of = portfolio_manifest.get("as_of_ms") or now_ms
+    else:
+        state = "UNAVAILABLE"
+        ops_as_of = None
     return envelope(
         ["radar_ops", "guardian_ticks", "market_evidence", "trade_execution"],
-        min(stamps, default=None),
+        ops_as_of,
         status=state,
         radar=radar,
         guardian=guardian,
@@ -292,6 +494,8 @@ def ops(config, now_ms, *, store=None):
         transport=transport_rate(config, now_ms),
         databases=probes(config),
         strategy_manifests=active_strategy_manifests(config, now_ms),
+        registered_manifests=reg_manifests,
+        portfolio_manifest=portfolio_manifest,
         ai=ai_info,
         pilot_burnin=pilot_burnin_status(config, store=store),
     )
