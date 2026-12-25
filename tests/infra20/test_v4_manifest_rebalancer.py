@@ -752,9 +752,9 @@ def test_atomic_catastrophe_stop_non_loosening_and_exec05_rejection_safety(tmp_p
         plugin_filename="sl_exec05.py",
         schedule=[
             {"ETHUSDT": "0.50"},  # Bar 1: open LONG at $3000 -> stop = $2550 (-15%)
-            {"ETHUSDT": "0.50"},  # Bar 2: price rises to $3600 (deadband holds qty) -> tighter stop = $3060 (atomic replace!)
-            {"ETHUSDT": "0.50"},  # Bar 3: price drops to $3200 (deadband holds qty) -> raw stop $2720 < $3060 (NEVER LOOSEN!)
-            {"ETHUSDT": "0.80"},  # Bar 4: add LONG while venue rejects replacement stop -> preserve old SL + REDUCE_ONLY!
+            {"ETHUSDT": "0.50"},  # Bar 2: price rises to $3600 (deadband hold) -> F1 retains $2550 (no ratcheting!)
+            {"ETHUSDT": "0.70"},  # Bar 3: add LONG -> atomic place-before-cancel replacement preserving $2550!
+            {"ETHUSDT": "0.95"},  # Bar 4: add LONG while venue rejects stop -> preserve old SL + F4 emergency reduce!
         ],
         symbols=("ETHUSDT",),
         execution_profile=ExecutionProfileSpecV2(deadband_abs=Decimal("0.08"), deadband_rel=Decimal("0.15")),
@@ -778,18 +778,27 @@ def test_atomic_catastrophe_stop_non_loosening_and_exec05_rejection_safety(tmp_p
     sl1_cid = sl1.new_client_order_id
     assert sl1_cid is not None
 
-    # Bar 2: Price rises to $3,600 -> tighter stop = 3600 * 0.85 = $3,060.
-    # Atomic replace: NEW stop MUST be submitted & confirmed BEFORE OLD stop is canceled!
+    # Bar 2: Price rises to $3,600 (unchanged hold) -> F1 non-ratcheting retains $2,550 untouched!
     venue.call_log.clear()
     r2 = reb.run_cycle(_make_frame(BASE_MS + HOUR_MS, {"ETHUSDT": Decimal("3600")}))
     assert r2.uncovered_protection_qty == ZERO
     sl2 = r2.protective_stop_actions[0]
-    assert sl2.action == "REPLACED"
+    assert sl2.action == "RETAINED"
     assert sl2.old_client_order_id == sl1_cid
-    assert sl2.stop_px == Decimal("3060")
+    assert sl2.stop_px == Decimal("2550")
+    assert venue.call_log == []  # Zero churn, confirmed stop retained!
+
+    # Bar 3: Add LONG at $3,200 -> atomic place-before-cancel replacement preserving non-loosening $2,550!
+    venue.call_log.clear()
+    r3 = reb.run_cycle(_make_frame(BASE_MS + 2 * HOUR_MS, {"ETHUSDT": Decimal("3200")}))
+    assert r3.uncovered_protection_qty == ZERO
+    sl3 = r3.protective_stop_actions[0]
+    assert sl3.action == "REPLACED"
+    assert sl3.old_client_order_id == sl1_cid
+    assert sl3.stop_px == Decimal("2550")
     submit_idx = next(
         i for i, row in enumerate(venue.call_log)
-        if row[0] == "SUBMIT_PROTECTIVE_STOP" and row[1] == sl2.new_client_order_id
+        if row[0] == "SUBMIT_PROTECTIVE_STOP" and row[1] == sl3.new_client_order_id
     )
     cancel_idx = next(
         i for i, row in enumerate(venue.call_log)
@@ -797,24 +806,30 @@ def test_atomic_catastrophe_stop_non_loosening_and_exec05_rejection_safety(tmp_p
     )
     assert submit_idx < cancel_idx  # Place-before-cancel atomic replacement verified!
 
-    # Bar 3: Price pulls back to $3,200 (raw stop $2,720 < $3,060) -> NEVER LOOSEN!
+    # Bar 4: Venue persistently rejects replacement stop during add ->
+    # OLD stop preserved, F4 reports REPLACEMENT_REJECTED_OLD_INSUFFICIENT + EMERGENCY_REDUCE covers gap!
+    sl3_cid = sl3.new_client_order_id
+    assert sl3_cid is not None
     venue.call_log.clear()
-    r3 = reb.run_cycle(_make_frame(BASE_MS + 2 * HOUR_MS, {"ETHUSDT": Decimal("3200")}))
-    assert r3.uncovered_protection_qty == ZERO
-    assert r3.protective_stop_actions[0].action == "RETAINED"
-    assert r3.protective_stop_actions[0].stop_px == Decimal("3060")
-    assert venue.call_log == []  # Zero churn, existing tighter stop untouched!
+    orig_submit = venue.submit_order
 
-    # Bar 4: Venue rejects replacement stop during add -> OLD stop preserved, EXEC-05 enters REDUCE_ONLY!
-    sl2_cid = sl2.new_client_order_id
-    assert sl2_cid is not None
-    venue.call_log.clear()
-    venue.reject_next_protective_stop = True
+    def _always_reject_stop(request, **kw):
+        if request.intent_kind == IntentKind.PROTECTIVE_STOP:
+            venue.call_log.append(("REJECT_STOP", request.client_order_id, request.symbol, request.stop_price))
+            return VenueOrderResult(
+                accepted=False,
+                order_state=OrderState.REJECTED,
+                reject_reason="SIMULATED_STOP_REJECT",
+            )
+        return orig_submit(request, **kw)
+
+    venue.submit_order = _always_reject_stop  # type: ignore[method-assign]
     r4 = reb.run_cycle(_make_frame(BASE_MS + 3 * HOUR_MS, {"ETHUSDT": Decimal("3300")}))
-    assert r4.protective_stop_actions[0].action == "REJECTED_PRESERVED_OLD"
-    assert r4.protective_stop_actions[0].old_client_order_id == sl2_cid
-    assert sl2_cid in venue.open_orders  # Old active Algo-SL was NEVER canceled!
+    assert r4.protective_stop_actions[0].action == "REPLACEMENT_REJECTED_OLD_INSUFFICIENT"
+    assert r4.protective_stop_actions[0].old_client_order_id == sl3_cid
+    assert sl3_cid in venue.open_orders  # Old active Algo-SL was NEVER canceled!
     assert all(row[0] != "CANCEL_STOP" for row in venue.call_log)
+    assert r4.uncovered_protection_qty == ZERO
     assert reb.engine.account_state == AccountState.REDUCE_ONLY
     assert any(ev["kind"] == IntentKind.EMERGENCY_REDUCE.value for ev in reb.engine.emergency_intents)
 
@@ -1438,9 +1453,10 @@ def test_phase_a_regressions_partial_flip_gross_drift_shadow_rollback_and_schema
     assert pm is not None
     assert pm["strategy_id"] == "SHADOW_ROLLBACK_REG"
     assert pm["target_weights"]["ETHUSDT"] == "0.4"
-    assert pm["sleeve_weights"]["ETHUSDT"] == "0.4"
+    assert pm["symbol_weights"]["ETHUSDT"] == "0.4"
+    assert pm["sleeve_weights"] is None
     assert pm["max_gross_leverage"] == "1.85"
-    assert pm["catastrophe_stop_status"] == "EXCHANGE_PROTECTED"
+    assert pm["catastrophe_stop_status"] == "SIMULATED_PROTECTED"
     assert len(ops_body["registered_manifests"]) >= 2
 
     exec_body = client.get("/v1/execution").json()

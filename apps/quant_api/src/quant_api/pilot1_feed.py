@@ -1,9 +1,11 @@
 """Owner-launched USD-M public data feed for the isolated Pilot paper and shadow lanes."""
 
 import argparse
+import json
 import sqlite3
 import time
 from contextlib import closing
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -11,7 +13,11 @@ import httpx
 
 from quant_core.execution_kernel import ExecutionDisabledError
 from quant_core.pilot1 import PRIMARY, STEP, SYMBOLS, ExchangeInfoFilterResolver
-from quant_core.shadow_v2 import SHADOW_OBSERVATIONS_TABLE, ShadowIsolationError
+from quant_core.shadow_v2 import (
+    PORTFOLIO_SHADOW_CYCLES_TABLE,
+    SHADOW_OBSERVATIONS_TABLE,
+    ShadowIsolationError,
+)
 from quant_core.strategy_contracts import StrategyContractError, canonical_sha256
 from quant_core.strategy_v2 import BarV2, CrossAssetFrameV2, parse_strict_decimal
 from quant_transport.clock import TIMING_MODEL, Sample, SystemClock, VenueTime, check_elapsed
@@ -32,7 +38,7 @@ from quant_transport.sqlite_util import sqlite_table_exists
 
 from .config import Config
 from .execution_worker import ExecutionWorker, PersistenceQuarantineError
-from .pilot1 import PilotRuntime
+from .pilot1 import ACTIVE_MANIFESTS_RELPATH, PilotRuntime, resolve_manifest_registry
 from .push.escalation import StderrEscalationSink, evaluate_missed_receipts
 from .push.notifier import Notification, PushNotifier, Severity
 from .push.ntfy import add_ntfy_cli_args, ntfy_config_kwargs_from_args, resolve_cli_push_adapter
@@ -420,6 +426,13 @@ class BurnInRunner:
             raise ValueError("INVALID_ESCALATION_SLA")
         if type(max_escalations_per_item) is not int or not 1 <= max_escalations_per_item <= 10:
             raise ValueError("INVALID_ESCALATION_BOUND")
+        worker = getattr(runtime, "worker", None)
+        if (
+            getattr(runtime, "uses_v4_manifests", False)
+            and worker is not None
+            and getattr(worker, "pilot_enabled", False)
+        ):
+            raise ExecutionDisabledError("CONFLICTING_LEGACY_PILOT_AND_V4_MANIFEST")
         self.feed, self.runtime, self.notifier = feed, runtime, notifier
         self.max_catchup_slots = max_catchup_slots
         self.buffer_ms = poll_buffer_sec * 1000
@@ -435,13 +448,74 @@ class BurnInRunner:
         self.degraded_reason: str | None = None
         self._active_alert: tuple[str, str] | None = None
 
+    @property
+    def _is_v4_mode(self) -> bool:
+        return bool(getattr(self.runtime, "uses_v4_manifests", False))
+
+    def _active_v4_plugins(self) -> tuple:
+        reg = getattr(self.runtime, "manifest_registry", None)
+        if reg is not None:
+            return reg.all_plugins
+        worker = getattr(self.runtime, "worker", None)
+        loaded = getattr(worker, "loaded_primary", None) if worker is not None else None
+        return (loaded,) if loaded is not None else ()
+
+    def _slot_step_ms(self) -> int:
+        """Derive burn-in slot cadence strictly from active V4 manifest(s) or legacy STEP."""
+        if not self._is_v4_mode:
+            return STEP
+        reg = getattr(self.runtime, "manifest_registry", None)
+        if reg is not None and reg.primary is not None:
+            cadence = reg.primary.manifest.primary_cadence
+            return int(INTERVALS[cadence])
+        plugins = self._active_v4_plugins()
+        if plugins:
+            cadence = plugins[0].manifest.primary_cadence
+            return int(INTERVALS[cadence])
+        return int(INTERVALS["1h"])
+
+    def _v4_notification_strategy_ids(self) -> tuple[str, ...]:
+        reg = getattr(self.runtime, "manifest_registry", None)
+        if reg is not None:
+            if reg.primary is not None:
+                return (reg.primary.strategy_id,)
+            if reg.shadow:
+                return tuple(item.strategy_id for item in reg.shadow)
+        worker = getattr(self.runtime, "worker", None)
+        loaded = getattr(worker, "loaded_primary", None) if worker is not None else None
+        return (loaded.strategy_id,) if loaded is not None else ()
+
+    def _read_v4_shadow_last_slot_ms(self) -> int | None:
+        try:
+            with source(self.runtime.config, "prospective_scorecard") as db:
+                if not sqlite_table_exists(db, PORTFOLIO_SHADOW_CYCLES_TABLE):
+                    return None
+                row = db.execute(
+                    f"SELECT max(bar_cutoff_ms) AS max_cutoff FROM {PORTFOLIO_SHADOW_CYCLES_TABLE}"
+                ).fetchone()
+                if row is not None and row["max_cutoff"] is not None:
+                    return int(row["max_cutoff"])
+        except READ_ERRORS:
+            return None
+        return None
+
+    def _last_committed_slot_ms(self) -> int | None:
+        worker = getattr(self.runtime, "worker", None)
+        if self._is_v4_mode:
+            if worker is not None and getattr(worker, "portfolio_enabled", False):
+                return worker.portfolio_cursor_ms
+            return self._read_v4_shadow_last_slot_ms()
+        if worker is not None and getattr(worker, "pilot", None) is not None:
+            return worker.pilot.last_ms
+        return None
+
     def _alert_key(self, severity, code, dedupe_key, **kwargs):
         return self.notifier.notify(
             Notification(
                 severity,
                 dedupe_key,
                 1,
-                self.feed.clock() + STEP,
+                self.feed.clock() + self._slot_step_ms(),
                 code,
                 **kwargs,
             )
@@ -459,7 +533,45 @@ class BurnInRunner:
         return self._alert_key(Severity.CRITICAL, code, dedupe_key)
 
     def _read_committed_entry_intents(self, slot_ms: int) -> list[dict]:
-        """Read committed PRIMARY ENTRY_INTENT observations strictly read-only."""
+        """Read committed live notification intents strictly read-only from active lane."""
+        if self._is_v4_mode:
+            target_ids = self._v4_notification_strategy_ids()
+            if not target_ids:
+                return []
+            placeholders = ",".join("?" for _ in target_ids)
+            try:
+                with source(self.runtime.config, "prospective_scorecard") as db:
+                    if not sqlite_table_exists(db, PORTFOLIO_SHADOW_CYCLES_TABLE):
+                        return []
+                    rows = db.execute(
+                        f"""SELECT observation_id, strategy_id, target_weights_json
+                            FROM {PORTFOLIO_SHADOW_CYCLES_TABLE}
+                            WHERE strategy_id IN ({placeholders}) AND bar_cutoff_ms=?
+                            ORDER BY strategy_id ASC, observation_id ASC""",
+                        (*target_ids, int(slot_ms)),
+                    ).fetchall()
+                intents: list[dict] = []
+                for row in rows:
+                    weights = json.loads(row["target_weights_json"])
+                    if not isinstance(weights, dict):
+                        continue
+                    for sym, raw_w in sorted(weights.items()):
+                        w = Decimal(str(raw_w))
+                        if w == 0:
+                            continue
+                        intents.append(
+                            {
+                                "observation_id": f"{row['observation_id']}:{sym}",
+                                "revision": 1,
+                                "episode_id": f"{row['strategy_id']}:{sym}:{int(slot_ms)}",
+                                "symbol": sym,
+                                "direction": "LONG" if w > 0 else "SHORT",
+                            }
+                        )
+                return intents
+            except (READ_ERRORS, ValueError, TypeError):
+                return []
+
         try:
             with source(self.runtime.config, "prospective_scorecard") as db:
                 if not sqlite_table_exists(db, SHADOW_OBSERVATIONS_TABLE):
@@ -475,13 +587,59 @@ class BurnInRunner:
         except READ_ERRORS:
             return []
 
+    def _stage_live_notifications(
+        self,
+        store,
+        observations,
+        *,
+        slot: int,
+        expiry_ms: int,
+        stage_now: int,
+    ) -> None:
+        if not self._is_v4_mode:
+            for observation in observations[PRIMARY]:
+                if observation.decision_kind == "ENTRY_INTENT":
+                    store.stage_notification_outbox(
+                        dedupe_key=observation.observation_id,
+                        revision=observation.revision,
+                        slot_ms=slot,
+                        expiry_ms=expiry_ms,
+                        episode_id=observation.episode_id,
+                        symbol=observation.symbol,
+                        direction=observation.direction,
+                        now_ms=stage_now,
+                    )
+            return
+
+        if not isinstance(observations, dict):
+            return
+        for sid in self._v4_notification_strategy_ids():
+            rec = observations.get(sid)
+            if rec is None:
+                continue
+            weights = getattr(rec, "target_weights", None)
+            if not isinstance(weights, dict) and not hasattr(weights, "items"):
+                continue
+            for sym, raw_w in sorted(weights.items()):
+                w = Decimal(str(raw_w))
+                if w == 0:
+                    continue
+                store.stage_notification_outbox(
+                    dedupe_key=f"{rec.observation_id}:{sym}",
+                    revision=1,
+                    slot_ms=slot,
+                    expiry_ms=expiry_ms,
+                    episode_id=f"{rec.strategy_id}:{sym}:{slot}",
+                    symbol=sym,
+                    direction="LONG" if w > 0 else "SHORT",
+                    now_ms=stage_now,
+                )
+
     def reconcile_pending_notifications(self) -> list[dict]:
         """Recover crash-interrupted live notifications idempotently without duplicate pushes."""
         store = self.notifier.store
         now_ms = self.feed.clock()
-        committed_last_ms = (
-            self.runtime.worker.pilot.last_ms if self.runtime.worker.pilot is not None else None
-        )
+        committed_last_ms = self._last_committed_slot_ms()
         for inflight in store.list_inflight_live_slots():
             slot_ms = inflight["slot_ms"]
             if committed_last_ms is not None and committed_last_ms >= slot_ms:
@@ -554,26 +712,43 @@ class BurnInRunner:
 
     def _sleep_and_poll_commands(self, duration_sec: float, sleep_fn) -> None:
         remaining = float(duration_sec)
+        worker = getattr(self.runtime, "worker", None)
         while remaining > 0:
             step = min(remaining, self.command_poll_interval_sec)
             sleep_fn(step)
             remaining -= step
-            self.runtime.worker.poll_terminal_commands(self.notifier.store)
+            if worker is not None:
+                worker.poll_terminal_commands(self.notifier.store)
 
     def poll(self):
-        worker = self.runtime.worker
+        worker = getattr(self.runtime, "worker", None)
         store = self.notifier.store
         latest: int | None = None
         offset_ms: int | None = None
         width_ms: int | None = None
+        step_ms = self._slot_step_ms()
         try:
-            worker.poll_terminal_commands(store)
+            if (
+                self._is_v4_mode
+                and worker is not None
+                and getattr(worker, "pilot_enabled", False)
+            ):
+                raise ExecutionDisabledError("CONFLICTING_LEGACY_PILOT_AND_V4_MANIFEST")
+            if worker is not None:
+                worker.poll_terminal_commands(store)
+            if (
+                self._is_v4_mode
+                and hasattr(self.runtime, "has_manifest_config_changed")
+                and self.runtime.has_manifest_config_changed()
+            ):
+                self.runtime.reload_manifests()
+                step_ms = self._slot_step_ms()
             self.reconcile_pending_notifications()
             self.evaluate_missed_receipt_escalations()
             vt = self.feed.sync_venue_time()
             offset_ms, width_ms = self.feed.venue_clock_telemetry(vt)
-            latest = (vt.lower_ms - self.buffer_ms) // STEP * STEP
-            last = worker.pilot.last_ms
+            latest = (vt.lower_ms - self.buffer_ms) // step_ms * step_ms
+            last = self._last_committed_slot_ms()
             if last is not None and latest < last:
                 raise FeedGap("PILOT_CLOCK_REGRESSED")
             if last is not None and latest == last:
@@ -593,56 +768,65 @@ class BurnInRunner:
                     max_catchup_slots=self.max_catchup_slots,
                 )
 
-            start = latest if last is None else last + STEP
-            pending_slots = (latest - start) // STEP + 1
+            start = latest if last is None else last + step_ms
+            pending_slots = (latest - start) // step_ms + 1
             if pending_slots > self.max_catchup_slots:
                 if self.catchup_mode == "strict":
                     raise FeedGap("PILOT_CATCHUP_LIMIT")
                 self._emit_deduped_critical("PILOT_FEED_GAP", latest)
-                batch_end = start + (self.max_catchup_slots - 1) * STEP
+                batch_end = start + (self.max_catchup_slots - 1) * step_ms
             else:
                 batch_end = latest
 
             summary = None
-            for slot in range(start, batch_end + 1, STEP):
+            for slot in range(start, batch_end + 1, step_ms):
                 is_live = slot == latest
                 self.feed.check_holdout_warmup_boundary(slot)
                 self.feed.ensure_filters()
                 frame, marks, funding = self.feed.build_slot(slot, latest=is_live, venue_time=vt)
                 self.feed.ensure_filters()
-                if worker.pilot.last_ms is None:
+                if self._is_v4_mode:
+                    if (
+                        worker is not None
+                        and getattr(worker, "portfolio_enabled", False)
+                        and worker.portfolio_cursor_ms is None
+                    ):
+                        worker.initialize_portfolio_cursor(slot - step_ms)
+                elif (
+                    worker is not None
+                    and getattr(worker, "pilot", None) is not None
+                    and worker.pilot.last_ms is None
+                ):
                     worker.initialize_pilot_cursor(slot - STEP)
                 expiry_ms = None
                 if is_live:
                     now_before = self.feed.clock()
                     expiry_ms = (
-                        slot + STEP
-                        if now_before < slot + STEP
+                        slot + step_ms
+                        if now_before < slot + step_ms
                         else now_before + max(1_000, self.buffer_ms)
                     )
                     store.record_live_slot_inflight(slot, expiry_ms, now_before)
                 observations = self.runtime.run_cycle(frame, marks=marks, funding=funding)
                 if is_live:
                     stage_now = self.feed.clock()
-                    for observation in observations[PRIMARY]:
-                        if observation.decision_kind == "ENTRY_INTENT":
-                            store.stage_notification_outbox(
-                                dedupe_key=observation.observation_id,
-                                revision=observation.revision,
-                                slot_ms=slot,
-                                expiry_ms=expiry_ms,
-                                episode_id=observation.episode_id,
-                                symbol=observation.symbol,
-                                direction=observation.direction,
-                                now_ms=stage_now,
-                            )
+                    assert expiry_ms is not None
+                    self._stage_live_notifications(
+                        store,
+                        observations,
+                        slot=slot,
+                        expiry_ms=expiry_ms,
+                        stage_now=stage_now,
+                    )
                     store.mark_live_slot_reconciled(slot, stage_now)
                     self.reconcile_pending_notifications()
 
-                post_vt = self.feed.venue_now()
+                venue_now_fn = getattr(self.feed, "venue_now", None)
+                post_vt = venue_now_fn() if callable(venue_now_fn) else vt
                 post_offset, post_width = self.feed.venue_clock_telemetry(post_vt)
-                completed_ms = (post_vt.lower_ms + post_vt.upper_ms) // 2
-                remaining_lag = max(0, (latest - slot) // STEP)
+                post_upper = getattr(post_vt, "upper_ms", post_vt.lower_ms)
+                completed_ms = (post_vt.lower_ms + post_upper) // 2
+                remaining_lag = max(0, (latest - slot) // step_ms)
                 self.consecutive_errors = 0
                 self.degraded_reason = "PILOT_CATCHUP_BACKFILL" if remaining_lag > 0 else None
                 if remaining_lag == 0:
@@ -669,21 +853,24 @@ class BurnInRunner:
                 else:
                     telemetry_kwargs["last_backfill_slot_ms"] = slot
                 summary = store.upsert_burnin_telemetry(**telemetry_kwargs)
-                worker.poll_terminal_commands(store)
+                if worker is not None:
+                    worker.poll_terminal_commands(store)
             return summary
         except Exception as exc:
             _is_transient, code, reason = classify_poll_error(exc)
             self.consecutive_errors += 1
             self.degraded_reason = reason
             alert_slot = (
-                latest if latest is not None else (self.feed.clock() - self.buffer_ms) // STEP * STEP
+                latest
+                if latest is not None
+                else (self.feed.clock() - self.buffer_ms) // step_ms * step_ms
             )
             try:
                 self._emit_deduped_critical(code, alert_slot)
             except (RuntimeError, OSError, sqlite3.Error, ValueError):
                 pass
             try:
-                last_slot = worker.pilot.last_ms if worker.pilot is not None else None
+                last_slot = self._last_committed_slot_ms()
                 telemetry_kwargs = {
                     "updated_ms": self.feed.clock(),
                     "last_slot_ms": last_slot,
@@ -695,7 +882,9 @@ class BurnInRunner:
                 if latest is not None:
                     telemetry_kwargs["latest_venue_slot_ms"] = latest
                     if last_slot is not None:
-                        telemetry_kwargs["cursor_lag_slots"] = max(0, (latest - last_slot) // STEP)
+                        telemetry_kwargs["cursor_lag_slots"] = max(
+                            0, (latest - last_slot) // step_ms
+                        )
                 if offset_ms is not None:
                     telemetry_kwargs["venue_clock_offset_ms"] = offset_ms
                 if width_ms is not None:
@@ -704,7 +893,8 @@ class BurnInRunner:
             except (OSError, sqlite3.Error):
                 pass
             try:
-                worker.poll_terminal_commands(store)
+                if worker is not None:
+                    worker.poll_terminal_commands(store)
             except (OSError, sqlite3.Error):
                 pass
             self.evaluate_missed_receipt_escalations()
@@ -786,6 +976,12 @@ def main(
         default="v1",
         help="Public feed implementation ('v1' legacy Pilot feed or 'v2' ABI-V4 market_feed_v2)",
     )
+    parser.add_argument(
+        "--manifest-config",
+        type=Path,
+        default=None,
+        help="Optional explicit path to ABI-V4 active_manifests.json registry",
+    )
     add_ntfy_cli_args(parser)
     args = parser.parse_args(argv)
     if args.trade_mode != "SIMULATION":
@@ -824,10 +1020,28 @@ def main(
         if callable(attach):
             attach(PushInstallationRegistry(store))
         notifier = PushNotifier(store, adapter, clock)
+        has_v4_manifests = (
+            args.manifest_config is not None
+            or (config.state_root / ACTIVE_MANIFESTS_RELPATH).is_file()
+        )
+        if args.feed_version == "v1" and has_v4_manifests:
+            raise ExecutionDisabledError("CONFLICTING_LEGACY_PILOT_AND_V4_MANIFEST")
+        if args.feed_version == "v2" and not has_v4_manifests:
+            raise ExecutionDisabledError("V2_FEED_REQUIRES_V4_MANIFESTS")
+
         if args.feed_version == "v2":
+            registry = resolve_manifest_registry(config, args.manifest_config)
+            if registry is None or not registry.all_plugins:
+                raise ExecutionDisabledError("V2_FEED_REQUIRES_V4_MANIFESTS")
+            active_symbols = (
+                registry.primary.symbols
+                if registry.primary is not None
+                else registry.all_plugins[0].symbols
+            )
             feed = create_pilot_feed(
                 "v2",
                 state_root=config.state_root,
+                symbols=active_symbols,
                 include_4h=True,
                 transport=transport,
                 proxy=proxy,
@@ -848,14 +1062,29 @@ def main(
                 allow_holdout_warmup=args.allow_holdout_warmup,
             )
         with feed.client:
-            worker = ExecutionWorker(
-                config,
-                now=clock,
-                notifier=notifier,
-                pilot_strategy_id=PRIMARY,
-                filter_resolver=feed.resolve_filter,
-            )
-            runtime = PilotRuntime(config, worker, filter_resolver=feed.resolve_filter)
+            if args.feed_version == "v2":
+                worker = ExecutionWorker(
+                    config,
+                    now=clock,
+                    notifier=notifier,
+                    manifest_config=args.manifest_config,
+                    filter_resolver=feed.resolve_filter,
+                )
+                runtime = PilotRuntime(
+                    config,
+                    worker,
+                    filter_resolver=feed.resolve_filter,
+                    manifest_config=args.manifest_config,
+                )
+            else:
+                worker = ExecutionWorker(
+                    config,
+                    now=clock,
+                    notifier=notifier,
+                    pilot_strategy_id=PRIMARY,
+                    filter_resolver=feed.resolve_filter,
+                )
+                runtime = PilotRuntime(config, worker, filter_resolver=feed.resolve_filter)
             runner = BurnInRunner(
                 feed,
                 runtime,

@@ -58,6 +58,12 @@ DEFAULT_MAX_LEG_LEVERAGE = Decimal("0.95")
 DEFAULT_MIN_NOTIONAL_BUFFER_LIVE = Decimal("1.02")
 WEIGHT_QUANT = Decimal("0.000001")
 DEFAULT_S2_MAX_STALENESS_MS = 120 * HOUR_MS
+HOLD_STRATEGY_IDS: frozenset[str] = frozenset(
+    {
+        "SP2_ALPHA_SC4_R1B_3M",
+        "SP2_ALPHA_SC4",
+    }
+)
 REQUIRED_S2_SERIES_WAVE0: tuple[str, ...] = (
     "qqq",
     "stablecoin_supply",
@@ -213,8 +219,25 @@ class HourlyFeatureBarV2:
         require_contract(type(self.tradable) is bool, "INVALID_BOOLEAN", "tradable")
         require_contract(isinstance(self.source, Mapping), "INVALID_BAR_SOURCE")
 
+        tol = Decimal("1e-8") * max(ONE, v)
+        require_contract(
+            tbv <= v + tol,
+            "INVALID_TAKER_VOLUME_IDENTITY",
+            f"taker_buy_volume={tbv}>volume={v}+tol={tol}",
+        )
         if tsv is None:
             tsv = max(ZERO, v - tbv)
+        else:
+            require_contract(
+                tsv <= v + tol,
+                "INVALID_TAKER_VOLUME_IDENTITY",
+                f"taker_sell_volume={tsv}>volume={v}+tol={tol}",
+            )
+            require_contract(
+                abs((tbv + tsv) - v) <= tol,
+                "INVALID_TAKER_VOLUME_IDENTITY",
+                f"taker_buy_volume={tbv}+taker_sell_volume={tsv}!=volume={v}",
+            )
         object.__setattr__(self, "open", o)
         object.__setattr__(self, "high", h)
         object.__setattr__(self, "low", low_p)
@@ -315,6 +338,11 @@ class S2SnapshotV2:
             for pt in pts:
                 item = pt if isinstance(pt, S2SeriesPointV2) else S2SeriesPointV2.from_mapping(pt)
                 require_contract(item.available_ms <= self.as_of_ms, "FUTURE_S2_POINT", skey)
+                require_contract(
+                    item.fetched_ms <= self.as_of_ms,
+                    "FUTURE_S2_ACQUISITION_POINT",
+                    f"{skey}:fetched_ms={item.fetched_ms}>as_of_ms={self.as_of_ms}",
+                )
                 if prev_avail is not None:
                     require_contract(item.available_ms > prev_avail, "NON_MONOTONIC_S2_POINTS", skey)
                 prev_avail = item.available_ms
@@ -323,15 +351,15 @@ class S2SnapshotV2:
         object.__setattr__(self, "series", MappingProxyType(clean))
 
     def latest_fresh(self, series_key: str, now_ms: int | None = None) -> S2SeriesPointV2 | None:
-        """Return latest closed observation within max_staleness_ms, else None."""
+        """Return latest closed and acquired observation within max_staleness_ms, else None."""
         check_ms = self.as_of_ms if now_ms is None else require_exact_int(now_ms, "now_ms", minimum=1)
         pts = self.series.get(series_key, ())
         latest: S2SeriesPointV2 | None = None
         for pt in pts:
-            if pt.available_ms <= check_ms:
-                latest = pt
-            else:
+            if pt.available_ms > check_ms:
                 break
+            if pt.fetched_ms <= check_ms:
+                latest = pt
         if latest is None or (check_ms - latest.available_ms) > self.max_staleness_ms:
             return None
         return latest
@@ -375,7 +403,7 @@ class S2SnapshotV2:
 class CatastropheStopSpecV2:
     """Venue-side emergency Algo-SL contract satisfying EXEC-05 with 0-diff normal rebalancing."""
 
-    floor_pct: Decimal = Decimal("0.15")
+    floor_pct: Decimal = Decimal("0.35")
     atr_24h_mult: Decimal = Decimal("5")
     max_distance_pct: Decimal = Decimal("0.35")
     liquidation_safety_fraction: Decimal = Decimal("0.70")
@@ -446,7 +474,7 @@ class CatastropheStopSpecV2:
                 "INVALID_CATASTROPHE_STOP_SCHEMA",
             )
         return cls(
-            floor_pct=data.get("floor_pct", "0.15"),
+            floor_pct=data.get("floor_pct", "0.35"),
             atr_24h_mult=data.get("atr_24h_mult", "5"),
             max_distance_pct=data.get("max_distance_pct", "0.35"),
             liquidation_safety_fraction=data.get("liquidation_safety_fraction", "0.70"),

@@ -562,7 +562,7 @@ def test_hourly_feature_math_matches_studio_ref_panel_v2_and_zero_lookahead(tmp_
 
         assert bar.rv_5m is not None and bar.up_rv_5m is not None and bar.dn_rv_5m is not None
         assert bar.prem_mean is not None
-        assert bar.rv_5m == bar.up_rv_5m + bar.dn_rv_5m
+        assert abs(float(bar.rv_5m) - (float(bar.up_rv_5m) + float(bar.dn_rv_5m))) < 1e-18
         assert abs(float(bar.rv_5m) - ref_rv) < 1e-12
         assert abs(float(bar.up_rv_5m) - ref_up) < 1e-12
         assert abs(float(bar.dn_rv_5m) - ref_dn) < 1e-12
@@ -578,7 +578,7 @@ def test_hourly_feature_math_matches_studio_ref_panel_v2_and_zero_lookahead(tmp_
         assert bar.taker_sell_volume == Decimal("61.5")
         assert bar.quote_volume == (Decimal("150") * bar.close).quantize(Decimal("0.01"))
 
-    # Clamping guard: taker_buy_volume > volume clamps taker_sell_volume to 0.
+    # F10 guard: taker_buy_volume exceeding volume within tol clamps to 0; exceeding beyond tol fails closed!
     clamped = parse_binance_kline_row(
         [
             cutoff_1h - ONE_HOUR_MS,
@@ -590,14 +590,34 @@ def test_hourly_feature_math_matches_studio_ref_panel_v2_and_zero_lookahead(tmp_
             cutoff_1h - 1,
             "1005",
             5,
-            "12",
-            "1206",
+            "10.0000001",
+            "1005.00001",
             "0",
         ],
         width_ms=ONE_HOUR_MS,
         cutoff_ms=cutoff_1h,
     )
     assert clamped is not None and clamped["taker_sell_volume"] == Decimal("0")
+
+    with pytest.raises(ValueError, match="INVALID_TAKER_VOLUME_IDENTITY"):
+        parse_binance_kline_row(
+            [
+                cutoff_1h - ONE_HOUR_MS,
+                "100",
+                "101",
+                "99",
+                "100.5",
+                "10",
+                cutoff_1h - 1,
+                "1005",
+                5,
+                "12",
+                "1206",
+                "0",
+            ],
+            width_ms=ONE_HOUR_MS,
+            cutoff_ms=cutoff_1h,
+        )
 
     # Scientific notation strings from Binance (e.g. '0E-8', '1.5e-7') parse cleanly without floats.
     sci = market_feed_v2.parse_binance_premium_kline_row(
@@ -619,7 +639,7 @@ def test_hourly_feature_math_matches_studio_ref_panel_v2_and_zero_lookahead(tmp_
     rv11, up11, dn11 = compute_hourly_rv_semivariance(
         hour_5m_only, hour_open_ms=cutoff_1h - ONE_HOUR_MS, hour_end_ms=cutoff_1h
     )
-    assert rv11 == up11 + dn11 and rv11 > Decimal("0")
+    assert abs(float(rv11) - (float(up11) + float(dn11))) < 1e-18 and rv11 > Decimal("0")
 
     # Hourly premiumIndexKlines ("1h") single-request mode also works cleanly.
     feed_1h_prem = MarketFeedV2(

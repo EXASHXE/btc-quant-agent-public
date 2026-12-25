@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
 from quant_core.execution_kernel import (
+    ExecutionDisabledError,
     IntentKind,
     ObservedAccountSnapshot,
     ObservedOrderSnapshot,
@@ -15,22 +17,64 @@ from quant_core.execution_kernel import (
 )
 from quant_core.manifest_loader import (
     DEFAULT_SHADOW_CAPITAL_TIERS,
+    HOLD_STRATEGY_IDS,
     LoadedPortfolioPlugin,
     ManifestLoader,
+    ManifestLoadError,
     ManifestRegistry,
 )
 from quant_core.pilot1 import PILOT_STRATEGIES, PRIMARY, THRESHOLDS, PilotStrategy, thresholds_at
 from quant_core.portfolio_rebalancer import REBALANCER_CHECKPOINT_KIND
+from quant_core.portfolio_v2 import CandidateManifestV2
 from quant_core.shadow_v2 import (
     SHADOW_OBSERVATION_MODE,
     PortfolioShadowLaneV2,
     ShadowLaneV2,
 )
+from quant_core.strategy_contracts import StrategyContractError
 from quant_core.strategy_v2 import format_canonical_decimal
 
 from .execution_store import ExecutionReader
 
 ACTIVE_MANIFESTS_RELPATH = Path("manifests/active_manifests.json")
+
+
+def _file_sha256(path: Path | None) -> str | None:
+    if path is None or not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _validate_runtime_plugin(loaded: LoadedPortfolioPlugin) -> None:
+    if not isinstance(loaded, LoadedPortfolioPlugin):
+        raise ManifestLoadError("INVALID_LOADED_PORTFOLIO_PLUGIN", type(loaded).__name__)
+    if loaded.strategy_id in HOLD_STRATEGY_IDS or loaded.manifest.strategy_id in HOLD_STRATEGY_IDS:
+        raise ManifestLoadError("STRATEGY_ON_HOLD", loaded.strategy_id)
+    bound = getattr(loaded.plugin, "manifest_v2", None)
+    if not isinstance(bound, CandidateManifestV2):
+        raise ManifestLoadError("INVALID_PLUGIN_MANIFEST_ATTR", type(bound).__name__)
+    if bound.strategy_id in HOLD_STRATEGY_IDS:
+        raise ManifestLoadError("STRATEGY_ON_HOLD", bound.strategy_id)
+    if (
+        loaded.manifest != bound
+        or loaded.verified_spec_sha256 != bound.spec_sha256
+        or loaded.verified_artifact_sha256 != bound.artifact_sha256
+    ):
+        raise ManifestLoadError(
+            "PLUGIN_MANIFEST_MISMATCH",
+            f"outer={loaded.manifest.strategy_id}@{loaded.manifest.spec_sha256[:12]} "
+            f"!= bound={bound.strategy_id}@{bound.spec_sha256[:12]}",
+        )
+
+
+def _validate_runtime_registry(registry: ManifestRegistry | None) -> ManifestRegistry | None:
+    if registry is None:
+        return None
+    for item in registry.shadow:
+        _validate_runtime_plugin(item)
+    if registry.primary is not None:
+        _validate_runtime_plugin(registry.primary)
+    return registry
 
 
 def resolve_manifest_registry(
@@ -93,7 +137,68 @@ class PilotRuntime:
         self.filter_resolver = filter_resolver
         self.shadow_tiers_usdt = shadow_tiers_usdt
         self._explicit_manifest_config = manifest_config
-        self.manifest_registry: ManifestRegistry | None = self._resolve_registry(manifest_config)
+        self._manifest_config_path: Path | None = None
+        self._manifest_config_sha256: str | None = None
+        self.manifest_registry: ManifestRegistry | None = _validate_runtime_registry(
+            self._resolve_registry(manifest_config)
+        )
+        self._record_manifest_config_digest(manifest_config, self.manifest_registry)
+        self._assert_worker_runtime_identity_coherent(self.manifest_registry)
+
+    def _record_manifest_config_digest(
+        self,
+        manifest_config,
+        registry: ManifestRegistry | None,
+    ) -> None:
+        path: Path | None = None
+        if registry is not None and registry.config_path is not None:
+            path = Path(registry.config_path).resolve()
+        elif isinstance(manifest_config, Path):
+            path = manifest_config.resolve()
+        elif isinstance(manifest_config, str) and not manifest_config.strip().startswith("{"):
+            path = Path(manifest_config).resolve()
+        elif manifest_config is None:
+            candidate = self.config.state_root / ACTIVE_MANIFESTS_RELPATH
+            if candidate.is_file():
+                path = candidate.resolve()
+        self._manifest_config_path = path
+        self._manifest_config_sha256 = _file_sha256(path)
+
+    def _assert_worker_runtime_identity_coherent(
+        self, registry: ManifestRegistry | None
+    ) -> None:
+        if self.worker is None:
+            return
+        if registry is not None and getattr(self.worker, "pilot_enabled", False):
+            raise ExecutionDisabledError("CONFLICTING_LEGACY_PILOT_AND_V4_MANIFEST")
+        if (
+            registry is not None
+            and registry.primary is not None
+            and getattr(self.worker, "portfolio_enabled", False)
+            and getattr(self.worker, "loaded_primary", None) is not None
+        ):
+            wp = self.worker.loaded_primary
+            rp = registry.primary
+            if (
+                wp.strategy_id != rp.strategy_id
+                or wp.spec_sha256 != rp.spec_sha256
+                or wp.artifact_sha256 != rp.artifact_sha256
+            ):
+                raise StrategyContractError(
+                    "RUNTIME_WORKER_MANIFEST_MISMATCH",
+                    f"worker={wp.strategy_id}@{wp.spec_sha256[:12]} "
+                    f"!= runtime={rp.strategy_id}@{rp.spec_sha256[:12]}",
+                )
+
+    def has_manifest_config_changed(self) -> bool:
+        """Detect config-only manifest file updates on disk for burn-in hot-swap."""
+        path = self._manifest_config_path
+        if path is None and self._explicit_manifest_config is None:
+            candidate = self.config.state_root / ACTIVE_MANIFESTS_RELPATH
+            return bool(candidate.is_file())
+        if path is None or not path.is_file():
+            return False
+        return _file_sha256(path) != self._manifest_config_sha256
 
     def _resolve_registry(self, manifest_config=None) -> ManifestRegistry | None:
         if manifest_config is not None:
@@ -126,12 +231,22 @@ class PilotRuntime:
         return resolve_manifest_registry(self.config)
 
     def reload_manifests(self, manifest_config=None) -> ManifestRegistry | None:
-        """Hot-swap active strategies strictly from manifest config with zero code changes."""
-        self.manifest_registry = resolve_manifest_registry(
-            self.config,
-            manifest_config if manifest_config is not None else self._explicit_manifest_config,
+        """Hot-swap BOTH execution worker and shadow lane atomically ONLY when flat."""
+        if self.worker is not None and getattr(self.worker, "pilot_enabled", False):
+            raise ExecutionDisabledError("CONFLICTING_LEGACY_PILOT_AND_V4_MANIFEST")
+        source = manifest_config if manifest_config is not None else self._explicit_manifest_config
+        new_registry = _validate_runtime_registry(
+            resolve_manifest_registry(self.config, source)
         )
+        # Switch execution worker FIRST so non-flat rejection leaves BOTH worker and shadow unchanged!
+        if self.worker is not None and hasattr(self.worker, "reload_manifests"):
+            self.worker.reload_manifests(new_registry)
+        self.manifest_registry = new_registry
         self.portfolio_lane = None
+        if manifest_config is not None:
+            self._explicit_manifest_config = manifest_config
+        self._record_manifest_config_digest(source, new_registry)
+        self._assert_worker_runtime_identity_coherent(new_registry)
         return self.manifest_registry
 
     @property
@@ -142,6 +257,8 @@ class PilotRuntime:
 
     def run_cycle(self, frame, *, shadow_positions=None, marks=None, funding=(), atr_24h=None):
         if self.uses_v4_manifests:
+            if self.worker is not None and getattr(self.worker, "pilot_enabled", False):
+                raise ExecutionDisabledError("CONFLICTING_LEGACY_PILOT_AND_V4_MANIFEST")
             worker_port = self.worker is not None and getattr(
                 self.worker, "portfolio_enabled", False
             )
@@ -150,6 +267,7 @@ class PilotRuntime:
             ):
                 raise ValueError("PILOT_RUNTIME_CONFIG_MISMATCH")
             registry = self.manifest_registry or self._resolve_registry()
+            self._assert_worker_runtime_identity_coherent(registry)
             observations = {}
             if registry is not None and registry.shadow:
                 if self.portfolio_lane is None:
