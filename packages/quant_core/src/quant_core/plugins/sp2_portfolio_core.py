@@ -14,7 +14,7 @@ import itertools
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from types import MappingProxyType
 from typing import Any
 
@@ -37,9 +37,12 @@ from ..strategy_contracts import (
     require_exact_int,
     require_symbol,
 )
-from ..strategy_v2 import ZERO, format_canonical_decimal, parse_strict_decimal
+from ..strategy_v2 import DECIMAL_STR_RE, ONE, ZERO, format_canonical_decimal, parse_strict_decimal
 
 EPS: float = 1e-12
+_DEC_EPS: Decimal = Decimal("1e-12")
+_DEC_MIN_AVAIL: Decimal = Decimal("1e-6")
+_QUANT_24: Decimal = Decimal("0.000000000000000000000001")
 _SQRT_24: float = math.sqrt(24.0)
 _GK_HL: float = 0.5
 _GK_CO: float = 2.0 * math.log(2.0) - 1.0
@@ -207,9 +210,9 @@ DEFAULT_FILTER_SPECS: Mapping[str, Mapping[str, Decimal]] = MappingProxyType(
     }
 )
 
-# Calibrated emergency Algo-SL: 0 triggers across 2022-01-01..2026-04-01 DEV replay.
+# Calibrated emergency Algo-SL: 0 triggers across 2022-01-01..2026-04-01 DEV replay (F1 reconciled).
 DEFAULT_CATASTROPHE_STOP_V4 = CatastropheStopSpecV2(
-    floor_pct=Decimal("0.15"),
+    floor_pct=Decimal("0.35"),
     atr_24h_mult=Decimal("5"),
     max_distance_pct=Decimal("0.35"),
     liquidation_safety_fraction=Decimal("0.70"),
@@ -368,6 +371,51 @@ def build_preset_parameters(
 # ---------------------------------------------------------------------------
 # Lossless Float <-> Canonical String Codec (Zero Binary Floats in State JSON)
 # ---------------------------------------------------------------------------
+
+
+def format_feature_decimal_lossless(val: float | Decimal | None) -> str | None:
+    """Format a finite feature float as a fixed-point ABI-V4 decimal string (<= 24 frac digits).
+
+    Returns ``None`` if ``val`` is ``None`` or non-finite (NaN / +/-Inf).
+    Never emits scientific notation and always satisfies ABI-V4 ``DECIMAL_STR_RE``.
+    Uses IEEE-754 shortest round-trip representation so ``float(Decimal(s)) == float(val)``
+    bit-for-bit across all normal feature ranges; sub-``1e-8`` magnitudes requiring > 24
+    fractional digits (including subnormals) are rounded via ``ROUND_HALF_EVEN`` onto ``1e-24``.
+    """
+    if val is None:
+        return None
+    if type(val) is bool:
+        raise StrategyContractError("BOOLEAN_AS_DECIMAL", "feature")
+    if isinstance(val, Decimal):
+        if not val.is_finite():
+            return None
+        f = float(val)
+    elif type(val) is int:
+        f = float(val)
+    elif isinstance(val, float):
+        f = val
+    else:
+        raise StrategyContractError("UNSUPPORTED_FEATURE_TYPE", type(val).__name__)
+    if not math.isfinite(f):
+        return None
+    if f == 0.0:
+        return "0"
+    d = Decimal(repr(f))
+    exp = d.as_tuple().exponent
+    if isinstance(exp, int) and exp < -24:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            d = d.quantize(_QUANT_24, rounding=ROUND_HALF_EVEN)
+        if d == ZERO:
+            return "0"
+    rendered = format(d, "f")
+    out = rendered.rstrip("0").rstrip(".") if "." in rendered else rendered
+    if out in ("", "-0", "+0"):
+        return "0"
+    require_contract(
+        DECIMAL_STR_RE.fullmatch(out) is not None, "FEATURE_DECIMAL_OUT_OF_GRAMMAR", out
+    )
+    return out
 
 
 def _enc_float(val: float) -> str | None:
@@ -970,6 +1018,27 @@ def compute_gk_from_ohlc(o: float, h: float, low_p: float, c: float) -> float:
     return max(_GK_HL * hl * hl - _GK_CO * co * co, 0.0)
 
 
+def _bar5_field(bar: Any, name: str, fallback: str | None = None) -> Any:
+    if isinstance(bar, Mapping):
+        if name in bar:
+            return bar[name]
+        if fallback is not None and fallback in bar:
+            return bar[fallback]
+        raise StrategyContractError("MISSING_5M_BAR_FIELD", name)
+    if hasattr(bar, name):
+        return getattr(bar, name)
+    if fallback is not None and hasattr(bar, fallback):
+        return getattr(bar, fallback)
+    raise StrategyContractError("MISSING_5M_BAR_FIELD", name)
+
+
+def _kahan_add(acc: float, comp: float, val: float) -> tuple[float, float]:
+    """Single step of Kahan compensated summation matching pandas groupby().sum()."""
+    y = val - comp
+    t = acc + y
+    return t, (t - acc) - y
+
+
 def aggregate_5m_bars_for_hour(
     bars_5m: Sequence[Any],
     hour_open_ms: int,
@@ -977,41 +1046,57 @@ def aggregate_5m_bars_for_hour(
     prev_5m_open_ms: int | None,
     prev_5m_close: float,
 ) -> tuple[float, float, float, float, int | None, float]:
-    """Exact pure-stdlib port of build_ref_panel_v2.py 5m->1h rv/up_rv/dn_rv/gk aggregation."""
-    rv_sum = 0.0
-    up_sum = 0.0
-    dn_sum = 0.0
-    gk_sum = 0.0
+    """Exact pure-stdlib port of build_ref_panel_v2.py 5m->1h rv/up_rv/dn_rv/gk aggregation.
+
+    Uses Kahan compensated summation (matching pandas ``groupby().sum()`` bit-for-bit) and
+    resolves any strictly causal preceding 5m anchor bar (``open_ms == hour_open_ms - 300_000``)
+    when ``prev_5m_open_ms`` is absent or stale. Strictly excludes future bars.
+    """
+    rv_sum = rv_comp = 0.0
+    up_sum = up_comp = 0.0
+    dn_sum = dn_comp = 0.0
+    gk_sum = gk_comp = 0.0
     count = 0
     last_oms = prev_5m_open_ms
     last_c = prev_5m_close
-    in_hour = [
-        b
-        for b in bars_5m
-        if int(b.open_ms) >= hour_open_ms and int(b.end_ms) <= hour_end_ms
-    ]
-    in_hour.sort(key=lambda b: int(b.open_ms))
+    anchor_oms = hour_open_ms - _FIVE_MIN_MS
+
+    in_hour: list[tuple[int, Any]] = []
+    anchor_bar: Any = None
+    for b in bars_5m:
+        oms = int(_bar5_field(b, "open_ms"))
+        ems = int(_bar5_field(b, "end_ms", "close_ms"))
+        if oms == anchor_oms and ems <= hour_open_ms:
+            anchor_bar = b
+        elif oms >= hour_open_ms and ems <= hour_end_ms:
+            in_hour.append((oms, b))
+
+    if (
+        anchor_bar is not None
+        and (last_oms is None or last_oms != anchor_oms or not math.isfinite(last_c) or last_c <= 0.0)
+    ):
+        last_oms = anchor_oms
+        last_c = float(_bar5_field(anchor_bar, "close"))
+
+    in_hour.sort(key=lambda item: item[0])
     seen_oms: set[int] = set()
-    for b in in_hour:
-        oms = int(b.open_ms)
+    for oms, b in in_hour:
         if oms in seen_oms:
             raise StrategyContractError("DUPLICATE_5M_BAR_OPEN_MS", str(oms))
         seen_oms.add(oms)
-        o5 = float(b.open)
-        h5 = float(b.high)
-        l5 = float(b.low)
-        c5 = float(b.close)
+        o5 = float(_bar5_field(b, "open"))
+        h5 = float(_bar5_field(b, "high"))
+        l5 = float(_bar5_field(b, "low"))
+        c5 = float(_bar5_field(b, "close"))
         if last_oms is not None and (oms - last_oms) == _FIVE_MIN_MS and math.isfinite(last_c) and last_c > 0.0:
             r5 = math.log(max(c5, EPS)) - math.log(max(last_c, EPS))
         else:
             r5 = 0.0
         rv5 = r5 * r5
-        rv_sum += rv5
-        if r5 > 0.0:
-            up_sum += rv5
-        elif r5 < 0.0:
-            dn_sum += rv5
-        gk_sum += compute_gk_from_ohlc(o5, h5, l5, c5)
+        rv_sum, rv_comp = _kahan_add(rv_sum, rv_comp, rv5)
+        up_sum, up_comp = _kahan_add(up_sum, up_comp, rv5 if r5 > 0.0 else 0.0)
+        dn_sum, dn_comp = _kahan_add(dn_sum, dn_comp, rv5 if r5 < 0.0 else 0.0)
+        gk_sum, gk_comp = _kahan_add(gk_sum, gk_comp, compute_gk_from_ohlc(o5, h5, l5, c5))
         last_oms = oms
         last_c = c5
         count += 1
@@ -1244,6 +1329,110 @@ def _step_plugin_position(
         pos["pending_exit"] = False
 
     return float(pos["pos_w"])
+
+
+def _to_exact_decimal(val: Decimal | float | str, field_name: str) -> Decimal:
+    if isinstance(val, Decimal):
+        require_contract(val.is_finite(), "NON_FINITE_DECIMAL", field_name)
+        return val
+    if type(val) is bool:
+        raise StrategyContractError("BOOLEAN_AS_DECIMAL", field_name)
+    if isinstance(val, float):
+        require_contract(math.isfinite(val), "NON_FINITE_FLOAT", field_name)
+        return ZERO if val == 0.0 else Decimal(repr(val))
+    parsed = parse_strict_decimal(val, field_name)
+    assert parsed is not None
+    return parsed
+
+
+def compute_risk_budget_allocation_row(
+    units: Sequence[str],
+    sleeve_weights_by_unit: Sequence[Sequence[float]],
+    sleeve_vols: Sequence[float],
+    risk_budgets: Mapping[str, Decimal | float],
+    *,
+    gross_scale: Decimal | float,
+    enforce_caps: bool = True,
+    satellite_caps: Mapping[str, Decimal | float] | None = None,
+) -> tuple[list[float], list[float]]:
+    """Single-source deterministic risk-budget share allocation, cap clamping, and sleeve combination.
+
+    Shared by both Research (``spack2_portfolio.py``) and Runtime Core (``SP2PortfolioEngine``)
+    to eliminate float64/NumPy/``math.fsum`` summation-order divergence near quantization boundaries.
+    Computes inverse-vol shares, iterative satellite-cap redistribution, and weighted sleeve sums in
+    50-digit exact ``Decimal`` arithmetic before converting the resulting row and shares to float64.
+    """
+    n_u = len(units)
+    require_contract(len(sleeve_weights_by_unit) == n_u, "SLEEVE_WEIGHTS_LEN_MISMATCH")
+    require_contract(len(sleeve_vols) == n_u, "SLEEVE_VOLS_LEN_MISMATCH")
+    if n_u == 0:
+        return [], []
+    n_sym = len(sleeve_weights_by_unit[0])
+    for row_k in sleeve_weights_by_unit:
+        require_contract(len(row_k) == n_sym, "SLEEVE_ROW_LEN_MISMATCH")
+
+    caps_map = CANONICAL_SATELLITE_CAPS if satellite_caps is None else satellite_caps
+
+    with localcontext() as ctx:
+        ctx.prec = 50
+        gs_d = _to_exact_decimal(gross_scale, "gross_scale")
+        require_contract(gs_d > ZERO, "NON_POSITIVE_GROSS_SCALE")
+
+        raw_alloc: list[Decimal] = []
+        for k, uid in enumerate(units):
+            b_d = _to_exact_decimal(risk_budgets[uid], f"risk_budgets[{uid}]")
+            v_f = float(sleeve_vols[k])
+            v_d = _to_exact_decimal(v_f, f"sleeve_vols[{k}]") if math.isfinite(v_f) and v_f > 0.0 else _DEC_EPS
+            raw_alloc.append(b_d / max(v_d, _DEC_EPS))
+
+        alloc_sum = max(sum(raw_alloc, ZERO), _DEC_EPS)
+        shares: list[Decimal] = [a / alloc_sum for a in raw_alloc]
+
+        if enforce_caps:
+            max_shares: list[Decimal] = [ONE] * n_u
+            has_cap = False
+            denom_gs = max(gs_d, ONE)
+            for k, uid in enumerate(units):
+                raw_cap = caps_map.get(uid)
+                if raw_cap is not None:
+                    has_cap = True
+                    cap_d = _to_exact_decimal(raw_cap, f"satellite_caps[{uid}]")
+                    max_shares[k] = min(cap_d, cap_d / denom_gs)
+            if has_cap:
+                for _ in range(n_u):
+                    over = [shares[k] > max_shares[k] + _DEC_EPS for k in range(n_u)]
+                    if not any(over):
+                        break
+                    excess = sum(
+                        (shares[k] - max_shares[k] for k in range(n_u) if over[k]),
+                        ZERO,
+                    )
+                    for k in range(n_u):
+                        shares[k] = min(shares[k], max_shares[k])
+                    avail = [
+                        max(shares[k], _DEC_MIN_AVAIL)
+                        if (max_shares[k] - shares[k]) > _DEC_EPS
+                        else ZERO
+                        for k in range(n_u)
+                    ]
+                    avail_sum = sum(avail, ZERO)
+                    if avail_sum > ZERO:
+                        denom = max(avail_sum, _DEC_EPS)
+                        for k in range(n_u):
+                            shares[k] += excess * (avail[k] / denom)
+                shares = [min(shares[k], max_shares[k]) for k in range(n_u)]
+
+        eff_w = [gs_d * shares[k] for k in range(n_u)]
+        raw_net_d = [ZERO] * n_sym
+        for k in range(n_u):
+            ew = eff_w[k]
+            row_k = sleeve_weights_by_unit[k]
+            for j in range(n_sym):
+                wj = float(row_k[j])
+                if math.isfinite(wj) and wj != 0.0:
+                    raw_net_d[j] += ew * Decimal(repr(wj))
+
+        return [float(x) for x in raw_net_d], [float(s) for s in shares]
 
 
 def _clamp_shares_row(
@@ -2157,20 +2346,16 @@ class SP2PortfolioEngine:
                 _append_capped(hp_buf, hp_t, self.vol_lookback_hours)
                 st["prev_sleeve_w"][uid] = list(sleeve_rows[uid])
 
-            raw_alloc = [self.risk_budgets[uid] / sleeve_vols[k] for k, uid in enumerate(self.units)]
-            alloc_sum = max(math.fsum(raw_alloc), EPS)
-            shares = [a / alloc_sum for a in raw_alloc]
-            shares = _clamp_shares_row(
-                shares,
+            raw_net, shares = compute_risk_budget_allocation_row(
                 self.units,
+                [sleeve_rows[uid] for uid in self.units],
+                sleeve_vols,
+                self.risk_budgets,
                 gross_scale=self.gross_scale,
                 enforce_caps=self.enforce_satellite_caps,
             )
             for k, uid in enumerate(self.units):
-                eff_w = self.gross_scale * shares[k]
                 shares_diag[uid] = format_canonical_decimal(Decimal(f"{shares[k]:.6f}")) or "0"
-                for j in range(n_sym):
-                    raw_net[j] += eff_w * sleeve_rows[uid][j]
 
         # 5. Optional regime_derisk causal RV shock scaler.
         derisk_scaler = 1.0
@@ -2286,6 +2471,8 @@ __all__ = [
     "build_preset_parameters",
     "canonical_unit_specs_as_float",
     "compute_gk_from_ohlc",
+    "compute_risk_budget_allocation_row",
     "enforce_row_leverage_caps",
+    "format_feature_decimal_lossless",
     "quantize_row_down_zero_tolerance",
 ]

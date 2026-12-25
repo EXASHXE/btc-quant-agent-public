@@ -161,13 +161,14 @@ def _render_portfolio_candidate_source(
         '"""Standalone ABI-V4 PortfolioPluginV2 artifact (pure stdlib + quant_core only)."""\n\n'
         "from __future__ import annotations\n\n"
         "from typing import Any\n\n"
+        "from quant_core.plugins.sp2_portfolio_core import HOLD_PORTFOLIO_IDS\n"
         "from quant_core.plugins.sp2_portfolio_plugin import SP2PortfolioPlugin\n"
         "from quant_core.portfolio_v2 import (\n"
         "    CandidateManifestV2,\n"
         "    CatastropheStopSpecV2,\n"
         "    ExecutionProfileSpecV2,\n"
         ")\n"
-        "from quant_core.strategy_contracts import freeze_value, require_contract\n\n"
+        "from quant_core.strategy_contracts import require_contract\n\n"
         f"STRATEGY_ID: str = {strategy_id!r}\n"
         f"STRATEGY_VERSION: str = {strategy_version!r}\n"
         f"SYMBOLS: tuple[str, ...] = {symbols!r}\n"
@@ -182,13 +183,14 @@ def _render_portfolio_candidate_source(
         f"CATASTROPHE_STOP: dict[str, Any] = {dict(sorted(catastrophe_stop_dict.items()))!r}\n"
         f"DATA_PINS: dict[str, str] = {dict(sorted(data_pins.items()))!r}\n\n\n"
         "class PortfolioPlugin(SP2PortfolioPlugin):\n"
-        '    """Exported zero-drift ABI-V4 PortfolioPluginV2 bound to canonical parameters."""\n\n'
+        '    """Exported zero-drift ABI-V4 PortfolioPluginV2 bound to canonical policy & parameters."""\n\n'
         "    def __init__(\n"
         "        self,\n"
         "        manifest: CandidateManifestV2 | None = None,\n"
         "        *,\n"
         "        artifact_sha256: str | None = None,\n"
         "    ) -> None:\n"
+        '        require_contract(STRATEGY_ID not in HOLD_PORTFOLIO_IDS, "STRATEGY_ON_HOLD")\n'
         "        if manifest is None:\n"
         "            require_contract(\n"
         '                artifact_sha256 is not None, "ARTIFACT_SHA256_OR_MANIFEST_REQUIRED"\n'
@@ -213,13 +215,34 @@ def _render_portfolio_candidate_source(
         "                data_pins=DATA_PINS,\n"
         "            )\n"
         "        else:\n"
-        '            require_contract(manifest.strategy_id == STRATEGY_ID, "ARTIFACT_STRATEGY_ID_MISMATCH")\n'
         "            require_contract(\n"
-        '                manifest.strategy_version == STRATEGY_VERSION, "ARTIFACT_VERSION_MISMATCH"\n'
+        '                isinstance(manifest, CandidateManifestV2), "INVALID_CANDIDATE_MANIFEST"\n'
         "            )\n"
-        '            require_contract(manifest.symbols == SYMBOLS, "ARTIFACT_SYMBOLS_MISMATCH")\n'
         "            require_contract(\n"
-        '                manifest.parameters == freeze_value(PARAMETERS), "ARTIFACT_PARAMS_MISMATCH"\n'
+        '                manifest.strategy_id not in HOLD_PORTFOLIO_IDS, "STRATEGY_ON_HOLD"\n'
+        "            )\n"
+        "            expected_manifest = CandidateManifestV2.build(\n"
+        "                strategy_id=STRATEGY_ID,\n"
+        "                strategy_version=STRATEGY_VERSION,\n"
+        "                plugin_module=manifest.plugin_module,\n"
+        "                plugin_class=manifest.plugin_class,\n"
+        "                symbols=SYMBOLS,\n"
+        "                primary_cadence=PRIMARY_CADENCE,\n"
+        "                active_cadence=ACTIVE_CADENCE,\n"
+        "                warmup_bars=WARMUP_BARS,\n"
+        "                required_s2_series=REQUIRED_S2_SERIES,\n"
+        "                s2_max_staleness_ms=S2_MAX_STALENESS_MS,\n"
+        "                parameters=PARAMETERS,\n"
+        "                execution_profile=ExecutionProfileSpecV2.from_mapping(EXECUTION_PROFILE),\n"
+        "                catastrophe_stop=CatastropheStopSpecV2.from_mapping(CATASTROPHE_STOP),\n"
+        "                governance_ceiling=GOVERNANCE_CEILING,\n"
+        "                artifact_sha256=manifest.artifact_sha256,\n"
+        "                data_pins=DATA_PINS,\n"
+        "            )\n"
+        "            require_contract(\n"
+        "                manifest == expected_manifest\n"
+        "                and manifest.spec_sha256 == expected_manifest.spec_sha256,\n"
+        '                "ARTIFACT_POLICY_BINDING_MISMATCH",\n'
         "            )\n"
         "        super().__init__(manifest)\n"
     )

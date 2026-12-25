@@ -50,6 +50,7 @@ from quant_core.plugins.sp2_portfolio_core import (
     TA2_ES_UNIT_ID,
     apply_execution_profile_step,
     canonical_unit_specs_as_float,
+    compute_risk_budget_allocation_row,
     enforce_row_leverage_caps,
 )
 from quant_core.portfolio_v2 import WEIGHT_QUANT
@@ -63,11 +64,8 @@ from ..batch1_abc import (
 )
 from ..market_rules import APPROX_FILTER_SPECS
 from ..primitives import rolling_mean, rolling_sum, shift
-from ..reference import make_terminal_safety_decide
 from ..registry import StrategyRegistration, StrategyRegistry
 from ..swarm_r1 import build_swarm_causal_panel, compute_swarm_r1_weights
-from .spack1_crisis import compute_spack1_crisis_weights
-from .spack1_microstructure import compute_spack1_micro_weights
 
 SPACK2_PORTFOLIO_CATALOG: tuple[str, ...] = ("SPACK2-PORTFOLIO",)
 
@@ -480,51 +478,16 @@ def _compute_frozen_unit_weight(
     if strat in ("SWARM_R1_SYS_A1_N3_01", "S25-03"):
         c, w, v, _ = compute_swarm_r1_weights(strat, panel_1h, params)
     elif strat == "SPACK1-B2-R2N101-MFE":
+        from .spack1_crisis import compute_spack1_crisis_weights
+
         c, w, v, _ = compute_spack1_crisis_weights(strat, panel_1h, params)
     elif strat in ("SPACK1-B3-N202-LIQ", "SPACK1-B3-N201-REG"):
+        from .spack1_microstructure import compute_spack1_micro_weights
+
         c, w, v, _ = compute_spack1_micro_weights(strat, panel_1h, params)
     else:
         raise ValueError(f"Unsupported frozen unit strategy: {strat!r}")
     return c, w, v
-
-
-def _clamp_shares_to_caps(
-    shares: np.ndarray,
-    units: list[str],
-    *,
-    gross_scale: float,
-    enforce_caps: bool,
-) -> np.ndarray:
-    """Iteratively clamp per-bar sleeve shares so both share <= cap and gross_scale*share <= cap."""
-    if not enforce_caps:
-        return shares
-    _t_len, n_u = shares.shape
-    max_shares = np.ones(n_u, dtype="float64")
-    has_cap = False
-    for k, uid in enumerate(units):
-        cap = ALL_SATELLITE_CAPS.get(uid)
-        if cap is not None:
-            has_cap = True
-            max_shares[k] = min(cap, cap / max(gross_scale, 1.0))
-    if not has_cap:
-        return shares
-
-    out = shares.copy()
-    for _ in range(n_u):
-        over = out > (max_shares[None, :] + 1e-12)
-        if not np.any(over):
-            break
-        excess = np.where(over, out - max_shares[None, :], 0.0).sum(axis=1, keepdims=True)
-        out = np.minimum(out, max_shares[None, :])
-        room = np.maximum(0.0, max_shares[None, :] - out)
-        free = room > 1e-12
-        # Prefer redistributing excess proportionally to current weight among sleeves with room
-        avail = np.where(free, np.maximum(out, 1e-6), 0.0)
-        avail_sum = avail.sum(axis=1, keepdims=True)
-        add = np.where(avail_sum > 0.0, excess * (avail / np.maximum(avail_sum, EPS)), 0.0)
-        out = out + add
-    # Final safety clip (handles pathological case where total cap < 1.0)
-    return np.minimum(out, max_shares[None, :])
 
 
 def _compute_causal_risk_budget_weights(
@@ -540,7 +503,12 @@ def _compute_causal_risk_budget_weights(
     floor_vol: float,
     enforce_caps: bool,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Strictly causal 1-bar-lagged trailing realized-vol risk-budget allocator."""
+    """Strictly causal 1-bar-lagged trailing realized-vol risk-budget allocator.
+
+    Delegates share allocation, satellite-cap clamping, and sleeve combination
+    row-by-row to single-source ``compute_risk_budget_allocation_row`` from
+    ``quant_core.plugins.sp2_portfolio_core`` (eliminating float64/NumPy/fsum drift).
+    """
     px = pd.DataFrame(c.close).ffill().to_numpy(dtype="float64")
     bret = np.zeros_like(px)
     bret[1:] = np.clip(px[1:] / np.maximum(px[:-1], EPS) - 1.0, -0.5, 1.0)
@@ -562,16 +530,23 @@ def _compute_causal_risk_budget_weights(
         )
         sleeve_vols.append(rv)
 
-    budgets = np.array([risk_budgets[u] for u in units], dtype="float64")
-    raw_alloc = np.stack([budgets[k] / sleeve_vols[k] for k in range(len(units))], axis=1)
-    shares = raw_alloc / np.maximum(raw_alloc.sum(axis=1, keepdims=True), EPS)
-    shares = _clamp_shares_to_caps(
-        shares, units, gross_scale=gross_scale, enforce_caps=enforce_caps
-    )
-
-    combined = np.zeros_like(sleeves[0], dtype="float64")
-    for k, ws in enumerate(sleeves):
-        combined += (gross_scale * shares[:, k : k + 1]) * ws
+    t_len, n_sym = sleeves[0].shape
+    n_u = len(units)
+    combined = np.zeros((t_len, n_sym), dtype="float64")
+    shares = np.zeros((t_len, n_u), dtype="float64")
+    sleeve_lists = [ws.tolist() for ws in sleeves]
+    vol_lists = [rv.tolist() for rv in sleeve_vols]
+    for t in range(t_len):
+        raw_row, share_row = compute_risk_budget_allocation_row(
+            units,
+            [sleeve_lists[k][t] for k in range(n_u)],
+            [vol_lists[k][t] for k in range(n_u)],
+            risk_budgets,
+            gross_scale=gross_scale,
+            enforce_caps=enforce_caps,
+        )
+        combined[t] = raw_row
+        shares[t] = share_row
     return combined, shares
 
 
@@ -849,6 +824,8 @@ def _policy_adapter(
     *,
     symbols: Any = None,
 ) -> dict[str, Any]:
+    from ..reference import make_terminal_safety_decide
+
     policy = build_spack2_portfolio_policy(
         name,
         panel,

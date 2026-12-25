@@ -49,6 +49,8 @@ from quant_research.studio.export import (
     isolated_portfolio,
 )
 from quant_research.studio.export.verify_portfolio_v2_parity import (
+    AnchoredStopEpisodeState,
+    advance_anchored_episode_stop,
     build_isolated_frames_from_panel,
     load_s2_tables_for_export,
 )
@@ -78,13 +80,14 @@ from quant_core.strategy_contracts import StrategyContractError
 
 FINALISTS: tuple[str, ...] = ("SP2_DEFENSIVE_RB5_R1B_3M", "SP2_BALANCED_RB5_R1B_3M")
 CAPITAL_TIERS: tuple[int, ...] = (500, 1000, 2000, 5000)
+CAPITAL_MODES: tuple[int | None, ...] = (500, 1000, 2000, 5000, None)
 FULL_DEV_START_MS: int = 1_640_995_200_000  # 2022-01-01T00:00:00Z
 DEV_WARMUP_BAR0_MS: int = 1_638_320_400_000  # 2021-12-01T01:00:00Z
 
 # 4 DEV windows strictly < ACTIVE_DEV_END_MS (2026-04-01T00:00:00Z):
 #   (start_ms, end_ms, warmup_bars)
 GOLDEN_WINDOWS: dict[str, tuple[int, int, int]] = {
-    # Bar 0 of full DEV -> eval 2022-02-19T01Z..2022-02-21T00Z (49/49 active across all 4 tiers)
+    # Bar 0 of full DEV -> eval 2022-02-19T01Z..2022-02-21T00Z (49/49 active across all modes)
     "FULL_SLICE": (DEV_WARMUP_BAR0_MS, DEV_WARMUP_BAR0_MS + (1920 + 48) * HOUR_MS, 1920),
     # Bear / post-FTX -> eval 2022-12-29T00Z..2022-12-31T00Z (covers SOL +31.06% spike + 100% S2 risk-off)
     "EARLY": (1_667_088_000_000, 1_667_088_000_000 + (1440 + 48) * HOUR_MS, 1440),
@@ -96,17 +99,18 @@ GOLDEN_WINDOWS: dict[str, tuple[int, int, int]] = {
 
 GOLDEN_EXPORT_SHAS: dict[str, dict[str, str]] = {
     "SP2_DEFENSIVE_RB5_R1B_3M": {
-        "spec_sha256": "51fe13db1b2b0d424f5dcc68d7b90a38fd989ccc0b014a66fd36bb1902de1048",
-        "artifact_sha256": "3d02235bcf347ff061772071d6b84c99c05e00ccdf94dc376e8ef2afd917b547",
+        "spec_sha256": "6944a8cf838409c2816d6564c51233018608a60bc32c292a81d6d527f5670a54",
+        "artifact_sha256": "fa80549b8c0db8174a37f7cfb56c95491519e6a78b90f4d1ead116db6d851a38",
     },
     "SP2_BALANCED_RB5_R1B_3M": {
-        "spec_sha256": "180d7560b354e5d61ccc6ed4f0ee14a93cd6a7feab5c8ae933b0a688705fa1ba",
-        "artifact_sha256": "cc94592acaa8d3f94d227252b57b8644119408a15b94804fc377792be758be7a",
+        "spec_sha256": "a0ef26e7181e3933c2f89359f8f1354e03fa04c43d16c885e599f70c2a10800c",
+        "artifact_sha256": "3fe674e7b20c8242d9f8c17b92fbc30783f6854ed6af83415a6a7e5f37393cf4",
     },
 }
 
-# Full 4.25-year DEV (2022-01-01..2026-04-01 UTC) canonical target-weight trajectory digests & bounds.
-GOLDEN_FULL_4Y_WEIGHTS: dict[tuple[str, int], dict[str, Any]] = {
+# Full 4.25-year DEV (2022-01-01..2026-04-01 UTC) canonical target-weight trajectory digests & bounds
+# across all 4 explicit tiers ($500/$1k/$2k/$5k) AND common-signal (None).
+GOLDEN_FULL_4Y_WEIGHTS: dict[tuple[str, int | None], dict[str, Any]] = {
     ("SP2_DEFENSIVE_RB5_R1B_3M", 500): {
         "sha256": "1752c9488bf4244254e2a517e68313d3aa753efc834d0bdb4619e8854098f04d",
         "active_bars": 30741,
@@ -134,6 +138,13 @@ GOLDEN_FULL_4Y_WEIGHTS: dict[tuple[str, int], dict[str, Any]] = {
         "max_gross": Decimal("1.177967"),
         "max_leg": Decimal("0.52726"),
         "active_checks": 85305,
+    },
+    ("SP2_DEFENSIVE_RB5_R1B_3M", None): {
+        "sha256": "693fd51fcebef03145d72f969d3683e73d3105c46aeeb252a89930b352131032",
+        "active_bars": 34676,
+        "max_gross": Decimal("1.180486"),
+        "max_leg": Decimal("0.527296"),
+        "active_checks": 87446,
     },
     ("SP2_BALANCED_RB5_R1B_3M", 500): {
         "sha256": "3c2a8d44d4fc376b35671338622b589002125433af17ec66f050d81404d1700d",
@@ -163,48 +174,63 @@ GOLDEN_FULL_4Y_WEIGHTS: dict[tuple[str, int], dict[str, Any]] = {
         "max_leg": Decimal("0.720029"),
         "active_checks": 86201,
     },
+    ("SP2_BALANCED_RB5_R1B_3M", None): {
+        "sha256": "e67991075131fdd538c2a8e6bf3ccea35f4ee7142e541fcfadfd12b408d1dc05",
+        "active_bars": 34676,
+        "max_gross": Decimal("1.578172"),
+        "max_leg": Decimal("0.720212"),
+        "active_checks": 87446,
+    },
 }
 
-# 32-cell isolated `python -I -S -B` canonical decision-stream SHA-256 locks:
-# (window_name, strategy_id, capital_tier) -> SHA-256 of canonical (decision_ms, target_weights, catastrophe_stops)
-GOLDEN_ISOLATED_DECISION_SHAS: dict[tuple[str, str, int], str] = {
-    ("FULL_SLICE", "SP2_DEFENSIVE_RB5_R1B_3M", 500): "fac7fdec95c460917bb9cd669ae1b928994e41ce028983574ca5e0b013da1822",
-    ("FULL_SLICE", "SP2_DEFENSIVE_RB5_R1B_3M", 1000): "75c966faac61f6df7fefe544e4583c8ca387c109a571ed679efcd1fb844753cf",
-    ("FULL_SLICE", "SP2_DEFENSIVE_RB5_R1B_3M", 2000): "8a4da4afa522d6aa3da09e81816da025f72968912bdc8e0c3496cdbf27347b6f",
-    ("FULL_SLICE", "SP2_DEFENSIVE_RB5_R1B_3M", 5000): "66de63b602f36585187c9397957870b520d87800b9e56601504616b6c0972f10",
-    ("FULL_SLICE", "SP2_BALANCED_RB5_R1B_3M", 500): "967e4df6379b15e2075260e13346d5711e970532d0e1898e0c9b3ecdc9b2bb98",
-    ("FULL_SLICE", "SP2_BALANCED_RB5_R1B_3M", 1000): "a690e414fe0b9fdcf02e115fd43fa2c458fd8f4a0af9f4b65c1527e6a891df4c",
-    ("FULL_SLICE", "SP2_BALANCED_RB5_R1B_3M", 2000): "3291bcb3a69938f8d87d0f8ab13705d89dcb0914ab2cb3ea598ac09927e3f3cf",
-    ("FULL_SLICE", "SP2_BALANCED_RB5_R1B_3M", 5000): "7efc2e20b0029dbefc8d40f07829b7521fe9cb9c709973cdad7b03dc969c1dc8",
-    ("EARLY", "SP2_DEFENSIVE_RB5_R1B_3M", 500): "02b91232471a94338998aeb65d5b97c17c9040619bfde7ea57adcb821f61559f",
-    ("EARLY", "SP2_DEFENSIVE_RB5_R1B_3M", 1000): "d11c1c0a3b78322cbefc77ea9ff30f1e445ba73a6f4f4274bc0842ad81de4c62",
-    ("EARLY", "SP2_DEFENSIVE_RB5_R1B_3M", 2000): "d11c1c0a3b78322cbefc77ea9ff30f1e445ba73a6f4f4274bc0842ad81de4c62",
-    ("EARLY", "SP2_DEFENSIVE_RB5_R1B_3M", 5000): "c89636d4f25247a18ed493f5fb4e04f73b2cdb4fb586a96bd02ea412973f5b86",
-    ("EARLY", "SP2_BALANCED_RB5_R1B_3M", 500): "2599eb2f40ba8964accb2f617b8e8cf1d3f91ae761915456f77bc24fbe3f4608",
-    ("EARLY", "SP2_BALANCED_RB5_R1B_3M", 1000): "edf4d506003e64eafe6b81f109332573b89f647305cbf46628ba687d107a39fc",
-    ("EARLY", "SP2_BALANCED_RB5_R1B_3M", 2000): "852ec6c15d499edbdec0daeb46be87a8f55e38abc0e551e5acc9a0e9d2f190f4",
-    ("EARLY", "SP2_BALANCED_RB5_R1B_3M", 5000): "18aeaefe9ebdd39afa64baf88794f4b95d7ed2066bddf6d4ef08c72f0f038a95",
-    ("MID", "SP2_DEFENSIVE_RB5_R1B_3M", 500): "af50f2b40f146374c1384c86ecf31c39f25989639887a1a21b4c2a4b2e153691",
-    ("MID", "SP2_DEFENSIVE_RB5_R1B_3M", 1000): "7e359b9b5ffc4a60e5b4ae116e90bd5ce9f01c2484881fcfed00a5718c52d9c4",
-    ("MID", "SP2_DEFENSIVE_RB5_R1B_3M", 2000): "b2ab669fc26b51a542e6855145533c16f836b994d0b85a2ada584f1845788151",
-    ("MID", "SP2_DEFENSIVE_RB5_R1B_3M", 5000): "ecc49d3c70c89c07efa6f84c834ef44c1354aa50dd59455c1d27381bb991d8b7",
-    ("MID", "SP2_BALANCED_RB5_R1B_3M", 500): "3db0db425623c6859c77909352590d1ec17a769647f23caab16091beee836f26",
-    ("MID", "SP2_BALANCED_RB5_R1B_3M", 1000): "073cf211551b31c0c40e4a1eb346513900b40acdb645d442905fd18f94a17de9",
-    ("MID", "SP2_BALANCED_RB5_R1B_3M", 2000): "83103025995a7ca01a877fe4e6fc4434c34ac9c0112bfccc56ed0cb058ca0d6d",
-    ("MID", "SP2_BALANCED_RB5_R1B_3M", 5000): "70c88feefee480d94760fbb8bf0f093067444b5e8b490a0597a9df8cafcc7f7a",
-    ("RECENT", "SP2_DEFENSIVE_RB5_R1B_3M", 500): "dbfb029c6a5bc1da3e3bb565738a55fa17e567bc14dabb698bb95a11bfec2365",
-    ("RECENT", "SP2_DEFENSIVE_RB5_R1B_3M", 1000): "3dc59f87e378dc98ddaf047cb8188eaf076ca2dfa0d30ae5b0db655916b63282",
-    ("RECENT", "SP2_DEFENSIVE_RB5_R1B_3M", 2000): "6e5ef8700a8443d0bb538ba89f507e36337e1a60e3c03c668324bc34f795ff6d",
-    ("RECENT", "SP2_DEFENSIVE_RB5_R1B_3M", 5000): "393138252d6d7d7d6736f911a08e7ceee8be10b722c6b0a5ebd08513468cc670",
-    ("RECENT", "SP2_BALANCED_RB5_R1B_3M", 500): "9dfffdef3a7c98bea4188f3477101343a2edd6e41d5f4bbf8b0a78a9f34721eb",
-    ("RECENT", "SP2_BALANCED_RB5_R1B_3M", 1000): "06d13950ff913d89671cd0a33013d5d49cde5432dc10994dd81206f56afe04fa",
-    ("RECENT", "SP2_BALANCED_RB5_R1B_3M", 2000): "f7522d5cda4dc62273beda3d3778ff9324cf1efc2d28063dc78edb4283b3f0a2",
-    ("RECENT", "SP2_BALANCED_RB5_R1B_3M", 5000): "5a69e99f819eb0bae8e908168dfa6ac4a201eb02b3a9da0eb4c743ef0022e108",
+# 40-cell isolated `python -I -S -B` canonical decision-stream SHA-256 locks:
+# (window_name, strategy_id, capital_mode) -> SHA-256 of canonical (decision_ms, target_weights, catastrophe_stops)
+GOLDEN_ISOLATED_DECISION_SHAS: dict[tuple[str, str, int | None], str] = {
+    ("FULL_SLICE", "SP2_DEFENSIVE_RB5_R1B_3M", 500): "809b9891e962ca0fd3810104959441f5b9b90d6216535f433e9c28ecb919e7d9",
+    ("FULL_SLICE", "SP2_DEFENSIVE_RB5_R1B_3M", 1000): "24d91570fa27189d0618de6ce8c950507be8eebe179ff4c8b0bd9d8180987813",
+    ("FULL_SLICE", "SP2_DEFENSIVE_RB5_R1B_3M", 2000): "c4d935c834df9172133e19ee79ae4a22d72b8db4a1a68b5a9f6871e3d3b2c1cf",
+    ("FULL_SLICE", "SP2_DEFENSIVE_RB5_R1B_3M", 5000): "d94a692567c9ce72924b041a53d0b4cf8359cda12c59ace229f9572df378ed03",
+    ("FULL_SLICE", "SP2_DEFENSIVE_RB5_R1B_3M", None): "7acb985cb74cc851566e617c768b177bdfd2fbc3490c9083cc4ee7a0f0e0ced4",
+    ("FULL_SLICE", "SP2_BALANCED_RB5_R1B_3M", 500): "0bce08008243d472e50faaca33f2eed4369aeb970273d4d826fd9927dccdbe72",
+    ("FULL_SLICE", "SP2_BALANCED_RB5_R1B_3M", 1000): "9a483c67eac6388825674724941361bc7c9a92b26efd1f260ca9b5f3fbbc14a3",
+    ("FULL_SLICE", "SP2_BALANCED_RB5_R1B_3M", 2000): "7d58b27e40aa06c7e6037764d4f52d2b7896ae0c9c7b60c4720c1c69054ecc6a",
+    ("FULL_SLICE", "SP2_BALANCED_RB5_R1B_3M", 5000): "cc74a19c106a24e1c46843bcf5ed18d1ab1bca43bbc1ef34face73796100fc97",
+    ("FULL_SLICE", "SP2_BALANCED_RB5_R1B_3M", None): "4b239e2fec703b475c0ad5792b559b2ee84cd62c6f8dca4c1cd81d2bf1b1b961",
+    ("EARLY", "SP2_DEFENSIVE_RB5_R1B_3M", 500): "2b41fe2b30ce568c3e549747b622e5280913cf9dd19417280235a3fdeee7e318",
+    ("EARLY", "SP2_DEFENSIVE_RB5_R1B_3M", 1000): "31ea43ce774b1f8092e6d87538d69799d4416942b64714829dbca2732a50205b",
+    ("EARLY", "SP2_DEFENSIVE_RB5_R1B_3M", 2000): "31ea43ce774b1f8092e6d87538d69799d4416942b64714829dbca2732a50205b",
+    ("EARLY", "SP2_DEFENSIVE_RB5_R1B_3M", 5000): "4aad89437a801806a269f411c88d1baacc9a0339d48d3c441aec1f22b273c27e",
+    ("EARLY", "SP2_DEFENSIVE_RB5_R1B_3M", None): "80c737fe1111b6ae30e66a1e1513dfb4fedd8be7f6c0c803d472f2dde1c0fdeb",
+    ("EARLY", "SP2_BALANCED_RB5_R1B_3M", 500): "2593ecb3b65f53bc8c92013d1d354b3f62decfca50964daea283308cad27db2f",
+    ("EARLY", "SP2_BALANCED_RB5_R1B_3M", 1000): "e917abe38053252200a395023676fceb72bcd5330d6a32ffa21bb4b25dd1cd5d",
+    ("EARLY", "SP2_BALANCED_RB5_R1B_3M", 2000): "dffd87ea4edae412b228146906d187532ac3581a588ca1f0a5fd9c411881da78",
+    ("EARLY", "SP2_BALANCED_RB5_R1B_3M", 5000): "48b8911b347e30e8e636e2fe96b55c7ddba20bc02bd926254d6b6ddc9d951901",
+    ("EARLY", "SP2_BALANCED_RB5_R1B_3M", None): "46339de3d3d724fefd160f9e7a6f00642d920d4568de65f9a5a03dcd56aa0cf7",
+    ("MID", "SP2_DEFENSIVE_RB5_R1B_3M", 500): "00bad8f3bd411b6f4933ab0a4391a0dd65f5b0dda356cdac42ede8f77c7dae05",
+    ("MID", "SP2_DEFENSIVE_RB5_R1B_3M", 1000): "7738723f924eac91b7ac87fab3640fbf1b31f724e9d597f54533acfa2d758ed3",
+    ("MID", "SP2_DEFENSIVE_RB5_R1B_3M", 2000): "15d6c68e4db9f20712e2ba7919779a802ae244c88525257b670c7b43f1f28b2b",
+    ("MID", "SP2_DEFENSIVE_RB5_R1B_3M", 5000): "60016c9d6a1114db48bb4a56992b8c12fa24b45e708527d00766fc5386db19c1",
+    ("MID", "SP2_DEFENSIVE_RB5_R1B_3M", None): "5abf4c20bd0491c0a216aa0edb3742ea62bb2009863d62a7037e2e3665368952",
+    ("MID", "SP2_BALANCED_RB5_R1B_3M", 500): "60f2b012adc5236a4370927d44f7d18a71311e666c3f56f816a13b4c70414d0b",
+    ("MID", "SP2_BALANCED_RB5_R1B_3M", 1000): "bd41eb90eaebd3621beb700ab8fbbc7efb1e451227238a27aca443cc8707d315",
+    ("MID", "SP2_BALANCED_RB5_R1B_3M", 2000): "3c90e0f998ca429fbdbb37dbdcaf940ed4da893287423df298feb3925c43c516",
+    ("MID", "SP2_BALANCED_RB5_R1B_3M", 5000): "698b7f068667fc499782fde752911ee07b5bff931ed84d6f9d34aa81a4c7a846",
+    ("MID", "SP2_BALANCED_RB5_R1B_3M", None): "9eaf163198fa956aad7660f0bf82c24e8f90854513fa40b821dafe24a339e859",
+    ("RECENT", "SP2_DEFENSIVE_RB5_R1B_3M", 500): "7551a9b9db8c472af4278499c5f8eef23216a787ea518113f83d1df1aeb46e4e",
+    ("RECENT", "SP2_DEFENSIVE_RB5_R1B_3M", 1000): "44c4b85ea1f7e0d73ee3950527e07b4ea6f238708e87351191e0527553277083",
+    ("RECENT", "SP2_DEFENSIVE_RB5_R1B_3M", 2000): "e0df7dfd2b9e664666f14f840ae6ac98145fc86c71040e3bd0697bcbac73b5c0",
+    ("RECENT", "SP2_DEFENSIVE_RB5_R1B_3M", 5000): "988a194523086dcd15590e8ddcd49e1a55acdec24af7190a53d5f4fc81153b37",
+    ("RECENT", "SP2_DEFENSIVE_RB5_R1B_3M", None): "51789a5a40d06ab85889f17bf73c89b8a0f0c33000f45a8ee003b8bae8f00fde",
+    ("RECENT", "SP2_BALANCED_RB5_R1B_3M", 500): "67a9e47a4054a8641b17d97d311e4911296a1cd166513f26bfedfc37eedf5ed0",
+    ("RECENT", "SP2_BALANCED_RB5_R1B_3M", 1000): "5c2215b87a1748a0b82ff711aa186edc1dafe35ad1ddf94f248873c08c46e7d9",
+    ("RECENT", "SP2_BALANCED_RB5_R1B_3M", 2000): "d821d207ef94737ad343ddce206419c95dcbd49c462dad619c485bad9d74a6fc",
+    ("RECENT", "SP2_BALANCED_RB5_R1B_3M", 5000): "988b950ac6dd8781997174c2db3c6bcc57c80b3ca6f36ed6f9a0946345dd0bc9",
+    ("RECENT", "SP2_BALANCED_RB5_R1B_3M", None): "37cc1a61e0356cbc2a3383cbfa09523e0388fc92339c5d29b3c59750f8de6123",
 }
 
 GOLDEN_S2_DEGRADED_SHAS: dict[str, str] = {
-    "SP2_DEFENSIVE_RB5_R1B_3M": "fad33a25fd332e2a8dc09fd534335a7461d33079b7fbfcb69ed20191cd7594b3",
-    "SP2_BALANCED_RB5_R1B_3M": "1abc38ee6e857c0d290eb3ba2f539bde679d2819a6c680a278952335bf40cf05",
+    "SP2_DEFENSIVE_RB5_R1B_3M": "1d4b5b25f1d8641ad36cfac5508f282de2e4afe193f6a60e0d5c8a6f8a88f455",
+    "SP2_BALANCED_RB5_R1B_3M": "6d10e6d7e787bc344906f53bcd593e8e995d07113525d37a3981a352ede335fb",
 }
 
 # Exact full 4.25-year l3_simulator.py ($5,000, 10bp, 1xF) golden invariants.
@@ -367,14 +393,16 @@ def dev_ctx(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             )
             exports[sid] = (out_dir, manifest)
 
-        # Shared full 4.25-year Research weights across all 2 x 4 = 8 (strategy, tier) cells.
-        full_weights: dict[tuple[str, int], tuple[Any, np.ndarray]] = {}
+        # Shared full 4.25-year Research weights across all 2 x 5 = 10 (strategy, mode) cells
+        # covering all 4 explicit capital tiers ($500/$1k/$2k/$5k) AND common-signal (None).
+        full_weights: dict[tuple[str, int | None], tuple[Any, np.ndarray]] = {}
         for sid in FINALISTS:
-            for cap in CAPITAL_TIERS:
-                r_params = get_finalist_portfolio_params(sid, capital_usdt=float(cap))
+            for cap in CAPITAL_MODES:
+                cap_f = float(cap) if cap is not None else None
+                r_params = get_finalist_portfolio_params(sid, capital_usdt=cap_f)
                 r_params["exogenous_root"] = str(exog_p)
                 c, w_res, _, _ = compute_spack2_portfolio_weights(
-                    "SPACK2-PORTFOLIO", panel_full, r_params, capital_usdt=float(cap)
+                    "SPACK2-PORTFOLIO", panel_full, r_params, capital_usdt=cap_f
                 )
                 full_weights[(sid, cap)] = (c, w_res)
 
@@ -485,19 +513,20 @@ def test_s_clean_4_isolated_multi_window_4tier_j3_parity_and_restart(
     )
     assert int(sub["decision_ms"].max()) < ACTIVE_DEV_END_MS
 
-    # Build immutable pure-Decimal ABI-V4 frames once per (window, strategy); run all 4 tiers
-    # as completely independent cold-start executions inside one `python -I -S -B` process.
+    # Build immutable pure-Decimal ABI-V4 frames once per (window, strategy); run all 5 modes
+    # ($500/$1k/$2k/$5k + common-signal None) as independent cold-start executions inside one
+    # `python -I -S -B` process.
     _, base_frames = build_isolated_frames_from_panel(
         sub, s2_tables, warmup_bars=warm, equity_usdt=None
     )
     runs_payload = [
         {
-            "run_id": str(cap),
-            "equity_usdt": str(cap),
+            "run_id": "common" if cap is None else str(cap),
+            "equity_usdt": None if cap is None else str(cap),
             "restart_at_indices": [12, 32],
             "verify_restart_equivalence": True,
         }
-        for cap in CAPITAL_TIERS
+        for cap in CAPITAL_MODES
     ]
     report = isolated_portfolio(
         out_dir,
@@ -507,21 +536,23 @@ def test_s_clean_4_isolated_multi_window_4tier_j3_parity_and_restart(
     )
     assert report["isolated"] is True
 
-    for cap in CAPITAL_TIERS:
-        run_rep = report["runs"][str(cap)]
+    for cap in CAPITAL_MODES:
+        rid = "common" if cap is None else str(cap)
+        run_rep = report["runs"][rid]
         decisions = run_rep["decisions"]
         assert len(decisions) == 49
         assert len(run_rep["restart_checkpoints"]) == 2
-        assert run_rep["restart_diff_count"] == 0, f"{window_name} {strategy_id} ${cap}: restart drift"
+        assert run_rep["restart_diff_count"] == 0, f"{window_name} {strategy_id} {rid}: restart drift"
 
         # Reference Research weights: FULL_SLICE checks directly against the full 4.25yr trajectory!
         if window_name == "FULL_SLICE":
             c_ref, w_ref = dev_ctx["full_weights"][(strategy_id, cap)]
         else:
-            r_params = get_finalist_portfolio_params(strategy_id, capital_usdt=float(cap))
+            cap_f = float(cap) if cap is not None else None
+            r_params = get_finalist_portfolio_params(strategy_id, capital_usdt=cap_f)
             r_params["exogenous_root"] = str(dev_ctx["exog_p"])
             c_ref, w_ref, _, _ = compute_spack2_portfolio_weights(
-                "SPACK2-PORTFOLIO", sub, r_params, capital_usdt=float(cap)
+                "SPACK2-PORTFOLIO", sub, r_params, capital_usdt=cap_f
             )
         ms_to_idx = {int(t): i for i, t in enumerate(c_ref.decision_ms)}
 
@@ -537,7 +568,7 @@ def test_s_clean_4_isolated_multi_window_4tier_j3_parity_and_restart(
                 rw_f = float(w_ref[r_idx, j])
                 rw = Decimal(repr(rw_f)) if rw_f != 0.0 else Decimal("0")
                 pw = Decimal(dec["target_weights"][sym])
-                assert pw == rw, f"0-diff breach {window_name} {strategy_id} ${cap} {t_ms} {sym}: {pw} != {rw}"
+                assert pw == rw, f"0-diff breach {window_name} {strategy_id} {rid} {t_ms} {sym}: {pw} != {rw}"
                 assert abs(pw) <= DEFAULT_MAX_LEG_LEVERAGE
                 gross += abs(pw)
                 if pw != Decimal("0"):
@@ -545,7 +576,7 @@ def test_s_clean_4_isolated_multi_window_4tier_j3_parity_and_restart(
             assert gross <= DEFAULT_MAX_GROSS_LEVERAGE
             if active:
                 nz_bars += 1
-        assert nz_bars == 49, f"expected active positions across {window_name} {strategy_id} ${cap}"
+        assert nz_bars == 49, f"expected active positions across {window_name} {strategy_id} {rid}"
 
         # Lock deterministic golden decision-stream SHA-256 digest (weights + stops + timestamps).
         actual_sha = _hash_isolated_decisions(decisions)
@@ -704,56 +735,91 @@ def test_s_clean_4_full_4y_5m_catastrophe_sl_zero_triggers_and_liquidation_headr
 
     global_worst_excursion = 0.0
     global_min_stop_headroom = 1e9
+    global_min_anchored_margin_entry = 1e9
+    global_min_anchored_margin_ref = 1e9
+    global_min_liq_gap_binance_185 = 1e9
+    global_min_liq_gap_5pct_185 = 1e9
 
     for sid in FINALISTS:
-        for cap in CAPITAL_TIERS:
+        for cap in CAPITAL_MODES:
             c, w_res = dev_ctx["full_weights"][(sid, cap)]
             # Zero-tolerance float64 & Decimal leverage bounds over full 4.25yr DEV span.
             assert float(np.max(np.sum(np.abs(w_res), axis=1))) <= float(DEFAULT_MAX_GROSS_LEVERAGE)
             assert float(np.max(np.abs(w_res))) <= float(DEFAULT_MAX_LEG_LEVERAGE)
 
-            triggers = 0
+            ep_states = {sym: AnchoredStopEpisodeState() for sym in c.symbols}
+            anchored_triggers = 0
+            fresh_triggers = 0
             active_checks = 0
+            episode_count = 0
             worst_exc = 0.0
             min_stop_headroom = 1e9
-            min_liq_gap_binance = 1e9
-            min_liq_gap_5pct = 1e9
+            min_anchored_margin_entry = 1e9
+            min_anchored_margin_ref = 1e9
+            min_liq_gap_binance_185 = 1e9
+            min_liq_gap_5pct_185 = 1e9
             max_stop_dist = 0.0
 
             for t in eval_idxs:
                 row = w_res[t]
                 gross = float(np.sum(np.abs(row)))
-                if gross <= 0.0:
-                    continue
-                lev_f = max(1.0, gross)
                 lev_d = Decimal(repr(gross)) if gross > 1.0 else Decimal("1")
                 for j, sym in enumerate(c.symbols):
                     w = float(row[j])
                     if w == 0.0:
+                        advance_anchored_episode_stop(
+                            ep_states[sym],
+                            weight=Decimal("0"),
+                            ref_px=Decimal("1"),
+                            leverage=Decimal("1"),
+                            catastrophe_stop=DEFAULT_CATASTROPHE_STOP_V4,
+                        )
                         continue
                     px = float(c.close[t, j])
                     if not math.isfinite(px) or px <= 0.0:
                         continue
                     atr_v = float(atr_mat[t, j])
                     side = 1 if w > 0.0 else -1
-                    stop_px = DEFAULT_CATASTROPHE_STOP_V4.compute_stop_price(
+                    px_d = Decimal(repr(px))
+                    atr_d = (
+                        Decimal(repr(atr_v)) if (math.isfinite(atr_v) and atr_v > 0.0) else None
+                    )
+                    fresh_stop = DEFAULT_CATASTROPHE_STOP_V4.compute_stop_price(
                         side=side,
-                        reference_px=Decimal(repr(px)),
-                        atr_24h=Decimal(repr(atr_v)) if (math.isfinite(atr_v) and atr_v > 0.0) else None,
+                        reference_px=px_d,
+                        atr_24h=atr_d,
                         leverage=lev_d,
                     )
-                    stop_dist = abs(px - float(stop_px)) / px
+                    entry_d, anchored_stop, opened = advance_anchored_episode_stop(
+                        ep_states[sym],
+                        weight=Decimal(repr(w)),
+                        ref_px=px_d,
+                        leverage=lev_d,
+                        catastrophe_stop=DEFAULT_CATASTROPHE_STOP_V4,
+                        entry_stop_override=fresh_stop,
+                        atr_24h=atr_d,
+                    )
+                    assert entry_d is not None and anchored_stop is not None
+                    if opened:
+                        episode_count += 1
+
+                    stop_dist = abs(px - float(fresh_stop)) / px
                     max_stop_dist = max(max_stop_dist, stop_dist)
 
-                    # Emergency stop MUST sit strictly inside isolated liquidation distance
-                    # under both Binance USD-M MMR and conservative 5% scenario MMR.
+                    # Continuous-episode anchored stop MUST sit strictly inside isolated
+                    # liquidation price at 1.85x leverage relative to weighted-avg entry under
+                    # BOTH venue proxy MMRs and conservative 5% scenario MMR.
+                    entry_f = float(entry_d)
+                    anchored_f = float(anchored_stop)
                     mmr_bin = float(BINANCE_USDM_FILTERS[sym].maint_margin_rate)
-                    liq_bin = _isolated_liq_distance(lev_f, mmr_bin, side)
-                    liq_5pct = _isolated_liq_distance(lev_f, 0.05, side)
-                    assert stop_dist < liq_bin, f"{sid} ${cap} {sym} stop >= Binance liq"
-                    assert stop_dist < liq_5pct, f"{sid} ${cap} {sym} stop >= 5%-MMR liq"
-                    min_liq_gap_binance = min(min_liq_gap_binance, liq_bin - stop_dist)
-                    min_liq_gap_5pct = min(min_liq_gap_5pct, liq_5pct - stop_dist)
+                    liq_bin_px = entry_f * (1.0 - side / 1.85) / (1.0 - side * mmr_bin)
+                    liq_5pct_px = entry_f * (1.0 - side / 1.85) / (1.0 - side * 0.05)
+                    gap_bin_185 = side * (anchored_f - liq_bin_px) / entry_f
+                    gap_5pct_185 = side * (anchored_f - liq_5pct_px) / entry_f
+                    assert gap_bin_185 > 0.0, f"{sid} {cap} {sym} anchored stop breaches Binance 1.85x liq"
+                    assert gap_5pct_185 > 0.0, f"{sid} {cap} {sym} anchored stop breaches 5%-MMR 1.85x liq"
+                    min_liq_gap_binance_185 = min(min_liq_gap_binance_185, gap_bin_185)
+                    min_liq_gap_5pct_185 = min(min_liq_gap_5pct_185, gap_5pct_185)
 
                     active_checks += 1
                     for hi_m, lo_m in aligned_ext.values():
@@ -763,34 +829,66 @@ def test_s_clean_4_full_4y_5m_catastrophe_sl_zero_triggers_and_liquidation_headr
                                 exc = max(0.0, (px - lo) / px)
                                 worst_exc = max(worst_exc, exc)
                                 min_stop_headroom = min(min_stop_headroom, stop_dist - exc)
-                                if Decimal(repr(lo)) <= stop_px:
-                                    triggers += 1
+                                min_anchored_margin_entry = min(
+                                    min_anchored_margin_entry, (lo - anchored_f) / entry_f
+                                )
+                                min_anchored_margin_ref = min(
+                                    min_anchored_margin_ref, (lo - anchored_f) / px
+                                )
+                                lo_d = Decimal(repr(lo))
+                                if lo_d <= anchored_stop:
+                                    anchored_triggers += 1
+                                if lo_d <= fresh_stop:
+                                    fresh_triggers += 1
                         else:
                             hi = float(hi_m[t, j])
                             if math.isfinite(hi):
                                 exc = max(0.0, (hi - px) / px)
                                 worst_exc = max(worst_exc, exc)
                                 min_stop_headroom = min(min_stop_headroom, stop_dist - exc)
-                                if Decimal(repr(hi)) >= stop_px:
-                                    triggers += 1
+                                min_anchored_margin_entry = min(
+                                    min_anchored_margin_entry, (anchored_f - hi) / entry_f
+                                )
+                                min_anchored_margin_ref = min(
+                                    min_anchored_margin_ref, (anchored_f - hi) / px
+                                )
+                                hi_d = Decimal(repr(hi))
+                                if hi_d >= anchored_stop:
+                                    anchored_triggers += 1
+                                if hi_d >= fresh_stop:
+                                    fresh_triggers += 1
 
             expected_checks = GOLDEN_FULL_4Y_WEIGHTS[(sid, cap)]["active_checks"]
             assert active_checks == expected_checks
-            assert triggers == 0, f"{sid} ${cap} triggered catastrophe-SL {triggers} times on 5m DEV"
+            assert episode_count > 400
+            assert anchored_triggers == 0, f"{sid} {cap} anchored stop crossed {anchored_triggers} times on 5m DEV"
+            assert fresh_triggers == 0, f"{sid} {cap} fresh stop crossed {fresh_triggers} times on 5m DEV"
             assert max_stop_dist <= 0.35 + 1e-9
             assert min_stop_headroom >= 0.039
-            if sid == "SP2_DEFENSIVE_RB5_R1B_3M":
-                assert min_liq_gap_binance >= 0.52
-                assert min_liq_gap_5pct >= 0.45
-            else:
-                assert min_liq_gap_binance >= 0.30
-                assert min_liq_gap_5pct >= 0.24
+            assert min_anchored_margin_entry >= 0.058
+            assert min_anchored_margin_ref >= 0.052
+            assert min_liq_gap_binance_185 >= 0.175
+            assert min_liq_gap_5pct_185 >= 0.117
             global_worst_excursion = max(global_worst_excursion, worst_exc)
             global_min_stop_headroom = min(global_min_stop_headroom, min_stop_headroom)
+            global_min_anchored_margin_entry = min(
+                global_min_anchored_margin_entry, min_anchored_margin_entry
+            )
+            global_min_anchored_margin_ref = min(
+                global_min_anchored_margin_ref, min_anchored_margin_ref
+            )
+            global_min_liq_gap_binance_185 = min(
+                global_min_liq_gap_binance_185, min_liq_gap_binance_185
+            )
+            global_min_liq_gap_5pct_185 = min(global_min_liq_gap_5pct_185, min_liq_gap_5pct_185)
 
-    # Lock exact worst observed 5m adverse excursion across the 4.25yr DEV archive (SOL 2022-12-29 +31.06%).
+    # Lock exact worst observed 5m adverse excursion & anchored margins across all 37,224 DEV hours.
     assert 0.3100 <= global_worst_excursion <= 0.3110
     assert 0.0390 <= global_min_stop_headroom <= 0.0400
+    assert 0.0585 <= global_min_anchored_margin_entry <= 0.0595
+    assert 0.0520 <= global_min_anchored_margin_ref <= 0.0530
+    assert global_min_liq_gap_binance_185 >= 0.1752
+    assert global_min_liq_gap_5pct_185 >= 0.1171
 
 
 # ---------------------------------------------------------------------------
@@ -800,24 +898,25 @@ def test_s_clean_4_full_4y_5m_catastrophe_sl_zero_triggers_and_liquidation_headr
 
 def test_s_clean_4_golden_full_4y_weight_digests_and_l3_metrics(dev_ctx: dict[str, Any]) -> None:
     """Lock full 4.25-year canonical weight SHA-256 digests, tier invariants, and L3 metrics."""
-    # 1. Full 4.25-year canonical target-weight SHA-256 & exposure invariants across all 8 cells.
+    # 1. Full 4.25-year canonical target-weight SHA-256 & exposure invariants across all 10 cells
+    # (4 explicit capital tiers + common-signal None).
     for sid in FINALISTS:
         tier_shas: set[str] = set()
-        for cap in CAPITAL_TIERS:
+        for cap in CAPITAL_MODES:
             c, w_res = dev_ctx["full_weights"][(sid, cap)]
             sha, active_bars, max_g, max_l = _hash_canonical_weight_matrix(
                 c.decision_ms, c.symbols, w_res, eval_start_ms=FULL_DEV_START_MS
             )
             exp = GOLDEN_FULL_4Y_WEIGHTS[(sid, cap)]
-            assert sha == exp["sha256"], f"weight trajectory drift for {sid} ${cap}: {sha}"
+            assert sha == exp["sha256"], f"weight trajectory drift for {sid} {cap}: {sha}"
             assert active_bars == exp["active_bars"]
             assert max_g == exp["max_gross"]
             assert max_l == exp["max_leg"]
             assert max_g <= DEFAULT_MAX_GROSS_LEVERAGE
             assert max_l <= DEFAULT_MAX_LEG_LEVERAGE
             tier_shas.add(sha)
-        # All 4 tiers produce distinct realistic lot/min-notional quantized trajectories.
-        assert len(tier_shas) == 4
+        # All 5 modes (4 tiers + common-signal) produce distinct canonical trajectories.
+        assert len(tier_shas) == 5
 
     # 2. Full 4.25-year exact l3_simulator.py replay ($5,000, 10bp, 1xF) golden metric lock.
     panel_full = dev_ctx["panel_full"]
