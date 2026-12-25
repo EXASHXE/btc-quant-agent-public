@@ -15,6 +15,11 @@ from quant_api.agent.memory import StructuredMemory
 from quant_api.agent.runtime import AgentRuntime, ProviderTurn, TokenUsage, ToolCallRequest
 from quant_api.agent.tools import TOOL_NAMES, ToolBox
 from quant_api.app import create_app
+from tests.infra20._legacy_store_ddl import (
+    EVENTS_TABLE_DDL,
+    META_TABLE_DDL,
+    QMTJ_APP_ID,
+)
 from tests.infra20.test_p1_api_push.test_api import (
     CARD,
     EP,
@@ -27,11 +32,6 @@ from tests.infra20.test_p1_api_push.test_api import (
     market_fixture as _base_market_fixture,
 )
 
-from quant_agent_bridge.manual_journal import (
-    EVENTS_TABLE_DDL,
-    META_TABLE_DDL,
-    QMTJ_APP_ID,
-)
 from quant_core.model import digest
 from quant_core.monitoring_contracts import utc_timestamp
 from quant_core.prospective_scorecard import ProspectiveScorecard, ProspectiveSignal

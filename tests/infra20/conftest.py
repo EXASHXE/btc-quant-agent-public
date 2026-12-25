@@ -9,7 +9,6 @@ for candidate in (
     REPO / "packages/quant_core/src",
     REPO / "packages/quant_transport/src",
     REPO / "packages/quant_runtime/src",
-    REPO / "packages/quant_agent_bridge/src",
 ):
     text = str(candidate)
     if text not in sys.path:

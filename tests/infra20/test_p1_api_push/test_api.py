@@ -11,9 +11,8 @@ from fastapi.testclient import TestClient
 from quant_api.app import create_app
 from quant_api.config import DOMAINS, FRAMES, Config
 from quant_api.terminal_store import APP_ID
+from tests.infra20._legacy_store_ddl import INCIDENTS_SCHEMA_V1, WATCH_SCHEMA
 
-from quant_agent_bridge.guardian_incidents import INCIDENTS_SCHEMA_V1
-from quant_agent_bridge.opportunity_watchlist import _SCHEMA as WATCH_SCHEMA
 from quant_core.account_context import RISK_SCHEMA, _snapshot_pin
 from quant_core.cli import offline_scope
 from quant_core.collector import ORIGIN_FIXTURE, collect

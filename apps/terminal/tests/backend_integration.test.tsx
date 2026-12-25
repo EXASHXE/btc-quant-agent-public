@@ -41,11 +41,11 @@ from pathlib import Path
 repo = Path(sys.argv[1])
 state_root = Path(sys.argv[2])
 for rel in (
+    ".",
     "apps/quant_api/src",
     "packages/quant_core/src",
     "packages/quant_transport/src",
     "packages/quant_runtime/src",
-    "packages/quant_agent_bridge/src",
     "scripts/ops",
 ):
     p = str(repo / rel)
@@ -60,8 +60,7 @@ from quant_api.execution_worker import ExecutionWorker
 from quant_api.pilot1 import PilotRuntime
 from quant_api.push.notifier import Notification, OfflineNoopPushAdapter, PushNotifier, Severity
 from quant_api.terminal_store import TerminalStore
-from quant_agent_bridge.guardian_incidents import INCIDENTS_SCHEMA_V1
-from quant_agent_bridge.opportunity_watchlist import _SCHEMA as WATCH_SCHEMA
+from tests.infra20._legacy_store_ddl import INCIDENTS_SCHEMA_V1, WATCH_SCHEMA
 from quant_core.cli import offline_scope
 from quant_core.collector import ORIGIN_FIXTURE, collect
 from quant_core.engine_v1 import base_card
