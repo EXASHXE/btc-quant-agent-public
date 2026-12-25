@@ -19,7 +19,9 @@ from .sp2_portfolio_core import (
     apply_execution_profile_step,
     build_preset_parameters,
     canonical_unit_specs_as_float,
+    compute_risk_budget_allocation_row,
     enforce_row_leverage_caps,
+    format_feature_decimal_lossless,
     quantize_row_down_zero_tolerance,
 )
 from .sp2_portfolio_plugin import SP2PortfolioPlugin
@@ -39,6 +41,8 @@ __all__ = [
     "apply_execution_profile_step",
     "build_preset_parameters",
     "canonical_unit_specs_as_float",
+    "compute_risk_budget_allocation_row",
     "enforce_row_leverage_caps",
+    "format_feature_decimal_lossless",
     "quantize_row_down_zero_tolerance",
 ]

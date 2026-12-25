@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -30,8 +29,11 @@ from quant_research.studio.export import (
     isolated_portfolio,
 )
 from quant_research.studio.export.verify_portfolio_v2_parity import (
+    AnchoredStopEpisodeState,
+    advance_anchored_episode_stop,
     build_isolated_frames_from_panel,
     verify_portfolio_v2_parity,
+    verify_portfolio_v2_parity_modes,
 )
 from quant_research.studio.sdk.plugins.spack2_portfolio import (
     ALL_SATELLITE_CAPS,
@@ -59,6 +61,7 @@ from quant_core.portfolio_v2 import (
     PORTFOLIO_STATE_SYMBOL,
     REQUIRED_S2_SERIES_WAVE0,
     CandidateManifestV2,
+    CatastropheStopSpecV2,
     ExecutionProfileSpecV2,
     HourlyFeatureBarV2,
     PortfolioPluginV2,
@@ -328,6 +331,129 @@ def test_export_portfolio_v2_manifest_and_tamper_rejection(
     (out_dir / "candidate_manifest.json").write_text(bad_manifest, encoding="utf-8")
     with pytest.raises(RuntimeError, match="MANIFEST_SPEC_SHA256_MISMATCH"):
         isolated_portfolio(out_dir, QUANT_CORE_SRC)
+
+
+@pytest.mark.parametrize("strategy_id", ["SP2_DEFENSIVE_RB5_R1B_3M", "SP2_BALANCED_RB5_R1B_3M"])
+def test_f3_exported_candidate_full_policy_binding_and_hold_guard(
+    strategy_id: str, tmp_path: Path
+) -> None:
+    """F3 regression: rebuilt valid-SHA manifests mutating ANY policy field fail closed."""
+    from quant_research.studio.export import _assert_pure_stdlib_ast
+
+    out_dir = tmp_path / f"f3_bind_{strategy_id}"
+    manifest = export_portfolio_v2(
+        strategy_id,
+        out_dir,
+        quant_core_path=QUANT_CORE_SRC,
+        reference_capital_usdt="5000",
+    )
+    cand_path = out_dir / "candidate.py"
+    manifest_path = out_dir / "candidate_manifest.json"
+    orig_manifest_json = manifest_path.read_text(encoding="utf-8")
+
+    # Generated candidate.py remains 100% pure stdlib + quant_core only.
+    _assert_pure_stdlib_ast(cand_path.read_text(encoding="utf-8"), allow_quant_core=True, label="candidate.py")
+
+    # Load generated PortfolioPlugin directly for both direct and isolated subprocess checks.
+    spec = importlib.util.spec_from_file_location(f"f3_cand_{strategy_id}", cand_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    plugin_cls = mod.PortfolioPlugin
+
+    # Valid instantiations (explicit manifest and artifact_sha256-only) succeed.
+    assert plugin_cls(manifest).manifest_v2 == manifest
+    assert plugin_cls(artifact_sha256=manifest.artifact_sha256).manifest_v2 == manifest
+
+    base_kwargs: dict[str, Any] = {
+        "strategy_id": manifest.strategy_id,
+        "strategy_version": manifest.strategy_version,
+        "plugin_module": manifest.plugin_module,
+        "plugin_class": manifest.plugin_class,
+        "symbols": manifest.symbols,
+        "primary_cadence": manifest.primary_cadence,
+        "active_cadence": manifest.active_cadence,
+        "warmup_bars": dict(manifest.warmup_bars),
+        "required_s2_series": manifest.required_s2_series,
+        "s2_max_staleness_ms": manifest.s2_max_staleness_ms,
+        "parameters": dict(manifest.parameters),
+        "execution_profile": manifest.execution_profile,
+        "catastrophe_stop": manifest.catastrophe_stop,
+        "governance_ceiling": manifest.governance_ceiling,
+        "artifact_sha256": manifest.artifact_sha256,
+        "data_pins": dict(manifest.data_pins),
+    }
+
+    alt_strategy_id = (
+        "SP2_BALANCED_RB5_R1B_3M"
+        if strategy_id == "SP2_DEFENSIVE_RB5_R1B_3M"
+        else "SP2_DEFENSIVE_RB5_R1B_3M"
+    )
+    alt_params = dict(manifest.parameters)
+    alt_params["gross_scale"] = "1.5"
+    alt_pins = dict(manifest.data_pins)
+    alt_pins["panel_v2_sha256"] = "0" * 64
+    alt_exec_profile = ExecutionProfileSpecV2(
+        profile_id=manifest.execution_profile.profile_id,
+        netting_mode=manifest.execution_profile.netting_mode,
+        rounding_mode=manifest.execution_profile.rounding_mode,
+        deadband_abs=manifest.execution_profile.deadband_abs,
+        deadband_rel=manifest.execution_profile.deadband_rel,
+        max_gross_leverage=manifest.execution_profile.max_gross_leverage,
+        max_leg_leverage=manifest.execution_profile.max_leg_leverage,
+        min_notional_aware=manifest.execution_profile.min_notional_aware,
+        step_round_aware=manifest.execution_profile.step_round_aware,
+        min_notional_buffer=Decimal("1.02"),
+        btc_policy=manifest.execution_profile.btc_policy,
+        weight_quant=manifest.execution_profile.weight_quant,
+    )
+    alt_cat_stop = CatastropheStopSpecV2(
+        floor_pct=Decimal("0.10"),
+        atr_24h_mult=manifest.catastrophe_stop.atr_24h_mult,
+        max_distance_pct=Decimal("0.40"),
+        liquidation_safety_fraction=Decimal("0.80"),
+    )
+
+    mutations: list[tuple[str, dict[str, Any]]] = [
+        ("governance_ceiling", {"governance_ceiling": "ELIGIBLE_ALLOWED"}),
+        ("data_pins", {"data_pins": alt_pins}),
+        ("s2_max_staleness_ms_121h", {"s2_max_staleness_ms": 121 * HOUR_MS}),
+        ("catastrophe_stop", {"catastrophe_stop": alt_cat_stop}),
+        ("execution_profile", {"execution_profile": alt_exec_profile}),
+        ("warmup_bars", {"warmup_bars": {"1h": 720, "5m": 12}}),
+        ("required_s2_series", {"required_s2_series": ("qqq", "stablecoin_supply")}),
+        ("primary_cadence", {"primary_cadence": "4h"}),
+        ("active_cadence", {"active_cadence": "15m"}),
+        ("strategy_version", {"strategy_version": "2.0.0"}),
+        ("symbols", {"symbols": ("BTCUSDT", "ETHUSDT")}),
+        ("parameters", {"parameters": alt_params}),
+        ("strategy_id_swap", {"strategy_id": alt_strategy_id}),
+    ]
+
+    for label, patch in mutations:
+        rebuilt = CandidateManifestV2.build(**(base_kwargs | patch))
+        # Direct instantiation fails closed.
+        with pytest.raises(StrategyContractError, match="ARTIFACT_POLICY_BINDING_MISMATCH"):
+            plugin_cls(rebuilt)
+        # Isolated `-I -S -B` verification with unchanged candidate.py fails closed.
+        manifest_path.write_text(rebuilt.to_json() + "\n", encoding="utf-8")
+        with pytest.raises(RuntimeError, match="ARTIFACT_POLICY_BINDING_MISMATCH"):
+            isolated_portfolio(out_dir, QUANT_CORE_SRC)
+
+    # Rebuilt valid-SHA manifest targeting HOLD Alpha IDs fails closed with STRATEGY_ON_HOLD.
+    for hold_id in sorted(HOLD_PORTFOLIO_IDS):
+        rebuilt_hold = CandidateManifestV2.build(**(base_kwargs | {"strategy_id": hold_id}))
+        with pytest.raises(StrategyContractError, match="STRATEGY_ON_HOLD"):
+            plugin_cls(rebuilt_hold)
+        manifest_path.write_text(rebuilt_hold.to_json() + "\n", encoding="utf-8")
+        with pytest.raises(RuntimeError, match="STRATEGY_ON_HOLD"):
+            isolated_portfolio(out_dir, QUANT_CORE_SRC)
+
+    # Restoring original manifest passes isolated verification again.
+    manifest_path.write_text(orig_manifest_json, encoding="utf-8")
+    ok = isolated_portfolio(out_dir, QUANT_CORE_SRC)
+    assert ok["isolated"] is True
+    assert ok["spec_sha256"] == manifest.spec_sha256
 
 
 def test_legacy_single_symbol_export_backward_compatible(tmp_path: Path) -> None:
@@ -674,30 +800,36 @@ def test_real_dev_panel_v2_isolated_parity_restart_and_catastrophe_sl(
     )
     assert "exogenous_s2_manifest_sha256" in manifest.data_pins
 
-    report = verify_portfolio_v2_parity(
+    reports = verify_portfolio_v2_parity_modes(
         out_dir,
         strategy_id,
         panel,
+        capital_modes=(None, 5000.0, 500.0),
         exogenous_root=exog_p,
         quant_core_path=QUANT_CORE_SRC,
         warmup_bars=1440,
-        capital_usdt=5000.0,
         restart_offsets=(100, 500, 900),
     )
-    assert report["isolated"] is True
-    assert report["eval_decisions"] > 1000
-    assert report["nonzero_bars"] > 500
-    assert report["weight_diff_count"] == 0, report["weight_diffs_sample"]
-    assert report["max_weight_diff"] == "0"
-    assert report["restart_diff_count"] == 0
-    assert len(report["restart_checkpoints"]) == 3
-    assert report["catastrophe_stop_trigger_count"] == 0, report["catastrophe_stop_triggers_sample"]
-    assert Decimal(report["max_gross_observed"]) <= Decimal("1.85")
-    assert Decimal(report["max_leg_observed"]) <= Decimal("0.95")
+    for mode_label, report in reports.items():
+        assert report["isolated"] is True, mode_label
+        assert report["eval_decisions"] > 1000, mode_label
+        assert report["nonzero_bars"] > 500, mode_label
+        assert report["weight_diff_count"] == 0, (mode_label, report["weight_diffs_sample"])
+        assert report["max_weight_diff"] == "0", mode_label
+        assert report["restart_diff_count"] == 0, mode_label
+        assert len(report["restart_checkpoints"]) == 3, mode_label
+        assert report["anchored_episode_count"] > 0, mode_label
+        assert report["catastrophe_stop_trigger_count"] == 0, (
+            mode_label,
+            report["catastrophe_stop_triggers_sample"],
+        )
+        assert report["fresh_stop_trigger_count"] == 0, mode_label
+        assert Decimal(report["max_gross_observed"]) <= Decimal("1.85"), mode_label
+        assert Decimal(report["max_leg_observed"]) <= Decimal("0.95"), mode_label
 
 
 def test_real_dev_full_4y_catastrophe_sl_zero_triggers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify calibrated CatastropheStopSpecV2 has 0 triggers across full 2022-2026 DEV history."""
+    """Verify calibrated CatastropheStopSpecV2 has 0 anchored & fresh triggers across full DEV."""
     paths = _resolve_dev_paths()
     if paths is None:
         pytest.skip("requires local read-only DEV studio_ref_panel_v2 and exogenous_s2_v1")
@@ -711,65 +843,78 @@ def test_real_dev_full_4y_catastrophe_sl_zero_triggers(monkeypatch: pytest.Monke
     )
 
     for strategy_id in ("SP2_DEFENSIVE_RB5_R1B_3M", "SP2_BALANCED_RB5_R1B_3M"):
-        r_params = get_finalist_portfolio_params(strategy_id, capital_usdt=5000.0)
-        r_params["exogenous_root"] = str(exog_p)
-        c, w_res, _, _ = compute_spack2_portfolio_weights(
-            "SPACK2-PORTFOLIO", panel, r_params, capital_usdt=5000.0
-        )
+        for cap_usdt in (5000.0, None):
+            r_params = get_finalist_portfolio_params(strategy_id, capital_usdt=cap_usdt)
+            r_params["exogenous_root"] = str(exog_p)
+            c, w_res, _, _ = compute_spack2_portfolio_weights(
+                "SPACK2-PORTFOLIO", panel, r_params, capital_usdt=cap_usdt
+            )
 
-        # Literal zero-tolerance G1_EPS check across entire 4.25-year DEV span
-        assert float(np.max(np.sum(np.abs(w_res), axis=1))) <= 1.85
-        assert float(np.max(np.abs(w_res))) <= 0.95
+            # Literal zero-tolerance G1_EPS check across entire 4.25-year DEV span
+            assert float(np.max(np.sum(np.abs(w_res), axis=1))) <= 1.85
+            assert float(np.max(np.abs(w_res))) <= 0.95
 
-        # Compute exact same 168h rolling mean of 24h TR used by SP2PortfolioPlugin
-        t_len, n_sym = c.close.shape
-        atr_mat = np.full((t_len, n_sym), np.nan, dtype="float64")
-        for j in range(n_sym):
-            hi_s = pd.Series(c.high[:, j])
-            lo_s = pd.Series(c.low[:, j])
-            cl_s = pd.Series(c.close[:, j])
-            hi24 = hi_s.rolling(24, min_periods=12).max()
-            lo24 = lo_s.rolling(24, min_periods=12).min()
-            c24 = cl_s.shift(24)
-            tr24 = np.maximum(hi24 - lo24, np.maximum((hi24 - c24).abs(), (lo24 - c24).abs()))
-            atr168 = tr24.rolling(168, min_periods=24).mean()
-            atr_mat[:, j] = np.where(np.isfinite(atr168), atr168, tr24)
-
-        eval_mask = c.decision_ms >= start_ms
-        triggers = 0
-        active_checks = 0
-        for t in np.flatnonzero(eval_mask):
-            if t + 1 >= t_len:
-                continue
-            row = w_res[t]
-            gross = float(np.sum(np.abs(row)))
-            if gross <= 0.0:
-                continue
-            lev_d = Decimal(repr(gross)) if gross > 1.0 else Decimal("1")
-            for j in range(n_sym):
-                w = float(row[j])
-                if w == 0.0:
+            t_len = c.close.shape[0]
+            eval_mask = c.decision_ms >= start_ms
+            ep_states = {sym: AnchoredStopEpisodeState() for sym in c.symbols}
+            anchored_triggers = 0
+            fresh_triggers = 0
+            active_checks = 0
+            for t in np.flatnonzero(eval_mask):
+                if t + 1 >= t_len:
                     continue
-                px = float(c.close[t, j])
-                if not math.isfinite(px) or px <= 0.0:
-                    continue
-                atr_v = float(atr_mat[t, j])
-                stop_px = DEFAULT_CATASTROPHE_STOP_V4.compute_stop_price(
-                    side=1 if w > 0.0 else -1,
-                    reference_px=Decimal(repr(px)),
-                    atr_24h=Decimal(repr(atr_v)) if (math.isfinite(atr_v) and atr_v > 0.0) else None,
-                    leverage=lev_d,
-                )
-                active_checks += 1
-                nxt_low = float(c.low[t + 1, j])
-                nxt_high = float(c.high[t + 1, j])
-                if (
-                    (w > 0.0 and math.isfinite(nxt_low) and Decimal(repr(nxt_low)) <= stop_px)
-                    or (w < 0.0 and math.isfinite(nxt_high) and Decimal(repr(nxt_high)) >= stop_px)
-                ):
-                    triggers += 1
-        assert active_checks > 20_000
-        assert triggers == 0, f"{strategy_id} had {triggers} catastrophe-SL triggers across full DEV"
+                row = w_res[t]
+                gross = float(np.sum(np.abs(row)))
+                lev_d = Decimal(repr(gross)) if gross > 1.0 else Decimal("1")
+                for j, sym in enumerate(c.symbols):
+                    w = float(row[j])
+                    if w == 0.0:
+                        advance_anchored_episode_stop(
+                            ep_states[sym],
+                            weight=Decimal("0"),
+                            ref_px=Decimal("1"),
+                            leverage=Decimal("1"),
+                            catastrophe_stop=DEFAULT_CATASTROPHE_STOP_V4,
+                        )
+                        continue
+                    px = float(c.close[t, j])
+                    if not math.isfinite(px) or px <= 0.0:
+                        continue
+                    side = 1 if w > 0.0 else -1
+                    px_d = Decimal(repr(px))
+                    fresh_stop = DEFAULT_CATASTROPHE_STOP_V4.compute_stop_price(
+                        side=side,
+                        reference_px=px_d,
+                        atr_24h=None,
+                        leverage=lev_d,
+                    )
+                    _, anchored_stop, _ = advance_anchored_episode_stop(
+                        ep_states[sym],
+                        weight=Decimal(repr(w)),
+                        ref_px=px_d,
+                        leverage=lev_d,
+                        catastrophe_stop=DEFAULT_CATASTROPHE_STOP_V4,
+                        entry_stop_override=fresh_stop,
+                    )
+                    assert anchored_stop is not None
+                    active_checks += 1
+                    nxt_low = float(c.low[t + 1, j])
+                    nxt_high = float(c.high[t + 1, j])
+                    if w > 0.0 and math.isfinite(nxt_low):
+                        nl = Decimal(repr(nxt_low))
+                        if nl <= anchored_stop:
+                            anchored_triggers += 1
+                        if nl <= fresh_stop:
+                            fresh_triggers += 1
+                    if w < 0.0 and math.isfinite(nxt_high):
+                        nh = Decimal(repr(nxt_high))
+                        if nh >= anchored_stop:
+                            anchored_triggers += 1
+                        if nh >= fresh_stop:
+                            fresh_triggers += 1
+            assert active_checks > 20_000
+            assert anchored_triggers == 0, f"{strategy_id} cap={cap_usdt} anchored triggers={anchored_triggers}"
+            assert fresh_triggers == 0, f"{strategy_id} cap={cap_usdt} fresh triggers={fresh_triggers}"
 
 
 def test_adversarial_qa_surface3_regressions(tmp_path: Path) -> None:

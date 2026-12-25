@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import pkgutil
+import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,7 @@ class StrategyRegistry:
     def __init__(self) -> None:
         self._entries: dict[str, StrategyRegistration] = {}
         self._loaded_plugins: set[str] = set()
+        self._initializing_plugins: set[str] = set()
 
     def register(self, reg: StrategyRegistration) -> None:
         """Register one strategy; fail closed on invalid or duplicate names."""
@@ -43,9 +45,16 @@ class StrategyRegistry:
         self._entries[reg.name] = reg
 
     def register_many(self, regs: Iterable[StrategyRegistration]) -> None:
-        """Register multiple strategies in order, failing closed on any duplicate."""
-        for reg in regs:
-            self.register(reg)
+        """Register multiple strategies in order, rolling back atomically on failure."""
+        added: list[str] = []
+        try:
+            for reg in regs:
+                self.register(reg)
+                added.append(reg.name)
+        except BaseException:
+            for name in reversed(added):
+                self._entries.pop(name, None)
+            raise
 
     def get(self, name: str) -> StrategyRegistration:
         """Return registration for name or raise KeyError if absent."""
@@ -87,18 +96,31 @@ class StrategyRegistry:
                 if py_file.name.startswith("_"):
                     continue
                 mod_key = f"file:{py_file.resolve()}"
-                if mod_key in self._loaded_plugins:
+                if mod_key in self._loaded_plugins or mod_key in self._initializing_plugins:
                     continue
                 spec = importlib.util.spec_from_file_location(
                     f"_studio_plugin_{py_file.stem}", py_file
                 )
                 if spec is None or spec.loader is None:
                     continue
-                mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
-                reg_fn = getattr(mod, "register", None)
-                if callable(reg_fn):
-                    reg_fn(self)
+                before_entries = set(self._entries.keys())
+                self._initializing_plugins.add(mod_key)
+                try:
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    reg_fn = getattr(mod, "register", None)
+                    if callable(reg_fn):
+                        reg_fn(self)
+                    elif reg_fn is not None:
+                        raise TypeError(
+                            f"plugin {mod_key!r} exposes non-callable register: {reg_fn!r}"
+                        )
+                except BaseException:
+                    for key in set(self._entries.keys()) - before_entries:
+                        self._entries.pop(key, None)
+                    raise
+                finally:
+                    self._initializing_plugins.discard(mod_key)
                 self._loaded_plugins.add(mod_key)
                 loaded.append(py_file.stem)
             return loaded
@@ -113,12 +135,33 @@ class StrategyRegistry:
             if mod_info.name.startswith("_"):
                 continue
             full_name = f"{package_name}.{mod_info.name}"
-            if full_name in self._loaded_plugins:
+            if full_name in self._loaded_plugins or full_name in self._initializing_plugins:
                 continue
-            mod = importlib.import_module(full_name)
-            reg_fn = getattr(mod, "register", None)
-            if callable(reg_fn):
-                reg_fn(self)
+            existing = sys.modules.get(full_name)
+            if existing is not None and getattr(
+                getattr(existing, "__spec__", None), "_initializing", False
+            ):
+                # Re-entrant import of a partially initialized module: do NOT mark loaded.
+                continue
+            before_entries = set(self._entries.keys())
+            self._initializing_plugins.add(full_name)
+            try:
+                mod = importlib.import_module(full_name)
+                if getattr(getattr(mod, "__spec__", None), "_initializing", False):
+                    continue
+                reg_fn = getattr(mod, "register", None)
+                if callable(reg_fn):
+                    reg_fn(self)
+                elif reg_fn is not None:
+                    raise TypeError(
+                        f"plugin {full_name!r} exposes non-callable register: {reg_fn!r}"
+                    )
+            except BaseException:
+                for key in set(self._entries.keys()) - before_entries:
+                    self._entries.pop(key, None)
+                raise
+            finally:
+                self._initializing_plugins.discard(full_name)
             self._loaded_plugins.add(full_name)
             loaded.append(full_name)
         return loaded
