@@ -1,18 +1,21 @@
 """Strategy-agnostic opportunity projection combining eligible B2 cards and V2/L4 Shadow observations."""
 
 import json
+from decimal import Decimal
 
 from quant_core.model import digest
 from quant_core.pilot1 import PILOT_STRATEGIES
 from quant_core.shadow_v2 import (
+    PORTFOLIO_SHADOW_CYCLES_TABLE,
     SHADOW_OBSERVATION_MODE,
     SHADOW_OBSERVATIONS_TABLE,
+    compute_portfolio_cycle_payload_sha256,
     compute_shadow_payload_sha256,
 )
 from quant_core.strategy_b2_adapter import B2_STRATEGY_SPEC
 from quant_transport.sqlite_util import sqlite_table_exists
 
-from ..pilot1 import paper_opportunities
+from ..pilot1 import paper_opportunities, resolve_manifest_registry
 from ..schemas import amount, envelope
 from . import READ_ERRORS, source
 
@@ -352,9 +355,111 @@ def _read_shadow_v2_opportunities(config, now_ms, episode_id=None):
     return items
 
 
+def _read_portfolio_shadow_v4_opportunities(config, now_ms, episode_id=None):
+    items = []
+    registry = None
+    try:
+        registry = resolve_manifest_registry(config)
+    except (OSError, ValueError, KeyError, TypeError):
+        registry = None
+    manifest_by_key = (
+        {
+            (m.strategy_id, m.spec_sha256): m.manifest
+            for m in registry.all_plugins
+        }
+        if registry is not None
+        else {}
+    )
+    with source(config, "prospective_scorecard") as db:
+        if not sqlite_table_exists(db, PORTFOLIO_SHADOW_CYCLES_TABLE):
+            return items
+        rows = db.execute(
+            f"""SELECT c.* FROM {PORTFOLIO_SHADOW_CYCLES_TABLE} c
+                WHERE c.cycle_ms<=?
+                  AND c.cycle_ms=(
+                      SELECT max(r.cycle_ms) FROM {PORTFOLIO_SHADOW_CYCLES_TABLE} r
+                      WHERE r.strategy_id=c.strategy_id
+                        AND r.strategy_version=c.strategy_version
+                        AND r.spec_sha256=c.spec_sha256
+                        AND r.cycle_ms<=?
+                  )
+                ORDER BY c.cycle_ms DESC LIMIT 50""",
+            (now_ms, now_ms),
+        ).fetchall()
+        for row in rows:
+            data = dict(row)
+            if data["observation_mode"] != SHADOW_OBSERVATION_MODE:
+                raise ValueError("SHADOW_OBSERVATION_MODE_INVALID")
+            if compute_portfolio_cycle_payload_sha256(data) != data["payload_sha256"]:
+                raise ValueError("SHADOW_PORTFOLIO_CYCLE_DIGEST")
+            weights = json.loads(data["target_weights_json"])
+            stops = json.loads(data["catastrophe_stops_json"])
+            m_obj = manifest_by_key.get((data["strategy_id"], data["spec_sha256"]))
+            for sym, raw_w in sorted(weights.items()):
+                if sym not in config.symbols:
+                    continue
+                ep_id = f"shv4:{data['strategy_id']}:{sym}:{data['bar_cutoff_ms']}"
+                if episode_id is not None and episode_id != ep_id:
+                    continue
+                w = Decimal(str(raw_w))
+                direction = "LONG" if w > 0 else ("SHORT" if w < 0 else None)
+                # Hard deterministic-over-AI rule: shadow observations are NEVER EXECUTABLE.
+                market_status = "WATCH" if direction is not None else "NO_SETUP"
+                item = {
+                    "episode_id": ep_id,
+                    "revision": 1,
+                    "card_id": data["observation_id"],
+                    "symbol": sym,
+                    "market_status": market_status,
+                    "episode_state": "TRIGGERED" if direction is not None else "CANDIDATE",
+                    "decision_kind": "PORTFOLIO_TARGET_WEIGHT",
+                    "strategy_id": data["strategy_id"],
+                    "strategy_version": data["strategy_version"],
+                    "spec_sha256": data["spec_sha256"],
+                    "artifact_sha256": data["artifact_sha256"],
+                    "observation_mode": SHADOW_OBSERVATION_MODE,
+                    "direction": direction,
+                    "target_weight": str(raw_w),
+                    "gross_leverage": data["gross_leverage"],
+                    "decision_sha256": data["decision_sha256"],
+                    "family": "PORTFOLIO_TARGET_WEIGHT",
+                    "expiry_ms": None,
+                    "expired": False,
+                    "geometry": {
+                        "entry_price": None,
+                        "hard_stop": amount(stops.get(sym)),
+                        "targets": [],
+                    },
+                    "exit_policy": {
+                        "policy_kind": "CATASTROPHE_ALGO_SL_V4",
+                        "has_fixed_tp": False,
+                        "hard_stop_required": True,
+                    },
+                    "execution_hint": {"profile": "TAKER", "ttl_ms": None, "fallback_to_taker": False},
+                    "filter_meta": {
+                        "gross_leverage": data["gross_leverage"],
+                        "target_weight": str(raw_w),
+                    },
+                    "batch_sync_count": sum(1 for v in weights.values() if Decimal(str(v)) != 0),
+                    "as_of_ms": data["cycle_ms"],
+                    "freshness_status": (
+                        "STALE" if now_ms - data["cycle_ms"] > config.market_ttl_ms else "AVAILABLE"
+                    ),
+                    "source_publication_sha256": data["source_publication_sha256"],
+                    "candidate_event_status": None,
+                    "advisory_status": "UNKNOWN",
+                }
+                if m_obj is not None:
+                    item["governance_ceiling"] = m_obj.governance_ceiling
+                    item["paper"] = False
+                items.append(item)
+    return items
+
+
 def opportunities(config, now_ms, episode_id=None, *, private=False):
     b2_items = []
     shadow_items = []
+    portfolio_shadow_items = []
     try:
         b2_items = _read_b2_opportunities(config, now_ms, episode_id)
     except READ_ERRORS:
@@ -363,6 +468,10 @@ def opportunities(config, now_ms, episode_id=None, *, private=False):
         shadow_items = _read_shadow_v2_opportunities(config, now_ms, episode_id)
     except READ_ERRORS:
         shadow_items = []
+    try:
+        portfolio_shadow_items = _read_portfolio_shadow_v4_opportunities(config, now_ms, episode_id)
+    except READ_ERRORS:
+        portfolio_shadow_items = []
 
     # All SQLite handles close before further domain projections.
     for item in b2_items:
@@ -370,7 +479,7 @@ def opportunities(config, now_ms, episode_id=None, *, private=False):
         if episode_id is not None:
             item.update(_link(config, item["episode_id"], private))
             item["scorecard_link"] = _scorecard(config, item["card_id"])
-    for item in shadow_items:
+    for item in (*shadow_items, *portfolio_shadow_items):
         if episode_id is not None:
             item.update(_link(config, item["episode_id"], private))
 
@@ -379,7 +488,7 @@ def opportunities(config, now_ms, episode_id=None, *, private=False):
     except READ_ERRORS:
         paper = []
     merged = sorted(
-        [*b2_items, *shadow_items, *paper],
+        [*b2_items, *shadow_items, *portfolio_shadow_items, *paper],
         key=lambda i: (i["as_of_ms"], i["observation_mode"] == "ELIGIBLE", i["episode_id"]),
         reverse=True,
     )
