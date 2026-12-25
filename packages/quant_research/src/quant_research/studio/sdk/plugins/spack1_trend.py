@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 from ...data import MAJORS_3
-from ..batch1_abc import EPS, AbcWeightPolicy, CausalMatrixPanel, compute_abc_features
+from ..causal_panel import EPS, AbcWeightPolicy, CausalMatrixPanel, compute_abc_features
 from ..primitives import rolling_mean, rolling_sum, shift
 from ..registry import StrategyRegistry
 from ..swarm_common import (

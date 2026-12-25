@@ -152,8 +152,8 @@ def test_sdk_strategies_never_read_execution_future_columns():
     for py_file in sorted(sdk_dir.glob("*.py")):
         src = py_file.read_text()
         for col in forbidden:
-            # Allow explicit guard/denylist documentation & assertion in batch1_abc.py
-            if py_file.name == "batch1_abc.py":
+            # Allow explicit guard/denylist documentation & assertion in causal_panel.py
+            if py_file.name == "causal_panel.py":
                 continue
             assert f'"{col}"' not in src and f"'{col}'" not in src, (
                 f"Forbidden future column {col} referenced in {py_file.name}"

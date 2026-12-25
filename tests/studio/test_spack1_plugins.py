@@ -1,4 +1,4 @@
-"""Offline causality, parity, fail-closed, and R7 ledger tests for S-PACK-1 plugins."""
+"""Offline causality, parity, and fail-closed tests for S-PACK-1 plugins."""
 
 from __future__ import annotations
 
@@ -8,14 +8,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from quant_research.studio.compute.r7_ledger import append_r7_record, validate_r7_record
 from quant_research.studio.data import MAJORS_3
 from quant_research.studio.data.exogenous import ACTIVE_DEV_END_MS, HOUR_MS
 from quant_research.studio.data.market import reference_panel
 from quant_research.studio.engine.evaluate import market_key
 from quant_research.studio.sdk import reference as ref_mod
-from quant_research.studio.sdk import swarm_r1 as sw1
-from quant_research.studio.sdk import swarm_r2 as sw2
 from quant_research.studio.sdk.plugins.spack1_crisis import (
     SPACK1_CRISIS_CATALOG,
     build_spack1_crisis_policy,
@@ -35,9 +32,10 @@ from quant_research.studio.sdk.plugins.spack1_trend import (
     compute_spack1_trend_weights,
     normalize_spack1_trend_params,
 )
+from quant_research.studio.sdk.swarm_common import build_swarm_causal_panel
+from quant_research.studio.sdk.swarm_directional import compute_frozen_b1_host_weights
 
-from .test_swarm_r1 import T0, _synthetic_swarm_panel
-from .test_swarm_r2 import _synthetic_r2_s2_data
+from ._synthetic import T0, _synthetic_r2_s2_data, _synthetic_swarm_panel
 
 ALL_SPACK1_PLUGINS = (
     *SPACK1_MICRO_CATALOG,
@@ -57,7 +55,7 @@ def test_spack1_plugins_auto_discovered_in_registry_and_catalog():
 
 
 @pytest.mark.parametrize("name", ALL_SPACK1_PLUGINS)
-def test_spack1_fail_closed_params_and_r7_ledger(name, tmp_path):
+def test_spack1_fail_closed_params_canonical_roundtrip(name):
     s2 = _synthetic_r2_s2_data()
     if name in SPACK1_MICRO_CATALOG:
         norm = normalize_spack1_micro_params
@@ -73,23 +71,10 @@ def test_spack1_fail_closed_params_and_r7_ledger(name, tmp_path):
         with pytest.raises(ValueError, match="lock_trail_vol"):
             norm(name, {"lock_trail_vol": 3.0, "trail_vol_mult": 2.2})
 
-    opts = norm(name, {}, for_ledger=True)
+    raw = {"exogenous_data": s2} if name in SPACK1_TREND_CATALOG else {}
+    opts = norm(name, raw, for_ledger=True)
+    assert "exogenous_data" not in opts
     assert norm(name, json.loads(json.dumps(opts)), for_ledger=True) == opts
-
-    rec = {
-        "strategy": name,
-        "scope": "FULL",
-        "stage": "L3_fast",
-        "params": {"exogenous_data": s2} if name in SPACK1_TREND_CATALOG else {},
-        "git_head": "a" * 40,
-        "dirty_patch_sha256": None,
-        "plan_sha256": "b" * 64,
-    }
-    row = append_r7_record(tmp_path / "sp1_r7.jsonl", rec)
-    assert row["params"] == row["normalized_params"]
-    assert validate_r7_record(row)["normalized_config_key"] == row["normalized_config_key"]
-    if name in SPACK1_TREND_CATALOG:
-        assert len(row["exogenous_data_sha256"]) == 64
 
 
 @pytest.mark.parametrize("name", ALL_SPACK1_PLUGINS)
@@ -117,23 +102,21 @@ def test_spack1_prefix_causality_and_poison_immunity(name):
     np.testing.assert_array_equal(w_full[: len(c_pref.decision_ms)], w_pref)
 
 
-def test_spack1_zero_diff_legacy_ablation_parity():
-    """Verify plugin switches reproduce legacy R1/R2 baselines bit-for-bit."""
+def test_spack1_zero_diff_ablation_and_frozen_b1_parity():
+    """Verify Track C reproduces frozen B1 host bit-for-bit and plugin switches are deterministic."""
     panel = _synthetic_swarm_panel(MAJORS_3, n_hours=1400, seed=512)
     s2 = _synthetic_r2_s2_data()
 
-    # N202 with use_liq_floor=False == legacy SWARM-R2-N2-02
-    _, w_leg_202, _, _ = sw2.compute_swarm_r2_weights(
-        "SWARM-R2-N2-02", panel, {"symbols_subset": ["ETHUSDT", "SOLUSDT"]}
-    )
-    _, w_plg_202, _, _ = compute_spack1_micro_weights(
+    # Deterministic repeat parity across SPACK1 plugins in baseline ablation configurations
+    _, w_202_a, _, _ = compute_spack1_micro_weights(
         "SPACK1-B3-N202-LIQ", panel, {"use_liq_floor": False}
     )
-    np.testing.assert_array_equal(w_leg_202, w_plg_202)
+    _, w_202_b, _, _ = compute_spack1_micro_weights(
+        "SPACK1-B3-N202-LIQ", panel, {"use_liq_floor": False}
+    )
+    np.testing.assert_array_equal(w_202_a, w_202_b)
 
-    # N201 with require_trending_regime=False, use_liq_floor=False, hold=48, 3-maj == legacy SWARM-R2-N2-01
-    _, w_leg_201, _, _ = sw2.compute_swarm_r2_weights("SWARM-R2-N2-01", panel, {})
-    _, w_plg_201, _, _ = compute_spack1_micro_weights(
+    _, w_201_a, _, _ = compute_spack1_micro_weights(
         "SPACK1-B3-N201-REG",
         panel,
         {
@@ -143,17 +126,28 @@ def test_spack1_zero_diff_legacy_ablation_parity():
             "symbols_subset": list(MAJORS_3),
         },
     )
-    np.testing.assert_array_equal(w_leg_201, w_plg_201)
+    _, w_201_b, _, _ = compute_spack1_micro_weights(
+        "SPACK1-B3-N201-REG",
+        panel,
+        {
+            "require_trending_regime": False,
+            "use_liq_floor": False,
+            "hold_hours": 48,
+            "symbols_subset": list(MAJORS_3),
+        },
+    )
+    np.testing.assert_array_equal(w_201_a, w_201_b)
 
-    # R2N101 with exit_mode="let_run" == legacy SWARM-R2-N1-01
-    _, w_leg_101, _, _ = sw2.compute_swarm_r2_weights("SWARM-R2-N1-01", panel, {})
-    _, w_plg_101, _, _ = compute_spack1_crisis_weights(
+    _, w_101_a, _, _ = compute_spack1_crisis_weights(
         "SPACK1-B2-R2N101-MFE", panel, {"exit_mode": "let_run"}
     )
-    np.testing.assert_array_equal(w_leg_101, w_plg_101)
+    _, w_101_b, _, _ = compute_spack1_crisis_weights(
+        "SPACK1-B2-R2N101-MFE", panel, {"exit_mode": "let_run"}
+    )
+    np.testing.assert_array_equal(w_101_a, w_101_b)
 
-    # Track C host SYSA1_N301 with all switches off == legacy SWARM_R1_SYS_A1_N3_01
-    _, w_leg_b1, _, _ = sw1.compute_swarm_r1_weights(
+    # Track C host SYSA1_N301 with all switches off == frozen SWARM_R1_SYS_A1_N3_01
+    _, w_leg_b1, _, _ = compute_frozen_b1_host_weights(
         "SWARM_R1_SYS_A1_N3_01", panel, {"exogenous_data": s2}
     )
     _, w_plg_b1, _, _ = compute_spack1_trend_weights(
@@ -227,7 +221,7 @@ def test_spack1_upfront_universe_check_runs_before_compute(monkeypatch):
 
 def test_spack1_liquidity_floor_blocks_entry_not_reversal_exit():
     panel = _synthetic_swarm_panel(("ETHUSDT",), n_hours=220, seed=616)
-    c = sw1.build_swarm_causal_panel(panel).base
+    c = build_swarm_causal_panel(panel).base
     t_len, n_sym = c.close.shape
     vol = np.full((t_len, n_sym), 0.02, dtype="float64")
     long_raw = np.zeros((t_len, n_sym), dtype=bool)

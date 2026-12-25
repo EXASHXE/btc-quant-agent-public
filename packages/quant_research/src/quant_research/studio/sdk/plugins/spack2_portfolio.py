@@ -55,7 +55,7 @@ from quant_core.plugins.sp2_portfolio_core import (
 )
 from quant_core.portfolio_v2 import WEIGHT_QUANT
 
-from ..batch1_abc import (
+from ..causal_panel import (
     EPS,
     AbcWeightPolicy,
     CausalMatrixPanel,

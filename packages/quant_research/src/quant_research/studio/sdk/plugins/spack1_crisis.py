@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..batch1_abc import EPS, AbcWeightPolicy, CausalMatrixPanel
+from ..causal_panel import EPS, AbcWeightPolicy, CausalMatrixPanel
 from ..primitives import rolling_mean, rolling_min, rolling_std, rolling_sum, shift
 from ..registry import StrategyRegistry
 from ..swarm_common import build_swarm_causal_panel, compute_n1_05_prem_pass

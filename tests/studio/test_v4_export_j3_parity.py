@@ -45,7 +45,7 @@ from quant_research.studio.sdk.plugins.spack2_portfolio import (
     get_finalist_portfolio_params,
     normalize_spack2_portfolio_params,
 )
-from quant_research.studio.sdk.swarm_r1 import build_swarm_causal_panel
+from quant_research.studio.sdk.swarm_common import build_swarm_causal_panel
 from quant_research.studio.sdk.template import template
 
 from quant_core.plugins import (
@@ -71,8 +71,7 @@ from quant_core.portfolio_v2 import (
 from quant_core.strategy_contracts import HOUR_MS, StrategyContractError
 from quant_core.strategy_v2 import BarV2, CrossAssetFrameV2
 
-from .test_swarm_r1 import T0, _synthetic_swarm_panel
-from .test_swarm_r2 import _synthetic_r2_s2_data
+from ._synthetic import T0, _synthetic_r2_s2_data, _synthetic_swarm_panel
 
 _FORBIDDEN_IO_MODULES = frozenset(
     {"os", "pathlib", "time", "datetime", "socket", "http", "urllib", "subprocess", "shutil", "tempfile"}
