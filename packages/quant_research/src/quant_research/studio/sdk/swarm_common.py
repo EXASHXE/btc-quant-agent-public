@@ -1,9 +1,4 @@
-"""Shared strictly causal Swarm panel, S2 macro/exogenous, trigger, and param helpers.
-
-Decouples live helpers shared across ``plugins/spack1_*``, ``plugins/spack2_portfolio``,
-``swarm_r1``, ``swarm_r2``, and ``swarm_r2b`` so live plugins never need to import the
-monolithic legacy ``swarm_r1.py`` or ``swarm_r2.py`` modules.
-"""
+"""Shared strictly causal Swarm panel, S2 macro/exogenous, trigger, and param helpers."""
 
 from __future__ import annotations
 
@@ -20,7 +15,7 @@ from ..data.exogenous import (
     align_asof,
     validate_daily_series,
 )
-from .batch1_abc import (
+from .causal_panel import (
     FORBIDDEN_EXEC_COLS,
     CausalMatrixPanel,
     build_causal_panel,

@@ -13,7 +13,6 @@ import numpy as np
 import pandas as pd
 import pytest
 from quant_research.step4.lanes.common import FIVE_MIN_MS, HOUR_MS, TargetOrderIntent
-from quant_research.studio.compute.r7_ledger import append_r7_record, validate_r7_record
 from quant_research.studio.data import MAJORS_3
 from quant_research.studio.data.exogenous import ACTIVE_DEV_END_MS
 from quant_research.studio.data.market import reference_panel
@@ -34,8 +33,7 @@ from quant_research.studio.sdk.plugins.spack2_portfolio import (
     normalize_spack2_portfolio_params,
 )
 
-from .test_swarm_r1 import T0, _synthetic_swarm_panel
-from .test_swarm_r2 import _synthetic_r2_s2_data
+from ._synthetic import T0, _synthetic_r2_s2_data, _synthetic_swarm_panel
 
 SNAP_MS = 1_760_000_000_000  # 2025-10-09T08:53:20Z (strictly < DEV_CUTOFF_MS)
 
@@ -376,7 +374,7 @@ def test_spack2_portfolio_auto_discovered_and_caps_enforced():
 
 
 @pytest.mark.parametrize("arch", ["static_ew", "risk_budget", "barbell", "regime_derisk"])
-def test_spack2_portfolio_causality_poison_and_r7(arch, tmp_path):
+def test_spack2_portfolio_causality_poison_and_canonical_params(arch):
     panel_full = _synthetic_swarm_panel(MAJORS_3, n_hours=1500, seed=711)
     panel_poison = _synthetic_swarm_panel(
         MAJORS_3, n_hours=1500, seed=711, include_poison_future=True
@@ -447,19 +445,15 @@ def test_spack2_portfolio_causality_poison_and_r7(arch, tmp_path):
         for uid, cap in SATELLITE_CAPS.items():
             assert meta["max_effective_weights"][uid] <= cap + 1e-4
 
-    # R7 ledger roundtrip and exogenous_data binding
-    rec = {
-        "strategy": "SPACK2-PORTFOLIO",
-        "scope": "FULL",
-        "stage": "L3_fast",
-        "params": p_with_s2,
-        "git_head": "a" * 40,
-        "dirty_patch_sha256": None,
-        "plan_sha256": "b" * 64,
-    }
-    row = append_r7_record(tmp_path / f"r7_{arch}.jsonl", rec)
-    assert len(row["exogenous_data_sha256"]) == 64
-    assert validate_r7_record(row)["normalized_config_key"] == row["normalized_config_key"]
+    # Canonical parameter normalization JSON roundtrip idempotence
+    norm = normalize_spack2_portfolio_params("SPACK2-PORTFOLIO", p_with_s2, for_ledger=True)
+    assert "exogenous_data" not in norm
+    assert (
+        normalize_spack2_portfolio_params(
+            "SPACK2-PORTFOLIO", json.loads(json.dumps(norm)), for_ledger=True
+        )
+        == norm
+    )
 
 
 def test_spack2_execution_profile_micro500_and_universe_guards():
@@ -663,7 +657,7 @@ def test_harden_r1_g1_g2_post_latch_gross_cap_and_immutable_specs():
 
     # G1: Astra exact counterexample: prices (50000, 2000, 100), targets (.95, .90, 0) -> (.86, .90, .09)
     panel = _synthetic_swarm_panel(MAJORS_3, n_hours=20, seed=901)
-    from quant_research.studio.sdk.swarm_r1 import build_swarm_causal_panel
+    from quant_research.studio.sdk.swarm_common import build_swarm_causal_panel
 
     c = build_swarm_causal_panel(panel).base
     c.close[:, c.sym_to_idx["BTCUSDT"]] = 50_000.0

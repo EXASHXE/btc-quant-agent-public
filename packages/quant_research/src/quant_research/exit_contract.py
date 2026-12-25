@@ -1,14 +1,273 @@
 """Versioned exit semantics and the Study 2 common-stop research wrapper."""
 
-from dataclasses import dataclass, replace
-from decimal import Decimal
-from types import MappingProxyType
+from __future__ import annotations
 
-from ._common import FRAMES, HOUR, D, ResearchError, decimal, domain_digest, exact
-from .causal import atr_series, round_grid
-from .costs import BPS, CostModel
-from .interfaces import ExitPlan, Target, TradeIntent, TrailingRule
-from .simple_baseline import _conservative_unit_risk, _validate_contiguous_frame
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields, is_dataclass, replace
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Context, Decimal, localcontext
+from functools import wraps
+from hashlib import sha256
+from itertools import pairwise
+from types import MappingProxyType
+from typing import Any
+
+D = Decimal
+ZERO = D(0)
+MINUTE = 60_000
+HOUR = 60 * MINUTE
+DAY = 24 * HOUR
+FRAMES = {"1d": DAY, "4h": 4 * HOUR, "1h": HOUR, "15m": 15 * MINUTE, "5m": 5 * MINUTE}
+BPS = D(10_000)
+LOCKED_FUNDING_FLOOR_RATE = D("0.00010")
+CONTEXT = Context(prec=40, rounding=ROUND_HALF_EVEN)
+DECIMAL_TEXT = re.compile(r"[+-]?[0-9]{1,40}(?:\.[0-9]{1,40})?\Z")
+
+
+class ResearchError(ValueError):
+    """Invalid, unsupported or incomplete offline research input."""
+
+
+def _decimal(value: Any) -> Decimal:
+    if isinstance(value, Decimal):
+        result = value
+    elif isinstance(value, str) and DECIMAL_TEXT.fullmatch(value):
+        result = D(value)
+    else:
+        raise ResearchError("Expected an exact Decimal string")
+    if not result.is_finite():
+        raise ResearchError("Non-finite Decimal")
+    return result
+
+
+def _timestamp(value: Any) -> int:
+    if type(value) is not int or not 0 <= value < 2**63:
+        raise ResearchError("Invalid epoch milliseconds")
+    return value
+
+
+def _exact(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        with localcontext(CONTEXT):
+            return fn(*args, **kwargs)
+
+    return wrapped
+
+
+def _domain_jsonable(value: Any) -> Any:
+    if isinstance(value, Decimal) and value.is_finite():
+        if not value:
+            return "0"
+        text = format(value, "f")
+        return text.rstrip("0").rstrip(".") if "." in text else text
+    if is_dataclass(value) and not isinstance(value, type):
+        return {fld.name: _domain_jsonable(getattr(value, fld.name)) for fld in fields(value)}
+    if isinstance(value, Mapping):
+        if any(type(key) is not str for key in value):
+            raise ResearchError("Canonical JSON keys must be strings")
+        return {
+            key: _domain_jsonable(value[key])
+            for key in sorted(value, key=lambda s: s.encode("utf-16-be"))
+        }
+    if isinstance(value, (tuple, list)):
+        return [_domain_jsonable(item) for item in value]
+    if value is None or type(value) in (str, bool):
+        return value
+    if type(value) is int and abs(value) < 1 << 53:
+        return value
+    raise ResearchError("Canonical JSON requires safe integers and exact decimal strings")
+
+
+def _domain_digest(domain: str, value: object) -> str:
+    """Hash the archived domain encoding, including dataclass field order."""
+    prefix = domain.encode("ascii") + b"\0"
+    try:
+        payload = json.dumps(
+            _domain_jsonable(value),
+            ensure_ascii=False,
+            sort_keys=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    except (UnicodeError, RecursionError) as exc:
+        raise ResearchError("Invalid canonical JSON encoding") from exc
+    return sha256(prefix + payload).hexdigest()
+
+
+@_exact
+def _atr_series(bars, period: int = 14):
+    if len(bars) <= period or period < 1:
+        raise ResearchError("Insufficient history for Wilder ATR")
+    ranges = [
+        max(bar.high - bar.low, abs(bar.high - prior.close), abs(bar.low - prior.close))
+        for prior, bar in pairwise(bars)
+    ]
+    result = [sum(ranges[:period], ZERO) / period]
+    for value in ranges[period:]:
+        result.append((result[-1] * (period - 1) + value) / period)
+    return tuple(result)
+
+
+@_exact
+def _round_grid(price: Decimal, tick: Decimal, *, up: bool) -> Decimal:
+    return (price / tick).to_integral_value(rounding=ROUND_CEILING if up else ROUND_FLOOR) * tick
+
+
+def _validate_contiguous_frame(market, frame: str, count: int) -> str | None:
+    rows = market.bars.get(frame, ())
+    if len(rows) < count:
+        return f"FEATURE_WARMUP:{frame}"
+    width = FRAMES[frame]
+    expected_end = market.decision_ms // width * width
+    window = rows[-count:]
+    if window[-1].close_ms != expected_end or any(
+        row.close_ms != expected_end - idx * width for idx, row in enumerate(reversed(window))
+    ):
+        return f"DATA_GAP:{frame}"
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class CostModel:
+    maker_fee: Decimal = Decimal("0.0002")
+    taker_fee: Decimal = Decimal("0.0005")
+    entry_slippage_bps: Decimal = Decimal(2)
+    exit_slippage_bps: Decimal = Decimal(2)
+    entry_liquidity: str = "TAKER"
+    target_liquidity: str = "MAKER"
+    exit_liquidity: str = "TAKER"
+
+    def __post_init__(self):
+        for name in ("maker_fee", "taker_fee", "entry_slippage_bps", "exit_slippage_bps"):
+            object.__setattr__(self, name, _decimal(getattr(self, name)))
+        if not (-1 < self.maker_fee < 1 and 0 <= self.taker_fee < 1):
+            raise ResearchError("Invalid maker or taker fee rate")
+        if not all(0 <= value < BPS for value in (self.entry_slippage_bps, self.exit_slippage_bps)):
+            raise ResearchError("Invalid slippage bps")
+        if any(
+            value not in {"MAKER", "TAKER"}
+            for value in (self.entry_liquidity, self.target_liquidity, self.exit_liquidity)
+        ):
+            raise ResearchError("Invalid execution liquidity role")
+
+    def fee_rate(self, liquidity: str) -> Decimal:
+        return self.maker_fee if liquidity == "MAKER" else self.taker_fee
+
+
+@dataclass(frozen=True, slots=True)
+class Target:
+    label: str
+    price: Decimal
+    fraction: Decimal
+
+    def __post_init__(self):
+        object.__setattr__(self, "price", _decimal(self.price))
+        object.__setattr__(self, "fraction", _decimal(self.fraction))
+        if not self.label or self.price <= 0 or not 0 < self.fraction <= 1:
+            raise ResearchError("Invalid target")
+
+
+@dataclass(frozen=True, slots=True)
+class TrailingRule:
+    activate_after_target: str
+    breakeven_on_activate: bool
+    trail_frame: str
+    atr_period: int
+    atr_multiplier: Decimal
+    include_confirmed_pivot: bool = False
+    pivot_buffer_atr: Decimal = ZERO
+    tick: Decimal = Decimal("0.01")
+
+    def __post_init__(self):
+        for name in ("atr_multiplier", "pivot_buffer_atr", "tick"):
+            object.__setattr__(self, name, _decimal(getattr(self, name)))
+        if (
+            not self.activate_after_target
+            or self.trail_frame not in FRAMES
+            or type(self.atr_period) is not int
+            or self.atr_period < 1
+            or self.atr_multiplier <= 0
+            or self.tick <= 0
+            or self.pivot_buffer_atr < 0
+        ):
+            raise ResearchError("Invalid trailing rule")
+
+
+@dataclass(frozen=True, slots=True)
+class ExitPlan:
+    hard_stop: Decimal
+    targets: tuple[Target, ...]
+    risk_per_base: Decimal
+    max_hold_ms: int
+    trailing: TrailingRule | None = field(default=None, metadata={"omit_none": True})
+
+    @_exact
+    def __post_init__(self):
+        object.__setattr__(self, "hard_stop", _decimal(self.hard_stop))
+        object.__setattr__(self, "risk_per_base", _decimal(self.risk_per_base))
+        object.__setattr__(self, "targets", tuple(self.targets))
+        if self.hard_stop <= 0 or self.risk_per_base <= 0 or _timestamp(self.max_hold_ms) == 0:
+            raise ResearchError("Invalid hard stop, risk or holding horizon")
+        if (
+            any(not isinstance(row, Target) for row in self.targets)
+            or sum(row.fraction for row in self.targets) > 1
+            or len({row.label for row in self.targets}) != len(self.targets)
+        ):
+            raise ResearchError("Invalid target schedule")
+        if self.trailing is not None and (
+            not isinstance(self.trailing, TrailingRule)
+            or self.trailing.activate_after_target not in {target.label for target in self.targets}
+        ):
+            raise ResearchError("Trailing activation must reference an exit target")
+
+
+@dataclass(frozen=True, slots=True)
+class TradeIntent:
+    entry: Any
+    exit: ExitPlan
+    entry_invalidation_price: Decimal | None = None
+
+    @_exact
+    def __post_init__(self):
+        sign = self.entry.sign
+        if self.entry_invalidation_price is not None:
+            level = _decimal(self.entry_invalidation_price)
+            if level <= 0:
+                raise ResearchError("Invalid pre-entry invalidation level")
+            object.__setattr__(self, "entry_invalidation_price", level)
+        target_prices = tuple(sign * row.price for row in self.exit.targets)
+        if target_prices != tuple(sorted(set(target_prices))):
+            raise ResearchError("Targets must advance in the intended direction")
+
+
+@_exact
+def _conservative_unit_risk(
+    *,
+    ref_entry: Decimal,
+    hard_stop: Decimal,
+    sign: int,
+    costs: CostModel,
+    funding_rates: tuple[Decimal, ...],
+    max_hold_hours: int,
+) -> Decimal:
+    """Compute conservative per-unit risk including slippage, fees, and multi-8h funding stress."""
+    entry_slip_mult = D(1) + sign * costs.entry_slippage_bps / BPS
+    exit_slip_mult = D(1) - sign * costs.exit_slippage_bps / BPS
+    entry_est = ref_entry * entry_slip_mult
+    stop_est = hard_stop * exit_slip_mult
+    fee_est = (
+        entry_est * costs.fee_rate(costs.entry_liquidity)
+        + stop_est * costs.fee_rate(costs.exit_liquidity)
+    )
+    settlements = max_hold_hours // 8
+    latest_rate = funding_rates[-1]
+    mean_rate = sum(funding_rates, ZERO) / D(len(funding_rates))
+    adverse_rate = max(sign * latest_rate, sign * mean_rate, LOCKED_FUNDING_FLOOR_RATE)
+    funding_stress = ref_entry * adverse_rate * D(settlements)
+    return sign * (entry_est - stop_est) + fee_est + funding_stress
+
 
 EXIT_CONTRACT_V1 = "EXIT_CONTRACT_V1"
 COMMON_STOP = "STUDY2_COMMON_STOP_ATR_2X_4H_V1"
@@ -106,13 +365,13 @@ class ExitContract:
             or len({target.label for target in self.targets}) != len(self.targets)
             or any(
                 not target.label
-                or decimal(target.r_multiple) <= 0
-                or not 0 < decimal(target.fraction) <= 1
+                or _decimal(target.r_multiple) <= 0
+                or not 0 < _decimal(target.fraction) <= 1
                 for target in self.targets
             )
             or tuple(target.r_multiple for target in self.targets)
             != tuple(sorted({target.r_multiple for target in self.targets}))
-            or decimal(self.residual_fraction) < 0
+            or _decimal(self.residual_fraction) < 0
             or sum((target.fraction for target in self.targets), self.residual_fraction) != 1
             or (
                 self.trail is not None
@@ -123,7 +382,7 @@ class ExitContract:
 
     @property
     def contract_hash(self):
-        return domain_digest("QUANT/EXP0/EXIT/V1", self)
+        return _domain_digest("QUANT/EXP0/EXIT/V1", self)
 
     @property
     def time_cap_hash(self):
@@ -156,7 +415,7 @@ class ExitContract:
                     or type(trail.period) is not int
                     or type(trail.lookback) is not int
                     or not 0 < trail.period < trail.lookback
-                    or decimal(trail.multiplier) <= 0
+                    or _decimal(trail.multiplier) <= 0
                     or trail
                     != TrailContract(
                         trail.activate_after,
@@ -172,14 +431,14 @@ class ExitContract:
         ):
             raise ResearchError("Signed exit semantics are unsupported by the synthetic runner")
 
-    @exact
+    @_exact
     def materialize(self, selection, market, instrument, costs, *, risk_hold_ms):
         """Rebuild prices and risk from finalized tape data at the verified decision cut."""
         if not isinstance(selection, TradeIntent):
             raise ResearchError("Expected a causal strategy entry selection")
         entry = selection.entry
         sign = entry.sign
-        tick = decimal(instrument["tick"])
+        tick = _decimal(instrument["tick"])
         trigger = market.bars.get("5m", ())
         if not trigger or trigger[-1].close_ms != market.decision_ms:
             raise ResearchError("Missing closed trigger reference for the common stop")
@@ -188,8 +447,8 @@ class ExitContract:
             raise ResearchError(f"Common stop cannot use incomplete ATR history: {missing}")
         tail = market.bars[self.stop.source_frame][-self.stop.lookback :]
         ref = trigger[-1].close
-        atr = atr_series(tail, self.stop.period)[-1]
-        hard_stop = round_grid(ref - sign * self.stop.multiplier * atr, tick, up=sign < 0)
+        atr = _atr_series(tail, self.stop.period)[-1]
+        hard_stop = _round_grid(ref - sign * self.stop.multiplier * atr, tick, up=sign < 0)
         risk_distance = sign * (ref - hard_stop)
         if hard_stop <= 0 or atr <= 0 or risk_distance <= 0:
             raise ResearchError("Invalid common-stop geometry")
@@ -204,12 +463,12 @@ class ExitContract:
             funding_rates=funding_rates,
             max_hold_hours=risk_hold_ms // HOUR,
         )
-        lower = round_grid(ref * (1 - COMMON_ENTRY_BAND_BPS / BPS), tick, up=False)
-        upper = round_grid(ref * (1 + COMMON_ENTRY_BAND_BPS / BPS), tick, up=True)
+        lower = _round_grid(ref * (1 - COMMON_ENTRY_BAND_BPS / BPS), tick, up=False)
+        upper = _round_grid(ref * (1 + COMMON_ENTRY_BAND_BPS / BPS), tick, up=True)
         targets = tuple(
             Target(
                 stage.label,
-                round_grid(ref + sign * stage.r_multiple * risk_distance, tick, up=sign < 0),
+                _round_grid(ref + sign * stage.r_multiple * risk_distance, tick, up=sign < 0),
                 stage.fraction,
             )
             for stage in self.targets
@@ -242,7 +501,7 @@ class ExitContract:
 
 
 def common_stop_wrapper_hash(risk_hold_ms):
-    return domain_digest(
+    return _domain_digest(
         "QUANT/EXP0/ENTRY_WRAPPER/V1",
         {
             "id": COMMON_STOP,

@@ -12,6 +12,7 @@ from ..data.market import admit, reference_panel
 from ..data.panel import load_panel
 from ..sdk import ComposableStrategy
 from ..sdk.reference import REGISTRY, reference
+from ..sdk.swarm_directional import FROZEN_B1_HOST_CATALOG
 from .audit import exit_pairs, statistics
 from .capital import CAPITAL_ROLES, DEFAULT_CAPITALS
 from .replay import prepare, replay
@@ -105,8 +106,8 @@ def evaluate(spec, shared, output, strategy=None):
     accounts = {}
     for arm, res in results.items():
         if spec.get("exit_pairs") and arm in "EX":
-            if name != "SYS-A1":
-                raise ValueError("168h pairs require SYS-A1")
+            if name not in FROZEN_B1_HOST_CATALOG:
+                raise ValueError("168h pairs require a frozen B1 host strategy")
             pd.DataFrame(exit_pairs(res, tape, cost)).to_parquet(
                 Path(output) / f"{arm}_exits.parquet", index=False
             )

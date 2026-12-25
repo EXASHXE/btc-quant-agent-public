@@ -12,36 +12,34 @@ from quant_research.studio.data import MAJORS_3
 from quant_research.studio.data.exogenous import ACTIVE_DEV_END_MS, HOUR_MS
 from quant_research.studio.engine.evaluate import STAGES, evaluate, market_key
 from quant_research.studio.sdk import (
-    batch1_abc,
+    causal_panel,
     exits,
     primitives,
-    swarm_r1,
-    swarm_r2,
-    swarm_r2b,
+    swarm_common,
+    swarm_directional,
 )
 from quant_research.studio.sdk import (
     reference as ref_mod,
 )
+from quant_research.studio.sdk.plugins.spack1_crisis import SPACK1_CRISIS_CATALOG
+from quant_research.studio.sdk.plugins.spack1_microstructure import SPACK1_MICRO_CATALOG
+from quant_research.studio.sdk.plugins.spack1_trend import SPACK1_TREND_CATALOG
+from quant_research.studio.sdk.plugins.spack2_portfolio import SPACK2_PORTFOLIO_CATALOG
 from quant_research.studio.sdk.registry import StrategyRegistration, StrategyRegistry
 
 
 def test_primitive_aliases_delegate_to_shared_module() -> None:
-    assert batch1_abc._shift is primitives.shift
-    assert batch1_abc._rolling_mean is primitives.rolling_mean
-    assert batch1_abc._rolling_std is primitives.rolling_std
-    assert batch1_abc._rolling_sum is primitives.rolling_sum
-    assert batch1_abc._rolling_max is primitives.rolling_max
-    assert batch1_abc._rolling_min is primitives.rolling_min
+    assert causal_panel._shift is primitives.shift
+    assert causal_panel._rolling_mean is primitives.rolling_mean
+    assert causal_panel._rolling_std is primitives.rolling_std
+    assert causal_panel._rolling_sum is primitives.rolling_sum
+    assert causal_panel._rolling_max is primitives.rolling_max
+    assert causal_panel._rolling_min is primitives.rolling_min
 
-    assert swarm_r1._rolling_median is primitives.rolling_median
-    assert swarm_r1._mask_daily_gaps is primitives.mask_daily_gaps
-    assert swarm_r1.compute_distinct_daily_sma is primitives.distinct_daily_sma
-    assert swarm_r1.compute_distinct_daily_return is primitives.distinct_daily_return
-    assert swarm_r1.compute_distinct_daily_sum is primitives.distinct_daily_sum
-
-    assert swarm_r2.compute_distinct_daily_diff is primitives.distinct_daily_diff
-    assert swarm_r2._apply_settlement_delay is primitives.apply_settlement_delay
-    assert swarm_r2._align_delayed_s2 is primitives.align_delayed_s2
+    assert swarm_common.distinct_daily_sma is primitives.distinct_daily_sma
+    assert swarm_common.distinct_daily_return is primitives.distinct_daily_return
+    assert swarm_common.distinct_daily_sum is primitives.distinct_daily_sum
+    assert swarm_common.rolling_mean is primitives.rolling_mean
 
 
 def test_primitives_exact_numerical_equivalence() -> None:
@@ -237,12 +235,14 @@ def test_exits_causal_prefix_truncation() -> None:
 def test_registry_builtins_and_fail_closed_duplicates() -> None:
     names = ref_mod.REGISTRY.names()
     assert names == ref_mod.CATALOG
-    assert names[:6] == ref_mod.PACK2_CATALOG
-    assert names[6:15] == batch1_abc.BATCH1_ABC_CATALOG
+    assert names[: len(swarm_directional.FROZEN_B1_HOST_CATALOG)] == (
+        swarm_directional.FROZEN_B1_HOST_CATALOG
+    )
     for fam_cat in (
-        swarm_r1.SWARM_R1_CATALOG,
-        swarm_r2.SWARM_R2_CATALOG,
-        swarm_r2b.SWARM_R2B_CATALOG,
+        SPACK1_CRISIS_CATALOG,
+        SPACK1_MICRO_CATALOG,
+        SPACK1_TREND_CATALOG,
+        SPACK2_PORTFOLIO_CATALOG,
     ):
         for strat in fam_cat:
             assert ref_mod.REGISTRY.contains(strat)
@@ -262,38 +262,10 @@ def test_registry_builtins_and_fail_closed_duplicates() -> None:
 
 def test_market_key_exact_regression_all_strategies() -> None:
     window = [1_700_000_000_000, 1_700_086_400_000]
-    builtins = (
-        *ref_mod.PACK2_CATALOG,
-        *batch1_abc.BATCH1_ABC_CATALOG,
-        *swarm_r1.SWARM_R1_CATALOG,
-        *swarm_r2.SWARM_R2_CATALOG,
-        *swarm_r2b.SWARM_R2B_CATALOG,
-    )
     for name in (*ref_mod.CATALOG, "template", "CUSTOM_B1"):
         for stage in (STAGES[0], STAGES[2]):
             spec = {"strategy": name, "window": window, "stage": stage, "symbols": list(MAJORS_3)}
-            if name in builtins or name in ("template", "CUSTOM_B1"):
-                is_swarm = (
-                    name in swarm_r1.SWARM_R1_CATALOG
-                    or name in swarm_r2.SWARM_R2_CATALOG
-                    or name in swarm_r2b.SWARM_R2B_CATALOG
-                )
-                expected = (
-                    tuple(spec.get("symbols", MAJORS_3)),
-                    tuple(spec["window"]),
-                    spec.get("clock", "1h"),
-                    name in ref_mod.CATALOG,
-                    name.endswith("B1")
-                    or name in batch1_abc.BATCH1_ABC_ROTATION
-                    or name in swarm_r1.SWARM_R1_NEEDS_24_CONTEXT
-                    or name in swarm_r2.SWARM_R2_NEEDS_24_CONTEXT
-                    or name in swarm_r2b.SWARM_R2B_NEEDS_24_CONTEXT,
-                    spec["stage"] in STAGES[2:],
-                    tuple(spec.get("feeds", ())),
-                    name in batch1_abc.BATCH1_ABC_CATALOG or is_swarm,
-                    is_swarm,
-                )
-            else:
+            if ref_mod.REGISTRY.contains(name):
                 reg = ref_mod.REGISTRY.get(name)
                 expected = (
                     tuple(spec.get("symbols", MAJORS_3)),
@@ -305,6 +277,18 @@ def test_market_key_exact_regression_all_strategies() -> None:
                     tuple(spec.get("feeds", ())),
                     reg.extended_panel,
                     reg.swarm_panel,
+                )
+            else:
+                expected = (
+                    tuple(spec.get("symbols", MAJORS_3)),
+                    tuple(spec["window"]),
+                    spec.get("clock", "1h"),
+                    False,
+                    name.endswith("B1"),
+                    spec["stage"] in STAGES[2:],
+                    tuple(spec.get("feeds", ())),
+                    False,
+                    False,
                 )
             assert market_key(spec) == expected
 

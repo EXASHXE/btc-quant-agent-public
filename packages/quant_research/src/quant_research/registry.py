@@ -1,13 +1,127 @@
 """Versioned, append-only experiment trials in a local research SQLite database."""
 
 import json
+import re
+import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, fields, is_dataclass
+from decimal import Decimal
 from enum import StrEnum
+from hashlib import sha256
+from pathlib import Path
+from types import MappingProxyType
 
-from ._common import ResearchError, digest, digest_text, encode, local_path
-from ._database import connection
-from .interfaces import freeze
+DECIMAL_TEXT = re.compile(r"[+-]?[0-9]{1,40}(?:\.[0-9]{1,40})?\Z")
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+SCHEMA_VERSION = 1
+
+
+class ResearchError(ValueError):
+    """Invalid, unsupported or incomplete offline research input."""
+
+
+def _decimal(value):
+    if isinstance(value, Decimal):
+        result = value
+    elif isinstance(value, str) and DECIMAL_TEXT.fullmatch(value):
+        result = Decimal(value)
+    else:
+        raise ResearchError("Expected an exact Decimal string")
+    if not result.is_finite():
+        raise ResearchError("Non-finite Decimal")
+    return result
+
+
+def _digest_text(value):
+    if not isinstance(value, str) or not DIGEST.fullmatch(value):
+        raise ResearchError("Expected a SHA-256 digest")
+    return value
+
+
+def _jsonable(value):
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            field.name: _jsonable(item)
+            for field in fields(value)
+            if (item := getattr(value, field.name)) is not None
+            or not field.metadata.get("omit_none")
+        }
+    if isinstance(value, Mapping):
+        if any(not isinstance(key, str) for key in value):
+            raise ResearchError("JSON object keys must be strings")
+        return {key: _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, Decimal):
+        return format(_decimal(value), "f")
+    if value is None or type(value) in {str, int, bool}:
+        return value
+    raise ResearchError(f"Unsupported canonical value: {type(value).__name__}")
+
+
+def _encode(value):
+    return json.dumps(
+        _jsonable(value),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def _digest(value):
+    return sha256(_encode(value).encode()).hexdigest()
+
+
+def _local_path(path):
+    resolved = Path(path).expanduser().resolve()
+    if any(part in {".quant-v080", ".quant-v080-venv", ".hermes"} for part in resolved.parts):
+        raise ResearchError("Operator runtime paths are outside research scope")
+    return resolved
+
+
+def _freeze(value):
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(item) for item in value)
+    return value
+
+
+@contextmanager
+def _connection(path, application_id, *, schema=None, version=SCHEMA_VERSION):
+    path = _local_path(path)
+    mode = "rwc" if schema is not None else "ro"
+    conn = sqlite3.connect(
+        path.as_uri() + "?mode=" + mode, uri=True, timeout=10, isolation_level=None
+    )
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        conn.execute("BEGIN IMMEDIATE" if schema is not None else "BEGIN")
+        found = conn.execute("PRAGMA application_id").fetchone()[0]
+        found_version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if (
+            found == 0
+            and found_version == 0
+            and schema is not None
+            and not conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+        ):
+            for statement in schema:
+                conn.execute(statement)
+            conn.execute(f"PRAGMA application_id={application_id}")
+            conn.execute(f"PRAGMA user_version={version}")
+        elif (found, found_version) != (application_id, version):
+            raise ResearchError("File is not a supported QUANT research SQLite database")
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
 
 REGISTRY_SCHEMA = "QUANT_RESEARCH_EXPERIMENT_V1"
 APP_ID = 0x51524531
@@ -45,7 +159,7 @@ class ExperimentRecord:
 def _record(row):
     data = dict(row)
     for name in ("split_config", "metrics_summary"):
-        data[name] = freeze(json.loads(data[name]))
+        data[name] = _freeze(json.loads(data[name]))
     return ExperimentRecord(**data)
 
 
@@ -69,7 +183,7 @@ P3_TABLE = """CREATE TABLE IF NOT EXISTS p3_trials (
 
 class ExperimentRegistry:
     def __init__(self, path):
-        self.path = local_path(path)
+        self.path = _local_path(path)
 
     def register(
         self,
@@ -82,15 +196,15 @@ class ExperimentRegistry:
     ):
         if self.path.name == "p3_experiments.sqlite":
             raise ResearchError("The global P3 registry requires a preregistered trial slot")
-        dataset_manifest_hash, spec_hash = map(digest_text, (dataset_manifest_hash, spec_hash))
+        dataset_manifest_hash, spec_hash = map(_digest_text, (dataset_manifest_hash, spec_hash))
         try:
             status = PromotionStatus(promotion_status).value
         except ValueError as exc:
             raise ResearchError("Invalid promotion status") from exc
-        split_text, metrics_text = encode(split_config), encode(metrics_summary)
+        split_text, metrics_text = _encode(split_config), _encode(metrics_summary)
         if not split_text.startswith("{") or not metrics_text.startswith("{"):
             raise ResearchError("Experiment split and metrics must be JSON objects")
-        with connection(self.path, APP_ID, schema=SCHEMA) as db:
+        with _connection(self.path, APP_ID, schema=SCHEMA) as db:
             trial = (
                 1
                 + db.execute(
@@ -98,7 +212,7 @@ class ExperimentRegistry:
                     (dataset_manifest_hash,),
                 ).fetchone()[0]
             )
-            identity = digest(
+            identity = _digest(
                 [REGISTRY_SCHEMA, dataset_manifest_hash, spec_hash, trial, split_text]
             )
             db.execute(
@@ -119,14 +233,14 @@ class ExperimentRegistry:
             return _record(row)
 
     def get(self, experiment_id):
-        with connection(self.path, APP_ID) as db:
+        with _connection(self.path, APP_ID) as db:
             row = db.execute(
-                "SELECT * FROM experiments WHERE experiment_id=?", (digest_text(experiment_id),)
+                "SELECT * FROM experiments WHERE experiment_id=?", (_digest_text(experiment_id),)
             ).fetchone()
             return _record(row) if row is not None else None
 
     def list(self, dataset_manifest_hash=None):
-        with connection(self.path, APP_ID) as db:
+        with _connection(self.path, APP_ID) as db:
             if dataset_manifest_hash is None:
                 rows = db.execute(
                     "SELECT * FROM experiments ORDER BY dataset_manifest_hash,trial_index"
@@ -134,12 +248,12 @@ class ExperimentRegistry:
             else:
                 rows = db.execute(
                     "SELECT * FROM experiments WHERE dataset_manifest_hash=? ORDER BY trial_index",
-                    (digest_text(dataset_manifest_hash),),
+                    (_digest_text(dataset_manifest_hash),),
                 )
             return tuple(_record(row) for row in rows)
 
     def reserve_p3(self, *, dataset_manifest_hash, slot, spec_hash):
-        dataset_manifest_hash, spec_hash = map(digest_text, (dataset_manifest_hash, spec_hash))
+        dataset_manifest_hash, spec_hash = map(_digest_text, (dataset_manifest_hash, spec_hash))
         group = next((group for group, slots in P3_SLOTS.items() if slot in slots), None)
         if group is None:
             raise ResearchError(
@@ -154,7 +268,7 @@ class ExperimentRegistry:
             if group == "AUDIT"
             else PromotionStatus.CANDIDATE
         )
-        with connection(self.path, APP_ID, schema=SCHEMA) as db:
+        with _connection(self.path, APP_ID, schema=SCHEMA) as db:
             db.execute(P3_TABLE)
             existing = db.execute(
                 "SELECT * FROM p3_trials WHERE dataset_manifest_hash=? AND slot=?",
@@ -188,9 +302,9 @@ class ExperimentRegistry:
             )
 
     def finish_p3(self, *, dataset_manifest_hash, slot, spec_hash, metrics_summary):
-        dataset_manifest_hash, spec_hash = map(digest_text, (dataset_manifest_hash, spec_hash))
-        summary = encode(metrics_summary)
-        with connection(self.path, APP_ID, schema=SCHEMA) as db:
+        dataset_manifest_hash, spec_hash = map(_digest_text, (dataset_manifest_hash, spec_hash))
+        summary = _encode(metrics_summary)
+        with _connection(self.path, APP_ID, schema=SCHEMA) as db:
             old = db.execute(
                 "SELECT * FROM p3_trials WHERE dataset_manifest_hash=? AND slot=?",
                 (dataset_manifest_hash, slot),
@@ -207,10 +321,10 @@ class ExperimentRegistry:
     def list_p3(self, dataset_manifest_hash):
         if not self.path.exists():
             return ()
-        with connection(self.path, APP_ID) as db:
+        with _connection(self.path, APP_ID) as db:
             rows = db.execute(
                 "SELECT * FROM p3_trials WHERE dataset_manifest_hash=? ORDER BY slot",
-                (digest_text(dataset_manifest_hash),),
+                (_digest_text(dataset_manifest_hash),),
             )
             return tuple(
                 {**dict(row), "metrics_summary": json.loads(row["metrics_summary"])} for row in rows

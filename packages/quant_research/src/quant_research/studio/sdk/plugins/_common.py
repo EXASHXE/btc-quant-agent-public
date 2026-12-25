@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from ...data.exogenous import HOUR_MS
-from ..batch1_abc import CausalMatrixPanel
+from ..causal_panel import CausalMatrixPanel
 from ..registry import StrategyRegistration, StrategyRegistry
 
 

@@ -213,7 +213,7 @@ def test_exit():
 
 def test_search_admission():
     a = {
-        "strategy": "SYS-B1",
+        "strategy": "SPACK2-PORTFOLIO",
         "params": {"keep_rank_k": None, "avoid_squeeze_prem_thresh": -0.0005},
     }
     b = dict(a, params={"keep_rank_k": None, "avoid_squeeze_prem_thresh": None})

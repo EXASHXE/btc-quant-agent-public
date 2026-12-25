@@ -22,7 +22,7 @@ import pandas as pd
 
 from ....step4.universe import DEV_24_SYMBOLS
 from .. import exits
-from ..batch1_abc import EPS, AbcWeightPolicy, CausalMatrixPanel, compute_abc_features
+from ..causal_panel import EPS, AbcWeightPolicy, CausalMatrixPanel, compute_abc_features
 from ..primitives import (
     rolling_max,
     rolling_mean,

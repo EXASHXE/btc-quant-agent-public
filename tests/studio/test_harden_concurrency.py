@@ -10,11 +10,11 @@ from quant_research.studio.api import batch
 from quant_research.studio.compute.runner import admit_job, worker_budget
 from quant_research.studio.compute.store import read
 from quant_research.studio.engine.replay import TABLES, Traces, prepare, replay
-from quant_research.studio.sdk.batch1_abc import AbcWeightPolicy, compute_invvol_weights
+from quant_research.studio.sdk.causal_panel import AbcWeightPolicy, compute_invvol_weights
 from quant_research.studio.sdk.reference import make_terminal_safety_decide, reference
 
 from . import oracle
-from .test_batch1_abc import _synthetic_1h_panel
+from ._synthetic import T0, _synthetic_r2_s2_data, _synthetic_swarm_panel
 from .test_studio import F, H, S, T, decisions, prepared
 
 WINDOW = (T + H, T + 40 * H)
@@ -32,12 +32,16 @@ def thin(*hours):
     return kw
 
 
-@pytest.mark.parametrize("name", ["SYS-A1", "SYS-A2", "SYS-B1", "ABC_S1_BASE_48H"])
+@pytest.mark.parametrize(
+    "name",
+    ["SWARM_R1_SYS_A1_N3_01", "S25-03", "SPACK1-B3-N202-LIQ", "SPACK1-B2-R2N101-MFE"],
+)
 def test_terminal_clocks(name):
-    panel = _synthetic_1h_panel(n_hours=480)
-    end = T + 480 * H
+    panel = _synthetic_swarm_panel(n_hours=480)
+    end = T0 + 480 * H
+    params = {"exogenous_data": _synthetic_r2_s2_data()} if name in ("SWARM_R1_SYS_A1_N3_01", "S25-03") else {}
     for hours in (48, 2):
-        policy = reference(name, panel, (end - hours * H, end), 5000)
+        policy = reference(name, panel, (end - hours * H, end), 5000, params)
         assert policy["decision_timestamps_ms"][-4:] == list(range(end - min(4, hours) * H, end, H))
 
 

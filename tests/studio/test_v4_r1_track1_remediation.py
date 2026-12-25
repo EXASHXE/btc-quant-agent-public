@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from quant_research.studio.sdk.batch1_abc import CausalMatrixPanel
+from quant_research.studio.sdk.causal_panel import CausalMatrixPanel
 from quant_research.studio.sdk.plugins.spack2_portfolio import (
     _compute_causal_risk_budget_weights,
 )

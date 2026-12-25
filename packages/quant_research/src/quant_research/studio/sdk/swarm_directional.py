@@ -1,9 +1,4 @@
-"""Strictly causal directional simulators, ASV-TFE exit masks, and frozen B1 host weights.
-
-Extracted from ``swarm_r1.py`` and ``swarm_r2.py`` so live plugins (``spack1_trend``,
-``spack2_portfolio``) consume the exact bit-for-bit directional simulators and frozen B1
-hosts (``SWARM_R1_SYS_A1_N3_01``, ``S25-03``) without importing monolithic legacy modules.
-"""
+"""Strictly causal directional simulators, ASV-TFE exit masks, and frozen B1 host weights."""
 
 from __future__ import annotations
 
@@ -14,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from ..data import MAJORS_3
-from .batch1_abc import EPS, CausalMatrixPanel, compute_abc_features
+from .causal_panel import EPS, AbcWeightPolicy, CausalMatrixPanel, compute_abc_features
 from .primitives import rolling_sum
 from .swarm_common import (
     SwarmCausalPanel,
@@ -498,8 +493,36 @@ def compute_frozen_b1_host_weights(
     return c, w, v, {"strategy": strategy_name}
 
 
+def build_frozen_b1_host_policy(
+    strategy_name: str,
+    panel_1h: pd.DataFrame,
+    params: dict[str, Any] | None = None,
+    *,
+    start_ms: int | None = None,
+    symbols: tuple[str, ...] | list[str] | None = None,
+) -> AbcWeightPolicy:
+    """Build runnable V2 AbcWeightPolicy for frozen B1 hosts with upfront universe check."""
+    if symbols is not None:
+        declared_outside = sorted(set(MAJORS_3).difference(symbols))
+        if declared_outside:
+            raise ValueError(
+                f"{strategy_name} declared target(s) outside execution universe: {declared_outside}"
+            )
+    c, w, v, _ = compute_frozen_b1_host_weights(strategy_name, panel_1h, params)
+    return AbcWeightPolicy(
+        policy_id=strategy_name,
+        causal_panel=c,
+        target_weights=w,
+        daily_vol=v,
+        terminal_buffer_hours=4,
+        is_portfolio=False,
+        start_ms=start_ms,
+    )
+
+
 __all__ = [
     "FROZEN_B1_HOST_CATALOG",
+    "build_frozen_b1_host_policy",
     "compute_frozen_b1_host_weights",
     "compute_n2_04_asv_tfe_masks",
     "compute_s25_03_weights",

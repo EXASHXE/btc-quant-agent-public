@@ -105,8 +105,6 @@ OPS_EXECUTABLE_SCRIPTS: tuple[str, ...] = (
     "infrastructure/infra20/quant_external_heartbeat.py",
     "infrastructure/infra20/rehearse_s2_clean_cache_upgrade.py",
     "infrastructure/infra20/rehearse_vps_restore.py",
-    "infrastructure/runtime-foundation/consolidate_runtime_data.py",
-    "infrastructure/runtime-foundation/quantctl.py",
     "tests/phase01/run_offline.sh",
 )
 
