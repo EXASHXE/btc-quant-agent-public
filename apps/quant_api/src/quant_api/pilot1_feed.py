@@ -22,6 +22,7 @@ from quant_transport.routes import (
     INTERVALS,
     KLINES,
     MARK,
+    PREMIUM_KLINES,
     TIME,
     Request,
     SourceBlocked,
@@ -40,7 +41,8 @@ from .readers import READ_ERRORS, source
 from .terminal_store import TerminalStore
 
 WARMUP = {"5m": 12, "1h": 90, "4h": 250}
-PUBLIC_ROUTES = frozenset((TIME, INSTRUMENTS, KLINES, MARK, FUNDING))
+PUBLIC_ROUTES = frozenset((TIME, INSTRUMENTS, KLINES, PREMIUM_KLINES, MARK, FUNDING))
+FEED_VERSIONS = ("v1", "v2")
 HOLDOUT_START_MS = 1777593600000  # 2026-05-01T00:00:00Z (inclusive)
 HOLDOUT_END_MS = 1797724800000  # 2026-12-20T00:00:00Z (exclusive)
 CATCHUP_MODES = ("strict", "bounded_chunked")
@@ -123,7 +125,7 @@ def classify_poll_error(exc: BaseException) -> tuple[bool, str, str]:
         return False, "PILOT_FEED_FAILED", str(exc) or type(exc).__name__
     if isinstance(exc, ValueError):
         detail = str(exc) or "VALUE_ERROR"
-        if detail == "INVALID_PILOT_MARK_TIME":
+        if detail == "INVALID_PILOT_MARK_TIME" or type(exc).__name__ == "S2UnavailableError":
             return True, "PILOT_FEED_FAILED", detail
         return False, "PILOT_FEED_FAILED", detail
     return False, "PILOT_FEED_FAILED", str(exc) or type(exc).__name__
@@ -739,6 +741,17 @@ class BurnInRunner:
         return iterations
 
 
+def create_pilot_feed(feed_version: str = "v1", **kwargs):
+    """Instantiate either legacy BinancePilotFeed ('v1') or ABI-V4 MarketFeedV2 ('v2')."""
+    if feed_version == "v1":
+        return BinancePilotFeed(**kwargs)
+    if feed_version == "v2":
+        from .market_feed_v2 import MarketFeedV2
+
+        return MarketFeedV2(**kwargs)
+    raise ValueError(f"UNSUPPORTED_FEED_VERSION:{feed_version}")
+
+
 def main(
     argv=None,
     *,
@@ -767,6 +780,12 @@ def main(
         help="Explicit post-S3-reveal opt-in allowing warmup windows overlapping sealed Holdout",
     )
     parser.add_argument("--proxy", default=None, help="Optional explicit HTTP/HTTPS/SOCKS5 proxy URL")
+    parser.add_argument(
+        "--feed-version",
+        choices=FEED_VERSIONS,
+        default="v1",
+        help="Public feed implementation ('v1' legacy Pilot feed or 'v2' ABI-V4 market_feed_v2)",
+    )
     add_ntfy_cli_args(parser)
     args = parser.parse_args(argv)
     if args.trade_mode != "SIMULATION":
@@ -805,15 +824,29 @@ def main(
         if callable(attach):
             attach(PushInstallationRegistry(store))
         notifier = PushNotifier(store, adapter, clock)
-        feed = BinancePilotFeed(
-            transport=transport,
-            proxy=proxy,
-            refresh_ms=args.exchange_info_refresh_sec * 1000,
-            clock=clock,
-            sampler=sampler,
-            sleep=sleep,
-            allow_holdout_warmup=args.allow_holdout_warmup,
-        )
+        if args.feed_version == "v2":
+            feed = create_pilot_feed(
+                "v2",
+                state_root=config.state_root,
+                include_4h=True,
+                transport=transport,
+                proxy=proxy,
+                refresh_ms=args.exchange_info_refresh_sec * 1000,
+                clock=clock,
+                sampler=sampler,
+                sleep=sleep,
+                allow_holdout_warmup=args.allow_holdout_warmup,
+            )
+        else:
+            feed = BinancePilotFeed(
+                transport=transport,
+                proxy=proxy,
+                refresh_ms=args.exchange_info_refresh_sec * 1000,
+                clock=clock,
+                sampler=sampler,
+                sleep=sleep,
+                allow_holdout_warmup=args.allow_holdout_warmup,
+            )
         with feed.client:
             worker = ExecutionWorker(
                 config,
