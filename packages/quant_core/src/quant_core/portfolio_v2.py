@@ -68,6 +68,85 @@ _S2_KEY_RE = re.compile(r"\A[a-z][a-z0-9_]{1,63}\Z")
 _MODULE_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_.]*(?:\.py)?\Z")
 _IDENT_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
 
+_CATASTROPHE_STOP_ALLOWED_KEYS: frozenset[str] = frozenset(
+    {
+        "schema_version",
+        "floor_pct",
+        "atr_24h_mult",
+        "max_distance_pct",
+        "liquidation_safety_fraction",
+    }
+)
+_EXECUTION_PROFILE_ALLOWED_KEYS: frozenset[str] = frozenset(
+    {
+        "schema_version",
+        "profile_id",
+        "netting_mode",
+        "rounding_mode",
+        "deadband_abs",
+        "deadband_rel",
+        "max_gross_leverage",
+        "max_leg_leverage",
+        "min_notional_aware",
+        "step_round_aware",
+        "min_notional_buffer",
+        "btc_policy",
+        "weight_quant",
+    }
+)
+_MANIFEST_ALLOWED_KEYS: frozenset[str] = frozenset(
+    {
+        "schema_version",
+        "abi_version",
+        "strategy_id",
+        "strategy_version",
+        "plugin_module",
+        "plugin_class",
+        "symbols",
+        "primary_cadence",
+        "active_cadence",
+        "warmup_bars",
+        "required_s2_series",
+        "s2_max_staleness_ms",
+        "parameters",
+        "execution_profile",
+        "catastrophe_stop",
+        "governance_ceiling",
+        "artifact_sha256",
+        "data_pins",
+        "spec_sha256",
+    }
+)
+
+
+def _reject_json_float(token: str) -> Any:
+    raise StrategyContractError("BINARY_FLOAT_FORBIDDEN", token)
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise StrategyContractError("NON_FINITE_JSON_CONSTANT", token)
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise StrategyContractError("DUPLICATE_JSON_KEY", k)
+        out[k] = v
+    return out
+
+
+def _loads_strict_json(raw: str) -> Any:
+    try:
+        return json.loads(
+            raw,
+            parse_float=_reject_json_float,
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_reject_duplicate_json_keys,
+        )
+    except json.JSONDecodeError as exc:
+        raise StrategyContractError("INVALID_MANIFEST_JSON", str(exc)) from None
+
 
 def _require_s2_key(value: object) -> str:
     if type(value) is not str or _S2_KEY_RE.fullmatch(value) is None:
@@ -359,6 +438,13 @@ class CatastropheStopSpecV2:
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> CatastropheStopSpecV2:
         require_contract(isinstance(data, Mapping), "INVALID_CATASTROPHE_STOP_SPEC")
+        unknown = set(data.keys()) - _CATASTROPHE_STOP_ALLOWED_KEYS
+        require_contract(not unknown, "UNKNOWN_CATASTROPHE_STOP_KEYS", str(sorted(unknown)))
+        if "schema_version" in data:
+            require_contract(
+                data["schema_version"] == CATASTROPHE_STOP_SPEC_V2_SCHEMA,
+                "INVALID_CATASTROPHE_STOP_SCHEMA",
+            )
         return cls(
             floor_pct=data.get("floor_pct", "0.15"),
             atr_24h_mult=data.get("atr_24h_mult", "5"),
@@ -441,6 +527,13 @@ class ExecutionProfileSpecV2:
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> ExecutionProfileSpecV2:
         require_contract(isinstance(data, Mapping), "INVALID_EXECUTION_PROFILE")
+        unknown = set(data.keys()) - _EXECUTION_PROFILE_ALLOWED_KEYS
+        require_contract(not unknown, "UNKNOWN_EXECUTION_PROFILE_KEYS", str(sorted(unknown)))
+        if "schema_version" in data:
+            require_contract(
+                data["schema_version"] == EXECUTION_PROFILE_V2_SCHEMA,
+                "INVALID_EXECUTION_PROFILE_SCHEMA",
+            )
         return cls(
             profile_id=data.get("profile_id", "standard_netted_v4"),
             netting_mode=data.get("netting_mode", "unified_net"),
@@ -852,12 +945,28 @@ class CandidateManifestV2:
 
     @classmethod
     def from_json(cls, raw: str | Mapping[str, Any]) -> CandidateManifestV2:
-        data = json.loads(raw) if isinstance(raw, str) else raw
+        data = _loads_strict_json(raw) if isinstance(raw, str) else raw
         require_contract(isinstance(data, Mapping), "INVALID_MANIFEST_JSON")
+        unknown = set(data.keys()) - _MANIFEST_ALLOWED_KEYS
+        require_contract(not unknown, "UNKNOWN_MANIFEST_KEYS", str(sorted(unknown)))
         require_contract(
             data.get("schema_version") == CANDIDATE_MANIFEST_V2_SCHEMA,
             "INVALID_MANIFEST_SCHEMA",
         )
+        for req_key in (
+            "abi_version",
+            "strategy_id",
+            "strategy_version",
+            "plugin_module",
+            "symbols",
+            "warmup_bars",
+            "parameters",
+            "execution_profile",
+            "catastrophe_stop",
+            "artifact_sha256",
+            "spec_sha256",
+        ):
+            require_contract(req_key in data, "MISSING_MANIFEST_KEY", req_key)
         return cls(
             abi_version=data["abi_version"],
             strategy_id=data["strategy_id"],

@@ -203,6 +203,36 @@ def test_candidate_manifest_v2_roundtrip_and_tamper_rejection() -> None:
         ExecutionProfileSpecV2(rounding_mode="ROUND_UP")
 
 
+def test_candidate_manifest_v2_from_json_rejects_floats_nan_duplicates_and_unknown_keys() -> None:
+    manifest = CandidateManifestV2.build(
+        strategy_id="SP2_DEFENSIVE_RB5_R1B_3M",
+        strategy_version="1.0.0",
+        plugin_module="candidate.py",
+        symbols=("BTCUSDT",),
+        warmup_bars={"1h": 1440},
+        parameters={"k": "1"},
+        artifact_sha256=ART_SHA,
+    )
+    raw = manifest.to_json()
+
+    # Unknown top-level key rejected (including NaN payload).
+    with pytest.raises(StrategyContractError, match="NON_FINITE_JSON_CONSTANT"):
+        CandidateManifestV2.from_json(raw[:-1] + ',"extra_nan":NaN}')
+    with pytest.raises(StrategyContractError, match="UNKNOWN_MANIFEST_KEYS"):
+        CandidateManifestV2.from_json(raw[:-1] + ',"extra_key":"x"}')
+    # Binary float rejected at JSON parse time.
+    with pytest.raises(StrategyContractError, match="BINARY_FLOAT_FORBIDDEN"):
+        CandidateManifestV2.from_json(raw.replace('"k":"1"', '"k":1.5'))
+    # Duplicate key rejected fail-closed.
+    with pytest.raises(StrategyContractError, match="DUPLICATE_JSON_KEY"):
+        CandidateManifestV2.from_json(raw[:-1] + ',"strategy_id":"SP2_DEFENSIVE_RB5_R1B_3M"}')
+    # Unknown nested keys rejected.
+    with pytest.raises(StrategyContractError, match="UNKNOWN_EXECUTION_PROFILE_KEYS"):
+        ExecutionProfileSpecV2.from_mapping({"bogus": "1"})
+    with pytest.raises(StrategyContractError, match="UNKNOWN_CATASTROPHE_STOP_KEYS"):
+        CatastropheStopSpecV2.from_mapping({"bogus": "1"})
+
+
 def test_portfolio_plugin_v2_protocol_check() -> None:
     manifest = CandidateManifestV2.build(
         strategy_id="SP2_DEFENSIVE_RB5_R1B_3M",
