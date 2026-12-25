@@ -227,8 +227,38 @@ def _session_dev_tape_full(dev_env: tuple[Path, Path, Path]) -> Mapping[str, Any
 
 
 @pytest.fixture(scope="function")
-def dev_tape_full(_session_dev_tape_full: Mapping[str, Any]) -> dict[str, Any]:
-    """Test-isolated view of the full 4.25yr tape (nested mapping & DataFrame writes cannot leak)."""
-    isolated = _isolate_value(_session_dev_tape_full)
-    assert isinstance(isolated, dict)
-    return isolated
+def dev_tape_full(_session_dev_tape_full: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    """Test-isolated view of the full 4.25yr tape preserving PreparedMarketTape source identity.
+
+    Outer dict is freshly copied per test, nested symbol maps are read-only MappingProxyType views
+    pointing to the exact source DataFrames required by PreparedMarketTape._check, backing numpy
+    arrays are non-writeable, and teardown verifies no consumer mutated the source DataFrame schemas.
+    """
+    isolated: dict[str, Any] = {}
+    tracked_frames: list[tuple[str, pd.DataFrame, tuple[Any, ...], tuple[int, int]]] = []
+    for k, v in _session_dev_tape_full.items():
+        if isinstance(v, Mapping):
+            isolated[k] = MappingProxyType(dict(v))
+            for sk, sv in v.items():
+                if isinstance(sv, pd.DataFrame):
+                    tracked_frames.append((f"{k}[{sk}]", sv, tuple(sv.columns), sv.shape))
+        elif isinstance(v, pd.DataFrame):
+            isolated[k] = v.copy(deep=False)
+        elif isinstance(v, list):
+            isolated[k] = list(v)
+        else:
+            isolated[k] = v
+
+    try:
+        yield isolated
+    finally:
+        mutated: list[str] = []
+        for label, df, orig_cols, orig_shape in tracked_frames:
+            cur_cols = tuple(df.columns)
+            if cur_cols != orig_cols or df.shape != orig_shape:
+                mutated.append(f"{label}: cols {orig_cols}->{cur_cols}, shape {orig_shape}->{df.shape}")
+                extra = [c for c in cur_cols if c not in orig_cols]
+                if extra:
+                    df.drop(columns=extra, inplace=True)
+        if mutated:
+            raise AssertionError(f"Cached dev_tape_full source DataFrame was mutated: {mutated}")

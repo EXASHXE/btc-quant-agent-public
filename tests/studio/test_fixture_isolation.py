@@ -50,8 +50,8 @@ def test_cached_dev_fixtures_mutation_writer(
     dev_s2_tables["__r1_f5_injected_s2__"] = "mutated"
     dev_v4_exports["__r1_f5_injected_export__"] = "mutated"
     dev_tape_full["__r1_f5_injected_tape__"] = "mutated"
-    first_sym = next(iter(dev_tape_full["raw_5m_perp_by_symbol"]))
-    dev_tape_full["raw_5m_perp_by_symbol"][first_sym]["__r1_f5_injected_5m__"] = 1
+    with pytest.raises(TypeError):
+        dev_tape_full["raw_5m_perp_by_symbol"]["__r1_f5_injected_sym__"] = "mutated"
 
 
 @pytest.mark.l2_golden
@@ -65,5 +65,4 @@ def test_cached_dev_fixtures_mutation_observer_sees_clean_state(
     assert "__r1_f5_injected_s2__" not in dev_s2_tables
     assert "__r1_f5_injected_export__" not in dev_v4_exports
     assert "__r1_f5_injected_tape__" not in dev_tape_full
-    first_sym = next(iter(dev_tape_full["raw_5m_perp_by_symbol"]))
-    assert "__r1_f5_injected_5m__" not in dev_tape_full["raw_5m_perp_by_symbol"][first_sym].columns
+    assert "__r1_f5_injected_sym__" not in dev_tape_full["raw_5m_perp_by_symbol"]
