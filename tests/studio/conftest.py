@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import os
 import sys
@@ -25,14 +26,29 @@ FINALISTS: tuple[str, ...] = ("SP2_DEFENSIVE_RB5_R1B_3M", "SP2_BALANCED_RB5_R1B_
 CAPITAL_MODES: tuple[int | None, ...] = (500, 1000, 2000, 5000, None)
 
 
-def _freeze_backing_arrays(obj: Any) -> None:
+def _freeze_backing_arrays(obj: Any, _seen: set[int] | None = None) -> None:
     """Mark numpy backing arrays non-writeable in-place so cached data cannot be silently mutated."""
+    if _seen is None:
+        _seen = set()
+    oid = id(obj)
+    if oid in _seen:
+        return
+    _seen.add(oid)
+
     if isinstance(obj, np.ndarray):
         try:
             obj.flags.writeable = False
         except ValueError:
             pass
     elif isinstance(obj, pd.DataFrame):
+        mgr = getattr(obj, "_mgr", None)
+        for blk in getattr(mgr, "blocks", ()):
+            vals = getattr(blk, "values", None)
+            if isinstance(vals, np.ndarray):
+                try:
+                    vals.flags.writeable = False
+                except ValueError:
+                    pass
         for col in obj.columns:
             arr = obj[col].to_numpy(copy=False)
             if isinstance(arr, np.ndarray):
@@ -42,14 +58,25 @@ def _freeze_backing_arrays(obj: Any) -> None:
                     pass
     elif isinstance(obj, Mapping):
         for v in obj.values():
-            _freeze_backing_arrays(v)
-    elif hasattr(obj, "__dict__"):
-        for v in vars(obj).values():
-            if isinstance(v, np.ndarray):
-                try:
-                    v.flags.writeable = False
-                except ValueError:
-                    pass
+            _freeze_backing_arrays(v, _seen)
+    elif isinstance(obj, (tuple, list)):
+        for v in obj:
+            _freeze_backing_arrays(v, _seen)
+    else:
+        if hasattr(obj, "__dict__"):
+            for v in vars(obj).values():
+                if isinstance(v, (np.ndarray, pd.DataFrame, Mapping, tuple, list)):
+                    _freeze_backing_arrays(v, _seen)
+        for cls in type(obj).__mro__:
+            slots = getattr(cls, "__slots__", ())
+            if isinstance(slots, str):
+                slots = (slots,)
+            for slot in slots:
+                if slot in ("__dict__", "__weakref__"):
+                    continue
+                val = getattr(obj, slot, None)
+                if isinstance(val, (np.ndarray, pd.DataFrame, Mapping, tuple, list)):
+                    _freeze_backing_arrays(val, _seen)
 
 
 def _isolate_value(obj: Any) -> Any:
@@ -227,38 +254,36 @@ def _session_dev_tape_full(dev_env: tuple[Path, Path, Path]) -> Mapping[str, Any
 
 
 @pytest.fixture(scope="function")
-def dev_tape_full(_session_dev_tape_full: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
-    """Test-isolated view of the full 4.25yr tape preserving PreparedMarketTape source identity.
+def dev_tape_full(_session_dev_tape_full: Mapping[str, Any]) -> dict[str, Any]:
+    """Test-isolated view of the full 4.25yr tape with isolated shallow DataFrames and PreparedMarketTape.
 
-    Outer dict is freshly copied per test, nested symbol maps are read-only MappingProxyType views
-    pointing to the exact source DataFrames required by PreparedMarketTape._check, backing numpy
-    arrays are non-writeable, and teardown verifies no consumer mutated the source DataFrame schemas.
+    Every DataFrame (perp, mark, funding, and prepared_tape._tables) is shallow-copied per test
+    over read-only backing numpy blocks (pandas Copy-on-Write ensures cell, column, and schema
+    edits stay strictly inside the test-local DataFrame copy). The test-local PreparedMarketTape
+    binds _sources to the test-local perp/mark copies so PreparedMarketTape._check passes with
+    zero data duplication and zero cross-test leakage.
     """
     isolated: dict[str, Any] = {}
-    tracked_frames: list[tuple[str, pd.DataFrame, tuple[Any, ...], tuple[int, int]]] = []
     for k, v in _session_dev_tape_full.items():
-        if isinstance(v, Mapping):
-            isolated[k] = MappingProxyType(dict(v))
-            for sk, sv in v.items():
-                if isinstance(sv, pd.DataFrame):
-                    tracked_frames.append((f"{k}[{sk}]", sv, tuple(sv.columns), sv.shape))
-        elif isinstance(v, pd.DataFrame):
-            isolated[k] = v.copy(deep=False)
-        elif isinstance(v, list):
-            isolated[k] = list(v)
-        else:
-            isolated[k] = v
+        if k == "prepared_tape":
+            continue
+        isolated[k] = _isolate_value(v)
 
-    try:
-        yield isolated
-    finally:
-        mutated: list[str] = []
-        for label, df, orig_cols, orig_shape in tracked_frames:
-            cur_cols = tuple(df.columns)
-            if cur_cols != orig_cols or df.shape != orig_shape:
-                mutated.append(f"{label}: cols {orig_cols}->{cur_cols}, shape {orig_shape}->{df.shape}")
-                extra = [c for c in cur_cols if c not in orig_cols]
-                if extra:
-                    df.drop(columns=extra, inplace=True)
-        if mutated:
-            raise AssertionError(f"Cached dev_tape_full source DataFrame was mutated: {mutated}")
+    base_tape = _session_dev_tape_full.get("prepared_tape")
+    if base_tape is not None:
+        perp_copy = isolated.get("raw_5m_perp_by_symbol", {})
+        mark_copy = isolated.get("raw_5m_mark_by_symbol", {})
+        tables_copy = {
+            tk: (
+                tv[0].copy(deep=False) if isinstance(tv[0], pd.DataFrame) else tv[0],
+                tv[1],
+                list(tv[2]) if isinstance(tv[2], list) else tv[2],
+            )
+            for tk, tv in base_tape._tables.items()
+        }
+        isolated["prepared_tape"] = dataclasses.replace(
+            base_tape,
+            _sources=(MappingProxyType(perp_copy), MappingProxyType(mark_copy)),
+            _tables=MappingProxyType(tables_copy),
+        )
+    return isolated
