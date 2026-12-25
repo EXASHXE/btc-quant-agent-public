@@ -1,7 +1,7 @@
 """Read-only probes and sanitized operational projections."""
 
 import json
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from quant_core.pilot1 import STEP
 from quant_core.portfolio_rebalancer import REBALANCER_CHECKPOINT_KIND
@@ -379,12 +379,39 @@ def active_portfolio_manifest(config, now_ms) -> dict | None:
     except READ_ERRORS:
         pass
     target_gross = _sum_abs_weights(target_weights)
+
+    def _dec_val(raw: str | None) -> Decimal | None:
+        if raw is None:
+            return None
+        try:
+            d = Decimal(raw)
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+        return d if d.is_finite() else None
+
+    nonzero_targets = sorted(
+        sym
+        for sym, w_str in target_weights.items()
+        if (w_d := _dec_val(w_str)) is not None and w_d != Decimal("0")
+    )
+    valid_proposed_stops = {
+        sym
+        for sym, px_str in stop_prices.items()
+        if (px_d := _dec_val(px_str)) is not None and px_d > Decimal("0")
+    }
+    covered_targets = [sym for sym in nonzero_targets if sym in valid_proposed_stops]
+    uncovered_targets = [sym for sym in nonzero_targets if sym not in valid_proposed_stops]
+
     if not cat_stop:
         stop_status = "UNKNOWN"
-    elif stop_prices:
-        stop_status = "SIMULATED_PROTECTED"
-    else:
+    elif not nonzero_targets:
         stop_status = "CONFIGURED_FLAT"
+    elif not uncovered_targets:
+        stop_status = "SIMULATED_PROTECTED"
+    elif covered_targets:
+        stop_status = "PARTIAL_PROTECTION"
+    else:
+        stop_status = "UNPROTECTED_FAULT"
     return {
         "abi_version": chosen.get("abi_version", "V4.0"),
         "strategy_id": chosen["strategy_id"],
@@ -404,7 +431,10 @@ def active_portfolio_manifest(config, now_ms) -> dict | None:
         "catastrophe_stop_status": stop_status,
         "algo_sl_status": stop_status,
         "active_stop_count": 0,
-        "proposed_stop_count": len(stop_prices),
+        "proposed_stop_count": len(valid_proposed_stops),
+        "nonzero_target_count": len(nonzero_targets),
+        "covered_target_count": len(covered_targets),
+        "uncovered_target_symbols": uncovered_targets,
         "catastrophe_stops": stop_prices,
         "as_of_ms": as_of_ms,
     }

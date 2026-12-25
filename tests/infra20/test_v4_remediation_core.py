@@ -1052,6 +1052,64 @@ def test_f6_future_funding_settlement_rejected_with_zero_state_mutation(tmp_path
     assert reb.engine.cash == cash_before
 
 
+def test_f6_run_cycle_rejects_future_funding_without_mutating_state_and_clean_retry_matches(
+    tmp_path: Path,
+) -> None:
+    """Astra R2 F6 witness: run_cycle rejecting t+1ms funding must NOT advance self.state."""
+    from quant_core.strategy_v2 import BarV2, CrossAssetFrameV2
+
+    m_path, _, _ = _write_strategy(
+        tmp_path / "f6_run_cycle",
+        strategy_id="F6_RUN_CYCLE_ATOMIC",
+        symbols=("SOLUSDT",),
+        weights={"SOLUSDT": "0.35"},
+    )
+    loaded = ManifestLoader().load(m_path)
+    reb_retry = PortfolioRebalancer(loaded, initial_cash=Decimal("5000"), start_ms=BASE_MS)
+    reb_clean = PortfolioRebalancer(loaded, initial_cash=Decimal("5000"), start_ms=BASE_MS)
+
+    bar = BarV2(
+        open_ms=BASE_MS - HOUR_MS,
+        end_ms=BASE_MS,
+        open=Decimal("100"),
+        high=Decimal("101"),
+        low=Decimal("99"),
+        close=Decimal("100"),
+        volume=Decimal("1000"),
+    )
+    frame = CrossAssetFrameV2(
+        generation_id=GEN_SHA,
+        cycle_ms=BASE_MS,
+        bar_cutoff_ms=BASE_MS,
+        symbols=("SOLUSDT",),
+        evidence_lane="DEV",
+        source_origin="REMEDIATION_TEST",
+        source_publication_sha256=PUB_SHA,
+        bars={"SOLUSDT": {"1h": (bar,)}},
+    )
+
+    state_before = reb_retry.state
+    ckpt_before = reb_retry.checkpoint()
+    # Reject funding 1 ms past cutoff -> ZERO mutation to self.state or checkpoint.
+    with pytest.raises(StrategyContractError, match="FUTURE_FUNDING_SETTLEMENT"):
+        reb_retry.run_cycle(
+            frame,
+            funding=((BASE_MS + 1, "SOLUSDT", Decimal("0.0001"), Decimal("100")),),
+        )
+    assert reb_retry.state is state_before
+    assert reb_retry.checkpoint()["state_json"] == ckpt_before["state_json"]
+    assert reb_retry.checkpoint()["state_sha256"] == ckpt_before["state_sha256"]
+    assert reb_retry.cycle_count == 0
+
+    # Retrying the identical frame with valid (empty) funding must match a clean first cycle bit-for-bit.
+    res_retry = reb_retry.run_cycle(frame)
+    res_clean = reb_clean.run_cycle(frame)
+    assert res_retry.state_sha256 is not None
+    assert res_retry.state_sha256 == res_clean.state_sha256
+    assert reb_retry.checkpoint()["state_json"] == reb_clean.checkpoint()["state_json"]
+    assert reb_retry.checkpoint()["state_sha256"] == reb_clean.checkpoint()["state_sha256"]
+
+
 # ---------------------------------------------------------------------------
 # F7: Persist & Verify Effective Execution Profile Overrides Across Restart
 # ---------------------------------------------------------------------------

@@ -485,5 +485,109 @@ def test_f9_shadow_cycle_with_proposed_stops_reports_simulated_protected_and_zer
     assert pm["catastrophe_stop_status"] == "SIMULATED_PROTECTED"
     assert pm["active_stop_count"] == 0
     assert pm["proposed_stop_count"] == 2
+    assert pm["nonzero_target_count"] == 2
+    assert pm["covered_target_count"] == 2
+    assert pm["uncovered_target_symbols"] == []
     assert pm["symbol_weights"] == {"BTCUSDT": "0.2", "ETHUSDT": "0.3", "SOLUSDT": "0"}
     assert pm["sleeve_weights"] is None
+
+
+def test_f9_shadow_incomplete_or_missing_stop_proposals_reported_honestly(tmp_path: Path) -> None:
+    """Astra R2 F9 witness: nonzero shadow targets with 0 or subset stops cannot claim flat/protected."""
+    manifest_path = _write_v4_manifest(tmp_path, name="F9_SHADOW_PARTIAL")
+    state_root = tmp_path / "state_f9_partial"
+    mf = state_root / ACTIVE_MANIFESTS_RELPATH
+    mf.parent.mkdir(parents=True, exist_ok=True)
+    mf.write_text(
+        json.dumps(
+            {
+                "schema_version": ACTIVE_MANIFESTS_SCHEMA,
+                "shadow_manifests": [str(manifest_path)],
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+    cfg = Config(state_root)
+    db_path = cfg.domain("prospective_scorecard")
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _write_cycle(obs_id: str, cycle_ms: int, targets: dict[str, str], stops: dict[str, str]) -> None:
+        with _open_scorecard_db(db_path) as db:
+            db.execute(
+                f"""INSERT INTO {PORTFOLIO_SHADOW_CYCLES_TABLE}
+                    (observation_id, strategy_id, strategy_version, spec_sha256, artifact_sha256,
+                     generation_id, cycle_ms, bar_cutoff_ms, utc_day, observation_mode,
+                     target_weights_json, catastrophe_stops_json, gross_leverage,
+                     decision_sha256, state_sha256, source_publication_sha256, payload_sha256)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    obs_id,
+                    loaded["strategy_id"],
+                    loaded["strategy_version"],
+                    loaded["spec_sha256"],
+                    loaded["artifact_sha256"],
+                    "g" * 64,
+                    cycle_ms,
+                    cycle_ms,
+                    cycle_ms // DAY_MS,
+                    "SHADOW_OBSERVATION",
+                    json.dumps(targets),
+                    json.dumps(stops),
+                    "0.5",
+                    "d" * 64,
+                    "s" * 64,
+                    "p" * 64,
+                    "e" * 64,
+                ),
+            )
+            db.commit()
+
+    # Case 1: Two nonzero targets, zero proposed stops -> UNPROTECTED_FAULT (NEVER CONFIGURED_FLAT!)
+    _write_cycle("obs-none", BASE_MS, {"BTCUSDT": "0.2", "ETHUSDT": "0.3", "SOLUSDT": "0"}, {})
+    pm_none = ops.active_portfolio_manifest(cfg, BASE_MS + 1000)
+    assert pm_none is not None
+    assert pm_none["catastrophe_stop_status"] == "UNPROTECTED_FAULT"
+    assert pm_none["algo_sl_status"] == "UNPROTECTED_FAULT"
+    assert pm_none["covered_target_count"] == 0
+    assert pm_none["uncovered_target_symbols"] == ["BTCUSDT", "ETHUSDT"]
+
+    # Case 2: Two nonzero targets, only BTC proposed -> PARTIAL_PROTECTION (NEVER SIMULATED_PROTECTED!)
+    _write_cycle(
+        "obs-part",
+        BASE_MS + HOUR_MS,
+        {"BTCUSDT": "0.2", "ETHUSDT": "0.3", "SOLUSDT": "0"},
+        {"BTCUSDT": "42000"},
+    )
+    pm_part = ops.active_portfolio_manifest(cfg, BASE_MS + HOUR_MS + 1000)
+    assert pm_part is not None
+    assert pm_part["catastrophe_stop_status"] == "PARTIAL_PROTECTION"
+    assert pm_part["algo_sl_status"] == "PARTIAL_PROTECTION"
+    assert pm_part["covered_target_count"] == 1
+    assert pm_part["uncovered_target_symbols"] == ["ETHUSDT"]
+
+    # Case 3: Both nonzero targets covered -> SIMULATED_PROTECTED
+    _write_cycle(
+        "obs-full",
+        BASE_MS + 2 * HOUR_MS,
+        {"BTCUSDT": "0.2", "ETHUSDT": "0.3", "SOLUSDT": "0"},
+        {"BTCUSDT": "42000", "ETHUSDT": "1700"},
+    )
+    pm_full = ops.active_portfolio_manifest(cfg, BASE_MS + 2 * HOUR_MS + 1000)
+    assert pm_full is not None
+    assert pm_full["catastrophe_stop_status"] == "SIMULATED_PROTECTED"
+    assert pm_full["covered_target_count"] == 2
+    assert pm_full["uncovered_target_symbols"] == []
+
+    # Case 4: Actually flat (all zero targets) -> CONFIGURED_FLAT
+    _write_cycle(
+        "obs-flat",
+        BASE_MS + 3 * HOUR_MS,
+        {"BTCUSDT": "0", "ETHUSDT": "0", "SOLUSDT": "0"},
+        {},
+    )
+    pm_flat = ops.active_portfolio_manifest(cfg, BASE_MS + 3 * HOUR_MS + 1000)
+    assert pm_flat is not None
+    assert pm_flat["catastrophe_stop_status"] == "CONFIGURED_FLAT"
+    assert pm_flat["nonzero_target_count"] == 0
+    assert pm_flat["uncovered_target_symbols"] == []

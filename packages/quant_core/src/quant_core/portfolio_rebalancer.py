@@ -854,6 +854,28 @@ def _parse_symbol_extrema(
     return out
 
 
+def _validate_funding_records(
+    funding: Sequence[tuple[int, str, Decimal, Decimal]],
+    decision_ms: int,
+) -> list[tuple[int, str, Decimal, Decimal]]:
+    """Validate causal funding settlement records fail-closed before any state mutation (F6)."""
+    validated_funding: list[tuple[int, str, Decimal, Decimal]] = []
+    for entry in funding:
+        require_contract(len(entry) == 4, "INVALID_FUNDING_RECORD")
+        f_ms_raw, f_sym, f_rate, f_mark = entry
+        if type(f_ms_raw) is not int or f_ms_raw < 0 or f_ms_raw > decision_ms:
+            raise StrategyContractError(
+                "FUTURE_FUNDING_SETTLEMENT",
+                f"symbol={f_sym} funding_ms={f_ms_raw} decision_ms={decision_ms}",
+            )
+        f_rate_d = parse_strict_decimal(f_rate, "funding_rate")
+        f_mark_d = parse_strict_decimal(f_mark, "funding_mark", positive=True)
+        assert f_rate_d is not None and f_mark_d is not None
+        validated_funding.append((f_ms_raw, str(f_sym), f_rate_d, f_mark_d))
+    validated_funding.sort(key=lambda item: (item[0], item[1]))
+    return validated_funding
+
+
 class PortfolioRebalancer:
     """Strategy-agnostic ABI-V4 rebalancer over the frozen Gate J1 ExecutionSafetyEngine."""
 
@@ -1806,6 +1828,7 @@ class PortfolioRebalancer:
         now_ms: int | None = None,
         cycle_key_ms: int | None = None,
         stop_extrema: Mapping[str, Any] | None = None,
+        _commit_state: StrategyStateV2 | None = None,
     ) -> RebalanceCycleResult:
         """Translate a PortfolioTargetDecisionV2 onto ExecutionSafetyEngine with strict invariants."""
         require_contract(isinstance(decision, PortfolioTargetDecisionV2), "INVALID_PORTFOLIO_DECISION")
@@ -1818,20 +1841,7 @@ class PortfolioRebalancer:
         require_contract(decision.decision_ms <= t_ms, "FUTURE_DECISION_TIMESTAMP")
 
         # F6: Validate ALL funding records BEFORE mutating any engine, venue, or daily state.
-        validated_funding: list[tuple[int, str, Decimal, Decimal]] = []
-        for entry in funding:
-            require_contract(len(entry) == 4, "INVALID_FUNDING_RECORD")
-            f_ms_raw, f_sym, f_rate, f_mark = entry
-            if type(f_ms_raw) is not int or f_ms_raw < 0 or f_ms_raw > t_ms:
-                raise StrategyContractError(
-                    "FUTURE_FUNDING_SETTLEMENT",
-                    f"symbol={f_sym} funding_ms={f_ms_raw} decision_ms={t_ms}",
-                )
-            f_rate_d = parse_strict_decimal(f_rate, "funding_rate")
-            f_mark_d = parse_strict_decimal(f_mark, "funding_mark", positive=True)
-            assert f_rate_d is not None and f_mark_d is not None
-            validated_funding.append((f_ms_raw, str(f_sym), f_rate_d, f_mark_d))
-        validated_funding.sort(key=lambda item: (item[0], item[1]))
+        validated_funding = _validate_funding_records(funding, t_ms)
 
         # Zero-tolerance leverage cap verification before any execution.
         max_gross_cap = min(
@@ -2568,6 +2578,9 @@ class PortfolioRebalancer:
             "suppressed_count": len(suppressed_events),
         }
 
+        if _commit_state is not None:
+            self.state = _commit_state
+
         return RebalanceCycleResult(
             strategy_id=self.manifest.strategy_id,
             strategy_version=self.manifest.strategy_version,
@@ -2613,6 +2626,8 @@ class PortfolioRebalancer:
                 "STALE_PORTFOLIO_CYCLE",
                 f"cutoff={frame.bar_cutoff_ms}<=last={self.last_decision_ms}",
             )
+        # F6: Fail closed on future/invalid funding BEFORE advancing plugin/strategy state.
+        _validate_funding_records(funding, frame.cycle_ms)
 
         all_syms = tuple(
             sorted(set(self.manifest.symbols) | {s for s, q in self.engine.positions.items() if q != ZERO})
@@ -2666,7 +2681,6 @@ class PortfolioRebalancer:
             and next_state.updated_ms <= frame.cycle_ms,
             "NON_MONOTONIC_PORTFOLIO_STATE",
         )
-        self.state = next_state
         return self.rebalance_decision(
             decision,
             marks=resolved_marks,
@@ -2675,6 +2689,7 @@ class PortfolioRebalancer:
             now_ms=frame.cycle_ms,
             cycle_key_ms=frame.bar_cutoff_ms,
             stop_extrema=stop_extrema,
+            _commit_state=next_state,
         )
 
     @exact_decimal
