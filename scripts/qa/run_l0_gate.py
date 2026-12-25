@@ -648,6 +648,8 @@ def _probe_loader_runtime_blocks_hold(repo_root: Path) -> tuple[bool, list[str]]
     core_src = repo_root / "packages/quant_core/src"
     required_files = (
         core_src / "quant_core/manifest_loader.py",
+        core_src / "quant_core/manifest/__init__.py",
+        core_src / "quant_core/manifest/registry.py",
         core_src / "quant_core/portfolio_v2.py",
         core_src / "quant_core/strategy_contracts.py",
         core_src / "quant_core/strategy_v2.py",
@@ -658,12 +660,17 @@ def _probe_loader_runtime_blocks_hold(repo_root: Path) -> tuple[bool, list[str]]
     probe_code = (
         "import json, sys\n"
         "from decimal import Decimal\n"
+        "from pathlib import Path\n"
         "sys.path.insert(0, sys.argv[1])\n"
-        "from quant_core.manifest_loader import ManifestLoader, ManifestLoadError\n"
+        "from quant_core.manifest_loader import (\n"
+        "    LoadedPortfolioPlugin, ManifestLoader, ManifestLoadError, ManifestRegistry,\n"
+        ")\n"
         "from quant_core.portfolio_v2 import (\n"
         "    CandidateManifestV2, CatastropheStopSpecV2, ExecutionProfileSpecV2,\n"
         "    HOLD_STRATEGY_IDS, REQUIRED_S2_SERIES_WAVE0,\n"
         ")\n"
+        "class _StubPlugin:\n"
+        "    def __init__(self, manifest): self.manifest_v2 = manifest\n"
         "loader = ManifestLoader()\n"
         "required = sorted(json.loads(sys.argv[2]))\n"
         "missing = sorted(set(required) - set(HOLD_STRATEGY_IDS))\n"
@@ -691,15 +698,26 @@ def _probe_loader_runtime_blocks_hold(repo_root: Path) -> tuple[bool, list[str]]
         "        artifact_sha256='0' * 64,\n"
         "        data_pins={},\n"
         "    )\n"
-        "    try:\n"
-        "        loader.load_manifest(m)\n"
-        "    except ManifestLoadError as exc:\n"
-        "        if exc.code != 'STRATEGY_ON_HOLD':\n"
-        "            print(f'WRONG_HOLD_CODE:{hid}:{exc.code}')\n"
-        "            raise SystemExit(3)\n"
-        "    else:\n"
-        "        print(f'LOADER_RUNTIME_HOLD_BYPASS:{hid}')\n"
-        "        raise SystemExit(4)\n"
+        "    item = LoadedPortfolioPlugin(\n"
+        "        manifest=m, plugin=_StubPlugin(m), artifact_path=Path('candidate.py'),\n"
+        "        verified_spec_sha256=m.spec_sha256, verified_artifact_sha256=m.artifact_sha256,\n"
+        "        observation_mode='SHADOW_OBSERVATION',\n"
+        "    )\n"
+        "    checks = (\n"
+        "        ('load_manifest', lambda m=m: loader.load_manifest(m)),\n"
+        "        ('load_registry_shadow', lambda item=item: loader.load_registry(ManifestRegistry(primary=None, shadow=(item,)))),\n"
+        "        ('load_registry_primary', lambda item=item: loader.load_registry(ManifestRegistry(primary=item, shadow=()))),\n"
+        "    )\n"
+        "    for label, fn in checks:\n"
+        "        try:\n"
+        "            fn()\n"
+        "        except ManifestLoadError as exc:\n"
+        "            if exc.code != 'STRATEGY_ON_HOLD':\n"
+        "                print(f'WRONG_HOLD_CODE:{label}:{hid}:{exc.code}')\n"
+        "                raise SystemExit(3)\n"
+        "        else:\n"
+        "            print(f'LOADER_RUNTIME_HOLD_BYPASS:{label}:{hid}')\n"
+        "            raise SystemExit(4)\n"
         "print('OK')\n"
     )
     proc = subprocess.run(

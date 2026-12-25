@@ -58,6 +58,8 @@ def _build_synthetic_repo(tmp_path: Path) -> Path:
     _copy_file(REPO_ROOT, root, "packages/quant_core/src/quant_core/strategy_contracts.py")
     _copy_file(REPO_ROOT, root, "packages/quant_core/src/quant_core/portfolio_v2.py")
     _copy_file(REPO_ROOT, root, "packages/quant_core/src/quant_core/manifest_loader.py")
+    for manifest_py in sorted((REPO_ROOT / "packages/quant_core/src/quant_core/manifest").glob("*.py")):
+        _copy_file(REPO_ROOT, root, manifest_py.relative_to(REPO_ROOT).as_posix())
 
     # Create executable ops scripts
     for rel in mod.OPS_EXECUTABLE_SCRIPTS:
@@ -327,6 +329,22 @@ def test_l0_catches_reassigned_hold_strategy_ids(tmp_path: Path) -> None:
     joined = "\n".join(chk["witnesses"])
     assert "REASSIGNED_HOLD_STRATEGY_IDS" in joined
     assert "MISSING_HOLD_IDS" in joined
+
+
+def test_l0_catches_removed_shadow_registry_hold_guard(tmp_path: Path) -> None:
+    """R2-F2 regression: removing assert_not_hold(item.strategy_id) in manifest/registry.py fails L0."""
+    root = _build_synthetic_repo(tmp_path)
+    reg_py = root / "packages/quant_core/src/quant_core/manifest/registry.py"
+    src = reg_py.read_text(encoding="utf-8")
+    target = "assert_not_hold(item.strategy_id)"
+    assert target in src
+    reg_py.write_text(src.replace(target, "pass", 1), encoding="utf-8")
+    rc, report, _ = _run_l0(root, skip_ruff=True)
+    assert rc != 0
+    chk = _check_by_name(report, "hold_strategy_ids")
+    assert chk["status"] == "FAIL"
+    assert chk["details"]["runtime_probed"] is True
+    assert any("LOADER_RUNTIME_HOLD_BYPASS:load_registry_shadow" in w for w in chk["witnesses"])
 
 
 def test_measure_r5_mem_missing_oom_and_vmrss_fallback_reported_explicitly(

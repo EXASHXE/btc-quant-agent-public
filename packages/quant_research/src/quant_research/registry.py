@@ -15,6 +15,7 @@ from types import MappingProxyType
 DECIMAL_TEXT = re.compile(r"[+-]?[0-9]{1,40}(?:\.[0-9]{1,40})?\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 SCHEMA_VERSION = 1
+SEALED_FINAL_HOLDOUT_APP_ID = 0x51525332
 
 
 class ResearchError(ValueError):
@@ -89,9 +90,24 @@ def _freeze(value):
     return value
 
 
+def _reject_sealed_holdout_file(path: Path) -> None:
+    """Reject renamed or direct sealed Final Holdout SQLite stores before SQLite opens them."""
+    if not path.is_file():
+        return
+    with path.open("rb") as fh:
+        header = fh.read(72)
+    if (
+        len(header) >= 72
+        and header[:16] == b"SQLite format 3\x00"
+        and int.from_bytes(header[68:72], "big") == SEALED_FINAL_HOLDOUT_APP_ID
+    ):
+        raise ResearchError("SEALED_FINAL_HOLDOUT: Final OOS holdout store is sealed")
+
+
 @contextmanager
 def _connection(path, application_id, *, schema=None, version=SCHEMA_VERSION):
     path = _local_path(path)
+    _reject_sealed_holdout_file(path)
     mode = "rwc" if schema is not None else "ro"
     conn = sqlite3.connect(
         path.as_uri() + "?mode=" + mode, uri=True, timeout=10, isolation_level=None
