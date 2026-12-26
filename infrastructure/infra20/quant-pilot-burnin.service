@@ -35,6 +35,7 @@ ExecStart=/opt/quant/venv/bin/python -m quant_api.pilot1_feed \
   --state-root /var/lib/quant/state \
   --loop \
   --trade-mode SIMULATION \
+  --feed-version auto \
   --catchup-mode bounded_chunked \
   --max-catchup-slots 12 \
   --poll-buffer-sec 20 \

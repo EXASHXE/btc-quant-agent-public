@@ -61,6 +61,7 @@ def _provision(layout: Layout) -> None:
         layout.state,
         layout.run,
         layout.state / "terminal",
+        layout.state / "manifests",
         layout.root / "releases",
     ):
         directory(str(path), create=True)
@@ -68,7 +69,7 @@ def _provision(layout: Layout) -> None:
         layout.align_owner(path, shared=True)
     if layout.state.parent == Path("/var/lib/quant"):
         layout.align_owner(layout.state.parent, shared=True)
-    for path in (layout.state, layout.state / "terminal", layout.run):
+    for path in (layout.state, layout.state / "terminal", layout.state / "manifests", layout.run):
         layout.align_owner(path)
 
 

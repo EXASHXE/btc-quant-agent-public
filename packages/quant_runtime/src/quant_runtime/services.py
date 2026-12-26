@@ -32,7 +32,7 @@ def _args(layout: Layout, index: int) -> list[str]:
         layout.mode,
     ]
     if index:
-        return [*args, "--loop", "--catchup-mode", "bounded_chunked"]
+        return [*args, "--loop", "--catchup-mode", "bounded_chunked", "--feed-version", "auto"]
     if layout.mode == "SIMULATION":
         args.append("--pilot-observer")
     return [
@@ -133,6 +133,7 @@ def _launch(layout: Layout, index: int, token: str) -> None:
     env = {
         "PATH": os.defpath,
         "PYTHONPATH": os.pathsep.join(str(release / p / "src") for p in PROJECTS),
+        "PYTHONDONTWRITEBYTECODE": "1",
     }
     if not index:
         env["QUANT_API_TOKEN"] = token

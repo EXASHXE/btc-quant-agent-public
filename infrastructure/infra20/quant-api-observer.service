@@ -47,7 +47,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/quant/state/terminal
+ReadWritePaths=/var/lib/quant/state/terminal /var/lib/quant/state/manifests
 
 [Install]
 WantedBy=multi-user.target

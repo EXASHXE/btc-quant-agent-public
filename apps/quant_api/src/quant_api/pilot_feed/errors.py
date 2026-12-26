@@ -25,7 +25,7 @@ from ..execution_worker import PersistenceQuarantineError
 
 WARMUP = {"5m": 12, "1h": 90, "4h": 250}
 PUBLIC_ROUTES = frozenset((TIME, INSTRUMENTS, KLINES, PREMIUM_KLINES, MARK, FUNDING))
-FEED_VERSIONS = ("v1", "v2")
+FEED_VERSIONS = ("v1", "v2", "auto")
 HOLDOUT_START_MS = 1777593600000  # 2026-05-01T00:00:00Z (inclusive)
 HOLDOUT_END_MS = 1797724800000  # 2026-12-20T00:00:00Z (exclusive)
 CATCHUP_MODES = ("strict", "bounded_chunked")

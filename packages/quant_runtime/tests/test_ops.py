@@ -401,21 +401,34 @@ def test_paths_and_symlinks(tmp_path, source, invoke):
 
 
 def test_lazy_namespaces(dev, invoke, monkeypatch, capsys):
-    monkeypatch.setitem(sys.modules, "quant_research.studio.__main__", None)
+    monkeypatch.setattr(cli, "_has_research_module", lambda: False)
     assert invoke("research", "catalog", expected=2)["error"] == "RESEARCH_EXTRA_NOT_INSTALLED"
-    received = []
-    module = types.SimpleNamespace(main=lambda: received.extend(sys.argv))
-    monkeypatch.setitem(sys.modules, "quant_research.studio.__main__", module)
-    original = sys.argv
+    monkeypatch.setattr(cli, "_has_research_module", lambda: True)
+    recorded = []
+
+    def fake_run(cmd, check=False, env=None):
+        recorded.append((cmd, check))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
     assert cli.main(["research", "submit", "--spec", "example"]) == 0
-    assert received == ["studio", "submit", "--spec", "example"] and sys.argv is original
+    assert recorded == [([sys.executable, "-B", "-m", "quant_research.studio", "submit", "--spec", "example"], False)]
     assert not capsys.readouterr().out
-    for verb in ("new", "release"):
-        assert invoke("strategy", verb, expected=2)["error"] == "P1_STRATEGY_SDK_PENDING"
+    assert invoke("strategy", "new", expected=2)["error"] == "INVALID_ARGUMENTS"
+    assert invoke("strategy", "release", expected=2)["error"] == "INVALID_STRATEGY_ID"
+    assert (
+        invoke("strategy", "release", "SP2_ALPHA_SC4_R1B_3M", "--root", dev, expected=2)["error"]
+        == "STRATEGY_ON_HOLD"
+    )
+    monkeypatch.setattr(cli, "_has_research_module", lambda: False)
+    assert (
+        invoke("strategy", "release", "example_v1", "--root", dev, expected=2)["error"]
+        == "RESEARCH_EXTRA_NOT_INSTALLED"
+    )
     args = ["strategy", "list", "--root", dev]
     assert invoke(*args)["manifests"] == []
     file = dev / "state/manifests/active_manifests.json"
-    file.parent.mkdir()
+    file.parent.mkdir(exist_ok=True)
     file.write_text(
         json.dumps(
             {"primary_manifest": "x/one.json", "shadow_manifests": ["two.json"], "extra": TOKEN}

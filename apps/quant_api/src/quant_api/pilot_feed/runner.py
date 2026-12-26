@@ -361,10 +361,38 @@ class BurnInRunner:
                 and hasattr(self.runtime, "has_manifest_config_changed")
                 and self.runtime.has_manifest_config_changed()
             ):
-                self.runtime.reload_manifests()
+                # P1 catalog configs NEVER auto-hot-reload ACTIVE rosters mid-flight;
+                # refresh shadow lane only and leave reload_required=True until restart/upgrade.
+                cfg_path = getattr(self.runtime, "_manifest_config_path", None)
+                is_catalog_cfg = False
+                if cfg_path is not None and cfg_path.is_file():
+                    try:
+                        is_catalog_cfg = "catalog" in json.loads(cfg_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        is_catalog_cfg = False
+                if is_catalog_cfg and hasattr(self.runtime, "reload_shadow_only"):
+                    self.runtime.reload_shadow_only()
+                else:
+                    self.runtime.reload_manifests()
                 step_ms = self._slot_step_ms()
             self.reconcile_pending_notifications()
             self.evaluate_missed_receipt_escalations()
+            if (
+                not getattr(worker, "pilot_enabled", False)
+                and not self._active_v4_plugins()
+            ):
+                self.consecutive_errors = 0
+                self.degraded_reason = None
+                self._active_alert = None
+                return store.upsert_burnin_telemetry(
+                    updated_ms=self.feed.clock(),
+                    last_slot_ms=self._last_committed_slot_ms(),
+                    cursor_lag_slots=0,
+                    consecutive_errors=0,
+                    degraded_reason=None,
+                    catchup_mode=self.catchup_mode,
+                    max_catchup_slots=self.max_catchup_slots,
+                )
             vt = self.feed.sync_venue_time()
             offset_ms, width_ms = self.feed.venue_clock_telemetry(vt)
             latest = (vt.lower_ms - self.buffer_ms) // step_ms * step_ms

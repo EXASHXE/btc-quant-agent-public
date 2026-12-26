@@ -57,12 +57,18 @@ class Config:
     poll_seconds: float = 1.0
     ntfy_base_url: str | None = None
     ntfy_topics: tuple[tuple[str, str], ...] = ()
+    manifest_config_path: Path | None = None
 
     def __post_init__(self):
         root = Path(self.state_root)
         if not root.is_absolute() or self.bind != "127.0.0.1":
             raise ValueError("EXPLICIT_ROOT_AND_LOOPBACK_REQUIRED")
         object.__setattr__(self, "state_root", root)
+        if self.manifest_config_path is not None:
+            mc = Path(self.manifest_config_path)
+            if not mc.is_absolute():
+                raise ValueError("EXPLICIT_MANIFEST_CONFIG_ROOT_REQUIRED")
+            object.__setattr__(self, "manifest_config_path", mc)
         object.__setattr__(self, "origins", tuple(self.origins))
         object.__setattr__(self, "symbols", tuple(self.symbols))
         if not isinstance(self.build_pin, str) or not re.fullmatch(

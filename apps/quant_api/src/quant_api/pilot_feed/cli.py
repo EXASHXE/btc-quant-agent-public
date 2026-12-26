@@ -11,9 +11,12 @@ from pathlib import Path
 
 from quant_core.execution_kernel import ExecutionDisabledError
 from quant_core.pilot1 import PRIMARY, STEP
+from quant_core.portfolio_rebalancer import REBALANCER_CHECKPOINT_KIND
+from quant_transport.routes import SYMBOLS
 from quant_transport.sqlite_util import guarded_sqlite_path
 
 from ..config import Config
+from ..execution_store import ExecutionReader
 from ..execution_worker import ExecutionWorker
 from ..pilot1 import ACTIVE_MANIFESTS_RELPATH, PilotRuntime, resolve_manifest_registry
 from ..push.escalation import StderrEscalationSink
@@ -128,20 +131,32 @@ def main(
             args.manifest_config is not None
             or (config.state_root / ACTIVE_MANIFESTS_RELPATH).is_file()
         )
+        effective_feed_version = args.feed_version
+        if effective_feed_version == "auto":
+            existing_ckpt = ExecutionReader(config.execution_db).pilot_checkpoint()
+            if (
+                not has_v4_manifests
+                and existing_ckpt is not None
+                and existing_ckpt.get("kind") != REBALANCER_CHECKPOINT_KIND
+            ):
+                effective_feed_version = "v1"
+            else:
+                effective_feed_version = "v2"
         if args.feed_version == "v1" and has_v4_manifests:
             raise ExecutionDisabledError("CONFLICTING_LEGACY_PILOT_AND_V4_MANIFEST")
         if args.feed_version == "v2" and not has_v4_manifests:
             raise ExecutionDisabledError("V2_FEED_REQUIRES_V4_MANIFESTS")
 
-        if args.feed_version == "v2":
+        if effective_feed_version == "v2":
             registry = resolve_manifest_registry(config, args.manifest_config)
-            if registry is None or not registry.all_plugins:
+            if args.feed_version == "v2" and (registry is None or not registry.all_plugins):
                 raise ExecutionDisabledError("V2_FEED_REQUIRES_V4_MANIFESTS")
-            active_symbols = (
-                registry.primary.symbols
-                if registry.primary is not None
-                else registry.all_plugins[0].symbols
-            )
+            if registry is not None and registry.primary is not None:
+                active_symbols = registry.primary.symbols
+            elif registry is not None and registry.all_plugins:
+                active_symbols = registry.all_plugins[0].symbols
+            else:
+                active_symbols = SYMBOLS
             feed_factory = _resolve_create_pilot_feed()
             feed = feed_factory(
                 "v2",
@@ -167,7 +182,7 @@ def main(
                 allow_holdout_warmup=args.allow_holdout_warmup,
             )
         with feed.client:
-            if args.feed_version == "v2":
+            if effective_feed_version == "v2":
                 worker = ExecutionWorker(
                     config,
                     now=clock,

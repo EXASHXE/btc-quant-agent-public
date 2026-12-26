@@ -509,3 +509,30 @@ def test_only_verified_points_survive_cache_merge_and_reload(tmp_path: Path) -> 
     loaded = load_exogenous_cache(path)
     assert loaded["series"]["spy"] == [dict(base, fetched_ms=close)]
     assert build_exogenous_context(close, loaded)["series"]["spy"]["value"] == "505"
+
+
+def test_farside_403_retries_with_browser_user_agent(tmp_path: Path) -> None:
+    farside_uas: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == exogenous_feed.FARSIDE_BTC_ETF_URL:
+            ua = request.headers.get("user-agent", "")
+            farside_uas.append(ua)
+            if "Mozilla/5.0" not in ua:
+                return httpx.Response(403, text="Forbidden")
+            return httpx.Response(200, text=_farside_html_fixture())
+        if url == exogenous_feed.DEFILLAMA_STABLECOIN_URL:
+            return httpx.Response(200, text=_defillama_fixture())
+        return httpx.Response(503, text="offline")
+
+    collector = S2ExogenousCollector(
+        tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    doc = collector.collect_once(now_ms=_utc_ms(2026, 12, 23, 12, 0))
+    assert len(farside_uas) == 2
+    assert "QUANT-ExogenousCollector" in farside_uas[0]
+    assert "Mozilla/5.0" in farside_uas[1]
+    assert doc["source_status"]["btc_etf_net_flow_musd"]["ok"] is True
+    assert len(doc["series"]["btc_etf_net_flow_musd"]) == 2

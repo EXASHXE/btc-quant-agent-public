@@ -33,6 +33,15 @@ from .parsers import (
     parse_yahoo_chart_payload,
 )
 
+_BROWSER_FALLBACK_HEADERS: dict[str, str] = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
 
 def _collect_http_series(
     client: httpx.Client,
@@ -46,6 +55,8 @@ def _collect_http_series(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     try:
         resp = client.get(url, headers={"Accept": accept})
+        if resp.status_code == 403 and accept == "text/html":
+            resp = client.get(url, headers=dict(_BROWSER_FALLBACK_HEADERS))
         resp.raise_for_status()
         incoming = parse_fn(resp.text)
         closed_incoming, dropped_unclosed = _filter_closed_points(incoming, fetched_ms=fetched_ms)
