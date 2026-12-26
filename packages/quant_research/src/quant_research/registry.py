@@ -137,8 +137,24 @@ def _create_private_file(path: Path) -> os.stat_result | None:
         os.close(fd)
 
 
+def _load_shared_sqlite_util():
+    """Return quant_transport.sqlite_util when available so process-wide inode tracking is unified."""
+    try:
+        from quant_transport import sqlite_util
+    except ImportError:
+        return None
+    return sqlite_util
+
+
 def _reject_sealed_holdout_file(path: Path) -> None:
     """Lock-safely reject renamed or direct sealed Final Holdout stores before SQLite opens them."""
+    shared = _load_shared_sqlite_util()
+    if shared is not None:
+        try:
+            shared.reject_sealed_holdout_sqlite(path)
+        except shared.SealedHoldoutError as exc:
+            raise ResearchError(str(exc)) from exc
+        return
     with _INODE_LOCK:
         try:
             st = os.stat(path)
@@ -160,8 +176,22 @@ def _reject_sealed_holdout_file(path: Path) -> None:
 @contextmanager
 def _guarded_sqlite_inode(path: Path, *, create_private: bool):
     """Enforce lock-safe pre-open Holdout check, optional 0600 creation, and active-inode tracking."""
+    shared = _load_shared_sqlite_util()
+    if shared is not None:
+        try:
+            with shared.guarded_sqlite_path(path, create_private=create_private):
+                yield
+        except (shared.SealedHoldoutError, PermissionError) as exc:
+            raise ResearchError(str(exc)) from exc
+        return
     key: tuple[int, int] | None = None
     with _INODE_LOCK:
+        try:
+            lstat_info = os.lstat(path)
+        except FileNotFoundError:
+            lstat_info = None
+        if lstat_info is not None and stat.S_ISLNK(lstat_info.st_mode) and create_private:
+            raise ResearchError(f"SQLITE_SYMLINK_FORBIDDEN: {path}")
         created_st: os.stat_result | None = None
         if create_private:
             try:
@@ -200,7 +230,10 @@ def _guarded_sqlite_inode(path: Path, *, create_private: bool):
 
 @contextmanager
 def _connection(path, application_id, *, schema=None, version=SCHEMA_VERSION):
-    path = _local_path(path)
+    raw_path = Path(path).expanduser()
+    if schema is not None and raw_path.is_symlink():
+        raise ResearchError(f"SQLITE_SYMLINK_FORBIDDEN: {raw_path}")
+    path = _local_path(raw_path)
     mode = "rwc" if schema is not None else "ro"
     with _guarded_sqlite_inode(path, create_private=schema is not None):
         conn = sqlite3.connect(
@@ -293,7 +326,12 @@ P3_TABLE = """CREATE TABLE IF NOT EXISTS p3_trials (
 
 class ExperimentRegistry:
     def __init__(self, path):
-        self.path = _local_path(path)
+        self._raw_path = Path(path).expanduser()
+        self.path = _local_path(self._raw_path)
+
+    def _check_writable_path(self):
+        if self._raw_path.is_symlink():
+            raise ResearchError(f"SQLITE_SYMLINK_FORBIDDEN: {self._raw_path}")
 
     def register(
         self,
@@ -304,6 +342,7 @@ class ExperimentRegistry:
         metrics_summary,
         promotion_status=PromotionStatus.BASELINE,
     ):
+        self._check_writable_path()
         if self.path.name == "p3_experiments.sqlite":
             raise ResearchError("The global P3 registry requires a preregistered trial slot")
         dataset_manifest_hash, spec_hash = map(_digest_text, (dataset_manifest_hash, spec_hash))
@@ -363,6 +402,7 @@ class ExperimentRegistry:
             return tuple(_record(row) for row in rows)
 
     def reserve_p3(self, *, dataset_manifest_hash, slot, spec_hash):
+        self._check_writable_path()
         dataset_manifest_hash, spec_hash = map(_digest_text, (dataset_manifest_hash, spec_hash))
         group = next((group for group, slots in P3_SLOTS.items() if slot in slots), None)
         if group is None:
@@ -412,6 +452,7 @@ class ExperimentRegistry:
             )
 
     def finish_p3(self, *, dataset_manifest_hash, slot, spec_hash, metrics_summary):
+        self._check_writable_path()
         dataset_manifest_hash, spec_hash = map(_digest_text, (dataset_manifest_hash, spec_hash))
         summary = _encode(metrics_summary)
         with _connection(self.path, APP_ID, schema=SCHEMA) as db:

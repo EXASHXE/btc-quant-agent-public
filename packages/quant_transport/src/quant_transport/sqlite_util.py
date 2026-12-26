@@ -105,6 +105,13 @@ def guarded_sqlite_path(
     target = Path(path)
     key: tuple[int, int] | None = None
     with _INODE_LOCK:
+        try:
+            lstat_info = os.lstat(target)
+        except FileNotFoundError:
+            lstat_info = None
+        if lstat_info is not None and stat.S_ISLNK(lstat_info.st_mode) and create_private:
+            raise PermissionError(f"SQLITE_SYMLINK_FORBIDDEN: {target}")
+
         created_st: os.stat_result | None = None
         if create_private:
             try:

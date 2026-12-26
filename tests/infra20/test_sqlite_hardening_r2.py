@@ -237,6 +237,73 @@ def test_n8_explicit_0600_modes_independent_of_umask(tmp_path: Path, mask: int) 
         assert stat.S_IMODE(db_file.stat().st_mode) == 0o600, f"{db_file} had mode {oct(db_file.stat().st_mode)}"
 
 
+def test_n1_cross_package_research_read_preserves_active_api_writer_lock(tmp_path: Path) -> None:
+    """Research ExperimentRegistry read on an active API DB must NOT drop the API POSIX lock."""
+    repo_root = Path(__file__).resolve().parents[2]
+    qr_src = str(repo_root / "packages/quant_research/src")
+    if qr_src not in sys.path:
+        sys.path.insert(0, qr_src)
+    from quant_research.registry import ExperimentRegistry, ResearchError
+
+    store_dir = tmp_path / "cross_lock"
+    store_dir.mkdir(mode=0o700)
+    db_path = store_dir / "terminal_app.sqlite"
+    store = TerminalStore(db_path)
+
+    with store.write():
+        assert "locked" in _competing_begin_immediate(db_path).lower()
+        with ThreadPoolExecutor(1) as pool:
+            fut = pool.submit(ExperimentRegistry(db_path).list)
+            with pytest.raises((ResearchError, sqlite3.OperationalError)):
+                fut.result()
+        assert "locked" in _competing_begin_immediate(db_path).lower()
+
+
+def test_n8_dangling_symlinks_rejected_without_creating_target(tmp_path: Path) -> None:
+    """Dangling symlinks must fail closed before sqlite3.connect creates a 0644 target file."""
+    repo_root = Path(__file__).resolve().parents[2]
+    qr_src = str(repo_root / "packages/quant_research/src")
+    if qr_src not in sys.path:
+        sys.path.insert(0, qr_src)
+    from quant_research.registry import ExperimentRegistry, ResearchError
+
+    old_mask = os.umask(0o022)
+    try:
+        # 1. Feature cache dangling symlink
+        fc_target = tmp_path / "escaped_feature.sqlite"
+        fc_link = tmp_path / "feature_link.sqlite"
+        fc_link.symlink_to(fc_target)
+        with pytest.raises(PermissionError, match="SQLITE_SYMLINK_FORBIDDEN"):
+            HourlyFeatureCacheV2(fc_link)
+        assert not fc_target.exists()
+
+        # 2. Pilot writer lease dangling symlink
+        pilot_root = tmp_path / "pilot_symlink"
+        pilot_root.mkdir(mode=0o700)
+        lease_target = tmp_path / "escaped_lease.sqlite"
+        (pilot_root / "pilot1_burnin.lock.sqlite").symlink_to(lease_target)
+        with pytest.raises(PermissionError, match="SQLITE_SYMLINK_FORBIDDEN"):
+            pilot_cli.main(
+                ["--state-root", str(pilot_root), "--trade-mode", "SIMULATION", "--once"]
+            )
+        assert not lease_target.exists()
+
+        # 3. Research registry write through dangling symlink
+        reg_target = tmp_path / "escaped_registry.sqlite"
+        reg_link = tmp_path / "registry_link.sqlite"
+        reg_link.symlink_to(reg_target)
+        with pytest.raises(ResearchError, match="SQLITE_SYMLINK_FORBIDDEN"):
+            ExperimentRegistry(reg_link).register(
+                dataset_manifest_hash="a" * 64,
+                spec_hash="b" * 64,
+                split_config={"kind": "test"},
+                metrics_summary={"ok": True},
+            )
+        assert not reg_target.exists()
+    finally:
+        os.umask(old_mask)
+
+
 def _enter_exit(ctx: object) -> None:
     with ctx:  # type: ignore[attr-defined]
         pass
