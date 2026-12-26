@@ -1,5 +1,5 @@
 const labels: Record<string, string> = {
-  FIXTURE_MODE: '演示数据', LIVE_SSE: '实时', RECONNECTING: '重连中', OFFLINE: '未连接',
+  ...(import.meta.env.DEV ? {FIXTURE_MODE: '演示数据'} : {}), LIVE_SSE: '实时', RECONNECTING: '重连中', OFFLINE: '未连接',
   AVAILABLE: '正常', OK: '正常', UNAVAILABLE: '暂无数据', STALE: '数据偏旧', REVOKED: '授权失效',
   TRADE_MODE: '交易模式', DISABLED: '仅预览', SIMULATION: '模拟盘', LIVE_PILOT: '小额实盘',
   'PREVIEW ONLY': '仅预览', 'PAPER SANDBOX': '模拟盘',

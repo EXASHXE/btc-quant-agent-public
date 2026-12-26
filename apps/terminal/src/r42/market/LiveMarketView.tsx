@@ -1,11 +1,22 @@
-import { useRef, useState } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { frames, symbols } from '../../contracts';
 import type { FrameKey, UniverseSymbol } from '../../types/terminal';
-import { MarketCandleChart } from '../Charts';
 import { useHorizontalTabSwipe } from '../gestures';
 import type { ResolvedTheme } from '../helpers';
 import { label } from '../labels';
 import type { Service } from '../session';
+
+// Start the chunk and the bars request together on entry to Market.
+const MarketChart = lazy(async () => {
+  const { MarketCandleChart } = await import('../charts/MarketCandleChart');
+  return {
+    default: ({ bars, theme, mobile }: { bars: Service['bars']; theme: ResolvedTheme; mobile: boolean }) =>
+      bars.length ? (
+        <MarketCandleChart bars={bars} showStrategy={false} showPosition={false}
+          viewScope="market" theme={theme} height={mobile ? 330 : 460} />
+      ) : <p>暂无已收盘的 K 线数据</p>,
+  };
+});
 
 export function LiveMarketView({
   service,
@@ -91,18 +102,9 @@ export function LiveMarketView({
             </button>
           ))}
         </div>
-        {service.bars.length ? (
-          <MarketCandleChart
-            bars={service.bars}
-            showStrategy={false}
-            showPosition={false}
-            viewScope="market"
-            theme={theme}
-            height={mobile ? 330 : 460}
-          />
-        ) : (
-          <p>暂无已收盘的 K 线数据</p>
-        )}
+        <Suspense fallback={<p>正在加载 K 线…</p>}>
+          <MarketChart bars={service.bars} theme={theme} mobile={mobile} />
+        </Suspense>
       </div>
     </section>
   );

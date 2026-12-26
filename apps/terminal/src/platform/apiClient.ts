@@ -151,6 +151,7 @@ export interface StreamCallbacks {
 
 export class ApiClient implements DataClient {
   private base: string;
+  onUnauthorized?: () => void;
 
   constructor(
     base: string,
@@ -200,6 +201,7 @@ export class ApiClient implements DataClient {
       redirect: 'error',
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
+    if (r.status === 401 || r.status === 403) this.onUnauthorized?.();
     let s: Snapshot;
     try {
       s = envelope(await r.json());
@@ -261,6 +263,7 @@ export class ApiClient implements DataClient {
       body: JSON.stringify({ ...input, stream: true }),
     });
     if (!r.ok) {
+      if (r.status === 401 || r.status === 403) this.onUnauthorized?.();
       let s = unavailable('UNAVAILABLE', 'AI_RUN_FAILED');
       try {
         s = envelope(await r.json());

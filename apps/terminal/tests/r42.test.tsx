@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { adaptApi, adaptBars, endpoints } from '../src/adapters/apiAdapter';
 import { unavailable, type Snapshot, type Wire } from '../src/contracts';
-import { ApiClient, probeApiHealth } from '../src/platform/apiClient';
+import { ApiClient, probeApiHealth, type StreamCallbacks } from '../src/platform/apiClient';
 import { MemorySecureStorage } from '../src/platform/secureStorage';
 import { R42App } from '../src/r42/R42App';
 import { keys, push, storage } from '../src/r42/session';
@@ -162,12 +162,14 @@ describe('live interaction',()=>{
     render(<R42App initialBase={base}/>);
     await screen.findByText('1000.0000000001');
     expect(screen.getByText('尚未接入历史流水')).toBeTruthy();
-    for (const name of [...endpoints,'events','bars?symbol=BTCUSDT&frame=1h']) expect(calls(name).length).toBeGreaterThan(0);
+    expect(calls('bars?')).toHaveLength(0);
+    for (const name of [...endpoints,'events']) expect(calls(name).length).toBeGreaterThan(0);
     pure();
     click('nav-market');pure();
+    await waitFor(()=>expect(calls('bars?symbol=BTCUSDT&frame=1h')).toHaveLength(1));
     fireEvent.click(screen.getByText('5m'));
     await waitFor(()=>expect(calls('bars?symbol=BTCUSDT&frame=5m')).toHaveLength(1));
-    click('nav-opportunities');pure();
+    expect(screen.queryByTestId('nav-opportunities')).toBeNull();
     click('nav-system');pure();
     fireEvent.change(screen.getByLabelText('提问'),{target:{value:'核查风险'}});
     fireEvent.click(screen.getByText('发送'));
@@ -205,7 +207,7 @@ describe('live interaction',()=>{
   it('sends a real dynamic-exit preview and renders exact returned fees',async()=>{
     const calls=server();
     render(<R42App initialBase={base}/>);
-    click('nav-opportunities');
+    click('nav-system');
     fireEvent.change(await screen.findByLabelText('数量'),{target:{value:'0.1'}});
     fireEvent.change(screen.getByLabelText('杠杆倍数'),{target:{value:'3'}});
     fireEvent.click(screen.getByText('预览方案'));
@@ -246,7 +248,7 @@ it('tests a draft endpoint before connecting and switches back to demo on discon
 it.each([{rules:{}},{freshness_status:'STALE'},{expired:true}])('blocks previews without current inputs %o',async patch=>{
   const calls=server({opportunities:snap({opportunities:[{...opportunity,...patch}]})});
   render(<R42App initialBase={base}/>);
-  click('nav-opportunities');
+  click('nav-system');
   fireEvent.change(await screen.findByLabelText('数量'),{target:{value:'0.1'}});
   fireEvent.change(screen.getByLabelText('杠杆倍数'),{target:{value:'3'}});
   fireEvent.click(screen.getByText('预览方案'));
@@ -268,4 +270,99 @@ it('restores a native service address and saved preferences without storing the 
   persist(keys.texture,'off');
   expect(write).toHaveBeenCalledWith({key:keys.texture,value:'off'});
   expect(JSON.stringify(localStorage)).not.toContain('local-personal-token');
+});
+
+it('targets SSE invalidations and opens linked episodes under System', async () => {
+  const calls = server();
+  let stream!: StreamCallbacks;
+  const mock = vi.spyOn(ApiClient.prototype,'stream').mockImplementation(async cb => {
+    stream = cb;
+    await cb.snapshot();
+  });
+  let open!: (id:string) => void;
+  const links = vi.spyOn(push,'subscribeLinks').mockImplementation(fn => { open = fn; return () => {}; });
+  render(<R42App initialBase={base}/>);
+  await screen.findByText('1000.0000000001');
+  await act(() => stream.changed('incidents_changed'));
+  await act(() => stream.changed('market_changed'));
+  for (const name of endpoints) {
+    expect(calls(name)).toHaveLength(['incidents','notifications','market'].includes(name) ? 2 : 1);
+  }
+  expect(calls('bars?')).toHaveLength(0);
+  act(() => open(push.episodeFromUrl('quant://opportunity/ep-test')!));
+  expect(screen.getByTestId('nav-system').getAttribute('aria-current')).toBe('page');
+  expect(screen.getByText('96500')).toBeTruthy();
+  links.mockRestore();
+  mock.mockRestore();
+});
+
+it('pauses the stream and bars while hidden and resyncs once on resume', async () => {
+  const calls = server();
+  const mock = vi.spyOn(ApiClient.prototype,'stream').mockImplementation(async cb => cb.snapshot());
+  const hidden = vi.spyOn(document,'hidden','get').mockReturnValue(false);
+  render(<R42App initialBase={base}/>);
+  await screen.findByText('1000.0000000001');
+  click('nav-market');
+  await waitFor(()=>expect(calls('bars?')).toHaveLength(1));
+  const signal = mock.mock.calls[0][1];
+  hidden.mockReturnValue(true);
+  fireEvent(document,new Event('visibilitychange'));
+  expect(signal.aborted).toBe(true);
+  fireEvent.click(screen.getByText('刷新'));
+  expect(mock).toHaveBeenCalledTimes(1);
+  expect(calls('bars?')).toHaveLength(1);
+  hidden.mockReturnValue(false);
+  fireEvent(document,new Event('visibilitychange'));
+  await waitFor(()=>expect(calls('bars?')).toHaveLength(2));
+  expect(mock).toHaveBeenCalledTimes(2);
+  expect(calls('risk')).toHaveLength(2);
+  hidden.mockRestore();
+  mock.mockRestore();
+});
+
+it('clears the account immediately on a bars 401 and rejects a late successful risk read', async () => {
+  server();
+  let stream!: StreamCallbacks;
+  const mock = vi.spyOn(ApiClient.prototype,'stream').mockImplementation(async cb => {
+    stream = cb;
+    await cb.snapshot();
+  });
+  render(<R42App initialBase={base}/>);
+  await screen.findByText('1000.0000000001');
+  let complete!: (res:Response) => void;
+  const pending = new Promise<Response>(resolve => { complete = resolve; });
+  vi.stubGlobal('fetch',vi.fn(async (path:string) => path.endsWith('/risk')
+    ? pending : Response.json(unavailable(),{status:401})));
+  const delayed = stream.changed('risk_changed');
+  click('nav-market');
+  await screen.findByText('授权失效');
+  await act(async () => { complete(Response.json(risk)); await delayed; });
+  click('nav-account');
+  expect(screen.queryByText('1000.0000000001')).toBeNull();
+  expect(screen.getAllByText(/授权失效/).length).toBeGreaterThan(0);
+  mock.mockRestore();
+});
+
+it('keeps web visibility and native foreground state independent', async () => {
+  const calls = server();
+  let native!: (state:{isActive:boolean}) => void;
+  vi.stubGlobal('Capacitor',{isNativePlatform:()=>true, Plugins:{App:{
+    addListener:(name:string, fn:typeof native) => {
+      if (name === 'appStateChange') native = fn;
+      return {remove:vi.fn()};
+    },
+  }}});
+  const mock = vi.spyOn(ApiClient.prototype,'stream').mockImplementation(async cb => cb.snapshot());
+  render(<R42App initialBase={base}/>);
+  await screen.findByText('1000.0000000001');
+  act(() => native({isActive:false}));
+  fireEvent(document,new Event('visibilitychange'));
+  click('nav-market');
+  expect(calls('bars?')).toHaveLength(0);
+  expect(mock.mock.calls[0][1].aborted).toBe(true);
+  expect(mock).toHaveBeenCalledTimes(1);
+  act(() => native({isActive:true}));
+  await waitFor(()=>expect(calls('bars?')).toHaveLength(1));
+  expect(mock).toHaveBeenCalledTimes(2);
+  mock.mockRestore();
 });

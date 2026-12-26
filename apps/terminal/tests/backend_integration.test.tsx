@@ -649,14 +649,14 @@ describe('Real loopback quant-api <-> R4.2 Terminal E2E acceptance', () => {
     expect(document.body.textContent).not.toMatch(forbidden);
 
     // LiveOpportunitiesView
-    fireEvent.click(screen.getByTestId('nav-opportunities'));
+    expect(screen.queryByTestId('nav-opportunities')).toBeNull();
+    fireEvent.click(screen.getByTestId('nav-system'));
     await waitFor(() => {
       expect(document.body.textContent).toContain('交易机会');
     });
     expect(document.body.textContent).not.toMatch(forbidden);
 
     // LiveSystemView — verify real pilot_burnin telemetry rendered in pure Chinese
-    fireEvent.click(screen.getByTestId('nav-system'));
     const burninPanel = await screen.findByTestId('live-pilot-burnin');
     expect(burninPanel.textContent).toContain('试运行观测遥测');
     expect(burninPanel.textContent).toContain('健康');

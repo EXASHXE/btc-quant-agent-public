@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { decimal, list, type PreviewInput, type Snapshot } from '../../contracts';
 import type { UniverseSymbol } from '../../types/terminal';
 import { label } from '../labels';
@@ -175,7 +175,11 @@ export function LiveOpportunitiesView({
   onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
   onOverlayChange?: (open: boolean) => void;
 }) {
+  const detail = useRef<HTMLDivElement>(null);
   const rows = service.data.opportunities;
+  useEffect(() => {
+    if (episode) detail.current?.scrollIntoView?.({block: 'start'});
+  }, [episode, rows.length]);
   const selected = episode ? rows.find((o) => o.episode_id === episode) : rows[0];
   useEffect(() => {
     const active = isMobile && !!episode;
@@ -219,6 +223,7 @@ export function LiveOpportunitiesView({
           </button>
         ))}
       </div>
+      <div ref={detail} style={{scrollMarginTop: 64}}>
       {!selected ? (
         <p>{episode ? '该机会已失效或暂无数据' : '暂无数据'}</p>
       ) : (
@@ -246,9 +251,10 @@ export function LiveOpportunitiesView({
               </div>
             ))}
           </div>
-          <PreviewForm key={selected.episode_id + ':' + selected.revision} opp={selected} service={service} hide={hide} />
+          {import.meta.env.DEV && <PreviewForm key={selected.episode_id + ':' + selected.revision} opp={selected} service={service} hide={hide} />}
         </article>
       )}
+      </div>
     </>
   );
 }

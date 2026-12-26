@@ -62,7 +62,8 @@ export function LiveSystemView({
           <button className="r42-btn subtle sm" onClick={onSettings}>设置</button>
         </div>
       </div>
-      <section className="r42-surface r42-diag-card">
+      <details className="r42-surface r42-diag-card">
+        <summary>提问与回复</summary>
         <form
           className="r42-stack"
           onSubmit={(e) => {
@@ -83,7 +84,7 @@ export function LiveSystemView({
           </button>
         </form>
         {answer && <div className="r42-assistant-bubble">{hide ? '内容已隐藏' : answer}</div>}
-      </section>
+      </details>
       <section className="r42-surface r42-diag-card">
         <h3>系统运行状态</h3>
         <div className="r42-ledger-kv">

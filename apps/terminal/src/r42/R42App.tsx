@@ -5,11 +5,10 @@ import type { SecureStorage } from '../platform/secureStorage';
 import { createAppLifecycle } from '../platform/appLifecycle';
 import { syncSystemBarsForTheme } from '../platform/systemUi';
 import type { Frame } from '../contracts';
-import { OPPORTUNITIES } from '../data/fixtures';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DisplayCurrency, TradeOrderState, UniverseSymbol } from '../types/terminal';
-import { LiveAccountView, AccountView, type R42ActionTarget, type R42DetailSelection } from './AccountView';
-import { ActionSheet } from './ActionSheet';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DisplayCurrency, UniverseSymbol } from '../types/terminal';
+import { LiveAccountView } from './account/LiveAccountView';
+import type { R42ActionTarget, R42DetailSelection } from './account/types';
 import {
   R42_POS_LAYOUT_KEY,
   R42_THEME_KEY,
@@ -34,33 +33,27 @@ import {
   IconPortfolio,
   IconSun,
 } from './Icons';
-import { LiveMarketView, MarketView } from './MarketView';
-import { LiveOpportunitiesView, OpportunitiesView } from './OpportunitiesView';
-import {
-  amendOpenOrder,
-  applyOrderFill,
-  cancelOpenOrder,
-  createInitialSimState,
-  deriveAccount,
-  derivePositions,
-  savePositionProtection,
-  setOrderLifecycleDrill,
-  submitCloseOrder,
-  type SimState,
-  type TpTargetConfig,
-} from './simEngine';
-import { LiveSystemView, SystemView } from './SystemView';
-import { TradeDetailView } from './TradeDetailView';
+import { LiveMarketView } from './market/LiveMarketView';
+import { LiveOpportunitiesView } from './opportunities/LiveOpportunitiesView';
+import { LiveSystemView } from './system/LiveSystemView';
 
-const NAV_ITEMS: { id: R42Tab; label: string; shortLabel: string }[] = [
+const demo = import.meta.env.DEV ? await import('./demo') : null;
+const useSimulator = demo?.useSimulator ?? (() => null);
+const LIVE_NAV: { id: R42Tab; label: string; shortLabel: string }[] = [
+  { id: 'account', label: '总览与组合', shortLabel: '总览与组合' },
+  { id: 'market', label: '行情简看', shortLabel: '行情简看' },
+  { id: 'system', label: '系统与告警', shortLabel: '系统与告警' },
+];
+const DEMO_NAV: { id: R42Tab; label: string; shortLabel: string }[] = [
   { id: 'account', label: '账户与交易', shortLabel: '账户' },
   { id: 'market', label: '行情工作台', shortLabel: '行情' },
   { id: 'opportunities', label: '交易机会', shortLabel: '机会' },
   { id: 'system', label: 'AI 与系统', shortLabel: 'AI' },
 ];
-const TAB_IDS: R42Tab[] = NAV_ITEMS.map((item) => item.id);
+
 
 export function R42App({initialBase = null,initialStorage}: {initialBase?:string|null;initialStorage?:SecureStorage}) {
+  const sim = useSimulator();
   const [settings,setSettings] = useState(false);
   const [texture,setTexture] = useState(() => read(keys.texture) || 'standard');
   const [hidden,setHidden] = useState(() => read(keys.hidden) === 'true');
@@ -78,7 +71,21 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
     persist(keys.hidden,String(hidden));
     persist(keys.interval,String(interval));
   },[texture,hidden,interval]);
-  const [tab, setTab] = useState<R42Tab>(readInitialTab);
+  const [requestedTab, setTab] = useState<R42Tab>(readInitialTab);
+  const [marketSymbol, setMarketSymbol] = useState<UniverseSymbol>('BTCUSDT');
+  const service = useService(initialBase,interval,marketSymbol,frame,initialStorage,requestedTab === 'market');
+  const {client,data,connected,mode} = service;
+  const offlineDemo = !!demo && !client;
+  const ready = !client || data.risk.as_of_ms != null || connected;
+  useEffect(() => {
+    const root = document.documentElement;
+    if (root.dataset.ornaments) return;
+    // Let the first account paint take priority over the two full-resolution masks.
+    const timer = window.setTimeout(() => { root.dataset.ornaments = 'ready'; }, ready ? 100 : 3000);
+    return () => window.clearTimeout(timer);
+  }, [ready]);
+  const nav = offlineDemo ? DEMO_NAV : LIVE_NAV;
+  const tab = !offlineDemo && requestedTab === 'opportunities' ? 'system' : requestedTab;
   const [tabDir, setTabDir] = useState<'none' | 'left' | 'right'>('none');
   const tabBackHandlerRef = useRef<(() => boolean) | null>(null);
   const registerTabBackHandler = useCallback((handler: (() => boolean) | null) => {
@@ -90,11 +97,12 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
       if (dir) {
         setTabDir(dir);
       } else {
-        setTabDir(TAB_IDS.indexOf(next) > TAB_IDS.indexOf(prev) ? 'left' : 'right');
+        const ids = nav.map(item => item.id);
+        setTabDir(ids.indexOf(next) > ids.indexOf(prev) ? 'left' : 'right');
       }
       return next;
     });
-  }, []);
+  }, [nav]);
   const [themePref, setThemePref] = useState<ThemePref>(readInitialThemePref);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => resolveTheme(readInitialThemePref()));
   const [posLayout, setPosLayout] = useState<PositionLayoutMode>(readInitialPosLayout);
@@ -104,28 +112,18 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
     typeof window !== 'undefined' ? window.innerWidth <= 960 : false
   );
 
-  const [marketSymbol, setMarketSymbol] = useState<UniverseSymbol>('BTCUSDT');
   const [oppFocusSymbol, setOppFocusSymbol] = useState<UniverseSymbol | null>(null);
 
-  const service = useService(initialBase,interval,marketSymbol,frame,initialStorage);
-  const {client,data,connected,mode} = service;
   const openEpisode = useCallback((id:string) => {
     setEpisode(id);
-    setTab('opportunities');
+    setTab(offlineDemo ? 'opportunities' : 'system');
     setSettings(false);
     setActionTarget(null);
     setDetailSelection(null);
-  },[]);
+  },[offlineDemo]);
   useEffect(() => push.subscribeLinks(openEpisode),[openEpisode]);
-  useEffect(() => { if (episode) setTab('opportunities'); },[episode]);
+  useEffect(() => { if (episode) setTab(offlineDemo ? 'opportunities' : 'system'); },[episode,offlineDemo]);
   useEffect(() => { setActionTarget(null); setDetailSelection(null); },[client]);
-
-  const [simState, setSimState] = useState<SimState>(createInitialSimState);
-  const simRef = useRef<SimState>(simState);
-  simRef.current = simState;
-
-  const positions = useMemo(() => derivePositions(simState), [simState]);
-  const account = useMemo(() => deriveAccount(simState, positions), [simState, positions]);
 
   const [detailSelection, setDetailSelection] = useState<R42DetailSelection | null>(null);
   const [actionTarget, setActionTarget] = useState<R42ActionTarget | null>(null);
@@ -193,72 +191,6 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
     persist(R42_POS_LAYOUT_KEY,mode);
   }, []);
 
-  const handleSubmitClose = useCallback(
-    (params: {
-      positionId: string;
-      orderType: 'LIMIT' | 'MARKET';
-      qty: string;
-      limitPrice: string;
-      idempotencyKey: string;
-    }): { orderId: string; state: TradeOrderState; duplicate: boolean } => {
-      const res = submitCloseOrder(simRef.current, params);
-      simRef.current = res.next;
-      setSimState(res.next);
-      return { orderId: res.orderId, state: res.state, duplicate: res.duplicate };
-    },
-    []
-  );
-
-  const handleSimulateFill = useCallback((orderId: string, fraction: number) => {
-    const res = applyOrderFill(simRef.current, orderId, fraction);
-    simRef.current = res.next;
-    setSimState(res.next);
-  }, []);
-
-  const handleSaveProtection = useCallback(
-    (params: {
-      positionId: string;
-      slPrice: string | null;
-      tpTargets: TpTargetConfig[];
-      idempotencyKey: string;
-    }): { duplicate: boolean } => {
-      const res = savePositionProtection(simRef.current, params);
-      simRef.current = res.next;
-      setSimState(res.next);
-      return { duplicate: res.duplicate };
-    },
-    []
-  );
-
-  const handleAmendOrder = useCallback(
-    (params: { orderId: string; price: string; qty: string; idempotencyKey: string }) => {
-      const next = amendOpenOrder(simRef.current, params);
-      simRef.current = next;
-      setSimState(next);
-    },
-    []
-  );
-
-  const handleCancelOrder = useCallback((params: { orderId: string; idempotencyKey?: string }) => {
-    const next = cancelOpenOrder(simRef.current, params);
-    simRef.current = next;
-    setSimState(next);
-  }, []);
-
-  const handleDrillState = useCallback((orderId: string, nextState: 'UNKNOWN' | 'ACKNOWLEDGED') => {
-    const next = setOrderLifecycleDrill(simRef.current, orderId, nextState);
-    simRef.current = next;
-    setSimState(next);
-  }, []);
-
-  const handleResetFixtures = useCallback(() => {
-    const fresh = createInitialSimState();
-    simRef.current = fresh;
-    setSimState(fresh);
-    setDetailSelection(null);
-    setActionTarget(null);
-  }, []);
-
   const renderNavIcon = (id: R42Tab, size = 18) => {
     switch (id) {
       case 'account':
@@ -272,7 +204,7 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
     }
   };
 
-  const openIncidentsCount = client ? data.incidents.filter(i=>i.state === 'OPEN').length : account.unprotected_positions.length;
+  const openIncidentsCount = client ? data.incidents.filter(i=>i.state === 'OPEN').length : sim?.account.unprotected_positions.length ?? 0;
 
   return (
     <div className="r42-shell" data-r42-app="quant-r42" data-resolved-theme={resolvedTheme}>
@@ -283,14 +215,14 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
             <div className="r42-brand-word">
               <strong>QUANT</strong>
               <span className="r42-brand-sub" data-testid="sim-mode-badge">
-                {!client ? '演示' : connected ? label(mode,'仅预览') : '已断开'}
+                {offlineDemo ? '演示' : connected ? label(mode,'仅预览') : '已断开'}
               </span>
             </div>
           </div>
 
           {!isMobile && (
             <nav className="r42-nav" aria-label="主导航">
-              {NAV_ITEMS.map((item) => (
+              {nav.map((item) => (
                 <button
                   key={item.id}
                   type="button"
@@ -310,7 +242,7 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
           )}
 
           <div className="r42-top-controls">
-            {!client && <div className="r42-curr-group" role="group" aria-label="计价单位">
+            {offlineDemo && <div className="r42-curr-group" role="group" aria-label="计价单位">
               {(['USDT', 'CNY', 'BTC'] as DisplayCurrency[]).map((c) => (
                 <button
                   key={c}
@@ -373,10 +305,14 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
 
       <main className="r42-main" id="r42-main">
         <div
-          key={`${client ? 'live' : 'demo'}-${tab}`}
+          key={`${client ? 'live' : 'offline'}-${tab}`}
           className={`r42-tab-stage ${tabDir === 'left' ? 'enter-from-right' : tabDir === 'right' ? 'enter-from-left' : ''}`}
         >
-        {client && <div className="r42-stack" key={service.base}>
+        {!client && !demo && <section className="r42-surface r42-diag-card r42-stack">
+          <h3>服务未连接</h3>
+          <button className="r42-btn primary" onClick={openSettings}>打开连接设置</button>
+        </section>}
+        {client && <div className="r42-stack" key={service.base + ':' + (data.account.freshness_status === 'REVOKED')}>
           <div className="r42-section-head">
             <span className="r42-muted-xs">{connected ? label(service.status) : data.account.freshness_status === 'REVOKED' ? '授权失效' : '服务未连接'}</span>
             <button className="r42-btn subtle sm" onClick={service.refresh}>刷新</button>
@@ -384,19 +320,20 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
           {tab === 'account' && <LiveAccountView data={data} hide={hideBalances} layout={posLayout} mobile={isMobile}/>}
           {tab === 'market' && <LiveMarketView service={service} symbol={marketSymbol} select={setMarketSymbol}
             theme={resolvedTheme} frame={frame} setFrame={setFrame} mobile={isMobile}/>}
-          {tab === 'opportunities' && <LiveOpportunitiesView service={service} episode={episode} select={setEpisode}
+          {tab === 'system' && <LiveSystemView service={service} onSettings={openSettings} hide={hideBalances}/>}
+          {tab === 'system' && <LiveOpportunitiesView service={service} episode={episode} select={setEpisode}
             hide={hideBalances} isMobile={isMobile} onRegisterBackHandler={registerTabBackHandler}
             onChart={sym=>{setMarketSymbol(sym); navigateTab('market');}}/>}
-          {tab === 'system' && <LiveSystemView service={service} onSettings={openSettings} hide={hideBalances}/>}
+
         </div>}
-        {!client && tab === 'account' && (
-          <AccountView
-            account={account}
-            positions={positions}
-            openOrders={simState.openOrders}
-            orderHistory={simState.orderHistory}
-            fills={simState.fills}
-            simLogs={simState.simLogs}
+        {demo && sim && !client && tab === 'account' && (
+          <demo.AccountView
+            account={sim.account}
+            positions={sim.positions}
+            openOrders={sim.simState.openOrders}
+            orderHistory={sim.simState.orderHistory}
+            fills={sim.simState.fills}
+            simLogs={sim.simState.simLogs}
             theme={resolvedTheme}
             hide={hideBalances}
             currency={currency}
@@ -405,16 +342,16 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
             onChangePosLayout={handleChangePosLayout}
             onSelectDetail={setDetailSelection}
             onManage={setActionTarget}
-            onSimulateFill={handleSimulateFill}
-            onResetFixtures={handleResetFixtures}
+            onSimulateFill={sim.handleSimulateFill}
+            onResetFixtures={() => {sim.handleResetFixtures(); setActionTarget(null); setDetailSelection(null);}}
           />
         )}
 
-        {!client && tab === 'market' && (
-          <MarketView
+        {demo && sim && !client && tab === 'market' && (
+          <demo.MarketView
             symbol={marketSymbol}
             onSelectSymbol={setMarketSymbol}
-            positions={positions}
+            positions={sim.positions}
             theme={resolvedTheme}
             hide={hideBalances}
             currency={currency}
@@ -429,11 +366,11 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
           />
         )}
 
-        {!client && tab === 'opportunities' && (
-          <OpportunitiesView
-            key={episode} initialSymbol={OPPORTUNITIES.find(o=>o.episode_id===episode)?.symbol ?? oppFocusSymbol} openDetail={!!episode}
-            account={account}
-            positions={positions}
+        {demo && sim && !client && tab === 'opportunities' && (
+          <demo.OpportunitiesView
+            key={episode} initialSymbol={demo.OPPORTUNITIES.find(o=>o.episode_id===episode)?.symbol ?? oppFocusSymbol} openDetail={!!episode}
+            account={sim.account}
+            positions={sim.positions}
             hide={hideBalances}
             currency={currency}
             isMobile={isMobile}
@@ -445,11 +382,11 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
           />
         )}
 
-        {!client && tab === 'system' && (
-          <SystemView onSettings={openSettings}
-            account={account}
-            positions={positions}
-            openOrders={simState.openOrders}
+        {demo && sim && !client && tab === 'system' && (
+          <demo.SystemView onSettings={openSettings}
+            account={sim.account}
+            positions={sim.positions}
+            openOrders={sim.simState.openOrders}
             hide={hideBalances}
             currency={currency}
             isMobile={isMobile}
@@ -469,8 +406,8 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
       </main>
 
       {isMobile && (
-        <nav className="r42-bottom-nav" aria-label="移动端主导航">
-          {NAV_ITEMS.map((item) => (
+        <nav className="r42-bottom-nav" style={{gridTemplateColumns: `repeat(${nav.length}, 1fr)`}} aria-label="移动端主导航">
+          {nav.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -493,38 +430,38 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
         setTheme={setThemePref} texture={texture} setTexture={setTexture} hidden={hidden}
         setHidden={v=>{setHidden(v); setHideBalances(v);}} layout={posLayout} setLayout={handleChangePosLayout}
         interval={interval} setInterval={setInterval} openEpisode={openEpisode}/>}
-      {!client && detailSelection && (
-        <TradeDetailView
+      {demo && sim && !client && detailSelection && (
+        <demo.TradeDetailView
           selection={detailSelection}
-          positions={positions}
-          openOrders={simState.openOrders}
-          orderHistory={simState.orderHistory}
+          positions={sim.positions}
+          openOrders={sim.simState.openOrders}
+          orderHistory={sim.simState.orderHistory}
           theme={resolvedTheme}
           hide={hideBalances}
           currency={currency}
           isMobile={isMobile}
           onClose={() => setDetailSelection(null)}
           onManage={(t) => setActionTarget(t)}
-          onSimulateFill={handleSimulateFill}
+          onSimulateFill={sim.handleSimulateFill}
           onOpenRelated={setDetailSelection}
         />
       )}
 
-      {!client && actionTarget && (
-        <ActionSheet
+      {demo && sim && !client && actionTarget && (
+        <demo.ActionSheet
           target={actionTarget}
-          positions={positions}
-          openOrders={simState.openOrders}
+          positions={sim.positions}
+          openOrders={sim.simState.openOrders}
           hide={hideBalances}
           currency={currency}
           isMobile={isMobile}
           onClose={() => setActionTarget(null)}
-          onSubmitClose={handleSubmitClose}
-          onSimulateFill={handleSimulateFill}
-          onSaveProtection={handleSaveProtection}
-          onAmendOrder={handleAmendOrder}
-          onCancelOrder={handleCancelOrder}
-          onDrillState={handleDrillState}
+          onSubmitClose={sim.handleSubmitClose}
+          onSimulateFill={sim.handleSimulateFill}
+          onSaveProtection={sim.handleSaveProtection}
+          onAmendOrder={sim.handleAmendOrder}
+          onCancelOrder={sim.handleCancelOrder}
+          onDrillState={sim.handleDrillState}
         />
       )}
     </div>

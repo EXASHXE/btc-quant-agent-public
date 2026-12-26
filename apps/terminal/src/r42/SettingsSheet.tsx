@@ -12,9 +12,10 @@ import type { ThemePref, PositionLayoutMode } from './helpers';
 import { IconClose } from './Icons';
 import { label } from './labels';
 import { push, type Service } from './session';
-import { OPPORTUNITIES } from '../data/fixtures';
 import { App } from '@capacitor/app';
 import { version as webVersion } from '../../package.json';
+
+const demoExample = import.meta.env.DEV ? (await import('../data/fixtures')).OPPORTUNITIES[0]?.episode_id : undefined;
 
 const commands = ['ARM_KILL_SWITCH','DISARM_KILL_SWITCH','TRIGGER_RECONCILE'] as const;
 
@@ -42,7 +43,7 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
 }) {
   const {client,base,mode,status,cursor,change,data,refresh} = service;
   const nativePlatform = isNativeCapacitor();
-  const [live,setLive] = useState(!!base);
+  const [live,setLive] = useState(!import.meta.env.DEV || !!base);
   const [url,setUrl] = useState(base || 'http://127.0.0.1:8765');
   const [token,setToken] = useState('');
   const [message,setMessage] = useState('');
@@ -151,7 +152,7 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
       if (client) refresh();
       await loadPushState();
       if (!nativePlatform) {
-        setPushFeedback(client ? '已刷新服务端告警列表' : '当前为演示模式，重启补查仅在连接服务或安卓端生效');
+        setPushFeedback(client ? '已刷新服务端告警列表' : import.meta.env.DEV ? '当前为演示模式，重启补查仅在连接服务或安卓端生效' : '请先连接服务');
       } else if (res.pending_reconcile_count > 0) {
         setPushFeedback(`已触发重启补查，仍有 ${res.pending_reconcile_count} 条待核对记录`);
       } else {
@@ -170,9 +171,9 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
     try {
       if (action === 'disconnect') {
         await change(null,'');
-        setLive(false);
+        setLive(!import.meta.env.DEV);
         setToken('');
-        setMessage('已切换至演示数据');
+        setMessage(import.meta.env.DEV ? '已切换至演示数据' : '已断开');
         return;
       }
       const probe = await probeApiHealth(url,token);
@@ -199,7 +200,7 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
     } catch { setFeedback('未能确认结果，请核对服务状态'); }
     finally { setBusy(false); }
   }
-  const example = (client ? data.opportunities : OPPORTUNITIES)[0]?.episode_id;
+  const example = client ? data.opportunities[0]?.episode_id : demoExample;
   const channelState = pushStatus?.status ?? (nativePlatform ? 'UNREGISTERED' : 'UNSUPPORTED');
   return <div className={`r42-overlay ${mobile?'is-sheet':'is-drawer'}`} role="dialog" aria-modal="true" aria-label="设置"
     onClick={e => {if (e.target === e.currentTarget) close();}}>
@@ -209,7 +210,7 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
       <div className="r42-drawer-body">
         <section><h3>连接与数据源</h3>
           <div className="r42-segmented">
-            <button disabled={busy} className={!live?'active':''} onClick={() => base ? void connection('disconnect') : setLive(false)}>演示数据</button>
+            {import.meta.env.DEV && <button disabled={busy} className={!live?'active':''} onClick={() => base ? void connection('disconnect') : setLive(false)}>演示数据</button>}
             <button disabled={busy} className={live?'active':''} onClick={() => setLive(true)}>实时服务</button>
           </div>
           {live && <>
@@ -267,12 +268,13 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
         </section>
         <details onToggle={e=>setDiagnostics(e.currentTarget.open)}><summary>高级诊断</summary>
           {diagnostics && <section>
-            <p>连接状态 · {client?label(status):'演示数据'}</p>
+            <p>连接状态 · {client?label(status):import.meta.env.DEV?'演示数据':'已断开'}</p>
             <p>运行状态 · {label(data.health.liveness)}　交易模式 · {label(mode)}</p>
             <p>认证方式 · {label(data.health.auth_mode)}</p>
             <p>流式游标 · {cursor || '暂无数据'}</p>
             <p>应用版本 · {version}</p><p>本机地址 · {nativePlatform && base?'已保存':'未保存'}</p>
             <button className="r42-btn subtle" disabled={!example} onClick={()=>{
+              if (!example) return;
               const id = push.episodeFromUrl('quant://opportunity/'+encodeURIComponent(example));
               if (id) {openEpisode(id);close();}
             }}>测试应用深链</button>

@@ -1,5 +1,6 @@
 export interface AppLifecycle {
   onResume(callback: () => void): () => void;
+  onActivity(callback: (active: boolean) => void): () => void;
   onBackButton(callback: () => boolean): () => void;
 }
 
@@ -30,16 +31,18 @@ interface CapacitorWindow {
 
 export class WebLifecycle implements AppLifecycle {
   onResume(callback: () => void): () => void {
-    const f = () => {
-      if (document.visibilityState === 'visible') callback();
-    };
-    document.addEventListener('visibilitychange', f);
-    window.addEventListener('pageshow', f);
-    window.addEventListener('online', f);
+    return this.onActivity(active => { if (active) callback(); });
+  }
+
+  onActivity(callback: (active: boolean) => void): () => void {
+    const update = () => callback(!document.hidden);
+    document.addEventListener('visibilitychange', update);
+    window.addEventListener('pageshow', update);
+    window.addEventListener('online', update);
     return () => {
-      document.removeEventListener('visibilitychange', f);
-      window.removeEventListener('pageshow', f);
-      window.removeEventListener('online', f);
+      document.removeEventListener('visibilitychange', update);
+      window.removeEventListener('pageshow', update);
+      window.removeEventListener('online', update);
     };
   }
 
@@ -51,15 +54,17 @@ export class WebLifecycle implements AppLifecycle {
 
 /** Capacitor Android native lifecycle hook triggering REST/SSE resync on app resume and back gesture routing. */
 export class CapacitorLifecycle extends WebLifecycle {
-  override onResume(callback: () => void): () => void {
-    const offWeb = super.onResume(callback);
+  override onActivity(callback: (active: boolean) => void): () => void {
+    let nativeActive = true;
+    const offWeb = super.onActivity(visible => callback(visible && nativeActive));
     const cap = (globalThis as unknown as CapacitorWindow).Capacitor;
     const appPlugin = cap?.Plugins?.App;
     if (!cap?.isNativePlatform?.() || !appPlugin?.addListener) {
       return offWeb;
     }
     const sub = appPlugin.addListener('appStateChange', (state) => {
-      if (state.isActive) callback();
+      nativeActive = state.isActive;
+      callback(nativeActive && !document.hidden);
     });
     return () => {
       offWeb();
