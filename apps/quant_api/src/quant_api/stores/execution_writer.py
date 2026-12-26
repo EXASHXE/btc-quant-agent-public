@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
+import operator
 import os
 import sqlite3
+import time
 import weakref
 from collections import Counter
 from collections.abc import Sequence
@@ -36,6 +39,19 @@ from .execution_schema import (
     row_to_command_execution,
 )
 
+_EMPTY_SHA256 = hashlib.sha256(b"").digest()
+_JSONL_RACY_GUARD_NS = 50_000_000  # 50 ms guard against same-tick filesystem timestamp collisions
+_JSONL_READ_CHUNK = 262_144
+_STREAM_ID_GETTERS: dict[str, Any] = {
+    "intent_events": operator.attrgetter("intent_id"),
+    "order_events": operator.attrgetter("event_id"),
+    "fill_events": operator.attrgetter("fill_id"),
+    "funding_events": operator.attrgetter("settlement_id"),
+    "reconciliation_events": operator.attrgetter("reconcile_id"),
+    "risk_state_events": operator.attrgetter("event_id"),
+}
+_TL_NAME_GETTER = operator.itemgetter(0)
+
 
 class ExecutionStore:
     """Exclusive single-writer SQLite store owned by quant-execution-worker (DELETE journal)."""
@@ -43,6 +59,7 @@ class ExecutionStore:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._sync_cursor: dict[str, Any] | None = None
+        self._tx_pending_cursors: dict[int, list[dict[str, Any] | None]] = {}
         init_domain_db(
             path,
             app_id=EXECUTION_APP_ID,
@@ -61,9 +78,15 @@ class ExecutionStore:
     def _inspect_jsonl_state(
         ledger: ExecutionEventLedger,
         *,
-        prefix_size: int | None = None,
-    ) -> tuple[int, int, int, bool, bytes, bytes | None] | None:
-        """Return (dev, ino, size, ends_with_newline, full_sha256, prefix_sha256) for JSONL backing."""
+        prev_jsonl_state: tuple[int, int, int, bool, int, int, bytes] | None = None,
+    ) -> tuple[int, int, int, bool, int, int, bytes, bytes | None] | None:
+        """Return (dev, ino, size, ends_nl, mtime_ns, ctime_ns, full_sha, prefix_sha) for JSONL.
+
+        Uses single-pass SHA-256 with hash-state cloning at ``prev_size`` (never hashing common
+        prefix bytes twice). For an unmodified file whose full stat tuple (dev, ino, size,
+        mtime_ns, ctime_ns) matches the prior verified snapshot and lies outside the 50 ms
+        coarse-timestamp racy window, reuses the verified digest without re-reading the file.
+        """
         jpath = getattr(ledger, "_jsonl_path", None)
         if jpath is None:
             return None
@@ -71,37 +94,82 @@ class ExecutionStore:
             st = os.stat(jpath)
         except OSError:
             return None
-        empty_sha = hashlib.sha256(b"").digest()
+        prefix_size = prev_jsonl_state[2] if prev_jsonl_state is not None else None
         if st.st_size == 0:
-            prefix_sha = empty_sha if prefix_size == 0 else None
-            return (st.st_dev, st.st_ino, 0, True, empty_sha, prefix_sha)
-        try:
-            full_h = hashlib.sha256()
-            prefix_h = (
-                hashlib.sha256()
-                if prefix_size is not None and 0 <= prefix_size <= st.st_size
-                else None
+            prefix_sha = _EMPTY_SHA256 if prefix_size == 0 else None
+            return (
+                st.st_dev,
+                st.st_ino,
+                0,
+                True,
+                st.st_mtime_ns,
+                st.st_ctime_ns,
+                _EMPTY_SHA256,
+                prefix_sha,
             )
-            prefix_rem = prefix_size if prefix_h is not None and prefix_size is not None else 0
+        if (
+            prev_jsonl_state is not None
+            and prev_jsonl_state[3]
+            and st.st_dev == prev_jsonl_state[0]
+            and st.st_ino == prev_jsonl_state[1]
+            and st.st_size == prev_jsonl_state[2]
+            and st.st_mtime_ns == prev_jsonl_state[4]
+            and st.st_ctime_ns == prev_jsonl_state[5]
+        ):
+            newest_ns = max(st.st_mtime_ns, st.st_ctime_ns)
+            now_ns = time.time_ns()
+            if newest_ns <= now_ns and (now_ns - newest_ns) >= _JSONL_RACY_GUARD_NS:
+                prev_sha = prev_jsonl_state[6]
+                return (
+                    st.st_dev,
+                    st.st_ino,
+                    st.st_size,
+                    True,
+                    st.st_mtime_ns,
+                    st.st_ctime_ns,
+                    prev_sha,
+                    prev_sha,
+                )
+        try:
+            h = hashlib.sha256()
+            prefix_sha: bytes | None = None
+            need_split = prefix_size is not None and 0 < prefix_size < st.st_size
+            prefix_rem = prefix_size if need_split and prefix_size is not None else 0
+            if prefix_size == 0:
+                prefix_sha = _EMPTY_SHA256
             last_byte = b""
             with open(jpath, "rb") as fh:
+                if need_split:
+                    while prefix_rem > 0:
+                        chunk = fh.read(min(_JSONL_READ_CHUNK, prefix_rem))
+                        if not chunk:
+                            break
+                        h.update(chunk)
+                        last_byte = chunk[-1:]
+                        prefix_rem -= len(chunk)
+                    if prefix_rem == 0:
+                        prefix_sha = h.copy().digest()
                 while True:
-                    chunk = fh.read(65536)
+                    chunk = fh.read(_JSONL_READ_CHUNK)
                     if not chunk:
                         break
-                    full_h.update(chunk)
+                    h.update(chunk)
                     last_byte = chunk[-1:]
-                    if prefix_h is not None and prefix_rem > 0:
-                        if len(chunk) <= prefix_rem:
-                            prefix_h.update(chunk)
-                            prefix_rem -= len(chunk)
-                        else:
-                            prefix_h.update(chunk[:prefix_rem])
-                            prefix_rem = 0
         except OSError:
             return None
-        prefix_sha = prefix_h.digest() if prefix_h is not None and prefix_rem == 0 else None
-        return (st.st_dev, st.st_ino, st.st_size, last_byte == b"\n", full_h.digest(), prefix_sha)
+        full_sha = h.digest()
+        if prefix_size == st.st_size:
+            prefix_sha = full_sha
+        return (
+            st.st_dev,
+            st.st_ino,
+            st.st_size,
+            last_byte == b"\n",
+            st.st_mtime_ns,
+            st.st_ctime_ns,
+            full_sha,
+            prefix_sha,
+        )
 
     @classmethod
     def _stream_prefix_digest(
@@ -117,22 +185,25 @@ class ExecutionStore:
         h = hashlib.sha256()
         for name in stream_names:
             n = lens[name]
-            h.update(name.encode("ascii"))
-            h.update(f":{n}\x00".encode("ascii"))
-            seq = streams_view[name]
-            for i in range(n):
-                bid = cls._event_boundary_id(name, seq[i])
-                if isinstance(bid, tuple):
-                    h.update(f"{bid[0]}\x1d{bid[1]}".encode())
+            h.update(f"{name}:{n}\x00".encode("ascii"))
+            if n > 0:
+                seq = streams_view[name]
+                items = seq if n == len(seq) else itertools.islice(seq, n)
+                getter = _STREAM_ID_GETTERS.get(name)
+                if getter is not None:
+                    h.update("\x1f".join(map(getter, items)).encode("utf-8"))
                 else:
-                    h.update(str(bid).encode("utf-8"))
-                h.update(b"\x1f")
+                    h.update(
+                        "\x1f".join(f"{e.fill_id}\x1d{e.horizon_ms}" for e in items).encode("utf-8")
+                    )
             h.update(b"\x1e")
         h.update(f"tl:{tl_len}\x00".encode("ascii"))
-        for i in range(tl_len):
-            entry = raw_tl[i][0] if tl_is_tuples else raw_tl[i]
-            h.update(str(entry).encode("ascii"))
-            h.update(b"\x1f")
+        if tl_len > 0:
+            tl_items = raw_tl if tl_len == len(raw_tl) else itertools.islice(raw_tl, tl_len)
+            if tl_is_tuples:
+                h.update("\x1f".join(map(_TL_NAME_GETTER, tl_items)).encode("ascii"))
+            else:
+                h.update("\x1f".join(tl_items).encode("ascii"))
         return h.digest()
 
     @staticmethod
@@ -182,21 +253,56 @@ class ExecutionStore:
         return ev.event_id
 
     @staticmethod
-    def _db_replay_watermark(conn: sqlite3.Connection) -> tuple[int, int]:
+    def _db_replay_watermark(conn: sqlite3.Connection) -> tuple[int, int, str]:
         row = conn.execute(
-            "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM ledger_replay_log"
+            """SELECT COUNT(*),
+                      COALESCE(MAX(seq), 0),
+                      COALESCE(
+                          (SELECT table_name || ':' || record_id
+                           FROM ledger_replay_log
+                           ORDER BY seq DESC
+                           LIMIT 1),
+                          ''
+                      )
+               FROM ledger_replay_log"""
         ).fetchone()
-        return (int(row[0]), int(row[1]))
+        return (int(row[0]), int(row[1]), str(row[2]))
+
+    def _active_cursor(self, conn: sqlite3.Connection) -> dict[str, Any] | None:
+        pending = self._tx_pending_cursors.get(id(conn))
+        if pending:
+            return pending[-1]
+        return self._sync_cursor
+
+    def _stage_cursor(self, conn: sqlite3.Connection, cursor: dict[str, Any] | None) -> None:
+        pending = self._tx_pending_cursors.get(id(conn))
+        if pending is not None:
+            pending.append(cursor)
+        else:
+            # External connection not managed by write(); never publish an uncommitted cursor.
+            self._sync_cursor = None
 
     @contextmanager
     def write(self, *, initial: bool = False):
-        with open_domain_rw(
-            self.path,
-            app_id=EXECUTION_APP_ID,
-            user_version=EXECUTION_USER_VERSION,
-            initial=initial,
-        ) as db:
-            yield db
+        pending: list[dict[str, Any] | None] = []
+        conn_key: int | None = None
+        committed = False
+        try:
+            with open_domain_rw(
+                self.path,
+                app_id=EXECUTION_APP_ID,
+                user_version=EXECUTION_USER_VERSION,
+                initial=initial,
+            ) as db:
+                conn_key = id(db)
+                self._tx_pending_cursors[conn_key] = pending
+                yield db
+            committed = True
+        finally:
+            if conn_key is not None:
+                self._tx_pending_cursors.pop(conn_key, None)
+            if committed and pending:
+                self._sync_cursor = pending[-1]
 
     @contextmanager
     def read(self):
@@ -286,13 +392,9 @@ class ExecutionStore:
         with self._tx(db) as conn:
             db_inode = self._file_inode()
             db_wm = self._db_replay_watermark(conn)
-            cursor = self._sync_cursor
-            prev_jsonl_size = (
-                cursor["jsonl_state"][2]
-                if cursor is not None and cursor["jsonl_state"] is not None
-                else None
-            )
-            jsonl_state = self._inspect_jsonl_state(ledger, prefix_size=prev_jsonl_size)
+            cursor = self._active_cursor(conn)
+            prev_jsonl_state = cursor["jsonl_state"] if cursor is not None else None
+            jsonl_state = self._inspect_jsonl_state(ledger, prev_jsonl_state=prev_jsonl_state)
             streams_view, raw_tl, tl_is_tuples = self._ledger_stream_views(ledger)
             stream_names = (
                 "intent_events",
@@ -322,8 +424,8 @@ class ExecutionStore:
                         and jsonl_state[0] == cursor["jsonl_state"][0]
                         and jsonl_state[1] == cursor["jsonl_state"][1]
                         and jsonl_state[2] >= cursor["jsonl_state"][2]
-                        and jsonl_state[5] is not None
-                        and jsonl_state[5] == cursor["jsonl_state"][4]
+                        and jsonl_state[7] is not None
+                        and jsonl_state[7] == cursor["jsonl_state"][6]
                     )
                 )
                 prev_tl_entry = (
@@ -365,9 +467,9 @@ class ExecutionStore:
                     and all(offsets[n] == cur_lens[n] for n in stream_names)
                 ):
                     # No new events appended; refresh jsonl state if it only grew with valid prefix.
-                    saved_jsonl = jsonl_state[:5] if jsonl_state is not None else None
+                    saved_jsonl = jsonl_state[:7] if jsonl_state is not None else None
                     if saved_jsonl != cursor["jsonl_state"]:
-                        self._sync_cursor = {**cursor, "jsonl_state": saved_jsonl}
+                        self._stage_cursor(conn, {**cursor, "jsonl_state": saved_jsonl})
                     return
                 new_streams_slice = (
                     [entry[0] for entry in raw_tl[tl_offset:]]
@@ -542,31 +644,34 @@ class ExecutionStore:
                     lref: Any = weakref.ref(ledger)
                 except TypeError:
                     lref = None
-                self._sync_cursor = {
-                    "ledger_ref": lref,
-                    "db_inode": db_inode,
-                    "db_wm": post_wm,
-                    "jsonl_state": jsonl_state[:5] if jsonl_state is not None else None,
-                    "lens": cur_lens,
-                    "last_ids": {
-                        n: (
-                            self._event_boundary_id(n, streams_view[n][-1])
-                            if cur_lens[n] > 0
-                            else None
-                        )
-                        for n in stream_names
+                self._stage_cursor(
+                    conn,
+                    {
+                        "ledger_ref": lref,
+                        "db_inode": db_inode,
+                        "db_wm": post_wm,
+                        "jsonl_state": jsonl_state[:7] if jsonl_state is not None else None,
+                        "lens": cur_lens,
+                        "last_ids": {
+                            n: (
+                                self._event_boundary_id(n, streams_view[n][-1])
+                                if cur_lens[n] > 0
+                                else None
+                            )
+                            for n in stream_names
+                        },
+                        "tl_len": cur_tl_len,
+                        "tl_last": tl_last,
+                        "prefix_digest": self._stream_prefix_digest(
+                            streams_view,
+                            raw_tl,
+                            tl_is_tuples,
+                            stream_names,
+                            cur_lens,
+                            cur_tl_len,
+                        ),
                     },
-                    "tl_len": cur_tl_len,
-                    "tl_last": tl_last,
-                    "prefix_digest": self._stream_prefix_digest(
-                        streams_view,
-                        raw_tl,
-                        tl_is_tuples,
-                        stream_names,
-                        cur_lens,
-                        cur_tl_len,
-                    ),
-                }
+                )
 
     def load_ledger(self) -> ExecutionEventLedger:
         """Reconstruct canonical ExecutionEventLedger from durable SQLite replay log."""

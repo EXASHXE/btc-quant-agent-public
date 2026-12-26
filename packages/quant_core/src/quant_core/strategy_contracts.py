@@ -261,28 +261,44 @@ _MAX_WRAPPER_SHA_CACHE = 8
 _NO_SIG = object()
 
 
+def _unpickle_frozen_mapping(items: dict[str, Any]) -> Any:
+    """Rebuild an unpickled frozen mapping with a fresh process-local token and empty caches."""
+    return freeze_value(items)
+
+
 class _FrozenMapping(Mapping[str, Any]):
     """Immutable mapping with inline canonical-JSON/SHA-256 memoization.
 
     Storing cache state directly on the immutable mapping eliminates any
     address-keyed global registry, so CPython memory reuse can never alias a
-    retired mapping to a newly allocated proxy.
+    retired mapping to a newly allocated proxy. Backing items are wrapped in a
+    read-only MappingProxyType and __reduce__ rebuilds fresh process-local
+    tokens on cross-process transfer.
     """
 
     __slots__ = ("_canonical_json", "_canonical_sha256", "_d", "_token", "_wrapper_sha_cache")
 
     def __init__(self, sorted_items: dict[str, Any]) -> None:
-        self._d = sorted_items
-        self._token = next(_FROZEN_TOKEN_COUNTER)
-        self._canonical_json: str | None = None
-        self._canonical_sha256: str | None = None
-        self._wrapper_sha_cache: dict[Any, str] | None = None
+        object.__setattr__(self, "_d", MappingProxyType(sorted_items))
+        object.__setattr__(self, "_token", next(_FROZEN_TOKEN_COUNTER))
+        object.__setattr__(self, "_canonical_json", None)
+        object.__setattr__(self, "_canonical_sha256", None)
+        object.__setattr__(self, "_wrapper_sha_cache", None)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError(f"_FrozenMapping attribute {name!r} is read-only")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(f"_FrozenMapping attribute {name!r} is read-only")
 
     def __getitem__(self, key: str) -> Any:
         return self._d[key]
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._d)
+
+    def __reversed__(self) -> Iterator[str]:
+        return reversed(self._d)
 
     def __len__(self) -> int:
         return len(self._d)
@@ -305,6 +321,9 @@ class _FrozenMapping(Mapping[str, Any]):
     def copy(self) -> dict[str, Any]:
         return self._d.copy()
 
+    def __reduce__(self) -> tuple[Any, tuple[dict[str, Any]]]:
+        return (_unpickle_frozen_mapping, (dict(self._d),))
+
     def __eq__(self, other: object) -> bool:
         t = type(other)
         if t is _FrozenMapping:
@@ -318,7 +337,7 @@ class _FrozenMapping(Mapping[str, Any]):
         return NotImplemented
 
     def __repr__(self) -> str:
-        return f"mappingproxy({self._d!r})"
+        return repr(self._d)
 
     def __or__(self, other: Any) -> dict[str, Any]:
         if isinstance(other, Mapping):
@@ -332,14 +351,18 @@ class _FrozenMapping(Mapping[str, Any]):
 
 
 _EMPTY_FROZEN_MAPPING: _FrozenMapping = _FrozenMapping({})
-_EMPTY_FROZEN_MAPPING._canonical_json = "{}"
-_EMPTY_FROZEN_MAPPING._canonical_sha256 = hashlib.sha256(b"{}").hexdigest()
+object.__setattr__(_EMPTY_FROZEN_MAPPING, "_canonical_json", "{}")
+object.__setattr__(
+    _EMPTY_FROZEN_MAPPING,
+    "_canonical_sha256",
+    hashlib.sha256(b"{}").hexdigest(),
+)
 
 
 def _frozen_json_default(obj: object) -> Any:
     t = type(obj)
     if t is _FrozenMapping:
-        return obj._d  # type: ignore[attr-defined]
+        return dict(obj._d)  # type: ignore[attr-defined]
     if t is MappingProxyType:
         return dict(obj)  # type: ignore[arg-type]
     if isinstance(obj, Decimal):
@@ -366,8 +389,8 @@ def _encode_frozen_mapping(fm: _FrozenMapping) -> str:
     cached = fm._canonical_json
     if cached is not None:
         return cached
-    encoded = _FROZEN_JSON_ENCODER.encode(fm._d)
-    fm._canonical_json = encoded
+    encoded = _FROZEN_JSON_ENCODER.encode(dict(fm._d))
+    object.__setattr__(fm, "_canonical_json", encoded)
     return encoded
 
 
@@ -724,7 +747,7 @@ def canonical_sha256(value: object) -> str:
         if cached is not None:
             return cached
         digest = hashlib.sha256(_encode_frozen_mapping(value).encode("utf-8")).hexdigest()
-        value._canonical_sha256 = digest
+        object.__setattr__(value, "_canonical_sha256", digest)
         return digest
     if t is dict and len(value) <= 64:
         anchor_box: list[_FrozenMapping | None] = [None]
@@ -738,7 +761,7 @@ def canonical_sha256(value: object) -> str:
                     return hit
             digest = hashlib.sha256(canonical_encode(value).encode("utf-8")).hexdigest()
             if wcache is None:
-                anchor._wrapper_sha_cache = {sig: digest}
+                object.__setattr__(anchor, "_wrapper_sha_cache", {sig: digest})
             else:
                 if len(wcache) >= _MAX_WRAPPER_SHA_CACHE:
                     wcache.clear()

@@ -305,13 +305,13 @@ class AbcWeightPolicy:
         self.policy_id = policy_id
         self.symbols = list(causal_panel.symbols)
         self.sym_to_idx = dict(causal_panel.sym_to_idx)
-        self._grid_ms = causal_panel.decision_ms
+        self._grid_ms = np.array(causal_panel.decision_ms, copy=True)
         self._ms_to_idx = {int(t): i for i, t in enumerate(self._grid_ms)}
-        self._trad = causal_panel.tradable
+        self._trad = np.array(causal_panel.tradable, copy=True)
         self._weights = np.nan_to_num(
             target_weights.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0
         )
-        self._daily_vol = daily_vol
+        self._daily_vol = np.array(daily_vol, copy=True)
         self.terminal_buffer_hours = int(terminal_buffer_hours)
         self.weight_change_eps = float(weight_change_eps)
         self.is_portfolio = bool(is_portfolio)

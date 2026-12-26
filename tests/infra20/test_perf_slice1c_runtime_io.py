@@ -924,3 +924,40 @@ def test_execution_store_detects_matching_tail_swapped_ledger_and_same_inode_reg
             )
         ]
     assert replay_fills == ["fill-1", "fill-2", "fill-3", "fill-4"]
+
+
+def test_execution_store_rollback_with_interposed_equal_size_commit_never_skips_fill(
+    tmp_path: Path,
+) -> None:
+    """Astra Stage 4A R2 Finding 2 regression: cursor must not advance before commit."""
+    db_path = tmp_path / "rollback_interposed.sqlite"
+    store = ExecutionStore(db_path)
+    led = ExecutionEventLedger()
+    _append_sample_events(led, 1)
+    store.sync_ledger(led)
+
+    # Append batch 2, sync inside write(), then abort before commit.
+    _append_sample_events(led, 2)
+    with pytest.raises(RuntimeError, match="abort"), store.write() as db:
+        store.sync_ledger(led, db=db)
+        raise RuntimeError("abort")
+
+    # A second store commits an equal-size batch 3 (restoring identical row count & max seq).
+    other = ExecutionEventLedger()
+    _append_sample_events(other, 3)
+    ExecutionStore(db_path).sync_ledger(other)
+
+    # Retrying original ledger on original store MUST persist fill-2 alongside fill-1 & fill-3.
+    with _count_sqlite() as retry_sql, store.write() as db:
+        store.sync_ledger(led, db=db)
+    assert retry_sql["inserts"] > 0
+    with sqlite3.connect(db_path) as con:
+        stored_fills = [r[0] for r in con.execute("SELECT fill_id FROM fill_events ORDER BY fill_id")]
+        replay_fills = [
+            r[0]
+            for r in con.execute(
+                "SELECT record_id FROM ledger_replay_log WHERE table_name='fill_events' ORDER BY record_id"
+            )
+        ]
+    assert stored_fills == ["fill-1", "fill-2", "fill-3"]
+    assert replay_fills == ["fill-1", "fill-2", "fill-3"]

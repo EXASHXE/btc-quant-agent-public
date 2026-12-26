@@ -624,6 +624,24 @@ def test_policy_builders_isolate_symbols_and_sym_to_idx_from_cached_panel() -> N
         assert second.symbols is not first.symbols, tag
         assert second.sym_to_idx is not first.sym_to_idx, tag
 
+        # Astra Stage 4A R2 Finding 3 regression: private arrays must be detached from cache.
+        for attr in ("_weights", "_daily_vol", "_trad", "_grid_ms"):
+            a = getattr(first, attr)
+            b = getattr(second, attr)
+            assert not np.shares_memory(a, b), (tag, attr)
+            assert a is not b, (tag, attr)
+        orig_grid_shape = first._grid_ms.shape
+        orig_trad_shape = first._trad.shape
+        first._grid_ms.shape = (1, first._grid_ms.size)
+        first._trad.shape = (first._trad.size,)
+        first._grid_ms.flat[0] = -1
+        first._trad.flat[0] = not bool(first._trad.flat[0])
+        third = builder(panel)
+        assert third._grid_ms.shape == orig_grid_shape, tag
+        assert third._trad.shape == orig_trad_shape, tag
+        assert third._grid_ms.flat[0] != -1, tag
+        assert build_swarm_causal_panel(panel).base.decision_ms.shape == orig_grid_shape, tag
+
 
 def test_public_scan_active_labels_return_vector_not_scalar_str() -> None:
     """Astra Stage 4A Finding 4 regression: public scan() column 12 keeps 1-D (n,) shape when active."""

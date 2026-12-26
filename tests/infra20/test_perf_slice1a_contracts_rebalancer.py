@@ -479,6 +479,69 @@ def test_retired_frozen_mapping_never_aliases_new_external_mapping_proxy() -> No
         assert st_mp.state_sha256 == sha_before
 
 
+def test_frozen_mapping_cross_process_pickle_reversed_and_private_immutability() -> None:
+    """Astra Stage 4A R2 findings F1/F4 regression: fresh pickle tokens, reversed(), read-only backing."""
+    import pickle
+    import subprocess
+
+    # R2-F4: reversed() matches MappingProxyType key order.
+    fm = freeze_value({"a": (1, 2), "z": Decimal("2.00")})
+    assert list(reversed(fm)) == ["z", "a"]
+
+    # Private backing and attributes are strictly immutable.
+    with pytest.raises(TypeError):
+        fm._d["a"] = (9,)  # type: ignore[index]
+    with pytest.raises(AttributeError):
+        fm._d = {}  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        fm._token = 0  # type: ignore[misc]
+
+    # R2-F1: Two fresh worker interpreters pickling frozen mappings must receive distinct parent tokens.
+    src_root = str(Path(__file__).resolve().parents[2] / "packages/quant_core/src")
+    parts = []
+    for k in (1, 2):
+        raw_bytes = subprocess.check_output(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                (
+                    f"import pickle, sys; sys.path.insert(0, {src_root!r}); "
+                    "from quant_core.strategy_contracts import freeze_value; "
+                    f"sys.stdout.buffer.write(pickle.dumps(freeze_value({{'v': {k}}})))"
+                ),
+            ]
+        )
+        parts.append(pickle.loads(raw_bytes))
+
+    x, y = parts
+    assert x._token != y._token
+    anchor = freeze_value({"anchor": 1})
+    s1 = StrategyStateV2(
+        strategy_id="SP2_DEFENSIVE_RB5_R1B_3M",
+        strategy_version="1.0.0",
+        spec_sha256=ART_SHA,
+        symbol=PORTFOLIO_STATE_SYMBOL,
+        state_version=1,
+        updated_ms=BASE_MS,
+        payload={"a": anchor, "b": x},
+    )
+    s2 = StrategyStateV2(
+        strategy_id="SP2_DEFENSIVE_RB5_R1B_3M",
+        strategy_version="1.0.0",
+        spec_sha256=ART_SHA,
+        symbol=PORTFOLIO_STATE_SYMBOL,
+        state_version=1,
+        updated_ms=BASE_MS,
+        payload={"a": anchor, "b": y},
+    )
+    assert s1.state_sha256 != s2.state_sha256
+    assert s1.state_sha256 == _reference_sha256(s1.to_canonical_dict())
+    assert s2.state_sha256 == _reference_sha256(s2.to_canonical_dict())
+    assert StrategyStateV2.from_json(s1.to_json()).state_sha256 == s1.state_sha256
+    assert StrategyStateV2.from_json(s2.to_json()).state_sha256 == s2.state_sha256
+
+
 class _DummyPortfolioPlugin:
     def __init__(self, manifest: CandidateManifestV2) -> None:
         self._manifest = manifest
