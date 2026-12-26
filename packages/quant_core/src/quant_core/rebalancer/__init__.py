@@ -15,6 +15,7 @@ from .checkpoint import (
 )
 from .engine import PortfolioRebalancer
 from .models import (
+    _MAX_DAILY_STATS_DAYS,
     _MAX_RECENT_SUPPRESSED,
     _RISK_EPSILON,
     DEFAULT_REBALANCE_IMPACT_BPS,
@@ -40,6 +41,7 @@ __all__ = [
     "DEFAULT_REBALANCE_IMPACT_BPS",
     "REBALANCER_CHECKPOINT_KIND",
     "REBALANCER_CHECKPOINT_SCHEMA",
+    "_MAX_DAILY_STATS_DAYS",
     "_MAX_RECENT_SUPPRESSED",
     "_RISK_EPSILON",
     "FlattenResult",
