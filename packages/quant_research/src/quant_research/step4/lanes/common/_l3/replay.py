@@ -5,16 +5,14 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Literal
 
-import numpy as np
 import pandas as pd
 
-from .....studio.engine.intervals import boundaries, scan
+from .....studio.engine.intervals import boundaries, scan_into_log
 from .....studio.engine.ledger import scalar_risk
 from .....studio.engine.tape import PreparedMarketTape, prepare_market_tape
 from ....dev_loader import DEV_CUTOFF_MS
 from ....universe import (
     VenueStatusRegistry,
-    hard_ceiling_for_symbol,
     is_after_hard_ceiling,
 )
 from ..eval_harness import DEFAULT_COST_BP_PER_SIDE, FIVE_MIN_MS, HOUR_MS, FundingLedgerV2
@@ -37,20 +35,23 @@ from .models import (
 
 
 def _active_slots(ctx: _V2ReplayContext) -> Iterator[tuple[int, int]]:
-    ceilings = {s: hard_ceiling_for_symbol(s) for s in ctx.symbols}
+    ceilings = ctx._ceilings
     # A custom venue can change status or settle between arbitrary slots.
-    if (
-        type(ctx.v_reg) is not VenueStatusRegistry
-        or ctx.v_reg._events_by_symbol
-        or ctx.v_reg._settlements_by_symbol
-        or ctx.v_reg._default_status != "ACTIVE"
-        or type(ctx.r_sched) is not MarketRuleSchedule
-    ):
+    if not ctx._is_simple_active_venue or type(ctx.r_sched) is not MarketRuleSchedule:
         yield from enumerate(ctx.slot_grid)
         return
+    slot_grid = ctx.slot_grid
+    positions = ctx.positions
+    mark_idx = ctx.mark_idx_by_sym
+    m_scheds = ctx.valid_m_scheds
+    f_checks = ctx.funding_checks
+    close_res_bp = ctx.close_reserve_bp
+    init_cap = ctx.config.initial_capital_usdt
+    risk_rows = ctx.risk_5m_rows
+    hourly_rows = ctx.hourly_mtm_rows
     i = 0
     for j in boundaries(
-        ctx.slot_grid,
+        slot_grid,
         ctx.tape_by_slot,
         ctx.valid_funding_by_sym,
         ctx.config,
@@ -59,62 +60,65 @@ def _active_slots(ctx: _V2ReplayContext) -> Iterator[tuple[int, int]]:
         ceilings.values(),
     ):
         if not i:
-            yield i, ctx.slot_grid[i]
+            yield i, slot_grid[i]
             i += 1
         if i > j:
             continue
         # A pending order may expire or execute. Never advance past it.
         # A rejection can add a decision before the next static boundary.
         while (ctx.pending_intents or ctx.retry_symbols) and i < j:
-            yield i, ctx.slot_grid[i]
+            yield i, slot_grid[i]
             i += 1
-        block = None
-        if j - i >= 2:
-            block = scan(
-                ctx.slot_grid[i],
-                j - i,
-                ctx.positions,
-                ctx.mark_idx_by_sym,
-                ctx.valid_m_scheds,
-                ctx.funding_checks,
+        n_block = j - i
+        res_scan = None
+        if n_block >= 2:
+            res_scan = scan_into_log(
+                slot_grid[i],
+                n_block,
+                positions,
+                mark_idx,
+                m_scheds,
+                f_checks,
                 ctx.cash_usdt,
-                ctx.close_reserve_bp,
+                close_res_bp,
                 ctx.peak_equity,
-                ctx.config.initial_capital_usdt,
+                init_cap,
                 ceilings,
+                risk_rows,
             )
-        if block is not None:
-            cols, last = block
-            ctx.risk_5m_rows.extend(cols)
+        if res_scan is not None:
+            last, eq_max, low_min, hr_min, im_max, lev_max, dd_max, hourly_pts = res_scan
+            last_f_ms = slot_grid[j] - 1
             for sym, price in last.items():
-                ctx.positions[sym].last_accounting_mark = price
-                ctx.positions[sym].last_funding_ms = ctx.slot_grid[j] - 1
-            _, ends, _, equity, low, im, _, _, hr, lev, dd, *_ = cols
-            ctx.peak_equity = max(ctx.peak_equity, float(equity.max()))
-            ctx.min_adverse_equity = min(ctx.min_adverse_equity, float(low.min()))
-            ctx.min_maint_headroom = min(ctx.min_maint_headroom, float(hr.min()))
-            ctx.peak_init_margin = max(ctx.peak_init_margin, float(im.max()))
-            ctx.peak_leverage = max(ctx.peak_leverage, float(lev.max()))
-            ctx.max_adverse_dd_usdt = max(ctx.max_adverse_dd_usdt, float(dd.max()))
-            for k in np.flatnonzero(ends % HOUR_MS == 0):
-                close = float(equity[k])
-                pnl = close - ctx.prev_hour_equity
-                ctx.hourly_mtm_rows.append(
-                    {
-                        "close_ms": int(ends[k]),
-                        "cash_usdt": float(ctx.cash_usdt),
-                        "equity_usdt": close,
-                        "bar_pnl_usdt": pnl,
-                        "bar_pct": pnl / ctx.config.initial_capital_usdt,
-                        "min_equity_5m_usdt": float(low[k]),
-                        "maint_headroom_usdt": float(hr[k]),
-                        "leverage": float(lev[k]),
-                    }
-                )
-                ctx.prev_hour_equity = close
+                pos = positions[sym]
+                pos.last_accounting_mark = price
+                pos.last_funding_ms = last_f_ms
+            ctx.peak_equity = max(ctx.peak_equity, eq_max)
+            ctx.min_adverse_equity = min(ctx.min_adverse_equity, low_min)
+            ctx.min_maint_headroom = min(ctx.min_maint_headroom, hr_min)
+            ctx.peak_init_margin = max(ctx.peak_init_margin, im_max)
+            ctx.peak_leverage = max(ctx.peak_leverage, lev_max)
+            ctx.max_adverse_dd_usdt = max(ctx.max_adverse_dd_usdt, dd_max)
+            if hourly_pts:
+                cash_f = float(ctx.cash_usdt)
+                for close_ms, close, low_k, hr_k, lev_k in hourly_pts:
+                    pnl = close - ctx.prev_hour_equity
+                    hourly_rows.append(
+                        {
+                            "close_ms": close_ms,
+                            "cash_usdt": cash_f,
+                            "equity_usdt": close,
+                            "bar_pnl_usdt": pnl,
+                            "bar_pct": pnl / init_cap,
+                            "min_equity_5m_usdt": low_k,
+                            "maint_headroom_usdt": hr_k,
+                            "leverage": lev_k,
+                        }
+                    )
+                    ctx.prev_hour_equity = close
             i = j
         while i <= j:
-            yield i, ctx.slot_grid[i]
+            yield i, slot_grid[i]
             i += 1
 
 
@@ -174,94 +178,122 @@ def simulate_v2_replay(
             invoke_decisions(ctx, t_init)
 
     # Main 5-minute chronological simulation loop.
+    pos_items = tuple((sym, positions[sym]) for sym in symbols)
+    has_settlements = ctx._has_venue_settlements
+    simple_venue = ctx._is_simple_active_venue
+    ceilings = ctx._ceilings
+    has_any_ceiling = any(c is not None for c in ceilings.values())
+    settle_step = ctx.settle_funding_step
+    append_risk = ctx.risk_5m_rows.append_values
+    init_cap = config.initial_capital_usdt
+    dec_clock = int(config.decision_clock_ms)
+    explicit_dec = ctx.explicit_dec_set
+    retry_clock = ctx.retry_clock
+    last_slot_idx = len(ctx.slot_grid) - 1
+    end_cap = ctx.end_cap
+    mark_idx_by_sym = ctx.mark_idx_by_sym
+    valid_m_scheds = ctx.valid_m_scheds
+    close_reserve_bp = ctx.close_reserve_bp
+    record_violation = ctx.record_violation
+    violations = ctx.violations
+
     for slot_idx, t_slot in _active_slots(ctx):
         t_end = t_slot + FIVE_MIN_MS
 
         # ---- Phase 1: Raw funding settlements in (last_funding_ms, t_slot] BEFORE equal-time fills ----
         cash_before_phase1 = ctx.cash_usdt
         phase1_debits = 0.0
-        for sym in symbols:
-            pos = positions[sym]
+        for sym, pos in pos_items:
             if abs(pos.qty) > 1e-12:
-                _, deb = ctx.settle_funding_window(sym, pos.last_funding_ms, t_slot)
-                phase1_debits += deb
-                cutoff_p1 = ctx.position_funding_cutoff_ms(sym, pos)
-                pos.last_funding_ms = min(t_slot, cutoff_p1) if cutoff_p1 is not None else t_slot
+                phase1_debits += settle_step(sym, pos, pos.last_funding_ms, t_slot)
         pre_fill_debits_only_cash = cash_before_phase1 + phase1_debits
 
         # ---- Phase 2: Documented non-fill venue settlements at <= t_slot (single-use, non-backdated) ----
-        for sym in symbols:
-            pos = positions[sym]
-            if abs(pos.qty) <= 1e-12:
-                continue
-            spec = ctx.v_reg.next_settlement_for(
-                sym, int(pos.spell_start_ms or 0), instrument_id=pos.instrument_id
-            )
-            if (
-                spec is not None
-                and int(spec.settlement_ms) <= t_slot
-                and _settlement_key(sym, spec) not in ctx.consumed_settlements
-            ):
-                ctx.apply_venue_settlement(sym, pos, spec)
+        if has_settlements:
+            for sym, pos in pos_items:
+                if abs(pos.qty) <= 1e-12:
+                    continue
+                spec = ctx.v_reg.next_settlement_for(
+                    sym, int(pos.spell_start_ms or 0), instrument_id=pos.instrument_id
+                )
+                if (
+                    spec is not None
+                    and int(spec.settlement_ms) <= t_slot
+                    and _settlement_key(sym, spec) not in ctx.consumed_settlements
+                ):
+                    ctx.apply_venue_settlement(sym, pos, spec)
 
         # ---- Phase 3: Capture pre-fill state & quarantine trapped unpriceable exposure ----
-        pre_fill_qtys = {sym: positions[sym].qty for sym in symbols}
-        pre_fill_avgs = {sym: positions[sym].avg_entry_price for sym in symbols}
-        pre_fill_mults = {sym: positions[sym].multiplier for sym in symbols}
+        may_execute = bool(ctx.pending_intents or ctx.tape_by_slot)
+        if may_execute:
+            pre_fill_qtys = {sym: pos.qty for sym, pos in pos_items}
+            pre_fill_avgs = {sym: pos.avg_entry_price for sym, pos in pos_items}
+            pre_fill_mults = {sym: pos.multiplier for sym, pos in pos_items}
+        else:
+            pre_fill_qtys = pre_fill_avgs = pre_fill_mults = None
 
-        for sym in symbols:
-            pos = positions[sym]
-            if abs(pos.qty) <= 1e-12:
-                continue
-            v_snap_exec = ctx.v_reg.status_at(
-                sym, t_slot, asof_ms=t_slot, expected_instrument_id=pos.instrument_id, check_ceiling=True
-            )
-            if is_after_hard_ceiling(sym, t_slot) or v_snap_exec.status in (
-                "EXPIRED",
-                "DELISTED",
-                "SETTLED",
-            ):
-                upcoming_spec = ctx.v_reg.next_settlement_for(
-                    sym, t_slot, instrument_id=pos.instrument_id
+        if not simple_venue or has_any_ceiling:
+            for sym, pos in pos_items:
+                if abs(pos.qty) <= 1e-12:
+                    continue
+                if simple_venue:
+                    ceil = ceilings[sym]
+                    if ceil is None or t_slot <= ceil:
+                        continue
+                    v_reason = "hard_last_active_ceiling_veto"
+                else:
+                    v_snap_exec = ctx.v_reg.status_at(
+                        sym,
+                        t_slot,
+                        asof_ms=t_slot,
+                        expected_instrument_id=pos.instrument_id,
+                        check_ceiling=True,
+                    )
+                    if not (
+                        is_after_hard_ceiling(sym, t_slot)
+                        or v_snap_exec.status in ("EXPIRED", "DELISTED", "SETTLED")
+                    ):
+                        continue
+                    v_reason = v_snap_exec.reason
+                upcoming_spec = (
+                    ctx.v_reg.next_settlement_for(sym, t_slot, instrument_id=pos.instrument_id)
+                    if has_settlements
+                    else None
                 )
                 if upcoming_spec is None:
                     ctx.unpriceable_invalid = True
                     pos.quarantined_unpriceable = True
                     if pos.quarantine_ms is None:
-                        ceil = hard_ceiling_for_symbol(sym)
+                        ceil = ceilings[sym]
                         pos.quarantine_ms = int(ceil) if ceil is not None else int(t_slot)
-                    ctx.record_violation(
+                    record_violation(
                         t_slot,
                         sym,
                         "UNPRICEABLE_HELD_INVENTORY",
-                        f"Open inventory {pos.qty} past hard ceiling or delisting ({v_snap_exec.reason}) "
+                        f"Open inventory {pos.qty} past hard ceiling or delisting ({v_reason}) "
                         "without lawful unwind or documented venue settlement",
                     )
 
         # ---- Phase 4: Execute pending intents (or frozen tape actions) scheduled for t_slot ----
-        slot_fills_applied = execute_slot_intents(ctx, t_slot)
+        slot_fills_applied = execute_slot_intents(ctx, t_slot) if may_execute else []
 
         # ---- Phase 5: Intrabar raw funding settlements & intrabar venue settlements in (t_slot, t_end) ----
         cash_after_fills = ctx.cash_usdt
         intrabar_debits = 0.0
-        for sym in symbols:
-            pos = positions[sym]
+        t_end_m1 = t_end - 1
+        for sym, pos in pos_items:
             if abs(pos.qty) > 1e-12:
-                _, deb = ctx.settle_funding_window(sym, t_slot, t_end - 1)
-                intrabar_debits += deb
-                cutoff_p5 = ctx.position_funding_cutoff_ms(sym, pos)
-                pos.last_funding_ms = (
-                    min(t_end - 1, cutoff_p5) if cutoff_p5 is not None else (t_end - 1)
-                )
-                spec_mid = ctx.v_reg.next_settlement_for(
-                    sym, int(pos.spell_start_ms or 0), instrument_id=pos.instrument_id
-                )
-                if (
-                    spec_mid is not None
-                    and t_slot < int(spec_mid.settlement_ms) < t_end
-                    and _settlement_key(sym, spec_mid) not in ctx.consumed_settlements
-                ):
-                    ctx.apply_venue_settlement(sym, pos, spec_mid)
+                intrabar_debits += settle_step(sym, pos, t_slot, t_end_m1)
+                if has_settlements:
+                    spec_mid = ctx.v_reg.next_settlement_for(
+                        sym, int(pos.spell_start_ms or 0), instrument_id=pos.instrument_id
+                    )
+                    if (
+                        spec_mid is not None
+                        and t_slot < int(spec_mid.settlement_ms) < t_end
+                        and _settlement_key(sym, spec_mid) not in ctx.consumed_settlements
+                    ):
+                        ctx.apply_venue_settlement(sym, pos, spec_mid)
         post_fill_debits_only_cash = cash_after_fills + intrabar_debits
 
         # Phase 6. The scalar ledger evaluates every state reachable within this slot.
@@ -289,11 +321,11 @@ def simulate_v2_replay(
             pre_fill_debits_only_cash,
             post_fill_debits_only_cash,
             slot_fills_applied,
-            ctx.mark_idx_by_sym,
-            ctx.valid_m_scheds,
-            ctx.close_reserve_bp,
-            ctx.record_violation,
-            ctx.violations,
+            mark_idx_by_sym,
+            valid_m_scheds,
+            close_reserve_bp,
+            record_violation,
+            violations,
         )
         ctx.safety_unverified |= unverified
         ctx.liquidation_or_safety_breached |= breached
@@ -305,30 +337,29 @@ def simulate_v2_replay(
         ctx.min_maint_headroom = min(ctx.min_maint_headroom, slot_min_headroom)
         ctx.peak_init_margin = max(ctx.peak_init_margin, slot_max_im)
         ctx.peak_leverage = max(ctx.peak_leverage, slot_max_lev)
-        adverse_dd_now = max(0.0, ctx.peak_equity - slot_min_eq)
+        adverse_dd_now = ctx.peak_equity - slot_min_eq
+        adverse_dd_now = max(adverse_dd_now, 0.0)
         ctx.max_adverse_dd_usdt = max(ctx.max_adverse_dd_usdt, adverse_dd_now)
 
-        ctx.risk_5m_rows.append(
-            {
-                "open_ms": t_slot,
-                "close_ms": t_end,
-                "cash_usdt": float(ctx.cash_usdt),
-                "close_equity_usdt": float(slot_close_eq),
-                "min_equity_usdt": float(slot_min_eq),
-                "init_margin_usdt": float(slot_max_im),
-                "maint_margin_usdt": float(slot_worst_mm),
-                "close_reserve_usdt": float(slot_worst_res),
-                "maint_headroom_usdt": float(slot_min_headroom),
-                "leverage": float(slot_max_lev),
-                "adverse_dd_usdt": float(adverse_dd_now),
-                "adverse_dd_pct": float(adverse_dd_now / config.initial_capital_usdt),
-                "worst_risk_state": worst_state_name,
-                "missing_extrema": bool(missing_extrema),
-            }
+        append_risk(
+            t_slot,
+            t_end,
+            float(ctx.cash_usdt),
+            float(slot_close_eq),
+            float(slot_min_eq),
+            float(slot_max_im),
+            float(slot_worst_mm),
+            float(slot_worst_res),
+            float(slot_min_headroom),
+            float(slot_max_lev),
+            float(adverse_dd_now),
+            float(adverse_dd_now / init_cap),
+            worst_state_name,
+            bool(missing_extrema),
         )
 
         # Emit hourly MTM at exact UTC hour boundaries or on the final slot.
-        if (t_end % HOUR_MS == 0) or (slot_idx == len(ctx.slot_grid) - 1):
+        if (t_end % HOUR_MS == 0) or (slot_idx == last_slot_idx):
             bar_pnl = float(slot_close_eq - ctx.prev_hour_equity)
             ctx.prev_hour_equity = slot_close_eq
             ctx.hourly_mtm_rows.append(
@@ -337,7 +368,7 @@ def simulate_v2_replay(
                     "cash_usdt": float(ctx.cash_usdt),
                     "equity_usdt": float(slot_close_eq),
                     "bar_pnl_usdt": bar_pnl,
-                    "bar_pct": float(bar_pnl / config.initial_capital_usdt),
+                    "bar_pct": float(bar_pnl / init_cap),
                     "min_equity_5m_usdt": float(slot_min_eq),
                     "maint_headroom_usdt": float(slot_min_headroom),
                     "leverage": float(slot_max_lev),
@@ -345,19 +376,15 @@ def simulate_v2_replay(
             )
 
         # ---- Phase 7: Causal decision invocation at t_end (after 5m bar matures) ----
-        if ctx.retry_clock and len(ctx.rejection_rows) > ctx.seen_rejections:
+        if retry_clock and len(ctx.rejection_rows) > ctx.seen_rejections:
             ctx.retry_symbols.update(r["symbol"] for r in ctx.rejection_rows[ctx.seen_rejections :])
             ctx.seen_rejections = len(ctx.rejection_rows)
         is_dec_pt = (
-            (bool(ctx.retry_symbols) and t_end % ctx.retry_clock == 0)
-            or (ctx.explicit_dec_set is not None and t_end in ctx.explicit_dec_set)
-            or (
-                ctx.explicit_dec_set is None
-                and config.decision_clock_ms > 0
-                and t_end % int(config.decision_clock_ms) == 0
-            )
+            (bool(ctx.retry_symbols) and t_end % retry_clock == 0)
+            or (explicit_dec is not None and t_end in explicit_dec)
+            or (explicit_dec is None and dec_clock > 0 and t_end % dec_clock == 0)
         )
-        if is_dec_pt and t_end < ctx.end_cap and t_end < DEV_CUTOFF_MS:
+        if is_dec_pt and t_end < end_cap and t_end < DEV_CUTOFF_MS:
             invoke_decisions(ctx, t_end)
 
     return ctx.finalize_and_reconcile()

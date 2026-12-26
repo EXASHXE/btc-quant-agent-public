@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache
 from types import MappingProxyType
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -82,19 +83,39 @@ class _Indexed5mSeries:
 
     def __init__(self, frame, duplicates=None):
         self.columns = {}
+        mv_cols: list[tuple[str, Any, bool]] = []
         for name, column in frame.items():
             values = np.ascontiguousarray(column.to_numpy()).view()
             values.flags.writeable = False
             self.columns[name] = values
-        self.columns["_is_duplicate"] = np.asarray(duplicates, dtype=bool)
-        self.columns["_is_duplicate"].flags.writeable = False
+            if values.dtype.kind in ("i", "u", "f", "b"):
+                mv_cols.append((name, memoryview(values), True))
+            else:
+                mv_cols.append((name, values, False))
+        dup_arr = np.asarray(duplicates, dtype=bool)
+        dup_arr.flags.writeable = False
+        self.columns["_is_duplicate"] = dup_arr
+        mv_cols.append(("_is_duplicate", memoryview(dup_arr), True))
         self.columns = MappingProxyType(self.columns)
+        self._mv_cols = tuple(mv_cols)
         self.offset = 0
         self.rows = None
+        self._rows_mv = None
+        self._rows_len = 0
         self.sparse = {}
+        self._open = self._high = self._low = self._close = None
+        self._open_mv = self._high_mv = self._low_mv = self._close_mv = None
+        self._mark_extrema_valid = None
+        self._mark_extrema_valid_mv = None
+        self._scan_run = None
+        self._scan_run_mv = None
+        self._fast_price = False
+        self._first_time: int | None = None
+        self._n_times = 0
         if frame.empty:
             self.times = np.empty(0, dtype=np.int64)
             return
+
         opens = self.columns["open_ms"]
         self.offset = int(opens[0])
         span = (int(opens[-1]) - self.offset) // FIVE_MIN_MS + 1
@@ -103,12 +124,101 @@ class _Indexed5mSeries:
             first = np.flatnonzero(~frame.open_ms.duplicated())
             self.rows[(opens[first] - self.offset) // FIVE_MIN_MS] = first
             self.rows.flags.writeable = False
+            self._rows_mv = memoryview(self.rows)
+            self._rows_len = span
         else:
             for i, t in enumerate(opens):
                 self.sparse.setdefault(int(t), i)
-        if self.columns["_clock_valid"].all() and frame.available_ms.is_monotonic_increasing:
+
+        # Pre-extract contiguous float64 OHLC arrays and zero-copy memoryviews.
+        if all(k in self.columns for k in ("open", "high", "low", "close")):
+            op = self.columns["open"]
+            hi = self.columns["high"]
+            lo = self.columns["low"]
+            cl = self.columns["close"]
+            if op.dtype != np.float64:
+                op = np.ascontiguousarray(op, dtype=np.float64)
+                op.flags.writeable = False
+            if hi.dtype != np.float64:
+                hi = np.ascontiguousarray(hi, dtype=np.float64)
+                hi.flags.writeable = False
+            if lo.dtype != np.float64:
+                lo = np.ascontiguousarray(lo, dtype=np.float64)
+                lo.flags.writeable = False
+            if cl.dtype != np.float64:
+                cl = np.ascontiguousarray(cl, dtype=np.float64)
+                cl.flags.writeable = False
+            self._open, self._high, self._low, self._close = op, hi, lo, cl
+            self._open_mv = memoryview(op)
+            self._high_mv = memoryview(hi)
+            self._low_mv = memoryview(lo)
+            self._close_mv = memoryview(cl)
+
+            clock_ok = self.columns["_clock_valid"]
+            avail = self.columns.get("available_ms")
+            if avail is not None:
+                min_oc = np.minimum(op, cl)
+                max_oc = np.maximum(op, cl)
+                valid_ext = (
+                    (~dup_arr)
+                    & clock_ok
+                    & (avail < DEV_CUTOFF_MS)
+                    & np.isfinite(op)
+                    & (op > 0.0)
+                    & np.isfinite(hi)
+                    & (hi > 0.0)
+                    & np.isfinite(lo)
+                    & (lo > 0.0)
+                    & np.isfinite(cl)
+                    & (cl > 0.0)
+                    & (hi >= max_oc - 1e-12)
+                    & (lo <= min_oc + 1e-12)
+                    & (hi >= lo - 1e-12)
+                )
+                valid_ext.flags.writeable = False
+                self._mark_extrema_valid = valid_ext
+                self._mark_extrema_valid_mv = memoryview(valid_ext)
+
+                # Precompute contiguous valid scan run lengths on dense 5m grid.
+                if self.rows is not None:
+                    row_ok = (
+                        (~dup_arr)
+                        & clock_ok
+                        & np.isfinite(hi)
+                        & (lo > 0.0)
+                        & (lo <= min_oc)
+                        & (hi >= max_oc)
+                    )
+                    r = self.rows
+                    slot_ok = (r >= 0) & row_ok[np.maximum(r, 0)]
+                    if bool(slot_ok.all()) and (span <= 1 or bool((r[1:] == r[:-1] + 1).all())):
+                        scan_run = np.arange(span, 0, -1, dtype=np.int32)
+                    else:
+                        is_stop = np.empty(span + 1, dtype=bool)
+                        is_stop[0] = False
+                        is_stop[span] = True
+                        if span > 1:
+                            is_stop[1:span] = (~slot_ok[1:]) | (r[1:] != r[:-1] + 1)
+                        stop_idx = np.flatnonzero(is_stop)
+                        grid_pos = np.arange(span, dtype=np.int32)
+                        next_stop = stop_idx[np.searchsorted(stop_idx, grid_pos, side="right")]
+                        scan_run = np.where(slot_ok, next_stop - grid_pos, 0).astype(np.int32)
+                    scan_run.flags.writeable = False
+                    self._scan_run = scan_run
+                    self._scan_run_mv = memoryview(scan_run)
+
+        all_clock_ok = bool(self.columns["_clock_valid"].all())
+        if all_clock_ok and frame.available_ms.is_monotonic_increasing:
             self.times = self.columns["available_ms"]
             self.latest = range(len(self.times))
+            self._n_times = len(self.times)
+            self._first_time = int(self.times[0]) if self._n_times else None
+            self._fast_price = (
+                self.rows is not None
+                and self._close_mv is not None
+                and not bool(dup_arr.any())
+                and bool((self.times == opens + FIVE_MIN_MS).all())
+            )
             return
         valid = np.flatnonzero(self.columns["_clock_valid"])
         release = self.columns["available_ms"][valid]
@@ -117,25 +227,71 @@ class _Indexed5mSeries:
         # R2 selects the last visible row in open order, even with delayed publications.
         self.latest = np.maximum.accumulate(valid[order])
         self.times.flags.writeable = self.latest.flags.writeable = False
+        self._n_times = len(self.times)
+        self._first_time = int(self.times[0]) if self._n_times else None
 
     def get(self, t):
-        if self.rows is None:
+        rows_mv = self._rows_mv
+        if rows_mv is None:
             i = self.sparse.get(t, -1)
         else:
-            k, remainder = divmod(t - self.offset, FIVE_MIN_MS)
-            i = self.rows[k] if not remainder and 0 <= k < len(self.rows) else -1
+            diff = t - self.offset
+            if diff < 0 or diff % FIVE_MIN_MS:
+                return None
+            k = diff // FIVE_MIN_MS
+            if k >= self._rows_len:
+                return None
+            i = rows_mv[k]
         if i < 0:
             return None
-        return {
-            key: a[i].item() if isinstance(a[i], np.generic) else a[i]
-            for key, a in self.columns.items()
-        }
+        out = {}
+        for key, col, is_mv in self._mv_cols:
+            if is_mv:
+                out[key] = col[i]
+            else:
+                v = col[i]
+                out[key] = v.item() if isinstance(v, np.generic) else v
+        return out
+
+    def mark_ohlc_if_valid(self, t: int) -> tuple[float, float, float, float] | None:
+        """Return (open, high, low, close) if t has a valid non-duplicate mark bar, else None."""
+        rows_mv = self._rows_mv
+        if rows_mv is None:
+            i = self.sparse.get(t, -1)
+        else:
+            diff = t - self.offset
+            if diff < 0 or diff % FIVE_MIN_MS:
+                return None
+            k = diff // FIVE_MIN_MS
+            if k >= self._rows_len:
+                return None
+            i = rows_mv[k]
+        if i < 0 or self._mark_extrema_valid_mv is None or not self._mark_extrema_valid_mv[i]:
+            return None
+        return (self._open_mv[i], self._high_mv[i], self._low_mv[i], self._close_mv[i])
 
     def ready(self, t):
-        return bool(self.times.size and self.times[0] <= t)
+        ft = self._first_time
+        return ft is not None and ft <= t
 
     def price(self, t):
-        k = self.times.searchsorted(t, side="right")
+        if self._fast_price:
+            diff = t - FIVE_MIN_MS - self.offset
+            if diff < 0:
+                return None
+            k = diff // FIVE_MIN_MS
+            if k >= self._rows_len:
+                row = self._n_times - 1
+            else:
+                row = self._rows_mv[k]
+                if row < 0:
+                    idx = int(self.times.searchsorted(t, side="right"))
+                    if not idx:
+                        return None
+                    row = idx - 1
+            px = self._close_mv[row]
+            return px if math.isfinite(px) and px > 0.0 else None
+        k = int(self.times.searchsorted(t, side="right"))
         if k:
             px = float(self.columns["close"][self.latest[k - 1]])
             if math.isfinite(px) and px > 0:
