@@ -347,6 +347,76 @@ def test_l0_catches_removed_shadow_registry_hold_guard(tmp_path: Path) -> None:
     assert any("LOADER_RUNTIME_HOLD_BYPASS:load_registry_shadow" in w for w in chk["witnesses"])
 
 
+def test_l0_catches_removed_loaded_entry_and_mapping_hold_guards(tmp_path: Path) -> None:
+    """N5 regression: removing loaded-entry or dict-mapping HOLD guards must fail L0."""
+    root = _build_synthetic_repo(tmp_path)
+    reg_rel = "packages/quant_core/src/quant_core/manifest/registry.py"
+    loader_rel = "packages/quant_core/src/quant_core/manifest_loader.py"
+    cases = (
+        ("loaded_entry", reg_rel, "assert_not_hold(entry.strategy_id)", "load_registry_primary_loaded"),
+        ("manifest_mapping", loader_rel, "_assert_not_hold(manifest.strategy_id)", "load_manifest_mapping"),
+        ("active_id", reg_rel, "assert_not_hold(raw_active)", "load_registry_active_id"),
+        ("map_key", reg_rel, "assert_not_hold(expected_key)", "load_registry_manifests_key"),
+        ("declared_id", reg_rel, "assert_not_hold(declared_sid)", "load_registry_declared_id"),
+    )
+    for label, rel, expr, probe_name in cases:
+        path = root / rel
+        original = path.read_text(encoding="utf-8")
+        assert expr in original, f"Missing {expr!r} in {rel}"
+        try:
+            path.write_text(original.replace(expr, "pass", 1), encoding="utf-8")
+            rc, report, _ = _run_l0(root, skip_ruff=True)
+            assert rc != 0, f"L0 missed mutation {label}"
+            chk = _check_by_name(report, "hold_strategy_ids")
+            assert chk["status"] == "FAIL"
+            assert chk["details"]["runtime_probed"] is True
+            assert any(probe_name in w for w in chk["witnesses"]), (label, chk["witnesses"])
+        finally:
+            path.write_text(original, encoding="utf-8")
+
+
+def test_l0_catches_static_hold_keys_in_json_and_toml_configs(tmp_path: Path) -> None:
+    """N5 regression: static configs placing held IDs as keys in registry maps must fail L0."""
+    root = _build_synthetic_repo(tmp_path)
+    hid = "SP2_ALPHA_SC4_R1B_3M"
+    cfg_dir = root / "configs"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    cfg = cfg_dir / "active_manifests.json"
+    for map_field in ("manifests", "strategies", "shadow_manifests"):
+        cfg.write_text(
+            json.dumps(
+                {
+                    "schema_version": "QUANT_ACTIVE_MANIFESTS_V1",
+                    map_field: {hid: "candidate.json"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        rc, report, _ = _run_l0(root, skip_ruff=True)
+        assert rc != 0, f"L0 missed static JSON key in {map_field}"
+        chk = _check_by_name(report, "hold_strategy_ids")
+        assert chk["status"] == "FAIL"
+        assert any(
+            "EXPORTABLE_HOLD_MANIFEST" in w and f".{map_field} key={hid}" in w
+            for w in chk["witnesses"]
+        ), chk["witnesses"]
+    cfg.unlink()
+
+    toml_cfg = cfg_dir / "active_manifests.toml"
+    toml_cfg.write_text(
+        f'schema_version = "QUANT_ACTIVE_MANIFESTS_V1"\n[strategies]\n{hid} = "candidate.json"\n',
+        encoding="utf-8",
+    )
+    rc, report, _ = _run_l0(root, skip_ruff=True)
+    assert rc != 0, "L0 missed static TOML key in strategies"
+    chk = _check_by_name(report, "hold_strategy_ids")
+    assert chk["status"] == "FAIL"
+    assert any(
+        "HOLD_ID_IN_TOML_MANIFEST" in w and "configs/active_manifests.toml" in w
+        for w in chk["witnesses"]
+    ), chk["witnesses"]
+
+
 def test_measure_r5_mem_missing_oom_and_vmrss_fallback_reported_explicitly(
     monkeypatch: Any,
 ) -> None:

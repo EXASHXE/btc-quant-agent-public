@@ -629,6 +629,15 @@ def _walk_json_for_active_hold(node: Any, rel: str, path_prefix: str = "$") -> l
             hits.append(
                 f"EXPORTABLE_HOLD_MANIFEST: {rel}@{path_prefix} active_strategy_id={active_sid}"
             )
+        for map_field in ("manifests", "strategies", "shadow_manifests"):
+            raw_map = node.get(map_field)
+            if isinstance(raw_map, dict):
+                for map_key in raw_map:
+                    if isinstance(map_key, str) and map_key in REQUIRED_HOLD_STRATEGY_IDS:
+                        hits.append(
+                            f"EXPORTABLE_HOLD_MANIFEST: {rel}@{path_prefix}.{map_field} "
+                            f"key={map_key}"
+                        )
         sid = node.get("strategy_id") or node.get("portfolio_id")
         if isinstance(sid, str) and sid in REQUIRED_HOLD_STRATEGY_IDS:
             status = str(node.get("status", "")).upper()
@@ -663,7 +672,8 @@ def _probe_loader_runtime_blocks_hold(repo_root: Path) -> tuple[bool, list[str]]
         "from pathlib import Path\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "from quant_core.manifest_loader import (\n"
-        "    LoadedPortfolioPlugin, ManifestLoader, ManifestLoadError, ManifestRegistry,\n"
+        "    ACTIVE_MANIFESTS_SCHEMA, LoadedPortfolioPlugin, ManifestLoader,\n"
+        "    ManifestLoadError, ManifestRegistry,\n"
         ")\n"
         "from quant_core.portfolio_v2 import (\n"
         "    CandidateManifestV2, CatastropheStopSpecV2, ExecutionProfileSpecV2,\n"
@@ -703,10 +713,23 @@ def _probe_loader_runtime_blocks_hold(repo_root: Path) -> tuple[bool, list[str]]
         "        verified_spec_sha256=m.spec_sha256, verified_artifact_sha256=m.artifact_sha256,\n"
         "        observation_mode='SHADOW_OBSERVATION',\n"
         "    )\n"
+        "    cfg = {'schema_version': ACTIVE_MANIFESTS_SCHEMA}\n"
+        "    raw_json = m.to_json()\n"
+        "    mapping = json.loads(raw_json)\n"
         "    checks = (\n"
         "        ('load_manifest', lambda m=m: loader.load_manifest(m)),\n"
+        "        ('load_manifest_mapping', lambda mapping=mapping: loader.load_manifest(mapping)),\n"
+        "        ('load_manifest_json', lambda raw_json=raw_json: loader.load_manifest(raw_json)),\n"
         "        ('load_registry_shadow', lambda item=item: loader.load_registry(ManifestRegistry(primary=None, shadow=(item,)))),\n"
         "        ('load_registry_primary', lambda item=item: loader.load_registry(ManifestRegistry(primary=item, shadow=()))),\n"
+        "        ('load_registry_primary_loaded', lambda item=item: loader.load_registry({**cfg, 'primary_manifest': item})),\n"
+        "        ('load_registry_shadow_loaded', lambda item=item: loader.load_registry({**cfg, 'shadow_manifests': [item]})),\n"
+        "        ('load_registry_strategies_loaded', lambda hid=hid, item=item: loader.load_registry({**cfg, 'strategies': {hid: item}})),\n"
+        "        ('load_registry_active_id', lambda hid=hid: loader.load_registry({**cfg, 'active_strategy_id': hid})),\n"
+        "        ('load_registry_manifests_key', lambda hid=hid: loader.load_registry({**cfg, 'manifests': {hid: 'missing.json'}})),\n"
+        "        ('load_registry_strategies_key', lambda hid=hid: loader.load_registry({**cfg, 'strategies': {hid: 'missing.json'}})),\n"
+        "        ('load_registry_shadows_key', lambda hid=hid: loader.load_registry({**cfg, 'shadow_manifests': {hid: 'missing.json'}})),\n"
+        "        ('load_registry_declared_id', lambda hid=hid: loader.load_registry({**cfg, 'primary_manifest': {'strategy_id': hid, 'manifest_path': 'missing.json'}})),\n"
         "    )\n"
         "    for label, fn in checks:\n"
         "        try:\n"

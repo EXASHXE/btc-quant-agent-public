@@ -1,154 +1,132 @@
-# Linux VPS Forward Evidence Infrastructure Migration Runbook
+# Linux VPS Deployment & Infra 2.0 Migration Runbook
 
-## 1. Executive Summary & Context
+## 1. Executive Summary & Safety Defaults
 
-Prior to v0.3.20, forward evidence collectors ran inside a Windows Subsystem for Linux (WSL2) instance on a local Windows laptop. Forensic investigation revealed two critical reliability failure modes in this setup:
-1. **Windows Modern Standby (Sleep / Suspend)**: Laptop suspension froze the WSL environment for multiple consecutive hours, preventing scheduled systemd timers from firing and breaching the maximum consecutive slot gap limit ($M_{gap} \le 4$).
-2. **Local VPN/Proxy Routing**: Global proxy routing routed egress traffic through a US exit node, causing Binance REST and WebSocket endpoints to reject requests with `HTTP 451: Unavailable For Legal Reasons`.
+To ensure 24/7 uninterrupted monitoring without laptop standby gaps or regional proxy issues (`HTTP 451`), deploy the Infra 2.0 single-writer architecture on a dedicated Linux VPS in a non-restricted region.
 
-To ensure 24/7/365 uninterrupted data integrity and institutional-grade SLA for PIT forward evidence, production collection should be hosted on a dedicated Linux Virtual Private Server (VPS).
-
----
-
-## 2. Infrastructure Architecture & Host Selection
-
-### Recommended VPS Specifications:
-- **CPU**: 2 vCPUs minimum (AMD EPYC or Intel Xeon).
-- **RAM**: 4 GB RAM minimum (8 GB recommended for parallel research workloads).
-- **Storage**: 50 GB NVMe SSD minimum (Microstructure depth and trade events generate ~1.5 GB/day).
-- **Operating System**: Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, or Debian 12.
-- **Network / Region**: **CRITICAL**: Egress IP must NOT be in the United States. Deploy in non-restricted regions (e.g., Frankfurt/Germany, London/UK, Tokyo/Japan, Singapore, or Helsinki/Finland). Recommended providers include Hetzner, OVHcloud, DigitalOcean, or Linode.
+All templates in `infrastructure/infra20/` preserve fail-closed safety defaults:
+- `TRADE_MODE=DISABLED` in env templates; `SIMULATION` only in systemd templates (zero live venue orders).
+- `quant-api-observer.service` binds strictly to `127.0.0.1:8765` with `--pilot-observer --require-auth --api-token-env QUANT_API_TOKEN`.
+- `quant-pilot-burnin.service` holds the exclusive SQLite writer lease (`pilot1_burnin.lock.sqlite`) and omits `--allow-holdout-warmup` by default.
+- Remote ingress terminates exclusively inside a private tailnet via Tailscale Serve (never public Funnel); see [tailscale-serve.md](infra20/tailscale-serve.md).
 
 ---
 
-## 3. Server Provisioning & Bootstrap
+## 2. Host Requirements
 
-Run the provider-neutral bootstrap script as `root`:
+- **CPU**: 2 vCPUs minimum
+- **RAM**: 4 GB minimum (8 GB recommended for parallel offline research)
+- **Storage**: 50 GB NVMe SSD minimum
+- **OS**: Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, or Debian 12
+- **Region**: Non-US egress IP (e.g., Frankfurt, London, Tokyo, Singapore, Helsinki)
+
+---
+
+## 3. Repository & Virtual Environment Setup
+
+Perform deployment steps manually as the dedicated `quant` system user (do not mutate host `systemctl` or production state automatically without Owner approval):
 
 ```bash
-# Clone the repository to the deployment location
-sudo git clone https://github.com/EXASHXE/btc-quant-agent.git /opt/btc-quant-agent
-cd /opt/btc-quant-agent
+# Install pure-stdlib Core Base and Infra 2.0 API into /opt/quant/venv
+python3 -m venv /opt/quant/venv
+source /opt/quant/venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e packages/quant_transport -e packages/quant_core -e packages/quant_runtime -e apps/quant_api
 
-# Execute the bootstrap script (creates 'quant' system user, enables linger, installs dependencies)
-sudo bash deploy/linux-vps/bootstrap.sh quant
-```
-
-### Enable User Linger Manually (if not using bootstrap):
-User linger is strictly required so systemd user timers and background capture services persist when interactive SSH sessions disconnect:
-```bash
-sudo loginctl enable-linger quant
-```
-Verify linger status:
-```bash
-loginctl show-user quant --property=Linger
-# Expected output: Linger=yes
+# Verify installed CLI entry points and Core health
+python -m pip check
+quant doctor
+quant-api --help
+quant-pilot1-burnin --help
+quant-execution-worker --help
 ```
 
 ---
 
-## 4. Virtual Environment & Python Dependencies
+## 4. Offline Pre-Deployment Rehearsals
 
-Switch to the `quant` user:
+Run all offline verification checks before touching host services (zero production mutations, zero network access):
+
 ```bash
-sudo -u quant -i
-cd /opt/btc-quant-agent
+# L0 structural & HOLD gate
+python3 scripts/qa/run_l0_gate.py --json
 
-# Create and activate Python virtual environment
-python3 -m venv .venv
-source .venv/bin/activate
+# Offline VPS preflight & 3-store SQLite backup/restore rehearsal
+python3 infrastructure/infra20/rehearse_vps_restore.py \
+  --service-file infrastructure/infra20/quant-api-observer.service \
+  --tailscale-doc infrastructure/infra20/tailscale-serve.md \
+  --infra-dir infrastructure/infra20
 
-# Upgrade pip and install package in editable mode
-pip install --upgrade pip
-pip install -e .
+# Offline clean-cache S2 exogenous upgrade rehearsal
+python3 infrastructure/infra20/rehearse_s2_clean_cache_upgrade.py
+```
+
+When auditing an existing read-only state root or S2 cache, pass `--state-root <path>` to `rehearse_vps_restore.py` or `--audit-cache <path>` to `rehearse_s2_clean_cache_upgrade.py`.
+
+---
+
+## 5. Environment Files & Systemd Unit Templates
+
+Copy the example environment templates outside the repository with mode `0600` (never commit real secrets to Git):
+
+- `infrastructure/infra20/env.example/api.env.example` -> `/etc/quant/api.env` (set `QUANT_API_TOKEN`)
+- `infrastructure/infra20/env.example/pilot.env.example` -> `/etc/quant/pilot.env` (optional `QUANT_NTFY_*` settings)
+
+Install the host-agnostic systemd templates after adjusting user/paths as needed:
+
+- `infrastructure/infra20/quant-pilot-burnin.service` -> `/etc/systemd/system/quant-pilot-burnin.service` (runs `python -m quant_api.pilot1_feed`)
+- `infrastructure/infra20/quant-api-observer.service` -> `/etc/systemd/system/quant-api-observer.service` (runs `python -m quant_api.app`)
+
+```bash
+sudo chmod 0600 /etc/quant/api.env /etc/quant/pilot.env
+sudo systemctl daemon-reload
+sudo systemctl enable --now quant-pilot-burnin.service quant-api-observer.service
+```
+
+Configure private HTTPS ingress using [infrastructure/infra20/tailscale-serve.md](infra20/tailscale-serve.md):
+
+```bash
+tailscale serve --bg https / http://127.0.0.1:8765
+tailscale serve status
 ```
 
 ---
 
-## 5. Network & Proxy Configuration (Avoiding HTTP 451)
+## 6. Post-Deploy Verification & Continuous Health Monitoring
 
-If the VPS is in a supported country (e.g., Germany, Japan), direct outbound internet access can be used without a proxy.
-If a proxy or custom egress gateway is required, configure it in `~/.config/btc-quant-agent/network.env`:
+Verify `/v1/health`, negative auth controls (`401`), positive Bearer auth (`200`), and Tailscale Funnel=OFF with `infrastructure/infra20/preflight_vps_deploy.py`:
 
 ```bash
-mkdir -p ~/.config/btc-quant-agent
-cat << 'EOF' > ~/.config/btc-quant-agent/network.env
-PYTHONUNBUFFERED=1
-BTC_QUANT_TRIGGER_SOURCE=SCHEDULED
-# Only set proxy if routing through an external proxy:
-# HTTP_PROXY=http://proxy-server:port
-# HTTPS_PROXY=http://proxy-server:port
-EOF
-chmod 600 ~/.config/btc-quant-agent/network.env
+QUANT_API_TOKEN="${QUANT_API_TOKEN}" python3 infrastructure/infra20/preflight_vps_deploy.py \
+  --base-url "https://<VPS_HOST>" \
+  --loopback-url "http://127.0.0.1:8765" \
+  --expect-upstream "http://127.0.0.1:8765"
 ```
 
-Verify Binance reachability using `quantctl`:
+Run the external dead-man heartbeat monitor from an independent tailnet host (e.g., every 5 minutes via cron or systemd timer):
+
 ```bash
-quantctl forward-evidence doctor
-```
-Ensure `"binance_reachability": "OK"` is reported.
-
----
-
-## 6. Forward Data Migration Procedure
-
-### Rule of Data Quality Invariance:
-- **NEVER** edit, delete, or retroactively backfill historical forward rows.
-- Existing database files (`derivatives.sqlite3`, `opportunity_shadow.sqlite3`, and `microstructure/`) are copied as immutable audit artifacts.
-
-### Transferring Existing Data to VPS:
-On the source host (WSL), stop any active local capture before syncing:
-```bash
-systemctl --user stop btc-quant-microstructure-forward.service
-systemctl --user stop btc-quant-forward-derivatives.timer
-systemctl --user stop btc-quant-opportunity-forward.timer
+QUANT_API_TOKEN="${QUANT_API_TOKEN}" python3 infrastructure/infra20/quant_external_heartbeat.py \
+  --base-url "https://<VPS_HOST>" \
+  --max-stale-sec 900 \
+  --max-lag-slots 12 \
+  --json
 ```
 
-Sync forward data directories to VPS:
-```bash
-rsync -avz --progress data/forward/ quant@<vps-ip>:/opt/btc-quant-agent/data/forward/
-```
+For physical Android `T1-T6` push qualification evidence auditing (strictly read-only against `terminal_app.sqlite`):
 
-Verify partition integrity on the VPS:
 ```bash
-quantctl forward-evidence doctor
+python3 infrastructure/infra20/qualify_android_t1_t6.py \
+  --db /var/lib/quant/state/terminal/terminal_app.sqlite \
+  --manifest <T1_T6_MANIFEST_JSON> \
+  --output-dir <OUTPUT_DIR>
 ```
 
 ---
 
-## 7. Service Installation & Activation
+## 7. Rollback & Emergency Procedure
 
-Install all timers and services using the unified installer:
-```bash
-bash deploy/systemd/install-all-forward-services.sh
-```
-
-Verify active timers and services:
-```bash
-systemctl --user list-timers
-systemctl --user status btc-quant-microstructure-forward.service --no-pager
-```
-
----
-
-## 8. Verification & Operational Health Check
-
-Run the forward evidence health check and doctor:
-```bash
-quantctl forward-evidence health
-quantctl forward-evidence doctor
-```
-
-Setup periodic automated health checks via cron:
-```bash
-(crontab -l 2>/dev/null; echo "*/15 * * * * /opt/btc-quant-agent/deploy/linux-vps/healthcheck.sh >> /var/log/btc-quant-health.log 2>&1") | crontab -
-```
-
----
-
-## 9. Rollback & Emergency Runbook
-
-If an operational anomaly occurs:
-1. **Run Doctor**: `quantctl forward-evidence doctor` to isolate whether the root cause is systemd, network/HTTP 451, or database lock contention.
-2. **Safe Recovery**: Run `quantctl forward-evidence recover-services` to safely restart failed units without risking data loss or backfills.
-3. **Immutability Protection**: Remember that if consecutive slots exceed 4 during an outage, the active epoch must be cleanly marked terminal and a new clean successor preregistered on a future boundary. Never attempt retroactive clock manipulation.
+1. **Preserve SQLite integrity**: Stop `quant-api-observer.service` and `quant-pilot-burnin.service` before taking or restoring offline copies of `/var/lib/quant/state`.
+2. **Isolate failures**: Use `preflight_vps_deploy.py` exit codes (`2`–`7`) and `quant_external_heartbeat.py` exit codes (`2`–`7`) alongside `systemctl status` / `journalctl -u quant-pilot-burnin.service -u quant-api-observer.service`.
+3. **Verify backup/restore**: Run `infrastructure/infra20/rehearse_vps_restore.py --state-root <backup_dir>` before switching back to a restored state root.
+4. **Never loosen safety gates**: Keep `TRADE_MODE=DISABLED` / `SIMULATION`, loopback-only bind (`127.0.0.1`), Tailscale Funnel=OFF, and `--allow-holdout-warmup` omitted unless explicitly authorized by the Owner.

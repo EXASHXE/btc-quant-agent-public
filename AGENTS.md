@@ -5,12 +5,11 @@ Stateless code-repo contract for workers and controllers operating in this repos
 ## Architecture (Dual-Track, Layered Acyclic DAG)
 
 - **Pure-Stdlib Core Base (`packages/` — zero third-party or `quant_research` imports):**
-  - `quant_runtime`: Runtime config, version-independent paths, and `quantctl`.
+  - `quant_runtime`: Runtime config and version-independent paths.
   - `quant_transport`: Allowlisted Layer 1 public GETs, Layer 2 read-only signed GETs, Layer 3 `FixtureExchange` / gated USD-M live adapter contracts, clock/budget guards, and SQLite utilities.
   - `quant_core`: Causal market admission, `5/5` frozen B2/clock kernel, Radar, Guardian, `trade_planner`, `StrategyPluginV2`, `L4 Shadow`, `venue_rules`, and `execution_kernel` (`quant` CLI).
-  - `quant_agent_bridge`: **Frozen legacy fallback** (`v1.3.0-runtime-f0e8e9e`); zero forward Feishu/V6/Hermes development — retained read-only until physical Android `T1-T6` cutover.
-- **Track 1 — Offline Research (`packages/quant_research/src/quant_research/studio/` on research branches):** Unified 6-module causal data/SDK/engine/compute/API/export platform (`spawn + mmap` `workers=4-6` under outer R5 `flock`, `$5,000 / $1,000 / $500` tiers). Zero reverse imports from `packages/{quant_runtime,quant_transport,quant_core}`.
-- **Track 2 — Infra 2.0 Applications (`apps/` on infra branches):** `apps/quant_api` (loopback `127.0.0.1` FastAPI/SSE, `ntfy`/UnifiedPush, S2 exogenous feed, read/draft-only AI Option C-lite, `quant-execution-worker`) and `apps/terminal` (zero-Firebase Capacitor Android/web terminal).
+- **Track 1 — Offline Research (`packages/quant_research/src/quant_research/`):** Unified causal data/SDK/engine/compute/API/export platform (`spawn + mmap` `workers=4-6` under outer R5 `flock`, `$5,000 / $1,000 / $500` tiers). Zero reverse imports from `packages/{quant_runtime,quant_transport,quant_core}`.
+- **Track 2 — Infra 2.0 Applications (`apps/`):** `apps/quant_api` (loopback `127.0.0.1` FastAPI/SSE, `ntfy`/UnifiedPush, S2 exogenous feed, read/draft-only AI Option C-lite, `quant-api`, `quant-execution-worker`, `quant-pilot1-burnin`) and `apps/terminal` (zero-Firebase Capacitor Android/web terminal).
 
 ## Branch Topology
 

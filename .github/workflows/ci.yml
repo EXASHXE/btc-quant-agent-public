@@ -32,7 +32,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/quant-venv"
           source "$RUNNER_TEMP/quant-venv/bin/activate"
           python -m pip install --find-links "$RUNNER_TEMP/bootstrap" 'setuptools>=65' wheel 'pytest>=8,<10' 'ruff==0.16.9'
-          packages=(packages/quant_transport packages/quant_core packages/quant_agent_bridge packages/quant_runtime)
+          packages=(packages/quant_transport packages/quant_core packages/quant_runtime)
           if [[ "$QUANT_INSTALL_MODE" == editable ]]; then
             editable=()
             for package in "${packages[@]}"; do
@@ -46,13 +46,15 @@ jobs:
           fi
           python -m pip check
           quant doctor
-          quant-bridge --help
-          python -c 'from importlib.util import find_spec; assert find_spec("quant_research") is None'
+          python -c 'from importlib.util import find_spec; assert find_spec("quant_research") is None; assert find_spec("quant_agent_bridge") is None'
           ruff check packages infrastructure scripts/qa tests
-          mkdir "$RUNNER_TEMP/qa"
+          python scripts/qa/run_l0_gate.py --json
+          mkdir "$RUNNER_TEMP/qa" "$RUNNER_TEMP/qa-l0"
+          # Run L0 gate tests as the checkout owner so git safe.directory checks pass cleanly.
+          QUANT_QA_DIR="$RUNNER_TEMP/qa-l0" scripts/qa/run_offline.sh tests/infra20/test_l0_gate.py
           # The Phase 01 setpriv case drops the process capability bounding set.
           status=0
-          sudo env "PATH=$PATH" "QUANT_QA_DIR=$RUNNER_TEMP/qa" scripts/qa/run_offline.sh || status=$?
+          sudo env "PATH=$PATH" "QUANT_QA_DIR=$RUNNER_TEMP/qa" scripts/qa/run_offline.sh tests/phase01 packages/quant_runtime/tests || status=$?
           for log in pytest.xml pytest.log non-loopback-attempt.log; do
             if [[ -f "$RUNNER_TEMP/qa/$log" ]]; then
               sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/qa/$log"
@@ -61,19 +63,19 @@ jobs:
           if [[ "$status" -ne 0 ]]; then
             exit "$status"
           fi
-          python - "$RUNNER_TEMP/qa/pytest.xml" <<'PY'
+          python - "$RUNNER_TEMP/qa/pytest.xml" "$RUNNER_TEMP/qa-l0/pytest.xml" <<'PY'
           import sys
           from xml.etree import ElementTree as ET
 
-          root = ET.parse(sys.argv[1]).getroot()
-          suites = root.findall("testsuite")
-          assert sum(int(suite.get("tests")) for suite in suites) >= 314
-          assert all(int(suite.get(key)) == 0 for suite in suites for key in ("errors", "failures"))
-          optional = {"test_sdk_card_frame", "test_unified_hermes_frames",
-                      "test_i04_s6_design_manifests_checksums_and_provenance_annotations"}
-          for case in root.iter("testcase"):
-              if case.find("skipped") is not None:
-                  assert case.get("name", "").rsplit(".", 1)[-1] in optional, ET.tostring(case, encoding="unicode")
+          total = 0
+          for xml_path in sys.argv[1:]:
+              root = ET.parse(xml_path).getroot()
+              suites = root.findall("testsuite")
+              total += sum(int(suite.get("tests")) for suite in suites)
+              assert all(int(suite.get(key)) == 0 for suite in suites for key in ("errors", "failures"))
+              for case in root.iter("testcase"):
+                  assert case.find("skipped") is None, ET.tostring(case, encoding="unicode")
+          assert total >= 215, total
           PY
       - name: Retain regression evidence
         if: always()
@@ -84,4 +86,7 @@ jobs:
             ${{ runner.temp }}/qa/pytest.xml
             ${{ runner.temp }}/qa/pytest.log
             ${{ runner.temp }}/qa/non-loopback-attempt.log
+            ${{ runner.temp }}/qa-l0/pytest.xml
+            ${{ runner.temp }}/qa-l0/pytest.log
+            ${{ runner.temp }}/qa-l0/non-loopback-attempt.log
           if-no-files-found: warn
