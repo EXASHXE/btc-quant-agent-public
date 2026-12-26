@@ -81,13 +81,90 @@ def _worker(root, spec, ids, shared):
         path.rename(root / key)
 
 
-def _shard(root, jobs, cache, reference_root):
+def _strategy_key(spec):
+    params = spec.get("params") or {}
+    strat = spec.get("strategy", "template")
+    preset = params.get("strategy_id") or params.get("preset_id") or params.get("profile_id")
+    if isinstance(preset, str):
+        return (strat, preset)
+    units = params.get("units")
+    arch = params.get("architecture")
+    if units is not None or arch is not None:
+        return (
+            strat,
+            arch,
+            tuple(units) if isinstance(units, (list, tuple)) else units,
+            params.get("base_architecture"),
+            params.get("gross_scale"),
+            params.get("derisk_scale"),
+            params.get("derisk_vol_ratio"),
+        )
+    return (strat,)
+
+
+def _pick_initial_indices(strat_keys, n_workers):
+    """Interleave initial assignments across strategy buckets to maximize cache locality."""
+    buckets = defaultdict(list)
+    for i, sk in enumerate(strat_keys):
+        buckets[sk].append(i)
+    ordered = []
+    keys = list(buckets)
+    pos = {k: 0 for k in keys}
+    while len(ordered) < n_workers:
+        progressed = False
+        for k in keys:
+            idx = pos[k]
+            if idx < len(buckets[k]):
+                ordered.append(buckets[k][idx])
+                pos[k] = idx + 1
+                progressed = True
+                if len(ordered) == n_workers:
+                    break
+        if not progressed:
+            break
+    return ordered
+
+
+def _dynamic_worker(
+    root,
+    pending,
+    strat_keys,
+    initial_idx,
+    claimed,
+    lock,
+    done_count,
+    cache,
+    reference_root,
+):
     # No pandas objects, closures or Arrow thread pools cross the process boundary.
     pa.set_cpu_count(1)
     pa.set_io_thread_count(1)
-    shared = market(jobs[0][0], cache, reference_root)
-    for spec, ids in jobs:
+    shared = market(pending[initial_idx][0], cache, reference_root)
+    idx = initial_idx
+    total = len(pending)
+    while True:
+        if (root / "cancel").exists():
+            return
+        spec, ids = pending[idx]
         _worker(root, spec, ids, shared)
+        with lock:
+            done_count.value += 1
+            preferred = strat_keys[idx]
+            next_idx = -1
+            fallback = -1
+            for j in range(total):
+                if claimed[j] == 0:
+                    if strat_keys[j] == preferred:
+                        next_idx = j
+                        break
+                    if fallback == -1:
+                        fallback = j
+            if next_idx == -1:
+                next_idx = fallback
+            if next_idx == -1:
+                return
+            claimed[next_idx] = 1
+            idx = next_idx
 
 
 def run(root):
@@ -130,7 +207,11 @@ def run(root):
                     groups[market_key(spec)].append((spec, ids))
                     seen.add(key)
             limit = min(gate.max_workers, plan["workers"])
-            shards = []
+            ctx = multiprocessing.get_context("spawn")
+            pending_groups = []
+            launch_queue = []
+            group_done_counters = []
+            base_completed = status["completed"]
             for group in groups.values():
                 pending = []
                 for spec, ids in group:
@@ -147,52 +228,86 @@ def run(root):
                         status["reused"] += 1
                     else:
                         pending.append((spec, ids))
-                # Amortize spawn and preparation across variants of the same market.
-                for i in range(min(limit, len(pending))):
-                    jobs = pending[i::limit]
-                    shards.append((jobs, max(worker_budget(spec) for spec, _ in jobs)))
+                if not pending:
+                    continue
+                strat_keys = [_strategy_key(spec) for spec, _ in pending]
+                budget = max(worker_budget(spec) for spec, _ in pending)
+                if limit == 1:
+                    pending_groups.append((pending, budget))
+                else:
+                    n_workers = min(limit, len(pending))
+                    initial_indices = _pick_initial_indices(strat_keys, n_workers)
+                    claimed = ctx.Array("i", len(pending))
+                    for init_i in initial_indices:
+                        claimed[init_i] = 1
+                    lock = ctx.Lock()
+                    done_count = ctx.Value("i", 0)
+                    group_done_counters.append(done_count)
+                    for init_i in initial_indices:
+                        launch_queue.append(
+                            (pending, strat_keys, init_i, claimed, lock, done_count, budget)
+                        )
 
-            ctx = multiprocessing.get_context("spawn")
-            while shards or live:
+            for pending, budget in pending_groups:
+                if (root / "cancel").exists():
+                    raise InterruptedError()
+                if not admit_job(*memory(), budget, ()):
+                    raise ComputeDeferredError("insufficient memory before launch")
+                shared = market(pending[0][0], plan["cache"], plan["reference_root"])
+                for spec, ids in pending:
+                    if (root / "cancel").exists():
+                        raise InterruptedError()
+                    _worker(root, spec, ids, shared)
+                    base_completed += 1
+                    status["completed"] = base_completed
+                    status["peak_workers"] = 1
+                    update("running")
+                del shared
+
+            while launch_queue or live:
                 if (root / "cancel").exists():
                     raise InterruptedError()
                 for proc in list(live):
                     if proc.exitcode is not None:
                         proc.join()
-                        _, count = live.pop(proc)
+                        live.pop(proc)
                         if proc.exitcode:
                             status["sigkill"] += int(proc.exitcode == -signal.SIGKILL)
                             raise RuntimeError(f"worker exit {proc.exitcode}")
-                        status["completed"] += count
-                        update("running")
-                if shards and len(live) < limit:
-                    jobs, budget = shards[0]
-                    active = [mib for mib, _ in live.values()]
+                done_now = base_completed + sum(c.value for c in group_done_counters)
+                if done_now != status["completed"]:
+                    status["completed"] = done_now
+                    update("running")
+                if launch_queue and len(live) < limit:
+                    item = launch_queue[0]
+                    budget = item[6]
+                    active = list(live.values())
                     if admit_job(*memory(), budget, active):
-                        shards.pop(0)
-                        if limit == 1:
-                            shared = market(jobs[0][0], plan["cache"], plan["reference_root"])
-                            for spec, ids in jobs:
-                                if (root / "cancel").exists():
-                                    raise InterruptedError()
-                                _worker(root, spec, ids, shared)
-                                status["completed"] += 1
-                                status["peak_workers"] = 1
-                                update("running")
-                            del shared
-                        else:
-                            proc = ctx.Process(
-                                target=_shard,
-                                args=(root, jobs, plan["cache"], plan["reference_root"]),
-                            )
-                            proc.start()
-                            live[proc] = budget, len(jobs)
-                            status["peak_workers"] = max(status["peak_workers"], len(live))
+                        launch_queue.pop(0)
+                        pending, strat_keys, init_i, claimed, lock, done_count, budget = item
+                        proc = ctx.Process(
+                            target=_dynamic_worker,
+                            args=(
+                                root,
+                                pending,
+                                strat_keys,
+                                init_i,
+                                claimed,
+                                lock,
+                                done_count,
+                                plan["cache"],
+                                plan["reference_root"],
+                            ),
+                        )
+                        proc.start()
+                        live[proc] = budget
+                        status["peak_workers"] = max(status["peak_workers"], len(live))
                         continue
                     if not live:
                         raise ComputeDeferredError("insufficient memory before launch")
                 if live:
                     time.sleep(0.025)
+            status["completed"] = base_completed + sum(c.value for c in group_done_counters)
             rows = []
             for spec in plan["specs"]:
                 ids = identity(spec, plan["provenance"])
