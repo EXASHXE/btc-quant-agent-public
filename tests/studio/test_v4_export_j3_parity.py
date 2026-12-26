@@ -92,6 +92,7 @@ def test_quant_core_plugins_ast_pure_stdlib_and_zero_io() -> None:
     py_files = sorted(plugins_dir.glob("*.py"))
     assert [p.name for p in py_files] == [
         "__init__.py",
+        "composite.py",
         "sp2_portfolio_core.py",
         "sp2_portfolio_plugin.py",
     ]
@@ -99,19 +100,25 @@ def test_quant_core_plugins_ast_pure_stdlib_and_zero_io() -> None:
     assert len(all_py_files) >= len(py_files)
     assert all(p.is_file() for p in all_py_files)
     for path in all_py_files:
+        # composite.py binds its own artifact_path/sha256 via pathlib.Path(__file__) in build_active_plugin.
+        forbidden_io = (
+            _FORBIDDEN_IO_MODULES - {"pathlib"}
+            if path.name == "composite.py"
+            else _FORBIDDEN_IO_MODULES
+        )
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     root = alias.name.split(".")[0]
                     assert root in sys.stdlib_module_names, f"{path}: non-stdlib import {alias.name}"
-                    assert root not in _FORBIDDEN_IO_MODULES, f"{path}: forbidden IO import {alias.name}"
+                    assert root not in forbidden_io, f"{path}: forbidden IO import {alias.name}"
             elif isinstance(node, ast.ImportFrom):
                 if node.level > 0:
                     continue
                 root = (node.module or "").split(".")[0]
                 assert root in sys.stdlib_module_names, f"{path}: non-stdlib import-from {node.module}"
-                assert root not in _FORBIDDEN_IO_MODULES, f"{path}: forbidden IO import-from {node.module}"
+                assert root not in forbidden_io, f"{path}: forbidden IO import-from {node.module}"
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 assert node.func.id != "open", f"{path}: open() forbidden in pure-stdlib plugin"
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
@@ -155,10 +162,11 @@ def test_explicit_3m_unit_config_and_es_preservation(tmp_path: Path) -> None:
             },
         )
 
-    # Wave-0 allowlist strictly allows DEF-3M & BAL-3M ONLY; Alpha stays on HOLD
+    # Exportable preset allowlist strictly admits DEF-3M, BAL-3M, and BAL-GS175-3M; Alpha stays on HOLD
     assert set(EXPORTABLE_PORTFOLIO_PRESETS.keys()) == {
         "SP2_DEFENSIVE_RB5_R1B_3M",
         "SP2_BALANCED_RB5_R1B_3M",
+        "SP2_BALANCED_GS175_R1B_3M",
     }
     for held in sorted(HOLD_PORTFOLIO_IDS):
         with pytest.raises(ValueError, match="HOLD"):

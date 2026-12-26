@@ -42,8 +42,10 @@ def _parse_capital_arg(raw: str) -> float | None:
 
 
 def main() -> None:
+    from quant_core.plugins.sp2_portfolio_core import EXPORTABLE_PORTFOLIO_PRESETS
+
     parser = argparse.ArgumentParser(description="Export and verify ABI-V4 3M portfolio parity.")
-    parser.add_argument("strategy_id", choices=["SP2_DEFENSIVE_RB5_R1B_3M", "SP2_BALANCED_RB5_R1B_3M"])
+    parser.add_argument("strategy_id", choices=sorted(EXPORTABLE_PORTFOLIO_PRESETS))
     parser.add_argument("output")
     parser.add_argument("--ref-root", required=True)
     parser.add_argument("--exogenous-root", required=True)

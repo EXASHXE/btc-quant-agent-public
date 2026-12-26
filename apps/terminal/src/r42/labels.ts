@@ -35,6 +35,7 @@ const labels: Record<string, string> = {
   P: '主候选策略 P', ALPHA_01_ANY_HI_PLUS_04: '影子对照策略', MOMENTUM_V2_SIM: '模拟动量策略',
   SP2_DEFENSIVE_RB5_R1B_3M: '防守型 3M 五袖套组合',
   SP2_BALANCED_RB5_R1B_3M: '均衡型 3M 五袖套组合',
+  SP2_BALANCED_GS175_R1B_3M: '均衡进阶 3M 组合 (1.75x)',
   ARMED: '已配置未核验', PROTECTED: '已保护', CATASTROPHE_ALGO_SL_V4: '灾难算法止损',
   CONFIGURED_FLAT: '空仓已配置', SIMULATED_PROTECTED: '模拟保护',
   PENDING_PROTECTION: '保护待确认', CONFIRMED_PROTECTED: '已保护',

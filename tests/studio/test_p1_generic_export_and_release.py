@@ -157,3 +157,20 @@ def test_preset_gate_runs_full_history_and_rejects_reference_drift(tmp_path: Pat
     with pytest.raises(ValueError, match="J3_PARITY_DIFF_COUNT_1"):
         run_release_gate(sid, state_root=tmp_path, strategy_version="1.0.1")
     assert ManifestStore(tmp_path).load().entry_by_id(sid).strategy_version == "1.0.0"
+
+
+def test_bal_gs175_preset_passes_release_gate_with_102_buffer_and_185_cap(tmp_path: Path) -> None:
+    sid = "SP2_BALANCED_GS175_R1B_3M"
+    report = run_release_gate(sid, state_root=tmp_path, governance_ceiling="ELIGIBLE_ALLOWED")
+    assert report["gates"]["G1"] == "PASS"
+    assert report["gates"]["G2"] == "PASS"
+    assert report["gates"]["G3"] == "PASS"
+    assert report["gates"]["J3"] == "PASS"
+    assert report["gates"]["weight_diff_count"] == 0
+    assert report["coverage"]["warmup_bars"] == 1440
+    assert report["coverage"]["nonzero_bars"] > 0
+    loaded = ManifestLoader().load(ManifestStore(tmp_path).manifests_dir / report["manifest_path"])
+    assert loaded.manifest.parameters["gross_scale"] == "1.75"
+    assert loaded.manifest.execution_profile.min_notional_buffer == Decimal("1.02")
+    assert loaded.manifest.execution_profile.max_gross_leverage == Decimal("1.85")
+    assert loaded.manifest.execution_profile.max_leg_leverage == Decimal("0.95")
