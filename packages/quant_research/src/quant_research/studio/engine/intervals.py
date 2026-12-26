@@ -106,11 +106,11 @@ def _scan_core(start, n, positions, marks, margins, funding, cash, reserve, peak
         ):
             return None
         a = (start - index.offset) // STEP
-        scan_run_mv = getattr(index, "_scan_run_mv", None)
-        if scan_run_mv is not None:
-            if a < 0 or a + n > index._rows_len or scan_run_mv[a] < n:
+        scan_slice_start = getattr(index, "scan_slice_start", None)
+        if scan_slice_start is not None:
+            i = scan_slice_start(a, n)
+            if i < 0:
                 return None
-            i = index._rows_mv[a]
             sl = slice(i, i + n)
             op = index._open[sl]
             high = index._high[sl]
