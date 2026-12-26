@@ -24,6 +24,7 @@ class StrategyRegistration:
     swarm_panel: bool = False
     pass_raw_params: bool = False
     normalize_params: Callable[..., dict[str, Any]] | None = None
+    export_v2: Callable[..., Any] | None = None
 
 
 class StrategyRegistry:

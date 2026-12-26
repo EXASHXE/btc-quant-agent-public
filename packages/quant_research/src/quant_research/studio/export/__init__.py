@@ -449,9 +449,13 @@ def export_portfolio_v2(
     return manifest
 
 
+from .generic import ExportSpecV2, export_strategy_v2
+
 __all__ = [
+    "ExportSpecV2",
     "export",
     "export_portfolio_v2",
+    "export_strategy_v2",
     "isolated",
     "isolated_portfolio",
 ]
