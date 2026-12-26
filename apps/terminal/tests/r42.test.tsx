@@ -169,7 +169,9 @@ describe('live interaction',()=>{
     await waitFor(()=>expect(calls('bars?symbol=BTCUSDT&frame=1h')).toHaveLength(1));
     fireEvent.click(screen.getByText('5m'));
     await waitFor(()=>expect(calls('bars?symbol=BTCUSDT&frame=5m')).toHaveLength(1));
-    expect(screen.queryByTestId('nav-opportunities')).toBeNull();
+    expect(screen.getAllByTestId(/^nav-/)).toHaveLength(4);
+    click('nav-opportunities');
+    expect(screen.getByText('策略中心')).toBeTruthy();
     click('nav-system');pure();
     fireEvent.change(screen.getByLabelText('提问'),{target:{value:'核查风险'}});
     fireEvent.click(screen.getByText('发送'));
@@ -180,6 +182,20 @@ describe('live interaction',()=>{
     await screen.findByText(/未能确认，请稍后重试/);
     expect(calls('notifications/receipt')[0].state).toBe('HUMAN_ACTION');
     settings();pure();
+  });
+  it('opens the strategy portfolio on the third tab and submits through the command client', async()=>{
+    const calls = server({ops:snap({strategy_catalog:[{strategy_id:'DEF',strategy_version:'1',qualification:'QUALIFIED'}],
+      active_allocations:{DEF:'1.00'},strategy_states:{DEF:'ACTIVE'}})});
+    render(<R42App initialBase={base}/>);
+    await screen.findByText('模拟盘');
+    expect(screen.getAllByTestId(/^nav-/).map(el=>el.textContent)).toEqual(['账户','行情','策略','系统']);
+    click('nav-opportunities');
+    const apply = await screen.findByText('应用组合权重');
+    fireEvent.click(screen.getByLabelText('确认应用模拟盘权重'));
+    fireEvent.click(apply);
+    await screen.findByText(/已受理/);
+    expect(calls('commands')).toEqual([expect.objectContaining({command_type:'STRATEGY_SET_ALLOCATIONS',
+      allocations:{DEF:'1.00'},confirm:true,idempotency_key:expect.any(String)})]);
   });
   it.each(['ARM_KILL_SWITCH','DISARM_KILL_SWITCH','TRIGGER_RECONCILE'])('guards %s behind a fresh confirmation',async command=>{
     const calls=server();
@@ -207,7 +223,7 @@ describe('live interaction',()=>{
   it('sends a real dynamic-exit preview and renders exact returned fees',async()=>{
     const calls=server();
     render(<R42App initialBase={base}/>);
-    click('nav-system');
+    click('nav-opportunities');fireEvent.click(screen.getByText('交易机会'));
     fireEvent.change(await screen.findByLabelText('数量'),{target:{value:'0.1'}});
     fireEvent.change(screen.getByLabelText('杠杆倍数'),{target:{value:'3'}});
     fireEvent.click(screen.getByText('预览方案'));
@@ -248,7 +264,7 @@ it('tests a draft endpoint before connecting and switches back to demo on discon
 it.each([{rules:{}},{freshness_status:'STALE'},{expired:true}])('blocks previews without current inputs %o',async patch=>{
   const calls=server({opportunities:snap({opportunities:[{...opportunity,...patch}]})});
   render(<R42App initialBase={base}/>);
-  click('nav-system');
+  click('nav-opportunities');fireEvent.click(screen.getByText('交易机会'));
   fireEvent.change(await screen.findByLabelText('数量'),{target:{value:'0.1'}});
   fireEvent.change(screen.getByLabelText('杠杆倍数'),{target:{value:'3'}});
   fireEvent.click(screen.getByText('预览方案'));
@@ -272,7 +288,7 @@ it('restores a native service address and saved preferences without storing the 
   expect(JSON.stringify(localStorage)).not.toContain('local-personal-token');
 });
 
-it('targets SSE invalidations and opens linked episodes under System', async () => {
+it('targets SSE invalidations and opens linked episodes in the Strategy Center', async () => {
   const calls = server();
   let stream!: StreamCallbacks;
   const mock = vi.spyOn(ApiClient.prototype,'stream').mockImplementation(async cb => {
@@ -290,7 +306,7 @@ it('targets SSE invalidations and opens linked episodes under System', async () 
   }
   expect(calls('bars?')).toHaveLength(0);
   act(() => open(push.episodeFromUrl('quant://opportunity/ep-test')!));
-  expect(screen.getByTestId('nav-system').getAttribute('aria-current')).toBe('page');
+  expect(screen.getByTestId('nav-opportunities').getAttribute('aria-current')).toBe('page');
   expect(screen.getByText('96500')).toBeTruthy();
   links.mockRestore();
   mock.mockRestore();
