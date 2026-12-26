@@ -1,6 +1,9 @@
 """Verified causal market publication projections; per-symbol fault isolation."""
 
+import marshal
 from decimal import Decimal
+from hashlib import sha256
+from threading import Lock
 
 from quant_core.admission import CausalAdapter
 from quant_core.collection_primitives import ORIGIN_GENUINE, publication_row
@@ -13,7 +16,38 @@ from . import READ_ERRORS, source
 STORE = "market_evidence"
 
 
-def markets(config, now_ms, symbols):
+class PublicationCache:
+    """One successful projection per application. Never retain SQLite handles."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.entry = None
+
+
+class _EvidenceReads:
+    """Record Core's actual dependency queries, including prior revisions and lineage."""
+
+    def __init__(self, db):
+        self.db = db
+        self.queries = []
+
+    def execute(self, sql, args=()):
+        self.queries.append((sql, args))
+        return self.db.execute(sql, args)
+
+
+def _digest(db, queries):
+    # Hash typed, self-delimiting values in order, including query boundaries.
+    # Inputs stay inside the same DELETE-journal snapshot as publication selection.
+    digest = sha256()
+    for sql, args in queries:
+        for row in db.execute(sql, args):
+            digest.update(marshal.dumps(tuple(row), 2))
+        digest.update(b"\x00")
+    return digest.digest()
+
+
+def markets(config, now_ms, symbols, *, cache=None):
     result = {}
     adapter = CausalAdapter(
         config.domain(STORE), lineage_origin=None if config.allow_fixture_market else ORIGIN_GENUINE
@@ -27,17 +61,30 @@ def markets(config, now_ms, symbols):
         row = publication_row(db, candidate[0], now_ms) if candidate else None
         if row is None:
             return result
-        verified = adapter._validated_publication(db, row)
+        key = (adapter.path, adapter.lineage_origin, row["sha256"], tuple(row))
+        if cache is not None:
+            with cache.lock:
+                entry = cache.entry
+            if entry and entry[0] == key and all(s in entry[3] for s in symbols):
+                _, queries, digest, values = entry
+                if _digest(db, queries) == digest:
+                    return {s: values[s] for s in symbols if values[s].evaluated_ms <= now_ms}
+        reads = _EvidenceReads(db)
+        verified = adapter._validated_publication(reads, row)
         for symbol in symbols:
             if symbol not in verified[1][5]:
                 continue
             try:
                 # Use Core's receipt verification, not independent OHLC reconstruction.
-                market, _ = adapter._market(db, row, symbol, research=True, verified=verified)
+                market, _ = adapter._market(reads, row, symbol, research=True, verified=verified)
                 if market.evaluated_ms <= now_ms:
                     result[symbol] = market
             except READ_ERRORS:
                 continue
+        if cache is not None and result and len(result) == len(symbols):
+            entry = (key, reads.queries, _digest(db, reads.queries), result)
+            with cache.lock:
+                cache.entry = entry
     return result
 
 
@@ -58,9 +105,9 @@ def _observation(market, name, fields, now_ms):
     }
 
 
-def panorama(config, now_ms):
+def panorama(config, now_ms, *, cache=None):
     try:
-        result = markets(config, now_ms, config.symbols)
+        result = markets(config, now_ms, config.symbols, cache=cache)
     except READ_ERRORS:
         return envelope([STORE], symbols=[envelope([STORE], symbol=s) for s in config.symbols])
 
@@ -122,9 +169,9 @@ def panorama(config, now_ms):
     return envelope([STORE], min(stamps, default=None), status=status, symbols=rows)
 
 
-def bars(config, now_ms, symbol, frame, limit):
+def bars(config, now_ms, symbol, frame, limit, *, cache=None):
     try:
-        market = markets(config, now_ms, (symbol,)).get(symbol)
+        market = markets(config, now_ms, (symbol,), cache=cache).get(symbol)
         if market is not None:
             values = [
                 {

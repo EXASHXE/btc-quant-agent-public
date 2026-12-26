@@ -18,7 +18,7 @@ router = APIRouter(tags=["market"])
 def get_market(request: Request):
     authenticate(request)
     state = request.app.state
-    return market.panorama(state.config, state.now())
+    return market.panorama(state.config, state.now(), cache=state.market_cache)
 
 
 @router.get("/v1/bars")
@@ -27,7 +27,7 @@ def get_bars(request: Request, symbol: str, frame: str, limit: int = Query(100, 
     state = request.app.state
     if frame not in FRAMES or symbol not in state.config.symbols:
         return JSONResponse(envelope([], reason="INVALID_SYMBOL_OR_FRAME"), status_code=422)
-    return market.bars(state.config, state.now(), symbol, frame, limit)
+    return market.bars(state.config, state.now(), symbol, frame, limit, cache=state.market_cache)
 
 
 @router.get("/v1/opportunities")

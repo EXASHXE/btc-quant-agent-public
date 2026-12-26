@@ -31,6 +31,7 @@ from .push.ntfy import (
     resolve_cli_push_adapter,
 )
 from .push.routes import build_push_router
+from .readers.market import PublicationCache
 from .routes import register_routes
 from .schemas import envelope
 from .streams.sse import EventBuffer
@@ -110,6 +111,7 @@ def create_app(
     app.state.toolbox = ToolBox(config, app.state.store, app.state.now)
     app.state.ai_runtime = AgentRuntime(app.state.toolbox, provider=ai_provider)
     app.state.events = EventBuffer()
+    app.state.market_cache = PublicationCache()
 
     # Starlette 1.x excludes text/event-stream, including the AI stream.
     app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=4)
