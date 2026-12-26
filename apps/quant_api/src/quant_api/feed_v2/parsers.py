@@ -104,6 +104,9 @@ def _loads_no_float(raw_text: str) -> Any:
     return json.loads(raw_text, parse_float=str, parse_constant=_reject_json_constant)
 
 
+_ONE = Decimal("1")
+
+
 def _parse_binance_decimal(
     value: Any,
     field_name: str,
@@ -112,12 +115,14 @@ def _parse_binance_decimal(
     nonnegative: bool = False,
 ) -> Decimal:
     """Parse Binance numeric string/int/Decimal cleanly (accepting scientific notation, rejecting floats)."""
-    if isinstance(value, (bool, float)):
-        # Delegate to parse_strict_decimal for canonical error codes.
+    vtype = type(value)
+    if vtype is Decimal:
+        if value.is_finite() and (not positive or value > ZERO) and (not nonnegative or value >= ZERO):
+            return ZERO if value == ZERO else value
         parsed = parse_strict_decimal(value, field_name, positive=positive, nonnegative=nonnegative)
         assert parsed is not None
-        return parsed
-    if type(value) is str:
+        return ZERO if parsed == ZERO else parsed
+    if vtype is str:
         text = value.strip()
         if not text:
             raise ValueError(f"EMPTY_DECIMAL:{field_name}")
@@ -127,10 +132,38 @@ def _parse_binance_decimal(
             raise ValueError(f"INVALID_DECIMAL:{field_name}:{value!r}") from exc
         if not dec.is_finite():
             raise ValueError(f"NON_FINITE_DECIMAL:{field_name}:{value!r}")
-        value = ZERO if dec == ZERO else dec
+        if (not positive or dec > ZERO) and (not nonnegative or dec >= ZERO):
+            return ZERO if dec == ZERO else dec
+        parsed = parse_strict_decimal(dec, field_name, positive=positive, nonnegative=nonnegative)
+        assert parsed is not None
+        return ZERO if parsed == ZERO else parsed
     parsed = parse_strict_decimal(value, field_name, positive=positive, nonnegative=nonnegative)
     assert parsed is not None
     return ZERO if parsed == ZERO else parsed
+
+
+def _validate_taker_volume_decimals(
+    vol: Decimal,
+    tbv: Decimal,
+    taker_sell_volume: Any = None,
+) -> Decimal:
+    tol = TAKER_VOLUME_REL_TOL * (max(_ONE, vol))
+    if tbv > vol + tol:
+        raise ValueError(
+            f"INVALID_TAKER_VOLUME_IDENTITY:taker_buy_volume={tbv}>volume={vol}+tol={tol}"
+        )
+    if taker_sell_volume is None:
+        return ZERO if tbv >= vol else (vol - tbv)
+    tsv = _parse_binance_decimal(taker_sell_volume, "kline.taker_sell_volume", nonnegative=True)
+    if tsv > vol + tol:
+        raise ValueError(
+            f"INVALID_TAKER_VOLUME_IDENTITY:taker_sell_volume={tsv}>volume={vol}+tol={tol}"
+        )
+    if abs((tbv + tsv) - vol) > tol:
+        raise ValueError(
+            f"INVALID_TAKER_VOLUME_IDENTITY:taker_buy_volume={tbv}+taker_sell_volume={tsv}!=volume={vol}"
+        )
+    return tsv
 
 
 def validate_taker_volume_identity(
@@ -148,23 +181,7 @@ def validate_taker_volume_identity(
     """
     vol = _parse_binance_decimal(volume, "kline.volume", nonnegative=True)
     tbv = _parse_binance_decimal(taker_buy_volume, "kline.taker_buy_volume", nonnegative=True)
-    tol = TAKER_VOLUME_REL_TOL * max(Decimal("1"), vol)
-    if tbv > vol + tol:
-        raise ValueError(
-            f"INVALID_TAKER_VOLUME_IDENTITY:taker_buy_volume={tbv}>volume={vol}+tol={tol}"
-        )
-    if taker_sell_volume is None:
-        return ZERO if tbv >= vol else (vol - tbv)
-    tsv = _parse_binance_decimal(taker_sell_volume, "kline.taker_sell_volume", nonnegative=True)
-    if tsv > vol + tol:
-        raise ValueError(
-            f"INVALID_TAKER_VOLUME_IDENTITY:taker_sell_volume={tsv}>volume={vol}+tol={tol}"
-        )
-    if abs((tbv + tsv) - vol) > tol:
-        raise ValueError(
-            f"INVALID_TAKER_VOLUME_IDENTITY:taker_buy_volume={tbv}+taker_sell_volume={tsv}!=volume={vol}"
-        )
-    return tsv
+    return _validate_taker_volume_decimals(vol, tbv, taker_sell_volume)
 
 
 def parse_binance_kline_row(
@@ -204,7 +221,7 @@ def parse_binance_kline_row(
     vol = _parse_binance_decimal(row[5], "kline.volume", nonnegative=True)
     qvol = _parse_binance_decimal(row[7], "kline.quote_volume", nonnegative=True)
     tbv = _parse_binance_decimal(row[9], "kline.taker_buy_volume", nonnegative=True)
-    tsv = validate_taker_volume_identity(vol, tbv, taker_sell_volume)
+    tsv = _validate_taker_volume_decimals(vol, tbv, taker_sell_volume)
     return {
         "open_ms": opened,
         "end_ms": end_ms,

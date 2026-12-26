@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, localcontext
+from functools import lru_cache
 from typing import Any
 
 from ...portfolio_v2 import (
@@ -20,21 +21,101 @@ from ...portfolio_v2 import (
     WEIGHT_QUANT,
     S2SnapshotV2,
 )
-from ...strategy_contracts import HOUR_MS, require_contract
+from ...strategy_contracts import HOUR_MS, StrategyContractError
 from ...strategy_v2 import ONE, ZERO, format_canonical_decimal
 from .math_primitives import (
+    _CTX_50,
     DEC_EPS,
     DEC_MIN_AVAIL,
     EPS,
+    _quantize_row_down_from_floats,
     append_capped,
     enforce_row_leverage_caps,
-    quantize_row_down_zero_tolerance,
     to_exact_decimal,
     win_mean,
     win_std,
     win_sum,
 )
 from .presets import CANONICAL_SATELLITE_CAPS
+
+_Decimal = Decimal
+_ZERO: Decimal = ZERO
+_ONE: Decimal = ONE
+_DEC_EPS: Decimal = DEC_EPS
+_DEC_MIN_AVAIL: Decimal = DEC_MIN_AVAIL
+_isfinite = math.isfinite
+_repr = repr
+_float = float
+_floor = math.floor
+_copysign = math.copysign
+
+# Bounded cache for repeated config floats (gross_scale, risk_budgets, satellite_caps).
+# Replaced atomically on overflow to remain thread-safe under ThreadPoolExecutor.
+_PARAM_FLOAT_CACHE: dict[float, Decimal] = {}
+_PARAM_FLOAT_CACHE_MAX: int = 256
+
+
+def _param_to_dec(val: Decimal | float | str, field_name: str) -> Decimal:
+    global _PARAM_FLOAT_CACHE
+    t = type(val)
+    if t is float:
+        if val == 0.0:
+            return _ZERO
+        cache = _PARAM_FLOAT_CACHE
+        cached = cache.get(val)
+        if cached is not None:
+            return cached
+        if not _isfinite(val):
+            raise StrategyContractError("NON_FINITE_FLOAT", field_name)
+        d = _Decimal(_repr(val))
+        if len(cache) >= _PARAM_FLOAT_CACHE_MAX:
+            _PARAM_FLOAT_CACHE = {val: d}
+        else:
+            cache[val] = d
+        return d
+    if t is _Decimal:
+        if val.is_finite():
+            return val
+        raise StrategyContractError("NON_FINITE_DECIMAL", field_name)
+    return to_exact_decimal(val, field_name)
+
+
+@lru_cache(maxsize=64)
+def _canonical_max_shares(
+    units_key: tuple[str, ...], gs_d: Decimal
+) -> tuple[bool, tuple[Decimal, ...], tuple[Decimal, ...]]:
+    with localcontext(_CTX_50):
+        denom_gs = max(_ONE, gs_d)
+        has_cap = False
+        max_shares: list[Decimal] = []
+        max_shares_plus_eps: list[Decimal] = []
+        for uid in units_key:
+            cap_d = CANONICAL_SATELLITE_CAPS.get(uid)
+            if cap_d is not None:
+                has_cap = True
+                ms = min(cap_d, cap_d / denom_gs)
+            else:
+                ms = _ONE
+            max_shares.append(ms)
+            max_shares_plus_eps.append(ms + _DEC_EPS)
+        return has_cap, tuple(max_shares), tuple(max_shares_plus_eps)
+
+
+# Single-slot atomic cache for consecutive identical risk-budget share inputs (warmup/floor).
+# Stored as a single immutable tuple reference for lock-free thread safety.
+_LAST_SHARES_ENTRY: (
+    tuple[
+        tuple[str, ...],
+        list[float],
+        list[Decimal],
+        Decimal,
+        bool,
+        tuple[Decimal, ...],
+        tuple[Decimal, ...],
+        tuple[float, ...],
+    ]
+    | None
+) = None
 
 # ---------------------------------------------------------------------------
 # Causal S2 Exogenous Risk-Off Evaluator (100% Pure Stdlib)
@@ -196,81 +277,198 @@ def compute_risk_budget_allocation_row(
     boundaries. Computes inverse-vol shares, iterative satellite-cap redistribution, and weighted
     sleeve sums in 50-digit exact ``Decimal`` arithmetic before converting to float64.
     """
+    global _LAST_SHARES_ENTRY
+
     n_u = len(units)
-    require_contract(len(sleeve_weights_by_unit) == n_u, "SLEEVE_WEIGHTS_LEN_MISMATCH")
-    require_contract(len(sleeve_vols) == n_u, "SLEEVE_VOLS_LEN_MISMATCH")
+    if len(sleeve_weights_by_unit) != n_u:
+        raise StrategyContractError("SLEEVE_WEIGHTS_LEN_MISMATCH")
+    if len(sleeve_vols) != n_u:
+        raise StrategyContractError("SLEEVE_VOLS_LEN_MISMATCH")
     if n_u == 0:
         return [], []
     n_sym = len(sleeve_weights_by_unit[0])
     for row_k in sleeve_weights_by_unit:
-        require_contract(len(row_k) == n_sym, "SLEEVE_ROW_LEN_MISMATCH")
+        if len(row_k) != n_sym:
+            raise StrategyContractError("SLEEVE_ROW_LEN_MISMATCH")
 
-    caps_map = CANONICAL_SATELLITE_CAPS if satellite_caps is None else satellite_caps
+    zero = _ZERO
+    dec_eps = _DEC_EPS
+    dec_min_avail = _DEC_MIN_AVAIL
+    isfin = _isfinite
+    rep = _repr
+    dec = _Decimal
+    flt = _float
+    pfc_get = _PARAM_FLOAT_CACHE.get
 
-    with localcontext() as ctx:
-        ctx.prec = 50
-        gs_d = to_exact_decimal(gross_scale, "gross_scale")
-        require_contract(gs_d > ZERO, "NON_POSITIVE_GROSS_SCALE")
+    gs_d = pfc_get(gross_scale) if type(gross_scale) is float else None
+    if gs_d is None:
+        gs_d = _param_to_dec(gross_scale, "gross_scale")
+    if gs_d <= zero:
+        raise StrategyContractError("NON_POSITIVE_GROSS_SCALE")
 
+    rb_decs: list[Decimal] = []
+    rb_append = rb_decs.append
+    for k in range(n_u):
+        uid = units[k]
+        rv = risk_budgets[uid]
+        bd = pfc_get(rv) if type(rv) is float else None
+        if bd is None:
+            bd = _param_to_dec(rv, f"risk_budgets[{uid}]")
+        rb_append(bd)
+
+    units_key = units if type(units) is tuple else tuple(units)
+    can_use_last = satellite_caps is None and type(sleeve_vols) is list
+    last = _LAST_SHARES_ENTRY if can_use_last else None
+    if (
+        last is not None
+        and sleeve_vols == last[1]
+        and units_key == last[0]
+        and gs_d == last[3]
+        and enforce_caps == last[4]
+        and rb_decs == last[2]
+    ):
+        shares_t, eff_w_t, shares_f_t = last[5], last[6], last[7]
+        raw_net_d: list[Decimal | None] = [None] * n_sym
+        with localcontext(_CTX_50):
+            for k in range(n_u):
+                if shares_t[k] == zero:
+                    continue
+                ew = eff_w_t[k]
+                row_k = sleeve_weights_by_unit[k]
+                for j in range(n_sym):
+                    wj = row_k[j]
+                    if wj != 0.0:
+                        if type(wj) is not float:
+                            wj = flt(wj)
+                            if wj == 0.0:
+                                continue
+                        if isfin(wj):
+                            term = ew * dec(rep(wj))
+                            cur = raw_net_d[j]
+                            raw_net_d[j] = term if cur is None else cur + term
+        return [0.0 if x is None else flt(x) for x in raw_net_d], list(shares_f_t)
+
+    all_vols_fin_float = can_use_last
+    with localcontext(_CTX_50):
         raw_alloc: list[Decimal] = []
-        for k, uid in enumerate(units):
-            b_d = to_exact_decimal(risk_budgets[uid], f"risk_budgets[{uid}]")
-            v_f = float(sleeve_vols[k])
-            v_d = (
-                to_exact_decimal(v_f, f"sleeve_vols[{k}]")
-                if math.isfinite(v_f) and v_f > 0.0
-                else DEC_EPS
-            )
-            raw_alloc.append(b_d / max(v_d, DEC_EPS))
+        alloc_append = raw_alloc.append
+        alloc_sum = zero
+        for k in range(n_u):
+            v_raw = sleeve_vols[k]
+            if type(v_raw) is float:
+                v_f = v_raw
+            else:
+                v_f = flt(v_raw)
+                all_vols_fin_float = False
+            if isfin(v_f) and v_f > 0.0:
+                v_d = max(dec(rep(v_f)), dec_eps)
+            else:
+                v_d = dec_eps
+                all_vols_fin_float = False
+            a = rb_decs[k] / v_d
+            alloc_append(a)
+            alloc_sum += a
 
-        alloc_sum = max(sum(raw_alloc, ZERO), DEC_EPS)
+        alloc_sum = max(alloc_sum, dec_eps)
         shares: list[Decimal] = [a / alloc_sum for a in raw_alloc]
 
         if enforce_caps:
-            max_shares: list[Decimal] = [ONE] * n_u
-            has_cap = False
-            denom_gs = max(gs_d, ONE)
-            for k, uid in enumerate(units):
-                raw_cap = caps_map.get(uid)
-                if raw_cap is not None:
-                    has_cap = True
-                    cap_d = to_exact_decimal(raw_cap, f"satellite_caps[{uid}]")
-                    max_shares[k] = min(cap_d, cap_d / denom_gs)
+            if satellite_caps is None:
+                has_cap, max_shares, max_shares_plus_eps = _canonical_max_shares(units_key, gs_d)
+            else:
+                denom_gs = max(_ONE, gs_d)
+                has_cap = False
+                ms_list: list[Decimal] = []
+                ms_eps_list: list[Decimal] = []
+                for k in range(n_u):
+                    uid = units[k]
+                    raw_cap = satellite_caps.get(uid)
+                    if raw_cap is not None:
+                        has_cap = True
+                        cap_d = _param_to_dec(raw_cap, f"satellite_caps[{uid}]")
+                        ms = min(cap_d, cap_d / denom_gs)
+                    else:
+                        ms = _ONE
+                    ms_list.append(ms)
+                    ms_eps_list.append(ms + dec_eps)
+                max_shares = tuple(ms_list)
+                max_shares_plus_eps = tuple(ms_eps_list)
+
             if has_cap:
                 for _ in range(n_u):
-                    over = [shares[k] > max_shares[k] + DEC_EPS for k in range(n_u)]
-                    if not any(over):
-                        break
-                    excess = sum(
-                        (shares[k] - max_shares[k] for k in range(n_u) if over[k]),
-                        ZERO,
-                    )
+                    any_over = False
+                    excess = zero
                     for k in range(n_u):
-                        shares[k] = min(shares[k], max_shares[k])
-                    avail = [
-                        max(shares[k], DEC_MIN_AVAIL)
-                        if (max_shares[k] - shares[k]) > DEC_EPS
-                        else ZERO
-                        for k in range(n_u)
-                    ]
-                    avail_sum = sum(avail, ZERO)
-                    if avail_sum > ZERO:
-                        denom = max(avail_sum, DEC_EPS)
+                        sk = shares[k]
+                        if sk > max_shares_plus_eps[k]:
+                            any_over = True
+                            excess += sk - max_shares[k]
+                    if not any_over:
+                        break
+                    avail: list[Decimal] = []
+                    avail_sum = zero
+                    for k in range(n_u):
+                        sk = shares[k]
+                        mk = max_shares[k]
+                        if sk > mk:
+                            sk = mk
+                            shares[k] = sk
+                        if (mk - sk) > dec_eps:
+                            av = max(sk, dec_min_avail)
+                            avail.append(av)
+                            avail_sum += av
+                        else:
+                            avail.append(zero)
+                    if avail_sum > zero:
+                        denom = max(avail_sum, dec_eps)
                         for k in range(n_u):
-                            shares[k] += excess * (avail[k] / denom)
-                shares = [min(shares[k], max_shares[k]) for k in range(n_u)]
+                            av = avail[k]
+                            if av != zero:
+                                shares[k] += excess * (av / denom)
+                for k in range(n_u):
+                    shares[k] = min(shares[k], max_shares[k])
 
-        eff_w = [gs_d * shares[k] for k in range(n_u)]
-        raw_net_d = [ZERO] * n_sym
+        eff_w: list[Decimal | None] = [None] * n_u
+        raw_net_d = [None] * n_sym
         for k in range(n_u):
-            ew = eff_w[k]
+            sk = shares[k]
+            if sk == zero:
+                continue
             row_k = sleeve_weights_by_unit[k]
+            ew: Decimal | None = None
             for j in range(n_sym):
-                wj = float(row_k[j])
-                if math.isfinite(wj) and wj != 0.0:
-                    raw_net_d[j] += ew * Decimal(repr(wj))
+                wj = row_k[j]
+                if wj != 0.0:
+                    if type(wj) is not float:
+                        wj = flt(wj)
+                        if wj == 0.0:
+                            continue
+                    if isfin(wj):
+                        if ew is None:
+                            ew = gs_d * sk
+                            eff_w[k] = ew
+                        term = ew * dec(rep(wj))
+                        cur = raw_net_d[j]
+                        raw_net_d[j] = term if cur is None else cur + term
 
-        return [float(x) for x in raw_net_d], [float(s) for s in shares]
+        shares_f = [flt(s) for s in shares]
+        if all_vols_fin_float:
+            eff_w_full: tuple[Decimal, ...] = tuple(
+                gs_d * shares[k] if eff_w[k] is None else eff_w[k]  # type: ignore[misc]
+                for k in range(n_u)
+            )
+            _LAST_SHARES_ENTRY = (
+                units_key,
+                list(sleeve_vols),
+                rb_decs,
+                gs_d,
+                enforce_caps,
+                tuple(shares),
+                eff_w_full,
+                tuple(shares_f),
+            )
+
+    return [0.0 if x is None else flt(x) for x in raw_net_d], shares_f
 
 
 def combine_sleeves_row(
@@ -412,136 +610,219 @@ def apply_execution_profile_step(
     with literal zero tolerance (both Decimal and IEEE-754 float64).
     """
     n_sym = len(symbols)
-    w = [float(v) if math.isfinite(float(v)) else 0.0 for v in raw_row]
+    if not any(raw_row) and not any(held_db) and not any(held_exec):
+        zeros = [0.0] * n_sym
+        quantized = _quantize_row_down_from_floats(
+            symbols,
+            zeros,
+            max_leg_leverage=max_leg_leverage,
+            max_gross_leverage=max_gross_leverage,
+            weight_quant=weight_quant,
+        )
+        return quantized, zeros, list(zeros)
 
-    # 1. Explicit BTC micro-tier exclusion policy if declared.
-    if btc_policy == "exclude":
-        for j, sym in enumerate(symbols):
-            if sym == "BTCUSDT":
-                w[j] = 0.0
+    isfin = _isfinite
+    flt = _float
+    max_leg = flt(max_leg_leverage)
+    max_gross = flt(max_gross_leverage)
+    neg_max_leg = -max_leg
+    exclude_btc = btc_policy == "exclude"
 
-    # 2. Pre-deadband per-leg and gross leverage caps.
-    max_leg = float(max_leg_leverage)
-    max_gross = float(max_gross_leverage)
-    w = [max(-max_leg, min(max_leg, v)) for v in w]
-    gross = sum(abs(v) for v in w)
-    if gross > max_gross:
-        scale = max_gross / max(gross, EPS)
-        w = [v * scale for v in w]
+    # 1 & 2. Sanitize, optional BTC exclusion, pre-deadband per-leg & gross caps in one pass.
+    w: list[float] = [0.0] * n_sym
+    gross = 0.0
+    for j in range(n_sym):
+        if exclude_btc and symbols[j] == "BTCUSDT":
+            continue
+        rv = raw_row[j]
+        v = rv if type(rv) is float else flt(rv)
+        if not isfin(v) or v == 0.0:
+            continue
+        if v > max_leg:
+            v = max_leg
+        elif v < neg_max_leg:
+            v = neg_max_leg
+        w[j] = v
+        gross += -v if v < 0.0 else v
+
+    if gross > max_gross - 1e-13:
+        gross = sum(abs(v) for v in w)
+        if gross > max_gross:
+            scale = max_gross / max(EPS, gross)
+            for j in range(n_sym):
+                w[j] *= scale
 
     # 3. Post-netting rebalance deadband latch with zero-tolerance cap enforcement.
-    next_held_db = [float(v) for v in held_db]
-    if deadband_abs > 0.0 or deadband_rel > 0.0:
+    use_deadband = deadband_abs > 0.0 or deadband_rel > 0.0
+    next_held_db = [v if type(v) is float else flt(v) for v in held_db]
+    if use_deadband:
         cand_db = list(next_held_db)
+        cand_gross = 0.0
+        all_valid_leg = True
         for j in range(n_sym):
             tw = w[j]
             cw = next_held_db[j]
-            if abs(tw) <= 1e-12:
+            abs_tw = -tw if tw < 0.0 else tw
+            if abs_tw <= 1e-12:
                 cand_db[j] = 0.0
-            elif (
-                abs(cw) <= 1e-12
-                or (cw * tw) < 0.0
-                or abs(tw - cw) > max(deadband_abs, deadband_rel * abs(cw))
-            ):
+                continue
+            abs_cw = -cw if cw < 0.0 else cw
+            if abs_cw <= 1e-12 or (cw * tw) < 0.0:
                 cand_db[j] = tw
-        next_held_db = enforce_row_leverage_caps(
-            cand_db,
-            next_held_db,
-            max_leg=max_leg,
-            max_gross=max_gross,
-        )
-        w = list(next_held_db)
+                cand_gross += abs_tw
+            else:
+                diff = tw - cw
+                if diff < 0.0:
+                    diff = -diff
+                if diff > max(deadband_abs, deadband_rel * abs_cw):
+                    cand_db[j] = tw
+                    cand_gross += abs_tw
+                else:
+                    if not isfin(cw) or abs_cw > max_leg:
+                        all_valid_leg = False
+                    else:
+                        cand_gross += abs_cw
+        if all_valid_leg and cand_gross <= max_gross - 1e-13:
+            next_held_db = cand_db
+        else:
+            next_held_db = enforce_row_leverage_caps(
+                cand_db,
+                next_held_db,
+                max_leg=max_leg,
+                max_gross=max_gross,
+            )
+        w = next_held_db
 
     # 4. Causal min_notional & step-size ROUND_FLOOR quantization / delta latching.
-    next_held_exec = [float(v) for v in held_exec]
-    if (
+    use_exec_profile = (
         ref_cap is not None
         and ref_cap > 0.0
         and (min_notional_aware or step_round_aware)
         and step_by_j is not None
         and minn_by_j is not None
-    ):
-        prev_held = list(next_held_exec)
+    )
+    next_held_exec = [v if type(v) is float else flt(v) for v in held_exec]
+    if use_exec_profile:
+        assert ref_cap is not None and step_by_j is not None and minn_by_j is not None
+        prev_held = next_held_exec
         cand = list(prev_held)
+        cand_gross = 0.0
+        all_valid_leg = True
+        flr = _floor
+        csign = _copysign
         for j in range(n_sym):
             tw = w[j]
             cw = prev_held[j]
-            px = float(close_row[j])
-            if abs(tw) <= 1e-12:
+            abs_tw = -tw if tw < 0.0 else tw
+            if abs_tw <= 1e-12:
                 cand[j] = 0.0
                 continue
-            if not math.isfinite(px) or px <= 0.0:
-                cand[j] = cw
+            px_raw = close_row[j]
+            px = px_raw if type(px_raw) is float else flt(px_raw)
+            if not isfin(px) or px <= 0.0:
+                if not isfin(cw) or abs(cw) > max_leg:
+                    all_valid_leg = False
+                else:
+                    cand_gross += -cw if cw < 0.0 else cw
                 continue
 
-            step = float(step_by_j[j])
-            min_n = float(minn_by_j[j])
+            step_raw = step_by_j[j]
+            minn_raw = minn_by_j[j]
+            step = step_raw if type(step_raw) is float else flt(step_raw)
+            min_n = minn_raw if type(minn_raw) is float else flt(minn_raw)
             lot_notional = step * px
-            min_exec_notional = max(min_n, lot_notional) * min_notional_buffer
-            target_notional = abs(tw) * ref_cap
+            min_exec_notional = max(lot_notional, min_n) * min_notional_buffer
+            target_notional = abs_tw * ref_cap
             steps_target = (
-                math.floor(target_notional / max(lot_notional, EPS)) if step_round_aware else 1
+                flr(target_notional / max(EPS, lot_notional))
+                if step_round_aware
+                else 1
             )
             fillable_target = (
                 not min_notional_aware or target_notional >= min_exec_notional
             ) and (
                 not step_round_aware
-                or (steps_target >= 1 and steps_target * lot_notional >= min_n * min_notional_buffer)
+                or (
+                    steps_target >= 1
+                    and steps_target * lot_notional >= min_n * min_notional_buffer
+                )
             )
+            abs_cw = -cw if cw < 0.0 else cw
             if not fillable_target:
-                cand[j] = 0.0 if (abs(cw) <= 1e-12 or (cw * tw) < 0.0) else cw
+                if abs_cw <= 1e-12 or (cw * tw) < 0.0:
+                    cand[j] = 0.0
+                else:
+                    if not isfin(cw) or abs_cw > max_leg:
+                        all_valid_leg = False
+                    else:
+                        cand_gross += abs_cw
                 continue
 
             if step_round_aware and lot_notional > 0.0:
-                tw_eff = math.copysign((steps_target * lot_notional) / ref_cap, tw)
+                tw_eff = csign((steps_target * lot_notional) / ref_cap, tw)
             else:
                 tw_eff = tw
 
-            if abs(cw) <= 1e-12 or (cw * tw_eff) < 0.0:
+            if abs_cw <= 1e-12 or (cw * tw_eff) < 0.0:
                 cand[j] = tw_eff
+                abs_eff = -tw_eff if tw_eff < 0.0 else tw_eff
+                if not isfin(tw_eff) or abs_eff > max_leg:
+                    all_valid_leg = False
+                else:
+                    cand_gross += abs_eff
             else:
-                delta_notional = abs(tw_eff - cw) * ref_cap
-                is_add = abs(tw_eff) > abs(cw)
-                min_delta = (
-                    min_exec_notional if is_add else max(lot_notional * min_notional_buffer, 1e-9)
-                )
+                diff = tw_eff - cw
+                delta_notional = (-diff if diff < 0.0 else diff) * ref_cap
+                abs_eff = -tw_eff if tw_eff < 0.0 else tw_eff
+                is_add = abs_eff > abs_cw
+                if is_add:
+                    min_delta = min_exec_notional
+                else:
+                    min_delta = max(1e-9, lot_notional * min_notional_buffer)
                 if delta_notional >= min_delta:
                     cand[j] = tw_eff
+                    if not isfin(tw_eff) or abs_eff > max_leg:
+                        all_valid_leg = False
+                    else:
+                        cand_gross += abs_eff
+                else:
+                    if not isfin(cw) or abs_cw > max_leg:
+                        all_valid_leg = False
+                    else:
+                        cand_gross += abs_cw
 
-        next_held_exec = enforce_row_leverage_caps(
-            cand,
-            prev_held,
-            max_leg=max_leg,
-            max_gross=max_gross,
-            step_by_j=step_by_j,
-            minn_by_j=minn_by_j,
-            px_row=close_row,
-            ref_cap=ref_cap,
-            buf=min_notional_buffer,
-            step_round_aware=step_round_aware,
-            min_notional_aware=min_notional_aware,
-        )
-        emitted_raw = {symbols[j]: next_held_exec[j] for j in range(n_sym)}
+        if all_valid_leg and cand_gross <= max_gross - 1e-13:
+            next_held_exec = cand
+        else:
+            next_held_exec = enforce_row_leverage_caps(
+                cand,
+                prev_held,
+                max_leg=max_leg,
+                max_gross=max_gross,
+                step_by_j=step_by_j,
+                minn_by_j=minn_by_j,
+                px_row=close_row,
+                ref_cap=ref_cap,
+                buf=min_notional_buffer,
+                step_round_aware=step_round_aware,
+                min_notional_aware=min_notional_aware,
+            )
+        emitted_vals = next_held_exec
     else:
-        emitted_raw = {symbols[j]: w[j] for j in range(n_sym)}
+        emitted_vals = w
 
     # 5. Zero-tolerance downward quantization at emission (closes Astra P2 G1_EPS).
-    quantized = quantize_row_down_zero_tolerance(
-        emitted_raw,
+    quantized = _quantize_row_down_from_floats(
+        symbols,
+        emitted_vals,
         max_leg_leverage=max_leg_leverage,
         max_gross_leverage=max_gross_leverage,
         weight_quant=weight_quant,
     )
-    if (
-        ref_cap is not None
-        and ref_cap > 0.0
-        and (min_notional_aware or step_round_aware)
-        and step_by_j is not None
-        and minn_by_j is not None
-    ):
-        next_held_exec = [float(quantized[sym]) for sym in symbols]
-    elif deadband_abs > 0.0 or deadband_rel > 0.0:
-        next_held_db = [float(quantized[sym]) for sym in symbols]
+    if use_exec_profile:
+        next_held_exec = [flt(quantized[sym]) for sym in symbols]
+    elif use_deadband:
+        next_held_db = [flt(quantized[sym]) for sym in symbols]
     return quantized, next_held_db, next_held_exec
 
 

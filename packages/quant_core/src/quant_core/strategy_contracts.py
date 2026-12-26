@@ -7,12 +7,15 @@ from quant_research, quant_agent_bridge, quant_transport, or legacy B2 engines.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
+import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
+from json.encoder import encode_basestring
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
@@ -252,9 +255,188 @@ class HorizonCandidateV1:
         }
 
 
+_PRIMITIVE_TYPES: frozenset[type] = frozenset((str, int, bool, type(None)))
+_STR_TYPE_SET: frozenset[type] = frozenset((str,))
+_FROZEN_TOKEN_COUNTER = itertools.count(1)
+_MAX_WRAPPER_SHA_CACHE = 8
+_REGISTER_FLAT_DICT_MIN_LEN = 7
+_NO_SIG = object()
+
+
+class _FrozenBackingDict(dict[str, Any]):
+    """Private backing dict for freeze_value-created MappingProxyType instances.
+
+    Never exposed outside this module; its lifetime is strictly 1-to-1 with its
+    owning MappingProxyType so weakref eviction runs synchronously before the
+    proxy's memory address can ever be reused.
+    """
+
+    __slots__ = ("__weakref__",)
+
+
+class _FrozenMeta:
+    __slots__ = (
+        "backing_ref",
+        "canonical_json",
+        "canonical_sha256",
+        "token",
+        "wrapper_sha_cache",
+    )
+
+    def __init__(self, token: int, backing_ref: weakref.ReferenceType[_FrozenBackingDict]) -> None:
+        self.token = token
+        self.backing_ref = backing_ref
+        self.canonical_json: str | None = None
+        self.canonical_sha256: str | None = None
+        self.wrapper_sha_cache: dict[Any, str] | None = None
+
+
+_FROZEN_PROXIES: dict[int, _FrozenMeta] = {}
+
+
+class _FrozenEvictor:
+    __slots__ = ("pid",)
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+
+    def __call__(self, _ref: Any, _pop: Any = _FROZEN_PROXIES.pop) -> None:
+        _pop(self.pid, None)
+
+
+def _register_frozen_dict(sorted_items: dict[str, Any]) -> MappingProxyType[str, Any]:
+    backing = _FrozenBackingDict(sorted_items)
+    mp = MappingProxyType(backing)
+    pid = id(mp)
+    _FROZEN_PROXIES[pid] = _FrozenMeta(
+        next(_FROZEN_TOKEN_COUNTER),
+        weakref.ref(backing, _FrozenEvictor(pid)),
+    )
+    return mp
+
+
+_EMPTY_FROZEN_MAPPING: MappingProxyType[str, Any] = _register_frozen_dict({})
+_EMPTY_FROZEN_META: _FrozenMeta = _FROZEN_PROXIES[id(_EMPTY_FROZEN_MAPPING)]
+_EMPTY_FROZEN_META.canonical_json = "{}"
+_EMPTY_FROZEN_META.canonical_sha256 = hashlib.sha256(b"{}").hexdigest()
+
+
+def _get_frozen_meta(mp: MappingProxyType[Any, Any]) -> _FrozenMeta | None:
+    meta = _FROZEN_PROXIES.get(id(mp))
+    if meta is not None and meta.backing_ref() is not None:
+        return meta
+    return None
+
+
+def _frozen_json_default(obj: object) -> Any:
+    t = type(obj)
+    if t is MappingProxyType:
+        meta = _get_frozen_meta(obj)  # type: ignore[arg-type]
+        if meta is not None:
+            backing = meta.backing_ref()
+            if backing is not None:
+                return backing
+        # Unregistered flat frozen MappingProxyType inside a registered frozen parent.
+        return dict(obj)  # type: ignore[arg-type]
+    if isinstance(obj, Decimal):
+        return format(obj, "f")
+    raise StrategyContractError("UNSUPPORTED_CANONICAL_TYPE", t.__name__)
+
+
+_FROZEN_JSON_ENCODER = json.JSONEncoder(
+    sort_keys=False,
+    separators=(",", ":"),
+    ensure_ascii=False,
+    allow_nan=False,
+    default=_frozen_json_default,
+)
+_SORTED_JSON_ENCODER = json.JSONEncoder(
+    sort_keys=True,
+    separators=(",", ":"),
+    ensure_ascii=False,
+    allow_nan=False,
+)
+
+
+def _encode_frozen_meta(meta: _FrozenMeta) -> str:
+    cached = meta.canonical_json
+    if cached is not None:
+        return cached
+    backing = meta.backing_ref()
+    assert backing is not None
+    encoded = _FROZEN_JSON_ENCODER.encode(backing)
+    meta.canonical_json = encoded
+    return encoded
+
+
 def _normalize_for_json(value: object) -> Any:
-    if value is None or type(value) is bool or type(value) is int or type(value) is str:
+    t = type(value)
+    if value is None or t is str or t is int or t is bool:
         return value
+    if t is dict:
+        if not value:
+            return {}
+        for key in value:
+            if type(key) is not str:
+                raise StrategyContractError("NON_STRING_MAPPING_KEY", type(key).__name__)
+        result: dict[str, Any] = {}
+        for key in sorted(value):
+            v = value[key]
+            vt = type(v)
+            if v is None or vt is str or vt is int or vt is bool:
+                result[key] = v
+            else:
+                result[key] = _normalize_for_json(v)
+        return result
+    if t is list:
+        n = len(value)
+        if n == 0:
+            return []
+        if n >= 8 and set(map(type, value)) <= _PRIMITIVE_TYPES:
+            return value.copy()
+        return [
+            v
+            if (v is None or type(v) is str or type(v) is int or type(v) is bool)
+            else _normalize_for_json(v)
+            for v in value
+        ]
+    if t is tuple:
+        n = len(value)
+        if n == 0:
+            return []
+        if n >= 8 and set(map(type, value)) <= _PRIMITIVE_TYPES:
+            return list(value)
+        return [
+            v
+            if (v is None or type(v) is str or type(v) is int or type(v) is bool)
+            else _normalize_for_json(v)
+            for v in value
+        ]
+    if t is MappingProxyType:
+        meta = _get_frozen_meta(value)
+        if meta is not None:
+            backing = meta.backing_ref()
+            if backing is not None:
+                # Keys are already validated sorted strings; produce a fresh mutable dict.
+                out: dict[str, Any] = {}
+                for key, v in backing.items():
+                    vt = type(v)
+                    if v is None or vt is str or vt is int or vt is bool:
+                        out[key] = v
+                    else:
+                        out[key] = _normalize_for_json(v)
+                return out
+        for key in value:
+            if type(key) is not str:
+                raise StrategyContractError("NON_STRING_MAPPING_KEY", type(key).__name__)
+        return {key: _normalize_for_json(value[key]) for key in sorted(value)}
+    if t is Decimal:
+        if not value.is_finite():
+            raise StrategyContractError("NON_FINITE_DECIMAL", repr(value))
+        return format(value, "f")
+    if t is float:
+        raise StrategyContractError("BINARY_FLOAT_FORBIDDEN", repr(value))
+    # Subclass fallbacks
     if isinstance(value, float):
         raise StrategyContractError("BINARY_FLOAT_FORBIDDEN", repr(value))
     if isinstance(value, Decimal):
@@ -262,21 +444,112 @@ def _normalize_for_json(value: object) -> Any:
             raise StrategyContractError("NON_FINITE_DECIMAL", repr(value))
         return format(value, "f")
     if isinstance(value, Mapping):
-        result: dict[str, Any] = {}
-        for key in sorted(value.keys()):
+        for key in value:
             if type(key) is not str:
                 raise StrategyContractError("NON_STRING_MAPPING_KEY", type(key).__name__)
-            result[key] = _normalize_for_json(value[key])
-        return result
+        return {key: _normalize_for_json(value[key]) for key in sorted(value)}
     if isinstance(value, (list, tuple)):
         return [_normalize_for_json(item) for item in value]
-    raise StrategyContractError("UNSUPPORTED_CANONICAL_TYPE", type(value).__name__)
+    raise StrategyContractError("UNSUPPORTED_CANONICAL_TYPE", t.__name__)
 
 
 def freeze_value(value: object) -> Any:
     """Recursively freeze canonical JSON-compatible values (rejecting binary floats)."""
-    if value is None or type(value) is bool or type(value) is int or type(value) is str:
+    t = type(value)
+    if value is None or t is str or t is int or t is bool:
         return value
+    if t is MappingProxyType:
+        if not value:
+            return _EMPTY_FROZEN_MAPPING
+        if _get_frozen_meta(value) is not None:
+            return value
+        for key in value:
+            if type(key) is not str:
+                raise StrategyContractError("NON_STRING_MAPPING_KEY", type(key).__name__)
+        frozen_ext: dict[str, Any] = {}
+        has_nested_ext = False
+        for key in sorted(value):
+            v = value[key]
+            vt = type(v)
+            if v is None or vt is str or vt is int or vt is bool:
+                frozen_ext[key] = v
+            else:
+                fv = freeze_value(v)
+                frozen_ext[key] = fv
+                if type(fv) is not Decimal:
+                    has_nested_ext = True
+        if has_nested_ext or len(frozen_ext) >= _REGISTER_FLAT_DICT_MIN_LEN:
+            return _register_frozen_dict(frozen_ext)
+        return MappingProxyType(frozen_ext)
+    if t is dict:
+        n = len(value)
+        if n == 0:
+            return _EMPTY_FROZEN_MAPPING
+        try:
+            keys = sorted(value)
+        except TypeError:
+            for key in value:
+                if type(key) is not str:
+                    raise StrategyContractError(
+                        "NON_STRING_MAPPING_KEY", type(key).__name__
+                    ) from None
+            raise
+        frozen: dict[str, Any] = {}
+        has_nested = False
+        for key in keys:
+            if type(key) is not str:
+                raise StrategyContractError("NON_STRING_MAPPING_KEY", type(key).__name__)
+            v = value[key]
+            vt = type(v)
+            if v is None or vt is str or vt is int or vt is bool:
+                frozen[key] = v
+            else:
+                fv = freeze_value(v)
+                frozen[key] = fv
+                if type(fv) is not Decimal:
+                    has_nested = True
+        if has_nested or n >= _REGISTER_FLAT_DICT_MIN_LEN:
+            return _register_frozen_dict(frozen)
+        return MappingProxyType(frozen)
+    if t is list:
+        n = len(value)
+        if n == 0:
+            return ()
+        if n >= 8 and set(map(type, value)) <= _PRIMITIVE_TYPES:
+            return tuple(value)
+        return tuple(
+            [
+                v
+                if (v is None or type(v) is str or type(v) is int or type(v) is bool)
+                else freeze_value(v)
+                for v in value
+            ]
+        )
+    if t is tuple:
+        n = len(value)
+        if n == 0:
+            return value
+        if n >= 8 and set(map(type, value)) <= _PRIMITIVE_TYPES:
+            return value
+        changed = False
+        out_items: list[Any] = []
+        for v in value:
+            vt = type(v)
+            if v is None or vt is str or vt is int or vt is bool:
+                out_items.append(v)
+            else:
+                fv = freeze_value(v)
+                if fv is not v:
+                    changed = True
+                out_items.append(fv)
+        return tuple(out_items) if changed else value
+    if t is Decimal:
+        if not value.is_finite():
+            raise StrategyContractError("NON_FINITE_DECIMAL", repr(value))
+        return value
+    if t is float:
+        raise StrategyContractError("BINARY_FLOAT_FORBIDDEN", repr(value))
+    # Subclass fallbacks
     if isinstance(value, float):
         raise StrategyContractError("BINARY_FLOAT_FORBIDDEN", repr(value))
     if isinstance(value, Decimal):
@@ -284,31 +557,220 @@ def freeze_value(value: object) -> Any:
             raise StrategyContractError("NON_FINITE_DECIMAL", repr(value))
         return value
     if isinstance(value, Mapping):
-        frozen: dict[str, Any] = {}
-        for key in sorted(value.keys()):
+        if not value:
+            return _EMPTY_FROZEN_MAPPING
+        for key in value:
             if type(key) is not str:
                 raise StrategyContractError("NON_STRING_MAPPING_KEY", type(key).__name__)
-            frozen[key] = freeze_value(value[key])
-        return MappingProxyType(frozen)
+        frozen_sub: dict[str, Any] = {}
+        has_nested_sub = False
+        for key in sorted(value):
+            fv = freeze_value(value[key])
+            frozen_sub[key] = fv
+            if not (fv is None or type(fv) is str or type(fv) is int or type(fv) is bool or type(fv) is Decimal):
+                has_nested_sub = True
+        if has_nested_sub or len(frozen_sub) >= _REGISTER_FLAT_DICT_MIN_LEN:
+            return _register_frozen_dict(frozen_sub)
+        return MappingProxyType(frozen_sub)
     if isinstance(value, (list, tuple)):
-        return tuple(freeze_value(item) for item in value)
-    raise StrategyContractError("UNSUPPORTED_CANONICAL_TYPE", type(value).__name__)
+        return tuple([freeze_value(item) for item in value])
+    raise StrategyContractError("UNSUPPORTED_CANONICAL_TYPE", t.__name__)
 
 
 def canonical_encode(value: object) -> str:
     """Serialize value deterministically to canonical UTF-8 JSON (no floats/NaN)."""
-    normalized = _normalize_for_json(value)
-    return json.dumps(
-        normalized,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    )
+    t = type(value)
+    if value is None:
+        return "null"
+    if t is str:
+        return encode_basestring(value)
+    if t is bool:
+        return "true" if value else "false"
+    if t is int:
+        return str(value)
+    if t is MappingProxyType:
+        meta = _get_frozen_meta(value)
+        if meta is not None:
+            return _encode_frozen_meta(meta)
+        for key in value:
+            if type(key) is not str:
+                raise StrategyContractError("NON_STRING_MAPPING_KEY", type(key).__name__)
+        return (
+            "{"
+            + ",".join(f"{encode_basestring(k)}:{canonical_encode(value[k])}" for k in sorted(value))
+            + "}"
+        )
+    if t is dict:
+        n = len(value)
+        if n == 0:
+            return "{}"
+        if (
+            n >= 8
+            and set(map(type, value)) == _STR_TYPE_SET
+            and set(map(type, value.values())) <= _PRIMITIVE_TYPES
+        ):
+            return _SORTED_JSON_ENCODER.encode(value)
+        for key in value:
+            if type(key) is not str:
+                raise StrategyContractError("NON_STRING_MAPPING_KEY", type(key).__name__)
+        parts: list[str] = []
+        for k in sorted(value):
+            v = value[k]
+            vt = type(v)
+            if v is None:
+                vs = "null"
+            elif vt is str:
+                vs = encode_basestring(v)
+            elif vt is bool:
+                vs = "true" if v else "false"
+            elif vt is int:
+                vs = str(v)
+            elif vt is MappingProxyType:
+                meta = _get_frozen_meta(v)
+                vs = _encode_frozen_meta(meta) if meta is not None else canonical_encode(v)
+            else:
+                vs = canonical_encode(v)
+            parts.append(f"{encode_basestring(k)}:{vs}")
+        return "{" + ",".join(parts) + "}"
+    if t is list or t is tuple:
+        n = len(value)
+        if n == 0:
+            return "[]"
+        if n >= 8 and set(map(type, value)) <= _PRIMITIVE_TYPES:
+            return _SORTED_JSON_ENCODER.encode(value)
+        seq_parts: list[str] = []
+        for item in value:
+            it = type(item)
+            if item is None:
+                seq_parts.append("null")
+            elif it is str:
+                seq_parts.append(encode_basestring(item))
+            elif it is bool:
+                seq_parts.append("true" if item else "false")
+            elif it is int:
+                seq_parts.append(str(item))
+            elif it is MappingProxyType:
+                meta = _get_frozen_meta(item)
+                seq_parts.append(_encode_frozen_meta(meta) if meta is not None else canonical_encode(item))
+            else:
+                seq_parts.append(canonical_encode(item))
+        return "[" + ",".join(seq_parts) + "]"
+    if t is Decimal:
+        if not value.is_finite():
+            raise StrategyContractError("NON_FINITE_DECIMAL", repr(value))
+        return encode_basestring(format(value, "f"))
+    if t is float:
+        raise StrategyContractError("BINARY_FLOAT_FORBIDDEN", repr(value))
+    # Subclass fallbacks
+    if isinstance(value, float):
+        raise StrategyContractError("BINARY_FLOAT_FORBIDDEN", repr(value))
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise StrategyContractError("NON_FINITE_DECIMAL", repr(value))
+        return encode_basestring(format(value, "f"))
+    if isinstance(value, Mapping):
+        for key in value:
+            if type(key) is not str:
+                raise StrategyContractError("NON_STRING_MAPPING_KEY", type(key).__name__)
+        return (
+            "{"
+            + ",".join(f"{encode_basestring(k)}:{canonical_encode(value[k])}" for k in sorted(value))
+            + "}"
+        )
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(canonical_encode(item) for item in value) + "]"
+    raise StrategyContractError("UNSUPPORTED_CANONICAL_TYPE", t.__name__)
+
+
+def _wrapper_sha_signature(
+    value: object,
+    depth: int,
+    anchor_box: list[_FrozenMeta | None],
+) -> Any:
+    """Build collision-free structural key for small wrapper dicts holding frozen proxies."""
+    t = type(value)
+    if value is None:
+        return None
+    if t is str:
+        return value
+    if t is bool:
+        return ("b", value)
+    if t is int:
+        return ("i", value)
+    if t is MappingProxyType:
+        meta = _get_frozen_meta(value)
+        if meta is not None:
+            if anchor_box[0] is None and meta is not _EMPTY_FROZEN_META:
+                anchor_box[0] = meta
+            return ("m", meta.token)
+        if depth < 3 and len(value) <= 8:
+            for k in value:
+                if type(k) is not str:
+                    return _NO_SIG
+            mp_items: list[tuple[str, Any]] = []
+            for k in sorted(value):
+                sub = _wrapper_sha_signature(value[k], depth + 1, anchor_box)
+                if sub is _NO_SIG:
+                    return _NO_SIG
+                mp_items.append((k, sub))
+            return ("D", tuple(mp_items))
+        return _NO_SIG
+    if t is Decimal:
+        if not value.is_finite():
+            return _NO_SIG
+        return ("d", format(value, "f"))
+    if t is dict and depth < 2 and len(value) <= 64:
+        for k in value:
+            if type(k) is not str:
+                return _NO_SIG
+        items: list[tuple[str, Any]] = []
+        for k in sorted(value):
+            sub = _wrapper_sha_signature(value[k], depth + 1, anchor_box)
+            if sub is _NO_SIG:
+                return _NO_SIG
+            items.append((k, sub))
+        return ("D", tuple(items))
+    if (t is tuple or t is list) and depth < 3 and len(value) <= 16:
+        seq_items: list[Any] = []
+        for item in value:
+            sub = _wrapper_sha_signature(item, depth + 1, anchor_box)
+            if sub is _NO_SIG:
+                return _NO_SIG
+            seq_items.append(sub)
+        return ("L", tuple(seq_items))
+    return _NO_SIG
 
 
 def canonical_sha256(value: object) -> str:
     """Compute lowercase 64-hex SHA-256 of canonical UTF-8 JSON representation."""
+    t = type(value)
+    if t is MappingProxyType:
+        meta = _get_frozen_meta(value)
+        if meta is not None:
+            cached = meta.canonical_sha256
+            if cached is not None:
+                return cached
+            digest = hashlib.sha256(_encode_frozen_meta(meta).encode("utf-8")).hexdigest()
+            meta.canonical_sha256 = digest
+            return digest
+    elif t is dict and len(value) <= 64:
+        anchor_box: list[_FrozenMeta | None] = [None]
+        sig = _wrapper_sha_signature(value, 0, anchor_box)
+        anchor = anchor_box[0]
+        if sig is not _NO_SIG and anchor is not None:
+            wcache = anchor.wrapper_sha_cache
+            if wcache is not None:
+                hit = wcache.get(sig)
+                if hit is not None:
+                    return hit
+            digest = hashlib.sha256(canonical_encode(value).encode("utf-8")).hexdigest()
+            if wcache is None:
+                anchor.wrapper_sha_cache = {sig: digest}
+            else:
+                if len(wcache) >= _MAX_WRAPPER_SHA_CACHE:
+                    wcache.clear()
+                wcache[sig] = digest
+            return digest
     return hashlib.sha256(canonical_encode(value).encode("utf-8")).hexdigest()
 
 
@@ -559,7 +1021,7 @@ class StrategySpec:
                 repr(dep_name),
             )
             clean_deps[dep_name] = require_sha256(dep_sha, f"dependency_digests[{dep_name}]")
-        object.__setattr__(self, "dependency_digests", MappingProxyType(clean_deps))
+        object.__setattr__(self, "dependency_digests", _register_frozen_dict(clean_deps))
         require_contract(
             type(self.description) is str and len(self.description) <= 500 and self.description.isprintable(),
             "INVALID_DESCRIPTION",

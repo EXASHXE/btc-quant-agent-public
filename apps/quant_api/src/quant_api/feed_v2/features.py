@@ -68,18 +68,28 @@ def _float_to_abi_decimal(value: float) -> Decimal:
     return Decimal(rendered)
 
 
+def _fast_positive_decimal(value: Any, field_name: str) -> Decimal:
+    if type(value) is Decimal and value.is_finite() and value > ZERO:
+        return value
+    parsed = parse_strict_decimal(value, field_name, positive=True)
+    assert parsed is not None
+    return parsed
+
+
 def _extract_bar_fields(
     bar: Mapping[str, Any] | BarV2 | HourlyFeatureBarV2,
 ) -> tuple[int, int, Decimal]:
-    if isinstance(bar, Mapping):
+    if type(bar) is dict or isinstance(bar, Mapping):
         open_ms = bar["open_ms"]
         end_ms = bar["end_ms"]
-        close = parse_strict_decimal(bar["close"], "bar.close", positive=True)
+        raw_close = bar["close"]
     else:
         open_ms = bar.open_ms
         end_ms = bar.end_ms
-        close = parse_strict_decimal(bar.close, "bar.close", positive=True)
-    assert close is not None
+        raw_close = bar.close
+    close = _fast_positive_decimal(raw_close, "bar.close")
+    if type(open_ms) is int and open_ms >= 0 and type(end_ms) is int and end_ms >= 1:
+        return open_ms, end_ms, close
     return (
         require_exact_int(open_ms, "open_ms", minimum=0),
         require_exact_int(end_ms, "end_ms", minimum=1),
@@ -163,7 +173,7 @@ def compute_hourly_rv_semivariance(
 def _extract_bar_ohlc_fields(
     bar: Mapping[str, Any] | BarV2 | HourlyFeatureBarV2,
 ) -> tuple[int, int, Decimal, Decimal, Decimal, Decimal]:
-    if isinstance(bar, Mapping):
+    if type(bar) is dict or isinstance(bar, Mapping):
         open_ms = bar["open_ms"]
         end_ms = bar["end_ms"]
         raw_o, raw_h, raw_l, raw_c = bar["open"], bar["high"], bar["low"], bar["close"]
@@ -175,6 +185,8 @@ def _extract_bar_ohlc_fields(
     h = _parse_binance_decimal(raw_h, "bar.high", positive=True)
     low_p = _parse_binance_decimal(raw_l, "bar.low", positive=True)
     c = _parse_binance_decimal(raw_c, "bar.close", positive=True)
+    if type(open_ms) is int and open_ms >= 0 and type(end_ms) is int and end_ms >= 1:
+        return open_ms, end_ms, o, h, low_p, c
     return (
         require_exact_int(open_ms, "open_ms", minimum=0),
         require_exact_int(end_ms, "end_ms", minimum=1),

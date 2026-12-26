@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import contextmanager, nullcontext
 from decimal import Decimal
@@ -38,12 +40,93 @@ class ExecutionStore:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._sync_cursor: dict[str, Any] | None = None
         init_domain_db(
             path,
             app_id=EXECUTION_APP_ID,
             user_version=EXECUTION_USER_VERSION,
             ddl=EXECUTION_DDL,
         )
+
+    def _file_inode(self) -> tuple[int, int] | None:
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return None
+        return (st.st_dev, st.st_ino)
+
+    @staticmethod
+    def _inspect_jsonl_state(ledger: ExecutionEventLedger) -> tuple[int, int, int, bool] | None:
+        """Return (dev, ino, size, ends_with_newline) for optional ledger JSONL backing file."""
+        jpath = getattr(ledger, "_jsonl_path", None)
+        if jpath is None:
+            return None
+        try:
+            st = os.stat(jpath)
+        except OSError:
+            return None
+        if st.st_size == 0:
+            return (st.st_dev, st.st_ino, 0, True)
+        try:
+            with open(jpath, "rb") as fh:
+                fh.seek(-1, os.SEEK_END)
+                ends_nl = fh.read(1) == b"\n"
+        except OSError:
+            return None
+        return (st.st_dev, st.st_ino, st.st_size, ends_nl)
+
+    @staticmethod
+    def _ledger_stream_views(
+        ledger: ExecutionEventLedger,
+    ) -> tuple[dict[str, Sequence[Any]], Sequence[Any], bool]:
+        """Access internal append-only lists directly when available to avoid O(N) tuple copies."""
+        if getattr(ledger, "_intent_events", None) is not None:
+            streams: dict[str, Sequence[Any]] = {
+                "intent_events": ledger._intent_events,
+                "order_events": ledger._order_events,
+                "fill_events": ledger._fill_events,
+                "markout_events": ledger._markout_events,
+                "funding_events": ledger._funding_events,
+                "reconciliation_events": ledger._reconciliation_events,
+                "risk_state_events": ledger._risk_state_events,
+            }
+            return streams, ledger._append_timeline, True
+        return (
+            {
+                "intent_events": ledger.intent_events,
+                "order_events": ledger.order_events,
+                "fill_events": ledger.fill_events,
+                "markout_events": ledger.markout_events,
+                "funding_events": ledger.funding_events,
+                "reconciliation_events": ledger.reconciliation_events,
+                "risk_state_events": ledger.risk_state_events,
+            },
+            ledger.processing_streams,
+            False,
+        )
+
+    @staticmethod
+    def _event_boundary_id(stream_name: str, ev: Any) -> Any:
+        if stream_name == "intent_events":
+            return ev.intent_id
+        if stream_name == "order_events":
+            return ev.event_id
+        if stream_name == "fill_events":
+            return ev.fill_id
+        if stream_name == "markout_events":
+            return (ev.fill_id, ev.horizon_ms)
+        if stream_name == "funding_events":
+            return ev.settlement_id
+        if stream_name == "reconciliation_events":
+            return ev.reconcile_id
+        return ev.event_id
+
+    @staticmethod
+    def _db_replay_watermark(conn: sqlite3.Connection) -> tuple[int, int]:
+        row = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM ledger_replay_log"
+        ).fetchone()
+        return (int(row[0]), int(row[1]))
 
     @contextmanager
     def write(self, *, initial: bool = False):
@@ -133,14 +216,103 @@ class ExecutionStore:
     def sync_ledger(
         self, ledger: ExecutionEventLedger, *, db: sqlite3.Connection | None = None
     ) -> None:
-        """Persist all newly appended 6-table telemetry + RiskStateEvent rows idempotently."""
+        """Persist all newly appended 6-table telemetry + RiskStateEvent rows idempotently.
+
+        Advances incrementally from the validated high-water cursor when the SQLite replay log,
+        stream boundary IDs, and optional JSONL backing file (inode/size/newline boundary) all
+        match; falls back automatically to a full idempotent scan on any mismatch, truncation,
+        rotation, replacement, or transaction rollback.
+        """
         with self._tx(db) as conn:
+            db_inode = self._file_inode()
+            db_wm = self._db_replay_watermark(conn)
+            jsonl_state = self._inspect_jsonl_state(ledger)
+            streams_view, raw_tl, tl_is_tuples = self._ledger_stream_views(ledger)
+            stream_names = (
+                "intent_events",
+                "order_events",
+                "fill_events",
+                "markout_events",
+                "funding_events",
+                "reconciliation_events",
+                "risk_state_events",
+            )
+            cur_lens = {name: len(streams_view[name]) for name in stream_names}
+            cur_tl_len = len(raw_tl)
+            tl_last = (
+                (raw_tl[-1][0] if tl_is_tuples else raw_tl[-1]) if cur_tl_len > 0 else None
+            )
+
+            use_incremental = False
+            cursor = self._sync_cursor
+            if cursor is not None and db_inode is not None:
+                prev_tl_entry = (
+                    (raw_tl[cursor["tl_len"] - 1][0] if tl_is_tuples else raw_tl[cursor["tl_len"] - 1])
+                    if 0 < cursor["tl_len"] <= cur_tl_len
+                    else None
+                )
+                if (
+                    cursor["db_inode"] == db_inode
+                    and cursor["db_wm"] == db_wm
+                    and (jsonl_state is None or (
+                        cursor["jsonl_state"] is not None
+                        and jsonl_state[3]
+                        and jsonl_state[0] == cursor["jsonl_state"][0]
+                        and jsonl_state[1] == cursor["jsonl_state"][1]
+                        and jsonl_state[2] >= cursor["jsonl_state"][2]
+                    ))
+                    and not (jsonl_state is None and cursor["jsonl_state"] is not None)
+                    and cur_tl_len >= cursor["tl_len"]
+                    and (cursor["tl_len"] == 0 or prev_tl_entry == cursor["tl_last"])
+                    and all(cur_lens[n] >= cursor["lens"][n] for n in stream_names)
+                    and all(
+                        cursor["lens"][n] == 0
+                        or self._event_boundary_id(n, streams_view[n][cursor["lens"][n] - 1])
+                        == cursor["last_ids"][n]
+                        for n in stream_names
+                    )
+                ):
+                    use_incremental = True
+
+            if use_incremental and cursor is not None:
+                offsets = cursor["lens"]
+                tl_offset = cursor["tl_len"]
+                if (
+                    tl_offset == cur_tl_len
+                    and all(offsets[n] == cur_lens[n] for n in stream_names)
+                ):
+                    # No new events appended; refresh jsonl size if it only grew validly.
+                    if jsonl_state != cursor["jsonl_state"]:
+                        self._sync_cursor = {**cursor, "jsonl_state": jsonl_state}
+                    return
+                new_streams_slice = (
+                    [entry[0] for entry in raw_tl[tl_offset:]]
+                    if tl_is_tuples
+                    else raw_tl[tl_offset:]
+                )
+                expected_tl = {
+                    "order_events": cur_lens["order_events"] - offsets["order_events"],
+                    "fill_events": cur_lens["fill_events"] - offsets["fill_events"],
+                    "risk_state_events": cur_lens["risk_state_events"] - offsets["risk_state_events"],
+                }
+                counts_tl = Counter(new_streams_slice)
+                if any(counts_tl.get(k, 0) != v for k, v in expected_tl.items()) or set(
+                    counts_tl
+                ).difference(expected_tl):
+                    use_incremental = False
+            if not use_incremental:
+                offsets = {n: 0 for n in stream_names}
+                tl_offset = 0
+                new_streams_slice = (
+                    [entry[0] for entry in raw_tl] if tl_is_tuples else raw_tl
+                )
+
             timeline: dict[str, list[tuple[str, str, str]]] = {
                 "order_events": [],
                 "fill_events": [],
                 "risk_state_events": [],
             }
-            for ev in ledger.intent_events:
+            for ev in streams_view["intent_events"][offsets["intent_events"] :]:
                 payload = _dump(ev)
                 conn.execute(
                     """INSERT OR IGNORE INTO intent_events (
@@ -164,7 +336,7 @@ class ExecutionStore:
                     "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
                     ("intent_events", ev.intent_id, payload),
                 )
-            for ev in ledger.order_events:
+            for ev in streams_view["order_events"][offsets["order_events"] :]:
                 payload = _dump(ev)
                 conn.execute(
                     """INSERT OR IGNORE INTO order_events (
@@ -183,7 +355,7 @@ class ExecutionStore:
                     ),
                 )
                 timeline["order_events"].append(("order_events", ev.event_id, payload))
-            for ev in ledger.fill_events:
+            for ev in streams_view["fill_events"][offsets["fill_events"] :]:
                 payload = _dump(ev)
                 conn.execute(
                     """INSERT OR IGNORE INTO fill_events (
@@ -204,7 +376,7 @@ class ExecutionStore:
                     ),
                 )
                 timeline["fill_events"].append(("fill_events", ev.fill_id, payload))
-            for ev in ledger.markout_events:
+            for ev in streams_view["markout_events"][offsets["markout_events"] :]:
                 payload = _dump(ev)
                 conn.execute(
                     """INSERT OR IGNORE INTO markout_events (fill_id, horizon_ms, valid, payload_json)
@@ -215,7 +387,7 @@ class ExecutionStore:
                     "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
                     ("markout_events", f"{ev.fill_id}:{ev.horizon_ms}", payload),
                 )
-            for ev in ledger.funding_events:
+            for ev in streams_view["funding_events"][offsets["funding_events"] :]:
                 payload = _dump(ev)
                 conn.execute(
                     """INSERT OR IGNORE INTO funding_events (
@@ -233,7 +405,7 @@ class ExecutionStore:
                     "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
                     ("funding_events", ev.settlement_id, payload),
                 )
-            for ev in ledger.reconciliation_events:
+            for ev in streams_view["reconciliation_events"][offsets["reconciliation_events"] :]:
                 payload = _dump(ev)
                 conn.execute(
                     """INSERT OR IGNORE INTO reconciliation_events (
@@ -254,7 +426,7 @@ class ExecutionStore:
                     "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
                     ("reconciliation_events", ev.reconcile_id, payload),
                 )
-            for ev in ledger.risk_state_events:
+            for ev in streams_view["risk_state_events"][offsets["risk_state_events"] :]:
                 payload = _dump(ev)
                 conn.execute(
                     """INSERT OR IGNORE INTO risk_state_events (
@@ -273,11 +445,31 @@ class ExecutionStore:
 
             # A single cycle can interleave fills, replacement protection and risk events.
             # Grouping by SQL table here would manufacture a clock regression on restart.
-            streams = {name: iter(rows) for name, rows in timeline.items()}
-            conn.executemany(
-                "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
-                (next(streams[name]) for name in ledger.processing_streams),
-            )
+            if new_streams_slice:
+                streams = {name: iter(rows) for name, rows in timeline.items()}
+                conn.executemany(
+                    "INSERT OR IGNORE INTO ledger_replay_log(table_name,record_id,payload_json) VALUES (?,?,?)",
+                    (next(streams[name]) for name in new_streams_slice),
+                )
+
+            if db_inode is not None:
+                post_wm = self._db_replay_watermark(conn)
+                self._sync_cursor = {
+                    "db_inode": db_inode,
+                    "db_wm": post_wm,
+                    "jsonl_state": jsonl_state,
+                    "lens": cur_lens,
+                    "last_ids": {
+                        n: (
+                            self._event_boundary_id(n, streams_view[n][-1])
+                            if cur_lens[n] > 0
+                            else None
+                        )
+                        for n in stream_names
+                    },
+                    "tl_len": cur_tl_len,
+                    "tl_last": tl_last,
+                }
 
     def load_ledger(self) -> ExecutionEventLedger:
         """Reconstruct canonical ExecutionEventLedger from durable SQLite replay log."""

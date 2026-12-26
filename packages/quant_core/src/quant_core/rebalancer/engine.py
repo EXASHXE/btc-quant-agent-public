@@ -35,7 +35,7 @@ from ..portfolio_v2 import (
     PortfolioPluginV2,
     PortfolioTargetDecisionV2,
 )
-from ..strategy_contracts import DAY_MS, require_contract, require_exact_int
+from ..strategy_contracts import DAY_MS, canonical_sha256, require_contract, require_exact_int
 from ..strategy_v2 import (
     CrossAssetFrameV2,
     StrategyStateV2,
@@ -57,6 +57,7 @@ from .execution import (
 )
 from .flatten import flatten_all_positions
 from .models import (
+    _MAX_DAILY_STATS_DAYS,
     _MAX_RECENT_SUPPRESSED,
     DEFAULT_REBALANCE_IMPACT_BPS,
     FlattenResult,
@@ -96,6 +97,7 @@ class PortfolioRebalancer(ProtectiveStopMixin):
         start_ms: int | None = None,
         run_id: str | None = None,
         ledger_jsonl_path: Path | None = None,
+        max_daily_stats_days: int = _MAX_DAILY_STATS_DAYS,
     ) -> None:
         if isinstance(loaded, LoadedPortfolioPlugin):
             self.manifest: CandidateManifestV2 = loaded.manifest
@@ -170,10 +172,64 @@ class PortfolioRebalancer(ProtectiveStopMixin):
         self.suppressed_counts: dict[str, int] = {}
         self.recent_suppressed: list[dict[str, Any]] = []
         self.daily_stats: dict[int, _DailyStats] = {}
+        self._max_daily_stats_days: int = require_exact_int(
+            max_daily_stats_days, "max_daily_stats_days", minimum=1
+        )
+        self._memo_state_obj: StrategyStateV2 | None = None
+        self._memo_state_sha256: str | None = None
+        self._memo_state_json: str | None = None
         self._active_stop_px: dict[str, Decimal] = {}
         self._avg_entry_px: dict[str, Decimal] = {}
         self.pending_cancel_stop_ids: dict[str, list[str]] = {}
         self._reconcile_avg_entry_px_from_engine()
+
+    def _clear_state_memo(self) -> None:
+        self._memo_state_obj = None
+        self._memo_state_sha256 = None
+        self._memo_state_json = None
+
+    def _cached_state_sha256(self) -> str | None:
+        st = self.state
+        if st is None:
+            return None
+        if st is self._memo_state_obj and self._memo_state_sha256 is not None:
+            return self._memo_state_sha256
+        sha = st.state_sha256
+        self._memo_state_obj = st
+        self._memo_state_sha256 = sha
+        self._memo_state_json = None
+        return sha
+
+    def _cached_state_json(self) -> str | None:
+        st = self.state
+        if st is None:
+            return None
+        if st is self._memo_state_obj and self._memo_state_json is not None:
+            return self._memo_state_json
+        raw_json = st.to_json()
+        sha = (
+            self._memo_state_sha256
+            if st is self._memo_state_obj and self._memo_state_sha256 is not None
+            else st.state_sha256
+        )
+        self._memo_state_obj = st
+        self._memo_state_sha256 = sha
+        self._memo_state_json = raw_json
+        return raw_json
+
+    def prune_daily_stats(self, max_days: int | None = None) -> int:
+        """Bound ``self.daily_stats`` to the most recent ``max_days`` UTC days."""
+        limit = (
+            self._max_daily_stats_days
+            if max_days is None
+            else require_exact_int(max_days, "max_days", minimum=1)
+        )
+        excess = len(self.daily_stats) - limit
+        if excess <= 0:
+            return 0
+        for old_day in sorted(self.daily_stats)[:excess]:
+            del self.daily_stats[old_day]
+        return excess
 
     def _open_exit_order_ids(self, symbol: str) -> tuple[str, ...]:
         return tuple(
@@ -307,6 +363,9 @@ class PortfolioRebalancer(ProtectiveStopMixin):
         equity_before = self.engine.marked_nav(parsed_marks)
         require_contract(equity_before > ZERO, "NONPOSITIVE_EQUITY")
 
+        decision_canon = decision.to_canonical_dict()
+        decision_sha = canonical_sha256(decision_canon)
+
         daily = self.daily_stats.get(utc_day)
         if daily is None:
             daily = _DailyStats(
@@ -315,9 +374,10 @@ class PortfolioRebalancer(ProtectiveStopMixin):
                 end_equity_usdt=equity_before,
             )
             self.daily_stats[utc_day] = daily
+            self.prune_daily_stats()
         daily.funding_usdt += cycle_funding
         key_ms = decision.decision_ms if cycle_key_ms is None else cycle_key_ms
-        daily.cycles[str(key_ms)] = decision.decision_sha256
+        daily.cycles[str(key_ms)] = decision_sha
 
         executed_orders: list[RebalanceOrderRecord] = []
         stop_actions: list[ProtectiveStopAction] = []
@@ -412,7 +472,7 @@ class PortfolioRebalancer(ProtectiveStopMixin):
         self.cycle_count += 1
         self.last_decision_ms = decision.decision_ms
         self.latest_decision = {
-            **decision.to_canonical_dict(),
+            **decision_canon,
             "as_of_ms": decision.decision_ms,
             "equity_after_usdt": format_canonical_decimal(equity_after),
             "realized_weights": {
@@ -425,12 +485,28 @@ class PortfolioRebalancer(ProtectiveStopMixin):
         if _commit_state is not None:
             self.state = _commit_state
 
+        state_sha: str | None = None
+        if self.state is not None:
+            if (
+                self.state is decision.next_state
+                and decision_canon.get("next_state_sha256") is not None
+            ):
+                state_sha = str(decision_canon["next_state_sha256"])
+                if self._memo_state_obj is not self.state:
+                    self._memo_state_obj = self.state
+                    self._memo_state_sha256 = state_sha
+                    self._memo_state_json = None
+                else:
+                    self._memo_state_sha256 = state_sha
+            else:
+                state_sha = self._cached_state_sha256()
+
         return RebalanceCycleResult(
             strategy_id=self.manifest.strategy_id,
             strategy_version=self.manifest.strategy_version,
             spec_sha256=self.manifest.spec_sha256,
             decision_ms=decision.decision_ms,
-            decision_sha256=decision.decision_sha256,
+            decision_sha256=decision_sha,
             equity_before_usdt=equity_before,
             equity_after_usdt=equity_after,
             fees_usdt=cycle_fees,
@@ -446,7 +522,7 @@ class PortfolioRebalancer(ProtectiveStopMixin):
             gross_leverage_after=gross_lev,
             max_leg_leverage_after=max_leg_lev,
             uncovered_protection_qty=self.engine.total_uncovered_protection_qty(),
-            state_sha256=self.state.state_sha256 if self.state is not None else None,
+            state_sha256=state_sha,
             account_state=self.engine.account_state,
             pending_cancel_stop_ids=self._pending_cancel_snapshot(),
             faults=tuple(plan.faults),

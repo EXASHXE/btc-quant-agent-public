@@ -228,6 +228,18 @@ def build_rebalancer_checkpoint(rebalancer: Any) -> dict[str, Any]:
             }
     eff_prof_dict = rebalancer.profile.to_canonical_dict()
     eff_prof_sha = canonical_sha256(eff_prof_dict)
+    cached_json_fn = getattr(rebalancer, "_cached_state_json", None)
+    cached_sha_fn = getattr(rebalancer, "_cached_state_sha256", None)
+    state_json = (
+        cached_json_fn()
+        if callable(cached_json_fn)
+        else (rebalancer.state.to_json() if rebalancer.state is not None else None)
+    )
+    state_sha = (
+        cached_sha_fn()
+        if callable(cached_sha_fn)
+        else (rebalancer.state.state_sha256 if rebalancer.state is not None else None)
+    )
     return {
         "kind": REBALANCER_CHECKPOINT_KIND,
         "schema_version": REBALANCER_CHECKPOINT_SCHEMA,
@@ -247,8 +259,8 @@ def build_rebalancer_checkpoint(rebalancer: Any) -> dict[str, Any]:
             for s, cids in sorted(rebalancer.pending_cancel_stop_ids.items())
             if cids
         },
-        "state_json": rebalancer.state.to_json() if rebalancer.state is not None else None,
-        "state_sha256": rebalancer.state.state_sha256 if rebalancer.state is not None else None,
+        "state_json": state_json,
+        "state_sha256": state_sha,
         "last_decision_ms": rebalancer.last_decision_ms,
         "child_seq": rebalancer.child_seq,
         "cycle_count": rebalancer.cycle_count,
@@ -323,6 +335,9 @@ def restore_rebalancer_checkpoint(
             rebalancer.profile = ckpt_profile
 
     raw_state = data.get("state_json")
+    clear_memo_fn = getattr(rebalancer, "_clear_state_memo", None)
+    if callable(clear_memo_fn):
+        clear_memo_fn()
     if raw_state is not None:
         restored_state = StrategyStateV2.from_json(
             raw_state, expected_sha256=data.get("state_sha256")
