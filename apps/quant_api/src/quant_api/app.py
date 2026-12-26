@@ -7,6 +7,7 @@ import os
 import time
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -20,7 +21,6 @@ from .agent.tools import ToolBox
 from .auth import AuthError
 from .config import ORIGINS, Config
 from .execution_store import ExecutionReader
-from .execution_worker import ExecutionWorker
 from .pilot1 import PilotRuntime
 from .preview import trade_preview
 from .push.notifier import PushAdapter, PushNotifier
@@ -36,6 +36,9 @@ from .routes import register_routes
 from .schemas import envelope
 from .streams.sse import EventBuffer
 from .terminal_store import TerminalStore
+
+if TYPE_CHECKING:
+    from .execution_worker import ExecutionWorker
 
 __all__ = [
     "ResponseHeadersMiddleware",
@@ -219,15 +222,15 @@ def build_cli_runtime(
         parser.error(str(exc))
 
     push_adapter = resolve_cli_push_adapter(config, token_env=args.ntfy_token_env)
-    worker = (
-        ExecutionWorker(
+    worker = None
+    if config.trade_mode == "SIMULATION" and not args.pilot_observer:
+        from .execution_worker import ExecutionWorker
+
+        worker = ExecutionWorker(
             config,
             manifest_config=args.manifest_config,
             primary_manifest=args.primary_manifest,
         )
-        if config.trade_mode == "SIMULATION" and not args.pilot_observer
-        else None
-    )
     return config, push_adapter, worker
 
 

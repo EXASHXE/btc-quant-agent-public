@@ -6,15 +6,16 @@ import argparse
 import json
 import os
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
-
-import httpx
 
 from ..config import LOOPBACK_HOSTS, Config
 from ..terminal_store import TerminalStore
 from .notifier import Notification, OfflineNoopPushAdapter, PushAdapter, Severity, opaque
 from .registry import ActivePushEndpoint, PushInstallationRegistry, validate_push_endpoint
+
+if TYPE_CHECKING:
+    import httpx
 
 
 def _origin_key(url: str) -> tuple[str, str, int]:
@@ -77,6 +78,8 @@ class NtfyPushAdapter:
         return {Severity.CRITICAL: 5, Severity.OPPORTUNITY: 4, Severity.INFO: 2}[severity]
 
     def _send_topic(self, client: httpx.Client, notification: Notification) -> str | None:
+        import httpx
+
         topic = self.topics[notification.severity]
         data = {
             "topic": topic,
@@ -110,6 +113,8 @@ class NtfyPushAdapter:
         notification: Notification,
         endpoint: ActivePushEndpoint,
     ) -> str | None:
+        import httpx
+
         try:
             validated_url = validate_push_endpoint(endpoint.endpoint_url)
         except ValueError:
@@ -142,6 +147,8 @@ class NtfyPushAdapter:
             return None
 
     def send(self, notification: Notification):
+        import httpx
+
         active_endpoints = self._active_endpoints()
         endpoint_results: list[dict[str, Any]] = []
         first_endpoint_ack: str | None = None
@@ -225,6 +232,8 @@ def build_push_adapter(
     if transport is None:
         if not allow_default_transport:
             raise ValueError("NTFY_EXPLICIT_TOKEN_AND_TRANSPORT_REQUIRED")
+        import httpx
+
         transport = httpx.HTTPTransport()
     topics = {Severity(k): v for k, v in config.ntfy_topics}
     return NtfyPushAdapter(

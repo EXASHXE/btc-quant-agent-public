@@ -10,7 +10,6 @@ from fastapi.responses import JSONResponse
 from quant_core.strategy_contracts import canonical_sha256
 
 from ..auth import authenticate, authenticate_principal
-from ..execution_worker import ExecutionWorker
 from ..preview import trade_preview
 from ..readers import ops
 from ..schemas import HIGH_IMPACT_COMMANDS, CommandRequest, Preview, envelope
@@ -145,7 +144,7 @@ def post_command(request: Request, payload: CommandRequest):
             trade_mode=config.trade_mode,
         )
 
-    worker: ExecutionWorker | None = state.execution_worker
+    worker = state.execution_worker
     if worker is not None:
         try:
             exec_res = worker.execute_command(
