@@ -118,10 +118,10 @@ def normalize_spack1_crisis_params(
     return opts
 
 
-_SPACK1_CRISIS_CACHE_MAXSIZE = 32
+_SPACK1_CRISIS_CACHE_MAXSIZE = 16
 _SPACK1_CRISIS_CACHE_LOCK = threading.RLock()
 _SPACK1_CRISIS_CACHE: OrderedDict[
-    tuple[Any, ...], tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]
+    tuple[Any, ...], tuple[np.ndarray, dict[str, Any]]
 ] = OrderedDict()
 _SPACK1_CRISIS_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0}
 
@@ -144,6 +144,13 @@ def spack1_crisis_weight_cache_info() -> dict[str, int]:
         }
 
 
+def _compute_crisis_vol_7d_safe(c: CausalMatrixPanel) -> np.ndarray:
+    log_c = np.log(np.where(c.close > 0.0, c.close, np.nan))
+    r1 = np.diff(log_c, axis=0, prepend=np.nan)
+    vol_7d = np.clip(rolling_std(r1, 168, 48) * math.sqrt(24.0), 0.005, None)
+    return np.where(np.isfinite(vol_7d), vol_7d, 0.03)
+
+
 def _compute_spack1_crisis_weights_cached(
     strategy_name: str,
     panel_1h: pd.DataFrame,
@@ -151,7 +158,8 @@ def _compute_spack1_crisis_weights_cached(
     *,
     panel_fp: str | None = None,
     sp: SwarmCausalPanel | None = None,
-) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]:
+    need_vol: bool = True,
+) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray | None, dict[str, Any]]:
     """Return read-only cached (c, w, vol_7d, opts) keyed by panel content digest and params."""
     opts = normalize_spack1_crisis_params(strategy_name, params)
     if sp is None or panel_fp is None:
@@ -171,13 +179,12 @@ def _compute_spack1_crisis_weights_cached(
         if cached is not None:
             _SPACK1_CRISIS_CACHE.move_to_end(cache_key)
             _SPACK1_CRISIS_CACHE_STATS["hits"] += 1
-            return cached
+            w_c, opts_c = cached
+            vol_hit = _compute_crisis_vol_7d_safe(c) if need_vol else None
+            return c, w_c, vol_hit, opts_c
 
     t_len, n_sym = c.close.shape
-    log_c = np.log(np.where(c.close > 0.0, c.close, np.nan))
-    r1 = np.diff(log_c, axis=0, prepend=np.nan)
-    vol_7d = np.clip(rolling_std(r1, 168, 48) * math.sqrt(24.0), 0.005, None)
-    vol_7d_safe = np.where(np.isfinite(vol_7d), vol_7d, 0.03)
+    vol_7d_safe = _compute_crisis_vol_7d_safe(c)
 
     lo_prev_72 = shift(rolling_min(c.low, 72, 72), 1)
     up_24 = rolling_sum(sp.up_rv_5m, 24, 12)
@@ -272,15 +279,14 @@ def _compute_spack1_crisis_weights_cached(
     )
     w = np.nan_to_num(w.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0)
     w.flags.writeable = False
-    vol_7d_safe.flags.writeable = False
-    entry = (c, w, vol_7d_safe, copy.deepcopy(opts))
+    opts_copy = copy.deepcopy(opts)
     with _SPACK1_CRISIS_CACHE_LOCK:
         _SPACK1_CRISIS_CACHE_STATS["misses"] += 1
-        _SPACK1_CRISIS_CACHE[cache_key] = entry
+        _SPACK1_CRISIS_CACHE[cache_key] = (w, opts_copy)
         _SPACK1_CRISIS_CACHE.move_to_end(cache_key)
         while len(_SPACK1_CRISIS_CACHE) > _SPACK1_CRISIS_CACHE_MAXSIZE:
             _SPACK1_CRISIS_CACHE.popitem(last=False)
-    return entry
+    return c, w, (vol_7d_safe if need_vol else None), opts_copy
 
 
 def compute_spack1_crisis_weights(
@@ -289,7 +295,10 @@ def compute_spack1_crisis_weights(
     params: dict[str, Any] | None = None,
 ) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]:
     """Compute strictly causal panel, weight matrix, daily vol, and metadata for Track B plugin."""
-    c, w, vol_7d_safe, opts = _compute_spack1_crisis_weights_cached(strategy_name, panel_1h, params)
+    c, w, vol_7d_safe, opts = _compute_spack1_crisis_weights_cached(
+        strategy_name, panel_1h, params, need_vol=True
+    )
+    assert vol_7d_safe is not None
     return (
         _copy_causal_panel(c),
         w.copy(),
@@ -309,7 +318,10 @@ def build_spack1_crisis_policy(
     """Build runnable V2 AbcWeightPolicy for S-PACK-1 Track B crisis alpha plugin."""
     normalize_spack1_crisis_params(strategy_name, params)
     validate_declared_symbols(strategy_name, _ETH_SOL, symbols)
-    c, weights, vol_7d, _ = _compute_spack1_crisis_weights_cached(strategy_name, panel_1h, params)
+    c, weights, vol_7d, _ = _compute_spack1_crisis_weights_cached(
+        strategy_name, panel_1h, params, need_vol=True
+    )
+    assert vol_7d is not None
     validate_active_symbols(strategy_name, c, weights, symbols)
     return AbcWeightPolicy(
         policy_id=strategy_name,

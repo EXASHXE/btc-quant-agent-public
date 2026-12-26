@@ -243,16 +243,25 @@ def simulate_plugin_directional(
     _isfinite = math.isfinite
 
     for s in sym_idxs:
-        trad_col = c.tradable[:, s].tolist()
-        close_col = c.close[:, s].tolist()
-        vol_col = vol_7d[:, s].tolist()
-        lt_col = long_trig[:, s].tolist()
-        st_col = short_trig[:, s].tolist()
-        lr_col = eff_long_rev[:, s].tolist()
-        sr_col = eff_short_rev[:, s].tolist()
-        exl_col = extra_long_exit[:, s].tolist() if extra_long_exit is not None else None
-        exs_col = extra_short_exit[:, s].tolist() if extra_short_exit is not None else None
-        w_col = [0.0] * t_len
+        trad_mv = memoryview(np.ascontiguousarray(c.tradable[:, s], dtype=np.bool_).view(np.uint8))
+        close_mv = memoryview(np.ascontiguousarray(c.close[:, s], dtype=np.float64))
+        vol_mv = memoryview(np.ascontiguousarray(vol_7d[:, s], dtype=np.float64))
+        lt_mv = memoryview(np.ascontiguousarray(long_trig[:, s], dtype=np.bool_).view(np.uint8))
+        st_mv = memoryview(np.ascontiguousarray(short_trig[:, s], dtype=np.bool_).view(np.uint8))
+        lr_mv = memoryview(np.ascontiguousarray(eff_long_rev[:, s], dtype=np.bool_).view(np.uint8))
+        sr_mv = memoryview(np.ascontiguousarray(eff_short_rev[:, s], dtype=np.bool_).view(np.uint8))
+        exl_mv = (
+            memoryview(np.ascontiguousarray(extra_long_exit[:, s], dtype=np.bool_).view(np.uint8))
+            if extra_long_exit is not None
+            else None
+        )
+        exs_mv = (
+            memoryview(np.ascontiguousarray(extra_short_exit[:, s], dtype=np.bool_).view(np.uint8))
+            if extra_short_exit is not None
+            else None
+        )
+        w_col = np.zeros(t_len, dtype=np.float64)
+        w_mv = memoryview(w_col)
 
         pos_dir = 0
         pos_w = 0.0
@@ -263,7 +272,7 @@ def simulate_plugin_directional(
         pending_exit = False
 
         for t in range(start_idx, t_len):
-            trad = trad_col[t]
+            trad = trad_mv[t]
 
             if pos_dir != 0:
                 bars_held += 1
@@ -271,12 +280,12 @@ def simulate_plugin_directional(
             if not trad:
                 if pos_dir != 0 and bars_held >= hold_limit:
                     pending_exit = True
-                w_col[t] = pos_w
+                w_mv[t] = pos_w
                 continue
 
-            px = close_col[t]
-            sig = 1 if lt_col[t] else (-1 if st_col[t] else 0)
-            rev_sig = 1 if lr_col[t] else (-1 if sr_col[t] else 0)
+            px = close_mv[t]
+            sig = 1 if lt_mv[t] else (-1 if st_mv[t] else 0)
+            rev_sig = 1 if lr_mv[t] else (-1 if sr_mv[t] else 0)
             block_reentry = False
 
             if pos_dir != 0:
@@ -286,7 +295,7 @@ def simulate_plugin_directional(
                     best_px = max(best_px, px)
                 else:
                     best_px = min(best_px, px)
-                v_t = vol_col[t]
+                v_t = vol_mv[t]
                 d_vol = max(0.005, v_t)
 
                 exit_now = pending_exit or (bars_held >= hold_limit)
@@ -319,10 +328,10 @@ def simulate_plugin_directional(
                     block_reentry = True
 
                 if bars_held >= min_extra_bars:
-                    if pos_dir == 1 and exl_col is not None and exl_col[t]:
+                    if pos_dir == 1 and exl_mv is not None and exl_mv[t]:
                         exit_now = True
                         block_reentry = True
-                    if pos_dir == -1 and exs_col is not None and exs_col[t]:
+                    if pos_dir == -1 and exs_mv is not None and exs_mv[t]:
                         exit_now = True
                         block_reentry = True
 
@@ -342,7 +351,7 @@ def simulate_plugin_directional(
                         block_reentry = True
 
             if sig != 0 and not block_reentry and (pos_dir == 0 or pos_dir != sig):
-                v_t = vol_col[t]
+                v_t = vol_mv[t]
                 d_vol = max(0.005, v_t)
                 raw_sz = per_sym_vol / d_vol
                 base_sz = max(min_leg_lev, raw_sz)
@@ -355,7 +364,7 @@ def simulate_plugin_directional(
                 bars_held = 0
                 pending_exit = False
 
-            w_col[t] = pos_w
+            w_mv[t] = pos_w
         weights[:, s] = w_col
     return weights
 
@@ -380,10 +389,10 @@ def _causal_liquidity_mask(
     )
 
 
-_SPACK1_MICRO_CACHE_MAXSIZE = 32
+_SPACK1_MICRO_CACHE_MAXSIZE = 16
 _SPACK1_MICRO_CACHE_LOCK = threading.RLock()
 _SPACK1_MICRO_CACHE: OrderedDict[
-    tuple[Any, ...], tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]
+    tuple[Any, ...], tuple[np.ndarray, dict[str, Any]]
 ] = OrderedDict()
 _SPACK1_MICRO_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0}
 
@@ -406,6 +415,14 @@ def spack1_micro_weight_cache_info() -> dict[str, int]:
         }
 
 
+def _compute_micro_vol_7d(c: CausalMatrixPanel) -> tuple[np.ndarray, np.ndarray]:
+    log_c = np.log(np.where(c.close > 0.0, c.close, np.nan))
+    r1 = np.diff(log_c, axis=0, prepend=np.nan)
+    vol_7d = np.clip(rolling_std(r1, 168, 72) * math.sqrt(24.0), 0.005, None)
+    vol_7d_safe = np.where(np.isfinite(vol_7d), vol_7d, 0.03)
+    return vol_7d, vol_7d_safe
+
+
 def _compute_spack1_micro_weights_cached(
     strategy_name: str,
     panel_1h: pd.DataFrame,
@@ -413,7 +430,8 @@ def _compute_spack1_micro_weights_cached(
     *,
     panel_fp: str | None = None,
     sp: SwarmCausalPanel | None = None,
-) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]:
+    need_vol: bool = True,
+) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray | None, dict[str, Any]]:
     """Return read-only cached (c, w, vol_7d, opts) keyed by panel content digest and params."""
     opts = normalize_spack1_micro_params(strategy_name, params)
     if sp is None or panel_fp is None:
@@ -434,7 +452,9 @@ def _compute_spack1_micro_weights_cached(
         if cached is not None:
             _SPACK1_MICRO_CACHE.move_to_end(cache_key)
             _SPACK1_MICRO_CACHE_STATS["hits"] += 1
-            return cached
+            w_c, opts_c = cached
+            vol_hit = _compute_micro_vol_7d(c)[1] if need_vol else None
+            return c, w_c, vol_hit, opts_c
 
     log_c = np.log(np.where(c.close > 0.0, c.close, np.nan))
     r1 = np.diff(log_c, axis=0, prepend=np.nan)
@@ -566,15 +586,14 @@ def _compute_spack1_micro_weights_cached(
 
     w = np.nan_to_num(w.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0)
     w.flags.writeable = False
-    vol_7d_safe.flags.writeable = False
-    entry = (c, w, vol_7d_safe, copy.deepcopy(opts))
+    opts_copy = copy.deepcopy(opts)
     with _SPACK1_MICRO_CACHE_LOCK:
         _SPACK1_MICRO_CACHE_STATS["misses"] += 1
-        _SPACK1_MICRO_CACHE[cache_key] = entry
+        _SPACK1_MICRO_CACHE[cache_key] = (w, opts_copy)
         _SPACK1_MICRO_CACHE.move_to_end(cache_key)
         while len(_SPACK1_MICRO_CACHE) > _SPACK1_MICRO_CACHE_MAXSIZE:
             _SPACK1_MICRO_CACHE.popitem(last=False)
-    return entry
+    return c, w, (vol_7d_safe if need_vol else None), opts_copy
 
 
 def compute_spack1_micro_weights(
@@ -583,7 +602,10 @@ def compute_spack1_micro_weights(
     params: dict[str, Any] | None = None,
 ) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]:
     """Compute strictly causal panel, weight matrix, daily vol, and metadata for Track A plugins."""
-    c, w, vol_7d_safe, opts = _compute_spack1_micro_weights_cached(strategy_name, panel_1h, params)
+    c, w, vol_7d_safe, opts = _compute_spack1_micro_weights_cached(
+        strategy_name, panel_1h, params, need_vol=True
+    )
+    assert vol_7d_safe is not None
     return (
         _copy_causal_panel(c),
         w.copy(),
@@ -603,7 +625,10 @@ def build_spack1_micro_policy(
     """Build runnable V2 AbcWeightPolicy for any S-PACK-1 Track A microstructure plugin."""
     opts = normalize_spack1_micro_params(strategy_name, params)
     validate_declared_symbols(strategy_name, opts["symbols_subset"], symbols)
-    c, weights, vol_7d, _ = _compute_spack1_micro_weights_cached(strategy_name, panel_1h, params)
+    c, weights, vol_7d, _ = _compute_spack1_micro_weights_cached(
+        strategy_name, panel_1h, params, need_vol=True
+    )
+    assert vol_7d is not None
     validate_active_symbols(strategy_name, c, weights, symbols)
     return AbcWeightPolicy(
         policy_id=strategy_name,

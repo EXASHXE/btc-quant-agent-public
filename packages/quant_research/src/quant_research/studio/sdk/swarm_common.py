@@ -75,11 +75,22 @@ class SwarmCausalPanel:
         return self.base.tradable
 
 
-_SWARM_PANEL_CACHE_MAXSIZE = 16
-_ABC_FEATURES_CACHE_MAXSIZE = 16
-_S2_TABLE_CACHE_MAXSIZE = 32
+_SWARM_PANEL_CACHE_MAXSIZE = 4
+_ABC_FEATURES_CACHE_MAXSIZE = 4
+_S2_TABLE_CACHE_MAXSIZE = 16
 _S2_SMALL_FILE_BYTES = 65_536
 _S2_RACY_GUARD_NS = 50_000_000
+_ABC_RETAINED_KEYS: tuple[str, ...] = (
+    "vol_7d",
+    "rv_term_12",
+    "gk_term_12",
+    "rv12_pmin48",
+    "gk12_pmin48",
+    "clv12",
+    "ret12",
+    "er12",
+    "a2_reg",
+)
 
 _SWARM_CACHE_LOCK = threading.RLock()
 _SWARM_PANEL_CACHE: OrderedDict[str, SwarmCausalPanel] = OrderedDict()
@@ -301,9 +312,8 @@ def _build_swarm_causal_panel_uncached(panel_1h: pd.DataFrame) -> SwarmCausalPan
     df = panel_1h.loc[:, safe_cols]
 
     t_len, n_sym = base.close.shape
-    ms_to_idx = {int(t): i for i, t in enumerate(base.decision_ms)}
-    t_idx = df["decision_ms"].map(ms_to_idx).to_numpy(dtype="int64")
-    s_idx = df["symbol"].map(base.sym_to_idx).to_numpy(dtype="int64")
+    t_idx = np.searchsorted(base.decision_ms, df["decision_ms"].to_numpy(dtype="int64"))
+    s_idx = pd.Categorical(df["symbol"], categories=base.symbols).codes.astype("int64", copy=False)
 
     def _fmat(col: str) -> np.ndarray:
         arr = np.full((t_len, n_sym), np.nan, dtype="float64")
@@ -374,9 +384,15 @@ def _compute_abc_features_cached(
             _ABC_FEATURES_STATS["hits"] += 1
             return cached
 
-    feats = compute_abc_features(c)
-    for arr in feats.values():
+    raw_feats = compute_abc_features(c)
+    feats: dict[str, np.ndarray] = {}
+    for k in _ABC_RETAINED_KEYS:
+        arr = raw_feats[k]
+        if k == "a2_reg":
+            arr = arr.astype(np.int8, copy=False)
         arr.flags.writeable = False
+        feats[k] = arr
+    del raw_feats
     frozen_feats: Mapping[str, np.ndarray] = MappingProxyType(feats)
     with _SWARM_CACHE_LOCK:
         _ABC_FEATURES_STATS["misses"] += 1

@@ -470,15 +470,15 @@ def declared_symbols_for_units(units: list[str], btc_policy: str = "allow") -> t
     return tuple(sorted(syms))
 
 
-_SPACK2_RAW_NET_CACHE_MAXSIZE = 32
-_SPACK2_WEIGHTS_CACHE_MAXSIZE = 64
+_SPACK2_RAW_NET_CACHE_MAXSIZE = 16
+_SPACK2_WEIGHTS_CACHE_MAXSIZE = 32
 _SPACK2_CACHE_LOCK = threading.RLock()
 _SPACK2_RAW_NET_CACHE: OrderedDict[
-    tuple[Any, ...], tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]
+    tuple[Any, ...], tuple[np.ndarray, dict[str, Any]]
 ] = OrderedDict()
 _SPACK2_RAW_NET_STATS: dict[str, int] = {"hits": 0, "misses": 0}
 _SPACK2_WEIGHTS_CACHE: OrderedDict[
-    tuple[Any, ...], tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]
+    tuple[Any, ...], tuple[np.ndarray, dict[str, Any]]
 ] = OrderedDict()
 _SPACK2_WEIGHTS_STATS: dict[str, int] = {"hits": 0, "misses": 0}
 
@@ -541,7 +541,7 @@ def _compute_frozen_unit_weight(
     sp: SwarmCausalPanel | None = None,
     exog_fp: str | None = None,
     readonly: bool = False,
-) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray]:
+) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray | None]:
     spec = UNIT_SPECS_ALL[unit_id]
     strat = spec["strategy"]
     params = dict(spec["params"])
@@ -549,26 +549,28 @@ def _compute_frozen_unit_weight(
         params["symbols_subset"] = list(params["symbols_subset"])
     if spec["uses_exogenous"]:
         params.update(exog_kw)
+    need_vol = not readonly
     if strat in ("SWARM_R1_SYS_A1_N3_01", "S25-03"):
         c, w, v = _compute_frozen_b1_host_weights_cached(
-            strat, panel_1h, params, panel_fp=panel_fp, sp=sp, exog_fp=exog_fp
+            strat, panel_1h, params, panel_fp=panel_fp, sp=sp, exog_fp=exog_fp, need_vol=need_vol
         )
     elif strat == "SPACK1-B2-R2N101-MFE":
         from .spack1_crisis import _compute_spack1_crisis_weights_cached
 
         c, w, v, _ = _compute_spack1_crisis_weights_cached(
-            strat, panel_1h, params, panel_fp=panel_fp, sp=sp
+            strat, panel_1h, params, panel_fp=panel_fp, sp=sp, need_vol=need_vol
         )
     elif strat in ("SPACK1-B3-N202-LIQ", "SPACK1-B3-N201-REG"):
         from .spack1_microstructure import _compute_spack1_micro_weights_cached
 
         c, w, v, _ = _compute_spack1_micro_weights_cached(
-            strat, panel_1h, params, panel_fp=panel_fp, sp=sp
+            strat, panel_1h, params, panel_fp=panel_fp, sp=sp, need_vol=need_vol
         )
     else:
         raise ValueError(f"Unsupported frozen unit strategy: {strat!r}")
     if readonly:
         return c, w, v
+    assert v is not None
     return _copy_causal_panel(c), w.copy(), v.copy()
 
 
@@ -618,10 +620,12 @@ def _compute_causal_risk_budget_weights(
     if t_len == 0 or n_u == 0:
         return np.zeros((t_len, n_sym), dtype="float64"), np.zeros((t_len, n_u), dtype="float64")
 
-    sleeve_lists = [ws.tolist() for ws in sleeves]
-    vol_lists = [rv.tolist() for rv in sleeve_vols]
-    comb_rows: list[list[float]] = [None] * t_len  # type: ignore[list-item]
-    share_rows: list[list[float]] = [None] * t_len  # type: ignore[list-item]
+    sleeve_mvs = [memoryview(np.ascontiguousarray(ws, dtype=np.float64)) for ws in sleeves]
+    vol_mvs = [memoryview(np.ascontiguousarray(rv, dtype=np.float64)) for rv in sleeve_vols]
+    combined = np.zeros((t_len, n_sym), dtype="float64")
+    shares_arr = np.zeros((t_len, n_u), dtype="float64")
+    comb_mv = memoryview(combined.ravel())
+    shares_mv = memoryview(shares_arr.ravel())
 
     _isfinite = math.isfinite
     _Decimal = Decimal
@@ -656,10 +660,9 @@ def _compute_causal_risk_budget_weights(
         prev_share_row: list[float] = [0.0] * n_u
         last_w = [[0.0] * n_sym for _ in range(n_u)]
         last_wd = [[zero] * n_sym for _ in range(n_u)]
-        zero_row = [0.0] * n_sym
 
         for t in range(t_len):
-            vols_t = tuple(vol_lists[k][t] for k in range(n_u))
+            vols_t = tuple(vol_mvs[k][t] for k in range(n_u))
             if vols_t != prev_vols:
                 prev_vols = vols_t
                 alloc_sum = zero
@@ -715,7 +718,9 @@ def _compute_causal_risk_budget_weights(
                 eff_w = [gs_d * shares[k] for k in range(n_u)]
                 prev_share_row = [float(s) for s in shares]
 
-            share_rows[t] = prev_share_row
+            s_off = t * n_u
+            for k in range(n_u):
+                shares_mv[s_off + k] = prev_share_row[k]
 
             if n_sym == 3:
                 r0 = zero
@@ -723,10 +728,10 @@ def _compute_causal_risk_budget_weights(
                 r2 = zero
                 any_nz = False
                 for k in range(n_u):
-                    rk = sleeve_lists[k][t]
-                    w0 = rk[0]
-                    w1 = rk[1]
-                    w2 = rk[2]
+                    smv = sleeve_mvs[k]
+                    w0 = smv[t, 0]
+                    w1 = smv[t, 1]
+                    w2 = smv[t, 2]
                     if w0 == 0.0 and w1 == 0.0 and w2 == 0.0:
                         continue
                     ew = eff_w[k]
@@ -759,17 +764,21 @@ def _compute_causal_risk_budget_weights(
                             lwk[2] = w2
                             lwdk[2] = wd
                         r2 += ew * wd
-                comb_rows[t] = [float(r0), float(r1), float(r2)] if any_nz else zero_row
+                if any_nz:
+                    c_off = t * 3
+                    comb_mv[c_off] = float(r0)
+                    comb_mv[c_off + 1] = float(r1)
+                    comb_mv[c_off + 2] = float(r2)
             else:
                 raw_net_d = [zero] * n_sym
                 any_nz = False
                 for k in range(n_u):
                     ew = eff_w[k]
-                    rk = sleeve_lists[k][t]
+                    smv = sleeve_mvs[k]
                     lwk = last_w[k]
                     lwdk = last_wd[k]
                     for j in range(n_sym):
-                        wj = rk[j]
+                        wj = smv[t, j]
                         if wj != 0.0 and _isfinite(wj):
                             any_nz = True
                             if wj == lwk[j]:
@@ -779,9 +788,12 @@ def _compute_causal_risk_budget_weights(
                                 lwk[j] = wj
                                 lwdk[j] = wd
                             raw_net_d[j] += ew * wd
-                comb_rows[t] = [float(x) for x in raw_net_d] if any_nz else zero_row
+                if any_nz:
+                    c_off = t * n_sym
+                    for j in range(n_sym):
+                        comb_mv[c_off + j] = float(raw_net_d[j])
 
-    return np.array(comb_rows, dtype="float64"), np.array(share_rows, dtype="float64")
+    return combined, shares_arr
 
 
 def _compute_causal_regime_derisk_scaler(
@@ -906,13 +918,15 @@ def _apply_execution_profile(
     has_exec = ref_cap is not None and ref_cap > 0.0 and (min_notional_aware or step_round_aware)
     btc_idx = syms.index("BTCUSDT") if (btc_policy == "exclude" and "BTCUSDT" in syms) else -1
 
-    w_rows = w_in.tolist()
-    close_rows = c.close.tolist()
+    w_mv = memoryview(np.ascontiguousarray(w_in, dtype=np.float64))
+    close_mv = memoryview(np.ascontiguousarray(c.close, dtype=np.float64))
+    out = np.zeros((t_len, n_sym), dtype="float64")
+    out_mv = memoryview(out.ravel())
     held_db = [0.0] * n_sym
     held_exec = [0.0] * n_sym
     prev_out = [0.0] * n_sym
     prev_emitted_raw: list[float] = [0.0] * n_sym
-    out_rows: list[list[float]] = [None] * t_len  # type: ignore[list-item]
+    w = [0.0] * n_sym
 
     _isfinite = math.isfinite
     _floor = math.floor
@@ -920,8 +934,8 @@ def _apply_execution_profile(
     _abs = abs
 
     for t in range(t_len):
-        raw_row = w_rows[t]
-        w = list(raw_row)
+        for j in range(n_sym):
+            w[j] = w_mv[t, j]
         if btc_idx >= 0:
             w[btc_idx] = 0.0
         gross = 0.0
@@ -973,16 +987,17 @@ def _apply_execution_profile(
                     fast_ok = False
                 if fast_ok:
                     next_db = cand_db
-            w = next_db
+            w_eff = next_db
+        else:
+            w_eff = w
 
         if fast_ok and has_exec:
             assert ref_cap is not None
-            px_row = close_rows[t]
             exec_changed = False
             for j in range(n_sym):
-                tw = w[j]
+                tw = w_eff[j]
                 cw = held_exec[j]
-                px = px_row[j]
+                px = close_mv[t, j]
                 if -1e-12 <= tw <= 1e-12:
                     if cw != 0.0:
                         exec_changed = True
@@ -1032,16 +1047,23 @@ def _apply_execution_profile(
                         break
             if not exec_changed:
                 held_db = next_db
-                out_rows[t] = prev_out
+                o_off = t * n_sym
+                for j in range(n_sym):
+                    out_mv[o_off + j] = prev_out[j]
                 continue
-        elif fast_ok and has_db and not db_changed or fast_ok and not has_db and not has_exec and w == prev_emitted_raw:
-            out_rows[t] = prev_out
+        elif (
+            (fast_ok and has_db and not db_changed)
+            or (fast_ok and not has_db and not has_exec and w == prev_emitted_raw)
+        ):
+            o_off = t * n_sym
+            for j in range(n_sym):
+                out_mv[o_off + j] = prev_out[j]
             continue
 
         quantized, held_db, held_exec = apply_execution_profile_step(
             syms,
-            raw_row,
-            close_rows[t],
+            [w_mv[t, j] for j in range(n_sym)],
+            [close_mv[t, j] for j in range(n_sym)],
             held_db,
             held_exec,
             btc_policy=btc_policy,
@@ -1059,9 +1081,11 @@ def _apply_execution_profile(
         )
         prev_out = [float(quantized[sym]) for sym in syms]
         if not has_db and not has_exec:
-            prev_emitted_raw = w
-        out_rows[t] = prev_out
-    return np.array(out_rows, dtype="float64")
+            prev_emitted_raw = list(w)
+        o_off = t * n_sym
+        for j in range(n_sym):
+            out_mv[o_off + j] = prev_out[j]
+    return out
 
 
 def _compute_spack2_raw_net_cached(
@@ -1086,15 +1110,16 @@ def _compute_spack2_raw_net_cached(
         exog_fp,
         json.dumps(pre_exec_opts, sort_keys=True, separators=(",", ":")),
     )
+    c = sp.base
     with _SPACK2_CACHE_LOCK:
         cached = _SPACK2_RAW_NET_CACHE.get(raw_key)
         if cached is not None:
             _SPACK2_RAW_NET_CACHE.move_to_end(raw_key)
             _SPACK2_RAW_NET_STATS["hits"] += 1
-            c_c, raw_c, vol_c, meta_c = cached
-            return raw_key, c_c, raw_c, vol_c, meta_c
+            raw_c, meta_c = cached
+            vol_c = _compute_abc_features_cached(panel_fp, c)["vol_7d"]
+            return raw_key, c, raw_c, vol_c, meta_c
 
-    c = sp.base
     f = _compute_abc_features_cached(panel_fp, c)
     vol_7d = f["vol_7d"]
 
@@ -1165,14 +1190,14 @@ def _compute_spack2_raw_net_cached(
 
     raw_net = np.asarray(raw_net, dtype="float64")
     raw_net.flags.writeable = False
-    entry = (c, raw_net, vol_7d, copy.deepcopy(meta))
+    meta_copy = copy.deepcopy(meta)
     with _SPACK2_CACHE_LOCK:
         _SPACK2_RAW_NET_STATS["misses"] += 1
-        _SPACK2_RAW_NET_CACHE[raw_key] = entry
+        _SPACK2_RAW_NET_CACHE[raw_key] = (raw_net, meta_copy)
         _SPACK2_RAW_NET_CACHE.move_to_end(raw_key)
         while len(_SPACK2_RAW_NET_CACHE) > _SPACK2_RAW_NET_CACHE_MAXSIZE:
             _SPACK2_RAW_NET_CACHE.popitem(last=False)
-    return raw_key, c, raw_net, vol_7d, entry[3]
+    return raw_key, c, raw_net, vol_7d, meta_copy
 
 
 def _compute_spack2_portfolio_weights_cached(
@@ -1234,7 +1259,9 @@ def _compute_spack2_portfolio_weights_cached(
         if cached is not None:
             _SPACK2_WEIGHTS_CACHE.move_to_end(full_key)
             _SPACK2_WEIGHTS_STATS["hits"] += 1
-            return cached
+            w_c, meta_c = cached
+            vol_c = _compute_abc_features_cached(panel_fp, c)["vol_7d"]
+            return c, w_c, vol_c, meta_c
 
     _, c, raw_net, vol_7d, meta = _compute_spack2_raw_net_cached(
         strategy_name,
@@ -1248,14 +1275,14 @@ def _compute_spack2_portfolio_weights_cached(
     weights = _apply_execution_profile(c, raw_net, prof, capital_usdt=capital_usdt)
     weights = np.nan_to_num(weights.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0)
     weights.flags.writeable = False
-    entry = (c, weights, vol_7d, copy.deepcopy(meta))
+    meta_copy = copy.deepcopy(meta)
     with _SPACK2_CACHE_LOCK:
         _SPACK2_WEIGHTS_STATS["misses"] += 1
-        _SPACK2_WEIGHTS_CACHE[full_key] = entry
+        _SPACK2_WEIGHTS_CACHE[full_key] = (weights, meta_copy)
         _SPACK2_WEIGHTS_CACHE.move_to_end(full_key)
         while len(_SPACK2_WEIGHTS_CACHE) > _SPACK2_WEIGHTS_CACHE_MAXSIZE:
             _SPACK2_WEIGHTS_CACHE.popitem(last=False)
-    return entry
+    return c, weights, vol_7d, meta_copy
 
 
 def compute_spack2_portfolio_weights(
