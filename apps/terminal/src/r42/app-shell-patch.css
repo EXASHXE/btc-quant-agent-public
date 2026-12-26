@@ -606,3 +606,16 @@ html, body {
   flex-direction: column;
   gap: 11px;
 }
+
+/* Keep the original masks off the initial data path without changing theme assets. */
+:root:not([data-ornaments]) :is(.r42-shell,.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item)::before,
+:root:not([data-ornaments]) :is(.r42-masthead,.r42-m-hero,.r42-assistant-bubble,.r42-opp-item)::after {
+  content: none !important;
+}
+.r42-diag-card > summary { cursor: pointer; font-weight: 600; }
+.r42-diag-card[open] > summary { margin-bottom: 10px; }
+@media (max-width: 960px) {
+  .r42-main .r42-diag-card { padding: 12px; }
+  .r42-m-hero .r42-ledger-kv > div, .r42-diag-card .r42-ledger-kv > div { padding: 6px 0; }
+  .r42-diag-card > summary { line-height: 44px; }
+}
