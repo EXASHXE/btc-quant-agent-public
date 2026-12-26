@@ -481,3 +481,46 @@ def test_load_registry_from_catalog_uses_composite_and_shadow(tmp_path: Path) ->
     assert reg.metadata["reload_required"] is True
     assert reg.metadata["active_config_version"] == 1
     assert len(reg.metadata["active_children"]) == 2
+
+
+def test_composite_preserves_offsetting_virtual_weights_and_pure_flatten_decision(
+    tmp_path: Path,
+) -> None:
+    """Exact +0.50/-0.50 offset must not erase virtual weights, and build_flatten stays pure."""
+    rel_a, _m_a, _ = _write_stub_strategy(
+        tmp_path, "strat_a", [{"BTCUSDT": "0.8"}, {"BTCUSDT": "0.8"}]
+    )
+    rel_b, _m_b, _ = _write_stub_strategy(
+        tmp_path, "strat_b", [{"BTCUSDT": "-0.8"}, {"BTCUSDT": "-0.8"}]
+    )
+    loader = ManifestLoader()
+    la = loader.load(tmp_path / "manifests" / rel_a)
+    lb = loader.load(tmp_path / "manifests" / rel_b)
+    built = build_active_plugin(
+        [
+            ActiveChildSpec(loaded=la, allocation=Decimal("0.5"), mode="ACTIVE"),
+            ActiveChildSpec(loaded=lb, allocation=Decimal("0.5"), mode="ACTIVE"),
+        ]
+    )
+    assert built is not None
+    plugin = built.plugin
+    assert isinstance(plugin, CompositePortfolioPlugin)
+
+    dec0 = plugin.evaluate_portfolio_v2(_make_frame(0), state=plugin.initial_state(BASE_MS))
+    # Net BTCUSDT is 0, but both virtual sub-portfolios retain +0.4 / -0.4!
+    assert dec0.target_weights["BTCUSDT"] == Decimal("0")
+    assert dec0.next_state is not None
+    assert Decimal(dec0.next_state.payload["virtual_weights"]["strat_a"]["BTCUSDT"]) == Decimal("0.4")
+    assert Decimal(dec0.next_state.payload["virtual_weights"]["strat_b"]["BTCUSDT"]) == Decimal("-0.4")
+
+    # Pausing strat_a must hold its +0.5 virtual long rather than dropping to 0 and flipping net to -0.5.
+    plugin.set_child_mode("strat_a", "PAUSE_NEW_ENTRIES")
+    dec1 = plugin.evaluate_portfolio_v2(_make_frame(1), state=dec0.next_state)
+    assert dec1.target_weights["BTCUSDT"] == Decimal("0")
+
+    # build_flatten_child_decision must be pure (not mutate plugin._mode_overrides before commit).
+    plugin.set_child_mode("strat_a", "ACTIVE")
+    _ = plugin.build_flatten_child_decision(
+        dec1.next_state, strategy_id="strat_a", decision_ms=BASE_MS + 3 * HOUR_MS
+    )
+    assert plugin.get_child_modes()["strat_a"] == "ACTIVE"

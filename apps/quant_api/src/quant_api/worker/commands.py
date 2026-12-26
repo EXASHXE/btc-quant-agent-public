@@ -1039,6 +1039,7 @@ def cmd_strategy_set_mode(
                 "uncovered_protection_qty": amount(res.uncovered_protection_qty),
                 "faults": list(crit_faults),
             }
+        plugin.set_child_mode(sid, "PAUSE_NEW_ENTRIES")
         if m_store.exists():
             m_store.set_mode(sid, "PAUSE_NEW_ENTRIES", mark_reload_required=False)
         return {

@@ -10,7 +10,7 @@ from collections import OrderedDict, deque
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import Field, StrictStr
+from pydantic import Field, StrictInt, StrictStr
 
 from ..auth import _extract_bearer, authenticate_principal
 from ..schemas import StrictModel, envelope
@@ -111,11 +111,14 @@ class PairingCodeStore:
 
 
 class PairCreateRequest(StrictModel):
-    ttl_sec: int = Field(default=120, ge=1, le=300)
+    ttl_sec: StrictInt = Field(default=120, ge=1, le=300)
 
 
 class PairExchangeRequest(StrictModel):
     code: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{4,256}$")
+
+
+_NO_STORE_HEADERS = {"Cache-Control": "no-store"}
 
 
 @router.post("/v1/auth/pair")
@@ -128,6 +131,7 @@ def create_pair_code(request: Request, payload: PairCreateRequest):
         return JSONResponse(
             envelope(["quant_api"], now_ms, status="UNAVAILABLE", reason="PAIRING_REQUIRES_API_TOKEN"),
             status_code=400,
+            headers=_NO_STORE_HEADERS,
         )
     code, expires_at_ms = state.pairing_store.create(
         bearer, ttl_sec=payload.ttl_sec, now_ms=now_ms
@@ -136,6 +140,7 @@ def create_pair_code(request: Request, payload: PairCreateRequest):
         return JSONResponse(
             envelope(["quant_api"], now_ms, status="UNAVAILABLE", reason="PAIR_CAPACITY_EXCEEDED"),
             status_code=429,
+            headers=_NO_STORE_HEADERS,
         )
     return JSONResponse(
         envelope(
@@ -146,6 +151,7 @@ def create_pair_code(request: Request, payload: PairCreateRequest):
             ttl_sec=payload.ttl_sec,
         ),
         status_code=201,
+        headers=_NO_STORE_HEADERS,
     )
 
 
@@ -155,18 +161,25 @@ def exchange_pair_code(request: Request, payload: PairExchangeRequest):
     now_ms = state.now()
     status, token = state.pairing_store.exchange(payload.code, now_ms=now_ms)
     if status == "OK" and token is not None:
-        return envelope(["quant_api"], now_ms, token=token)
+        return JSONResponse(
+            envelope(["quant_api"], now_ms, token=token),
+            status_code=200,
+            headers=_NO_STORE_HEADERS,
+        )
     if status == "RATE_LIMITED":
         return JSONResponse(
             envelope(["quant_api"], now_ms, status="UNAVAILABLE", reason="PAIR_RATE_LIMITED"),
             status_code=429,
+            headers=_NO_STORE_HEADERS,
         )
     if status in ("EXPIRED", "USED_OR_EXPIRED"):
         return JSONResponse(
             envelope(["quant_api"], now_ms, status="UNAVAILABLE", reason="PAIR_CODE_EXPIRED_OR_USED"),
             status_code=410,
+            headers=_NO_STORE_HEADERS,
         )
     return JSONResponse(
         envelope(["quant_api"], now_ms, status="UNAVAILABLE", reason="PAIR_CODE_INVALID"),
         status_code=401,
+        headers=_NO_STORE_HEADERS,
     )

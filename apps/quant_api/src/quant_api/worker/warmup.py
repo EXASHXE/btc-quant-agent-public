@@ -76,41 +76,67 @@ def _hydrate_single_child(
         bars_input[sym] = {"1h": window}
         avail_mask[sym] = {"1h": True}
 
-    context: dict[str, Any] = {}
+    init_state = child_state or child.plugin.initial_state(0)
     if child.manifest.required_s2_series:
+        # Step bar-by-bar so every historical bar sees a strictly causal S2 snapshot (as_of_ms <= bar_end_ms).
         cache_path = Path(state_root) / CACHE_REL_PATH
         cache_doc = load_exogenous_cache(cache_path) if cache_path.is_file() else None
         from ..feed_v2.s2_binder import build_s2_snapshot_from_cache
 
-        s2_snap, _ = build_s2_snapshot_from_cache(
-            cache_doc,
-            as_of_ms=cutoff_ms,
-            required_series=child.manifest.required_s2_series,
-            max_staleness_ms=child.manifest.s2_max_staleness_ms,
+        cur_state = init_state
+        for bar_idx in range(req_1h):
+            bar_end_ms = start_open_ms + (bar_idx + 1) * HOUR_MS
+            s2_snap, _ = build_s2_snapshot_from_cache(
+                cache_doc,
+                as_of_ms=bar_end_ms,
+                required_series=child.manifest.required_s2_series,
+                max_staleness_ms=child.manifest.s2_max_staleness_ms,
+            )
+            step_bars = {
+                sym: {"1h": (bars_input[sym]["1h"][bar_idx],)} for sym in child.manifest.symbols
+            }
+            step_frame = CrossAssetFrameV2(
+                generation_id="0" * 64,
+                cycle_ms=bar_end_ms,
+                bar_cutoff_ms=bar_end_ms,
+                symbols=tuple(child.manifest.symbols),
+                evidence_lane="LOCAL_CACHE_WARMUP",
+                source_origin=FEATURE_CACHE_DB,
+                source_publication_sha256="0" * 64,
+                bars=step_bars,
+                availability_mask=avail_mask,
+                context={EXOGENOUS_S2_CONTEXT_KEY: s2_snap.to_context_payload()},
+            )
+            decision = child.plugin.evaluate_portfolio_v2(
+                step_frame,
+                state=cur_state,
+                positions=None,
+                equity_usdt=None,
+                filter_specs=filter_specs,
+            )
+            cur_state = decision.next_state or cur_state
+        next_state = cur_state
+    else:
+        warmup_frame = CrossAssetFrameV2(
+            generation_id="0" * 64,
+            cycle_ms=cutoff_ms,
+            bar_cutoff_ms=cutoff_ms,
+            symbols=tuple(child.manifest.symbols),
+            evidence_lane="LOCAL_CACHE_WARMUP",
+            source_origin=FEATURE_CACHE_DB,
+            source_publication_sha256="0" * 64,
+            bars=bars_input,
+            availability_mask=avail_mask,
+            context={},
         )
-        context[EXOGENOUS_S2_CONTEXT_KEY] = s2_snap.to_context_payload()
-
-    warmup_frame = CrossAssetFrameV2(
-        generation_id="0" * 64,
-        cycle_ms=cutoff_ms,
-        bar_cutoff_ms=cutoff_ms,
-        symbols=tuple(child.manifest.symbols),
-        evidence_lane="LOCAL_CACHE_WARMUP",
-        source_origin=FEATURE_CACHE_DB,
-        source_publication_sha256="0" * 64,
-        bars=bars_input,
-        availability_mask=avail_mask,
-        context=context,
-    )
-    init_state = child_state or child.plugin.initial_state(0)
-    decision = child.plugin.evaluate_portfolio_v2(
-        warmup_frame,
-        state=init_state,
-        positions=None,
-        equity_usdt=None,
-        filter_specs=filter_specs,
-    )
-    next_state = decision.next_state or init_state
+        decision = child.plugin.evaluate_portfolio_v2(
+            warmup_frame,
+            state=init_state,
+            positions=None,
+            equity_usdt=None,
+            filter_specs=filter_specs,
+        )
+        next_state = decision.next_state or init_state
     return next_state, max(req_1h, _child_bar_count(next_state)), True
 
 

@@ -87,19 +87,32 @@ def _net_and_cap_weights(
     }
     with localcontext() as ctx:
         ctx.prec = 40
+        # Preserve offsetting virtual positions (e.g. +0.50 and -0.50 -> net 0) intact; only scale
+        # virtual weights proportionally when a leg or gross cap actually binds on a nonzero net leg.
+        leg_clamped: dict[str, Decimal] = {}
+        leg_scale: dict[str, Decimal] = {}
         for sym in symbols:
             raw_s = raw_net[sym]
-            net_s = net_weights[sym]
-            if raw_s == ZERO:
-                for vw in scaled_virtual.values():
-                    vw[sym] = ZERO
-            elif abs(net_s) < abs(raw_s):
-                ratio = abs(net_s) / abs(raw_s)
+            if abs(raw_s) > eff_leg_cap:
+                leg_scale[sym] = eff_leg_cap / abs(raw_s)
+                leg_clamped[sym] = eff_leg_cap if raw_s > ZERO else -eff_leg_cap
+            else:
+                leg_scale[sym] = ONE
+                leg_clamped[sym] = raw_s
+        gross_after_leg = sum((abs(v) for v in leg_clamped.values()), ZERO)
+        gross_scale = (eff_gross_cap / gross_after_leg) if gross_after_leg > eff_gross_cap else ONE
+        for sym in symbols:
+            eff_scale = leg_scale[sym] * gross_scale
+            if eff_scale < ONE:
                 for vw in scaled_virtual.values():
                     cur = vw.get(sym, ZERO)
-                    scaled = cur * ratio
-                    q = (scaled / weight_quant).to_integral_value(rounding=ROUND_DOWN) * weight_quant
-                    vw[sym] = ZERO if q == ZERO else q
+                    if cur != ZERO:
+                        scaled = cur * eff_scale
+                        q = (
+                            (scaled / weight_quant).to_integral_value(rounding=ROUND_DOWN)
+                            * weight_quant
+                        )
+                        vw[sym] = ZERO if q == ZERO else q
     return net_weights, scaled_virtual
 
 
@@ -443,7 +456,7 @@ class CompositePortfolioPlugin:
         virtual_weights[strategy_id] = {sym: ZERO for sym in self._manifest.symbols}
         next_mode = "PAUSE_NEW_ENTRIES" if transition_to_pause else "FLATTEN_AND_PAUSE"
         child_modes[strategy_id] = next_mode
-        self._mode_overrides[strategy_id] = next_mode
+        # Keep build_flatten_child_decision pure; callers commit set_child_mode() after rebalance succeeds.
 
         net_weights, scaled_virtual = _net_and_cap_weights(
             virtual_weights,

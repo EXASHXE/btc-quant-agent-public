@@ -610,3 +610,311 @@ def test_full_e2e_example_v1_lifecycle_and_upgrade_rollback(
             assert conn.execute("PRAGMA journal_mode").fetchone() == ("delete",)
     assert os.environ.get("TRADE_MODE") == "DISABLED"
     _ = subprocess
+
+
+def test_auth_pair_no_store_headers_and_strict_ttl_bool_rejected(tmp_path: Path) -> None:
+    cfg = Config(
+        state_root=tmp_path,
+        require_auth=True,
+        api_token="tok-nostore-0123456789abcdef",
+        trade_mode="DISABLED",
+    )
+    app = create_app(cfg, now=lambda: BASE_MS)
+    client = TestClient(app)
+    hdr = {"Authorization": f"Bearer {cfg.api_token}"}
+
+    r_bool = client.post("/v1/auth/pair", headers=hdr, json={"ttl_sec": True})
+    assert r_bool.status_code == 422
+
+    r_ok = client.post("/v1/auth/pair", headers=hdr, json={"ttl_sec": 60})
+    assert r_ok.status_code == 201
+    assert r_ok.headers.get("cache-control") == "no-store"
+
+    r_ex = client.post("/v1/auth/pair/exchange", json={"code": r_ok.json()["code"]})
+    assert r_ex.status_code == 200
+    assert r_ex.headers.get("cache-control") == "no-store"
+
+    r_gone = client.post("/v1/auth/pair/exchange", json={"code": r_ok.json()["code"]})
+    assert r_gone.status_code == 410
+    assert r_gone.headers.get("cache-control") == "no-store"
+
+
+def test_warmup_s2_hydration_is_strictly_causal_per_bar(tmp_path: Path) -> None:
+    """Every hydrated warmup bar must receive an S2 snapshot with as_of_ms <= bar_end_ms."""
+    from quant_api.exogenous.cache import EXOGENOUS_SCHEMA_VERSION
+    from quant_api.exogenous_feed import CACHE_REL_PATH
+    from quant_api.feed_v2.store import HourlyFeatureCacheV2
+    from quant_api.worker.warmup import FEATURE_CACHE_DB, hydrate_active_plugin_warmup
+
+    from quant_core.manifest_loader import ManifestLoader
+    from quant_core.portfolio_v2 import CandidateManifestV2, HourlyFeatureBarV2
+
+    plugin_dir = tmp_path / "manifests" / "s2_causal_probe"
+    plugin_dir.mkdir(parents=True)
+    plugin_file = plugin_dir / "s2_probe.py"
+    plugin_file.write_text(
+        '''
+from decimal import Decimal
+from quant_core.portfolio_v2 import (
+    EXOGENOUS_S2_CONTEXT_KEY, PORTFOLIO_STATE_SYMBOL, CandidateManifestV2,
+    PortfolioTargetDecisionV2, S2SnapshotV2,
+)
+from quant_core.strategy_v2 import StrategyStateV2
+
+class ProbePlugin:
+    def __init__(self, manifest: CandidateManifestV2) -> None:
+        self._manifest = manifest
+
+    @property
+    def manifest_v2(self) -> CandidateManifestV2:
+        return self._manifest
+
+    def initial_state(self, cycle_ms: int) -> StrategyStateV2:
+        return StrategyStateV2(
+            strategy_id=self._manifest.strategy_id,
+            strategy_version=self._manifest.strategy_version,
+            spec_sha256=self._manifest.spec_sha256,
+            symbol=PORTFOLIO_STATE_SYMBOL,
+            state_version=1,
+            updated_ms=cycle_ms,
+            payload={"bar_count": 0, "seen_as_of": [], "seen_vals": []},
+        )
+
+    def evaluate_portfolio_v2(self, frame, *, state=None, positions=None, equity_usdt=None, filter_specs=None):
+        st = state or self.initial_state(0)
+        snap = S2SnapshotV2.from_context_payload(frame.context)
+        assert snap is not None and snap.as_of_ms <= frame.bar_cutoff_ms
+        pts = snap.series.get("qqq", ())
+        latest_val = str(pts[-1].value) if pts else "NONE"
+        seen_as_of = list(st.payload["seen_as_of"]) + [snap.as_of_ms]
+        seen_vals = list(st.payload["seen_vals"]) + [latest_val]
+        ns = st.with_payload(
+            {"bar_count": int(st.payload["bar_count"]) + 1, "seen_as_of": seen_as_of, "seen_vals": seen_vals},
+            updated_ms=frame.cycle_ms,
+        )
+        return PortfolioTargetDecisionV2(
+            strategy_id=self._manifest.strategy_id,
+            strategy_version=self._manifest.strategy_version,
+            spec_sha256=self._manifest.spec_sha256,
+            decision_ms=frame.cycle_ms,
+            target_weights={"BTCUSDT": Decimal("0")},
+            catastrophe_stops={},
+            next_state=ns,
+        )
+''',
+        encoding="utf-8",
+    )
+    from quant_core.manifest_loader import compute_file_sha256
+
+    manifest = CandidateManifestV2.build(
+        strategy_id="s2_causal_probe",
+        strategy_version="1.0.0",
+        plugin_module="s2_probe.py",
+        plugin_class="ProbePlugin",
+        symbols=("BTCUSDT",),
+        warmup_bars={"1h": 4},
+        required_s2_series=("qqq",),
+        parameters={},
+        governance_ceiling="ELIGIBLE_ALLOWED",
+        artifact_sha256=compute_file_sha256(plugin_file),
+    )
+    mpath = plugin_dir / "candidate_manifest.json"
+    mpath.write_text(manifest.to_json() + "\n", encoding="utf-8")
+
+    cache = HourlyFeatureCacheV2(tmp_path / FEATURE_CACHE_DB)
+    bars = [
+        HourlyFeatureBarV2(
+            open_ms=BASE_MS + i * HOUR_MS,
+            end_ms=BASE_MS + (i + 1) * HOUR_MS,
+            open=Decimal("40000"),
+            high=Decimal("40100"),
+            low=Decimal("39900"),
+            close=Decimal("40050"),
+            volume=Decimal("10"),
+            quote_volume=Decimal("400500"),
+            taker_buy_volume=Decimal("5"),
+            taker_sell_volume=Decimal("5"),
+            tradable=True,
+        )
+        for i in range(4)
+    ]
+    cache.upsert_bars_batch({"BTCUSDT": bars})
+
+    # Write S2 points whose value changes at bar 3 (BASE_MS + 3*H): bars 1 & 2 MUST NOT see bar 3's value!
+    s2_path = tmp_path / CACHE_REL_PATH
+    s2_path.parent.mkdir(parents=True, exist_ok=True)
+    s2_path.write_text(
+        json.dumps(
+            {
+                "schema_version": EXOGENOUS_SCHEMA_VERSION,
+                "updated_ms": BASE_MS + 4 * HOUR_MS,
+                "series": {
+                    "qqq": [
+                        {
+                            "observation_date": "2026-01-01",
+                            "available_ms": BASE_MS,
+                            "fetched_ms": BASE_MS,
+                            "value": "100",
+                        },
+                        {
+                            "observation_date": "2026-01-02",
+                            "available_ms": BASE_MS + 3 * HOUR_MS,
+                            "fetched_ms": BASE_MS + 3 * HOUR_MS,
+                            "value": "999",
+                        },
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = ManifestLoader().load(mpath)
+    warm_state, report = hydrate_active_plugin_warmup(
+        state_root=tmp_path, loaded=loaded, state=None, as_of_ms=BASE_MS + 4 * HOUR_MS
+    )
+    assert report["s2_causal_probe"]["hydrated"] is True
+    assert warm_state.payload["bar_count"] == 4
+    assert list(warm_state.payload["seen_vals"]) == ["100", "100", "999", "999"]
+    assert list(warm_state.payload["seen_as_of"]) == [
+        BASE_MS + HOUR_MS,
+        BASE_MS + 2 * HOUR_MS,
+        BASE_MS + 3 * HOUR_MS,
+        BASE_MS + 4 * HOUR_MS,
+    ]
+
+
+def test_single_strategy_flatten_and_pause_never_reopens_from_stale_latest_decision(
+    tmp_path: Path,
+) -> None:
+    """After single-strategy FLATTEN_AND_PAUSE, next cycle in PAUSE_NEW_ENTRIES must stay flat."""
+    from quant_core.manifest import ManifestStore, StrategyCatalogEntry
+    from quant_core.manifest_loader import compute_file_sha256
+    from quant_core.portfolio_v2 import CandidateManifestV2, HourlyFeatureBarV2
+    from quant_core.strategy_v2 import CrossAssetFrameV2
+
+    plugin_dir = tmp_path / "manifests" / "single_flat_test"
+    plugin_dir.mkdir(parents=True)
+    pfile = plugin_dir / "single_flat.py"
+    pfile.write_text(
+        '''
+from decimal import Decimal
+from quant_core.portfolio_v2 import PORTFOLIO_STATE_SYMBOL, CandidateManifestV2, PortfolioTargetDecisionV2
+from quant_core.strategy_v2 import StrategyStateV2
+
+class SingleFlatPlugin:
+    def __init__(self, manifest: CandidateManifestV2) -> None:
+        self._manifest = manifest
+
+    @property
+    def manifest_v2(self) -> CandidateManifestV2:
+        return self._manifest
+
+    def initial_state(self, cycle_ms: int) -> StrategyStateV2:
+        return StrategyStateV2(
+            strategy_id=self._manifest.strategy_id,
+            strategy_version=self._manifest.strategy_version,
+            spec_sha256=self._manifest.spec_sha256,
+            symbol=PORTFOLIO_STATE_SYMBOL,
+            state_version=1,
+            updated_ms=cycle_ms,
+            payload={"bar_count": 0},
+        )
+
+    def evaluate_portfolio_v2(self, frame, *, state=None, positions=None, equity_usdt=None, filter_specs=None):
+        st = state or self.initial_state(0)
+        ns = st.with_payload({"bar_count": int(st.payload["bar_count"]) + 1}, updated_ms=frame.cycle_ms)
+        return PortfolioTargetDecisionV2(
+            strategy_id=self._manifest.strategy_id,
+            strategy_version=self._manifest.strategy_version,
+            spec_sha256=self._manifest.spec_sha256,
+            decision_ms=frame.cycle_ms,
+            target_weights={"BTCUSDT": Decimal("0.50")},
+            catastrophe_stops={"BTCUSDT": Decimal("36000")},
+            next_state=ns,
+        )
+''',
+        encoding="utf-8",
+    )
+    m = CandidateManifestV2.build(
+        strategy_id="single_flat_test",
+        strategy_version="1.0.0",
+        plugin_module="single_flat.py",
+        plugin_class="SingleFlatPlugin",
+        symbols=("BTCUSDT",),
+        warmup_bars={"1h": 1},
+        parameters={},
+        governance_ceiling="ELIGIBLE_ALLOWED",
+        artifact_sha256=compute_file_sha256(pfile),
+    )
+    mpath = plugin_dir / "candidate_manifest.json"
+    mpath.write_text(m.to_json() + "\n", encoding="utf-8")
+
+    store = ManifestStore(tmp_path)
+    store.register_strategy(
+        StrategyCatalogEntry(
+            strategy_id=m.strategy_id,
+            strategy_version=m.strategy_version,
+            manifest_path="single_flat_test/candidate_manifest.json",
+            qualification="QUALIFIED",
+            mode="INACTIVE",
+            allocation=Decimal("0"),
+            spec_sha256=m.spec_sha256,
+            artifact_sha256=m.artifact_sha256,
+            governance_ceiling="ELIGIBLE_ALLOWED",
+        )
+    )
+    store.set_allocations({"single_flat_test": "1"})
+
+    cfg = Config(state_root=tmp_path, trade_mode="SIMULATION", require_auth=False)
+    worker = ExecutionWorker(cfg, now=lambda: BASE_MS + HOUR_MS, initial_cash=Decimal("10000"))
+
+    def _frame(i: int) -> CrossAssetFrameV2:
+        om = BASE_MS + i * HOUR_MS
+        em = om + HOUR_MS
+        bar = HourlyFeatureBarV2(
+            open_ms=om,
+            end_ms=em,
+            open=Decimal("40000"),
+            high=Decimal("40200"),
+            low=Decimal("39800"),
+            close=Decimal("40000"),
+            volume=Decimal("100"),
+            quote_volume=Decimal("4000000"),
+            taker_buy_volume=Decimal("50"),
+            taker_sell_volume=Decimal("50"),
+            tradable=True,
+        )
+        return CrossAssetFrameV2(
+            generation_id="0" * 64,
+            cycle_ms=em,
+            bar_cutoff_ms=em,
+            symbols=("BTCUSDT",),
+            evidence_lane="TEST",
+            source_origin="TEST",
+            source_publication_sha256="0" * 64,
+            bars={"BTCUSDT": {"1h": (bar,)}},
+            availability_mask={"BTCUSDT": {"1h": True}},
+            context={},
+        )
+
+    # Cycle 0 opens +0.50 BTCUSDT; latest_decision records target_weights={"BTCUSDT": "0.5"}.
+    res0 = worker.run_portfolio_cycle(_frame(0))
+    assert res0.positions_after["BTCUSDT"] > Decimal("0")
+
+    # FLATTEN_AND_PAUSE flattens position to 0 and enters PAUSE_NEW_ENTRIES.
+    worker.now = lambda: BASE_MS + HOUR_MS + 5000
+    flat_res = worker.execute_command(
+        command_id="sf-flat",
+        idempotency_key="sf-flat",
+        command_type="STRATEGY_SET_MODE",
+        payload={"strategy_id": "single_flat_test", "target_mode": "FLATTEN_AND_PAUSE", "confirm": True},
+    )
+    assert flat_res["accepted"] is True
+    assert worker.engine.positions.get("BTCUSDT", Decimal("0")) == Decimal("0")
+
+    # Cycle 1 under PAUSE_NEW_ENTRIES MUST remain completely flat (not reopen from stale latest_decision)!
+    worker.now = lambda: BASE_MS + 2 * HOUR_MS
+    res1 = worker.run_portfolio_cycle(_frame(1))
+    assert res1.positions_after.get("BTCUSDT", Decimal("0")) == Decimal("0")
+    assert res1.executed_orders == ()

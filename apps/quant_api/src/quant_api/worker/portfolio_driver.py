@@ -375,35 +375,83 @@ def run_portfolio_cycle(
                 not isinstance(worker.rebalancer.plugin, CompositePortfolioPlugin)
                 and worker._single_strategy_mode == "PAUSE_NEW_ENTRIES"
             ):
-                prior_state = worker.rebalancer.state or worker.rebalancer.plugin.initial_state(
-                    frame.cycle_ms
-                )
-                decision = worker.rebalancer.plugin.evaluate_portfolio_v2(
-                    frame,
-                    state=prior_state,
-                    positions={s: q for s, q in sorted(worker._engine.positions.items()) if q != ZERO},
-                    equity_usdt=None,
-                )
-                prev_raw = (
-                    (worker.rebalancer.latest_decision or {}).get("target_weights") or {}
-                )
-                clamped_w = {
-                    s: _apply_mode_gate(
-                        "PAUSE_NEW_ENTRIES",
-                        Decimal(str(prev_raw.get(s, "0"))),
-                        decision.target_weights.get(s, ZERO),
-                    )
-                    for s in worker.loaded_primary.manifest.symbols
-                }
                 from dataclasses import replace as dc_replace
 
+                from quant_core.rebalancer.engine import _validate_funding_records
+                from quant_core.strategy_contracts import require_contract
+
+                if worker.rebalancer.last_decision_ms is not None:
+                    require_contract(
+                        frame.bar_cutoff_ms > worker.rebalancer.last_decision_ms,
+                        "STALE_PORTFOLIO_CYCLE",
+                        f"cutoff={frame.bar_cutoff_ms}<=last={worker.rebalancer.last_decision_ms}",
+                    )
+                _validate_funding_records(funding, frame.cycle_ms)
                 resolved_marks = _extract_marks_from_frame(
                     frame, worker.loaded_primary.manifest.symbols, marks
                 )
                 resolved_atr = _estimate_atr_24h_from_frame(
                     frame, worker.loaded_primary.manifest.symbols, atr_24h
                 )
-                clamped_dec = dc_replace(decision, target_weights=clamped_w)
+                filter_specs_map: dict[str, dict[str, Decimal]] = {}
+                for sym in worker.loaded_primary.manifest.symbols:
+                    eff = worker.rebalancer.filter_resolver(sym, frame.bar_cutoff_ms)
+                    if eff is not None:
+                        filter_specs_map[sym] = {
+                            "step_size": eff.lot_step,
+                            "min_qty": eff.min_qty,
+                            "min_notional": eff.min_notional,
+                            "tick_size": eff.tick_size,
+                            "min_notional_buffer": worker.rebalancer.profile.min_notional_buffer,
+                        }
+                prior_state = worker.rebalancer.state or worker.rebalancer.plugin.initial_state(
+                    frame.cycle_ms
+                )
+                cur_positions = {
+                    s: q for s, q in sorted(worker._engine.positions.items()) if q != ZERO
+                }
+                decision = worker.rebalancer.plugin.evaluate_portfolio_v2(
+                    frame,
+                    state=prior_state,
+                    positions=cur_positions,
+                    equity_usdt=None,
+                    filter_specs=filter_specs_map,
+                )
+                prev_raw = (
+                    (worker.rebalancer.latest_decision or {}).get("target_weights") or {}
+                )
+                equity_now = worker._engine.marked_nav(resolved_marks)
+                clamped_w: dict[str, Decimal] = {}
+                for s in worker.loaded_primary.manifest.symbols:
+                    cur_q = worker._engine.positions.get(s, ZERO)
+                    if cur_q == ZERO:
+                        # Flat position (e.g. after FLATTEN_AND_PAUSE) must never reopen from stale prev_raw.
+                        prev_w = ZERO
+                    else:
+                        cand_prev = Decimal(str(prev_raw.get(s, "0")))
+                        if (cur_q > ZERO and cand_prev > ZERO) or (
+                            cur_q < ZERO and cand_prev < ZERO
+                        ):
+                            prev_w = cand_prev
+                        elif equity_now > ZERO and s in resolved_marks:
+                            prev_w = (cur_q * resolved_marks[s]) / equity_now
+                        else:
+                            prev_w = ZERO
+                    clamped_w[s] = _apply_mode_gate(
+                        "PAUSE_NEW_ENTRIES",
+                        prev_w,
+                        decision.target_weights.get(s, ZERO),
+                    )
+                clamped_stops = {
+                    s: px
+                    for s, px in decision.catastrophe_stops.items()
+                    if clamped_w.get(s, ZERO) != ZERO
+                }
+                clamped_dec = dc_replace(
+                    decision,
+                    target_weights=clamped_w,
+                    catastrophe_stops=clamped_stops,
+                )
                 result = worker.rebalancer.rebalance_decision(
                     clamped_dec,
                     marks=resolved_marks,
