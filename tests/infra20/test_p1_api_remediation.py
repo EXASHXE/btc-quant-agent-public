@@ -396,8 +396,8 @@ def test_p2_api_01_per_symbol_isolation_in_panorama(api_env, monkeypatch):
     _config, _clock, _app, client, pub, _private = api_env
     original_markets = market_reader.markets
 
-    def corrupted_btc_markets(cfg, now_ms, symbols):
-        res = original_markets(cfg, now_ms, symbols)
+    def corrupted_btc_markets(cfg, now_ms, symbols, *, cache=None):
+        res = original_markets(cfg, now_ms, symbols, cache=cache)
         # Corrupt BTCUSDT bid/ask to 0 so mid <= 0 while ETHUSDT and SOLUSDT stay healthy
         if "BTCUSDT" in res:
             btc = res["BTCUSDT"]
@@ -419,6 +419,12 @@ def test_p2_api_01_per_symbol_isolation_in_panorama(api_env, monkeypatch):
     assert by_sym["ETHUSDT"]["freshness_status"] == "AVAILABLE"
     assert by_sym["SOLUSDT"]["freshness_status"] == "AVAILABLE"
     assert body["freshness_status"] == "STALE"
+
+    # Replacing a row in a single projection cannot poison the next warm request.
+    monkeypatch.setattr(market_reader, "markets", original_markets)
+    recovered = client.get("/v1/market", headers=pub).json()
+    assert recovered["freshness_status"] == "AVAILABLE"
+    assert all(row["freshness_status"] == "AVAILABLE" for row in recovered["symbols"])
 
 
 def test_p2_api_02_same_ms_risk_snapshot_pin_triggers_sse(tmp_path):

@@ -82,7 +82,7 @@ def markets(config, now_ms, symbols, *, cache=None):
             except READ_ERRORS:
                 continue
         if cache is not None and result and len(result) == len(symbols):
-            entry = (key, reads.queries, _digest(db, reads.queries), result)
+            entry = (key, reads.queries, _digest(db, reads.queries), result.copy())
             with cache.lock:
                 cache.entry = entry
     return result

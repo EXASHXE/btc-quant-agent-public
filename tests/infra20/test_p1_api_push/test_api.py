@@ -583,5 +583,6 @@ def test_cached_publication_rechecks_receipts_and_clock(env):
     # A publication SHA alone does not protect mutable receipt rows.
     with sqlite3.connect(config.domain("market_evidence")) as db:
         db.execute("UPDATE debits SET raw=NULL")
+    db.close()
     envelope(client.get("/v1/market", headers=pub).json(), "UNAVAILABLE")
     assert client.get("/v1/bars?symbol=BTCUSDT&frame=1h", headers=pub).json()["bars"] == []
