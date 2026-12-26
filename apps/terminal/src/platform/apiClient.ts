@@ -1,3 +1,4 @@
+import { pairingBase } from './pairing';
 import {
   envelope,
   obj,
@@ -408,5 +409,26 @@ export async function probeApiHealth(base: string, token = '') {
       trade_mode: data.trade_mode, auth_mode: data.auth_mode } as const;
   } catch {
     return { ok: false, reason: '无法连接，请检查服务地址与网络' } as const;
+  }
+}
+
+/** An exchange never carries credentials from the previously connected server. */
+export async function exchangePairingCode(base: string, code: string) {
+  try {
+    if (!/^[A-Za-z0-9_-]{4,256}$/.test(code)) throw Error();
+    const response = await globalThis.fetch(pairingBase(base) + '/v1/auth/pair/exchange', {
+      method: 'POST', body: JSON.stringify({ code }), headers: { 'Content-Type': 'application/json' },
+      redirect: 'error', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(10000),
+    });
+    if (response.status === 404) return { ok: false, reason: '服务端尚未启用短码配对，请手动输入访问口令' } as const;
+    if ([401, 410].includes(response.status)) return { ok: false, reason: '配对码无效或已过期' } as const;
+    if (!response.ok) return { ok: false, reason: '配对服务暂不可用' } as const;
+    const { token } = obj(await response.json());
+    if (typeof token !== 'string' || !/^[!-~]+$/.test(token)) {
+      return { ok: false, reason: '配对响应无效，请重新获取配对码' } as const;
+    }
+    return { ok: true, token } as const;
+  } catch {
+    return { ok: false, reason: '无法连接配对服务，请检查网络' } as const;
   }
 }

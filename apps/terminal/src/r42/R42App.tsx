@@ -5,7 +5,7 @@ import type { SecureStorage } from '../platform/secureStorage';
 import { createAppLifecycle } from '../platform/appLifecycle';
 import { syncSystemBarsForTheme } from '../platform/systemUi';
 import type { Frame } from '../contracts';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { DisplayCurrency, UniverseSymbol } from '../types/terminal';
 import { LiveAccountView } from './account/LiveAccountView';
 import type { R42ActionTarget, R42DetailSelection } from './account/types';
@@ -37,12 +37,14 @@ import { LiveMarketView } from './market/LiveMarketView';
 import { LiveOpportunitiesView } from './opportunities/LiveOpportunitiesView';
 import { LiveSystemView } from './system/LiveSystemView';
 
+const StrategyCenterView = lazy(() => import('./strategies/StrategyCenterView'));
 const demo = import.meta.env.DEV ? await import('./demo') : null;
 const useSimulator = demo?.useSimulator ?? (() => null);
 const LIVE_NAV: { id: R42Tab; label: string; shortLabel: string }[] = [
-  { id: 'account', label: '总览与组合', shortLabel: '总览与组合' },
-  { id: 'market', label: '行情简看', shortLabel: '行情简看' },
-  { id: 'system', label: '系统与告警', shortLabel: '系统与告警' },
+  { id: 'account', label: '账户', shortLabel: '账户' },
+  { id: 'market', label: '行情', shortLabel: '行情' },
+  { id: 'opportunities', label: '策略', shortLabel: '策略' },
+  { id: 'system', label: '系统', shortLabel: '系统' },
 ];
 const DEMO_NAV: { id: R42Tab; label: string; shortLabel: string }[] = [
   { id: 'account', label: '账户与交易', shortLabel: '账户' },
@@ -85,7 +87,8 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
     return () => window.clearTimeout(timer);
   }, [ready]);
   const nav = offlineDemo ? DEMO_NAV : LIVE_NAV;
-  const tab = !offlineDemo && requestedTab === 'opportunities' ? 'system' : requestedTab;
+  const tab = requestedTab;
+  const [showOpportunities, setShowOpportunities] = useState(!!episode);
   const [tabDir, setTabDir] = useState<'none' | 'left' | 'right'>('none');
   const tabBackHandlerRef = useRef<(() => boolean) | null>(null);
   const registerTabBackHandler = useCallback((handler: (() => boolean) | null) => {
@@ -116,13 +119,14 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
 
   const openEpisode = useCallback((id:string) => {
     setEpisode(id);
-    setTab(offlineDemo ? 'opportunities' : 'system');
+    setShowOpportunities(true);
+    setTab('opportunities');
     setSettings(false);
     setActionTarget(null);
     setDetailSelection(null);
-  },[offlineDemo]);
+  },[]);
   useEffect(() => push.subscribeLinks(openEpisode),[openEpisode]);
-  useEffect(() => { if (episode) setTab(offlineDemo ? 'opportunities' : 'system'); },[episode,offlineDemo]);
+  useEffect(() => { if (episode) setTab('opportunities'); },[episode,offlineDemo]);
   useEffect(() => { setActionTarget(null); setDetailSelection(null); },[client]);
 
   const [detailSelection, setDetailSelection] = useState<R42DetailSelection | null>(null);
@@ -321,9 +325,23 @@ export function R42App({initialBase = null,initialStorage}: {initialBase?:string
           {tab === 'market' && <LiveMarketView service={service} symbol={marketSymbol} select={setMarketSymbol}
             theme={resolvedTheme} frame={frame} setFrame={setFrame} mobile={isMobile}/>}
           {tab === 'system' && <LiveSystemView service={service} onSettings={openSettings} hide={hideBalances}/>}
-          {tab === 'system' && <LiveOpportunitiesView service={service} episode={episode} select={setEpisode}
+          {tab === 'opportunities' && <>
+            <div className="r42-section-head">
+              <h3>策略中心</h3>
+              <div className="r42-segmented" role="group" aria-label="策略视图">
+                <button aria-pressed={!showOpportunities} className={!showOpportunities ? 'active' : ''}
+                  onClick={()=>{setEpisode(null);setShowOpportunities(false);}}>策略组合</button>
+                <button aria-pressed={showOpportunities} className={showOpportunities ? 'active' : ''}
+                  onClick={()=>setShowOpportunities(true)}>交易机会</button>
+              </div>
+            </div>
+            {!showOpportunities && <Suspense fallback={<span role="status">正在加载策略组合…</span>}>
+              <StrategyCenterView service={service}/>
+            </Suspense>}
+            {showOpportunities && <LiveOpportunitiesView service={service} episode={episode} select={setEpisode}
             hide={hideBalances} isMobile={isMobile} onRegisterBackHandler={registerTabBackHandler}
             onChart={sym=>{setMarketSymbol(sym); navigateTab('market');}}/>}
+          </>}
 
         </div>}
         {demo && sim && !client && tab === 'account' && (

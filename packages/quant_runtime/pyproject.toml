@@ -8,5 +8,8 @@ version = "1.3.0"
 requires-python = ">=3.11"
 description = "QUANT runtime infrastructure configuration and paths"
 
+[project.scripts]
+quant = "quant_runtime.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]

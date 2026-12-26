@@ -1,5 +1,5 @@
 import { decimal, episodeId, freshness, list, obj, safeSymbol, text, unavailable, visible,
-  type Snapshot, type Wire } from '../contracts';
+  type Qualification, type StrategyMode, type Snapshot, type Wire } from '../contracts';
 import type { AccountSummary, PositionRecord, OrderRecord, FillRecord, PriceBar,
   MarketSymbolData, OpportunityRecord, OpsSnapshot } from '../types/terminal';
 
@@ -16,7 +16,7 @@ function part(row: Wire): Wire {
 function direction<T extends string>(value: unknown, a: T, b: T) {
   return value === a ? a : value === b ? b : undefined;
 }
-function ratioToPct(value: unknown): string {
+export function ratioToPct(value: unknown): string {
   const d = decimal(value);
   if (d === '—') return '—';
   const neg = d.startsWith('-');
@@ -82,6 +82,48 @@ export function adaptBars(snapshot?: Snapshot): PriceBar[] {
     bars.set(time, {time,open,high,low,close,volume});
   }
   return [...bars.values()].sort((a,b) => a.time-b.time);
+}
+
+function strategyProjection(ops: Wire, manifests: Wire[], portfolio: Wire | null) {
+  const catalog = ops.strategy_catalog;
+  const legacy = catalog == null;
+  const rows: Wire[] = legacy ? [...manifests] : Array.isArray(catalog) ? list(catalog)
+    : Object.entries(obj(catalog)).map(([id, value]) => ({ ...obj(value), strategy_id: id }));
+  if (legacy && portfolio?.strategy_id && !rows.some(r => r.strategy_id === portfolio.strategy_id)) rows.push(portfolio);
+  const states = Array.isArray(ops.strategy_states)
+    ? Object.fromEntries(list(ops.strategy_states).map(row => [text(row.strategy_id), row]))
+    : obj(ops.strategy_states);
+  const allocations = obj(ops.active_allocations);
+  const seen = new Set<string>();
+  const strategies = rows.flatMap(row => {
+    const id = episodeId(row.strategy_id);
+    if (!id || Object.hasOwn(Object.prototype,id) || seen.has(id)) return [];
+    seen.add(id);
+    const state = states[id];
+    const detail = obj(state);
+    const weight = decimal(allocations[id] ?? detail.allocation ?? row.allocation ?? '0.00');
+    const qualification: Qualification = row.qualification === 'HOLD' || row.qualification === 'RETIRED'
+      ? row.qualification : !legacy && row.qualification === 'QUALIFIED' ? 'QUALIFIED' : 'CANDIDATE';
+    const rawMode = typeof state === 'string' ? state : detail.mode ?? row.mode;
+    const mode: StrategyMode = rawMode === 'ACTIVE' || rawMode === 'SHADOW' || rawMode === 'PAUSE_NEW_ENTRIES'
+      || rawMode === 'INACTIVE' ? rawMode
+      : /[1-9]/.test(weight) || (legacy && id === portfolio?.strategy_id) ? 'ACTIVE'
+      : row.observation_mode === 'SHADOW_OBSERVATION' ? 'SHADOW' : 'INACTIVE';
+    const dev = obj(row.dev_benchmark);
+    const forward = obj(detail.forward_attribution ?? row.forward_attribution);
+    return [{
+      strategy_id: id, strategy_version: text(row.strategy_version), qualification, mode,
+      allocation: legacy && mode === 'ACTIVE' && allocations[id] == null ? '—' : weight,
+      dev: { net: decimal(dev.net_return_pct), sharpe: decimal(dev.sharpe), drawdown: decimal(dev.peak_dd_pct) },
+      shadow: decimal(obj(forward.shadow).net_return_pct ?? forward.shadow_return_pct),
+      live: decimal(obj(forward.live).net_return_pct ?? forward.live_return_pct),
+    }];
+  });
+  return {
+    strategy_catalog: strategies, active_allocations: allocations, strategy_states: states,
+    strategy_writable: !legacy && ops.freshness_status === 'AVAILABLE' &&
+      strategies.length === rows.length && Object.keys(allocations).every(id => seen.has(id)),
+  };
 }
 
 export function adaptApi(input: Snapshots) {
@@ -343,7 +385,7 @@ export function adaptApi(input: Snapshots) {
 
   return {account,positions,orders,fills,market,opportunities,bars:adaptBars(input.bars),
     health: input.health ?? unavailable(), risk, execution,
-    ops:{radar:heartbeat(ops.radar),guardian:heartbeat(ops.guardian),execution_worker:heartbeat(ops.execution_worker),pilot_burnin,registered_manifests},
+    ops:{...strategyProjection(ops,rawRegManifests,pm),radar:heartbeat(ops.radar),guardian:heartbeat(ops.guardian),execution_worker:heartbeat(ops.execution_worker),pilot_burnin,registered_manifests},
     incidents:list(usable(input.incidents).incidents), notifications:list(usable(input.notifications).notifications),
     attribution:attrComponents,
     portfolio_v2,

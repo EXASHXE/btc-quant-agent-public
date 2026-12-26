@@ -1,5 +1,5 @@
 import {
-  envelope,
+  allocationTotal, withinBudget, envelope,
   frames,
   unavailable,
   type AiRunInput,
@@ -11,6 +11,7 @@ import {
   type Snapshot,
 } from '../contracts';
 import type { DataClient } from './apiClient';
+import { verifyExplicitConfirmation } from './confirmAction';
 import recorded from './fixturePreview.json';
 
 // Comparison only: all amounts and hashes below originate from pinned Core output.
@@ -167,7 +168,22 @@ const db = Object.fromEntries(
   ].map((s) => [s, { status: 'AVAILABLE', size_bytes: 8192, read_only: true }])
 );
 
+// Synthetic strategy panel examples only. Kept out of production chunks.
+const strategies = [
+  { strategy_id: 'SP2_DEFENSIVE_RB5_R1B_3M', strategy_version: '1.0', qualification: 'QUALIFIED',
+    dev_benchmark: { net_return_pct: '18.24', sharpe: '1.61', peak_dd_pct: '-6.42' } },
+  { strategy_id: 'SP2_BALANCED_RB5_R1B_3M', strategy_version: '1.0', qualification: 'QUALIFIED',
+    dev_benchmark: { net_return_pct: '24.12', sharpe: '1.44', peak_dd_pct: '-10.15' },
+    forward_attribution: { shadow: { net_return_pct: '1.04' } } },
+  { strategy_id: 'SP2_ALPHA_SC4_R1B_3M', strategy_version: '1.0', qualification: 'HOLD',
+    dev_benchmark: { net_return_pct: '27.33', sharpe: '0.81', peak_dd_pct: '-23.18' } },
+];
+const qualified = (id: string) => strategies.some(s => s.strategy_id === id && s.qualification === 'QUALIFIED');
+
 export class FixtureClient implements DataClient {
+  constructor(private readonly tradeMode: 'DISABLED' | 'SIMULATION' = 'DISABLED') {}
+  private allocations: Record<string,string> = { [strategies[0].strategy_id]: '1.00' };
+  private modes: Record<string,string> = { [strategies[0].strategy_id]: 'ACTIVE', [strategies[1].strategy_id]: 'SHADOW' };
   private receiptStates = new Map<string, string[]>([
     ['fixture-crit-stop:1', ['ATTEMPTED', 'PROVIDER_ACK']],
   ]);
@@ -177,7 +193,7 @@ export class FixtureClient implements DataClient {
   async get(path: string): Promise<Snapshot> {
     if (path === '/v1/health') {
       return e({
-        trade_mode: 'DISABLED',
+        trade_mode: this.tradeMode,
         auth_mode: 'LOCAL_LOOPBACK',
         build_pin: 'FIXTURE',
         liveness: 'OK',
@@ -231,9 +247,9 @@ export class FixtureClient implements DataClient {
     }
     if (path === '/v1/execution') {
       return e({
-        trade_mode: 'DISABLED',
+        trade_mode: this.tradeMode,
         worker_state: {
-          trade_mode: 'DISABLED',
+          trade_mode: this.tradeMode,
           account_state: this.accountState,
           kill_switch_armed: this.killSwitchArmed,
           daily_loss_tier: 'D0',
@@ -275,9 +291,10 @@ export class FixtureClient implements DataClient {
       return e({
         radar: e({ tick_state: 'OK', cycles: 21 }),
         guardian: e({ tick_state: 'OK', cycles: 14 }),
-        execution_worker: e({ tick_state: this.accountState, account_state: this.accountState, trade_mode: 'DISABLED' }),
+        execution_worker: e({ tick_state: this.accountState, account_state: this.accountState, trade_mode: this.tradeMode }),
         transport: { rate: '0.02', runs: 50, failures: 1, window_ms: 3600000 },
         databases: { ...db, trade_execution: { status: 'AVAILABLE', size_bytes: 4096, read_only: true } },
+        strategy_catalog: strategies, strategy_states: { ...this.modes }, active_allocations: { ...this.allocations },
         strategy_manifests: [
           { strategy_id: 'B2_TREND_SETUP_V1', strategy_version: '1', spec_sha256: 'b'.repeat(64), observation_mode: 'ELIGIBLE' },
           { strategy_id: 'MOCK_SHADOW_V2', strategy_version: '2.0.0', spec_sha256: 'd'.repeat(64), observation_mode: 'SHADOW_OBSERVATION' },
@@ -419,9 +436,31 @@ export class FixtureClient implements DataClient {
   }
 
   async submitCommand(input: CommandInput): Promise<Snapshot> {
-    const highImpact = ['CONFIRM', 'FLATTEN_REDUCE_ONLY', 'ARM_KILL_SWITCH', 'DISARM_KILL_SWITCH'];
-    if (highImpact.includes(input.command_type) && !input.confirm) {
-      return unavailable('UNAVAILABLE', 'EXPLICIT_CONFIRMATION_REQUIRED');
+    const guard = verifyExplicitConfirmation({ commandType: input.command_type, targetMode: input.target_mode,
+      summary: input.command_type, explicitlyConfirmed: input.confirm === true });
+    if (!guard.confirmed) return unavailable('UNAVAILABLE', guard.reason);
+    if (input.command_type === 'STRATEGY_SET_MODE' || input.command_type === 'STRATEGY_SET_ALLOCATIONS') {
+      if (this.tradeMode !== 'SIMULATION' || !input.idempotency_key) return unavailable('UNAVAILABLE', 'COMMAND_BLOCKED');
+      if (input.command_type === 'STRATEGY_SET_MODE') {
+        const id = input.strategy_id;
+        const mode = input.target_mode;
+        if (!id || !qualified(id) || !mode) return unavailable('UNAVAILABLE', 'STRATEGY_NOT_QUALIFIED');
+        if (mode === 'FLATTEN_AND_PAUSE') {
+          return e({ command_status: 'PENDING', result: { accepted: true, status: 'QUEUED_FOR_WORKER' } });
+        }
+        if (mode === 'ACTIVE' && !/[1-9]/.test(this.allocations[id] ?? '')) return unavailable('UNAVAILABLE', 'ALLOCATION_REQUIRED');
+        this.modes[id] = mode;
+        if (mode === 'INACTIVE' || mode === 'SHADOW') delete this.allocations[id];
+      } else {
+        const map = input.allocations;
+        if (!map || typeof map !== 'object' || Array.isArray(map) || Object.keys(map).some(id => !qualified(id))
+          || !withinBudget(allocationTotal(Object.values(map)))) return unavailable('UNAVAILABLE', 'INVALID_ALLOCATIONS');
+        this.allocations = { ...map };
+        for (const {strategy_id: id} of strategies.filter(s => qualified(s.strategy_id))) {
+          if (/[1-9]/.test(map[id] ?? '')) this.modes[id] = 'ACTIVE';
+          else if (this.modes[id] === 'ACTIVE') this.modes[id] = 'INACTIVE';
+        }
+      }
     }
     if (input.command_type === 'ARM_KILL_SWITCH') {
       this.killSwitchArmed = true;

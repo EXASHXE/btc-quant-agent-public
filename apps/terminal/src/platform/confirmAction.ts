@@ -1,7 +1,8 @@
-import type { CommandType } from '../contracts';
+import type { CommandInput, CommandType } from '../contracts';
 
 export const HIGH_IMPACT_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>([
   'CONFIRM',
+  'STRATEGY_SET_ALLOCATIONS',
   'FLATTEN_REDUCE_ONLY',
   'ARM_KILL_SWITCH',
   'DISARM_KILL_SWITCH',
@@ -9,6 +10,7 @@ export const HIGH_IMPACT_COMMANDS: ReadonlySet<CommandType> = new Set<CommandTyp
 
 export interface ConfirmActionRequest {
   commandType: CommandType;
+  targetMode?: CommandInput['target_mode'];
   summary: string;
   explicitlyConfirmed: boolean;
 }
@@ -35,7 +37,8 @@ export function buildIdempotencyKey(commandType: CommandType, subject = 'owner')
  */
 export function verifyExplicitConfirmation(req: ConfirmActionRequest): ConfirmActionResult {
   const idempotencyKey = buildIdempotencyKey(req.commandType);
-  if (HIGH_IMPACT_COMMANDS.has(req.commandType) && !req.explicitlyConfirmed) {
+  const flatten = req.commandType === 'STRATEGY_SET_MODE' && req.targetMode === 'FLATTEN_AND_PAUSE';
+  if ((HIGH_IMPACT_COMMANDS.has(req.commandType) || flatten) && !req.explicitlyConfirmed) {
     return {
       confirmed: false,
       idempotencyKey,
