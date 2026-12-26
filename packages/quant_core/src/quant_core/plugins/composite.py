@@ -603,11 +603,15 @@ def build_active_plugin(
     strategy_id: str = COMPOSITE_STRATEGY_ID,
     strategy_version: str = "1.0.0",
 ) -> LoadedPortfolioPlugin | None:
-    """Build active plugin: Rule A zero-overhead pass-through for single 1.0 ACTIVE, else Composite."""
+    """Keep the single-strategy checkpoint identity when the worker pauses entries."""
     if not children:
         return None
     ordered = tuple(children)
-    if len(ordered) == 1 and ordered[0].allocation == ONE and ordered[0].mode == "ACTIVE":
+    if (
+        len(ordered) == 1
+        and ordered[0].allocation == ONE
+        and ordered[0].mode in ("ACTIVE", "PAUSE_NEW_ENTRIES")
+    ):
         return ordered[0].loaded
     composite = CompositePortfolioPlugin(
         ordered,

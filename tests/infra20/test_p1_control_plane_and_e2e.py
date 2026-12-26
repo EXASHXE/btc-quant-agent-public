@@ -37,7 +37,7 @@ from quant_core.portfolio_v2 import (
     ExecutionProfileSpecV2,
     HourlyFeatureBarV2,
 )
-from quant_core.strategy_contracts import HOUR_MS
+from quant_core.strategy_contracts import HOUR_MS, StrategyContractError
 from quant_core.strategy_v2 import CrossAssetFrameV2
 from quant_runtime import cli
 
@@ -250,7 +250,7 @@ def test_pairing_security_ttl_capacity_burn_and_rate_limit(tmp_path: Path) -> No
 
     # Expired code returns 410.
     exp_code = client.post("/v1/auth/pair", json={"ttl_sec": 5}, headers=hdr).json()["code"]
-    now_box[0] += 6_000
+    now_box[0] += 5_000  # expires_at_ms is exclusive
     assert client.post("/v1/auth/pair/exchange", json={"code": exp_code}).status_code == 410
 
     # Capacity bounded to 16 active codes.
@@ -366,8 +366,14 @@ def test_warmup_insufficient_fails_closed(tmp_path: Path) -> None:
     ManifestStore(missing_root).set_allocations({"SP2_DEFENSIVE_RB5_R1B_3M": "1"})
     cfg_missing = Config(missing_root, trade_mode="SIMULATION")
     worker_missing = ExecutionWorker(cfg_missing, now=lambda: BASE_MS + 10 * HOUR_MS)
+    assert ManifestStore(missing_root).load().reload_required
     with pytest.raises(WarmupInsufficientError, match="WARMUP_INSUFFICIENT"):
         worker_missing.run_portfolio_cycle(_single_bar_frame(BASE_MS + 10 * HOUR_MS))
+    assert ManifestStore(missing_root).load().reload_required
+    cutoff = _seed_feature_and_s2_cache(missing_root)
+    worker_missing.now = lambda: cutoff + HOUR_MS
+    worker_missing.run_portfolio_cycle(_single_bar_frame(cutoff + HOUR_MS))
+    assert not ManifestStore(missing_root).load().reload_required
 
 
 def test_full_e2e_example_v1_lifecycle_and_upgrade_rollback(
@@ -534,6 +540,20 @@ def test_full_e2e_example_v1_lifecycle_and_upgrade_rollback(
         assert Decimal(tgt["BTCUSDT"]) == Decimal("-0.15")
         # ETH both long: +0.25 + +0.30 = +0.55
         assert Decimal(tgt["ETHUSDT"]) == Decimal("0.55")
+
+        # A rejected flatten cannot advance the virtual state or persist a pause.
+        before = worker.rebalancer.state.state_sha256
+        with monkeypatch.context() as patcher:
+            patcher.setattr(worker.rebalancer, "filter_resolver", lambda symbol, now: None)
+            blocked = worker.execute_command(
+                command_id="exit-blocked",
+                idempotency_key="exit-blocked",
+                command_type="STRATEGY_SET_MODE",
+                payload={"strategy_id": "example_v1", "target_mode": "FLATTEN_AND_PAUSE", "confirm": True},
+            )
+        assert blocked["accepted"] is False and blocked["status"] == "FLATTEN_FAULT"
+        assert worker.rebalancer.state.state_sha256 == before
+        assert ManifestStore(state_root).load().entry_by_id("example_v1").mode == "ACTIVE"
 
         # 7. PAUSE_NEW_ENTRIES immediate on example_v1 (sibling untouched).
         pause_res = worker.execute_command(
@@ -918,3 +938,107 @@ class SingleFlatPlugin:
     res1 = worker.run_portfolio_cycle(_frame(1))
     assert res1.positions_after.get("BTCUSDT", Decimal("0")) == Decimal("0")
     assert res1.executed_orders == ()
+
+
+def test_pending_replacement_keeps_emergency_exit_and_single_pause_restart(tmp_path: Path) -> None:
+    sid = _register_opposite_def3m(tmp_path).strategy_id
+    store = ManifestStore(tmp_path)
+    store.set_allocations({sid: "1"})
+    cutoff = _seed_feature_and_s2_cache(tmp_path)
+    cfg = Config(tmp_path, trade_mode="SIMULATION", require_auth=True, api_token=API_TOKEN)
+    now = [cutoff]
+
+    def restart():
+        return ExecutionWorker(cfg, now=lambda: now[0], initial_cash=Decimal("10000"))
+
+    worker = restart()
+    now[0] += HOUR_MS
+    worker.run_portfolio_cycle(_single_bar_frame(now[0]))
+    assert any(worker.engine.positions.values())
+    worker.execute_command(
+        command_id="pause", idempotency_key="pause", command_type="STRATEGY_SET_MODE",
+        payload={"strategy_id": sid, "target_mode": "PAUSE_NEW_ENTRIES"},
+    )
+    resumed = restart()
+    assert resumed.loaded_primary.strategy_id == sid
+    assert resumed._single_strategy_mode == "PAUSE_NEW_ENTRIES"
+    assert resumed.engine.positions == worker.engine.positions
+    now[0] += HOUR_MS
+    resumed.run_portfolio_cycle(_single_bar_frame(now[0]))
+    assert all(
+        abs(qty) <= abs(worker.engine.positions[sym])
+        for sym, qty in resumed.engine.positions.items()
+    )
+
+    app = create_app(cfg, now=lambda: now[0], push_adapter=OfflineNoopPushAdapter())
+    client = TestClient(app, headers={"Authorization": f"Bearer {API_TOKEN}"})
+    change = client.post("/v1/commands", json={
+        "idempotency_key": "disable-all", "command_type": "STRATEGY_SET_ALLOCATIONS",
+        "allocations": {sid: "0"}, "confirm": True,
+    })
+    assert change.status_code == 200 and change.json()["result"]["reload_required"]
+    with pytest.raises(StrategyContractError, match="HOT_SWAP_REQUIRES_FLAT_POSITIONS"):
+        restart()
+    assert client.get("/v1/ops").json()["strategy_states"][sid] == "PAUSE_NEW_ENTRIES"
+    pending = client.post("/v1/commands", json={
+        "idempotency_key": "emergency", "command_type": "STRATEGY_SET_MODE",
+        "strategy_id": sid, "target_mode": "FLATTEN_AND_PAUSE", "confirm": True,
+    })
+    assert pending.status_code == 202
+    result, = resumed.poll_terminal_commands(TerminalStore(cfg.terminal_db))
+    assert result["status"] == "FLATTENED_AND_PAUSED"
+    assert not any(resumed.engine.positions.values())
+    assert store.load().entry_by_id(sid).mode == "INACTIVE"
+    assert restart().loaded_primary is None
+    assert not store.load().reload_required
+    projection = client.get("/v1/ops").json()
+    assert projection["strategy_states"][sid] == "INACTIVE"
+    assert not projection["reload_required"]
+
+
+def test_warmup_rejects_gap_on_first_cycle_and_restart(tmp_path: Path) -> None:
+    sid = _register_opposite_def3m(tmp_path).strategy_id
+    ManifestStore(tmp_path).set_allocations({sid: "1"})
+    cutoff = _seed_feature_and_s2_cache(tmp_path)
+    cfg = Config(tmp_path, trade_mode="SIMULATION")
+    late = cutoff + 73 * HOUR_MS
+    for _ in range(2):
+        worker = ExecutionWorker(cfg, now=lambda: late)
+        assert ManifestStore(tmp_path).load().reload_required
+        with pytest.raises(WarmupInsufficientError, match="WARMUP_INSUFFICIENT"):
+            worker.run_portfolio_cycle(_single_bar_frame(late))
+        assert not any(worker.engine.positions.values())
+        assert worker.rebalancer.last_decision_ms is None
+
+
+def test_failed_composite_flatten_restores_mode_on_restart(tmp_path: Path, monkeypatch) -> None:
+    from quant_core.rebalancer import engine
+
+    sid = _register_opposite_def3m(tmp_path).strategy_id
+    store = ManifestStore(tmp_path)
+    store.set_allocations({sid: "0.5"})
+    cutoff = _seed_feature_and_s2_cache(tmp_path)
+    cfg = Config(tmp_path, trade_mode="SIMULATION")
+    worker = ExecutionWorker(cfg, now=lambda: cutoff, initial_cash=Decimal("10000"))
+    worker.now = lambda: cutoff + HOUR_MS
+    worker.run_portfolio_cycle(_single_bar_frame(worker.now()))
+    assert any(worker.engine.positions.values())
+    prior = worker.rebalancer.state.state_sha256
+    original = engine.plan_rebalance_cycle
+
+    def failing_plan(*args, **kwargs):
+        plan = original(*args, **kwargs)
+        plan.faults.append({"severity": "CRITICAL", "code": "TEST_FAULT"})
+        return plan
+
+    monkeypatch.setattr(engine, "plan_rebalance_cycle", failing_plan)
+    answer = worker.execute_command(
+        command_id="fault", idempotency_key="fault", command_type="STRATEGY_SET_MODE",
+        payload={"strategy_id": sid, "target_mode": "FLATTEN_AND_PAUSE", "confirm": True},
+    )
+    assert answer["status"] == "FLATTEN_FAULT" and not answer["accepted"]
+    assert store.load().entry_by_id(sid).mode == "ACTIVE"
+    restored = ExecutionWorker(cfg, now=worker.now, initial_cash=Decimal("10000"))
+    assert restored.rebalancer.state.state_sha256 == prior
+    assert restored.rebalancer.plugin.get_child_modes(restored.rebalancer.state)[sid] == "ACTIVE"
+    assert restored.engine.positions == worker.engine.positions

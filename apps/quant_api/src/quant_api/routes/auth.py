@@ -55,7 +55,7 @@ class PairingCodeStore:
             self._burned.popitem(last=False)
 
     def _prune_expired(self, now_ms: int) -> None:
-        expired = [c for c, (_, exp) in self._active.items() if now_ms > exp]
+        expired = [c for c, (_, exp) in self._active.items() if now_ms >= exp]
         for c in expired:
             del self._active[c]
             self._record_tombstone(c, now_ms)
@@ -94,7 +94,7 @@ class PairingCodeStore:
             if matched_key is not None:
                 del self._active[matched_key]
                 self._record_tombstone(matched_key, now_ms)
-                if now_ms > matched_exp:
+                if now_ms >= matched_exp:
                     return "EXPIRED", None
                 return "OK", matched_token
 

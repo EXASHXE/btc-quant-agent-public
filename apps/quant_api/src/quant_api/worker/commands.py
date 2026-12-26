@@ -963,39 +963,16 @@ def cmd_strategy_set_mode(
             "reason": "STRATEGY_NOT_LOADED_IN_WORKER",
         }
 
-    if target_mode == "PAUSE_NEW_ENTRIES":
-        if is_composite:
-            plugin.set_child_mode(sid, "PAUSE_NEW_ENTRIES")
-            cur_st = worker.rebalancer.state or plugin.initial_state(now_ms)
-            cs, vw, modes, counts = plugin._decode_state(cur_st)
-            modes[sid] = "PAUSE_NEW_ENTRIES"
-            worker.rebalancer.state = cur_st.with_payload(
-                plugin._encode_payload(
-                    child_states=cs,
-                    virtual_weights=vw,
-                    child_modes=modes,
-                    child_bar_counts=counts,
-                ),
-                updated_ms=max(cur_st.updated_ms, now_ms),
-            )
-        else:
-            worker._single_strategy_mode = "PAUSE_NEW_ENTRIES"
+    def persist_mode(mode: str) -> None:
         if m_store.exists():
-            m_store.set_mode(sid, "PAUSE_NEW_ENTRIES", mark_reload_required=False)
-        return {
-            "accepted": True,
-            "status": "PAUSE_NEW_ENTRIES",
-            "strategy_id": sid,
-            "mode": "PAUSE_NEW_ENTRIES",
-        }
+            m_store.set_mode(sid, mode, worker_active_version=worker._loaded_active_config_version)
 
-    if target_mode == "ACTIVE":
+    if target_mode in ("PAUSE_NEW_ENTRIES", "ACTIVE"):
         if is_composite:
-            plugin.set_child_mode(sid, "ACTIVE")
             cur_st = worker.rebalancer.state or plugin.initial_state(now_ms)
             cs, vw, modes, counts = plugin._decode_state(cur_st)
-            modes[sid] = "ACTIVE"
-            worker.rebalancer.state = cur_st.with_payload(
+            modes[sid] = target_mode
+            next_state = cur_st.with_payload(
                 plugin._encode_payload(
                     child_states=cs,
                     virtual_weights=vw,
@@ -1004,15 +981,17 @@ def cmd_strategy_set_mode(
                 ),
                 updated_ms=max(cur_st.updated_ms, now_ms),
             )
+        persist_mode(target_mode)
+        if is_composite:
+            plugin.set_child_mode(sid, target_mode)
+            worker.rebalancer.state = next_state
         else:
-            worker._single_strategy_mode = "ACTIVE"
-        if m_store.exists():
-            m_store.set_mode(sid, "ACTIVE", mark_reload_required=False)
+            worker._single_strategy_mode = target_mode
         return {
             "accepted": True,
-            "status": "ACTIVE",
+            "status": target_mode,
             "strategy_id": sid,
-            "mode": "ACTIVE",
+            "mode": target_mode,
         }
 
     # FLATTEN_AND_PAUSE
@@ -1024,24 +1003,40 @@ def cmd_strategy_set_mode(
             transition_to_pause=True,
         )
         marks = {**worker._current_marks(), **worker.rebalancer.latest_marks}
-        res = worker.rebalancer.rebalance_decision(
-            flatten_dec,
-            marks=marks,
-            now_ms=now_ms,
-            _commit_state=flatten_dec.next_state,
-        )
-        crit_faults = [f for f in res.faults if f.get("severity") == "CRITICAL"]
-        if res.uncovered_protection_qty > ZERO or crit_faults:
+        # Keep actual fills in the ledger. Commit the virtual handoff only after
+        # confirming that execution reached the remaining portfolio safely.
+        previous = worker.rebalancer.latest_decision
+        cursor = worker.rebalancer.last_decision_ms
+        res = worker.rebalancer.rebalance_decision(flatten_dec, marks=marks, now_ms=now_ms)
+        # An out-of-band command must not advance the market-data cursor.
+        worker.rebalancer.last_decision_ms = cursor
+        faults = [
+            f for f in res.faults
+            if f.get("severity") in ("ERROR", "CRITICAL")
+            or f.get("code") in ("PARTIAL_EXIT", "FLATTEN_INCOMPLETE")
+        ]
+        for sym, weight in flatten_dec.target_weights.items():
+            qty = res.positions_after.get(sym, ZERO)
+            if (weight == ZERO and qty != ZERO) or (weight != ZERO and weight * qty <= ZERO):
+                faults.append({"code": "NET_TARGET_UNREACHED", "symbol": sym})
+        for order in res.executed_orders:
+            if order.order_state != OrderState.FILLED:
+                faults.append({"code": "ORDER_NOT_FILLED", "symbol": order.symbol})
+        for event in res.suppressed:
+            faults.append({"code": event.reason, "symbol": event.symbol})
+        if res.uncovered_protection_qty > ZERO or faults:
+            worker.rebalancer.latest_decision = previous
             return {
                 "accepted": False,
                 "status": "FLATTEN_FAULT",
                 "strategy_id": sid,
                 "uncovered_protection_qty": amount(res.uncovered_protection_qty),
-                "faults": list(crit_faults),
+                "faults": faults,
+                "positions_after": {s: amount(q) for s, q in res.positions_after.items()},
             }
+        persist_mode("PAUSE_NEW_ENTRIES")
+        worker.rebalancer.state = flatten_dec.next_state
         plugin.set_child_mode(sid, "PAUSE_NEW_ENTRIES")
-        if m_store.exists():
-            m_store.set_mode(sid, "PAUSE_NEW_ENTRIES", mark_reload_required=False)
         return {
             "accepted": True,
             "status": "FLATTENED_AND_PAUSED",
@@ -1062,9 +1057,8 @@ def cmd_strategy_set_mode(
             "strategy_id": sid,
             "detail": detail,
         }
+    persist_mode("PAUSE_NEW_ENTRIES")
     worker._single_strategy_mode = "PAUSE_NEW_ENTRIES"
-    if m_store.exists():
-        m_store.set_mode(sid, "PAUSE_NEW_ENTRIES", mark_reload_required=False)
     return {
         "accepted": True,
         "status": "FLATTENED_AND_PAUSED",

@@ -524,3 +524,14 @@ def test_composite_preserves_offsetting_virtual_weights_and_pure_flatten_decisio
         dec1.next_state, strategy_id="strat_a", decision_ms=BASE_MS + 3 * HOUR_MS
     )
     assert plugin.get_child_modes()["strat_a"] == "ACTIVE"
+
+
+@pytest.mark.parametrize("mode", ["SHADOW", "INACTIVE"])
+def test_stale_toggle_cannot_erase_active_allocation(tmp_path: Path, mode: str) -> None:
+    rel, manifest, _ = _write_stub_strategy(tmp_path, "strat_a", [{"BTCUSDT": "0.3"}])
+    store = ManifestStore(tmp_path)
+    store.register_strategy(_entry_from_manifest(rel, manifest))
+    committed = store.set_allocations({"strat_a": "1"})
+    with pytest.raises(ManifestLoadError, match="ACTIVE_STRATEGY_REQUIRES_ALLOCATIONS_OR_FLATTEN"):
+        store.set_mode("strat_a", mode)
+    assert store.load() == committed

@@ -7,11 +7,12 @@ import json
 import os
 import shutil
 import tempfile
+from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from quant_core.manifest import ManifestStore, StrategyCatalogEntry
+from quant_core.manifest import ACTIVE_EXPOSURE_MODES, ManifestStore, StrategyCatalogEntry
 from quant_core.manifest_loader import ManifestLoader
 from quant_core.plugins.sp2_portfolio_core import EXPORTABLE_PORTFOLIO_PRESETS, HOLD_PORTFOLIO_IDS
 from quant_core.portfolio_v2 import (
@@ -142,26 +143,94 @@ def _build_synthetic_bars_and_frames(
     return bars_by_sym, frames
 
 
+def _preset_case(
+    manifest: CandidateManifestV2, eval_bars: int
+) -> tuple[list[dict[str, Any]], dict[int, dict[str, Decimal]]]:
+    """Use the same synthetic panel for research and the isolated 3M plugin."""
+    import numpy as np
+    import pandas as pd
+
+    from ..sdk.plugins.spack2_portfolio import (
+        compute_spack2_portfolio_weights,
+        get_finalist_portfolio_params,
+    )
+    from ._parity_v2.frames import build_isolated_frames_from_panel
+
+    warmup = manifest.warmup_bars["1h"]
+    n = warmup + eval_bars
+    t = np.arange(n)
+    rng = np.random.default_rng(404)
+    scale = np.where(t % 96 < 50, 0.5, 2.0)
+    rows = []
+    for sym in manifest.symbols:
+        base = {"BTCUSDT": 40000, "ETHUSDT": 2500, "SOLUSDT": 100}[sym]
+        close = base * np.exp(np.cumsum(rng.normal(0, 0.01, n) * scale))
+        op = np.r_[close[0], close[:-1]]
+        flow = np.sign(close - op)
+        vol = 2e7 * scale * rng.uniform(1, 1.4, n)
+        buy = vol * (0.5 + 0.25 * flow)
+        rv = (0.003 * scale) ** 2
+        up = rv * np.where(flow > 0, 0.75, 0.25)
+        rows.append(pd.DataFrame({
+            "symbol": sym, "decision_ms": _BASE_MS + t * HOUR_MS,
+            "open": op, "close": close, "high": np.maximum(close, op) * 1.01,
+            "low": np.minimum(close, op) * 0.99, "quote_volume": vol,
+            "taker_buy_volume": buy, "taker_sell_volume": vol - buy,
+            "rv_5m": rv, "up_rv_5m": up, "dn_rv_5m": rv - up, "gk_5m": rv,
+            "prem_mean": 0.0002 * np.sin(t / 48) - 0.0003,
+            "venue_tradable": True, "bar_valid": True, "hard_ceiling_vetoed": False,
+            "mark_ready": True, "funding_rate_hour": 0.0, "spot_ready": True,
+            "spot_taker_buy_volume": buy, "spot_taker_sell_volume": vol - buy,
+        }))
+    panel = pd.concat(rows, ignore_index=True)
+    dates = _BASE_MS + np.arange(-50, n // 24 + 1) * 24 * HOUR_MS
+    s2 = {
+        key: pd.DataFrame({"event_ms": dates, "available_ms": dates, "value": 100.0})
+        for key in manifest.required_s2_series
+    }
+    params = get_finalist_portfolio_params(manifest.strategy_id, capital_usdt=None)
+    params["exogenous_data"] = s2
+    context, weights, _, _ = compute_spack2_portfolio_weights(
+        "SPACK2-PORTFOLIO", panel, params, capital_usdt=None
+    )
+    times, frames = build_isolated_frames_from_panel(
+        panel, s2, symbols=manifest.symbols, warmup_bars=warmup, equity_usdt=None
+    )
+    indices = {int(ms): i for i, ms in enumerate(context.decision_ms)}
+    reference = {
+        ms: {
+            s: Decimal(repr(float(weights[indices[ms], context.sym_to_idx[s]])))
+            for s in manifest.symbols
+        }
+        for ms in times
+    }
+    return frames, reference
+
+
 def _publish_atomic_dir(src_dir: Path, dest_dir: Path, manifests_root: Path) -> None:
+    """Publish an immutable package. The catalog is the only mutable pointer."""
     if dest_dir.is_symlink():
         raise ValueError("SYMLINK_FORBIDDEN")
-    resolved_root = manifests_root.resolve()
-    if not dest_dir.resolve().is_relative_to(resolved_root):
+    if not dest_dir.resolve().is_relative_to(manifests_root.resolve()):
         raise ValueError("PATH_TRAVERSAL_FORBIDDEN")
-    if dest_dir.exists():
-        # Replace contents atomically file-by-file, preserving no stale symlinks.
+    if dest_dir.exists() and any(dest_dir.iterdir()):
+        if dest_dir.stat().st_mode & 0o077:
+            raise ValueError("UNSAFE_RELEASE_PERMISSIONS")
         for child in src_dir.iterdir():
             target = dest_dir / child.name
-            if target.is_symlink():
-                raise ValueError("SYMLINK_FORBIDDEN")
-            tmp = dest_dir / f".{child.name}.tmp"
-            shutil.copyfile(child, tmp)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, target)
+            if (
+                target.is_symlink()
+                or not target.is_file()
+                or target.stat().st_mode & 0o077
+                or target.read_bytes() != child.read_bytes()
+            ):
+                raise ValueError("RELEASE_DESTINATION_OCCUPIED")
         return
     dest_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     for child in src_dir.iterdir():
         os.chmod(child, 0o600)
+        with child.open("rb") as fh:
+            os.fsync(fh.fileno())
     os.chmod(src_dir, 0o700)
     os.replace(src_dir, dest_dir)
 
@@ -186,6 +255,11 @@ def run_release_gate(
 
     core_src = _resolve_quant_core_src(quant_core_path)
     root = Path(state_root).resolve()
+    store = ManifestStore(root)
+    current = store.load()
+    existing = current.entry_by_id(strategy_id)
+    if existing is not None and existing.mode in ACTIVE_EXPOSURE_MODES:
+        raise ValueError("ACTIVE_STRATEGY_IMMUTABLE")
     manifests_root = root / "manifests"
     manifests_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     dest_dir = (
@@ -193,7 +267,7 @@ def run_release_gate(
         if output_dir is not None
         else (manifests_root / strategy_id)
     )
-    if not dest_dir.is_relative_to(manifests_root.resolve()):
+    if dest_dir == manifests_root or not dest_dir.is_relative_to(manifests_root.resolve()):
         raise ValueError("OUTPUT_DIR_OUTSIDE_MANIFESTS_ROOT")
 
     stage_parent = Path(tempfile.mkdtemp(dir=manifests_root, prefix=".release_stage_"))
@@ -229,12 +303,28 @@ def run_release_gate(
         # G2 + G3 + J3 on deterministic pre-Holdout synthetic frames.
         warmup_1h = int(manifest.warmup_bars.get("1h", 24))
         eval_bars = 24
-        bars_base, frames_base = _build_synthetic_bars_and_frames(
-            manifest.symbols,
-            warmup_1h=min(warmup_1h, 48) if strategy_id in EXPORTABLE_PORTFOLIO_PRESETS else warmup_1h,
-            eval_bars=eval_bars,
-            required_s2_series=manifest.required_s2_series,
-        )
+        dev_metrics = None
+        if strategy_id in EXPORTABLE_PORTFOLIO_PRESETS:
+            frames_base, ref_weights = _preset_case(manifest, eval_bars)
+        else:
+            bars_base, frames_base = _build_synthetic_bars_and_frames(
+                manifest.symbols,
+                warmup_1h=warmup_1h,
+                eval_bars=eval_bars,
+                required_s2_series=manifest.required_s2_series,
+            )
+            spec = resolve_export_spec_v2(
+                strategy_id,
+                params=params,
+                strategy_version=strategy_version,
+                governance_ceiling=governance_ceiling,
+            )
+            dev_metrics = dict(spec.dev_metrics) if spec.dev_metrics is not None else None
+            if not callable(spec.parity_evaluator):
+                raise ValueError("J3_REFERENCE_REQUIRED")
+            ref_weights = spec.parity_evaluator(
+                bars_base, manifest.parameters, manifest.execution_profile
+            )
         effective_len = len(frames_base)
         restart_at = [effective_len // 2] if effective_len >= 4 else []
         iso_base = isolated_portfolio(
@@ -251,21 +341,25 @@ def run_release_gate(
 
         # G2: Causality perturbation check (perturb strictly after mid_idx).
         mid_idx = max(0, effective_len // 2)
-        _, frames_pert = _build_synthetic_bars_and_frames(
-            manifest.symbols,
-            warmup_1h=min(warmup_1h, 48) if strategy_id in EXPORTABLE_PORTFOLIO_PRESETS else warmup_1h,
-            eval_bars=eval_bars,
-            required_s2_series=manifest.required_s2_series,
-            perturb_after_idx=mid_idx,
-        )
+        frames_pert = deepcopy(frames_base)
+        for frame in frames_pert[mid_idx + 1:]:
+            for series in frame["bars"].values():
+                for bar in series["1h"]:
+                    for col in range(2, 6):  # perturb only future OHLC
+                        bar[col] = format_canonical_decimal(Decimal(bar[col]) * Decimal("1.04"))
         iso_pert = isolated_portfolio(stage_out, core_src, {"frames": frames_pert})
+        if any(len(run["decisions"]) != effective_len for run in (iso_base, iso_pert)):
+            raise ValueError("INCOMPLETE_RELEASE_DECISIONS")
         for idx in range(mid_idx + 1):
             if iso_base["decisions"][idx]["decision_sha256"] != iso_pert["decisions"][idx]["decision_sha256"]:
                 raise ValueError(f"CAUSALITY_VIOLATION_AT_IDX_{idx}")
 
         # G3: Cap and stop checks on every isolated decision.
+        nonzero_bars = 0
         for idx, dec in enumerate(iso_base["decisions"]):
             gross = sum((abs(Decimal(v)) for v in dec["target_weights"].values()), ZERO)
+            if gross and idx >= effective_len - eval_bars:
+                nonzero_bars += 1
             if gross > manifest.execution_profile.max_gross_leverage:
                 raise ValueError(f"GROSS_CAP_BREACH_AT_{idx}")
             for sym, w_str in dec["target_weights"].items():
@@ -276,34 +370,23 @@ def run_release_gate(
                     stop_str = dec["catastrophe_stops"].get(sym)
                     if not stop_str or Decimal(stop_str) <= ZERO:
                         raise ValueError(f"MISSING_CATASTROPHE_STOP_{sym}")
-                    close_px = Decimal(bars_base[sym][idx]["close"])
+                    close_px = Decimal(frames_base[idx]["bars"][sym]["1h"][-1][5])
                     stop_px = Decimal(stop_str)
                     if (w > ZERO and stop_px >= close_px) or (w < ZERO and stop_px <= close_px):
                         raise ValueError(f"INVALID_STOP_SIDE_{sym}")
 
-        # J3: Research reference vs isolated -I -S -B 0-diff parity + ManifestLoader round-trip.
+        if not nonzero_bars:
+            raise ValueError("G3_NO_ACTIVE_DECISIONS")
+
+        # J3 must cover every decision and every declared symbol.
         weight_diff_count = 0
-        dev_metrics: dict[str, str] | None = None
-        if strategy_id not in EXPORTABLE_PORTFOLIO_PRESETS:
-            spec = resolve_export_spec_v2(
-                strategy_id,
-                params=params,
-                strategy_version=strategy_version,
-                governance_ceiling=governance_ceiling,
-            )
-            dev_metrics = dict(spec.dev_metrics) if spec.dev_metrics is not None else None
-            if callable(spec.parity_evaluator):
-                ref_weights = spec.parity_evaluator(
-                    bars_base, manifest.parameters, manifest.execution_profile
-                )
-                for idx, dec in enumerate(iso_base["decisions"]):
-                    t_ms = int(dec["decision_ms"])
-                    exp_map = ref_weights[t_ms]
-                    for sym in manifest.symbols:
-                        got = Decimal(dec["target_weights"][sym])
-                        exp = exp_map.get(sym, ZERO)
-                        if got != exp:
-                            weight_diff_count += 1
+        for frame, dec in zip(frames_base, iso_base["decisions"], strict=True):
+            ms = frame["bar_cutoff_ms"]
+            if dec["decision_ms"] != ms or ms not in ref_weights:
+                raise ValueError("J3_DECISION_TIME_MISMATCH")
+            for sym in manifest.symbols:
+                if Decimal(dec["target_weights"][sym]) != ref_weights[ms][sym]:
+                    weight_diff_count += 1
         if weight_diff_count != 0:
             raise ValueError(f"J3_PARITY_DIFF_COUNT_{weight_diff_count}")
 
@@ -313,9 +396,10 @@ def run_release_gate(
             raise ValueError("LOADER_SPEC_SHA_MISMATCH")
 
         # Atomic publish + ManifestStore registration as QUALIFIED / INACTIVE.
+        if output_dir is None and dest_dir.exists():
+            dest_dir = manifests_root / f"{strategy_id}-{manifest.spec_sha256}"
         _publish_atomic_dir(stage_out, dest_dir, manifests_root)
         rel_manifest_path = (dest_dir / "candidate_manifest.json").relative_to(manifests_root).as_posix()
-        store = ManifestStore(root)
         entry = StrategyCatalogEntry(
             strategy_id=manifest.strategy_id,
             strategy_version=manifest.strategy_version,
@@ -328,7 +412,7 @@ def run_release_gate(
             artifact_sha256=manifest.artifact_sha256,
             governance_ceiling=manifest.governance_ceiling,
         )
-        doc = store.register_strategy(entry)
+        doc = store.register_strategy(entry, expected_version=current.config_version)
         return {
             "strategy_id": manifest.strategy_id,
             "strategy_version": manifest.strategy_version,
@@ -340,6 +424,12 @@ def run_release_gate(
             "allocation": "0",
             "governance_ceiling": manifest.governance_ceiling,
             "config_version": doc.config_version,
+            "coverage": {
+                "warmup_bars": warmup_1h,
+                "decisions": effective_len,
+                "nonzero_bars": nonzero_bars,
+                "weight_comparisons": effective_len * len(manifest.symbols),
+            },
             "gates": {
                 "G1": "PASS",
                 "G2": "PASS",

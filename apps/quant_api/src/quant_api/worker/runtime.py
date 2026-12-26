@@ -52,6 +52,7 @@ from quant_core.portfolio_rebalancer import (
 )
 from quant_core.portfolio_v2 import CandidateManifestV2
 from quant_core.shadow_v2 import ShadowIsolationError
+from quant_core.strategy_contracts import HOUR_MS, StrategyContractError
 from quant_transport.binance_usdm_live import BinanceUsdmLiveAdapter
 from quant_transport.trade_fixture import FixtureExchange
 from quant_transport.trade_routes import TradeMode
@@ -258,25 +259,21 @@ class ExecutionWorker:
         self._staged_pending_actions: list[dict[str, Any]] = []
         self._staged_execution_lifts: list[dict[str, Any]] = []
 
-        saved_ws = reader.read_worker_state()
-        if (
-            self.portfolio_enabled
-            and isinstance(saved_ws, dict)
-            and isinstance(saved_ws.get("single_strategy_mode"), str)
-            and checkpoint
-            and self.loaded_primary is not None
-            and checkpoint.get("strategy_id") == self.loaded_primary.strategy_id
+        # Strategy metadata lives with the portfolio checkpoint, not the fixed SQLite row.
+        self._last_hour_ms: int | None = None
+        if self.loaded_primary is not None and checkpoint and (
+            checkpoint.get("spec_sha256") == self.loaded_primary.spec_sha256
+            and checkpoint.get("artifact_sha256") == self.loaded_primary.artifact_sha256
         ):
-            self._single_strategy_mode = saved_ws["single_strategy_mode"]
-        if (
-            self.portfolio_enabled
-            and isinstance(saved_ws, dict)
-            and checkpoint
-            and self.loaded_primary is not None
-            and checkpoint.get("strategy_id") == self.loaded_primary.strategy_id
-            and saved_ws.get("hydrated_single_spec") == self.loaded_primary.spec_sha256
-        ):
-            self._hydrated_single_spec = self.loaded_primary.spec_sha256
+            self._last_hour_ms = checkpoint.get("last_hour_ms")
+            if self._last_hour_ms is None and self.rebalancer.last_decision_ms is not None:
+                self._last_hour_ms = self.rebalancer.last_decision_ms // HOUR_MS * HOUR_MS
+            self._hydrated_single_spec = checkpoint.get("hydrated_single_spec")
+            self._single_strategy_mode = checkpoint.get("single_strategy_mode", "ACTIVE")
+        if self.loaded_primary is not None and self.manifest_registry is not None:
+            for child in self.manifest_registry.metadata.get("active_children", ()):
+                if child["strategy_id"] == self.loaded_primary.strategy_id:
+                    self._single_strategy_mode = child["mode"]
 
         if self.live or (self.config.trade_mode == TradeMode.SIMULATION.value and auto_bootstrap):
             if (
@@ -300,23 +297,51 @@ class ExecutionWorker:
                         as_of_ms=cutoff,
                     )
                     self.rebalancer.state = hydrated_state
+                    self._last_hour_ms = cutoff
                     if not isinstance(self.loaded_primary.plugin, CompositePortfolioPlugin):
                         self._hydrated_single_spec = self.loaded_primary.spec_sha256
             self._bootstrap_or_recover()
         else:
             self._persist_snapshot()
 
-        if (
-            self.portfolio_enabled
+        self._reload_pending = bool(
+            self.manifest_registry is not None
+            and self.manifest_registry.metadata.get("reload_required")
             and self._loaded_active_config_version is not None
-            and not self.live
-        ):
-            m_store = ManifestStore(self.config.state_root)
-            if m_store.exists():
-                m_store.mark_reloaded(self._loaded_active_config_version)
+            and self.config.trade_mode == TradeMode.SIMULATION.value
+        )
+        if auto_bootstrap:
+            self._acknowledge_reload()
+
+    def _acknowledge_reload(self) -> None:
+        if not self._reload_pending or self._loaded_active_config_version is None:
+            return
+        if self.loaded_primary is not None:
+            if self.rebalancer is None or plugin_needs_warmup(
+                self.loaded_primary,
+                self.rebalancer.state,
+                hydrated_single_spec=self._hydrated_single_spec,
+            ):
+                return
+            prev_hour = self.now() // HOUR_MS * HOUR_MS - HOUR_MS
+            if self._last_hour_ms is not None and self._last_hour_ms < prev_hour:
+                return
+        store = ManifestStore(self.config.state_root)
+        if store.exists():
+            store.mark_reloaded(self._loaded_active_config_version)
+        self._reload_pending = False
 
     def _build_engine(self) -> ExecutionSafetyEngine:
         ledger = self.store.load_ledger()
+        if (
+            self.config.trade_mode == TradeMode.SIMULATION.value
+            and self._loaded_active_config_version is not None
+            and not self.portfolio_enabled
+            and any(ledger.reconstruct_accounting(self.initial_cash).positions.values())
+        ):
+            raise StrategyContractError(
+                "HOT_SWAP_REQUIRES_FLAT_POSITIONS", "cannot retire a portfolio with open positions"
+            )
         engine_cfg = SafetyEngineConfig(
             run_id=f"sim-{self.config.build_pin}",
             sink=ExecutionSinkKind.SYNTHETIC_LIVE,
@@ -578,6 +603,13 @@ class ExecutionWorker:
             worker_state["pilot"] = self.pilot.checkpoint()
         elif self.rebalancer is not None:
             worker_state["pilot"] = self.rebalancer.checkpoint()
+            worker_state["pilot"].update(
+                last_hour_ms=self._last_hour_ms,
+                loaded_active_config_version=self._loaded_active_config_version,
+                single_strategy_mode=self._single_strategy_mode,
+                child_modes=worker_state["child_modes"],
+                hydrated_single_spec=self._hydrated_single_spec,
+            )
         pending_actions = list(self._staged_pending_actions)
         execution_lifts = list(self._staged_execution_lifts)
         try:
@@ -940,7 +972,12 @@ class ExecutionWorker:
                 as_of_ms=cutoff,
             )
             self.rebalancer.state = hydrated
+            if any(row["hydrated"] for row in report.values()):
+                self._last_hour_ms = cutoff // HOUR_MS * HOUR_MS
+                if not isinstance(self.loaded_primary.plugin, CompositePortfolioPlugin):
+                    self._hydrated_single_spec = self.loaded_primary.spec_sha256
             self._persist_snapshot()
+            self._acknowledge_reload()
             return report
 
     def _cmd_strategy_set_mode(

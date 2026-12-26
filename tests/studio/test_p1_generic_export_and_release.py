@@ -122,3 +122,38 @@ def test_release_gate_and_cli_register_example_v1_as_qualified_inactive(
     assert rc_new == 2
     assert json.loads(capsys.readouterr().out)["error"] == "INVALID_ARGUMENTS"
     assert isinstance(CatastropheStopSpecV2(), CatastropheStopSpecV2)
+
+
+def test_rejected_release_preserves_running_package_and_catalog(tmp_path: Path) -> None:
+    initial = run_release_gate(EXAMPLE_V1_ID, state_root=tmp_path, governance_ceiling="ELIGIBLE_ALLOWED")
+    store = ManifestStore(tmp_path)
+    store.set_allocations({EXAMPLE_V1_ID: "1"})
+    manifest = store.manifests_dir / initial["manifest_path"]
+    before = {p: p.read_bytes() for p in (manifest, manifest.parent / "example_v1.py", store.config_path)}
+    with pytest.raises(ValueError, match="ACTIVE_STRATEGY_IMMUTABLE"):
+        run_release_gate(EXAMPLE_V1_ID, state_root=tmp_path, strategy_version="1.0.1")
+    assert all(p.read_bytes() == data for p, data in before.items())
+    assert ManifestLoader().load_registry(store.config_path).primary.spec_sha256 == initial["spec_sha256"]
+
+
+def test_preset_gate_runs_full_history_and_rejects_reference_drift(tmp_path: Path, monkeypatch) -> None:
+    from quant_research.studio.export import release_gate
+
+    sid = "SP2_DEFENSIVE_RB5_R1B_3M"
+    report = run_release_gate(sid, state_root=tmp_path, governance_ceiling="ELIGIBLE_ALLOWED")
+    coverage = report["coverage"]
+    assert coverage["warmup_bars"] == 1440
+    assert coverage["nonzero_bars"] > 0
+    assert coverage["weight_comparisons"] == 3 * coverage["decisions"]
+    assert report["gates"]["weight_diff_count"] == 0
+    original = release_gate._preset_case
+
+    def drift(*args):
+        frames, expected = original(*args)
+        expected[frames[-1]["bar_cutoff_ms"]]["BTCUSDT"] += Decimal("0.000001")
+        return frames, expected
+
+    monkeypatch.setattr(release_gate, "_preset_case", drift)
+    with pytest.raises(ValueError, match="J3_PARITY_DIFF_COUNT_1"):
+        run_release_gate(sid, state_root=tmp_path, strategy_version="1.0.1")
+    assert ManifestStore(tmp_path).load().entry_by_id(sid).strategy_version == "1.0.0"

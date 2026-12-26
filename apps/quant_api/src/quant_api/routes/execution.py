@@ -19,6 +19,7 @@ from quant_core.strategy_contracts import canonical_sha256
 from quant_core.strategy_v2 import ZERO, format_canonical_decimal, parse_strict_decimal
 
 from ..auth import authenticate, authenticate_principal
+from ..execution_store import ExecutionReader
 from ..preview import trade_preview
 from ..readers import ops
 from ..schemas import HIGH_IMPACT_COMMANDS, CommandRequest, Preview, envelope
@@ -106,9 +107,15 @@ def _prevalidate_strategy_command(config, payload: CommandRequest) -> tuple[int,
             return 404, "STRATEGY_NOT_FOUND"
         if entry.qualification != "QUALIFIED":
             return 409, "STRATEGY_NOT_QUALIFIED"
-        if mode in ("SHADOW", "INACTIVE") and entry.mode in ACTIVE_EXPOSURE_MODES:
+        running = False
+        if doc.reload_required and entry.mode not in ACTIVE_EXPOSURE_MODES:
+            checkpoint = ExecutionReader(config.execution_db).pilot_checkpoint()
+            running = sid in ops.loaded_strategy_modes(checkpoint)
+        if mode in ("SHADOW", "INACTIVE") and (running or entry.mode in ACTIVE_EXPOSURE_MODES):
             return 409, "ACTIVE_STRATEGY_REQUIRES_ALLOCATIONS_OR_FLATTEN"
-        if mode in ("PAUSE_NEW_ENTRIES", "FLATTEN_AND_PAUSE") and entry.mode not in ACTIVE_EXPOSURE_MODES:
+        if mode in ("PAUSE_NEW_ENTRIES", "FLATTEN_AND_PAUSE") and not (
+            running or entry.mode in ACTIVE_EXPOSURE_MODES
+        ):
             return 409, "STRATEGY_NOT_ACTIVE"
         if mode == "ACTIVE" and entry.mode not in ("PAUSE_NEW_ENTRIES", "ACTIVE"):
             return 409, "STRATEGY_REQUIRES_ALLOCATION"

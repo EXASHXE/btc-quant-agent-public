@@ -31,6 +31,7 @@ from quant_core.portfolio_rebalancer import (
 )
 from quant_core.portfolio_v2 import CandidateManifestV2
 from quant_core.strategy_contracts import HOUR_MS, StrategyContractError
+from quant_core.strategy_v2 import CrossAssetFrameV2, _bar_end_ms
 from quant_transport.trade_routes import TradeMode
 
 from ..execution_store import ExecutionReader
@@ -40,7 +41,7 @@ from .models import (
     validate_loaded_portfolio_plugin,
     validate_manifest_registry,
 )
-from .warmup import hydrate_active_plugin_warmup, plugin_needs_warmup
+from .warmup import WarmupInsufficientError, hydrate_active_plugin_warmup, plugin_needs_warmup
 
 if TYPE_CHECKING:
     from .runtime import ExecutionWorker
@@ -308,6 +309,21 @@ def reload_manifests(
         return worker.manifest_registry
 
 
+def _has_hourly_window(
+    frame: CrossAssetFrameV2, loaded: LoadedPortfolioPlugin, end_ms: int, count: int
+) -> bool:
+    if not count:
+        return True
+    for sym in loaded.manifest.symbols:
+        bars = frame.bars.get(sym, {}).get("1h", ())
+        if len(bars) < count:
+            return False
+        for i, bar in enumerate(reversed(bars[-count:])):
+            if _bar_end_ms(bar) != end_ms - i * HOUR_MS:
+                return False
+    return True
+
+
 def run_portfolio_cycle(
     worker: ExecutionWorker,
     frame: Any,
@@ -331,44 +347,37 @@ def run_portfolio_cycle(
             AccountState.READY,
         ):
             raise ExecutionDisabledError("PORTFOLIO_ACCOUNT_BLOCKED")
-        # Automatic causal warmup hydration from local cache if any active catalog child is still cold
-        # and the incoming frame itself does not supply the full warmup history.
-        if (
-            worker._loaded_active_config_version is not None
-            and plugin_needs_warmup(
-                worker.loaded_primary,
-                worker.rebalancer.state,
-                hydrated_single_spec=worker._hydrated_single_spec,
+        hour_ms = frame.bar_cutoff_ms // HOUR_MS * HOUR_MS
+        if worker._loaded_active_config_version is not None:
+            loaded = worker.loaded_primary
+            cold = plugin_needs_warmup(
+                loaded, worker.rebalancer.state, hydrated_single_spec=worker._hydrated_single_spec
             )
-        ):
-            frame_has_full = True
-            plugin = worker.loaded_primary.plugin
-            if isinstance(plugin, CompositePortfolioPlugin):
-                for child in plugin.children:
-                    req_1h = int(child.loaded.manifest.warmup_bars.get("1h", 0))
-                    if any(
-                        len(frame.bars.get(sym, {}).get("1h", ())) < req_1h
-                        for sym in child.loaded.manifest.symbols
-                    ):
-                        frame_has_full = False
-                        break
-            else:
-                req_1h = int(worker.loaded_primary.manifest.warmup_bars.get("1h", 0))
-                if any(
-                    len(frame.bars.get(sym, {}).get("1h", ())) < req_1h
-                    for sym in worker.loaded_primary.manifest.symbols
-                ):
-                    frame_has_full = False
-            if not frame_has_full:
-                hydrated_state, _report = hydrate_active_plugin_warmup(
-                    state_root=worker.config.state_root,
-                    loaded=worker.loaded_primary,
-                    state=worker.rebalancer.state,
-                    as_of_ms=frame.bar_cutoff_ms - HOUR_MS,
+            if cold:
+                children = (
+                    [c.loaded for c in loaded.plugin.children]
+                    if isinstance(loaded.plugin, CompositePortfolioPlugin)
+                    else [loaded]
                 )
-                worker.rebalancer.state = hydrated_state
-                if not isinstance(worker.loaded_primary.plugin, CompositePortfolioPlugin):
-                    worker._hydrated_single_spec = worker.loaded_primary.spec_sha256
+                if not all(
+                    _has_hourly_window(frame, child, hour_ms, child.manifest.warmup_bars.get("1h", 0))
+                    for child in children
+                ):
+                    hydrated, _ = hydrate_active_plugin_warmup(
+                        state_root=worker.config.state_root,
+                        loaded=loaded,
+                        state=worker.rebalancer.state,
+                        as_of_ms=hour_ms - HOUR_MS,
+                    )
+                    worker.rebalancer.state = hydrated
+                    worker._last_hour_ms = hour_ms - HOUR_MS
+            # A full bar count alone cannot bridge a gap after hydration or restart.
+            if worker._last_hour_ms is not None and loaded.manifest.warmup_bars.get("1h", 0):
+                count = (hour_ms - worker._last_hour_ms) // HOUR_MS
+                if count < 0 or not _has_hourly_window(frame, loaded, hour_ms, count):
+                    raise WarmupInsufficientError(
+                        "WARMUP_INSUFFICIENT", f"non-contiguous history ending {hour_ms}"
+                    )
 
         try:
             if (
@@ -469,7 +478,12 @@ def run_portfolio_cycle(
                     funding=funding,
                 )
             worker._portfolio_cursor_ms = frame.bar_cutoff_ms
+            if worker._loaded_active_config_version is not None:
+                worker._last_hour_ms = hour_ms
+                if not isinstance(worker.rebalancer.plugin, CompositePortfolioPlugin):
+                    worker._hydrated_single_spec = worker.loaded_primary.spec_sha256
             worker._persist_snapshot()
+            worker._acknowledge_reload()
         except Exception:
             worker._persistence_uncertain = True
             worker._quarantined_engine = worker._engine

@@ -559,6 +559,17 @@ def _latest_shadow_return_pct(config, strategy_id: str, spec_sha256: str | None,
         return None
 
 
+def loaded_strategy_modes(checkpoint: dict | None) -> dict[str, str]:
+    """Emergency controls follow the running portfolio until the next restart."""
+    if not checkpoint or checkpoint.get("kind") != REBALANCER_CHECKPOINT_KIND:
+        return {}
+    modes = checkpoint.get("child_modes")
+    if isinstance(modes, dict):
+        return modes
+    sid = checkpoint.get("strategy_id")
+    return {sid: checkpoint.get("single_strategy_mode", "ACTIVE")} if isinstance(sid, str) else {}
+
+
 def strategy_control_projection(config, now_ms: int) -> dict:
     """Read-only P1 strategy catalog, writability flags, and reload_required projection."""
     store = ManifestStore(config.state_root)
@@ -595,19 +606,8 @@ def strategy_control_projection(config, now_ms: int) -> dict:
         worker_state = None
         saved = None
 
-    loaded_active_ver = (
-        worker_state.get("loaded_active_config_version")
-        if isinstance(worker_state, dict)
-        else None
-    )
-    child_modes: dict[str, str] = {}
-    if isinstance(worker_state, dict) and isinstance(worker_state.get("child_modes"), dict):
-        child_modes = {str(k): str(v) for k, v in worker_state["child_modes"].items()}
-    single_mode = (
-        worker_state.get("single_strategy_mode")
-        if isinstance(worker_state, dict) and isinstance(worker_state.get("single_strategy_mode"), str)
-        else None
-    )
+    loaded_active_ver = saved.get("loaded_active_config_version") if saved else None
+    child_modes = loaded_strategy_modes(saved)
 
     live_ret_by_id: dict[str, str] = {}
     if (
@@ -633,16 +633,7 @@ def strategy_control_projection(config, now_ms: int) -> dict:
     active_allocations: dict[str, str] = {}
     strategy_states: dict[str, str] = {}
     for entry in doc.catalog:
-        eff_mode = entry.mode
-        if entry.strategy_id in child_modes and entry.mode in ("ACTIVE", "PAUSE_NEW_ENTRIES", "FLATTEN_AND_PAUSE"):
-            eff_mode = child_modes[entry.strategy_id]
-        elif (
-            single_mode is not None
-            and isinstance(saved, dict)
-            and saved.get("strategy_id") == entry.strategy_id
-            and entry.mode in ("ACTIVE", "PAUSE_NEW_ENTRIES", "FLATTEN_AND_PAUSE")
-        ):
-            eff_mode = single_mode
+        eff_mode = child_modes.get(entry.strategy_id, entry.mode)
         alloc_str = amount(entry.allocation) or "0"
         if entry.allocation > Decimal("0"):
             active_allocations[entry.strategy_id] = alloc_str

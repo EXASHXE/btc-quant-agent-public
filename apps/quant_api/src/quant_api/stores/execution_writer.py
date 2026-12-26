@@ -805,6 +805,12 @@ class ExecutionStore:
                     "SET snapshot_json=excluded.snapshot_json",
                     (_dump(worker_state["pilot"]),),
                 )
+            elif (
+                worker_state["trade_mode"] == "SIMULATION"
+                and worker_state.get("loaded_active_config_version") is not None
+            ):
+                # A flat, catalog-backed restart without a primary retires its checkpoint.
+                db.execute("DELETE FROM pilot_checkpoint WHERE id=1")
             if command_execution is not None:
                 cmd_exec = dict(command_execution)
                 if (

@@ -688,6 +688,7 @@ class ManifestStore:
         *,
         expected_version: int | None = None,
         mark_reload_required: bool = False,
+        worker_active_version: int | None = None,
     ) -> ManifestStoreDocument:
         if _is_hold_id(strategy_id):
             raise ManifestLoadError("STRATEGY_ON_HOLD", strategy_id)
@@ -716,6 +717,18 @@ class ManifestStore:
                 raise ManifestLoadError(
                     "STRATEGY_NOT_QUALIFIED", f"{strategy_id}:{existing.qualification}"
                 )
+            # A removed strategy may still be running. Its emergency pause belongs to
+            # the worker checkpoint only. Never reactivate it in the pending catalog.
+            if (
+                worker_active_version is not None
+                and worker_active_version != current.active_config_version
+                and target_mode == "PAUSE_NEW_ENTRIES"
+                and existing.mode not in ACTIVE_EXPOSURE_MODES
+            ):
+                return current
+            # Recheck under flock. An allocation can commit after route prevalidation.
+            if target_mode in ("SHADOW", "INACTIVE") and existing.mode in ACTIVE_EXPOSURE_MODES:
+                raise ManifestLoadError("ACTIVE_STRATEGY_REQUIRES_ALLOCATIONS_OR_FLATTEN", strategy_id)
             new_alloc = ZERO if target_mode in ("INACTIVE", "SHADOW") else existing.allocation
             entries[found_idx] = StrategyCatalogEntry(
                 strategy_id=existing.strategy_id,
