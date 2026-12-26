@@ -13,16 +13,21 @@ import itertools
 import math
 import struct
 from collections.abc import Mapping, Sequence
-from decimal import ROUND_HALF_EVEN, Decimal, localcontext
+from decimal import ROUND_DOWN, ROUND_HALF_EVEN, Context, Decimal
+from functools import lru_cache
 from typing import Any
 
 from ...portfolio_v2 import (
     DEFAULT_MAX_GROSS_LEVERAGE,
     DEFAULT_MAX_LEG_LEVERAGE,
+    HARD_MAX_GROSS_LEVERAGE,
     WEIGHT_QUANT,
-    quantize_portfolio_weights_down,
 )
-from ...strategy_contracts import StrategyContractError, require_contract, require_symbol
+from ...strategy_contracts import (
+    KNOWN_SYMBOL_SET,
+    StrategyContractError,
+    require_symbol,
+)
 from ...strategy_v2 import DECIMAL_STR_RE, ZERO, parse_strict_decimal
 
 EPS: float = 1e-12
@@ -33,6 +38,33 @@ SQRT_24: float = math.sqrt(24.0)
 GK_HL: float = 0.5
 GK_CO: float = 2.0 * math.log(2.0) - 1.0
 FIVE_MIN_MS: int = 300_000
+
+# Pre-bound stdlib / Decimal primitives for hot paths.
+_Decimal = Decimal
+_ZERO: Decimal = ZERO
+_isfinite = math.isfinite
+_fsum = math.fsum
+_sqrt = math.sqrt
+_repr = repr
+_float = float
+_nan: float = math.nan
+_KNOWN_SYMBOLS: frozenset[str] = KNOWN_SYMBOL_SET
+_DEFAULT_MAX_LEG: Decimal = DEFAULT_MAX_LEG_LEVERAGE
+_DEFAULT_MAX_GROSS: Decimal = DEFAULT_MAX_GROSS_LEVERAGE
+_DEFAULT_MAX_LEG_F: float = float(DEFAULT_MAX_LEG_LEVERAGE)
+_DEFAULT_MAX_GROSS_F: float = float(DEFAULT_MAX_GROSS_LEVERAGE)
+_HARD_MAX_GROSS: Decimal = HARD_MAX_GROSS_LEVERAGE
+_WEIGHT_QUANT: Decimal = WEIGHT_QUANT
+
+_CTX_40: Context = Context(prec=40, rounding=ROUND_HALF_EVEN)
+_CTX_40_ADD = _CTX_40.add
+_CTX_40_DIV = _CTX_40.divide
+_CTX_40_MUL = _CTX_40.multiply
+_CTX_40_DOWN: Context = Context(prec=40, rounding=ROUND_DOWN)
+_CTX_40_DOWN_QUANT = _CTX_40_DOWN.quantize
+_CTX_50: Context = Context(prec=50, rounding=ROUND_HALF_EVEN)
+_CTX_60_HE: Context = Context(prec=60, rounding=ROUND_HALF_EVEN)
+_CTX_60_HE_QUANT = _CTX_60_HE.quantize
 
 
 # ---------------------------------------------------------------------------
@@ -51,67 +83,76 @@ def format_feature_decimal_lossless(val: float | Decimal | None) -> str | None:
     """
     if val is None:
         return None
-    if type(val) is bool:
-        raise StrategyContractError("BOOLEAN_AS_DECIMAL", "feature")
-    if isinstance(val, Decimal):
+    t = type(val)
+    if t is float:
+        f = val
+    elif t is _Decimal:
         if not val.is_finite():
             return None
-        f = float(val)
-    elif type(val) is int:
-        f = float(val)
+        f = _float(val)
+    elif t is int:
+        f = _float(val)
+    elif t is bool:
+        raise StrategyContractError("BOOLEAN_AS_DECIMAL", "feature")
+    elif isinstance(val, _Decimal):
+        if not val.is_finite():
+            return None
+        f = _float(val)
     elif isinstance(val, float):
-        f = val
+        f = _float(val)
     else:
-        raise StrategyContractError("UNSUPPORTED_FEATURE_TYPE", type(val).__name__)
-    if not math.isfinite(f):
+        raise StrategyContractError("UNSUPPORTED_FEATURE_TYPE", t.__name__)
+    if not _isfinite(f):
         return None
     if f == 0.0:
         return "0"
-    d = Decimal(repr(f))
+    s = _repr(f)
+    if "e" not in s and "E" not in s:
+        return s.removesuffix(".0")
+    d = _Decimal(s)
     exp = d.as_tuple().exponent
     if isinstance(exp, int) and exp < -24:
-        with localcontext() as ctx:
-            ctx.prec = 60
-            d = d.quantize(QUANT_24, rounding=ROUND_HALF_EVEN)
-        if d == ZERO:
+        d = _CTX_60_HE_QUANT(d, QUANT_24)
+        if d == _ZERO:
             return "0"
     rendered = format(d, "f")
     out = rendered.rstrip("0").rstrip(".") if "." in rendered else rendered
     if out in ("", "-0", "+0"):
         return "0"
-    require_contract(
-        DECIMAL_STR_RE.fullmatch(out) is not None, "FEATURE_DECIMAL_OUT_OF_GRAMMAR", out
-    )
+    if DECIMAL_STR_RE.fullmatch(out) is None:
+        raise StrategyContractError("FEATURE_DECIMAL_OUT_OF_GRAMMAR", out)
     return out
 
 
 def enc_float(val: float) -> str | None:
-    if not math.isfinite(val):
-        return None
     if val == 0.0:
         return "0"
-    return repr(val)
+    if _isfinite(val):
+        return _repr(val)
+    return None
 
 
 def dec_float(val: object) -> float:
     if val is None:
-        return math.nan
+        return _nan
     t = type(val)
     if t is str:
+        if val == "0":
+            return 0.0
         try:
-            fv = float(val)
+            fv = _float(val)
         except ValueError as exc:
-            raise StrategyContractError("INVALID_ENCODED_NUMBER", repr(val)) from exc
+            raise StrategyContractError("INVALID_ENCODED_NUMBER", _repr(val)) from exc
     elif t is int:
-        fv = float(val)
-    elif isinstance(val, Decimal):
+        fv = _float(val)
+    elif isinstance(val, _Decimal):
         if not val.is_finite():
-            raise StrategyContractError("NON_FINITE_ENCODED_NUMBER", repr(val))
-        fv = float(val)
+            raise StrategyContractError("NON_FINITE_ENCODED_NUMBER", _repr(val))
+        fv = _float(val)
     else:
-        raise StrategyContractError("INVALID_ENCODED_NUMBER", repr(val))
-    if not math.isfinite(fv):
-        raise StrategyContractError("NON_FINITE_ENCODED_NUMBER", repr(val))
+        raise StrategyContractError("INVALID_ENCODED_NUMBER", _repr(val))
+    if not _isfinite(fv):
+        raise StrategyContractError("NON_FINITE_ENCODED_NUMBER", _repr(val))
     return 0.0 if fv == 0.0 else fv
 
 
@@ -119,27 +160,30 @@ _PACKED_F64_PREFIX: str = "f64le:"
 
 
 def enc_buf(buf: Sequence[float]) -> list[str | None]:
-    _isfinite = math.isfinite
-    _repr = repr
-    return ["0" if v == 0.0 else (_repr(v) if _isfinite(v) else None) for v in buf]
+    isfin = _isfinite
+    rep = _repr
+    return ["0" if v == 0.0 else (rep(v) if isfin(v) else None) for v in buf]
 
 
 def dec_buf(raw: Sequence[object]) -> list[float]:
-    _nan = math.nan
-    _isfinite = math.isfinite
-    _float = float
+    nan = _nan
+    isfin = _isfinite
+    flt = _float
     out: list[float] = []
     append = out.append
     for v in raw:
         if v is None:
-            append(_nan)
+            append(nan)
         elif type(v) is str:
+            if v == "0":
+                append(0.0)
+                continue
             try:
-                fv = _float(v)
+                fv = flt(v)
             except ValueError as exc:
-                raise StrategyContractError("INVALID_ENCODED_NUMBER", repr(v)) from exc
-            if not _isfinite(fv):
-                raise StrategyContractError("NON_FINITE_ENCODED_NUMBER", repr(v))
+                raise StrategyContractError("INVALID_ENCODED_NUMBER", _repr(v)) from exc
+            if not isfin(fv):
+                raise StrategyContractError("NON_FINITE_ENCODED_NUMBER", _repr(v))
             append(0.0 if fv == 0.0 else fv)
         else:
             append(dec_float(v))
@@ -192,20 +236,38 @@ def dec_packed_buf(raw: object) -> list[float]:
 
 
 def append_capped(buf: list[float], val: float, maxlen: int) -> None:
-    buf.append(0.0 if val == 0.0 else (val if math.isfinite(val) else math.nan))
-    if len(buf) > maxlen:
-        del buf[: len(buf) - maxlen]
+    buf.append(0.0 if val == 0.0 else (val if _isfinite(val) else _nan))
+    n = len(buf)
+    if n > maxlen:
+        del buf[: n - maxlen]
 
 
 def to_exact_decimal(val: Decimal | float | str, field_name: str) -> Decimal:
-    if isinstance(val, Decimal):
-        require_contract(val.is_finite(), "NON_FINITE_DECIMAL", field_name)
-        return val
-    if type(val) is bool:
+    t = type(val)
+    if t is float:
+        if val == 0.0:
+            return _ZERO
+        if _isfinite(val):
+            return _Decimal(_repr(val))
+        raise StrategyContractError("NON_FINITE_FLOAT", field_name)
+    if t is _Decimal:
+        if val.is_finite():
+            return val
+        raise StrategyContractError("NON_FINITE_DECIMAL", field_name)
+    if t is int:
+        return _Decimal(val)
+    if t is bool:
         raise StrategyContractError("BOOLEAN_AS_DECIMAL", field_name)
+    if isinstance(val, _Decimal):
+        if val.is_finite():
+            return val
+        raise StrategyContractError("NON_FINITE_DECIMAL", field_name)
     if isinstance(val, float):
-        require_contract(math.isfinite(val), "NON_FINITE_FLOAT", field_name)
-        return ZERO if val == 0.0 else Decimal(repr(val))
+        if val == 0.0:
+            return _ZERO
+        if _isfinite(val):
+            return _Decimal(_repr(_float(val)))
+        raise StrategyContractError("NON_FINITE_FLOAT", field_name)
     parsed = parse_strict_decimal(val, field_name)
     assert parsed is not None
     return parsed
@@ -218,46 +280,79 @@ def to_exact_decimal(val: Decimal | float | str, field_name: str) -> Decimal:
 
 def win_sum(buf: Sequence[float], w: int, min_p: int) -> float:
     seg = buf[-w:] if len(buf) > w else buf
-    fin = list(filter(math.isfinite, seg))
+    try:
+        s = _fsum(seg)
+        if _isfinite(s):
+            return s if len(seg) >= min_p else _nan
+    except (ValueError, OverflowError):
+        pass
+    fin = list(filter(_isfinite, seg))
     if len(fin) < min_p:
-        return math.nan
-    return math.fsum(fin)
+        return _nan
+    return _fsum(fin)
 
 
 def win_mean(buf: Sequence[float], w: int, min_p: int) -> float:
     seg = buf[-w:] if len(buf) > w else buf
-    fin = list(filter(math.isfinite, seg))
+    try:
+        s = _fsum(seg)
+        if _isfinite(s):
+            n = len(seg)
+            return (s / n) if n >= min_p else _nan
+    except (ValueError, OverflowError):
+        pass
+    fin = list(filter(_isfinite, seg))
     n = len(fin)
     if n < min_p:
-        return math.nan
-    return math.fsum(fin) / n
+        return _nan
+    return _fsum(fin) / n
 
 
 def win_min(buf: Sequence[float], w: int, min_p: int) -> float:
     seg = buf[-w:] if len(buf) > w else buf
-    fin = list(filter(math.isfinite, seg))
+    try:
+        if _isfinite(_fsum(seg)):
+            return min(seg) if len(seg) >= min_p else _nan
+    except (ValueError, OverflowError):
+        pass
+    fin = list(filter(_isfinite, seg))
     if len(fin) < min_p:
-        return math.nan
+        return _nan
     return min(fin)
 
 
 def win_max(buf: Sequence[float], w: int, min_p: int) -> float:
     seg = buf[-w:] if len(buf) > w else buf
-    fin = list(filter(math.isfinite, seg))
+    try:
+        if _isfinite(_fsum(seg)):
+            return max(seg) if len(seg) >= min_p else _nan
+    except (ValueError, OverflowError):
+        pass
+    fin = list(filter(_isfinite, seg))
     if len(fin) < min_p:
-        return math.nan
+        return _nan
     return max(fin)
 
 
 def win_median(buf: Sequence[float], w: int, min_p: int) -> float:
     seg = buf[-w:] if len(buf) > w else buf
-    fin = list(filter(math.isfinite, seg))
+    try:
+        if _isfinite(_fsum(seg)):
+            n = len(seg)
+            if n < min_p:
+                return _nan
+            fin = sorted(seg)
+            mid = n // 2
+            return fin[mid] if (n & 1) else 0.5 * (fin[mid - 1] + fin[mid])
+    except (ValueError, OverflowError):
+        pass
+    fin = list(filter(_isfinite, seg))
     n = len(fin)
     if n < min_p:
-        return math.nan
+        return _nan
     fin.sort()
     mid = n // 2
-    if n % 2 == 1:
+    if n & 1:
         return fin[mid]
     return 0.5 * (fin[mid - 1] + fin[mid])
 
@@ -265,13 +360,26 @@ def win_median(buf: Sequence[float], w: int, min_p: int) -> float:
 def win_std(buf: Sequence[float], w: int, min_p: int) -> float:
     """Two-pass exact sample standard deviation (ddof=1) over finite values in window."""
     seg = buf[-w:] if len(buf) > w else buf
-    fin = list(filter(math.isfinite, seg))
+    try:
+        s = _fsum(seg)
+        if _isfinite(s):
+            n = len(seg)
+            if n < min_p or n < 2:
+                return _nan
+            if s == 0.0 and min(seg) == 0.0 and max(seg) == 0.0:
+                return 0.0
+            mean = s / n
+            ss = _fsum([(d := v - mean) * d for v in seg])
+            return _sqrt(max(0.0, ss / (n - 1)))
+    except (ValueError, OverflowError):
+        pass
+    fin = list(filter(_isfinite, seg))
     n = len(fin)
     if n < min_p or n < 2:
-        return math.nan
-    mean = math.fsum(fin) / n
-    ss = math.fsum([(v - mean) * (v - mean) for v in fin])
-    return math.sqrt(max(0.0, ss / (n - 1)))
+        return _nan
+    mean = _fsum(fin) / n
+    ss = _fsum([(d := v - mean) * d for v in fin])
+    return _sqrt(max(0.0, ss / (n - 1)))
 
 
 # ---------------------------------------------------------------------------
@@ -413,8 +521,280 @@ def worst_float64_gross(abs_vals: Sequence[float], max_gross: float) -> float:
     return mx
 
 
+def _resolve_quant_caps(
+    max_leg_leverage: Decimal,
+    max_gross_leverage: Decimal,
+    weight_quant: Decimal,
+) -> tuple[Decimal, Decimal, Decimal, float, float]:
+    if (
+        max_leg_leverage is _DEFAULT_MAX_LEG
+        and max_gross_leverage is _DEFAULT_MAX_GROSS
+        and weight_quant is _WEIGHT_QUANT
+    ):
+        return (
+            _DEFAULT_MAX_LEG,
+            _DEFAULT_MAX_GROSS,
+            _WEIGHT_QUANT,
+            _DEFAULT_MAX_LEG_F,
+            _DEFAULT_MAX_GROSS_F,
+        )
+    if type(max_leg_leverage) is _Decimal and max_leg_leverage.is_finite() and max_leg_leverage > _ZERO:
+        m_leg = max_leg_leverage
+    else:
+        m_leg_opt = parse_strict_decimal(max_leg_leverage, "max_leg_leverage", positive=True)
+        assert m_leg_opt is not None
+        m_leg = m_leg_opt
+    if (
+        type(max_gross_leverage) is _Decimal
+        and max_gross_leverage.is_finite()
+        and max_gross_leverage > _ZERO
+    ):
+        m_gross = max_gross_leverage
+    else:
+        m_gross_opt = parse_strict_decimal(max_gross_leverage, "max_gross_leverage", positive=True)
+        assert m_gross_opt is not None
+        m_gross = m_gross_opt
+    if weight_quant is _WEIGHT_QUANT:
+        wq = _WEIGHT_QUANT
+    elif type(weight_quant) is _Decimal and weight_quant.is_finite() and weight_quant > _ZERO:
+        wq = weight_quant
+    else:
+        wq_opt = parse_strict_decimal(weight_quant, "weight_quant", positive=True)
+        assert wq_opt is not None
+        wq = wq_opt
+    if m_gross > _HARD_MAX_GROSS:
+        raise StrategyContractError("GROSS_CAP_EXCEEDS_HARD_CEILING")
+    if m_leg > m_gross:
+        raise StrategyContractError("LEG_CAP_EXCEEDS_GROSS_CAP")
+    return m_leg, m_gross, wq, _float(m_leg), _float(m_gross)
+
+
+def _finalize_quantized_dict(
+    clipped: dict[str, Decimal],
+    gross: Decimal,
+    *,
+    all_from_float: bool,
+    m_leg: Decimal,
+    m_gross: Decimal,
+    wq: Decimal,
+    m_leg_f: float,
+    m_gross_f: float,
+) -> dict[str, Decimal]:
+    if gross == _ZERO:
+        return clipped
+
+    add40 = _CTX_40_ADD
+    mul40 = _CTX_40_MUL
+    div40 = _CTX_40_DIV
+    if gross > m_gross:
+        scale = div40(m_gross, gross)
+        for s, val in clipped.items():
+            if val != _ZERO:
+                clipped[s] = mul40(val, scale)
+
+    use_fast_quant = all_from_float and (wq == _WEIGHT_QUANT)
+    quant40 = _CTX_40_DOWN_QUANT
+    flt = _float
+    zero = _ZERO
+    q_gross = zero
+    f_gross = 0.0
+    leg_over = False
+    quantized: dict[str, Decimal] = {}
+
+    if use_fast_quant:
+        for s, w in clipped.items():
+            if w == zero:
+                quantized[s] = zero
+                continue
+            exp = w.as_tuple().exponent
+            q = w if (isinstance(exp, int) and exp >= -6) else quant40(w, wq)
+            if q == zero:
+                quantized[s] = zero
+                continue
+            quantized[s] = q
+            q_gross = add40(q_gross, -q if q < zero else q)
+            fw = abs(flt(q))
+            if fw > m_leg_f:
+                leg_over = True
+            f_gross += fw
+    else:
+        for s, w in clipped.items():
+            if w == zero:
+                quantized[s] = zero
+                continue
+            q = mul40(div40(w, wq).to_integral_value(rounding=ROUND_DOWN), wq)
+            if q == zero:
+                quantized[s] = zero
+                continue
+            quantized[s] = q
+            q_gross = add40(q_gross, -q if q < zero else q)
+            fw = abs(flt(q))
+            if fw > m_leg_f:
+                leg_over = True
+            f_gross += fw
+
+    # Exact deterministic trim if max_gross itself is not a multiple of weight_quant.
+    if q_gross > m_gross:
+        sub40 = _CTX_40.subtract
+        while q_gross > m_gross:
+            largest = max(quantized, key=lambda k: (abs(quantized[k]), k))
+            cur = quantized[largest]
+            if abs(cur) <= wq:
+                quantized[largest] = zero
+            else:
+                quantized[largest] = sub40(cur, wq) if cur > zero else add40(cur, wq)
+            q_gross = zero
+            for w in quantized.values():
+                if w != zero:
+                    q_gross = add40(q_gross, -w if w < zero else w)
+        f_gross = 0.0
+        leg_over = False
+        for w in quantized.values():
+            fw = abs(flt(w))
+            if fw > m_leg_f:
+                leg_over = True
+            f_gross += fw
+
+    # Guard rare 1-ULP IEEE-754 float64 leg/sum overshoot while keeping exact Decimal grid alignment.
+    if leg_over:
+        for s, w in list(quantized.items()):
+            while abs(flt(w)) > m_leg_f and w != zero:
+                w = zero if abs(w) <= wq else (w - wq if w > zero else w + wq)
+            quantized[s] = w
+        f_gross = sum(abs(flt(v)) for v in quantized.values())
+
+    if f_gross > m_gross_f - 1e-13:
+        while worst_float64_gross([abs(flt(v)) for v in quantized.values()], m_gross_f) > m_gross_f:
+            largest = max(quantized, key=lambda k: (abs(quantized[k]), k))
+            cur = quantized[largest]
+            if cur == zero:
+                break
+            quantized[largest] = zero if abs(cur) <= wq else (cur - wq if cur > zero else cur + wq)
+    return quantized
+
+
+@lru_cache(maxsize=64)
+def _check_sorted_valid_symbols(symbols: tuple[str, ...]) -> bool:
+    """Validate every symbol in ``symbols`` and return True iff strictly sorted."""
+    known = _KNOWN_SYMBOLS
+    prev: str | None = None
+    is_sorted = True
+    for sym in symbols:
+        s = sym if (type(sym) is str and sym in known) else require_symbol(sym)
+        if prev is not None and s < prev:
+            is_sorted = False
+        prev = s
+    return is_sorted
+
+
+def _quantize_row_down_from_floats(
+    symbols: Sequence[str],
+    values: Sequence[float],
+    *,
+    max_leg_leverage: Decimal = DEFAULT_MAX_LEG_LEVERAGE,
+    max_gross_leverage: Decimal = DEFAULT_MAX_GROSS_LEVERAGE,
+    weight_quant: Decimal = WEIGHT_QUANT,
+) -> dict[str, Decimal]:
+    """Fast internal path of quantize_row_down_zero_tolerance for float sequences."""
+    m_leg, m_gross, wq, m_leg_f, m_gross_f = _resolve_quant_caps(
+        max_leg_leverage, max_gross_leverage, weight_quant
+    )
+    n = len(symbols)
+    if n == 0:
+        return {}
+
+    sym_tuple = symbols if type(symbols) is tuple else tuple(symbols)
+    is_sorted = _check_sorted_valid_symbols(sym_tuple)
+
+    isfin = _isfinite
+    rep = _repr
+    dec = _Decimal
+    zero = _ZERO
+
+    # Fast single-pass path when already strictly inside leg/gross caps and standard weight_quant.
+    if is_sorted and wq == _WEIGHT_QUANT:
+        safe_leg = m_leg_f - 1e-9
+        safe_gross = m_gross_f - 1e-9
+        f_gross = 0.0
+        fast_ok = True
+        for i in range(n):
+            v = values[i]
+            if type(v) is not float:
+                fast_ok = False
+                break
+            if v == 0.0:
+                continue
+            if not isfin(v):
+                continue
+            av = -v if v < 0.0 else v
+            if av > safe_leg:
+                fast_ok = False
+                break
+            f_gross += av
+        if fast_ok and f_gross <= safe_gross:
+            quant40 = _CTX_40_DOWN_QUANT
+            out: dict[str, Decimal] = {}
+            for i in range(n):
+                v = values[i]
+                if v == 0.0 or not isfin(v):
+                    out[sym_tuple[i]] = zero
+                else:
+                    rs = rep(v)
+                    w = dec(rs)
+                    if "e" not in rs and "E" not in rs:
+                        dot = rs.find(".")
+                        q = w if (dot == -1 or len(rs) - dot - 1 <= 6) else quant40(w, wq)
+                    else:
+                        exp = w.as_tuple().exponent
+                        q = w if (isinstance(exp, int) and exp >= -6) else quant40(w, wq)
+                    out[sym_tuple[i]] = zero if q == zero else q
+            return out
+
+    add40 = _CTX_40_ADD
+    neg_m_leg = -m_leg
+    clipped: dict[str, Decimal] = {}
+    gross = zero
+    if is_sorted:
+        for i in range(n):
+            s = sym_tuple[i]
+            v = values[i]
+            if v == 0.0 or not isfin(v):
+                clipped[s] = zero
+            else:
+                w = dec(rep(v)) if type(v) is float else dec(rep(_float(v)))
+                if w > m_leg:
+                    w = m_leg
+                elif w < neg_m_leg:
+                    w = neg_m_leg
+                clipped[s] = w
+                gross = add40(gross, -w if w < zero else w)
+    else:
+        for s, v in sorted(zip(sym_tuple, values, strict=True), key=lambda item: item[0]):
+            if v == 0.0 or not isfin(v):
+                clipped[s] = zero
+            else:
+                w = dec(rep(v)) if type(v) is float else dec(rep(_float(v)))
+                if w > m_leg:
+                    w = m_leg
+                elif w < neg_m_leg:
+                    w = neg_m_leg
+                clipped[s] = w
+                gross = add40(gross, -w if w < zero else w)
+
+    return _finalize_quantized_dict(
+        clipped,
+        gross,
+        all_from_float=True,
+        m_leg=m_leg,
+        m_gross=m_gross,
+        wq=wq,
+        m_leg_f=m_leg_f,
+        m_gross_f=m_gross_f,
+    )
+
+
 def quantize_row_down_zero_tolerance(
-    raw_weights: Mapping[str, Decimal | float | str | int],
+    raw_weights: Mapping[str, Decimal | float | str],
     *,
     max_leg_leverage: Decimal = DEFAULT_MAX_LEG_LEVERAGE,
     max_gross_leverage: Decimal = DEFAULT_MAX_GROSS_LEVERAGE,
@@ -422,47 +802,114 @@ def quantize_row_down_zero_tolerance(
 ) -> dict[str, Decimal]:
     """Quantize row weights down onto weight_quant with literal zero-tolerance leg/gross caps.
 
-    Delegates exact Decimal truncation to quant_core.portfolio_v2.quantize_portfolio_weights_down
-    and additionally guarantees IEEE-754 float64 sum(|float(w_i)|) <= float(max_gross_leverage)
-    across all addition orders (closing both exact Decimal and binary float64 1-ULP overshoots).
+    Matches quant_core.portfolio_v2.quantize_portfolio_weights_down bit-for-bit in 40-digit
+    Decimal arithmetic and additionally guarantees IEEE-754 float64
+    sum(|float(w_i)|) <= float(max_gross_leverage) across all addition orders (closing both
+    exact Decimal and binary float64 1-ULP overshoots).
     """
-    dec_inputs: dict[str, Decimal] = {}
-    for sym, raw_val in sorted(raw_weights.items()):
-        s = require_symbol(sym)
-        if isinstance(raw_val, float):
-            if not math.isfinite(raw_val) or raw_val == 0.0:
-                dec_inputs[s] = ZERO
-            else:
-                dec_inputs[s] = Decimal(repr(raw_val))
+    m_leg, m_gross, wq, m_leg_f, m_gross_f = _resolve_quant_caps(
+        max_leg_leverage, max_gross_leverage, weight_quant
+    )
+    if not raw_weights:
+        return {}
+
+    known = _KNOWN_SYMBOLS
+    isfin = _isfinite
+    rep = _repr
+    dec = _Decimal
+    zero = _ZERO
+    items = sorted(raw_weights.items())
+
+    # Fast single-pass path when all values are native floats strictly inside leg/gross caps.
+    if wq == _WEIGHT_QUANT:
+        safe_leg = m_leg_f - 1e-9
+        safe_gross = m_gross_f - 1e-9
+        f_gross = 0.0
+        fast_ok = True
+        for sym, raw_val in items:
+            if type(sym) is not str or sym not in known:
+                require_symbol(sym)
+            if type(raw_val) is not float:
+                fast_ok = False
+                break
+            if raw_val == 0.0 or not isfin(raw_val):
+                continue
+            av = -raw_val if raw_val < 0.0 else raw_val
+            if av > safe_leg:
+                fast_ok = False
+                break
+            f_gross += av
+        if fast_ok and f_gross <= safe_gross:
+            quant40 = _CTX_40_DOWN_QUANT
+            out: dict[str, Decimal] = {}
+            for sym, raw_val in items:
+                if raw_val == 0.0 or not isfin(raw_val):
+                    out[sym] = zero
+                else:
+                    rs = rep(raw_val)
+                    w = dec(rs)
+                    if "e" not in rs and "E" not in rs:
+                        dot = rs.find(".")
+                        q = w if (dot == -1 or len(rs) - dot - 1 <= 6) else quant40(w, wq)
+                    else:
+                        exp = w.as_tuple().exponent
+                        q = w if (isinstance(exp, int) and exp >= -6) else quant40(w, wq)
+                    out[sym] = zero if q == zero else q
+            return out
+
+    add40 = _CTX_40_ADD
+    neg_m_leg = -m_leg
+    clipped: dict[str, Decimal] = {}
+    gross = zero
+    all_from_float = True
+    for sym, raw_val in items:
+        s = sym if (type(sym) is str and sym in known) else require_symbol(sym)
+        t = type(raw_val)
+        if t is float:
+            if raw_val == 0.0 or not isfin(raw_val):
+                clipped[s] = zero
+                continue
+            w = dec(rep(raw_val))
+        elif t is dec:
+            if not raw_val.is_finite():
+                raise StrategyContractError("NON_FINITE_DECIMAL", f"weights[{s}]")
+            all_from_float = False
+            if raw_val == zero:
+                clipped[s] = zero
+                continue
+            w = raw_val
+        elif isinstance(raw_val, float):
+            fv = _float(raw_val)
+            if fv == 0.0 or not isfin(fv):
+                clipped[s] = zero
+                continue
+            w = dec(rep(fv))
         else:
             parsed = parse_strict_decimal(raw_val, f"weights[{s}]")
             assert parsed is not None
-            dec_inputs[s] = parsed
+            all_from_float = False
+            if parsed == zero:
+                clipped[s] = zero
+                continue
+            w = parsed
 
-    quantized = quantize_portfolio_weights_down(
-        dec_inputs,
-        max_leg_leverage=max_leg_leverage,
-        max_gross_leverage=max_gross_leverage,
-        weight_quant=weight_quant,
+        if w > m_leg:
+            w = m_leg
+        elif w < neg_m_leg:
+            w = neg_m_leg
+        clipped[s] = w
+        gross = add40(gross, -w if w < zero else w)
+
+    return _finalize_quantized_dict(
+        clipped,
+        gross,
+        all_from_float=all_from_float,
+        m_leg=m_leg,
+        m_gross=m_gross,
+        wq=wq,
+        m_leg_f=m_leg_f,
+        m_gross_f=m_gross_f,
     )
-    m_gross_f = float(max_gross_leverage)
-    m_leg_f = float(max_leg_leverage)
-    wq = parse_strict_decimal(weight_quant, "weight_quant", positive=True)
-    assert wq is not None
-
-    # Guard rare 1-ULP IEEE-754 float64 sum overshoot while keeping exact Decimal grid alignment.
-    for s, w in list(quantized.items()):
-        while abs(float(w)) > m_leg_f and w != ZERO:
-            w = ZERO if abs(w) <= wq else (w - wq if w > ZERO else w + wq)
-        quantized[s] = w
-
-    while worst_float64_gross([abs(float(v)) for v in quantized.values()], m_gross_f) > m_gross_f:
-        largest = max(quantized, key=lambda k: (abs(quantized[k]), k))
-        cur = quantized[largest]
-        if cur == ZERO:
-            break
-        quantized[largest] = ZERO if abs(cur) <= wq else (cur - wq if cur > ZERO else cur + wq)
-    return quantized
 
 
 def enforce_row_leverage_caps(
