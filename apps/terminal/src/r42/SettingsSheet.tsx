@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { obj } from '../contracts';
-import { probeApiHealth } from '../platform/apiClient';
+import { parsePairingUri } from '../platform/pairing';
+import { exchangePairingCode, probeApiHealth } from '../platform/apiClient';
 import { verifyExplicitConfirmation } from '../platform/confirmAction';
 import {
   type UnifiedPushDistributor,
@@ -46,6 +47,7 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
   const [live,setLive] = useState(!import.meta.env.DEV || !!base);
   const [url,setUrl] = useState(base || 'http://127.0.0.1:8765');
   const [token,setToken] = useState('');
+  const [pairing,setPairing] = useState('');
   const [message,setMessage] = useState('');
   const [busy,setBusy] = useState(false);
   const [version,setVersion] = useState(webVersion);
@@ -165,6 +167,36 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
     }
   }
 
+  async function pair() {
+    if (busy) return;
+    setPairing('');
+    setToken('');
+    let parsed;
+    try {
+      parsed = parsePairingUri(pairing);
+    } catch {
+      setMessage('配对链接无效，请粘贴不含访问口令的完整配对链接');
+      return;
+    }
+    setLive(true);
+    setUrl(parsed.base_url);
+    if (parsed.mode === 'single-owner') {
+      setMessage('单人离线配对，请通过可信渠道获取访问口令并手动输入');
+      return;
+    }
+    setBusy(true);
+    setMessage('正在验证配对码…');
+    try {
+      const result = await exchangePairingCode(parsed.base_url, parsed.code);
+      if (!result.ok) { setMessage(result.reason); return; }
+      const probe = await probeApiHealth(parsed.base_url, result.token);
+      if (!probe.ok) { setMessage(probe.reason); return; }
+      await change(parsed.base_url, result.token);
+      setMessage('配对成功，已连接实时服务');
+    } catch { setMessage('配对失败，请检查本机安全存储'); }
+    finally { setBusy(false); }
+  }
+
   async function connection(action:'test'|'connect'|'disconnect') {
     setBusy(true);
     setMessage('');
@@ -213,6 +245,12 @@ export function SettingsSheet({service, mobile, close, theme, setTheme, texture,
             {import.meta.env.DEV && <button disabled={busy} className={!live?'active':''} onClick={() => base ? void connection('disconnect') : setLive(false)}>演示数据</button>}
             <button disabled={busy} className={live?'active':''} onClick={() => setLive(true)}>实时服务</button>
           </div>
+          <label>配对码快速连接
+            <input className="r42-input" type="password" autoComplete="off" disabled={busy}
+              placeholder="粘贴 quant-pair://v1 配对链接" value={pairing}
+              onChange={e=>{setPairing(e.target.value); setMessage('');}}/>
+          </label>
+          <button className="r42-btn subtle sm" disabled={busy || !pairing.trim()} onClick={pair}>解析并连接</button>
           {live && <>
             <label>服务地址<input className="r42-input" type="url" autoCapitalize="none" disabled={busy} value={url} onChange={e=>{setUrl(e.target.value); setMessage('');}}/></label>
             <label>访问口令（可选，本机可留空）<input className="r42-input" type="password" autoComplete="off" disabled={busy} value={token} onChange={e=>{setToken(e.target.value); setMessage('');}}/></label>

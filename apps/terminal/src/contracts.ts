@@ -58,7 +58,12 @@ export interface PreviewInput {
   fallback_to_taker?: boolean;
 }
 
+export type StrategyMode = 'INACTIVE' | 'SHADOW' | 'ACTIVE' | 'PAUSE_NEW_ENTRIES';
+export type Qualification = 'QUALIFIED' | 'CANDIDATE' | 'HOLD' | 'RETIRED';
+
 export type CommandType =
+  | 'STRATEGY_SET_MODE'
+  | 'STRATEGY_SET_ALLOCATIONS'
   | 'CONFIRM'
   | 'TWEAK'
   | 'CANCEL'
@@ -72,6 +77,8 @@ export interface CommandInput {
   command_version?: 'INFRA20_CMD_V1';
   idempotency_key: string;
   command_type: CommandType;
+  target_mode?: StrategyMode | 'FLATTEN_AND_PAUSE';
+  allocations?: Record<string, string>;
   confirm?: boolean;
   reason?: string;
   intent_id?: string;
@@ -141,6 +148,15 @@ export function sumDecimals(values: unknown[]): string | null {
   const abs = (sum < 0n ? -sum : sum).toString().padStart(scale + 1, '0');
   return (sum < 0n ? '-' : '') + (scale ? abs.slice(0, -scale) + '.' + abs.slice(-scale) : abs);
 }
+
+/** Compare fixed-point weights without converting any submitted value to a float. */
+export function allocationTotal(weights: unknown[]): string | null {
+  if (weights.some(v => typeof v !== 'string' || !/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(v))) return null;
+  return sumDecimals(weights);
+}
+
+export const withinBudget = (total: string | null) =>
+  total !== null && /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(total);
 
 export const freshness = (v: unknown): Freshness =>
   states.includes(v as Freshness) ? (v as Freshness) : 'UNAVAILABLE';
