@@ -25,6 +25,7 @@ import stat
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -620,35 +621,116 @@ def _extract_string_set(node: ast.expr) -> set[str] | None:
     return None
 
 
-def _walk_json_for_active_hold(node: Any, rel: str, path_prefix: str = "$") -> list[str]:
-    """Recursively inspect arbitrary JSON objects/arrays for ACTIVE/exportable HOLD strategy IDs."""
+def _walk_json_for_active_hold(
+    node: Any,
+    rel: str,
+    path_prefix: str = "$",
+    *,
+    in_registry_entry: bool = False,
+    tag: str = "EXPORTABLE_HOLD_MANIFEST",
+) -> list[str]:
+    """Recursively inspect decoded JSON/TOML structures for active/exportable HOLD strategy IDs."""
     hits: list[str] = []
     if isinstance(node, dict):
         active_sid = node.get("active_strategy_id")
         if isinstance(active_sid, str) and active_sid in REQUIRED_HOLD_STRATEGY_IDS:
-            hits.append(
-                f"EXPORTABLE_HOLD_MANIFEST: {rel}@{path_prefix} active_strategy_id={active_sid}"
-            )
-        for map_field in ("manifests", "strategies", "shadow_manifests"):
-            raw_map = node.get(map_field)
-            if isinstance(raw_map, dict):
-                for map_key in raw_map:
-                    if isinstance(map_key, str) and map_key in REQUIRED_HOLD_STRATEGY_IDS:
-                        hits.append(
-                            f"EXPORTABLE_HOLD_MANIFEST: {rel}@{path_prefix}.{map_field} "
-                            f"key={map_key}"
-                        )
-        sid = node.get("strategy_id") or node.get("portfolio_id")
-        if isinstance(sid, str) and sid in REQUIRED_HOLD_STRATEGY_IDS:
-            status = str(node.get("status", "")).upper()
-            exportable = bool(node.get("exportable", False))
-            if exportable or status in {"ACTIVE", "EXPORTED", "LIVE", "PAPER"}:
-                hits.append(f"EXPORTABLE_HOLD_MANIFEST: {rel}@{path_prefix} strategy_id={sid}")
+            hits.append(f"{tag}: {rel}@{path_prefix} active_strategy_id={active_sid}")
+
+        status = str(node.get("status", "")).upper()
+        exportable = bool(node.get("exportable", False))
+        is_candidate_manifest = (
+            node.get("schema_version") == "QUANT_CANDIDATE_MANIFEST_V2"
+            and isinstance(node.get("spec_sha256"), str)
+        )
+        is_active_context = (
+            in_registry_entry
+            or is_candidate_manifest
+            or exportable
+            or status in {"ACTIVE", "EXPORTED", "LIVE", "PAPER"}
+        )
+        for id_field in ("strategy_id", "portfolio_id"):
+            sid = node.get(id_field)
+            if isinstance(sid, str) and sid in REQUIRED_HOLD_STRATEGY_IDS and is_active_context:
+                hits.append(f"{tag}: {rel}@{path_prefix} {id_field}={sid}")
+
         for k, v in node.items():
-            hits.extend(_walk_json_for_active_hold(v, rel, f"{path_prefix}.{k}"))
+            child_path = f"{path_prefix}.{k}"
+            if k in ("manifests", "strategies"):
+                if isinstance(v, dict):
+                    for map_key, map_val in v.items():
+                        if isinstance(map_key, str) and map_key in REQUIRED_HOLD_STRATEGY_IDS:
+                            hits.append(f"{tag}: {rel}@{child_path} key={map_key}")
+                        hits.extend(
+                            _walk_json_for_active_hold(
+                                map_val,
+                                rel,
+                                f"{child_path}.{map_key}",
+                                in_registry_entry=True,
+                                tag=tag,
+                            )
+                        )
+                else:
+                    hits.extend(
+                        _walk_json_for_active_hold(
+                            v, rel, child_path, in_registry_entry=False, tag=tag
+                        )
+                    )
+            elif k == "shadow_manifests":
+                if isinstance(v, dict):
+                    for map_key, map_val in v.items():
+                        if isinstance(map_key, str) and map_key in REQUIRED_HOLD_STRATEGY_IDS:
+                            hits.append(f"{tag}: {rel}@{child_path} key={map_key}")
+                        hits.extend(
+                            _walk_json_for_active_hold(
+                                map_val,
+                                rel,
+                                f"{child_path}.{map_key}",
+                                in_registry_entry=True,
+                                tag=tag,
+                            )
+                        )
+                elif isinstance(v, list):
+                    for idx, item in enumerate(v):
+                        hits.extend(
+                            _walk_json_for_active_hold(
+                                item,
+                                rel,
+                                f"{child_path}[{idx}]",
+                                in_registry_entry=True,
+                                tag=tag,
+                            )
+                        )
+                else:
+                    hits.extend(
+                        _walk_json_for_active_hold(
+                            v, rel, child_path, in_registry_entry=True, tag=tag
+                        )
+                    )
+            elif k == "primary_manifest" or (in_registry_entry and k == "manifest"):
+                hits.extend(
+                    _walk_json_for_active_hold(
+                        v, rel, child_path, in_registry_entry=True, tag=tag
+                    )
+                )
+            else:
+                hits.extend(
+                    _walk_json_for_active_hold(
+                        v, rel, child_path, in_registry_entry=False, tag=tag
+                    )
+                )
     elif isinstance(node, list):
         for idx, item in enumerate(node):
-            hits.extend(_walk_json_for_active_hold(item, rel, f"{path_prefix}[{idx}]"))
+            hits.extend(
+                _walk_json_for_active_hold(
+                    item,
+                    rel,
+                    f"{path_prefix}[{idx}]",
+                    in_registry_entry=in_registry_entry,
+                    tag=tag,
+                )
+            )
+    elif isinstance(node, str) and in_registry_entry and node in REQUIRED_HOLD_STRATEGY_IDS:
+        hits.append(f"{tag}: {rel}@{path_prefix} entry={node}")
     return hits
 
 
@@ -913,8 +995,6 @@ def _check_hold_strategy_ids(repo_root: Path) -> dict[str, Any]:
                     raw = fpath.read_text(encoding="utf-8", errors="ignore")
                 except OSError:
                     continue
-                if not any(hid in raw for hid in REQUIRED_HOLD_STRATEGY_IDS):
-                    continue
                 rel = fpath.relative_to(repo_root).as_posix()
                 if fname.endswith(".json"):
                     try:
@@ -925,8 +1005,18 @@ def _check_hold_strategy_ids(repo_root: Path) -> dict[str, Any]:
                     exportable_hits += len(hits)
                     witnesses.extend(hits)
                 else:
-                    exportable_hits += 1
-                    witnesses.append(f"HOLD_ID_IN_TOML_MANIFEST: {rel}")
+                    try:
+                        parsed_toml = tomllib.loads(raw)
+                    except tomllib.TOMLDecodeError:
+                        if any(hid in raw for hid in REQUIRED_HOLD_STRATEGY_IDS):
+                            exportable_hits += 1
+                            witnesses.append(f"HOLD_ID_IN_TOML_MANIFEST: {rel}")
+                        continue
+                    hits = _walk_json_for_active_hold(
+                        parsed_toml, rel, tag="HOLD_ID_IN_TOML_MANIFEST"
+                    )
+                    exportable_hits += len(hits)
+                    witnesses.extend(hits)
 
     return _result(
         name="hold_strategy_ids",

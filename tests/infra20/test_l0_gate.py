@@ -417,6 +417,94 @@ def test_l0_catches_static_hold_keys_in_json_and_toml_configs(tmp_path: Path) ->
     ), chk["witnesses"]
 
 
+def test_l0_catches_registry_entries_and_unicode_escaped_hold_ids(tmp_path: Path) -> None:
+    """N5 R3 regression: declared primary/shadow-list entries and unicode-escaped JSON/TOML keys fail L0, while historical metadata passes."""
+    root = _build_synthetic_repo(tmp_path)
+    cfg_dir = root / "configs"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    cfg = cfg_dir / "active_manifests.json"
+    schema = "QUANT_ACTIVE_MANIFESTS_V1"
+
+    for hid in ("SP2_ALPHA_SC4", "SP2_ALPHA_SC4_R1B_3M"):
+        entry = {"strategy_id": hid, "manifest_path": "candidate.json"}
+
+        # 1. primary_manifest object (no status/exportable flag)
+        cfg.write_text(
+            json.dumps({"schema_version": schema, "primary_manifest": entry}),
+            encoding="utf-8",
+        )
+        rc, report, _ = _run_l0(root, skip_ruff=True)
+        assert rc != 0, f"L0 missed primary_manifest entry for {hid}"
+        chk = _check_by_name(report, "hold_strategy_ids")
+        assert any(
+            "EXPORTABLE_HOLD_MANIFEST" in w and "$.primary_manifest" in w and hid in w
+            for w in chk["witnesses"]
+        ), chk["witnesses"]
+
+        # 2. shadow_manifests array entry (no status/exportable flag)
+        cfg.write_text(
+            json.dumps({"schema_version": schema, "shadow_manifests": [entry]}),
+            encoding="utf-8",
+        )
+        rc, report, _ = _run_l0(root, skip_ruff=True)
+        assert rc != 0, f"L0 missed shadow_manifests list entry for {hid}"
+        chk = _check_by_name(report, "hold_strategy_ids")
+        assert any(
+            "EXPORTABLE_HOLD_MANIFEST" in w and "$.shadow_manifests[0]" in w and hid in w
+            for w in chk["witnesses"]
+        ), chk["witnesses"]
+
+        # 3. Unicode-escaped keys across all three keyed maps
+        for map_field in ("manifests", "strategies", "shadow_manifests"):
+            raw_json = json.dumps({"schema_version": schema, map_field: {hid: "candidate.json"}})
+            escaped_json = raw_json.replace("SP2_ALPHA", r"\u0053P2_ALPHA")
+            assert hid not in escaped_json
+            cfg.write_text(escaped_json, encoding="utf-8")
+            rc, report, _ = _run_l0(root, skip_ruff=True)
+            assert rc != 0, f"L0 missed unicode-escaped key in {map_field} for {hid}"
+            chk = _check_by_name(report, "hold_strategy_ids")
+            assert any(
+                "EXPORTABLE_HOLD_MANIFEST" in w and f".{map_field} key={hid}" in w
+                for w in chk["witnesses"]
+            ), chk["witnesses"]
+
+    cfg.unlink()
+
+    # 4. Unicode-escaped TOML key and [[shadow_manifests]] array-of-tables
+    toml_cfg = cfg_dir / "active_manifests.toml"
+    toml_cfg.write_text(
+        'schema_version = "QUANT_ACTIVE_MANIFESTS_V1"\n'
+        '[strategies]\n'
+        '"\\u0053P2_ALPHA_SC4" = "candidate.json"\n',
+        encoding="utf-8",
+    )
+    rc, report, _ = _run_l0(root, skip_ruff=True)
+    assert rc != 0, "L0 missed unicode-escaped TOML key"
+    chk = _check_by_name(report, "hold_strategy_ids")
+    assert any(
+        "HOLD_ID_IN_TOML_MANIFEST" in w and "$.strategies key=SP2_ALPHA_SC4" in w
+        for w in chk["witnesses"]
+    ), chk["witnesses"]
+    toml_cfg.unlink()
+
+    # 5. Unrelated historical metadata (status=HOLD, outside active registry fields) must still pass
+    hist = cfg_dir / "historical_archive_summary.json"
+    hist.write_text(
+        json.dumps(
+            {
+                "schema_version": "HISTORICAL_SUMMARY_V1",
+                "archived_candidates": [
+                    {"strategy_id": "SP2_ALPHA_SC4", "status": "HOLD"},
+                    {"strategy_id": "SP2_ALPHA_SC4_R1B_3M", "status": "HOLD"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    rc, report, _ = _run_l0(root, skip_ruff=True)
+    assert rc == 0, f"Historical HOLD metadata caused false positive: {json.dumps(report, indent=2)}"
+
+
 def test_measure_r5_mem_missing_oom_and_vmrss_fallback_reported_explicitly(
     monkeypatch: Any,
 ) -> None:
