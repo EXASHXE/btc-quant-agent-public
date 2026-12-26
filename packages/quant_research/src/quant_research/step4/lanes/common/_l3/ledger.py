@@ -57,6 +57,9 @@ def _parse_strict_bool(val: Any) -> tuple[bool, bool]:
     return False, False
 
 
+_DYNAMIC_CUTOFF = object()
+
+
 def _settlement_key(sym: str, spec: VenueSettlementSpec) -> tuple[str, str, int, str]:
     return (sym, spec.instrument_id, int(spec.settlement_ms), spec.provenance_id)
 
@@ -65,6 +68,14 @@ class _V2ReplayContext:
     """Chronological state container and accounting/settlement ledger for one V2 replay."""
 
     __slots__ = (
+        "_ceilings",
+        "_default_inst_ids",
+        "_f_missing_by_sym",
+        "_f_ready_by_sym",
+        "_has_venue_settlements",
+        "_is_simple_active_venue",
+        "_simple_pit",
+        "_static_funding_cutoff",
         "attempt_rows",
         "auth_start",
         "cash_usdt",
@@ -433,6 +444,41 @@ class _V2ReplayContext:
             for sym, led in self.valid_funding_by_sym.items()
         }
 
+        # Precompute immutable per-replay venue / ceiling / PIT fast-path flags.
+        is_std_vreg = type(self.v_reg) is VenueStatusRegistry
+        self._has_venue_settlements = not (is_std_vreg and not self.v_reg._settlements_by_symbol)
+        self._is_simple_active_venue = (
+            is_std_vreg
+            and not self.v_reg._events_by_symbol
+            and not self.v_reg._settlements_by_symbol
+            and self.v_reg._default_status == "ACTIVE"
+        )
+        self._ceilings: dict[str, int | None] = {
+            sym: hard_ceiling_for_symbol(sym) for sym in self.symbols
+        }
+        self._default_inst_ids: dict[str, str] = {
+            sym: default_instrument_id(sym) for sym in self.symbols
+        }
+        self._static_funding_cutoff: dict[str, Any] = {}
+        for sym in self.symbols:
+            if (
+                is_std_vreg
+                and not self.v_reg._settlements_by_symbol.get(sym)
+                and not self.v_reg._events_by_symbol.get(sym)
+            ):
+                ceil = self._ceilings[sym]
+                self._static_funding_cutoff[sym] = int(ceil) if ceil is not None else None
+            else:
+                self._static_funding_cutoff[sym] = _DYNAMIC_CUTOFF
+        self._simple_pit = self.pit_status_by_symbol is None
+        self._f_ready_by_sym: dict[str, bool] = {}
+        self._f_missing_by_sym: dict[str, tuple[str, ...]] = {}
+        for sym in self.symbols:
+            f_led = self.valid_funding_by_sym.get(sym)
+            f_ready = bool(f_led is not None and f_led.audit.feature_release_verified)
+            self._f_ready_by_sym[sym] = f_ready
+            self._f_missing_by_sym[sym] = () if f_ready else ("funding_signal_unverified",)
+
         # Opt-in retries belong to this live account, never the shared policy or
         # frozen attribution tape. Legal lot/minimum skips are not rejections.
         self.retry_clock = getattr(decide, "retry_clock_ms", 0) if tape_replay_actions is None else 0
@@ -738,30 +784,58 @@ class _V2ReplayContext:
         total_mm = 0.0
         total_res = 0.0
 
+        simple_venue_pit = self._is_simple_active_venue and self._simple_pit
+        res_rate = self.close_reserve_bp / 10_000.0
+
         for sym in self.symbols:
             rp = self.latest_known_close(sym, decision_ms)
             if rp is not None:
                 ref_prices[sym] = rp
-            # Combine published venue registry status and PIT venue status at decision_ms (no ceiling signal!).
-            reg_snap = self.v_reg.status_at(sym, decision_ms, asof_ms=decision_ms, check_ceiling=False)
-            pit_dec_ok, pit_dec_reason, f_snap = self.pit_status_at(sym, decision_ms)
-            if not pit_dec_ok and reg_snap.venue_tradable:
+            if simple_venue_pit:
                 venue_snaps[sym] = VenueStatusSnapshot(
-                    symbol=reg_snap.symbol,
-                    instrument_id=reg_snap.instrument_id,
-                    query_ms=reg_snap.query_ms,
-                    asof_ms=reg_snap.asof_ms,
-                    status=reg_snap.status,
-                    venue_tradable=False,
-                    notice_active=reg_snap.notice_active,
-                    unwind_deadline_ms=reg_snap.unwind_deadline_ms,
-                    hard_ceiling_vetoed=reg_snap.hard_ceiling_vetoed,
-                    reason=f"pit:{pit_dec_reason}",
-                    published_ms=reg_snap.published_ms,
+                    symbol=sym,
+                    instrument_id=self._default_inst_ids[sym],
+                    query_ms=decision_ms,
+                    asof_ms=decision_ms,
+                    status="ACTIVE",
+                    venue_tradable=True,
+                    notice_active=False,
+                    unwind_deadline_ms=None,
+                    hard_ceiling_vetoed=False,
+                    reason="active",
+                    published_ms=None,
+                )
+                feat_snaps[sym] = FeatureReadinessSnapshot(
+                    symbol=sym,
+                    asof_ms=decision_ms,
+                    perp_bar_ready=self.perp_idx_by_sym[sym].ready(decision_ms),
+                    oi_ready=False,
+                    spot_ready=False,
+                    mark_ready=self.mark_idx_by_sym[sym].ready(decision_ms),
+                    funding_signal_ready=self._f_ready_by_sym[sym],
+                    missing_optional_features=self._f_missing_by_sym[sym],
                 )
             else:
-                venue_snaps[sym] = reg_snap
-            feat_snaps[sym] = f_snap
+                # Combine published venue registry status and PIT venue status at decision_ms (no ceiling signal!).
+                reg_snap = self.v_reg.status_at(sym, decision_ms, asof_ms=decision_ms, check_ceiling=False)
+                pit_dec_ok, pit_dec_reason, f_snap = self.pit_status_at(sym, decision_ms)
+                if not pit_dec_ok and reg_snap.venue_tradable:
+                    venue_snaps[sym] = VenueStatusSnapshot(
+                        symbol=reg_snap.symbol,
+                        instrument_id=reg_snap.instrument_id,
+                        query_ms=reg_snap.query_ms,
+                        asof_ms=reg_snap.asof_ms,
+                        status=reg_snap.status,
+                        venue_tradable=False,
+                        notice_active=reg_snap.notice_active,
+                        unwind_deadline_ms=reg_snap.unwind_deadline_ms,
+                        hard_ceiling_vetoed=reg_snap.hard_ceiling_vetoed,
+                        reason=f"pit:{pit_dec_reason}",
+                        published_ms=reg_snap.published_ms,
+                    )
+                else:
+                    venue_snaps[sym] = reg_snap
+                feat_snaps[sym] = f_snap
             pos = self.positions[sym]
             if abs(pos.qty) > 1e-12:
                 mk = self.causal_released_mark_for_position(sym, pos, decision_ms)
@@ -769,7 +843,7 @@ class _V2ReplayContext:
                 notional = abs(pos.qty) * pos.multiplier * mk
                 total_unrealized += unr
                 total_gross += notional
-                total_res += notional * (self.close_reserve_bp / 10_000.0)
+                total_res += notional * res_rate
                 ms = self.valid_m_scheds.get(sym)
                 if ms is not None and ms.is_effective_at(decision_ms):
                     im, mm, _ = ms.worst_tier_margin(notional)
@@ -842,6 +916,9 @@ class _V2ReplayContext:
         """Return effective funding accrual cutoff respecting settlement terms or unpriceable quarantine."""
         if pos.quarantined_unpriceable and pos.quarantine_ms is not None:
             return int(pos.quarantine_ms)
+        static = self._static_funding_cutoff.get(sym, _DYNAMIC_CUTOFF)
+        if static is not _DYNAMIC_CUTOFF:
+            return static
         spell_start = int(pos.spell_start_ms or 0)
         spec = self.v_reg.next_settlement_for(sym, spell_start, instrument_id=pos.instrument_id)
         if spec is not None:
@@ -862,7 +939,7 @@ class _V2ReplayContext:
             return cutoff
         # Without documented venue settlement, funding NEVER accrues past hard ceiling or delisting!
         cands: list[int] = []
-        ceil = hard_ceiling_for_symbol(sym)
+        ceil = self._ceilings.get(sym)
         if ceil is not None:
             cands.append(int(ceil))
         term_ms = self.v_reg.terminal_non_tradable_ms(sym, spell_start, instrument_id=pos.instrument_id)
@@ -870,19 +947,12 @@ class _V2ReplayContext:
             cands.append(int(term_ms))
         return min(cands) if cands else None
 
-    def validate_full_funding_spell(self, sym: str, pos: _MutablePosition, horizon_ms: int) -> None:
-        """Validate completeness, cadence, duplicates, and marks across the ENTIRE held exposure spell."""
-        if pos.spell_start_ms is None:
-            return
-        led = self.valid_funding_by_sym.get(sym)
-        if led is None:
-            return
-        cutoff = self.position_funding_cutoff_ms(sym, pos)
-        eff_end = min(int(horizon_ms), cutoff) if cutoff is not None else int(horizon_ms)
-        if eff_end <= int(pos.spell_start_ms):
+    def _validate_spell_at(self, sym: str, pos: _MutablePosition, eff_end: int) -> None:
+        spell_start = pos.spell_start_ms
+        if spell_start is None or eff_end <= spell_start:
             return
         ok_cov, cov_reasons = self.funding_checks[sym].validate_exposure_interval(
-            int(pos.spell_start_ms), eff_end
+            int(spell_start), eff_end
         )
         if not ok_cov:
             for r in cov_reasons:
@@ -890,35 +960,40 @@ class _V2ReplayContext:
                     pos.funding_spell_violations.add(r)
                     self.record_violation(eff_end, sym, "FUNDING_INTEGRITY_ERROR", r)
 
-    def settle_funding_window(self, sym: str, win_start_ms: int, win_end_ms: int) -> tuple[float, float]:
-        """Settle raw funding events in (win_start_ms, eff_end]. Returns (total_cf, debits_only)."""
-        pos = self.positions[sym]
-        if abs(pos.qty) <= 1e-12 or win_end_ms <= win_start_ms:
-            return 0.0, 0.0
-        led = self.valid_funding_by_sym.get(sym)
-        if led is None:
-            if sym not in self.funding_by_symbol:
-                self.record_violation(
-                    win_end_ms, sym, "MISSING_FUNDING_LEDGER", "Held exposure without FundingLedgerV2"
-                )
-            return 0.0, 0.0
-
+    def validate_full_funding_spell(self, sym: str, pos: _MutablePosition, horizon_ms: int) -> None:
+        """Validate completeness, cadence, duplicates, and marks across the ENTIRE held exposure spell."""
+        if pos.spell_start_ms is None:
+            return
+        if sym not in self.valid_funding_by_sym:
+            return
         cutoff = self.position_funding_cutoff_ms(sym, pos)
-        eff_end = min(int(win_end_ms), cutoff) if cutoff is not None else int(win_end_ms)
-        self.validate_full_funding_spell(sym, pos, eff_end)
-        if eff_end <= win_start_ms:
-            return 0.0, 0.0
+        eff_end = min(int(horizon_ms), cutoff) if cutoff is not None else int(horizon_ms)
+        self._validate_spell_at(sym, pos, eff_end)
 
-        if type(led) is FundingLedgerV2 and not self.funding_checks[sym].has_settlement(win_start_ms, eff_end):
-            return 0.0, 0.0
+    def _settle_events_in_window(
+        self, sym: str, pos: _MutablePosition, led: FundingLedgerV2, win_start_ms: int, eff_end: int
+    ) -> tuple[float, float]:
+        if type(led) is FundingLedgerV2:
+            lo, hi = self.funding_checks[sym].settlement_indices(win_start_ms, eff_end)
+            if lo >= hi:
+                return 0.0, 0.0
+            return self._settle_funding_slice(sym, pos, led, lo, hi)
+
+        settled_ids = self.settled_funding_ids[sym]
         events = led.settlements_in(
             win_start_ms,
             eff_end,
             boundary_shift_ms=self.config.funding_boundary_shift_ms,
-            exclude_event_ids=self.settled_funding_ids[sym],
+            exclude_event_ids=settled_ids,
         )
+        if not events:
+            return 0.0, 0.0
         tot_cf = 0.0
         debits_only = 0.0
+        adv_mult = self.config.adverse_funding_mult
+        feat_verified = led.audit.feature_release_verified
+        run_id = self.config.run_id
+        account_id = self.config.account_id
         for ev in events:
             ev_id = str(ev["event_id"])
             if not bool(ev["mark_valid"]):
@@ -928,15 +1003,15 @@ class _V2ReplayContext:
                     "INVALID_FUNDING_MARK",
                     f"Stale or missing mark for event {ev_id} (age_ms={ev.get('mark_age_ms')})",
                 )
-                self.settled_funding_ids[sym].add(ev_id)
+                settled_ids.add(ev_id)
                 continue
             cf = led.cashflow_for_event(
                 ev,
                 signed_pre_fill_units=pos.qty,
                 multiplier=pos.multiplier,
-                adverse_funding_mult=self.config.adverse_funding_mult,
+                adverse_funding_mult=adv_mult,
             )
-            self.settled_funding_ids[sym].add(ev_id)
+            settled_ids.add(ev_id)
             self.cash_usdt += cf
             self.cum_funding += cf
             pos.ep_funding += cf
@@ -944,16 +1019,17 @@ class _V2ReplayContext:
             tot_cf += cf
             if cf < 0.0:
                 debits_only += cf
+            feat_rel_raw = ev.get("feature_release_ms")
             pol_rel_ms = (
-                int(ev["feature_release_ms"])
-                if (led.audit.feature_release_verified and pd.notna(ev.get("feature_release_ms")))
+                int(feat_rel_raw)
+                if (feat_verified and feat_rel_raw is not None and not math.isnan(feat_rel_raw))
                 else None
             )
             self.funding_cash_journal.append((pol_rel_ms, float(cf)))
             self.funding_rows.append(
                 {
-                    "run_id": self.config.run_id,
-                    "account_id": self.config.account_id,
+                    "run_id": run_id,
+                    "account_id": account_id,
                     "event_id": self.next_event_id("fund"),
                     "funding_event_id": ev_id,
                     "symbol": sym,
@@ -972,6 +1048,169 @@ class _V2ReplayContext:
                 }
             )
         return float(tot_cf), float(debits_only)
+
+    def settle_funding_step(
+        self, sym: str, pos: _MutablePosition, win_start_ms: int, win_end_ms: int
+    ) -> float:
+        """Combined single-cutoff funding settlement + last_funding_ms update for replay Phases 1 & 5."""
+        if pos.quarantined_unpriceable and pos.quarantine_ms is not None:
+            cutoff: int | None = int(pos.quarantine_ms)
+        else:
+            static = self._static_funding_cutoff.get(sym, _DYNAMIC_CUTOFF)
+            cutoff = (
+                static
+                if static is not _DYNAMIC_CUTOFF
+                else self.position_funding_cutoff_ms(sym, pos)
+            )
+        eff_end = min(win_end_ms, cutoff) if cutoff is not None else win_end_ms
+        if win_end_ms <= win_start_ms:
+            pos.last_funding_ms = eff_end
+            return 0.0
+        led = self.valid_funding_by_sym.get(sym)
+        if led is None:
+            if sym not in self.funding_by_symbol:
+                self.record_violation(
+                    win_end_ms, sym, "MISSING_FUNDING_LEDGER", "Held exposure without FundingLedgerV2"
+                )
+            pos.last_funding_ms = eff_end
+            return 0.0
+        spell_start = pos.spell_start_ms
+        if spell_start is not None and eff_end > spell_start:
+            f_idx = self.funding_checks[sym]
+            if not (
+                type(led) is FundingLedgerV2
+                and f_idx._all_valid
+                and led.coverage_spec is f_idx._cov_ref
+                and f_idx._cov_start <= spell_start
+                and eff_end <= f_idx._cov_end
+                and spell_start < DEV_CUTOFF_MS
+                and eff_end < DEV_CUTOFF_MS
+            ):
+                self._validate_spell_at(sym, pos, eff_end)
+        if eff_end <= win_start_ms:
+            pos.last_funding_ms = eff_end
+            return 0.0
+        if type(led) is FundingLedgerV2:
+            f_idx = self.funding_checks[sym]
+            lo, hi = f_idx.settlement_indices(win_start_ms, eff_end)
+            if lo >= hi:
+                pos.last_funding_ms = eff_end
+                return 0.0
+            # Rewind cursor? No, pass lo/hi directly via helper!
+            _, debits_only = self._settle_funding_slice(sym, pos, led, lo, hi)
+            pos.last_funding_ms = eff_end
+            return debits_only
+        _, debits_only = self._settle_events_in_window(sym, pos, led, win_start_ms, eff_end)
+        pos.last_funding_ms = eff_end
+        return debits_only
+
+    def _settle_funding_slice(
+        self, sym: str, pos: _MutablePosition, led: FundingLedgerV2, lo: int, hi: int
+    ) -> tuple[float, float]:
+        settled_ids = self.settled_funding_ids[sym]
+        event_ids = led.event_ids
+        mark_valid_mv = led._mark_valid_mv
+        marks_mv = led._marks_mv
+        rates_mv = led._rates_mv
+        times_list = led._times_list
+        mark_end_mv = led._mark_end_mv
+        mark_avail_mv = led._mark_avail_mv
+        mark_age_mv = led._mark_age_mv
+        feat_rel_mv = led._feat_rel_mv
+        mark_src_col = led._mark_source_col
+        mark_st_col = led._mark_status_col
+        tot_cf = 0.0
+        debits_only = 0.0
+        adv_mult = self.config.adverse_funding_mult
+        feat_verified = led.audit.feature_release_verified
+        run_id = self.config.run_id
+        account_id = self.config.account_id
+        qty_f = float(pos.qty)
+        mult_f = float(pos.multiplier)
+        neg_qm = -qty_f * mult_f
+        funding_rows = self.funding_rows
+        event_cash_deltas = self.event_cash_deltas
+        funding_journal = self.funding_cash_journal
+        for idx in range(lo, hi):
+            ev_id = event_ids[idx]
+            if ev_id in settled_ids:
+                continue
+            if not mark_valid_mv[idx]:
+                age_v = mark_age_mv[idx]
+                self.record_violation(
+                    times_list[idx],
+                    sym,
+                    "INVALID_FUNDING_MARK",
+                    f"Stale or missing mark for event {ev_id} (age_ms={age_v})",
+                )
+                settled_ids.add(ev_id)
+                continue
+            mark_px = marks_mv[idx]
+            rate = rates_mv[idx]
+            if not (math.isfinite(mark_px) and mark_px > 0.0 and math.isfinite(rate)):
+                raise ValueError(
+                    f"Non-finite mark ({mark_px}) or rate ({rate}) in funding event"
+                )
+            cf = neg_qm * mark_px * rate
+            if adv_mult != 1.0 and cf < 0.0:
+                cf *= float(adv_mult)
+            settled_ids.add(ev_id)
+            self.cash_usdt += cf
+            self.cum_funding += cf
+            pos.ep_funding += cf
+            event_cash_deltas.append(cf)
+            tot_cf += cf
+            if cf < 0.0:
+                debits_only += cf
+            if feat_verified:
+                fr_v = feat_rel_mv[idx]
+                pol_rel_ms = int(fr_v) if not math.isnan(fr_v) else None
+            else:
+                pol_rel_ms = None
+            funding_journal.append((pol_rel_ms, cf))
+            self.event_seq += 1
+            funding_rows.append(
+                {
+                    "run_id": run_id,
+                    "account_id": account_id,
+                    "event_id": f"{run_id}:{account_id}:fund:{self.event_seq}",
+                    "funding_event_id": ev_id,
+                    "symbol": sym,
+                    "funding_time_ms": times_list[idx],
+                    "pre_fill_units": qty_f,
+                    "multiplier": mult_f,
+                    "mark_price": mark_px,
+                    "mark_end_ms": int(mark_end_mv[idx]),
+                    "mark_available_ms": int(mark_avail_mv[idx]),
+                    "mark_age_ms": int(mark_age_mv[idx]),
+                    "mark_source": mark_src_col[idx],
+                    "mark_status": mark_st_col[idx],
+                    "funding_rate": rate,
+                    "cashflow_usdt": cf,
+                    "cash_after_usdt": float(self.cash_usdt),
+                }
+            )
+        return float(tot_cf), float(debits_only)
+
+    def settle_funding_window(self, sym: str, win_start_ms: int, win_end_ms: int) -> tuple[float, float]:
+        """Settle raw funding events in (win_start_ms, eff_end]. Returns (total_cf, debits_only)."""
+        pos = self.positions[sym]
+        if abs(pos.qty) <= 1e-12 or win_end_ms <= win_start_ms:
+            return 0.0, 0.0
+        led = self.valid_funding_by_sym.get(sym)
+        if led is None:
+            if sym not in self.funding_by_symbol:
+                self.record_violation(
+                    win_end_ms, sym, "MISSING_FUNDING_LEDGER", "Held exposure without FundingLedgerV2"
+                )
+            return 0.0, 0.0
+
+        cutoff = self.position_funding_cutoff_ms(sym, pos)
+        eff_end = min(int(win_end_ms), cutoff) if cutoff is not None else int(win_end_ms)
+        self._validate_spell_at(sym, pos, eff_end)
+        if eff_end <= win_start_ms:
+            return 0.0, 0.0
+        return self._settle_events_in_window(sym, pos, led, win_start_ms, eff_end)
 
     def apply_venue_settlement(
         self, sym: str, pos: _MutablePosition, spec: VenueSettlementSpec

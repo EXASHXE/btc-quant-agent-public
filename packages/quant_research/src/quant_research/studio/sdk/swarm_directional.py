@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import threading
+from collections import OrderedDict
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -14,12 +18,15 @@ from .primitives import rolling_sum
 from .swarm_common import (
     SwarmCausalPanel,
     _a1r_triggers,
+    _build_swarm_causal_panel_cached,
+    _compute_abc_features_cached,
+    _copy_causal_panel,
     _finite_number,
     _make_n3_01_scale,
     _sys_a1_triggers,
     _validate_param_keys,
-    build_swarm_causal_panel,
     compute_n1_05_prem_pass,
+    exogenous_input_fingerprint,
     resolve_n1_05_params,
 )
 
@@ -63,34 +70,56 @@ def simulate_directional_with_hooks(
     tr_long = atr_trail_mult
     tr_short = short_trail_mult if short_trail_mult is not None else atr_trail_mult
 
+    has_scale = long_entry_scale is not None
+    scale_2d = bool(has_scale and long_entry_scale.ndim == 2)
+    scale_1d_mv = (
+        memoryview(np.ascontiguousarray(long_entry_scale, dtype=np.float64))
+        if (has_scale and not scale_2d)
+        else None
+    )
+
     for s in sym_idxs:
+        trad_mv = memoryview(np.ascontiguousarray(c.tradable[:, s], dtype=np.bool_).view(np.uint8))
+        close_mv = memoryview(np.ascontiguousarray(close[:, s], dtype=np.float64))
+        vol_mv = memoryview(np.ascontiguousarray(vol_7d[:, s], dtype=np.float64))
+        lt_mv = memoryview(np.ascontiguousarray(long_trig[:, s], dtype=np.bool_).view(np.uint8))
+        st_mv = memoryview(np.ascontiguousarray(short_trig[:, s], dtype=np.bool_).view(np.uint8))
+        sc_mv = (
+            memoryview(np.ascontiguousarray(long_entry_scale[:, s], dtype=np.float64))
+            if scale_2d
+            else scale_1d_mv
+        )
+        w_col = np.zeros(t_len, dtype=np.float64)
+        w_mv = memoryview(w_col)
+
         pos_dir = 0
         pos_w = 0.0
         rem = 0
         best_px = 0.0
 
         for t in range(start_idx, t_len):
-            if not c.tradable[t, s]:
-                weights[t, s] = pos_w
+            if not trad_mv[t]:
+                w_mv[t] = pos_w
                 if rem > 0:
                     rem -= 1
                 continue
 
-            px = close[t, s]
-            sig = 1 if long_trig[t, s] else (-1 if short_trig[t, s] else 0)
+            px = close_mv[t]
+            sig = 1 if lt_mv[t] else (-1 if st_mv[t] else 0)
             just_flattened_opposite = False
 
             # 1) Exit check first (depends strictly on exit_tradable = c.tradable)
             if pos_dir != 0:
                 rem -= 1
-                d_vol = max(float(vol_7d[t, s]), 0.005)
+                v_t = vol_mv[t]
+                d_vol = max(0.005, v_t)
                 if pos_dir == 1:
                     best_px = max(best_px, px)
-                    dd = (best_px - px) / max(best_px, EPS)
+                    dd = (best_px - px) / (max(EPS, best_px))
                     tr = tr_long
                 else:
                     best_px = min(best_px, px)
-                    dd = (px - best_px) / max(best_px, EPS)
+                    dd = (px - best_px) / (max(EPS, best_px))
                     tr = tr_short
 
                 exit_now = rem <= 0
@@ -107,15 +136,14 @@ def simulate_directional_with_hooks(
 
             # 2) Entry check (respecting flatten_first: never open opposite on same bar)
             if sig != 0 and not just_flattened_opposite and (pos_dir == 0 or pos_dir != sig):
-                base_sz = min(max_leg_lev, per_sym_vol / max(float(vol_7d[t, s]), 0.005))
-                if sig == 1 and long_entry_scale is not None:
-                    sc = (
-                        float(long_entry_scale[t, s])
-                        if long_entry_scale.ndim == 2
-                        else float(long_entry_scale[t])
-                    )
+                v_t = vol_mv[t]
+                d_vol = max(0.005, v_t)
+                raw_sz = per_sym_vol / d_vol
+                base_sz = min(raw_sz, max_leg_lev)
+                if sig == 1 and sc_mv is not None:
+                    sc = float(sc_mv[t])
                     if sc <= 0.0:
-                        weights[t, s] = pos_w
+                        w_mv[t] = pos_w
                         continue
                     base_sz *= sc
                 pos_dir = sig
@@ -123,7 +151,8 @@ def simulate_directional_with_hooks(
                 rem = h_long if sig == 1 else h_short
                 best_px = px
 
-            weights[t, s] = pos_w
+            w_mv[t] = pos_w
+        weights[:, s] = w_col
     return weights
 
 
@@ -416,12 +445,38 @@ def normalize_frozen_b1_host_params(
     return opts
 
 
+_B1_HOST_CACHE_MAXSIZE = 16
+_B1_HOST_CACHE_LOCK = threading.RLock()
+_B1_HOST_WEIGHT_CACHE: OrderedDict[tuple[Any, ...], np.ndarray] = OrderedDict()
+_B1_HOST_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0}
+
+
+def clear_b1_host_weight_cache() -> None:
+    """Clear the bounded frozen B1 host weight cache and reset hit/miss counters."""
+    with _B1_HOST_CACHE_LOCK:
+        _B1_HOST_WEIGHT_CACHE.clear()
+        _B1_HOST_CACHE_STATS["hits"] = 0
+        _B1_HOST_CACHE_STATS["misses"] = 0
+
+
+def b1_host_weight_cache_info() -> dict[str, int]:
+    """Return hit/miss/occupancy counters for the frozen B1 host weight cache."""
+    with _B1_HOST_CACHE_LOCK:
+        return {
+            **_B1_HOST_CACHE_STATS,
+            "currsize": len(_B1_HOST_WEIGHT_CACHE),
+            "maxsize": _B1_HOST_CACHE_MAXSIZE,
+        }
+
+
 def compute_sys_a1_n3_01_weights(
     c: CausalMatrixPanel,
     opts: dict[str, Any],
+    *,
+    abc_features: Mapping[str, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute frozen SWARM_R1_SYS_A1_N3_01 target weights and daily vol from normalized opts."""
-    f = compute_abc_features(c)
+    f = compute_abc_features(c) if abc_features is None else abc_features
     v = f["vol_7d"]
     l_a1, s_a1 = _sys_a1_triggers(c, f)
     l_scale = _make_n3_01_scale(c.decision_ms, opts)
@@ -443,9 +498,11 @@ def compute_sys_a1_n3_01_weights(
 def compute_s25_03_weights(
     c: CausalMatrixPanel,
     opts: dict[str, Any],
+    *,
+    abc_features: Mapping[str, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute frozen S25-03 target weights and daily vol from normalized opts."""
-    f = compute_abc_features(c)
+    f = compute_abc_features(c) if abc_features is None else abc_features
     v = f["vol_7d"]
     l_a1, s_a1 = _a1r_triggers(c, f)
     l_scale = _make_n3_01_scale(c.decision_ms, opts)
@@ -476,21 +533,73 @@ def compute_s25_03_weights(
     return w, v
 
 
+def _compute_frozen_b1_host_weights_cached(
+    strategy_name: str,
+    panel_1h: pd.DataFrame,
+    params: dict[str, Any] | None = None,
+    *,
+    panel_fp: str | None = None,
+    sp: SwarmCausalPanel | None = None,
+    exog_fp: str | None = None,
+    need_vol: bool = True,
+) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray | None]:
+    """Return read-only cached (c, w, v) for frozen B1 hosts keyed by content fingerprints."""
+    opts = normalize_frozen_b1_host_params(strategy_name, params)
+    if sp is None or panel_fp is None:
+        panel_fp, sp = _build_swarm_causal_panel_cached(panel_1h, panel_fp=panel_fp)
+    c = sp.base
+
+    scalar_opts = {
+        k: v for k, v in opts.items() if k not in ("exogenous_root", "exogenous_data")
+    }
+    if opts.get("constant_long_scale") is not None:
+        eff_exog_fp = ""
+    elif exog_fp is not None:
+        eff_exog_fp = exog_fp
+    else:
+        eff_exog_fp = exogenous_input_fingerprint(
+            exogenous_root=opts.get("exogenous_root"),
+            exogenous_data=opts.get("exogenous_data"),
+        )
+    cache_key = (
+        strategy_name,
+        panel_fp,
+        json.dumps(scalar_opts, sort_keys=True, separators=(",", ":")),
+        eff_exog_fp,
+    )
+    with _B1_HOST_CACHE_LOCK:
+        cached_w = _B1_HOST_WEIGHT_CACHE.get(cache_key)
+        if cached_w is not None:
+            _B1_HOST_WEIGHT_CACHE.move_to_end(cache_key)
+            _B1_HOST_CACHE_STATS["hits"] += 1
+            v_hit = _compute_abc_features_cached(panel_fp, c)["vol_7d"] if need_vol else None
+            return c, cached_w, v_hit
+
+    f = _compute_abc_features_cached(panel_fp, c)
+    if strategy_name == "SWARM_R1_SYS_A1_N3_01":
+        w, v = compute_sys_a1_n3_01_weights(c, opts, abc_features=f)
+    else:
+        w, v = compute_s25_03_weights(c, opts, abc_features=f)
+    w = np.nan_to_num(w.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0)
+    w.flags.writeable = False
+    with _B1_HOST_CACHE_LOCK:
+        _B1_HOST_CACHE_STATS["misses"] += 1
+        _B1_HOST_WEIGHT_CACHE[cache_key] = w
+        _B1_HOST_WEIGHT_CACHE.move_to_end(cache_key)
+        while len(_B1_HOST_WEIGHT_CACHE) > _B1_HOST_CACHE_MAXSIZE:
+            _B1_HOST_WEIGHT_CACHE.popitem(last=False)
+    return c, w, (v if need_vol else None)
+
+
 def compute_frozen_b1_host_weights(
     strategy_name: str,
     panel_1h: pd.DataFrame,
     params: dict[str, Any] | None = None,
 ) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]:
     """Compute strictly causal panel, weight matrix, daily vol, and meta for frozen B1 hosts."""
-    opts = normalize_frozen_b1_host_params(strategy_name, params)
-    sp = build_swarm_causal_panel(panel_1h)
-    c = sp.base
-    if strategy_name == "SWARM_R1_SYS_A1_N3_01":
-        w, v = compute_sys_a1_n3_01_weights(c, opts)
-    else:
-        w, v = compute_s25_03_weights(c, opts)
-    w = np.nan_to_num(w.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0)
-    return c, w, v, {"strategy": strategy_name}
+    c, w, v = _compute_frozen_b1_host_weights_cached(strategy_name, panel_1h, params, need_vol=True)
+    assert v is not None
+    return _copy_causal_panel(c), w.copy(), v.copy(), {"strategy": strategy_name}
 
 
 def build_frozen_b1_host_policy(
@@ -508,7 +617,8 @@ def build_frozen_b1_host_policy(
             raise ValueError(
                 f"{strategy_name} declared target(s) outside execution universe: {declared_outside}"
             )
-    c, w, v, _ = compute_frozen_b1_host_weights(strategy_name, panel_1h, params)
+    c, w, v = _compute_frozen_b1_host_weights_cached(strategy_name, panel_1h, params, need_vol=True)
+    assert v is not None
     return AbcWeightPolicy(
         policy_id=strategy_name,
         causal_panel=c,
@@ -522,7 +632,10 @@ def build_frozen_b1_host_policy(
 
 __all__ = [
     "FROZEN_B1_HOST_CATALOG",
+    "_compute_frozen_b1_host_weights_cached",
+    "b1_host_weight_cache_info",
     "build_frozen_b1_host_policy",
+    "clear_b1_host_weight_cache",
     "compute_frozen_b1_host_weights",
     "compute_n2_04_asv_tfe_masks",
     "compute_s25_03_weights",

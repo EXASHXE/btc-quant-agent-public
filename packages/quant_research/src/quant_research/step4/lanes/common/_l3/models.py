@@ -301,28 +301,51 @@ class SymbolMarginSchedule:
         interval_max_notional_usdt: float | None = None,
     ) -> tuple[float, float, int]:
         """Compute conservative (init_margin, maint_margin, tier_idx) across worst applicable tier."""
-        n_eval = max(0.0, float(eval_notional_usdt))
-        if n_eval <= 0.0:
+        n_eval = float(eval_notional_usdt)
+        if not (n_eval > 0.0):
             return 0.0, 0.0, 0
-        n_lo = n_eval if interval_min_notional_usdt is None else max(0.0, float(interval_min_notional_usdt))
-        n_hi = n_eval if interval_max_notional_usdt is None else max(n_eval, float(interval_max_notional_usdt))
+        if interval_min_notional_usdt is None:
+            n_lo = n_eval
+        else:
+            n_lo = float(interval_min_notional_usdt)
+            if not (n_lo > 0.0):
+                n_lo = 0.0
+        if interval_max_notional_usdt is None:
+            n_hi = n_eval
+        else:
+            n_hi = float(interval_max_notional_usdt)
+            if not (n_hi >= n_eval):
+                n_hi = n_eval
 
-        # Find all brackets intersecting [n_lo, n_hi], defaulting to top tier if notional exceeds max.
-        spanned: list[tuple[int, MarginTierSpec]] = []
+        tiers = self.tiers
+        t0 = tiers[0]
+        if n_hi <= t0.max_notional_usdt and n_lo <= t0.max_notional_usdt:
+            im0 = n_hi * t0.init_margin_rate
+            mm0 = n_hi * t0.maint_margin_rate - t0.maint_amount_usdt
+            return im0, (max(0.0, mm0)), 0
+
+        worst_idx = -1
+        worst_im = -1.0
+        worst_mm = 0.0
         prev_cap = 0.0
-        for idx, tier in enumerate(self.tiers):
+        for idx, tier in enumerate(tiers):
             if n_hi > prev_cap and n_lo <= tier.max_notional_usdt:
-                spanned.append((idx, tier))
+                worst_idx = max(worst_idx, idx)
+                im = n_hi * tier.init_margin_rate
+                worst_im = max(worst_im, im)
+                mm = n_hi * tier.maint_margin_rate - tier.maint_amount_usdt
+                worst_mm = max(worst_mm, mm)
             prev_cap = tier.max_notional_usdt
-        if not spanned or n_hi > self.tiers[-1].max_notional_usdt:
-            spanned.append((len(self.tiers) - 1, self.tiers[-1]))
 
-        worst_idx = max(idx for idx, _ in spanned)
-        worst_im = max(n_hi * t.init_margin_rate for _, t in spanned)
-        worst_mm = max(
-            max(0.0, n_hi * t.maint_margin_rate - t.maint_amount_usdt)
-            for _, t in spanned
-        )
+        top_idx = len(tiers) - 1
+        top = tiers[top_idx]
+        if worst_idx < 0 or n_hi > top.max_notional_usdt:
+            worst_idx = max(worst_idx, top_idx)
+            im = n_hi * top.init_margin_rate
+            worst_im = max(worst_im, im)
+            mm = n_hi * top.maint_margin_rate - top.maint_amount_usdt
+            worst_mm = max(worst_mm, mm)
+
         return float(worst_im), float(worst_mm), int(worst_idx)
 
 
@@ -643,8 +666,10 @@ class _MutablePosition:
 
 
 class _LazyCausalFrameMapping(Mapping):
+    __slots__ = ("_read", "_symbols")
+
     def __init__(self, symbols: Sequence[str], read: Callable[[str], Any]) -> None:
-        self._symbols = tuple(symbols)
+        self._symbols = symbols if isinstance(symbols, tuple) else tuple(symbols)
         self._read = read
 
     def __len__(self) -> int:

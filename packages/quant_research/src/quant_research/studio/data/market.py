@@ -2,7 +2,6 @@
 
 import fcntl
 import hashlib
-import io
 import json
 import os
 import tempfile
@@ -268,20 +267,20 @@ def reference_panel_and_breadth(
     if FORBIDDEN_CAUSAL_COLS & set(cols):
         raise ValueError("forbidden execution column requested from reference panel")
     panel_df = pq.read_table(
-        io.BytesIO(panel_bytes),
+        pa.BufferReader(panel_bytes),
         columns=cols,
         filters=[
             ("symbol", "in", list(DEV_24_SYMBOLS if rotation else symbols)),
             ("decision_ms", "<", window[1]),
         ],
         use_threads=False,
-    ).to_pandas(split_blocks=True)
+    ).to_pandas(split_blocks=True, self_destruct=True)
     breadth_df = pq.read_table(
-        io.BytesIO(breadth_bytes),
+        pa.BufferReader(breadth_bytes),
         columns=list(breadth_columns) if breadth_columns is not None else None,
         filters=[("decision_ms", "<", window[1])],
         use_threads=False,
-    ).to_pandas(split_blocks=True)
+    ).to_pandas(split_blocks=True, self_destruct=True)
     seal = {
         "cache_key": panel_key,
         "manifest_sha256": active_manifest,
@@ -319,14 +318,14 @@ def reference_panel(root, symbols, window, rotation=False, *, extended=False, sw
     panel_bytes = read_verified_bytes(root, "shared_panel_1h_*.parquet", panel_name, panel_sha)
     cols = _panel_columns(rotation=rotation, extended=extended, swarm=swarm)
     return pq.read_table(
-        io.BytesIO(panel_bytes),
+        pa.BufferReader(panel_bytes),
         columns=cols,
         filters=[
             ("symbol", "in", list(DEV_24_SYMBOLS if rotation else symbols)),
             ("decision_ms", "<", window[1]),
         ],
         use_threads=False,
-    ).to_pandas(split_blocks=True)
+    ).to_pandas(split_blocks=True, self_destruct=True)
 
 
 @contextmanager

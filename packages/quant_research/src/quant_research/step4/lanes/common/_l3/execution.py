@@ -675,10 +675,23 @@ def execute_slot_intents(ctx: _V2ReplayContext, t_slot: int) -> list[dict[str, A
         raw_bar = ctx.perp_idx_by_sym[sym].get(t_slot)
         if raw_bar is not None and bool(raw_bar.get("_is_duplicate", False)):
             raw_bar = None  # duplicate raw 5m bar invalidates the slot
-        pit_dec_ok, pit_dec_reason, _ = ctx.pit_status_at(sym, eff_dec_ms)
-        pit_rel_ok, pit_rel_reason, _ = ctx.pit_status_at(sym, eff_rel_ms)
-        pit_slot_ok, pit_slot_reason, _ = ctx.pit_status_at(sym, t_slot)
+        if ctx._simple_pit:
+            pit_dec_ok = pit_rel_ok = pit_slot_ok = True
+            pit_dec_reason = pit_rel_reason = pit_slot_reason = "active"
+        else:
+            pit_dec_ok, pit_dec_reason, _ = ctx.pit_status_at(sym, eff_dec_ms)
+            pit_rel_ok, pit_rel_reason, _ = ctx.pit_status_at(sym, eff_rel_ms)
+            pit_slot_ok, pit_slot_reason, _ = ctx.pit_status_at(sym, t_slot)
         req_abs_base = abs(exec_delta) * mult
+        eff_v_reg = (
+            None
+            if (
+                ctx._is_simple_active_venue
+                and ctx._ceilings[sym] is None
+                and pos.instrument_id == ctx._default_inst_ids[sym]
+            )
+            else ctx.v_reg
+        )
 
         # For a flip, evaluate BOTH reverse_close and reverse_open under the same guard;
         # total external base units per slot = |q_pre| + |q_target| = |exec_delta|.
@@ -690,7 +703,7 @@ def execute_slot_intents(ctx: _V2ReplayContext, t_slot: int) -> list[dict[str, A
             slot_open_ms=t_slot,
             raw_5m_bar=raw_bar,
             requested_abs_base_units=req_abs_base,
-            venue_registry=ctx.v_reg,
+            venue_registry=eff_v_reg,
             expected_instrument_id=pos.instrument_id,
             pit_slot_venue_ok=pit_slot_ok,
             pit_slot_reason=pit_slot_reason,
@@ -771,10 +784,15 @@ def execute_slot_intents(ctx: _V2ReplayContext, t_slot: int) -> list[dict[str, A
                 if s == sym:
                     act_px[s] = fill_px
                 else:
-                    mb = ctx.mark_idx_by_sym[s].get(t_slot)
-                    if _mark_bar_valid_extrema(mb):
-                        assert mb is not None
-                        act_px[s] = float(mb["open"])
+                    m_idx = ctx.mark_idx_by_sym[s]
+                    ohlc = m_idx.mark_ohlc_if_valid(t_slot) if hasattr(m_idx, "mark_ohlc_if_valid") else None
+                    if ohlc is None and not hasattr(m_idx, "mark_ohlc_if_valid"):
+                        mb = m_idx.get(t_slot)
+                        if _mark_bar_valid_extrema(mb):
+                            assert mb is not None
+                            ohlc = (float(mb["open"]),)
+                    if ohlc is not None:
+                        act_px[s] = ohlc[0]
                     else:
                         act_px[s] = (
                             ctx.latest_known_mark_close(s, eff_dec_ms)

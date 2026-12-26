@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
@@ -269,20 +270,145 @@ class FundingLedgerV2:
         self.coverage_spec = coverage_spec
         self.audit = audit
         self.df = ledger_df.copy().reset_index(drop=True)
+        self._events_cache: tuple[dict[str, Any], ...] | None = None
         if self.df.empty:
             self.times = np.empty(0, dtype="int64")
             self.rates = np.empty(0, dtype="float64")
             self.marks = np.empty(0, dtype="float64")
             self.mark_valid = np.empty(0, dtype=bool)
             self.event_ids: tuple[str, ...] = ()
-            self._events: tuple[dict[str, Any], ...] = ()
+            self._events_cache = ()
+            self._times_list: list[int] = []
+            self._interval_hours: tuple[int, ...] = ()
+            self._invalid_mark_times: tuple[int, ...] = ()
+            self._times_sorted = True
         else:
             self.times = self.df["funding_time_ms"].to_numpy(dtype="int64")
             self.rates = self.df["funding_rate"].to_numpy(dtype="float64")
             self.marks = self.df["mark_price"].to_numpy(dtype="float64")
             self.mark_valid = self.df["mark_valid"].to_numpy(dtype=bool)
             self.event_ids = tuple(self.df["event_id"].astype(str).tolist())
-            self._events = tuple(self.df.to_dict(orient="records"))
+            self._times_list = self.times.tolist()
+            self._interval_hours = tuple(
+                int(x) for x in self.df["interval_hours"].to_numpy(dtype="int64").tolist()
+            )
+            self._invalid_mark_times = tuple(
+                t for t, ok in zip(self._times_list, self.mark_valid.tolist(), strict=True) if not ok
+            )
+            self._times_sorted = all(
+                self._times_list[k] <= self._times_list[k + 1]
+                for k in range(len(self._times_list) - 1)
+            )
+
+        self._cov_ref = coverage_spec
+        self._gap_pairs: frozenset[tuple[int, int]] = frozenset(
+            (int(g[0]), int(g[1])) for g in self.audit.cadence_gap_intervals
+        )
+        if self.df.empty:
+            self._rates_mv = None
+            self._marks_mv = None
+            self._mark_valid_mv = None
+            self._mark_end_mv = None
+            self._mark_avail_mv = None
+            self._mark_age_mv = None
+            self._feat_rel_mv = None
+            self._mark_source_col: tuple[str, ...] = ()
+            self._mark_status_col: tuple[str, ...] = ()
+        else:
+            self._rates_mv = memoryview(np.ascontiguousarray(self.rates, dtype="float64"))
+            self._marks_mv = memoryview(np.ascontiguousarray(self.marks, dtype="float64"))
+            self._mark_valid_mv = memoryview(np.ascontiguousarray(self.mark_valid, dtype=bool))
+            self._mark_end_mv = memoryview(
+                np.ascontiguousarray(self.df["mark_end_ms"].to_numpy(dtype="float64"))
+            )
+            self._mark_avail_mv = memoryview(
+                np.ascontiguousarray(self.df["mark_available_ms"].to_numpy(dtype="float64"))
+            )
+            self._mark_age_mv = memoryview(
+                np.ascontiguousarray(self.df["mark_age_ms"].to_numpy(dtype="float64"))
+            )
+            self._feat_rel_mv = memoryview(
+                np.ascontiguousarray(self.df["feature_release_ms"].to_numpy(dtype="float64"))
+            )
+            self._mark_source_col = tuple(self.df["mark_source"].astype(str).tolist())
+            self._mark_status_col = tuple(self.df["mark_status"].astype(str).tolist())
+        n_ev = len(self._times_list)
+        allowed_iv = list(self._interval_hours)
+        if (
+            coverage_spec is not None
+            and coverage_spec.coverage_status == "EVIDENCED_COMPLETE"
+            and n_ev > 1
+        ):
+            cov_end = int(coverage_spec.coverage_end_ms)
+            tol = int(coverage_spec.jitter_tolerance_ms)
+            gap_pairs = self._gap_pairs
+            t_list = self._times_list
+            ivs = self._interval_hours
+            for k in range(n_ev - 1):
+                last_t = t_list[k]
+                last_iv_h = ivs[k]
+                next_t = t_list[k + 1]
+                next_iv_h = ivs[k + 1]
+                if (
+                    next_iv_h > last_iv_h
+                    and next_t <= cov_end
+                    and abs((next_t - last_t) - next_iv_h * HOUR_MS) <= tol
+                    and (last_t, next_t) not in gap_pairs
+                ):
+                    allowed_iv[k] = next_iv_h
+        self._allowed_iv_h: tuple[int, ...] = tuple(allowed_iv)
+
+        all_valid = False
+        self._cov_start = 0
+        self._cov_end = 0
+        if (
+            coverage_spec is not None
+            and coverage_spec.coverage_status == "EVIDENCED_COMPLETE"
+            and str(coverage_spec.symbol) == self.symbol
+            and n_ev > 0
+            and self._times_sorted
+            and not self.audit.conflicting_duplicate_times
+            and not self.audit.duplicate_times
+            and not self.audit.cadence_gap_intervals
+        ):
+            cov_start = int(coverage_spec.coverage_start_ms)
+            cov_end = int(coverage_spec.coverage_end_ms)
+            tol = int(coverage_spec.jitter_tolerance_ms)
+            t_list = self._times_list
+            if (t_list[0] - cov_start) <= (self._interval_hours[0] * HOUR_MS + tol):
+                ok_steps = True
+                a_ivs = self._allowed_iv_h
+                for k in range(n_ev - 1):
+                    if (t_list[k + 1] - 1 - t_list[k]) > (a_ivs[k] * HOUR_MS + tol):
+                        ok_steps = False
+                        break
+                if ok_steps and (cov_end - t_list[-1]) <= (a_ivs[-1] * HOUR_MS + tol):
+                    clean_start = (
+                        max(cov_start, self._invalid_mark_times[-1])
+                        if self._invalid_mark_times
+                        else cov_start
+                    )
+                    if clean_start <= cov_end:
+                        all_valid = True
+                        self._cov_start = clean_start
+                        self._cov_end = cov_end
+        self._all_covered_intervals_valid = all_valid
+
+    @property
+    def _events(self) -> tuple[dict[str, Any], ...]:
+        cached = self._events_cache
+        if cached is None:
+            if self.df.empty:
+                cached = ()
+            else:
+                cols = list(self.df.columns)
+                col_lists = [self.df[c].tolist() for c in cols]
+                cached = tuple(
+                    dict(zip(cols, vals, strict=True))
+                    for vals in zip(*col_lists, strict=True)
+                )
+            self._events_cache = cached
+        return cached
 
     @classmethod
     def from_frames(
@@ -336,8 +462,18 @@ class FundingLedgerV2:
         if e_ms <= s_ms:
             return True, ()
 
-        reasons: list[str] = []
         cov = self.coverage_spec
+        if (
+            self._all_covered_intervals_valid
+            and cov is self._cov_ref
+            and self._cov_start <= s_ms
+            and e_ms <= self._cov_end
+        ):
+            return True, ()
+
+        reasons: list[str] = []
+        t_list = self._times_list
+        n_ev = len(t_list)
         if cov is None or cov.coverage_status == "UNKNOWN":
             reasons.append("unknown_funding_coverage")
         else:
@@ -345,63 +481,74 @@ class FundingLedgerV2:
                 reasons.append(f"funding_coverage_symbol_mismatch:{cov.symbol}!={self.symbol}")
             if s_ms < cov.coverage_start_ms or e_ms > cov.coverage_end_ms:
                 reasons.append("exposure_outside_funding_coverage")
-            if cov.coverage_status == "EVIDENCED_COMPLETE" and len(self.times) == 0:
+            if cov.coverage_status == "EVIDENCED_COMPLETE" and n_ev == 0:
                 cadence_ms = int(cov.expected_cadence_hours or 8) * HOUR_MS
                 if (e_ms - s_ms) > cadence_ms + cov.jitter_tolerance_ms:
                     reasons.append("missing_funding_events_in_complete_coverage")
 
-        for dup_t in self.audit.conflicting_duplicate_times:
-            if s_ms < dup_t <= e_ms:
-                reasons.append(f"conflicting_duplicate_funding_event:{dup_t}")
-        for dup_t in self.audit.duplicate_times:
-            if s_ms < dup_t <= e_ms and dup_t not in self.audit.conflicting_duplicate_times:
-                reasons.append(f"duplicate_funding_event:{dup_t}")
+        if self.audit.conflicting_duplicate_times:
+            for dup_t in self.audit.conflicting_duplicate_times:
+                if s_ms < dup_t <= e_ms:
+                    reasons.append(f"conflicting_duplicate_funding_event:{dup_t}")
+        if self.audit.duplicate_times:
+            conflicting = self.audit.conflicting_duplicate_times
+            for dup_t in self.audit.duplicate_times:
+                if s_ms < dup_t <= e_ms and dup_t not in conflicting:
+                    reasons.append(f"duplicate_funding_event:{dup_t}")
 
-        for g_prev, g_next, _exp_ms, _act_ms in self.audit.cadence_gap_intervals:
-            # Missing settlement occurred strictly inside (g_prev, g_next).
-            if g_prev < e_ms and g_next > s_ms:
-                reasons.append(f"missing_funding_cadence_gap:{g_prev}..{g_next}")
+        if self.audit.cadence_gap_intervals:
+            for g_prev, g_next, _exp_ms, _act_ms in self.audit.cadence_gap_intervals:
+                # Missing settlement occurred strictly inside (g_prev, g_next).
+                if g_prev < e_ms and g_next > s_ms:
+                    reasons.append(f"missing_funding_cadence_gap:{g_prev}..{g_next}")
 
-        lo = int(np.searchsorted(self.times, s_ms, side="right"))
-        hi = int(np.searchsorted(self.times, e_ms, side="right"))
-        if cov is not None and cov.coverage_status == "EVIDENCED_COMPLETE" and len(self.times) > 0:
+        lo = bisect_right(t_list, s_ms)
+        hi = bisect_right(t_list, e_ms)
+        if cov is not None and cov.coverage_status == "EVIDENCED_COMPLETE" and n_ev > 0:
+            tol = cov.jitter_tolerance_ms
+            ivs = self._interval_hours
             # Check leading gap before the first event in (s_ms, e_ms] and trailing gap after last.
             if lo < hi and lo == 0:
-                first_t = int(self.times[0])
-                first_iv_h = int(self.df["interval_hours"].iloc[0])
-                if (first_t - s_ms) > (first_iv_h * HOUR_MS + cov.jitter_tolerance_ms):
+                first_t = t_list[0]
+                first_iv_h = ivs[0]
+                if (first_t - s_ms) > (first_iv_h * HOUR_MS + tol):
                     reasons.append(f"missing_funding_before:{first_t}")
             if hi > 0:
-                last_t = int(self.times[hi - 1])
-                last_iv_h = int(self.df["interval_hours"].iloc[hi - 1])
-                allowed_iv_h = last_iv_h
-                if hi < len(self.times):
-                    next_t = int(self.times[hi])
-                    next_iv_h = int(self.df["interval_hours"].iloc[hi])
-                    next_dt = next_t - last_t
-                    # Reconcile trailing check with build_funding_ledger_v2's transition rule:
-                    # on clean cadence increases (e.g., SOL 2h -> 8h) with no gap inside
-                    # coverage, allow up to the incoming cadence; real funding holes still fail.
-                    if (
-                        next_iv_h > last_iv_h
-                        and next_t <= cov.coverage_end_ms
-                        and abs(next_dt - next_iv_h * HOUR_MS) <= cov.jitter_tolerance_ms
-                        and not any(
-                            g_prev == last_t and g_next == next_t
-                            for g_prev, g_next, _exp_ms, _act_ms in self.audit.cadence_gap_intervals
-                        )
-                    ):
-                        allowed_iv_h = next_iv_h
-                if (e_ms - last_t) > (allowed_iv_h * HOUR_MS + cov.jitter_tolerance_ms):
+                last_t = t_list[hi - 1]
+                if cov is self._cov_ref:
+                    allowed_iv_h = self._allowed_iv_h[hi - 1]
+                else:
+                    last_iv_h = ivs[hi - 1]
+                    allowed_iv_h = last_iv_h
+                    if hi < n_ev:
+                        next_t = t_list[hi]
+                        next_iv_h = ivs[hi]
+                        next_dt = next_t - last_t
+                        if (
+                            next_iv_h > last_iv_h
+                            and next_t <= cov.coverage_end_ms
+                            and abs(next_dt - next_iv_h * HOUR_MS) <= tol
+                            and (last_t, next_t) not in self._gap_pairs
+                        ):
+                            allowed_iv_h = next_iv_h
+                if (e_ms - last_t) > (allowed_iv_h * HOUR_MS + tol):
                     reasons.append(f"missing_funding_after:{last_t}")
             else:
-                first_t = int(self.times[0])
-                first_iv_h = int(self.df["interval_hours"].iloc[0])
-                if (e_ms - s_ms) > (first_iv_h * HOUR_MS + cov.jitter_tolerance_ms) and e_ms < first_t:
+                first_t = t_list[0]
+                first_iv_h = ivs[0]
+                if (e_ms - s_ms) > (first_iv_h * HOUR_MS + tol) and e_ms < first_t:
                     reasons.append(f"missing_funding_before:{first_t}")
-        for idx in range(lo, hi):
-            if not bool(self.mark_valid[idx]):
-                reasons.append(f"stale_or_missing_funding_mark:{int(self.times[idx])}")
+
+        if self._invalid_mark_times:
+            if self._times_sorted:
+                inv_lo = bisect_right(self._invalid_mark_times, s_ms)
+                inv_hi = bisect_right(self._invalid_mark_times, e_ms)
+                for inv_t in self._invalid_mark_times[inv_lo:inv_hi]:
+                    reasons.append(f"stale_or_missing_funding_mark:{inv_t}")
+            else:
+                for idx in range(lo, hi):
+                    if not bool(self.mark_valid[idx]):
+                        reasons.append(f"stale_or_missing_funding_mark:{t_list[idx]}")
 
         return len(reasons) == 0, tuple(dict.fromkeys(reasons))
 
@@ -414,18 +561,18 @@ class FundingLedgerV2:
         exclude_event_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Return funding settlement events in (start_ms, end_ms] without double counting."""
-        if len(self.times) == 0 or int(end_ms) <= int(start_ms):
+        t_list = self._times_list
+        if not t_list or int(end_ms) <= int(start_ms):
             return []
-        shifted = self.times + int(boundary_shift_ms)
-        lo = int(np.searchsorted(shifted, int(start_ms), side="right"))
-        hi = int(np.searchsorted(shifted, int(end_ms), side="right"))
-        out: list[dict[str, Any]] = []
-        for idx in range(lo, hi):
-            ev = self._events[idx]
-            if exclude_event_ids is not None and ev["event_id"] in exclude_event_ids:
-                continue
-            out.append(ev)
-        return out
+        shift = int(boundary_shift_ms)
+        lo = bisect_right(t_list, int(start_ms) - shift)
+        hi = bisect_right(t_list, int(end_ms) - shift)
+        if lo >= hi:
+            return []
+        events = self._events
+        if exclude_event_ids is None:
+            return list(events[lo:hi])
+        return [ev for ev in events[lo:hi] if ev["event_id"] not in exclude_event_ids]
 
     @staticmethod
     def cashflow_for_event(
@@ -609,45 +756,67 @@ def build_funding_ledger_v2(
             audit=audit,
         )
 
-    f = funding_df.copy()
-    f["_raw_event_ms"] = pd.to_numeric(f[t_col], errors="raise").astype("int64")
-    f["_rate"] = pd.to_numeric(f[r_col], errors="raise").astype("float64")
-    _assert_strict_lt_wall_array(f["_raw_event_ms"].to_numpy(dtype="int64"), label="funding_time_ms")
-    if not np.all(np.isfinite(f["_rate"].to_numpy(dtype="float64"))):
+    raw_times = pd.to_numeric(funding_df[t_col], errors="raise").to_numpy(dtype="int64")
+    raw_rates = pd.to_numeric(funding_df[r_col], errors="raise").to_numpy(dtype="float64")
+    _assert_strict_lt_wall_array(raw_times, label="funding_time_ms")
+    if not np.all(np.isfinite(raw_rates)):
         raise SchemaBindingError("funding_rate contains non-finite values")
 
-    if pub_col in f.columns:
-        f["_pub_ms"] = pd.to_numeric(f[pub_col], errors="raise").astype("int64")
-        _assert_strict_lt_wall_array(f["_pub_ms"].to_numpy(dtype="int64"), label="funding.available_ms")
+    if pub_col in funding_df.columns:
+        raw_pub = pd.to_numeric(funding_df[pub_col], errors="raise").to_numpy(dtype="int64")
+        _assert_strict_lt_wall_array(raw_pub, label="funding.available_ms")
     else:
-        f["_pub_ms"] = f["_raw_event_ms"]
+        raw_pub = raw_times
 
-    if iv_col in f.columns:
-        f["_iv_h"] = pd.to_numeric(f[iv_col], errors="coerce")
+    if iv_col in funding_df.columns:
+        raw_ivs = pd.to_numeric(funding_df[iv_col], errors="coerce").to_numpy(dtype="float64")
     else:
-        f["_iv_h"] = np.nan
+        raw_ivs = np.full(len(raw_times), np.nan, dtype="float64")
 
-    f = f.sort_values("_raw_event_ms", kind="mergesort").reset_index(drop=True)
+    if len(raw_times) > 1 and not bool(np.all(raw_times[1:] >= raw_times[:-1])):
+        order = np.argsort(raw_times, kind="mergesort")
+        raw_times = raw_times[order]
+        raw_rates = raw_rates[order]
+        raw_pub = raw_pub[order]
+        raw_ivs = raw_ivs[order]
 
     # Detect exact vs conflicting duplicate settlement timestamps (never silently dropped).
     dup_times: list[int] = []
     conflicting_dup_times: list[int] = []
-    for ts_val, grp in f.groupby("_raw_event_ms", sort=True):
-        if len(grp) > 1:
-            t_int = int(ts_val)
+    dup_pos = np.flatnonzero(raw_times[1:] == raw_times[:-1]) if len(raw_times) > 1 else np.empty(0, dtype="intp")
+    if len(dup_pos) > 0:
+        n_raw = len(raw_times)
+        seen_end = -1
+        for pos in dup_pos.tolist():
+            if pos < seen_end:
+                continue
+            t_int = int(raw_times[pos])
+            end = pos + 2
+            while end < n_raw and raw_times[end] == t_int:
+                end += 1
+            seen_end = end
             dup_times.append(t_int)
-            rates_u = grp["_rate"].to_numpy(dtype="float64")
-            ivs_u = grp["_iv_h"].dropna().to_numpy(dtype="float64")
+            rates_u = raw_rates[pos:end]
+            ivs_slice = raw_ivs[pos:end]
+            ivs_u = ivs_slice[~np.isnan(ivs_slice)]
             rate_conflict = float(np.max(rates_u) - np.min(rates_u)) > 1e-15
             iv_conflict = len(ivs_u) > 1 and float(np.max(ivs_u) - np.min(ivs_u)) > 1e-9
             if rate_conflict or iv_conflict:
                 conflicting_dup_times.append(t_int)
+        keep_mask = np.empty(n_raw, dtype=bool)
+        keep_mask[0] = True
+        keep_mask[1:] = raw_times[1:] != raw_times[:-1]
+        times_arr = raw_times[keep_mask]
+        rates_arr = raw_rates[keep_mask]
+        pub_arr = raw_pub[keep_mask]
+        iv_arr = raw_ivs[keep_mask]
+    else:
+        times_arr = raw_times
+        rates_arr = raw_rates
+        pub_arr = raw_pub
+        iv_arr = raw_ivs
 
-    f_dedup = f.drop_duplicates(subset=["_raw_event_ms"], keep="first").reset_index(drop=True)
-
-    # Validate consecutive cadence gaps (interval_hours[i-1] governs dt to event i, per Binance/SOL).
-    times_arr = f_dedup["_raw_event_ms"].to_numpy(dtype="int64")
-    iv_arr = f_dedup["_iv_h"].to_numpy(dtype="float64")
+    n_dedup = len(times_arr)
     eff_tol = (
         int(coverage_spec.jitter_tolerance_ms)
         if coverage_spec is not None
@@ -659,19 +828,19 @@ def build_funding_ledger_v2(
         else 8
     )
 
-    inferred_iv = np.empty(len(times_arr), dtype="int64")
+    inferred_iv = np.empty(n_dedup, dtype="int64")
     cadence_gaps: list[tuple[int, int, int, int]] = []
-    for i in range(len(times_arr)):
+    for i in range(n_dedup):
         if np.isfinite(iv_arr[i]) and iv_arr[i] > 0:
             inferred_iv[i] = round(iv_arr[i])
-        elif i + 1 < len(times_arr):
+        elif i + 1 < n_dedup:
             inferred_iv[i] = max(1, round((times_arr[i + 1] - times_arr[i]) / HOUR_MS))
         elif i > 0:
             inferred_iv[i] = inferred_iv[i - 1]
         else:
             inferred_iv[i] = fallback_cadence
 
-    for i in range(1, len(times_arr)):
+    for i in range(1, n_dedup):
         actual_dt = int(times_arr[i] - times_arr[i - 1])
         exp_prev = int(inferred_iv[i - 1]) * HOUR_MS
         exp_curr = int(inferred_iv[i]) * HOUR_MS
@@ -683,7 +852,7 @@ def build_funding_ledger_v2(
     if (
         coverage_spec is not None
         and coverage_spec.coverage_status == "EVIDENCED_COMPLETE"
-        and len(times_arr) > 0
+        and n_dedup > 0
     ):
         lead_exp = int(inferred_iv[0]) * HOUR_MS
         lead_dt = int(times_arr[0] - coverage_spec.coverage_start_ms)
@@ -700,16 +869,16 @@ def build_funding_ledger_v2(
 
     # Join latest COMPLETED mark bar where mark_end_ms <= e AND mark_available_ms <= e.
     if mark_klines_df.empty:
-        mark_price = np.full(len(f_dedup), np.nan, dtype="float64")
-        mark_open = np.full(len(f_dedup), np.nan, dtype="float64")
-        mark_high = np.full(len(f_dedup), np.nan, dtype="float64")
-        mark_low = np.full(len(f_dedup), np.nan, dtype="float64")
-        mark_end_arr = np.full(len(f_dedup), np.nan, dtype="float64")
-        mark_av_arr = np.full(len(f_dedup), np.nan, dtype="float64")
-        mark_age_arr = np.full(len(f_dedup), np.nan, dtype="float64")
-        mark_ok_arr = np.zeros(len(f_dedup), dtype=bool)
+        mark_price = np.full(n_dedup, np.nan, dtype="float64")
+        mark_open = np.full(n_dedup, np.nan, dtype="float64")
+        mark_high = np.full(n_dedup, np.nan, dtype="float64")
+        mark_low = np.full(n_dedup, np.nan, dtype="float64")
+        mark_end_arr = np.full(n_dedup, np.nan, dtype="float64")
+        mark_av_arr = np.full(n_dedup, np.nan, dtype="float64")
+        mark_age_arr = np.full(n_dedup, np.nan, dtype="float64")
+        mark_ok_arr = np.zeros(n_dedup, dtype=bool)
     else:
-        m = mark_klines_df.copy()
+        m = mark_klines_df
         m_open_ms = pd.to_numeric(m[m_open_col], errors="raise").to_numpy(dtype="int64")
         if m_end_col in m.columns:
             m_end_ms = pd.to_numeric(m[m_end_col], errors="raise").to_numpy(dtype="int64")
@@ -740,44 +909,64 @@ def build_funding_ledger_v2(
             else m_close_v
         )
 
-        m_clean = pd.DataFrame(
-            {
-                "_m_ready_ms": m_ready_ms,
-                "mark_end_ms": m_end_ms,
-                "mark_available_ms": m_avail_ms,
-                "mark_price": m_close_v,
-                "mark_open": m_open_v,
-                "mark_high": m_high_v,
-                "mark_low": m_low_v,
-            }
-        )
         valid_m = (
-            np.isfinite(m_clean["mark_price"])
-            & (m_clean["mark_price"] > 0.0)
+            np.isfinite(m_close_v)
+            & (m_close_v > 0.0)
             & (m_end_ms == m_open_ms + FIVE_MIN_MS)
-            & (m_clean["mark_available_ms"] >= m_clean["mark_end_ms"])
+            & (m_avail_ms >= m_end_ms)
         )
-        m_clean = (
-            m_clean.loc[valid_m]
-            .sort_values(["_m_ready_ms", "mark_end_ms"], kind="mergesort")
-            .drop_duplicates(subset=["_m_ready_ms"], keep="last")
-            .reset_index(drop=True)
-        )
+        if not bool(valid_m.all()):
+            m_ready_ms = m_ready_ms[valid_m]
+            m_end_ms = m_end_ms[valid_m]
+            m_avail_ms = m_avail_ms[valid_m]
+            m_close_v = m_close_v[valid_m]
+            m_open_v = m_open_v[valid_m]
+            m_high_v = m_high_v[valid_m]
+            m_low_v = m_low_v[valid_m]
 
-        left_f = pd.DataFrame({"_raw_event_ms": times_arr})
-        joined = pd.merge_asof(
-            left_f,
-            m_clean,
-            left_on="_raw_event_ms",
-            right_on="_m_ready_ms",
-            direction="backward",
-        )
-        mark_price = joined["mark_price"].to_numpy(dtype="float64")
-        mark_open = joined["mark_open"].to_numpy(dtype="float64")
-        mark_high = joined["mark_high"].to_numpy(dtype="float64")
-        mark_low = joined["mark_low"].to_numpy(dtype="float64")
-        mark_end_arr = joined["mark_end_ms"].to_numpy(dtype="float64")
-        mark_av_arr = joined["mark_available_ms"].to_numpy(dtype="float64")
+        n_m = len(m_ready_ms)
+        if n_m == 0:
+            mark_price = np.full(n_dedup, np.nan, dtype="float64")
+            mark_open = np.full(n_dedup, np.nan, dtype="float64")
+            mark_high = np.full(n_dedup, np.nan, dtype="float64")
+            mark_low = np.full(n_dedup, np.nan, dtype="float64")
+            mark_end_arr = np.full(n_dedup, np.nan, dtype="float64")
+            mark_av_arr = np.full(n_dedup, np.nan, dtype="float64")
+        else:
+            if n_m > 1 and not bool(np.all(m_ready_ms[1:] > m_ready_ms[:-1])):
+                m_clean = (
+                    pd.DataFrame(
+                        {
+                            "_m_ready_ms": m_ready_ms,
+                            "mark_end_ms": m_end_ms,
+                            "mark_available_ms": m_avail_ms,
+                            "mark_price": m_close_v,
+                            "mark_open": m_open_v,
+                            "mark_high": m_high_v,
+                            "mark_low": m_low_v,
+                        }
+                    )
+                    .sort_values(["_m_ready_ms", "mark_end_ms"], kind="mergesort")
+                    .drop_duplicates(subset=["_m_ready_ms"], keep="last")
+                )
+                m_ready_ms = m_clean["_m_ready_ms"].to_numpy(dtype="int64")
+                m_end_ms = m_clean["mark_end_ms"].to_numpy(dtype="int64")
+                m_avail_ms = m_clean["mark_available_ms"].to_numpy(dtype="int64")
+                m_close_v = m_clean["mark_price"].to_numpy(dtype="float64")
+                m_open_v = m_clean["mark_open"].to_numpy(dtype="float64")
+                m_high_v = m_clean["mark_high"].to_numpy(dtype="float64")
+                m_low_v = m_clean["mark_low"].to_numpy(dtype="float64")
+
+            pos = np.searchsorted(m_ready_ms, times_arr, side="right") - 1
+            matched = pos >= 0
+            safe_pos = np.where(matched, pos, 0)
+            mark_price = np.where(matched, m_close_v[safe_pos], np.nan)
+            mark_open = np.where(matched, m_open_v[safe_pos], np.nan)
+            mark_high = np.where(matched, m_high_v[safe_pos], np.nan)
+            mark_low = np.where(matched, m_low_v[safe_pos], np.nan)
+            mark_end_arr = np.where(matched, m_end_ms[safe_pos].astype("float64"), np.nan)
+            mark_av_arr = np.where(matched, m_avail_ms[safe_pos].astype("float64"), np.nan)
+
         mark_age_arr = times_arr.astype("float64") - mark_end_arr
         mark_ok_arr = (
             np.isfinite(mark_price)
@@ -791,22 +980,20 @@ def build_funding_ledger_v2(
         )
 
     feat_rel = (
-        (f_dedup["_pub_ms"].to_numpy(dtype="int64") + int(feature_release_delay_ms)).astype(
-            "float64"
-        )
+        (pub_arr + int(feature_release_delay_ms)).astype("float64")
         if eff_rel_verified
-        else np.full(len(f_dedup), np.nan, dtype="float64")
+        else np.full(n_dedup, np.nan, dtype="float64")
     )
     if eff_rel_verified and len(feat_rel) > 0:
         _assert_strict_lt_wall_array(feat_rel.astype("int64"), label="funding.feature_release_ms")
 
-    event_ids = [f"{symbol}:{int(t)}:{i}" for i, t in enumerate(times_arr)]
+    event_ids = [f"{symbol}:{int(t)}:{i}" for i, t in enumerate(times_arr.tolist())]
     out_df = pd.DataFrame(
         {
             "event_id": event_ids,
-            "symbol": [str(symbol)] * len(f_dedup),
+            "symbol": [str(symbol)] * n_dedup,
             "funding_time_ms": times_arr,
-            "funding_rate": f_dedup["_rate"].to_numpy(dtype="float64"),
+            "funding_rate": rates_arr,
             "interval_hours": inferred_iv,
             "feature_release_ms": feat_rel,
             "mark_price": mark_price,
@@ -816,8 +1003,8 @@ def build_funding_ledger_v2(
             "mark_end_ms": mark_end_arr,
             "mark_available_ms": mark_av_arr,
             "mark_age_ms": mark_age_arr,
-            "mark_source": [str(mark_source)] * len(f_dedup),
-            "mark_status": [ASOF_MARK_PROXY_LABEL] * len(f_dedup),
+            "mark_source": [str(mark_source)] * n_dedup,
+            "mark_status": [ASOF_MARK_PROXY_LABEL] * n_dedup,
             "mark_valid": mark_ok_arr,
         }
     )

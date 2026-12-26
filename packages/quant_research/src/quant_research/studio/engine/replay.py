@@ -128,6 +128,39 @@ class Traces(ExitStack):
                 )
             self.writers[arm].write_table(table)
 
+    def _consume_columns(self, account, data, used):
+        arm = account.rsplit(":", 2)[1]
+        eq = data["close_equity_usdt"][:used]
+        adv_dd = data["adverse_dd_usdt"][:used]
+        s = self.stats.setdefault(
+            arm,
+            {
+                "rows": 0,
+                "peak": float(eq[0]),
+                "max_drawdown": 0.0,
+                "max_peak_dd_pct": 0.0,
+            },
+        )
+        peak = np.maximum.accumulate(np.maximum(s["peak"], eq))
+        s["rows"] += used
+        s["peak"] = float(peak[-1])
+        dd_pct = float((adv_dd / peak).max())
+        s["max_peak_dd_pct"] = max(s["max_peak_dd_pct"], dd_pct)
+        dd_cur = float((peak - eq).max())
+        s["max_drawdown"] = max(s["max_drawdown"], dd_cur)
+        if self.root:
+            table = pa.table(
+                {
+                    k: pa.array(v[:used], type=pa.string() if v.dtype == object else None)
+                    for k, v in data.items()
+                }
+            )
+            if arm not in self.writers:
+                self.writers[arm] = self.enter_context(
+                    pq.ParquetWriter(self.root / f"{arm}_risk_5m.parquet", table.schema)
+                )
+            self.writers[arm].write_table(table)
+
 
 def replay(
     prepared, policy, run_id, capital, *, arms="EX", cost=10.0, funding=1.0, shift=0, output=None

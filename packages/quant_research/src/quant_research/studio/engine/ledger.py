@@ -17,31 +17,107 @@ if TYPE_CHECKING:
 class _FundingIndex:
     """Replay-local successful coverage checks and shifted settlement boundaries."""
 
+    __slots__ = (
+        "_all_valid",
+        "_cov_end",
+        "_cov_ref",
+        "_cov_start",
+        "_cursor",
+        "_cursor_start",
+        "_n",
+        "_shifted_list",
+        "_times_list",
+        "end",
+        "first",
+        "last",
+        "ledger",
+        "shifted",
+        "spell",
+        "times",
+    )
+
     def __init__(self, ledger, end, shift):
         self.ledger = ledger
         self.end = end
         self.times = ledger.times
         self.shifted = self.times + shift if shift else self.times
         self.spell = None
+        self.first = 0
+        self.last = 0
+        t_list = getattr(ledger, "_times_list", None)
+        if t_list is None:
+            t_list = self.times.tolist()
+        self._times_list = t_list
+        self._n = len(t_list)
+        shift_i = int(shift)
+        self._shifted_list = [t + shift_i for t in t_list] if shift_i else t_list
+        self._cursor = 0
+        self._cursor_start = -1
+        self._all_valid = bool(getattr(ledger, "_all_covered_intervals_valid", False))
+        self._cov_ref = getattr(ledger, "_cov_ref", None)
+        self._cov_start = int(getattr(ledger, "_cov_start", 0))
+        self._cov_end = int(getattr(ledger, "_cov_end", 0))
 
     def validate_exposure_interval(self, start, end):
+        if (
+            self._all_valid
+            and self.ledger.coverage_spec is self._cov_ref
+            and self._cov_start <= start
+            and end <= self._cov_end
+            and start < DEV_CUTOFF_MS
+            and end < DEV_CUTOFF_MS
+        ):
+            return True, ()
         if self.spell == start and self.first <= end <= self.last:
             return True, ()
         # With the same start and no intervening event, the event set is
         # identical and coverage, gap and trailing-cadence checks only tighten.
         # Never infer a failure or its timestamp from a longer interval.
-        i = self.times.searchsorted(end, side="right")
+        i = bisect_right(self._times_list, end)
         last = self.end
-        if i < len(self.times):
-            last = min(last, int(self.times[i]) - 1)
+        if i < self._n:
+            t_next = self._times_list[i] - 1
+            last = min(last, t_next)
         if end < last and self.ledger.validate_exposure_interval(start, last)[0]:
             self.spell, self.first, self.last = start, end, last
             return True, ()
         return self.ledger.validate_exposure_interval(start, end)
 
     def has_settlement(self, start, end):
-        i = self.shifted.searchsorted(start, side="right")
-        return i < len(self.shifted) and self.shifted[i] <= end
+        n = self._n
+        if n == 0 or end <= start:
+            return False
+        sl = self._shifted_list
+        idx = self._cursor
+        if start >= self._cursor_start:
+            while idx < n and sl[idx] <= start:
+                idx += 1
+        else:
+            idx = bisect_right(sl, start)
+        self._cursor = idx
+        self._cursor_start = start
+        return idx < n and sl[idx] <= end
+
+    def settlement_indices(self, start, end):
+        """Return (lo, hi) slice of events in (start, end] using monotonic cursor."""
+        n = self._n
+        if n == 0 or end <= start:
+            return 0, 0
+        sl = self._shifted_list
+        idx = self._cursor
+        if start >= self._cursor_start:
+            while idx < n and sl[idx] <= start:
+                idx += 1
+        else:
+            idx = bisect_right(sl, start)
+        self._cursor = idx
+        self._cursor_start = start
+        if idx >= n or sl[idx] > end:
+            return 0, 0
+        hi = idx + 1
+        while hi < n and sl[hi] <= end:
+            hi += 1
+        return idx, hi
 
 
 def _accumulate(total, correction, value):
@@ -148,6 +224,7 @@ def _evaluate_portfolio_risk_state(
     expired_margin_syms: list[str] = []
     mismatched_margin_syms: list[str] = []
 
+    res_rate = close_reserve_bp / 10_000.0
     for sym, q in qtys.items():
         if abs(q) <= 1e-12:
             continue
@@ -155,11 +232,12 @@ def _evaluate_portfolio_risk_state(
         px = eval_prices[sym]
         avg_p = avg_entries[sym]
         unrealized += q * m * (px - avg_p)
-        notional = abs(q) * m * px
-        n_lo = abs(q) * m * interval_lows[sym]
-        n_hi = abs(q) * m * interval_highs[sym]
+        abs_qm = abs(q) * m
+        notional = abs_qm * px
+        n_lo = abs_qm * interval_lows[sym]
+        n_hi = abs_qm * interval_highs[sym]
         gross += notional
-        total_reserve += notional * (close_reserve_bp / 10_000.0)
+        total_reserve += notional * res_rate
         sched = margin_schedules.get(sym)
         if sched is None:
             missing_margin_syms.append(sym)
@@ -175,7 +253,7 @@ def _evaluate_portfolio_risk_state(
             im, mm, t_idx = sched.worst_tier_margin(
                 notional,
                 interval_min_notional_usdt=min(n_lo, n_hi),
-                interval_max_notional_usdt=max(n_lo, n_hi),
+                interval_max_notional_usdt=max(n_hi, n_lo),
             )
             total_im += im
             total_mm += mm
@@ -183,7 +261,7 @@ def _evaluate_portfolio_risk_state(
 
     eq = float(cash_usdt + unrealized)
     headroom = float(eq - (total_mm + total_reserve))
-    lev = float(gross / max(eq, 1e-9)) if gross > 0.0 else 0.0
+    lev = float(gross / (max(1e-09, eq))) if gross > 0.0 else 0.0
     return {
         "state_name": state_name,
         "equity_usdt": eq,
@@ -221,6 +299,235 @@ def scalar_risk(
 ):
     """Exact event-slot bound including intermediate execution and linked hedge failure."""
     safety_unverified = liquidation_or_safety_breached = False
+    t_end_m1 = t_end - 1
+
+    # Fast path when no fills occurred in this slot: pre-fill and post-fill inventory are identical.
+    if not slot_fills_applied:
+        held_syms: list[str] = []
+        if pre_fill_qtys is None:
+            for sym in symbols:
+                if abs(positions[sym].qty) > 1e-12:
+                    held_syms.append(sym)
+        else:
+            for sym in symbols:
+                if abs(pre_fill_qtys[sym]) > 1e-12 or abs(positions[sym].qty) > 1e-12:
+                    held_syms.append(sym)
+
+        if not held_syms:
+            c_f = float(cash_usdt)
+            return (c_f, c_f, c_f, 0.0, 0.0, 0.0, 0.0, "flat", False, False, False)
+
+        # Verify pre-fill == post-fill (when pre_fill_qtys is None or matches current positions).
+        same_inventory = pre_fill_qtys is None or all(
+            pre_fill_qtys[s] == positions[s].qty
+            and pre_fill_avgs[s] == positions[s].avg_entry_price
+            and pre_fill_mults[s] == positions[s].multiplier
+            for s in held_syms
+        )
+        if same_inventory:
+            missing_extrema = False
+            res_rate = close_reserve_bp / 10_000.0
+            unr_open = 0.0
+            gross_open = 0.0
+            res_open = 0.0
+            im_open = 0.0
+            mm_open = 0.0
+            unr_bad = 0.0
+            gross_bad = 0.0
+            res_bad = 0.0
+            im_bad = 0.0
+            mm_bad = 0.0
+            close_terms: list[float] = []
+            missing_m: list[str] = []
+            expired_m: list[str] = []
+            mismatched_m: list[str] = []
+
+            for sym in held_syms:
+                pos = positions[sym]
+                m_idx = mark_idx_by_sym[sym]
+                ohlc = m_idx.mark_ohlc_if_valid(t_slot) if hasattr(m_idx, "mark_ohlc_if_valid") else None
+                if ohlc is None and not hasattr(m_idx, "mark_ohlc_if_valid"):
+                    m_bar = m_idx.get(t_slot)
+                    if _mark_bar_valid_extrema(m_bar):
+                        ohlc = (
+                            float(m_bar["open"]),
+                            float(m_bar["high"]),
+                            float(m_bar["low"]),
+                            float(m_bar["close"]),
+                        )
+                if ohlc is None:
+                    missing_extrema = True
+                    _record_violation(
+                        t_slot,
+                        sym,
+                        "MISSING_HELD_EXTREMA",
+                        f"Missing or invalid 5m mark_klines extrema for held {sym} at {t_slot}",
+                    )
+                    fb = pos.last_accounting_mark or pos.avg_entry_price
+                    op = hi = lo = cl = fb
+                else:
+                    op, hi, lo, cl = ohlc
+                    pos.last_accounting_mark = cl
+
+                q = pos.qty
+                m = pos.multiplier
+                avg_p = pos.avg_entry_price
+                qm = q * m
+                abs_qm = abs(q) * m
+
+                unr_open += qm * (op - avg_p)
+                not_open = abs_qm * op
+                gross_open += not_open
+                res_open += not_open * res_rate
+
+                bad_px = lo if q > 0.0 else hi
+                unr_bad += qm * (bad_px - avg_p)
+                not_bad = abs_qm * bad_px
+                gross_bad += not_bad
+                res_bad += not_bad * res_rate
+
+                close_terms.append(qm * (cl - avg_p))
+
+                sched = valid_m_scheds.get(sym)
+                if sched is None:
+                    missing_m.append(sym)
+                elif sched.symbol != sym:
+                    mismatched_m.append(sym)
+                elif not (
+                    sched.effective_start_ms <= t_slot < sched.effective_end_ms
+                    and sched.effective_start_ms <= t_end_m1 < sched.effective_end_ms
+                ):
+                    expired_m.append(sym)
+                else:
+                    if sched.provenance_status == "UNVERIFIED":
+                        safety_unverified = True
+                    n_lo = abs_qm * lo
+                    n_hi = abs_qm * hi
+                    if n_lo <= not_open <= n_hi and n_lo <= not_bad <= n_hi:
+                        t0 = sched.tiers[0]
+                        if n_hi <= t0.max_notional_usdt:
+                            im_v = n_hi * t0.init_margin_rate
+                            mm_v = n_hi * t0.maint_margin_rate - t0.maint_amount_usdt
+                            mm_v = max(mm_v, 0.0)
+                        else:
+                            im_v, mm_v, _ = sched.worst_tier_margin(
+                                not_open,
+                                interval_min_notional_usdt=n_lo,
+                                interval_max_notional_usdt=n_hi,
+                            )
+                        im_open += im_v
+                        mm_open += mm_v
+                        im_bad += im_v
+                        mm_bad += mm_v
+                    else:
+                        n_min = min(n_lo, n_hi)
+                        n_max = max(n_hi, n_lo)
+                        im_o, mm_o, _ = sched.worst_tier_margin(
+                            not_open,
+                            interval_min_notional_usdt=n_min,
+                            interval_max_notional_usdt=n_max,
+                        )
+                        im_b, mm_b, _ = sched.worst_tier_margin(
+                            not_bad,
+                            interval_min_notional_usdt=n_min,
+                            interval_max_notional_usdt=n_max,
+                        )
+                        im_open += im_o
+                        mm_open += mm_o
+                        im_bad += im_b
+                        mm_bad += mm_b
+
+            eq_open = float(pre_fill_debits_only_cash + unr_open)
+            hr_open = float(eq_open - (mm_open + res_open))
+            lev_open = (
+                float(gross_open / (max(1e-09, eq_open)))
+                if gross_open > 0.0
+                else 0.0
+            )
+            eq_bad = float(post_fill_debits_only_cash + unr_bad)
+            hr_bad = float(eq_bad - (mm_bad + res_bad))
+            lev_bad = (
+                float(gross_bad / (max(1e-09, eq_bad)))
+                if gross_bad > 0.0
+                else 0.0
+            )
+
+            if hr_open <= hr_bad:
+                slot_min_headroom = hr_open
+                slot_worst_mm = float(mm_open)
+                slot_worst_res = float(res_open)
+                worst_state_name = "pre_fill_open_gap"
+            else:
+                slot_min_headroom = hr_bad
+                slot_worst_mm = float(mm_bad)
+                slot_worst_res = float(res_bad)
+                worst_state_name = "post_fill_simultaneous_adverse"
+            slot_min_eq = min(eq_open, eq_bad)
+            slot_max_im = float(max(im_open, im_bad))
+            slot_max_lev = max(lev_open, lev_bad)
+
+            if missing_m or expired_m or mismatched_m:
+                safety_unverified = True
+                # Preserve exact per-candidate-state violation logging (2 states: open & adverse).
+                for _ in range(2):
+                    if missing_m:
+                        _record_violation(
+                            t_slot,
+                            ",".join(missing_m),
+                            "UNRESOLVED_MARGIN_BOUND",
+                            "Missing SymbolMarginSchedule for held position",
+                        )
+                    if expired_m:
+                        _record_violation(
+                            t_slot,
+                            ",".join(expired_m),
+                            "EXPIRED_MARGIN_SCHEDULE",
+                            f"SymbolMarginSchedule not effective across [{t_slot}, {t_end})",
+                        )
+                    if mismatched_m:
+                        _record_violation(
+                            t_slot,
+                            ",".join(mismatched_m),
+                            "MARGIN_SCHEDULE_SYMBOL_MISMATCH",
+                            "SymbolMarginSchedule symbol does not match held symbol",
+                        )
+
+            if slot_min_headroom <= 0.0 or slot_min_eq <= 0.0:
+                liquidation_or_safety_breached = True
+                code = (
+                    "LIQUIDATION_BREACH"
+                    if slot_min_eq <= slot_worst_mm
+                    else "SAFETY_BREACH_MAINT_PLUS_RESERVE"
+                )
+                violations.append(
+                    {
+                        "timestamp_ms": t_slot,
+                        "symbol": ",".join(held_syms),
+                        "code": code,
+                        "detail": (
+                            f"CONSERVATIVE_BOUND_BREACH_SAFETY_UNPROVED state={worst_state_name} "
+                            f"min_eq={slot_min_eq:.6f} mm={slot_worst_mm:.6f} "
+                            f"reserve={slot_worst_res:.6f} headroom={slot_min_headroom:.6f}"
+                        ),
+                    }
+                )
+
+            close_unr = close_terms[0] if len(close_terms) == 1 else sum(close_terms)
+            slot_close_eq = float(cash_usdt + close_unr)
+            return (
+                slot_min_eq,
+                slot_close_eq,
+                slot_min_headroom,
+                slot_max_im,
+                slot_worst_mm,
+                slot_worst_res,
+                slot_max_lev,
+                worst_state_name,
+                missing_extrema,
+                safety_unverified,
+                liquidation_or_safety_breached,
+            )
+
     # ---- Phase 6: 5-minute simultaneous adverse mark extrema & margin bound ----
     post_fill_qtys = {sym: positions[sym].qty for sym in symbols}
     post_fill_avgs = {sym: positions[sym].avg_entry_price for sym in symbols}
@@ -250,8 +557,18 @@ def scalar_risk(
         m_close_map: dict[str, float] = {}
 
         for sym in held_syms:
-            m_bar = mark_idx_by_sym[sym].get(t_slot)
-            if not _mark_bar_valid_extrema(m_bar):
+            m_idx = mark_idx_by_sym[sym]
+            ohlc = m_idx.mark_ohlc_if_valid(t_slot) if hasattr(m_idx, "mark_ohlc_if_valid") else None
+            if ohlc is None and not hasattr(m_idx, "mark_ohlc_if_valid"):
+                m_bar = m_idx.get(t_slot)
+                if _mark_bar_valid_extrema(m_bar):
+                    ohlc = (
+                        float(m_bar["open"]),
+                        float(m_bar["high"]),
+                        float(m_bar["low"]),
+                        float(m_bar["close"]),
+                    )
+            if ohlc is None:
                 missing_extrema = True
                 _record_violation(
                     t_slot,
@@ -265,12 +582,12 @@ def scalar_risk(
                 m_low_map[sym] = fallback
                 m_close_map[sym] = fallback
             else:
-                assert m_bar is not None
-                m_open_map[sym] = float(m_bar["open"])
-                m_high_map[sym] = float(m_bar["high"])
-                m_low_map[sym] = float(m_bar["low"])
-                m_close_map[sym] = float(m_bar["close"])
-                positions[sym].last_accounting_mark = float(m_bar["close"])
+                op, hi, lo, cl = ohlc
+                m_open_map[sym] = op
+                m_high_map[sym] = hi
+                m_low_map[sym] = lo
+                m_close_map[sym] = cl
+                positions[sym].last_accounting_mark = cl
 
         def _adverse_prices(
             q_map: Mapping[str, float],

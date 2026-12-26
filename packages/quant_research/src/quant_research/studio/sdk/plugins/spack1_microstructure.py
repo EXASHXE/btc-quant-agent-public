@@ -14,7 +14,11 @@ modifying legacy ``swarm_r2.py`` baselines:
 
 from __future__ import annotations
 
+import copy
+import json
 import math
+import threading
+from collections import OrderedDict
 from typing import Any
 
 import numpy as np
@@ -22,7 +26,7 @@ import pandas as pd
 
 from ....step4.universe import DEV_24_SYMBOLS
 from .. import exits
-from ..causal_panel import EPS, AbcWeightPolicy, CausalMatrixPanel, compute_abc_features
+from ..causal_panel import EPS, AbcWeightPolicy, CausalMatrixPanel
 from ..primitives import (
     rolling_max,
     rolling_mean,
@@ -32,7 +36,13 @@ from ..primitives import (
     shift,
 )
 from ..registry import StrategyRegistry
-from ..swarm_common import build_swarm_causal_panel, compute_n1_05_prem_pass
+from ..swarm_common import (
+    SwarmCausalPanel,
+    _build_swarm_causal_panel_cached,
+    _compute_abc_features_cached,
+    _copy_causal_panel,
+    compute_n1_05_prem_pass,
+)
 from ._common import (
     finite_float as _finite_float,
 )
@@ -203,98 +213,125 @@ def simulate_plugin_directional(
         untradable_policy=exits.UntradableRowPolicy.COUNT_AND_DEFER,
         block_same_bar_reentry=not allow_same_bar_reentry,
     )
-    overlays: list[exits.ExitRule] = [time_stop]
-    if mfe_arm_vol is not None and lock_trail_vol is not None:
-        overlays.append(
-            exits.MfeRatchetStop(
-                mfe_arm_vol=float(mfe_arm_vol),
-                lock_trail_vol=float(lock_trail_vol),
-                base_trail_vol=float(base_trail_vol) if base_trail_vol is not None else None,
-                block_same_bar_reentry=not allow_same_bar_reentry,
-            )
+    use_mfe = mfe_arm_vol is not None and lock_trail_vol is not None
+    mfe_arm_f = float(mfe_arm_vol) if use_mfe else 0.0
+    lock_tr_f = float(lock_trail_vol) if use_mfe else 0.0
+    base_tr_f = float(base_trail_vol) if base_trail_vol is not None else None
+    if use_mfe:
+        # Construct rule upfront to preserve any validation invariants.
+        exits.MfeRatchetStop(
+            mfe_arm_vol=mfe_arm_f,
+            lock_trail_vol=lock_tr_f,
+            base_trail_vol=base_tr_f,
+            block_same_bar_reentry=not allow_same_bar_reentry,
         )
-    elif base_trail_vol is not None:
-        overlays.append(
+        eff_armed_tr = min(base_tr_f, lock_tr_f) if base_tr_f is not None else lock_tr_f
+    else:
+        if base_tr_f is not None:
             exits.VolTrailStop(
-                trail_vol=float(base_trail_vol),
+                trail_vol=base_tr_f,
                 block_same_bar_reentry=not allow_same_bar_reentry,
             )
-        )
+        eff_armed_tr = None
+
+    if len(c.decision_ms) > 1 and np.any(c.decision_ms[1:] < c.decision_ms[:-1]):
+        raise ValueError("non-monotonic exit clock")
+
+    hold_limit = int(time_stop.max_hold_bars or hold_hours)
+    block_on_overlay_exit = not allow_same_bar_reentry
+    min_extra_bars = int(min_extra_exit_bars)
+    _isfinite = math.isfinite
 
     for s in sym_idxs:
-        sym = c.symbols[s]
+        trad_mv = memoryview(np.ascontiguousarray(c.tradable[:, s], dtype=np.bool_).view(np.uint8))
+        close_mv = memoryview(np.ascontiguousarray(c.close[:, s], dtype=np.float64))
+        vol_mv = memoryview(np.ascontiguousarray(vol_7d[:, s], dtype=np.float64))
+        lt_mv = memoryview(np.ascontiguousarray(long_trig[:, s], dtype=np.bool_).view(np.uint8))
+        st_mv = memoryview(np.ascontiguousarray(short_trig[:, s], dtype=np.bool_).view(np.uint8))
+        lr_mv = memoryview(np.ascontiguousarray(eff_long_rev[:, s], dtype=np.bool_).view(np.uint8))
+        sr_mv = memoryview(np.ascontiguousarray(eff_short_rev[:, s], dtype=np.bool_).view(np.uint8))
+        exl_mv = (
+            memoryview(np.ascontiguousarray(extra_long_exit[:, s], dtype=np.bool_).view(np.uint8))
+            if extra_long_exit is not None
+            else None
+        )
+        exs_mv = (
+            memoryview(np.ascontiguousarray(extra_short_exit[:, s], dtype=np.bool_).view(np.uint8))
+            if extra_short_exit is not None
+            else None
+        )
+        w_col = np.zeros(t_len, dtype=np.float64)
+        w_mv = memoryview(w_col)
+
         pos_dir = 0
         pos_w = 0.0
         entry_px = 0.0
         best_px = 0.0
         mfe_armed = False
-        clock: exits.ExitClockState | None = None
+        bars_held = 0
+        pending_exit = False
 
         for t in range(start_idx, t_len):
-            t_ms = int(c.decision_ms[t])
-            trad = bool(c.tradable[t, s])
+            trad = trad_mv[t]
 
             if pos_dir != 0:
-                assert clock is not None
-                clock = time_stop.advance_clock(clock, t_ms, exit_tradable=trad)
+                bars_held += 1
 
             if not trad:
-                if pos_dir != 0 and clock is not None:
-                    snap = exits.PositionSnapshot(
-                        symbol=sym,
-                        side=pos_dir,
-                        entry_price=entry_px,
-                        current_price=best_px,
-                        best_price=best_px,
-                        bars_held=clock.bars_held,
-                        elapsed_ms=clock.elapsed_ms,
-                        daily_vol=max(float(vol_7d[t, s]), 0.005),
-                        exit_tradable=False,
-                        mfe_armed=mfe_armed,
-                        pending_exit=clock.pending_exit,
-                    )
-                    dec = exits.compose_exit_overlays(overlays, snap)
-                    clock = exits.ExitClockState(
-                        entry_ms=clock.entry_ms,
-                        bars_held=clock.bars_held,
-                        elapsed_ms=clock.elapsed_ms,
-                        pending_exit=dec.pending_exit,
-                    )
-                weights[t, s] = pos_w
+                if pos_dir != 0 and bars_held >= hold_limit:
+                    pending_exit = True
+                w_mv[t] = pos_w
                 continue
 
-            px = float(c.close[t, s])
-            sig = 1 if long_trig[t, s] else (-1 if short_trig[t, s] else 0)
-            rev_sig = 1 if eff_long_rev[t, s] else (-1 if eff_short_rev[t, s] else 0)
+            px = close_mv[t]
+            sig = 1 if lt_mv[t] else (-1 if st_mv[t] else 0)
+            rev_sig = 1 if lr_mv[t] else (-1 if sr_mv[t] else 0)
             block_reentry = False
 
             if pos_dir != 0:
-                assert clock is not None
-                best_px = max(best_px, px) if pos_dir == 1 else min(best_px, px)
-                snap = exits.PositionSnapshot(
-                    symbol=sym,
-                    side=pos_dir,
-                    entry_price=entry_px,
-                    current_price=px,
-                    best_price=best_px,
-                    bars_held=clock.bars_held,
-                    elapsed_ms=clock.elapsed_ms,
-                    daily_vol=max(float(vol_7d[t, s]), 0.005),
-                    exit_tradable=True,
-                    mfe_armed=mfe_armed,
-                    pending_exit=clock.pending_exit,
-                )
-                dec = exits.compose_exit_overlays(overlays, snap)
-                mfe_armed = dec.mfe_armed
-                exit_now = dec.action == exits.ExitAction.EXIT
-                if dec.block_same_bar_reentry:
+                if not (_isfinite(px) and px > 0.0):
+                    raise ValueError(f"current_price must be finite and positive, got {px!r}")
+                if pos_dir == 1:
+                    best_px = max(best_px, px)
+                else:
+                    best_px = min(best_px, px)
+                v_t = vol_mv[t]
+                d_vol = max(0.005, v_t)
+
+                exit_now = pending_exit or (bars_held >= hold_limit)
+                if use_mfe:
+                    if pos_dir == 1:
+                        mfe = (best_px - entry_px) / (max(EPS, entry_px))
+                    else:
+                        mfe = (entry_px - best_px) / (max(EPS, entry_px))
+                    mfe = max(mfe, 0.0)
+                    if not mfe_armed and mfe >= mfe_arm_f * d_vol:
+                        mfe_armed = True
+                    eff_tr = eff_armed_tr if mfe_armed else base_tr_f
+                    if eff_tr is not None:
+                        if pos_dir == 1:
+                            dd = (best_px - px) / (max(EPS, best_px))
+                        else:
+                            dd = (px - best_px) / (max(EPS, best_px))
+                        if dd >= eff_tr * d_vol:
+                            exit_now = True
+                elif base_tr_f is not None:
+                    if pos_dir == 1:
+                        dd = (best_px - px) / (max(EPS, best_px))
+                    else:
+                        dd = (px - best_px) / (max(EPS, best_px))
+                    if dd >= base_tr_f * d_vol:
+                        exit_now = True
+
+                pending_exit = False
+                if exit_now and block_on_overlay_exit:
                     block_reentry = True
 
-                if clock.bars_held >= min_extra_exit_bars:
-                    if pos_dir == 1 and extra_long_exit is not None and bool(extra_long_exit[t, s]):
+                if bars_held >= min_extra_bars:
+                    if pos_dir == 1 and exl_mv is not None and exl_mv[t]:
                         exit_now = True
                         block_reentry = True
-                    if pos_dir == -1 and extra_short_exit is not None and bool(extra_short_exit[t, s]):
+                    if pos_dir == -1 and exs_mv is not None and exs_mv[t]:
                         exit_now = True
                         block_reentry = True
 
@@ -308,21 +345,27 @@ def simulate_plugin_directional(
                     entry_px = 0.0
                     best_px = 0.0
                     mfe_armed = False
-                    clock = None
-                    if not allow_same_bar_reentry:
+                    bars_held = 0
+                    pending_exit = False
+                    if block_on_overlay_exit:
                         block_reentry = True
 
             if sig != 0 and not block_reentry and (pos_dir == 0 or pos_dir != sig):
-                raw_sz = per_sym_vol / max(float(vol_7d[t, s]), 0.005)
-                base_sz = min(max_leg_lev, max(min_leg_lev, raw_sz))
+                v_t = vol_mv[t]
+                d_vol = max(0.005, v_t)
+                raw_sz = per_sym_vol / d_vol
+                base_sz = max(min_leg_lev, raw_sz)
+                base_sz = min(base_sz, max_leg_lev)
                 pos_dir = sig
                 pos_w = sig * base_sz
                 entry_px = px
                 best_px = px
                 mfe_armed = False
-                clock = exits.ExitClockState(entry_ms=t_ms)
+                bars_held = 0
+                pending_exit = False
 
-            weights[t, s] = pos_w
+            w_mv[t] = pos_w
+        weights[:, s] = w_col
     return weights
 
 
@@ -346,19 +389,72 @@ def _causal_liquidity_mask(
     )
 
 
-def compute_spack1_micro_weights(
+_SPACK1_MICRO_CACHE_MAXSIZE = 16
+_SPACK1_MICRO_CACHE_LOCK = threading.RLock()
+_SPACK1_MICRO_CACHE: OrderedDict[
+    tuple[Any, ...], tuple[np.ndarray, dict[str, Any]]
+] = OrderedDict()
+_SPACK1_MICRO_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0}
+
+
+def clear_spack1_micro_weight_cache() -> None:
+    """Clear bounded S-PACK-1 microstructure weight cache and reset counters."""
+    with _SPACK1_MICRO_CACHE_LOCK:
+        _SPACK1_MICRO_CACHE.clear()
+        _SPACK1_MICRO_CACHE_STATS["hits"] = 0
+        _SPACK1_MICRO_CACHE_STATS["misses"] = 0
+
+
+def spack1_micro_weight_cache_info() -> dict[str, int]:
+    """Return hit/miss/occupancy counters for S-PACK-1 microstructure weight cache."""
+    with _SPACK1_MICRO_CACHE_LOCK:
+        return {
+            **_SPACK1_MICRO_CACHE_STATS,
+            "currsize": len(_SPACK1_MICRO_CACHE),
+            "maxsize": _SPACK1_MICRO_CACHE_MAXSIZE,
+        }
+
+
+def _compute_micro_vol_7d(c: CausalMatrixPanel) -> tuple[np.ndarray, np.ndarray]:
+    log_c = np.log(np.where(c.close > 0.0, c.close, np.nan))
+    r1 = np.diff(log_c, axis=0, prepend=np.nan)
+    vol_7d = np.clip(rolling_std(r1, 168, 72) * math.sqrt(24.0), 0.005, None)
+    vol_7d_safe = np.where(np.isfinite(vol_7d), vol_7d, 0.03)
+    return vol_7d, vol_7d_safe
+
+
+def _compute_spack1_micro_weights_cached(
     strategy_name: str,
     panel_1h: pd.DataFrame,
     params: dict[str, Any] | None = None,
-) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]:
-    """Compute strictly causal panel, weight matrix, daily vol, and metadata for Track A plugins."""
+    *,
+    panel_fp: str | None = None,
+    sp: SwarmCausalPanel | None = None,
+    need_vol: bool = True,
+) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray | None, dict[str, Any]]:
+    """Return read-only cached (c, w, vol_7d, opts) keyed by panel content digest and params."""
     opts = normalize_spack1_micro_params(strategy_name, params)
-    sp = build_swarm_causal_panel(panel_1h)
+    if sp is None or panel_fp is None:
+        panel_fp, sp = _build_swarm_causal_panel_cached(panel_1h, panel_fp=panel_fp)
     c = sp.base
     syms = tuple(opts["symbols_subset"])
     missing = [s for s in syms if s not in c.sym_to_idx]
     if missing:
         raise ValueError(f"{strategy_name} requested symbol(s) absent from panel: {missing}")
+
+    cache_key = (
+        strategy_name,
+        panel_fp,
+        json.dumps(opts, sort_keys=True, separators=(",", ":")),
+    )
+    with _SPACK1_MICRO_CACHE_LOCK:
+        cached = _SPACK1_MICRO_CACHE.get(cache_key)
+        if cached is not None:
+            _SPACK1_MICRO_CACHE.move_to_end(cache_key)
+            _SPACK1_MICRO_CACHE_STATS["hits"] += 1
+            w_c, opts_c = cached
+            vol_hit = _compute_micro_vol_7d(c)[1] if need_vol else None
+            return c, w_c, vol_hit, opts_c
 
     log_c = np.log(np.where(c.close > 0.0, c.close, np.nan))
     r1 = np.diff(log_c, axis=0, prepend=np.nan)
@@ -447,7 +543,7 @@ def compute_spack1_micro_weights(
         short_raw = raw_trad & rv_ok & (p_imb <= -p_thr) & (ret_12h < 0.0)
 
         if opts["require_trending_regime"]:
-            f = compute_abc_features(c)
+            f = _compute_abc_features_cached(panel_fp, c)
             long_raw = long_raw & (f["a2_reg"] != 0)
             short_raw = short_raw & (f["a2_reg"] != 0)
 
@@ -489,7 +585,33 @@ def compute_spack1_micro_weights(
         )
 
     w = np.nan_to_num(w.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0)
-    return c, w, vol_7d_safe, {"strategy": strategy_name, "params": opts}
+    w.flags.writeable = False
+    opts_copy = copy.deepcopy(opts)
+    with _SPACK1_MICRO_CACHE_LOCK:
+        _SPACK1_MICRO_CACHE_STATS["misses"] += 1
+        _SPACK1_MICRO_CACHE[cache_key] = (w, opts_copy)
+        _SPACK1_MICRO_CACHE.move_to_end(cache_key)
+        while len(_SPACK1_MICRO_CACHE) > _SPACK1_MICRO_CACHE_MAXSIZE:
+            _SPACK1_MICRO_CACHE.popitem(last=False)
+    return c, w, (vol_7d_safe if need_vol else None), opts_copy
+
+
+def compute_spack1_micro_weights(
+    strategy_name: str,
+    panel_1h: pd.DataFrame,
+    params: dict[str, Any] | None = None,
+) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]:
+    """Compute strictly causal panel, weight matrix, daily vol, and metadata for Track A plugins."""
+    c, w, vol_7d_safe, opts = _compute_spack1_micro_weights_cached(
+        strategy_name, panel_1h, params, need_vol=True
+    )
+    assert vol_7d_safe is not None
+    return (
+        _copy_causal_panel(c),
+        w.copy(),
+        vol_7d_safe.copy(),
+        {"strategy": strategy_name, "params": copy.deepcopy(opts)},
+    )
 
 
 def build_spack1_micro_policy(
@@ -503,7 +625,10 @@ def build_spack1_micro_policy(
     """Build runnable V2 AbcWeightPolicy for any S-PACK-1 Track A microstructure plugin."""
     opts = normalize_spack1_micro_params(strategy_name, params)
     validate_declared_symbols(strategy_name, opts["symbols_subset"], symbols)
-    c, weights, vol_7d, _ = compute_spack1_micro_weights(strategy_name, panel_1h, params)
+    c, weights, vol_7d, _ = _compute_spack1_micro_weights_cached(
+        strategy_name, panel_1h, params, need_vol=True
+    )
+    assert vol_7d is not None
     validate_active_symbols(strategy_name, c, weights, symbols)
     return AbcWeightPolicy(
         policy_id=strategy_name,
@@ -532,9 +657,12 @@ def register(registry: StrategyRegistry) -> None:
 
 __all__ = [
     "SPACK1_MICRO_CATALOG",
+    "_compute_spack1_micro_weights_cached",
     "build_spack1_micro_policy",
+    "clear_spack1_micro_weight_cache",
     "compute_spack1_micro_weights",
     "normalize_spack1_micro_params",
     "register",
     "simulate_plugin_directional",
+    "spack1_micro_weight_cache_info",
 ]
