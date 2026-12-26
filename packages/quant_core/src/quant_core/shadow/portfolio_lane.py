@@ -24,6 +24,7 @@ from ..execution_kernel import (
 )
 from ..manifest_loader import LoadedPortfolioPlugin
 from ..portfolio_v2 import (
+    HOLD_STRATEGY_IDS,
     PORTFOLIO_STATE_SYMBOL,
     CandidateManifestV2,
     PortfolioPluginV2,
@@ -159,6 +160,12 @@ class PortfolioShadowLaneV2:
             require_contract(isinstance(loaded, PortfolioPluginV2), "INVALID_PORTFOLIO_PLUGIN_V2")
             manifest = loaded.manifest_v2
             plugin = loaded
+        require_contract(
+            manifest.strategy_id not in HOLD_STRATEGY_IDS
+            and plugin.manifest_v2.strategy_id not in HOLD_STRATEGY_IDS,
+            "STRATEGY_ON_HOLD",
+            manifest.strategy_id,
+        )
         key = self._plugin_key(manifest)
         require_contract(key not in self._plugins, "DUPLICATE_PORTFOLIO_SHADOW_PLUGIN", key)
         self._plugins[key] = (manifest, plugin)

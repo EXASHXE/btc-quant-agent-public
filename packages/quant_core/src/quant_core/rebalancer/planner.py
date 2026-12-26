@@ -86,8 +86,14 @@ def plan_rebalance_cycle(
     max_gross_cap: Decimal,
     t_ms: int,
     daily: _DailyStats,
+    resolved_filters: Mapping[str, EffectiveFilterSpec | None] | None = None,
 ) -> RebalancePlan:
     """Plan Phase-1 REDUCE_ONLY exits and Phase-2 ENTRY orders with zero cross-bar debt."""
+    filters_lookup: Mapping[str, EffectiveFilterSpec | None] = (
+        resolved_filters
+        if resolved_filters is not None
+        else {sym: rebalancer.filter_resolver(sym, t_ms) for sym in all_symbols}
+    )
     suppressed_events: list[UnfillableSuppressedEvent] = []
     deadband_held: list[str] = []
     faults: list[dict[str, Any]] = []
@@ -105,7 +111,7 @@ def plan_rebalance_cycle(
 
     for sym in all_symbols:
         ref_px = parsed_marks[sym]
-        eff = rebalancer.filter_resolver(sym, t_ms)
+        eff = filters_lookup[sym]
         cur_qty = rebalancer.engine.positions.get(sym, ZERO)
         w = effective_weights.get(sym, ZERO)
 

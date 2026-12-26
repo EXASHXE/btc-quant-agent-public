@@ -28,6 +28,7 @@ from ..manifest_loader import LoadedPortfolioPlugin
 from ..portfolio_v2 import (
     DEFAULT_MAX_GROSS_LEVERAGE,
     DEFAULT_MAX_LEG_LEVERAGE,
+    HOLD_STRATEGY_IDS,
     PORTFOLIO_STATE_SYMBOL,
     CandidateManifestV2,
     ExecutionProfileSpecV2,
@@ -66,6 +67,7 @@ from .models import (
     _DailyStats,
     _estimate_atr_24h_from_frame,
     _extract_marks_from_frame,
+    _parse_symbol_extrema,
     build_portfolio_safety_config,
 )
 from .planner import (
@@ -106,6 +108,13 @@ class PortfolioRebalancer(ProtectiveStopMixin):
             self.plugin = loaded
             self.artifact_path = None
             self.manifest_path = None
+
+        require_contract(
+            self.manifest.strategy_id not in HOLD_STRATEGY_IDS
+            and self.plugin.manifest_v2.strategy_id not in HOLD_STRATEGY_IDS,
+            "STRATEGY_ON_HOLD",
+            self.manifest.strategy_id,
+        )
 
         self._explicit_execution_profile: ExecutionProfileSpecV2 | None = execution_profile
         self.profile: ExecutionProfileSpecV2 = execution_profile or self.manifest.execution_profile
@@ -273,6 +282,13 @@ class PortfolioRebalancer(ProtectiveStopMixin):
             | {s for s, q in self.engine.positions.items() if q != ZERO}
         )
         parsed_marks = parse_cycle_marks(all_symbols, marks)
+        if stop_extrema is not None:
+            _parse_symbol_extrema(stop_extrema)
+        # Resolve ALL planning filter lookups BEFORE mutating marks, funding, rollover, or daily state.
+        resolved_filters: dict[str, EffectiveFilterSpec | None] = {
+            sym: self.filter_resolver(sym, t_ms) for sym in all_symbols
+        }
+
         self.engine.last_marks.update(parsed_marks)
         self.latest_marks.update(parsed_marks)
 
@@ -320,6 +336,7 @@ class PortfolioRebalancer(ProtectiveStopMixin):
             max_gross_cap=max_gross_cap,
             t_ms=t_ms,
             daily=daily,
+            resolved_filters=resolved_filters,
         )
 
         atr_map = atr_24h or {}

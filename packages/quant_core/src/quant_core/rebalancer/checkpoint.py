@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
@@ -32,6 +33,7 @@ from ..manifest_loader import LoadedPortfolioPlugin
 from ..portfolio_v2 import (
     DEFAULT_MAX_GROSS_LEVERAGE,
     DEFAULT_MAX_LEG_LEVERAGE,
+    HOLD_STRATEGY_IDS,
     PORTFOLIO_STATE_SYMBOL,
     ExecutionProfileSpecV2,
     PortfolioPluginV2,
@@ -56,6 +58,136 @@ from .models import (
     build_portfolio_safety_config,
 )
 from .venues import RebalanceVenueAdapter, SimulatedTakerVenue
+
+REBALANCER_PAIR_SCHEMA = "QUANT_PORTFOLIO_REBALANCER_PAIR_V1"
+
+
+def _checkpoint_pair_path(checkpoint_path: Path) -> Path:
+    return checkpoint_path.with_name(checkpoint_path.name + ".pair.json")
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _ledger_event_counts(ledger: ExecutionEventLedger) -> dict[str, int]:
+    return {
+        "intent_events": len(ledger.intent_events),
+        "order_events": len(ledger.order_events),
+        "fill_events": len(ledger.fill_events),
+        "markout_events": len(ledger.markout_events),
+        "funding_events": len(ledger.funding_events),
+        "reconciliation_events": len(ledger.reconciliation_events),
+        "risk_state_events": len(ledger.risk_state_events),
+    }
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text(text, encoding="utf-8")
+    try:
+        tmp_path.replace(path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _verify_checkpoint_ledger_binding(
+    *,
+    checkpoint_path: Path,
+    raw: Mapping[str, Any],
+    rebalancer: Any,
+) -> None:
+    """Fail closed if checkpoint JSON and restored JSONL ledger belong to different generations."""
+    pair_path = _checkpoint_pair_path(checkpoint_path)
+    if pair_path.exists():
+        try:
+            pair = json.loads(pair_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            raise StrategyContractError(
+                "CHECKPOINT_LEDGER_MISMATCH",
+                f"unreadable pair binding sidecar {pair_path}: {exc}",
+            ) from exc
+        if not isinstance(pair, Mapping) or pair.get("schema_version") != REBALANCER_PAIR_SCHEMA:
+            raise StrategyContractError(
+                "CHECKPOINT_LEDGER_MISMATCH",
+                f"invalid pair binding schema in {pair_path}",
+            )
+        actual_ckpt_sha = _sha256_text(canonical_encode(raw))
+        actual_ledger_sha = _sha256_text(serialize_ledger_to_jsonl(rebalancer.engine.ledger))
+        actual_counts = _ledger_event_counts(rebalancer.engine.ledger)
+        if (
+            pair.get("checkpoint_sha256") != actual_ckpt_sha
+            or pair.get("ledger_canonical_sha256") != actual_ledger_sha
+            or pair.get("ledger_event_counts") != actual_counts
+            or pair.get("cycle_count") != raw.get("cycle_count")
+            or pair.get("child_seq") != raw.get("child_seq")
+            or pair.get("last_decision_ms") != raw.get("last_decision_ms")
+            or pair.get("state_sha256") != raw.get("state_sha256")
+            or rebalancer.engine.ledger.discarded_torn_records != 0
+        ):
+            raise StrategyContractError(
+                "CHECKPOINT_LEDGER_MISMATCH",
+                f"checkpoint/ledger pair digest mismatch for {checkpoint_path.name}",
+            )
+
+    # Intrinsic cross-check (also protects legacy checkpoints without a pair sidecar).
+    raw_child_seq = raw.get("child_seq")
+    if raw_child_seq is not None:
+        max_order_seq = max((o.child_seq for o in rebalancer.engine.orders.values()), default=0)
+        if max_order_seq > int(raw_child_seq):
+            raise StrategyContractError(
+                "CHECKPOINT_LEDGER_MISMATCH",
+                f"ledger order child_seq={max_order_seq} exceeds checkpoint child_seq={raw_child_seq}",
+            )
+
+    if "active_stops" in raw:
+        raw_stops = raw.get("active_stops")
+        if not isinstance(raw_stops, Mapping):
+            raise StrategyContractError(
+                "CHECKPOINT_LEDGER_MISMATCH", "invalid active_stops mapping"
+            )
+        expected_stops: dict[str, dict[str, Any]] = {}
+        for sym in sorted(rebalancer.engine.positions):
+            if rebalancer.engine.positions[sym] == ZERO:
+                continue
+            cid = rebalancer._active_stop_order_id(sym)
+            if cid is not None:
+                o = rebalancer.engine.orders[cid]
+                expected_stops[sym] = {
+                    "client_order_id": cid,
+                    "stop_px": format_canonical_decimal(o.stop_px),
+                    "qty": format_canonical_decimal(o.remaining_qty),
+                }
+        if dict(raw_stops) != expected_stops:
+            raise StrategyContractError(
+                "CHECKPOINT_LEDGER_MISMATCH",
+                "checkpoint active_stops do not match restored ledger state",
+            )
+
+    raw_avg = raw.get("avg_entry_px")
+    if isinstance(raw_avg, Mapping):
+        for sym in raw_avg:
+            if rebalancer.engine.positions.get(str(sym), ZERO) == ZERO:
+                raise StrategyContractError(
+                    "CHECKPOINT_LEDGER_MISMATCH",
+                    f"checkpoint avg_entry_px references flat ledger symbol {sym}",
+                )
+
+    raw_pending = raw.get("pending_cancel_stop_ids")
+    if isinstance(raw_pending, Mapping):
+        for sym, raw_cids in raw_pending.items():
+            if isinstance(raw_cids, Sequence) and not isinstance(raw_cids, (str, bytes)):
+                for cid in raw_cids:
+                    if str(cid) not in rebalancer.engine.orders:
+                        raise StrategyContractError(
+                            "CHECKPOINT_LEDGER_MISMATCH",
+                            f"checkpoint pending_cancel_stop_id {cid} missing from ledger for {sym}",
+                        )
 
 
 def _validate_funding_records(
@@ -259,22 +391,33 @@ def save_rebalancer_checkpoint(
     *,
     ledger_jsonl_path: Path | None = None,
 ) -> None:
-    """Atomically persist checkpoint JSON (and optional JSONL ledger snapshot) for recovery."""
+    """Atomically persist checkpoint JSON (and optional JSONL ledger snapshot) with pair binding."""
     ckpt_path = Path(checkpoint_path)
-    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = ckpt_path.with_suffix(ckpt_path.suffix + ".tmp")
-    tmp_path.write_text(canonical_encode(rebalancer.checkpoint()), encoding="utf-8")
-    tmp_path.replace(ckpt_path)
+    ckpt_dict = rebalancer.checkpoint()
+    ckpt_text = canonical_encode(ckpt_dict)
+    ledger_text = serialize_ledger_to_jsonl(rebalancer.engine.ledger)
+    pair_doc = {
+        "schema_version": REBALANCER_PAIR_SCHEMA,
+        "checkpoint_sha256": _sha256_text(ckpt_text),
+        "ledger_canonical_sha256": _sha256_text(ledger_text),
+        "ledger_event_counts": _ledger_event_counts(rebalancer.engine.ledger),
+        "cycle_count": int(ckpt_dict["cycle_count"]),
+        "child_seq": int(ckpt_dict["child_seq"]),
+        "last_decision_ms": ckpt_dict["last_decision_ms"],
+        "state_sha256": ckpt_dict["state_sha256"],
+    }
+
+    # Write-ahead pair binding FIRST so any interruption during ledger or checkpoint replacement
+    # leaves an uncommitted mismatch that restore_from_files rejects fail-closed.
+    _atomic_write_text(_checkpoint_pair_path(ckpt_path), canonical_encode(pair_doc))
     if ledger_jsonl_path is not None:
         l_path = Path(ledger_jsonl_path)
         if (
             rebalancer.engine.ledger._jsonl_path is None
             or l_path.resolve() != rebalancer.engine.ledger._jsonl_path.resolve()
         ):
-            l_path.parent.mkdir(parents=True, exist_ok=True)
-            l_tmp = l_path.with_suffix(l_path.suffix + ".tmp")
-            l_tmp.write_text(serialize_ledger_to_jsonl(rebalancer.engine.ledger), encoding="utf-8")
-            l_tmp.replace(l_path)
+            _atomic_write_text(l_path, ledger_text)
+    _atomic_write_text(ckpt_path, ckpt_text)
 
 
 def restore_rebalancer_from_files(
@@ -290,8 +433,15 @@ def restore_rebalancer_from_files(
     impact_bps: Decimal = DEFAULT_REBALANCE_IMPACT_BPS,
 ) -> Any:
     """Restore engine from JSONL ledger + checkpoint JSON ready for EXEC-08 recovery."""
-    raw = json.loads(Path(checkpoint_path).read_text(encoding="utf-8"))
     manifest = loaded.manifest if isinstance(loaded, LoadedPortfolioPlugin) else loaded.manifest_v2
+    require_contract(
+        manifest.strategy_id not in HOLD_STRATEGY_IDS,
+        "STRATEGY_ON_HOLD",
+        manifest.strategy_id,
+    )
+    ckpt_path = Path(checkpoint_path)
+    raw = json.loads(ckpt_path.read_text(encoding="utf-8"))
+    require_contract(isinstance(raw, Mapping), "INVALID_REBALANCER_CHECKPOINT")
     init_cash = parse_decimal(raw.get("initial_cash_usdt", "500"), name="initial_cash_usdt")
     eng_cfg = config or build_portfolio_safety_config(
         manifest,
@@ -311,6 +461,11 @@ def restore_rebalancer_from_files(
         impact_bps=impact_bps,
     )
     rebalancer.restore(raw, execution_profile=execution_profile)
+    _verify_checkpoint_ledger_binding(
+        checkpoint_path=ckpt_path,
+        raw=raw,
+        rebalancer=rebalancer,
+    )
     return rebalancer
 
 
