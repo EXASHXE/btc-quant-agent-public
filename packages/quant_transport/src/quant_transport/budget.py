@@ -83,23 +83,34 @@ def boot_id():
 
 def secure_database(path):
     """Create a single-link 0600 SQLite target in a current-UID 0700 directory."""
+    path = Path(path)
     with open_directory(path.parent) as parent:
         secure_dir_stat(os.fstat(parent))
         flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
         try:
             fd = os.open(path.name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
         except FileExistsError:
-            fd = os.open(path.name, flags, dir_fd=parent)
-        else:
-            try:
-                os.fchmod(fd, 0o600)
-            except OSError:
-                os.close(fd)
-                raise
+            # Never open+close an existing SQLite file: on Linux POSIX, closing any
+            # FD on the same inode immediately drops all fcntl locks held in-process.
+            info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+            require(
+                stat.S_ISREG(info.st_mode)
+                and info.st_uid == os.getuid()
+                and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600,
+                "LEDGER_FILE_PERMISSIONS",
+            )
+            return
         try:
+            os.fchmod(fd, 0o600)
             info = os.fstat(fd)
-            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-                    and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600, "LEDGER_FILE_PERMISSIONS")
+            require(
+                stat.S_ISREG(info.st_mode)
+                and info.st_uid == os.getuid()
+                and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600,
+                "LEDGER_FILE_PERMISSIONS",
+            )
         finally:
             os.close(fd)
 

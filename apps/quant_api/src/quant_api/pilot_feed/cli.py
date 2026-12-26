@@ -6,11 +6,12 @@ import argparse
 import sqlite3
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from quant_core.execution_kernel import ExecutionDisabledError
 from quant_core.pilot1 import PRIMARY, STEP
+from quant_transport.sqlite_util import guarded_sqlite_path
 
 from ..config import Config
 from ..execution_worker import ExecutionWorker
@@ -25,6 +26,15 @@ from .errors import CATCHUP_MODES, FEED_VERSIONS, now_ms, validate_proxy_url
 from .runner import BurnInRunner
 
 _CLI_DESCRIPTION = "Owner-launched USD-M public data feed for the isolated Pilot paper and shadow lanes."
+
+
+@contextmanager
+def _open_writer_lease(path: Path):
+    with (
+        guarded_sqlite_path(path, create_private=True),
+        closing(sqlite3.connect(path, timeout=0)) as lease,
+    ):
+        yield lease
 
 
 def _resolve_create_pilot_feed():
@@ -104,9 +114,7 @@ def main(
         parser.error(str(exc))
     # A process-scoped SQLite writer lease releases on normal exit or process death.
     config.state_root.mkdir(parents=True, exist_ok=True)
-    with closing(
-        sqlite3.connect(config.state_root / "pilot1_burnin.lock.sqlite", timeout=0)
-    ) as lease:
+    with _open_writer_lease(config.state_root / "pilot1_burnin.lock.sqlite") as lease:
         try:
             lease.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError:

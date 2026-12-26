@@ -11,7 +11,12 @@ from typing import Any
 
 from quant_core.execution_kernel import canonical_jsonable
 from quant_transport.budget import secure_database
-from quant_transport.sqlite_util import ensure_domain_schema, open_readonly_sqlite, open_rw_sqlite
+from quant_transport.sqlite_util import (
+    ensure_domain_schema,
+    open_readonly_sqlite,
+    open_rw_sqlite,
+    reject_sealed_holdout_sqlite,
+)
 
 
 def dump_compact_json(value: Any) -> str:
@@ -79,6 +84,7 @@ def init_domain_db(
     post_ddl: Sequence[str] = (),
 ) -> None:
     """Create parent directory (0700), secure file permissions, and ensure DELETE-journal schema."""
+    reject_sealed_holdout_sqlite(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     secure_database(path)
     with open_domain_rw(path, app_id=app_id, user_version=user_version, initial=True) as db:

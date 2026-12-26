@@ -1,8 +1,11 @@
 """Versioned, append-only experiment trials in a local research SQLite database."""
 
 import json
+import os
 import re
 import sqlite3
+import stat
+import threading
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, is_dataclass
@@ -90,53 +93,144 @@ def _freeze(value):
     return value
 
 
-def _reject_sealed_holdout_file(path: Path) -> None:
-    """Reject renamed or direct sealed Final Holdout SQLite stores before SQLite opens them."""
-    if not path.is_file():
-        return
-    with path.open("rb") as fh:
-        header = fh.read(72)
-    if (
-        len(header) >= 72
-        and header[:16] == b"SQLite format 3\x00"
+_SQLITE_HEADER_MAGIC = b"SQLite format 3\x00"
+_SQLITE_HEADER_LEN = 72
+_SEALED_HOLDOUT_ERROR_MSG = "SEALED_FINAL_HOLDOUT: Final OOS holdout store is sealed"
+_INODE_LOCK = threading.Lock()
+_ACTIVE_INODES: dict[tuple[int, int], int] = {}
+
+
+def _is_sealed_holdout_header(header: bytes) -> bool:
+    return (
+        len(header) >= _SQLITE_HEADER_LEN
+        and header[:16] == _SQLITE_HEADER_MAGIC
         and int.from_bytes(header[68:72], "big") == SEALED_FINAL_HOLDOUT_APP_ID
-    ):
-        raise ResearchError("SEALED_FINAL_HOLDOUT: Final OOS holdout store is sealed")
+    )
+
+
+def _read_header_bytes(path: Path) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        chunks: list[bytes] = []
+        remaining = _SQLITE_HEADER_LEN
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _create_private_file(path: Path) -> os.stat_result | None:
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(path, flags, 0o600)
+    except FileExistsError:
+        return None
+    try:
+        os.fchmod(fd, 0o600)
+        return os.fstat(fd)
+    finally:
+        os.close(fd)
+
+
+def _reject_sealed_holdout_file(path: Path) -> None:
+    """Lock-safely reject renamed or direct sealed Final Holdout stores before SQLite opens them."""
+    with _INODE_LOCK:
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            return
+        if not stat.S_ISREG(st.st_mode):
+            return
+        key = (st.st_dev, st.st_ino)
+        if _ACTIVE_INODES.get(key, 0) > 0:
+            return
+        try:
+            header = _read_header_bytes(path)
+        except FileNotFoundError:
+            return
+        if _is_sealed_holdout_header(header):
+            raise ResearchError(_SEALED_HOLDOUT_ERROR_MSG)
+
+
+@contextmanager
+def _guarded_sqlite_inode(path: Path, *, create_private: bool):
+    """Enforce lock-safe pre-open Holdout check, optional 0600 creation, and active-inode tracking."""
+    key: tuple[int, int] | None = None
+    with _INODE_LOCK:
+        created_st: os.stat_result | None = None
+        if create_private:
+            try:
+                created_st = _create_private_file(path)
+            except FileNotFoundError:
+                created_st = None
+        if created_st is not None:
+            key = (created_st.st_dev, created_st.st_ino)
+            _ACTIVE_INODES[key] = _ACTIVE_INODES.get(key, 0) + 1
+        else:
+            try:
+                st = os.stat(path)
+            except FileNotFoundError:
+                st = None
+            if st is not None and stat.S_ISREG(st.st_mode):
+                key = (st.st_dev, st.st_ino)
+                if _ACTIVE_INODES.get(key, 0) == 0:
+                    try:
+                        header = _read_header_bytes(path)
+                    except FileNotFoundError:
+                        header = b""
+                    if _is_sealed_holdout_header(header):
+                        raise ResearchError(_SEALED_HOLDOUT_ERROR_MSG)
+                _ACTIVE_INODES[key] = _ACTIVE_INODES.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        if key is not None:
+            with _INODE_LOCK:
+                remaining = _ACTIVE_INODES.get(key, 0) - 1
+                if remaining > 0:
+                    _ACTIVE_INODES[key] = remaining
+                else:
+                    _ACTIVE_INODES.pop(key, None)
 
 
 @contextmanager
 def _connection(path, application_id, *, schema=None, version=SCHEMA_VERSION):
     path = _local_path(path)
-    _reject_sealed_holdout_file(path)
     mode = "rwc" if schema is not None else "ro"
-    conn = sqlite3.connect(
-        path.as_uri() + "?mode=" + mode, uri=True, timeout=10, isolation_level=None
-    )
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.execute("PRAGMA trusted_schema=OFF")
-        conn.execute("BEGIN IMMEDIATE" if schema is not None else "BEGIN")
-        found = conn.execute("PRAGMA application_id").fetchone()[0]
-        found_version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if (
-            found == 0
-            and found_version == 0
-            and schema is not None
-            and not conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-        ):
-            for statement in schema:
-                conn.execute(statement)
-            conn.execute(f"PRAGMA application_id={application_id}")
-            conn.execute(f"PRAGMA user_version={version}")
-        elif (found, found_version) != (application_id, version):
-            raise ResearchError("File is not a supported QUANT research SQLite database")
-        yield conn
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+    with _guarded_sqlite_inode(path, create_private=schema is not None):
+        conn = sqlite3.connect(
+            path.as_uri() + "?mode=" + mode, uri=True, timeout=10, isolation_level=None
+        )
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA trusted_schema=OFF")
+            conn.execute("BEGIN IMMEDIATE" if schema is not None else "BEGIN")
+            found = conn.execute("PRAGMA application_id").fetchone()[0]
+            found_version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if (
+                found == 0
+                and found_version == 0
+                and schema is not None
+                and not conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            ):
+                for statement in schema:
+                    conn.execute(statement)
+                conn.execute(f"PRAGMA application_id={application_id}")
+                conn.execute(f"PRAGMA user_version={version}")
+            elif (found, found_version) != (application_id, version):
+                raise ResearchError("File is not a supported QUANT research SQLite database")
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
 
 REGISTRY_SCHEMA = "QUANT_RESEARCH_EXPERIMENT_V1"

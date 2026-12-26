@@ -11,7 +11,11 @@ from typing import Any
 from quant_core.portfolio_v2 import HourlyFeatureBarV2
 from quant_core.strategy_contracts import canonical_encode, require_exact_int, require_symbol
 from quant_core.strategy_v2 import format_canonical_decimal, parse_strict_decimal
-from quant_transport.sqlite_util import open_readonly_sqlite, open_rw_sqlite
+from quant_transport.sqlite_util import (
+    open_readonly_sqlite,
+    open_rw_sqlite,
+    reject_sealed_holdout_sqlite,
+)
 
 from .parsers import (
     _CACHE_DDL,
@@ -28,6 +32,7 @@ class HourlyFeatureCacheV2:
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
+        reject_sealed_holdout_sqlite(self.db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with open_rw_sqlite(
             self.db_path,
