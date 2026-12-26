@@ -79,13 +79,16 @@ class ExecutionStore:
         ledger: ExecutionEventLedger,
         *,
         prev_jsonl_state: tuple[int, int, int, bool, int, int, bytes] | None = None,
-    ) -> tuple[int, int, int, bool, int, int, bytes, bytes | None] | None:
-        """Return (dev, ino, size, ends_nl, mtime_ns, ctime_ns, full_sha, prefix_sha) for JSONL.
+        prev_stat_trusted: bool = False,
+    ) -> tuple[int, int, int, bool, int, int, bytes, bytes | None, bool] | None:
+        """Return (dev, ino, size, ends_nl, mtime_ns, ctime_ns, full_sha, prefix_sha, stat_trusted).
 
         Uses single-pass SHA-256 with hash-state cloning at ``prev_size`` (never hashing common
-        prefix bytes twice). For an unmodified file whose full stat tuple (dev, ino, size,
-        mtime_ns, ctime_ns) matches the prior verified snapshot and lies outside the 50 ms
-        coarse-timestamp racy window, reuses the verified digest without re-reading the file.
+        prefix bytes twice). Follows racy-git semantics: a stat tuple is only marked
+        ``stat_trusted`` if the file's timestamps were already at least 50 ms old *before* the
+        verified hash read began (and unchanged on ``fstat`` after reading). Only a previously
+        ``stat_trusted`` snapshot with matching (dev, ino, size, mtime_ns, ctime_ns) may reuse
+        its verified digest without re-reading.
         """
         jpath = getattr(ledger, "_jsonl_path", None)
         if jpath is None:
@@ -96,6 +99,9 @@ class ExecutionStore:
             return None
         prefix_size = prev_jsonl_state[2] if prev_jsonl_state is not None else None
         if st.st_size == 0:
+            now_ns = time.time_ns()
+            newest_ns = max(st.st_mtime_ns, st.st_ctime_ns)
+            stat_trusted = newest_ns <= now_ns and (now_ns - newest_ns) >= _JSONL_RACY_GUARD_NS
             prefix_sha = _EMPTY_SHA256 if prefix_size == 0 else None
             return (
                 st.st_dev,
@@ -106,9 +112,11 @@ class ExecutionStore:
                 st.st_ctime_ns,
                 _EMPTY_SHA256,
                 prefix_sha,
+                stat_trusted,
             )
         if (
-            prev_jsonl_state is not None
+            prev_stat_trusted
+            and prev_jsonl_state is not None
             and prev_jsonl_state[3]
             and st.st_dev == prev_jsonl_state[0]
             and st.st_ino == prev_jsonl_state[1]
@@ -116,21 +124,20 @@ class ExecutionStore:
             and st.st_mtime_ns == prev_jsonl_state[4]
             and st.st_ctime_ns == prev_jsonl_state[5]
         ):
-            newest_ns = max(st.st_mtime_ns, st.st_ctime_ns)
-            now_ns = time.time_ns()
-            if newest_ns <= now_ns and (now_ns - newest_ns) >= _JSONL_RACY_GUARD_NS:
-                prev_sha = prev_jsonl_state[6]
-                return (
-                    st.st_dev,
-                    st.st_ino,
-                    st.st_size,
-                    True,
-                    st.st_mtime_ns,
-                    st.st_ctime_ns,
-                    prev_sha,
-                    prev_sha,
-                )
+            prev_sha = prev_jsonl_state[6]
+            return (
+                st.st_dev,
+                st.st_ino,
+                st.st_size,
+                True,
+                st.st_mtime_ns,
+                st.st_ctime_ns,
+                prev_sha,
+                prev_sha,
+                True,
+            )
         try:
+            before_read_ns = time.time_ns()
             h = hashlib.sha256()
             prefix_sha: bytes | None = None
             need_split = prefix_size is not None and 0 < prefix_size < st.st_size
@@ -155,20 +162,32 @@ class ExecutionStore:
                         break
                     h.update(chunk)
                     last_byte = chunk[-1:]
+                st_end = os.fstat(fh.fileno())
         except OSError:
             return None
         full_sha = h.digest()
-        if prefix_size == st.st_size:
+        if prefix_size == st_end.st_size:
             prefix_sha = full_sha
+        newest_ns = max(st_end.st_mtime_ns, st_end.st_ctime_ns)
+        stat_trusted = (
+            st_end.st_dev == st.st_dev
+            and st_end.st_ino == st.st_ino
+            and st_end.st_size == st.st_size
+            and st_end.st_mtime_ns == st.st_mtime_ns
+            and st_end.st_ctime_ns == st.st_ctime_ns
+            and newest_ns <= before_read_ns
+            and (before_read_ns - newest_ns) >= _JSONL_RACY_GUARD_NS
+        )
         return (
-            st.st_dev,
-            st.st_ino,
-            st.st_size,
+            st_end.st_dev,
+            st_end.st_ino,
+            st_end.st_size,
             last_byte == b"\n",
-            st.st_mtime_ns,
-            st.st_ctime_ns,
+            st_end.st_mtime_ns,
+            st_end.st_ctime_ns,
             full_sha,
             prefix_sha,
+            stat_trusted,
         )
 
     @classmethod
@@ -394,7 +413,12 @@ class ExecutionStore:
             db_wm = self._db_replay_watermark(conn)
             cursor = self._active_cursor(conn)
             prev_jsonl_state = cursor["jsonl_state"] if cursor is not None else None
-            jsonl_state = self._inspect_jsonl_state(ledger, prev_jsonl_state=prev_jsonl_state)
+            prev_stat_trusted = bool(cursor.get("jsonl_stat_trusted")) if cursor is not None else False
+            jsonl_state = self._inspect_jsonl_state(
+                ledger,
+                prev_jsonl_state=prev_jsonl_state,
+                prev_stat_trusted=prev_stat_trusted,
+            )
             streams_view, raw_tl, tl_is_tuples = self._ledger_stream_views(ledger)
             stream_names = (
                 "intent_events",
@@ -466,10 +490,20 @@ class ExecutionStore:
                     tl_offset == cur_tl_len
                     and all(offsets[n] == cur_lens[n] for n in stream_names)
                 ):
-                    # No new events appended; refresh jsonl state if it only grew with valid prefix.
+                    # No new events appended; refresh jsonl state/trust if changed with valid prefix.
                     saved_jsonl = jsonl_state[:7] if jsonl_state is not None else None
-                    if saved_jsonl != cursor["jsonl_state"]:
-                        self._stage_cursor(conn, {**cursor, "jsonl_state": saved_jsonl})
+                    saved_trusted = bool(jsonl_state[8]) if jsonl_state is not None else False
+                    if saved_jsonl != cursor["jsonl_state"] or saved_trusted != bool(
+                        cursor.get("jsonl_stat_trusted")
+                    ):
+                        self._stage_cursor(
+                            conn,
+                            {
+                                **cursor,
+                                "jsonl_state": saved_jsonl,
+                                "jsonl_stat_trusted": saved_trusted,
+                            },
+                        )
                     return
                 new_streams_slice = (
                     [entry[0] for entry in raw_tl[tl_offset:]]
@@ -651,6 +685,7 @@ class ExecutionStore:
                         "db_inode": db_inode,
                         "db_wm": post_wm,
                         "jsonl_state": jsonl_state[:7] if jsonl_state is not None else None,
+                        "jsonl_stat_trusted": bool(jsonl_state[8]) if jsonl_state is not None else False,
                         "lens": cur_lens,
                         "last_ids": {
                             n: (

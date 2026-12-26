@@ -961,3 +961,54 @@ def test_execution_store_rollback_with_interposed_equal_size_commit_never_skips_
         ]
     assert stored_fills == ["fill-1", "fill-2", "fill-3"]
     assert replay_fills == ["fill-1", "fill-2", "fill-3"]
+
+
+def test_execution_store_detects_delayed_same_tick_same_size_jsonl_overwrite(
+    tmp_path: Path,
+) -> None:
+    """Astra Stage 4A R3 F5 regression: racy-captured digest must revalidate even after >50ms."""
+    import hashlib
+    import time
+
+    jpath = tmp_path / "delayed_same_tick.jsonl"
+    store = ExecutionStore(tmp_path / "delayed_same_tick.sqlite")
+    led = ExecutionEventLedger(jsonl_path=jpath)
+    _append_sample_events(led, 1)
+    _append_sample_events(led, 2)
+    store.sync_ledger(led)
+
+    orig = jpath.read_bytes()
+    altered = orig.replace(b"fill-1", b"fill-9")
+    assert altered != orig and len(altered) == len(orig)
+
+    # Capture a fresh digest inside the same timestamp tick, overwrite same-size bytes in-place
+    # during that same tick, then wait >65 ms before re-syncing.
+    same_tick = False
+    for _ in range(100):
+        jpath.write_bytes(orig)
+        with store.write() as db:
+            store.sync_ledger(led, db=db)
+        st_before = jpath.stat()
+        with jpath.open("r+b") as fh:
+            fh.write(altered)
+        st_after = jpath.stat()
+        if (st_before.st_mtime_ns, st_before.st_ctime_ns) == (
+            st_after.st_mtime_ns,
+            st_after.st_ctime_ns,
+        ):
+            same_tick = True
+            break
+    assert same_tick, "failed to observe same-tick overwrite"
+
+    time.sleep(0.065)
+    with _count_sqlite() as delayed_sql, store.write() as db:
+        store.sync_ledger(led, db=db)
+    assert delayed_sql["inserts"] > 0
+    assert store._sync_cursor is not None
+    assert store._sync_cursor["jsonl_state"][-1] == hashlib.sha256(altered).digest()
+    assert store._sync_cursor["jsonl_stat_trusted"] is True
+
+    # Subsequent unchanged sync (now stat_trusted=True) stays a zero-insert no-op.
+    with _count_sqlite() as noop_sql, store.write() as db:
+        store.sync_ledger(led, db=db)
+    assert noop_sql["inserts"] == 0
