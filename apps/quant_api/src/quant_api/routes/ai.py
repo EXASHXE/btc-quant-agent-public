@@ -9,6 +9,7 @@ from ..agent.memory import StructuredMemory
 from ..auth import authenticate
 from ..readers import attribution
 from ..schemas import AIRunRequest, PersonalMemoryRequest, envelope
+from ..stores._sqlite import read_batch
 
 router = APIRouter(tags=["ai"])
 
@@ -96,6 +97,7 @@ def delete_ai_memory(request: Request, memory_id: str):
 
 
 @router.get("/v1/attribution")
+@read_batch()
 def get_attribution(
     request: Request,
     symbol: str | None = Query(None),

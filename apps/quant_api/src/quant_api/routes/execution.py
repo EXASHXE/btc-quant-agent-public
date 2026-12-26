@@ -14,11 +14,13 @@ from ..execution_worker import ExecutionWorker
 from ..preview import trade_preview
 from ..readers import ops
 from ..schemas import HIGH_IMPACT_COMMANDS, CommandRequest, Preview, envelope
+from ..stores._sqlite import read_batch
 
 router = APIRouter(tags=["execution"])
 
 
 @router.get("/v1/execution")
+@read_batch()
 def get_execution(request: Request, limit: int = Query(50, ge=1, le=200)):
     authenticate(request)
     state = request.app.state

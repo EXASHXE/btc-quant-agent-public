@@ -13,6 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 
 from .agent.runtime import AgentRuntime, AIProvider
 from .agent.tools import ToolBox
@@ -110,6 +111,8 @@ def create_app(
     app.state.ai_runtime = AgentRuntime(app.state.toolbox, provider=ai_provider)
     app.state.events = EventBuffer()
 
+    # Starlette 1.x excludes text/event-stream, including the AI stream.
+    app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=4)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(config.origins),

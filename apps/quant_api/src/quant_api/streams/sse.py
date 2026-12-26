@@ -15,6 +15,7 @@ from ..execution_store import ExecutionReader
 from ..readers import READ_ERRORS, source
 from ..readers.risk import snapshot_with_digest
 from ..schemas import envelope
+from ..stores._sqlite import read_batch
 
 
 def frame(event, data, cursor=None):
@@ -41,6 +42,7 @@ class EventBuffer:
         if not 1 <= capacity <= 4096:
             raise ValueError("INVALID_EVENT_CAPACITY")
         self._lock = threading.Lock()
+        self._sampling = {private: threading.Lock() for private in (False, True)}
         self._epoch = secrets.token_hex(12)
         self._channels = {
             private: {"sequence": 0, "events": deque(maxlen=capacity), "pins": None}
@@ -50,7 +52,8 @@ class EventBuffer:
     def _cursor(self, private, seq):
         return f"{self._epoch}:{int(private)}:{seq}"
 
-    def _refresh(self, config, now_ms, private):
+    @read_batch()
+    def _sample(self, config, now_ms, private):
         exec_pin = ExecutionReader(config.execution_db).pin()
         pins = {
             "market_changed": (
@@ -107,6 +110,9 @@ class EventBuffer:
         if private:
             state, stamp, digest_sha, _, _, _ = snapshot_with_digest(config, now_ms)
             pins["risk_changed"] = (state, stamp, digest_sha, exec_pin)
+        return pins
+
+    def _publish(self, pins, now_ms, private):
         channel = self._channels[private]
         old = channel["pins"]
         channel["pins"] = pins
@@ -127,30 +133,36 @@ class EventBuffer:
                     )
 
     def poll(self, config, now_ms, private, cursor):
-        with self._lock:
-            self._refresh(config, now_ms, private)
-            channel = self._channels[private]
-            head = channel["sequence"]
-            current = self._cursor(private, head)
-            if cursor is None:
-                return current, [
-                    frame("snapshot_required", {"reason": "INITIAL_SNAPSHOT"}, current)
-                ]
-            try:
-                epoch, lane, seq_text = cursor.split(":")
-                seq = int(seq_text)
-                if epoch != self._epoch or lane != str(int(private)) or seq < 0 or seq > head:
-                    raise ValueError
-                events = channel["events"]
-                if events and seq < events[0][0] - 1:
-                    raise ValueError
-            except (ValueError, TypeError):
-                return current, [frame("snapshot_required", {"reason": "CURSOR_GAP"}, current)]
+        # Serialize producers per lane so a slow older sample cannot roll back newer pins.
+        with self._sampling[private]:
+            pins = self._sample(config, now_ms, private)
+            with self._lock:
+                self._publish(pins, now_ms, private)
+                return self._replay(private, cursor)
+
+    def _replay(self, private, cursor):
+        channel = self._channels[private]
+        head = channel["sequence"]
+        current = self._cursor(private, head)
+        if cursor is None:
             return current, [
-                frame(event, data, self._cursor(private, n))
-                for n, event, data in channel["events"]
-                if n > seq
+                frame("snapshot_required", {"reason": "INITIAL_SNAPSHOT"}, current)
             ]
+        try:
+            epoch, lane, seq_text = cursor.split(":")
+            seq = int(seq_text)
+            if epoch != self._epoch or lane != str(int(private)) or seq < 0 or seq > head:
+                raise ValueError
+            events = channel["events"]
+            if events and seq < events[0][0] - 1:
+                raise ValueError
+        except (ValueError, TypeError):
+            return current, [frame("snapshot_required", {"reason": "CURSOR_GAP"}, current)]
+        return current, [
+            frame(event, data, self._cursor(private, n))
+            for n, event, data in channel["events"]
+            if n > seq
+        ]
 
 
 async def events(request: Request, scopes, cursor):

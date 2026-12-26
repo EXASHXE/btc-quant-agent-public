@@ -9,6 +9,7 @@ from ..auth import authenticate
 from ..config import FRAMES
 from ..readers import market, opportunities, risk
 from ..schemas import envelope
+from ..stores._sqlite import read_batch
 
 router = APIRouter(tags=["market"])
 
@@ -30,6 +31,7 @@ def get_bars(request: Request, symbol: str, frame: str, limit: int = Query(100, 
 
 
 @router.get("/v1/opportunities")
+@read_batch()
 def get_opportunities(request: Request):
     authenticate(request)
     state = request.app.state
@@ -37,6 +39,7 @@ def get_opportunities(request: Request):
 
 
 @router.get("/v1/opportunities/{episode_id}")
+@read_batch()
 def get_opportunity(request: Request, episode_id: str):
     scopes = authenticate(request)
     state = request.app.state

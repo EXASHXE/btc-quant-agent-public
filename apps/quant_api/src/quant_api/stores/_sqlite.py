@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,20 @@ def open_domain_rw(
         yield db
 
 
+_batch = ContextVar("read_batch", default=None)
+
+
+@contextmanager
+def read_batch():
+    """Share identical read handles only within one synchronous projection or pin sample."""
+    with ExitStack() as stack:
+        token = _batch.set((stack, {}))
+        try:
+            yield
+        finally:
+            _batch.reset(token)
+
+
 @contextmanager
 def open_domain_ro(
     path: Path,
@@ -71,8 +86,16 @@ def open_domain_ro(
     if begin:
         kwargs["begin"] = True
     open_fn = open_readonly_sqlite if opener is None else opener
-    with open_fn(path, **kwargs) as db:
-        yield db
+    batch = _batch.get()
+    if batch is None:
+        with open_fn(path, **kwargs) as db:
+            yield db
+        return
+    stack, handles = batch
+    key = (path, app_id, user_version, row_factory, timeout, begin, open_fn)
+    if key not in handles:
+        handles[key] = stack.enter_context(open_fn(path, **kwargs))
+    yield handles[key]
 
 
 def init_domain_db(

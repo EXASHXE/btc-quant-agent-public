@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from ..auth import authenticate, authenticate_principal
 from ..readers import ops
 from ..schemas import NotificationReceiptRequest, envelope
+from ..stores._sqlite import read_batch
 
 router = APIRouter(tags=["ops"])
 
@@ -38,6 +39,7 @@ def get_incidents(request: Request):
 
 
 @router.get("/v1/ops")
+@read_batch()
 def get_ops(request: Request):
     authenticate(request)
     state = request.app.state
@@ -45,6 +47,7 @@ def get_ops(request: Request):
 
 
 @router.get("/v1/notifications")
+@read_batch()
 def get_notifications(
     request: Request,
     unacknowledged_critical: bool = Query(False),

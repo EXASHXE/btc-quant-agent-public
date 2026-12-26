@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from quant_transport.sqlite_util import open_readonly_sqlite
 
 from ..config import DOMAINS
+from ..stores._sqlite import open_domain_ro
 
 READ_ERRORS = (
     sqlite3.Error,
@@ -21,11 +22,11 @@ READ_ERRORS = (
 @contextmanager
 def source(config, name):
     _, app_id, version = DOMAINS[name]
-    with open_readonly_sqlite(
+    with open_domain_ro(
         config.domain(name),
         app_id=app_id,
         user_version=version,
-        require_delete_journal=True,
+        opener=open_readonly_sqlite,
         row_factory=sqlite3.Row,
         timeout=1,
         begin=True,
