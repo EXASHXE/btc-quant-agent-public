@@ -1042,3 +1042,195 @@ def test_failed_composite_flatten_restores_mode_on_restart(tmp_path: Path, monke
     assert restored.rebalancer.state.state_sha256 == prior
     assert restored.rebalancer.plugin.get_child_modes(restored.rebalancer.state)[sid] == "ACTIVE"
     assert restored.engine.positions == worker.engine.positions
+
+
+def _register_static_stub(root: Path, sid: str, weights: dict[str, str]) -> None:
+    from quant_core.manifest_loader import compute_file_sha256
+
+    d = root / "manifests" / sid
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / f"{sid}.py"
+    p.write_text(
+        f"""
+from decimal import Decimal
+from quant_core.portfolio_v2 import PORTFOLIO_STATE_SYMBOL, CandidateManifestV2, PortfolioTargetDecisionV2
+from quant_core.strategy_v2 import StrategyStateV2
+
+class StubPlugin:
+    def __init__(self, manifest: CandidateManifestV2) -> None:
+        self._m = manifest
+
+    @property
+    def manifest_v2(self) -> CandidateManifestV2:
+        return self._m
+
+    def initial_state(self, cycle_ms: int) -> StrategyStateV2:
+        return StrategyStateV2(
+            self._m.strategy_id, self._m.strategy_version, self._m.spec_sha256,
+            PORTFOLIO_STATE_SYMBOL, 1, cycle_ms, {{"bar_count": 0}},
+        )
+
+    def evaluate_portfolio_v2(self, frame, *, state=None, positions=None, equity_usdt=None, filter_specs=None):
+        st = state or self.initial_state(0)
+        ns = st.with_payload({{"bar_count": int(st.payload.get("bar_count", 0)) + 1}}, updated_ms=frame.cycle_ms)
+        return PortfolioTargetDecisionV2(
+            strategy_id=self._m.strategy_id,
+            strategy_version=self._m.strategy_version,
+            spec_sha256=self._m.spec_sha256,
+            decision_ms=frame.cycle_ms,
+            target_weights={{k: Decimal(v) for k, v in {weights!r}.items()}},
+            catastrophe_stops={{}},
+            next_state=ns,
+        )
+""",
+        encoding="utf-8",
+    )
+    manifest = CandidateManifestV2.build(
+        strategy_id=sid,
+        strategy_version="1.0.0",
+        plugin_module=f"{sid}.py",
+        plugin_class="StubPlugin",
+        symbols=("BTCUSDT", "ETHUSDT", "SOLUSDT"),
+        warmup_bars={"1h": 1},
+        required_s2_series=(),
+        parameters={},
+        governance_ceiling="ELIGIBLE_ALLOWED",
+        artifact_sha256=compute_file_sha256(p),
+    )
+    (d / "candidate_manifest.json").write_text(manifest.to_json() + "\n", encoding="utf-8")
+    ManifestStore(root).register_strategy(
+        StrategyCatalogEntry(
+            strategy_id=sid,
+            strategy_version="1.0.0",
+            qualification="QUALIFIED",
+            mode="INACTIVE",
+            allocation=Decimal("0"),
+            manifest_path=f"{sid}/candidate_manifest.json",
+            spec_sha256=manifest.spec_sha256,
+            artifact_sha256=manifest.artifact_sha256,
+            governance_ceiling="ELIGIBLE_ALLOWED",
+        )
+    )
+
+
+def _static_frame(ts_ms: int) -> CrossAssetFrameV2:
+    bars = {}
+    for sym, px in (
+        ("BTCUSDT", Decimal("80000")),
+        ("ETHUSDT", Decimal("3000")),
+        ("SOLUSDT", Decimal("100")),
+    ):
+        bar = HourlyFeatureBarV2(
+            open_ms=ts_ms - HOUR_MS,
+            end_ms=ts_ms,
+            open=px,
+            high=px,
+            low=px,
+            close=px,
+            volume=Decimal("100"),
+            quote_volume=px * Decimal("100"),
+            taker_buy_volume=Decimal("50"),
+            taker_sell_volume=Decimal("50"),
+            tradable=True,
+        )
+        bars[sym] = {"1h": (bar,)}
+    return CrossAssetFrameV2(
+        generation_id="0" * 64,
+        cycle_ms=ts_ms,
+        bar_cutoff_ms=ts_ms,
+        symbols=("BTCUSDT", "ETHUSDT", "SOLUSDT"),
+        evidence_lane="SYNTHETIC",
+        source_origin="test",
+        source_publication_sha256="0" * 64,
+        bars=bars,
+        availability_mask={s: {"1h": True} for s in bars},
+        context={},
+    )
+
+
+def test_composite_flatten_500_tier_allows_benign_sibling_stay_flat_and_rejects_hold_existing(
+    tmp_path: Path,
+) -> None:
+    """$500 composite FLATTEN_AND_PAUSE succeeds despite sibling STAY_FLAT, fails on child HOLD_EXISTING."""
+    # Case 1: strat_b has benign sub-min_qty BTC target (STAY_FLAT); strat_a holds SOL -> flattens cleanly.
+    root_ok = tmp_path / "ok"
+    _register_static_stub(root_ok, "strat_a", {"BTCUSDT": "0", "ETHUSDT": "0", "SOLUSDT": "0.50"})
+    _register_static_stub(root_ok, "strat_b", {"BTCUSDT": "0.20", "ETHUSDT": "0.60", "SOLUSDT": "0"})
+    ManifestStore(root_ok).set_allocations({"strat_a": "0.5", "strat_b": "0.5"})
+    now = [BASE_MS + HOUR_MS]
+    worker = ExecutionWorker(Config(root_ok, trade_mode="SIMULATION"), now=lambda: now[0], initial_cash=Decimal("500"))
+    r0 = worker.run_portfolio_cycle(_static_frame(now[0]))
+    assert r0.positions_after["SOLUSDT"] > Decimal("0")
+    assert r0.positions_after["ETHUSDT"] > Decimal("0")
+    assert r0.positions_after.get("BTCUSDT", Decimal("0")) == Decimal("0")
+
+    now[0] += 60_000
+    res = worker.execute_command(
+        command_id="flat-500-ok",
+        idempotency_key="flat-500-ok",
+        command_type="STRATEGY_SET_MODE",
+        payload={"strategy_id": "strat_a", "target_mode": "FLATTEN_AND_PAUSE", "confirm": True},
+    )
+    assert res["accepted"] is True and res["status"] == "FLATTENED_AND_PAUSED"
+    assert worker.engine.positions.get("SOLUSDT", Decimal("0")) == Decimal("0")
+    assert worker.engine.positions["ETHUSDT"] > Decimal("0")
+    assert ManifestStore(root_ok).load().entry_by_id("strat_a").mode == "PAUSE_NEW_ENTRIES"
+
+    now[0] = BASE_MS + 2 * HOUR_MS
+    r1 = worker.run_portfolio_cycle(_static_frame(now[0]))
+    assert r1.positions_after.get("SOLUSDT", Decimal("0")) == Decimal("0")
+    assert r1.positions_after["ETHUSDT"] > Decimal("0")
+
+    # Case 2: strat_a (+0.50 -> 0.25) + strat_b (+0.02 -> 0.01, $5 < $20.4 min_notional) on ETH -> HOLD_EXISTING!
+    # Flattening strat_a leaves strat_a's ETH position unreduced, so FLATTEN_AND_PAUSE MUST still fail closed.
+    root_hold = tmp_path / "hold"
+    _register_static_stub(root_hold, "strat_a", {"BTCUSDT": "0", "ETHUSDT": "0.50", "SOLUSDT": "0"})
+    _register_static_stub(root_hold, "strat_b", {"BTCUSDT": "0", "ETHUSDT": "0.02", "SOLUSDT": "0"})
+    ManifestStore(root_hold).set_allocations({"strat_a": "0.5", "strat_b": "0.5"})
+    now2 = [BASE_MS + HOUR_MS]
+    worker2 = ExecutionWorker(Config(root_hold, trade_mode="SIMULATION"), now=lambda: now2[0], initial_cash=Decimal("500"))
+    worker2.run_portfolio_cycle(_static_frame(now2[0]))
+    eth_before = worker2.engine.positions["ETHUSDT"]
+    assert eth_before > Decimal("0")
+    now2[0] += 60_000
+    res2 = worker2.execute_command(
+        command_id="flat-500-hold",
+        idempotency_key="flat-500-hold",
+        command_type="STRATEGY_SET_MODE",
+        payload={"strategy_id": "strat_a", "target_mode": "FLATTEN_AND_PAUSE", "confirm": True},
+    )
+    assert res2["accepted"] is False and res2["status"] == "FLATTEN_FAULT"
+    assert worker2.engine.positions["ETHUSDT"] == eth_before
+    assert ManifestStore(root_hold).load().entry_by_id("strat_a").mode == "ACTIVE"
+
+
+def test_disabled_mode_shadow_toggle_ignores_stale_simulation_checkpoint(tmp_path: Path) -> None:
+    """In TRADE_MODE=DISABLED, a leftover SIMULATION checkpoint must not block SHADOW toggles or mask ops."""
+    _register_static_stub(tmp_path, "strat_a", {"BTCUSDT": "0", "ETHUSDT": "0", "SOLUSDT": "0.50"})
+    store = ManifestStore(tmp_path)
+    store.set_allocations({"strat_a": "1"})
+    now = [BASE_MS + HOUR_MS]
+    worker = ExecutionWorker(Config(tmp_path, trade_mode="SIMULATION"), now=lambda: now[0], initial_cash=Decimal("1000"))
+    worker.run_portfolio_cycle(_static_frame(now[0]))
+    # Clear allocations in catalog (reload_required=True, strat_a -> INACTIVE), then run API in DISABLED mode.
+    store.set_allocations({})
+    cfg_dis = Config(tmp_path, trade_mode="DISABLED", require_auth=True, api_token=API_TOKEN)
+    app = create_app(cfg_dis, now=lambda: now[0], push_adapter=OfflineNoopPushAdapter())
+    client = TestClient(app)
+    hdr = {"Authorization": f"Bearer {API_TOKEN}"}
+
+    ops_doc = client.get("/v1/ops", headers=hdr).json()
+    assert ops_doc["strategy_states"]["strat_a"] == "INACTIVE"
+
+    tog = client.post(
+        "/v1/commands",
+        json={
+            "idempotency_key": "dis-sh-1",
+            "command_type": "STRATEGY_SET_MODE",
+            "strategy_id": "strat_a",
+            "target_mode": "SHADOW",
+        },
+        headers=hdr,
+    )
+    assert tog.status_code == 200 and tog.json()["result"]["mode"] == "SHADOW"
+    assert store.load().entry_by_id("strat_a").mode == "SHADOW"

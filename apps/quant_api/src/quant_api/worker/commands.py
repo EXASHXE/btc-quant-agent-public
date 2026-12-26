@@ -996,6 +996,8 @@ def cmd_strategy_set_mode(
 
     # FLATTEN_AND_PAUSE
     if is_composite:
+        _cs, old_vw, _modes, _counts = plugin._decode_state(worker.rebalancer.state)
+        child_old_vw = old_vw.get(sid, {})
         flatten_dec = plugin.build_flatten_child_decision(
             worker.rebalancer.state,
             strategy_id=sid,
@@ -1015,15 +1017,27 @@ def cmd_strategy_set_mode(
             if f.get("severity") in ("ERROR", "CRITICAL")
             or f.get("code") in ("PARTIAL_EXIT", "FLATTEN_INCOMPLETE")
         ]
+        benign_flat_syms: set[str] = set()
+        for event in res.suppressed:
+            if event.reason in ("FILTER_UNAVAILABLE", "FILTER_UNAVAILABLE_EXIT_BLOCKED"):
+                faults.append({"code": event.reason, "symbol": event.symbol})
+            elif event.reason in ("BELOW_MIN_QTY", "BELOW_MIN_NOTIONAL_BUFFER"):
+                if event.action in ("STAY_FLAT", "CLOSE_OPPOSITE_AND_SUPPRESS_ENTRY"):
+                    benign_flat_syms.add(event.symbol)
+                elif child_old_vw.get(event.symbol, ZERO) != ZERO:
+                    faults.append({"code": event.reason, "symbol": event.symbol})
+            elif event.reason not in ("ADD_DELTA_BELOW_MIN_QTY", "ADD_DELTA_BELOW_MIN_NOTIONAL_BUFFER"):
+                faults.append({"code": event.reason, "symbol": event.symbol})
         for sym, weight in flatten_dec.target_weights.items():
             qty = res.positions_after.get(sym, ZERO)
-            if (weight == ZERO and qty != ZERO) or (weight != ZERO and weight * qty <= ZERO):
+            if (weight == ZERO and qty != ZERO) or (
+                weight != ZERO
+                and (weight * qty < ZERO or (qty == ZERO and sym not in benign_flat_syms))
+            ):
                 faults.append({"code": "NET_TARGET_UNREACHED", "symbol": sym})
         for order in res.executed_orders:
             if order.order_state != OrderState.FILLED:
                 faults.append({"code": "ORDER_NOT_FILLED", "symbol": order.symbol})
-        for event in res.suppressed:
-            faults.append({"code": event.reason, "symbol": event.symbol})
         if res.uncovered_protection_qty > ZERO or faults:
             worker.rebalancer.latest_decision = previous
             return {

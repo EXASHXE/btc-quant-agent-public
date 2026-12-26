@@ -606,8 +606,9 @@ def strategy_control_projection(config, now_ms: int) -> dict:
         worker_state = None
         saved = None
 
-    loaded_active_ver = saved.get("loaded_active_config_version") if saved else None
-    child_modes = loaded_strategy_modes(saved)
+    is_sim = config.trade_mode == "SIMULATION"
+    loaded_active_ver = saved.get("loaded_active_config_version") if (is_sim and saved) else None
+    child_modes = loaded_strategy_modes(saved) if is_sim else {}
 
     live_ret_by_id: dict[str, str] = {}
     if (

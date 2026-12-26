@@ -108,7 +108,11 @@ def _prevalidate_strategy_command(config, payload: CommandRequest) -> tuple[int,
         if entry.qualification != "QUALIFIED":
             return 409, "STRATEGY_NOT_QUALIFIED"
         running = False
-        if doc.reload_required and entry.mode not in ACTIVE_EXPOSURE_MODES:
+        if (
+            config.trade_mode == "SIMULATION"
+            and doc.reload_required
+            and entry.mode not in ACTIVE_EXPOSURE_MODES
+        ):
             checkpoint = ExecutionReader(config.execution_db).pilot_checkpoint()
             running = sid in ops.loaded_strategy_modes(checkpoint)
         if mode in ("SHADOW", "INACTIVE") and (running or entry.mode in ACTIVE_EXPOSURE_MODES):
