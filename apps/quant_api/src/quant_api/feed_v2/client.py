@@ -561,39 +561,65 @@ class MarketFeedV2:
         cache_hits = 0
         backfilled_hours = 0
         result: dict[str, tuple[HourlyFeatureBarV2, ...]] = {}
+        missing_by_sym: dict[str, list[tuple[int, int]]] = {}
+
+        # Single RO connection loads all symbols for this slot, then closes before HTTP I/O.
+        with self.cache.read_session() as db:
+            cached_by_sym = self.cache.load_range_batch(
+                self.symbols, start_1h, cutoff_1h, db=db
+            )
 
         for sym in self.symbols:
-            fast = self.cache.load_contiguous_window(
-                sym, cutoff_1h, self.warmup_hours, require_features=True
+            cached = cached_by_sym.get(sym, {})
+            fast = self.cache._contiguous_window_from_map(
+                cached, start_1h, self.warmup_hours, require_features=True
             )
             if fast is not None:
                 cache_hits += 1
                 result[sym] = fast
-                continue
-
-            missing = self.cache.missing_hour_ranges(
-                sym, start_1h, cutoff_1h, require_features=True
-            )
-            for span_start, span_last in missing:
-                bars = self._backfill_hourly_range(
-                    sym,
-                    range_start_open_ms=span_start,
-                    range_last_open_ms=span_last,
-                    cutoff_1h=cutoff_1h,
+            else:
+                missing_by_sym[sym] = self.cache._missing_hour_ranges_from_map(
+                    cached, start_1h, cutoff_1h, require_features=True
                 )
-                self.cache.upsert_bars(sym, bars)
-                backfilled_hours += len(bars)
+
+        if missing_by_sym:
+            bars_to_upsert: dict[str, list[HourlyFeatureBarV2]] = {}
+            for sym, missing in missing_by_sym.items():
+                sym_bars: list[HourlyFeatureBarV2] = []
+                for span_start, span_last in missing:
+                    bars = self._backfill_hourly_range(
+                        sym,
+                        range_start_open_ms=span_start,
+                        range_last_open_ms=span_last,
+                        cutoff_1h=cutoff_1h,
+                    )
+                    sym_bars.extend(bars)
+                    backfilled_hours += len(bars)
+                if sym_bars:
+                    bars_to_upsert[sym] = sym_bars
 
             prune_floor = max(0, start_1h - self.cache_retention_buffer_hours * ONE_HOUR_MS)
-            if prune_floor > 0:
-                self.cache.prune_before(sym, prune_floor)
+            missing_syms = tuple(missing_by_sym.keys())
+            # Single RW session batches upsert + prune + post-write verification across all symbols.
+            with self.cache.write_session() as db:
+                if bars_to_upsert:
+                    self.cache.upsert_bars_batch(bars_to_upsert, db=db)
+                if prune_floor > 0:
+                    self.cache.prune_before_batch(missing_syms, prune_floor, db=db)
+                reloaded_by_sym = self.cache.load_range_batch(
+                    missing_syms, start_1h, cutoff_1h, db=db
+                )
 
-            reloaded = self.cache.load_contiguous_window(
-                sym, cutoff_1h, self.warmup_hours, require_features=True
-            )
-            if reloaded is None:
-                raise FeedGap(f"POST_BACKFILL_CACHE_INCOMPLETE:{sym}:{cutoff_1h}")
-            result[sym] = reloaded
+            for sym in missing_syms:
+                reloaded = self.cache._contiguous_window_from_map(
+                    reloaded_by_sym.get(sym, {}),
+                    start_1h,
+                    self.warmup_hours,
+                    require_features=True,
+                )
+                if reloaded is None:
+                    raise FeedGap(f"POST_BACKFILL_CACHE_INCOMPLETE:{sym}:{cutoff_1h}")
+                result[sym] = reloaded
 
         elapsed_ms = int((time.monotonic() - t_start) * 1000)
         self.last_sync_stats = SyncStatsV2(

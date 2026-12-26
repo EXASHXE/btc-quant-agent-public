@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
@@ -57,9 +58,11 @@ from ..strategy_v2 import (
 )
 from .attribution import (
     DEFAULT_SHADOW_CAPITAL_TIERS_USDT,
+    PORTFOLIO_SHADOW_CYCLES_DELETE_TRIGGER_SQL,
     PORTFOLIO_SHADOW_CYCLES_TABLE,
     PORTFOLIO_SHADOW_STATE_TABLE,
     PORTFOLIO_SHADOW_SUPPRESSED_TABLE,
+    PORTFOLIO_SHADOW_TIERS_DELETE_TRIGGER_SQL,
     PORTFOLIO_SHADOW_TIERS_TABLE,
     PORTFOLIO_SHADOW_V4_DDL,
     PortfolioShadowCycleRecord,
@@ -74,6 +77,32 @@ from .legacy_v2 import (
     SHADOW_V2_DDL,
     ShadowIsolationError,
 )
+
+DEFAULT_SHADOW_RETENTION_DAYS = 90
+
+
+def _ledger_signature(ledger: Any) -> tuple[int, ...]:
+    """O(1) append-only event count signature for skipping unchanged ledger_jsonl writes."""
+    intent = getattr(ledger, "_intent_events", None)
+    if intent is not None:
+        return (
+            len(intent),
+            len(ledger._order_events),
+            len(ledger._fill_events),
+            len(ledger._markout_events),
+            len(ledger._funding_events),
+            len(ledger._reconciliation_events),
+            len(ledger._risk_state_events),
+        )
+    return (
+        len(ledger.intent_events),
+        len(ledger.order_events),
+        len(ledger.fill_events),
+        len(ledger.markout_events),
+        len(ledger.funding_events),
+        len(ledger.reconciliation_events),
+        len(ledger.risk_state_events),
+    )
 
 
 class PortfolioShadowLaneV2:
@@ -91,6 +120,8 @@ class PortfolioShadowLaneV2:
         capital_tiers_usdt: Sequence[Decimal | str | int] = DEFAULT_SHADOW_CAPITAL_TIERS_USDT,
         filter_resolver: Callable[[str, int], EffectiveFilterSpec | None] | None = None,
         impact_bps: Decimal = DEFAULT_REBALANCE_IMPACT_BPS,
+        retention_days: int | None = DEFAULT_SHADOW_RETENTION_DAYS,
+        max_snapshot_rows: int | None = None,
     ) -> None:
         self.path = Path(scorecard_db).absolute()
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -105,11 +136,33 @@ class PortfolioShadowLaneV2:
         self.filter_resolver = filter_resolver or resolve_effective_filter
         self.impact_bps = parse_strict_decimal(impact_bps, "impact_bps", nonnegative=True)
         assert self.impact_bps is not None
+        if retention_days is not None:
+            self.retention_days: int | None = require_exact_int(
+                retention_days, "retention_days", minimum=1, maximum=3650
+            )
+        else:
+            self.retention_days = None
+        if max_snapshot_rows is not None:
+            self.max_snapshot_rows: int | None = require_exact_int(
+                max_snapshot_rows, "max_snapshot_rows", minimum=1, maximum=1_000_000
+            )
+        else:
+            self.max_snapshot_rows = None
         self._plugins: dict[str, tuple[CandidateManifestV2, PortfolioPluginV2]] = {}
         self._tier_rebalancers: dict[tuple[str, str], PortfolioRebalancer] = {}
         self._cum_slippage: dict[tuple[str, str], Decimal] = {}
+        self._persisted_ledger_sig: dict[tuple[str, str], tuple[int, ...]] = {}
+        self._initialized_inode: tuple[int, int] | None = None
+        self._last_prune_utc_day: int | None = None
         with self._write():
             pass
+
+    def _file_inode(self) -> tuple[int, int] | None:
+        try:
+            st = os.stat(self.path)
+        except FileNotFoundError:
+            return None
+        return (st.st_dev, st.st_ino)
 
     @contextmanager
     def _write(self):
@@ -125,16 +178,28 @@ class PortfolioShadowLaneV2:
             error_code="SHADOW_SCORECARD_JOURNAL",
         ) as db:
             identity = db.execute("PRAGMA application_id").fetchone()[0]
-            if identity == 0 and db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is None:
-                for stmt in SCORECARD_BASE_DDL:
+            cur_inode = self._file_inode()
+            needs_ddl = (
+                identity == 0
+                or cur_inode is None
+                or cur_inode != self._initialized_inode
+            )
+            if needs_ddl:
+                if identity == 0 and db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is None:
+                    for stmt in SCORECARD_BASE_DDL:
+                        db.execute(stmt)
+                    db.execute(f"PRAGMA application_id={SCORECARD_APP_ID}")
+                else:
+                    require_contract(identity == SCORECARD_APP_ID, "SCORECARD_IDENTITY_MISMATCH")
+                for stmt in SHADOW_V2_DDL:
                     db.execute(stmt)
-                db.execute(f"PRAGMA application_id={SCORECARD_APP_ID}")
+                for stmt in PORTFOLIO_SHADOW_V4_DDL:
+                    db.execute(stmt)
+                self._initialized_inode = cur_inode
+                # DB replaced or re-initialized; force full ledger_jsonl rewrite on next save.
+                self._persisted_ledger_sig.clear()
             else:
                 require_contract(identity == SCORECARD_APP_ID, "SCORECARD_IDENTITY_MISMATCH")
-            for stmt in SHADOW_V2_DDL:
-                db.execute(stmt)
-            for stmt in PORTFOLIO_SHADOW_V4_DDL:
-                db.execute(stmt)
             yield db
 
     @contextmanager
@@ -272,6 +337,8 @@ class PortfolioShadowLaneV2:
             self._cum_slippage[cache_key] = ZERO
 
         self._tier_rebalancers[cache_key] = rebalancer
+        # Force ledger_jsonl write on first persist after restore unless already known.
+        self._persisted_ledger_sig.pop(cache_key, None)
         return rebalancer
 
     @staticmethod
@@ -287,11 +354,11 @@ class PortfolioShadowLaneV2:
         return portfolio_cycle_from_row(data, tier_rows)
 
     @contextmanager
-    def _atomic_tier_write(self, manifest: CandidateManifestV2):
-        """Transactionally guard SQLite write and evict mutated tier caches on rollback."""
-        pkey = self._plugin_key(manifest)
+    def _atomic_cycle_write(self, manifests: Sequence[CandidateManifestV2]):
+        """Single SQLite transaction across all plugins in a cycle; evicts touched caches on rollback."""
         tier_keys = [
-            (pkey, format_canonical_decimal(t) or str(t))
+            (self._plugin_key(m), format_canonical_decimal(t) or str(t))
+            for m in manifests
             for t in self.capital_tiers_usdt
         ]
         try:
@@ -301,7 +368,181 @@ class PortfolioShadowLaneV2:
             for ck in tier_keys:
                 self._tier_rebalancers.pop(ck, None)
                 self._cum_slippage.pop(ck, None)
+                self._persisted_ledger_sig.pop(ck, None)
             raise
+
+    @contextmanager
+    def _atomic_tier_write(self, manifest: CandidateManifestV2):
+        """Transactionally guard SQLite write and evict mutated tier caches on rollback."""
+        with self._atomic_cycle_write((manifest,)) as db:
+            yield db
+
+    @staticmethod
+    def _prune_tables_in_tx(
+        db: sqlite3.Connection,
+        *,
+        min_cycle_ms: int | None = None,
+        max_snapshot_rows: int | None = None,
+    ) -> dict[str, int]:
+        """Prune expired shadow v4 rows atomically while preserving active/latest watermarks & triggers."""
+        if min_cycle_ms is None and max_snapshot_rows is None:
+            return {"cycles": 0, "tiers": 0, "suppressed": 0}
+
+        tiers_deleted = 0
+        cycles_deleted = 0
+        suppressed_deleted = 0
+
+        # Pre-check whether any rows qualify before touching immutable-delete triggers.
+        tier_ids_to_delete: list[tuple[str, str, str, str, int]] = []
+        if min_cycle_ms is not None or max_snapshot_rows is not None:
+            # Always keep the latest row per (strategy_id, strategy_version, spec_sha256, tier_usdt).
+            if min_cycle_ms is not None:
+                rows = db.execute(
+                    f"""SELECT t.strategy_id, t.strategy_version, t.spec_sha256, t.tier_usdt, t.cycle_ms
+                        FROM {PORTFOLIO_SHADOW_TIERS_TABLE} t
+                        WHERE t.cycle_ms < ?
+                          AND t.cycle_ms < (
+                              SELECT max(t2.cycle_ms) FROM {PORTFOLIO_SHADOW_TIERS_TABLE} t2
+                              WHERE t2.strategy_id = t.strategy_id
+                                AND t2.strategy_version = t.strategy_version
+                                AND t2.spec_sha256 = t.spec_sha256
+                                AND t2.tier_usdt = t.tier_usdt
+                          )""",
+                    (min_cycle_ms,),
+                ).fetchall()
+                tier_ids_to_delete.extend(
+                    (str(r[0]), str(r[1]), str(r[2]), str(r[3]), int(r[4])) for r in rows
+                )
+            if max_snapshot_rows is not None:
+                keep_n = max(1, max_snapshot_rows)
+                groups = db.execute(
+                    f"""SELECT DISTINCT strategy_id, strategy_version, spec_sha256, tier_usdt
+                        FROM {PORTFOLIO_SHADOW_TIERS_TABLE}"""
+                ).fetchall()
+                seen_del = set(tier_ids_to_delete)
+                for sid, sver, spec, tier in groups:
+                    excess = db.execute(
+                        f"""SELECT cycle_ms FROM {PORTFOLIO_SHADOW_TIERS_TABLE}
+                            WHERE strategy_id=? AND strategy_version=? AND spec_sha256=? AND tier_usdt=?
+                            ORDER BY cycle_ms DESC LIMIT -1 OFFSET ?""",
+                        (sid, sver, spec, tier, keep_n),
+                    ).fetchall()
+                    for (cms,) in excess:
+                        key = (str(sid), str(sver), str(spec), str(tier), int(cms))
+                        if key not in seen_del:
+                            seen_del.add(key)
+                            tier_ids_to_delete.append(key)
+
+        has_old_cycles = False
+        if min_cycle_ms is not None:
+            has_old_cycles = (
+                db.execute(
+                    f"""SELECT 1 FROM {PORTFOLIO_SHADOW_CYCLES_TABLE} c
+                        WHERE c.cycle_ms < ?
+                          AND c.cycle_ms < (
+                              SELECT max(c2.cycle_ms) FROM {PORTFOLIO_SHADOW_CYCLES_TABLE} c2
+                              WHERE c2.strategy_id = c.strategy_id
+                                AND c2.strategy_version = c.strategy_version
+                                AND c2.spec_sha256 = c.spec_sha256
+                          )
+                        LIMIT 1""",
+                    (min_cycle_ms,),
+                ).fetchone()
+                is not None
+            )
+        elif max_snapshot_rows is not None and tier_ids_to_delete:
+            has_old_cycles = True
+
+        if tier_ids_to_delete or has_old_cycles:
+            db.execute("DROP TRIGGER IF EXISTS retain_shadow_v4_tiers")
+            db.execute("DROP TRIGGER IF EXISTS retain_shadow_v4_cycles")
+            try:
+                if tier_ids_to_delete:
+                    db.executemany(
+                        f"""DELETE FROM {PORTFOLIO_SHADOW_TIERS_TABLE}
+                            WHERE strategy_id=? AND strategy_version=? AND spec_sha256=?
+                              AND tier_usdt=? AND cycle_ms=?""",
+                        tier_ids_to_delete,
+                    )
+                    tiers_deleted = len(tier_ids_to_delete)
+
+                if min_cycle_ms is not None:
+                    cur = db.execute(
+                        f"""DELETE FROM {PORTFOLIO_SHADOW_CYCLES_TABLE}
+                            WHERE cycle_ms < ?
+                              AND cycle_ms < (
+                                  SELECT max(c2.cycle_ms) FROM {PORTFOLIO_SHADOW_CYCLES_TABLE} c2
+                                  WHERE c2.strategy_id = {PORTFOLIO_SHADOW_CYCLES_TABLE}.strategy_id
+                                    AND c2.strategy_version = {PORTFOLIO_SHADOW_CYCLES_TABLE}.strategy_version
+                                    AND c2.spec_sha256 = {PORTFOLIO_SHADOW_CYCLES_TABLE}.spec_sha256
+                              )
+                              AND observation_id NOT IN (
+                                  SELECT DISTINCT observation_id FROM {PORTFOLIO_SHADOW_TIERS_TABLE}
+                              )""",
+                        (min_cycle_ms,),
+                    )
+                    cycles_deleted += int(cur.rowcount)
+                if max_snapshot_rows is not None and tiers_deleted > 0:
+                    cur = db.execute(
+                        f"""DELETE FROM {PORTFOLIO_SHADOW_CYCLES_TABLE}
+                            WHERE cycle_ms < (
+                                  SELECT max(c2.cycle_ms) FROM {PORTFOLIO_SHADOW_CYCLES_TABLE} c2
+                                  WHERE c2.strategy_id = {PORTFOLIO_SHADOW_CYCLES_TABLE}.strategy_id
+                                    AND c2.strategy_version = {PORTFOLIO_SHADOW_CYCLES_TABLE}.strategy_version
+                                    AND c2.spec_sha256 = {PORTFOLIO_SHADOW_CYCLES_TABLE}.spec_sha256
+                              )
+                              AND observation_id NOT IN (
+                                  SELECT DISTINCT observation_id FROM {PORTFOLIO_SHADOW_TIERS_TABLE}
+                              )"""
+                    )
+                    cycles_deleted += int(cur.rowcount)
+            finally:
+                db.execute(PORTFOLIO_SHADOW_TIERS_DELETE_TRIGGER_SQL)
+                db.execute(PORTFOLIO_SHADOW_CYCLES_DELETE_TRIGGER_SQL)
+
+        if min_cycle_ms is not None:
+            cur_sup = db.execute(
+                f"DELETE FROM {PORTFOLIO_SHADOW_SUPPRESSED_TABLE} WHERE cycle_ms < ?",
+                (min_cycle_ms,),
+            )
+            suppressed_deleted = int(cur_sup.rowcount)
+
+        return {
+            "cycles": cycles_deleted,
+            "tiers": tiers_deleted,
+            "suppressed": suppressed_deleted,
+        }
+
+    def prune_before(
+        self,
+        min_cycle_ms: int | None = None,
+        *,
+        max_snapshot_rows: int | None = None,
+        vacuum: bool = False,
+    ) -> dict[str, int]:
+        """Prune expired shadow v4 snapshots, cycles, and suppressed events while preserving latest state."""
+        if min_cycle_ms is not None:
+            require_exact_int(min_cycle_ms, "min_cycle_ms", minimum=1)
+        if max_snapshot_rows is not None:
+            require_exact_int(max_snapshot_rows, "max_snapshot_rows", minimum=1, maximum=1_000_000)
+        with self._write() as db:
+            counts = self._prune_tables_in_tx(
+                db,
+                min_cycle_ms=min_cycle_ms,
+                max_snapshot_rows=max_snapshot_rows,
+            )
+        if vacuum and any(counts.values()):
+            with open_rw_sqlite(
+                self.path,
+                mode="rw",
+                timeout=3,
+                synchronous="FULL",
+                require_delete_journal=True,
+                error_cls=ValueError,
+                error_code="SHADOW_SCORECARD_JOURNAL",
+            ) as vdb:
+                vdb.execute("VACUUM")
+        return counts
 
     def run_cycle(
         self,
@@ -313,13 +554,18 @@ class PortfolioShadowLaneV2:
     ) -> tuple[PortfolioShadowCycleRecord, ...]:
         """Evaluate every registered PortfolioPluginV2 once on frame and run all tiers in parallel."""
         require_contract(isinstance(frame, CrossAssetFrameV2), "INVALID_CROSS_ASSET_FRAME_V2")
+        if not self._plugins:
+            return ()
 
         emitted: list[PortfolioShadowCycleRecord] = []
         utc_day = frame.cycle_ms // DAY_MS
+        manifests = [m for m, _ in self._plugins.values()]
+        pending_ledger_sigs: dict[tuple[str, str], tuple[int, ...]] = {}
+        wrote_new_cycle = False
 
-        for manifest, plugin in self._plugins.values():
-            with self._atomic_tier_write(manifest) as db:
-                db.row_factory = sqlite3.Row
+        with self._atomic_cycle_write(manifests) as db:
+            db.row_factory = sqlite3.Row
+            for manifest, plugin in self._plugins.values():
                 existing = db.execute(
                     f"""SELECT * FROM {PORTFOLIO_SHADOW_CYCLES_TABLE}
                         WHERE strategy_id=? AND strategy_version=? AND spec_sha256=?
@@ -341,6 +587,7 @@ class PortfolioShadowLaneV2:
                     emitted.append(self._cycle_from_row(dict(existing), [dict(r) for r in t_rows]))
                     continue
 
+                wrote_new_cycle = True
                 wm = db.execute(
                     f"""SELECT max(bar_cutoff_ms) AS max_cutoff, max(cycle_ms) AS max_cycle
                         FROM {PORTFOLIO_SHADOW_CYCLES_TABLE}
@@ -424,6 +671,8 @@ class PortfolioShadowLaneV2:
                 target_weights_json = canonical_encode(weights_dict)
                 catastrophe_stops_json = canonical_encode(stops_dict)
                 gross_lev_str = format_canonical_decimal(decision.gross_leverage) or "0"
+                # Serialize shared signal state ONCE per plugin (not 5x per plugin).
+                next_state_json = next_state.to_json()
 
                 cycle_fields: dict[str, Any] = {
                     "observation_id": observation_id,
@@ -462,7 +711,7 @@ class PortfolioShadowLaneV2:
                         manifest.spec_sha256,
                         next_state.state_version,
                         next_state.updated_ms,
-                        next_state.to_json(),
+                        next_state_json,
                         next_state.state_sha256,
                     ),
                 )
@@ -495,6 +744,7 @@ class PortfolioShadowLaneV2:
                 )
 
                 tier_records: dict[str, PortfolioTierSnapshotRecord] = {}
+                pkey = self._plugin_key(manifest)
                 for tier_usdt in self.capital_tiers_usdt:
                     tier_label = format_canonical_decimal(tier_usdt) or str(tier_usdt)
                     rebalancer = self._get_or_restore_tier_rebalancer(
@@ -512,7 +762,7 @@ class PortfolioShadowLaneV2:
                         funding=funding,
                         now_ms=frame.cycle_ms,
                     )
-                    cache_key = (self._plugin_key(manifest), tier_label)
+                    cache_key = (pkey, tier_label)
                     cum_slip = self._cum_slippage.get(cache_key, ZERO) + res.slippage_usdt
                     self._cum_slippage[cache_key] = cum_slip
 
@@ -643,31 +893,58 @@ class PortfolioShadowLaneV2:
                             tier_payload_sha,
                         ),
                     )
-                    db.execute(
-                        f"""INSERT INTO {PORTFOLIO_SHADOW_STATE_TABLE}
-                            (strategy_id,strategy_version,spec_sha256,tier_key,state_version,
-                             updated_ms,state_json,state_sha256,rebalancer_checkpoint_json,ledger_jsonl)
-                            VALUES (?,?,?,?,?,?,?,?,?,?)
-                            ON CONFLICT(strategy_id,strategy_version,spec_sha256,tier_key) DO UPDATE SET
-                                state_version=excluded.state_version,
-                                updated_ms=excluded.updated_ms,
-                                state_json=excluded.state_json,
-                                state_sha256=excluded.state_sha256,
-                                rebalancer_checkpoint_json=excluded.rebalancer_checkpoint_json,
-                                ledger_jsonl=excluded.ledger_jsonl""",
-                        (
-                            manifest.strategy_id,
-                            manifest.strategy_version,
-                            manifest.spec_sha256,
-                            tier_label,
-                            next_state.state_version,
-                            next_state.updated_ms,
-                            next_state.to_json(),
-                            next_state.state_sha256,
-                            canonical_encode(rebalancer.checkpoint()),
-                            serialize_ledger_to_jsonl(rebalancer.engine.ledger),
-                        ),
-                    )
+                    ledger_sig = _ledger_signature(rebalancer.engine.ledger)
+                    prev_sig = pending_ledger_sigs.get(cache_key, self._persisted_ledger_sig.get(cache_key))
+                    ckpt_json = canonical_encode(rebalancer.checkpoint())
+                    if prev_sig is None or ledger_sig != prev_sig:
+                        db.execute(
+                            f"""INSERT INTO {PORTFOLIO_SHADOW_STATE_TABLE}
+                                (strategy_id,strategy_version,spec_sha256,tier_key,state_version,
+                                 updated_ms,state_json,state_sha256,rebalancer_checkpoint_json,ledger_jsonl)
+                                VALUES (?,?,?,?,?,?,'',?,?,?)
+                                ON CONFLICT(strategy_id,strategy_version,spec_sha256,tier_key) DO UPDATE SET
+                                    state_version=excluded.state_version,
+                                    updated_ms=excluded.updated_ms,
+                                    state_json='',
+                                    state_sha256=excluded.state_sha256,
+                                    rebalancer_checkpoint_json=excluded.rebalancer_checkpoint_json,
+                                    ledger_jsonl=excluded.ledger_jsonl""",
+                            (
+                                manifest.strategy_id,
+                                manifest.strategy_version,
+                                manifest.spec_sha256,
+                                tier_label,
+                                next_state.state_version,
+                                next_state.updated_ms,
+                                next_state.state_sha256,
+                                ckpt_json,
+                                serialize_ledger_to_jsonl(rebalancer.engine.ledger),
+                            ),
+                        )
+                        pending_ledger_sigs[cache_key] = ledger_sig
+                    else:
+                        db.execute(
+                            f"""INSERT INTO {PORTFOLIO_SHADOW_STATE_TABLE}
+                                (strategy_id,strategy_version,spec_sha256,tier_key,state_version,
+                                 updated_ms,state_json,state_sha256,rebalancer_checkpoint_json,ledger_jsonl)
+                                VALUES (?,?,?,?,?,?,'',?,?,NULL)
+                                ON CONFLICT(strategy_id,strategy_version,spec_sha256,tier_key) DO UPDATE SET
+                                    state_version=excluded.state_version,
+                                    updated_ms=excluded.updated_ms,
+                                    state_json='',
+                                    state_sha256=excluded.state_sha256,
+                                    rebalancer_checkpoint_json=excluded.rebalancer_checkpoint_json""",
+                            (
+                                manifest.strategy_id,
+                                manifest.strategy_version,
+                                manifest.spec_sha256,
+                                tier_label,
+                                next_state.state_version,
+                                next_state.updated_ms,
+                                next_state.state_sha256,
+                                ckpt_json,
+                            ),
+                        )
                     tier_records[tier_label] = self._tier_from_row(
                         {**tier_fields, "payload_sha256": tier_payload_sha}
                     )
@@ -694,6 +971,27 @@ class PortfolioShadowLaneV2:
                         tier_snapshots=MappingProxyType(tier_records),
                     )
                 )
+
+            if wrote_new_cycle and (
+                self.max_snapshot_rows is not None
+                or (self.retention_days is not None and utc_day != self._last_prune_utc_day)
+            ):
+                min_cycle = (
+                    max(1, (utc_day - self.retention_days) * DAY_MS)
+                    if self.retention_days is not None
+                    else None
+                )
+                self._prune_tables_in_tx(
+                    db,
+                    min_cycle_ms=min_cycle,
+                    max_snapshot_rows=self.max_snapshot_rows,
+                )
+
+        # Commit succeeded: publish updated ledger signatures and prune day watermark.
+        if pending_ledger_sigs:
+            self._persisted_ledger_sig.update(pending_ledger_sigs)
+        if wrote_new_cycle and self.retention_days is not None:
+            self._last_prune_utc_day = utc_day
         return tuple(emitted)
 
     def list_portfolio_cycles(
