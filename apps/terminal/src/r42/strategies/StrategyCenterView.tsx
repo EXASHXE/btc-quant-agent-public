@@ -60,10 +60,11 @@ function AllocationEditor({ rows, disabled, send, feedback }: Controls & { rows:
   </section>;
 }
 
-function StrategyCard({ row, disabled, send, feedback }: Controls & { row: Strategy }) {
+function StrategyCard({ row, disabled, shadowDisabled, send, feedback }: Controls & { row: Strategy; shadowDisabled: boolean }) {
   const [confirm, setConfirm] = useState(false);
   const {strategy_id: id, qualification, mode, dev} = row;
   const locked = disabled || qualification !== 'QUALIFIED';
+  const shadowLocked = shadowDisabled || qualification !== 'QUALIFIED';
   const shadow = mode === 'SHADOW';
   const exposed = mode === 'ACTIVE' || mode === 'PAUSE_NEW_ENTRIES';
   const target = (target_mode: CommandInput['target_mode']) => {
@@ -89,7 +90,7 @@ function StrategyCard({ row, disabled, send, feedback }: Controls & { row: Strat
       {row.shadow !== '—' && ' · Shadow ' + pct(row.shadow)}
       {row.live !== '—' && ' · Live ' + pct(row.live)}</p>}
     {qualification !== 'QUALIFIED' && <p>{blocked(row) ? '未获运行准入，仅可查看' : '待资格审核，仅可查看'}</p>}
-    {!exposed ? <button className="r42-btn subtle sm" disabled={locked}
+    {!exposed ? <button className="r42-btn subtle sm" disabled={shadowLocked}
       onClick={()=>target(shadow ? 'INACTIVE' : 'SHADOW')}>{shadow ? '退出 Shadow 赛马' : '加入 Shadow 赛马'}</button> :
       <>
         <p>暂停新开仓，继续保护与管理已有持仓</p>
@@ -117,7 +118,7 @@ function receipt(snapshot: Snapshot, flatten: boolean) {
 }
 
 export default function StrategyCenterView({service}: {service: Service}) {
-  const {strategy_catalog: rows, strategy_writable} = service.data.ops;
+  const {strategy_catalog: rows, strategy_writable, shadow_writable, reload_required} = service.data.ops;
   const [filter,setFilter] = useState<typeof filters[number]>('全部');
   const [busy,setBusy] = useState(false);
   const [feedback,setFeedback] = useState('');
@@ -125,11 +126,15 @@ export default function StrategyCenterView({service}: {service: Service}) {
   const qualified = rows.filter(s => s.qualification === 'QUALIFIED');
   const active = rows.filter(s => s.mode === 'ACTIVE');
   const total = sumDecimals(active.map(s=>s.allocation));
-  const available = service.mode === 'SIMULATION' && strategy_writable;
+  const activeWritable = service.mode === 'SIMULATION' && strategy_writable;
+  const shadowWritable = (service.mode === 'DISABLED' || service.mode === 'SIMULATION' || service.mode === 'LIVE_PILOT') && shadow_writable;
   const visible = rows.filter(s => filter === '全部' || (blocked(s) ? filter === '未准入'
     : s.mode === 'INACTIVE' ? filter === '待启用' : filter === '运行中'));
   async function send(action: Action, confirmed = false) {
-    if (!available || busy || !service.client) return;
+    const isShadowToggle = action.command_type === 'STRATEGY_SET_MODE' &&
+      (action.target_mode === 'SHADOW' || action.target_mode === 'INACTIVE');
+    const permitted = isShadowToggle ? shadowWritable : activeWritable;
+    if (!permitted || busy || !service.client) return;
     const guard = verifyExplicitConfirmation({commandType:action.command_type, targetMode:action.target_mode,
       explicitlyConfirmed:confirmed, summary:action.strategy_id ?? '策略组合'});
     if (!guard.confirmed) return;
@@ -144,7 +149,7 @@ export default function StrategyCenterView({service}: {service: Service}) {
     } catch (err) { setFeedback(err instanceof ApiError && err.status >= 400 && err.status < 500 ? '执行失败' : '未确认执行结果，请刷新核对'); }
     finally { setBusy(false); }
   }
-  const controls = { disabled: !available || busy, send };
+  const controls = { disabled: !activeWritable || busy, shadowDisabled: !shadowWritable || busy, send };
   return <div className="sc-center r42-stack">
     <dl className="r42-surface sc-metrics sc-overview">
       <div><dt>候选策略</dt><dd>{rows.length}</dd></div>
@@ -152,20 +157,24 @@ export default function StrategyCenterView({service}: {service: Service}) {
       <div><dt>ACTIVE 权重</dt><dd>{pct(ratioToPct(total))}</dd></div>
       <div><dt>交易模式</dt><dd><span className="r42-pill accent">{label(service.mode,'未连接')}</span></dd></div>
     </dl>
-    {!available && <p>{service.mode !== 'SIMULATION' ? '仅模拟盘可调整策略，当前只读' : '服务端未提供可用的策略目录，当前只读'}</p>}
+    {reload_required && <section className="r42-surface sc-panel" role="status" data-testid="reload-required-banner">
+      <strong>组合配置已保存，待重启生效</strong>
+      <p>新的策略启用权重已原子落盘，将在下一次服务重启或版本升级时完成因果预热并生效。</p>
+    </section>}
+    {!activeWritable && <p>{service.mode !== 'SIMULATION' ? (shadowWritable ? '仅模拟盘可调整启用权重与暂停平仓，Shadow 赛马可随时切换' : '仅模拟盘可调整策略，当前只读') : '服务端未提供可用的策略目录，当前只读'}</p>}
     <div className="sc-board">
       <div className="r42-stack">
         <div className="sc-filters" role="group" aria-label="策略筛选">
           {filters.map(f=><button className="r42-btn sm" key={f} aria-pressed={filter===f} onClick={()=>setFilter(f)}>{f}</button>)}
         </div>
         <div className="sc-cards">
-          {visible.map(row=><StrategyCard key={[row.strategy_id,row.strategy_version,row.qualification,row.mode,available].join('/')}
+          {visible.map(row=><StrategyCard key={[row.strategy_id,row.strategy_version,row.qualification,row.mode,activeWritable,shadowWritable].join('/')}
             row={row} {...controls} feedback={subject === row.strategy_id ? feedback : ''}/>)}
         </div>
         {!visible.length && <p>暂无匹配策略</p>}
       </div>
       {qualified.length > 0 && <AllocationEditor rows={qualified} {...controls} feedback={subject === undefined ? feedback : ''}
-        key={JSON.stringify([available,...qualified.map(s=>[s.strategy_id,s.strategy_version,s.allocation,s.mode])])}/>}
+        key={JSON.stringify([activeWritable,...qualified.map(s=>[s.strategy_id,s.strategy_version,s.allocation,s.mode])])}/>}
     </div>
   </div>;
 }

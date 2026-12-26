@@ -721,4 +721,53 @@ describe('Real loopback quant-api <-> R4.2 Terminal E2E acceptance', () => {
     // Ensure ApiError class contract preserved
     expect(ApiError).toBeDefined();
   });
+
+  it('completes one-time /v1/auth/pair and /exchange lifecycle with 410 replay burn', async () => {
+    // Unauthenticated create -> 401
+    const unauth = await fetch(live.baseUrl + '/v1/auth/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl_sec: 120 }),
+    });
+    expect(unauth.status).toBe(401);
+
+    // Authenticated create -> 201 with code and zero raw token leak
+    const created = await fetch(live.baseUrl + '/v1/auth/pair', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${LIVE_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ ttl_sec: 120 }),
+    });
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as { code: string; token?: string };
+    expect(createdBody.token).toBeUndefined();
+    expect(createdBody.code.length).toBeGreaterThanOrEqual(16);
+
+    // First exchange -> 200 with bearer token
+    const first = await fetch(live.baseUrl + '/v1/auth/pair/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: createdBody.code }),
+    });
+    expect(first.status).toBe(200);
+    expect(((await first.json()) as { token: string }).token).toBe(LIVE_TOKEN);
+
+    // Replay exchange -> 410 expired/used
+    const replay = await fetch(live.baseUrl + '/v1/auth/pair/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: createdBody.code }),
+    });
+    expect(replay.status).toBe(410);
+
+    // Unknown code -> 401 invalid
+    const bogus = await fetch(live.baseUrl + '/v1/auth/pair/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'bogus_invalid_code_1234' }),
+    });
+    expect(bogus.status).toBe(401);
+  });
 });

@@ -5,12 +5,14 @@ from __future__ import annotations
 from fastapi import APIRouter, FastAPI
 
 from .ai import router as ai_router
+from .auth import router as auth_router
 from .execution import router as execution_router
 from .market import router as market_router
 from .ops import router as ops_router
 from .sse import router as sse_router
 
 API_ROUTERS: tuple[APIRouter, ...] = (
+    auth_router,
     ops_router,
     market_router,
     execution_router,
@@ -28,6 +30,7 @@ def register_routes(app: FastAPI) -> None:
 __all__ = [
     "API_ROUTERS",
     "ai_router",
+    "auth_router",
     "execution_router",
     "market_router",
     "ops_router",

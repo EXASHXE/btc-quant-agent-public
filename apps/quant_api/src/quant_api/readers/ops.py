@@ -3,10 +3,13 @@
 import json
 from decimal import Decimal, InvalidOperation
 
+from quant_core.manifest import ManifestStore
 from quant_core.pilot1 import STEP
+from quant_core.plugins.composite import CompositePortfolioPlugin
 from quant_core.portfolio_rebalancer import REBALANCER_CHECKPOINT_KIND
 from quant_core.shadow_v2 import (
     PORTFOLIO_SHADOW_CYCLES_TABLE,
+    PORTFOLIO_SHADOW_TIERS_TABLE,
     SHADOW_OBSERVATIONS_TABLE,
 )
 from quant_core.strategy_b2_adapter import B2_STRATEGY_SPEC
@@ -521,6 +524,185 @@ def pilot_burnin_status(config, *, store=None) -> dict | None:
     }
 
 
+def _latest_shadow_return_pct(config, strategy_id: str, spec_sha256: str | None, now_ms: int) -> str | None:
+    try:
+        with source(config, "prospective_scorecard") as db:
+            if not sqlite_table_exists(db, PORTFOLIO_SHADOW_TIERS_TABLE):
+                return None
+            if spec_sha256:
+                first_row = db.execute(
+                    f"""SELECT tier_usdt, equity_before_usdt FROM {PORTFOLIO_SHADOW_TIERS_TABLE}
+                        WHERE strategy_id=? AND spec_sha256=? AND cycle_ms<=?
+                        ORDER BY cycle_ms ASC, CAST(tier_usdt AS REAL) DESC LIMIT 1""",
+                    (strategy_id, spec_sha256, now_ms),
+                ).fetchone()
+                last_row = (
+                    db.execute(
+                        f"""SELECT equity_after_usdt FROM {PORTFOLIO_SHADOW_TIERS_TABLE}
+                            WHERE strategy_id=? AND spec_sha256=? AND tier_usdt=? AND cycle_ms<=?
+                            ORDER BY cycle_ms DESC LIMIT 1""",
+                        (strategy_id, spec_sha256, first_row["tier_usdt"], now_ms),
+                    ).fetchone()
+                    if first_row is not None
+                    else None
+                )
+            else:
+                return None
+            if first_row is None or last_row is None:
+                return None
+            start_eq = Decimal(str(first_row["equity_before_usdt"]))
+            end_eq = Decimal(str(last_row["equity_after_usdt"]))
+            if start_eq <= Decimal("0"):
+                return None
+            return amount(((end_eq - start_eq) / start_eq * Decimal("100")).quantize(Decimal("0.01")))
+    except (*READ_ERRORS, InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def strategy_control_projection(config, now_ms: int) -> dict:
+    """Read-only P1 strategy catalog, writability flags, and reload_required projection."""
+    store = ManifestStore(config.state_root)
+    try:
+        exists = store.exists()
+    except Exception:  # noqa: BLE001 - fail closed read-only on corrupt/unsafe store
+        return {
+            "strategy_writable": False,
+            "shadow_writable": False,
+            "reload_required": False,
+        }
+    if not exists:
+        return {
+            "strategy_writable": False,
+            "shadow_writable": False,
+            "reload_required": False,
+        }
+    try:
+        doc = store.load()
+    except Exception:  # noqa: BLE001
+        return {
+            "strategy_writable": False,
+            "shadow_writable": False,
+            "reload_required": False,
+        }
+
+    worker_state = None
+    saved = None
+    try:
+        reader = ExecutionReader(config.execution_db)
+        worker_state = reader.read_worker_state()
+        saved = reader.pilot_checkpoint()
+    except READ_ERRORS:
+        worker_state = None
+        saved = None
+
+    loaded_active_ver = (
+        worker_state.get("loaded_active_config_version")
+        if isinstance(worker_state, dict)
+        else None
+    )
+    child_modes: dict[str, str] = {}
+    if isinstance(worker_state, dict) and isinstance(worker_state.get("child_modes"), dict):
+        child_modes = {str(k): str(v) for k, v in worker_state["child_modes"].items()}
+    single_mode = (
+        worker_state.get("single_strategy_mode")
+        if isinstance(worker_state, dict) and isinstance(worker_state.get("single_strategy_mode"), str)
+        else None
+    )
+
+    live_ret_by_id: dict[str, str] = {}
+    if (
+        isinstance(saved, dict)
+        and saved.get("kind") == REBALANCER_CHECKPOINT_KIND
+        and isinstance(worker_state, dict)
+    ):
+        try:
+            init_cash = Decimal(str(saved.get("initial_cash_usdt") or "0"))
+            cur_nav = Decimal(str(worker_state.get("current_nav_usdt") or "0"))
+            if init_cash > Decimal("0"):
+                ret_str = amount(((cur_nav - init_cash) / init_cash * Decimal("100")).quantize(Decimal("0.01")))
+                if ret_str is not None:
+                    if saved.get("strategy_id") == "COMPOSITE_PORTFOLIO_V1":
+                        for cid in child_modes:
+                            live_ret_by_id[cid] = ret_str
+                    else:
+                        live_ret_by_id[str(saved.get("strategy_id"))] = ret_str
+        except (InvalidOperation, ValueError, TypeError):
+            pass
+
+    catalog_rows: list[dict] = []
+    active_allocations: dict[str, str] = {}
+    strategy_states: dict[str, str] = {}
+    for entry in doc.catalog:
+        eff_mode = entry.mode
+        if entry.strategy_id in child_modes and entry.mode in ("ACTIVE", "PAUSE_NEW_ENTRIES", "FLATTEN_AND_PAUSE"):
+            eff_mode = child_modes[entry.strategy_id]
+        elif (
+            single_mode is not None
+            and isinstance(saved, dict)
+            and saved.get("strategy_id") == entry.strategy_id
+            and entry.mode in ("ACTIVE", "PAUSE_NEW_ENTRIES", "FLATTEN_AND_PAUSE")
+        ):
+            eff_mode = single_mode
+        alloc_str = amount(entry.allocation) or "0"
+        if entry.allocation > Decimal("0"):
+            active_allocations[entry.strategy_id] = alloc_str
+        strategy_states[entry.strategy_id] = eff_mode
+
+        dm = dict(entry.dev_metrics) if entry.dev_metrics is not None else {}
+        dev_net = dm.get("net") or dm.get("net_return_pct")
+        dev_sharpe = dm.get("sharpe")
+        dev_dd = dm.get("drawdown") or dm.get("peak_dd_pct")
+        sh_ret = _latest_shadow_return_pct(config, entry.strategy_id, entry.spec_sha256, now_ms)
+        live_ret = live_ret_by_id.get(entry.strategy_id)
+
+        catalog_rows.append(
+            {
+                "strategy_id": entry.strategy_id,
+                "strategy_version": entry.strategy_version,
+                "qualification": entry.qualification,
+                "mode": eff_mode,
+                "allocation": alloc_str,
+                "governance_ceiling": entry.governance_ceiling,
+                "spec_sha256": entry.spec_sha256,
+                "artifact_sha256": entry.artifact_sha256,
+                "dev": {
+                    "net": dev_net if dev_net is not None else "—",
+                    "sharpe": dev_sharpe if dev_sharpe is not None else "—",
+                    "drawdown": dev_dd if dev_dd is not None else "—",
+                },
+                "dev_benchmark": {
+                    "net_return_pct": dev_net,
+                    "sharpe": dev_sharpe,
+                    "peak_dd_pct": dev_dd,
+                },
+                "shadow": sh_ret,
+                "live": live_ret,
+                "forward_attribution": {
+                    "shadow": {"net_return_pct": sh_ret} if sh_ret is not None else None,
+                    "live": {"net_return_pct": live_ret} if live_ret is not None else None,
+                },
+            }
+        )
+
+    reload_required = bool(
+        doc.reload_required
+        or (
+            isinstance(loaded_active_ver, int)
+            and loaded_active_ver != doc.active_config_version
+        )
+    )
+    return {
+        "strategy_catalog": catalog_rows,
+        "active_allocations": active_allocations,
+        "strategy_states": strategy_states,
+        "config_version": doc.config_version,
+        "active_config_version": doc.active_config_version,
+        "reload_required": reload_required,
+        "shadow_writable": config.trade_mode in ("DISABLED", "SIMULATION", "LIVE_PILOT"),
+        "strategy_writable": config.trade_mode == "SIMULATION",
+    }
+
+
 def ops(config, now_ms, *, store=None):
     radar = heartbeat(config, "radar_ops", now_ms, config.market_ttl_ms)
     guardian = heartbeat(config, "guardian_ticks", now_ms, 120_000)
@@ -550,6 +732,9 @@ def ops(config, now_ms, *, store=None):
 
     portfolio_manifest = active_portfolio_manifest(config, now_ms)
     reg_manifests = registered_manifests(config, now_ms)
+    control = strategy_control_projection(config, now_ms)
+    # Keep import used only for runtime typing clarity.
+    _ = CompositePortfolioPlugin
 
     stamps = [h["as_of_ms"] for h in (radar, guardian) if h["as_of_ms"] is not None]
     if stamps:
@@ -565,6 +750,9 @@ def ops(config, now_ms, *, store=None):
     elif portfolio_manifest is not None:
         state = "AVAILABLE"
         ops_as_of = portfolio_manifest.get("as_of_ms") or now_ms
+    elif control.get("strategy_catalog") is not None:
+        state = "AVAILABLE"
+        ops_as_of = now_ms
     else:
         state = "UNAVAILABLE"
         ops_as_of = None
@@ -582,6 +770,7 @@ def ops(config, now_ms, *, store=None):
         portfolio_manifest=portfolio_manifest,
         ai=ai_info,
         pilot_burnin=pilot_burnin_status(config, store=store),
+        **control,
     )
 
 

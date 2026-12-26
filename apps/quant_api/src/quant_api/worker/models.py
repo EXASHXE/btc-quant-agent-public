@@ -32,7 +32,9 @@ ALLOWED_LAYER3_GOVERNANCE_CEILINGS: frozenset[str] = frozenset({"ELIGIBLE_ALLOWE
 
 
 def _is_hold_strategy(strategy_id: str | None) -> bool:
-    return isinstance(strategy_id, str) and strategy_id in HOLD_STRATEGY_IDS
+    return isinstance(strategy_id, str) and (
+        strategy_id in HOLD_STRATEGY_IDS or strategy_id.upper() in HOLD_STRATEGY_IDS
+    )
 
 
 def validate_loaded_portfolio_plugin(

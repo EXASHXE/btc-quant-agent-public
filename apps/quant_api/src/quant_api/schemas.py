@@ -96,7 +96,7 @@ class Preview(StrictModel):
     maintenance_margin_rate: StrictStr | None = None
     use_account: bool = False
     exit_policy: ExitPolicyInput | None = None
-    strategy_id: str | None = Field(default=None, pattern=r"^(?:P|[A-Z][A-Z0-9_]{2,63})$")
+    strategy_id: str | None = Field(default=None, pattern=r"^(?:P|[A-Za-z][A-Za-z0-9_]{2,63})$")
     ttl_ms: int | None = Field(default=None, ge=1, le=86_400_000)
     fallback_to_taker: bool = False
 
@@ -130,6 +130,8 @@ class PersonalMemoryRequest(StrictModel):
 
 
 CommandType = Literal[
+    "STRATEGY_SET_MODE",
+    "STRATEGY_SET_ALLOCATIONS",
     "CONFIRM",
     "TWEAK",
     "CANCEL",
@@ -142,6 +144,7 @@ CommandType = Literal[
 
 HIGH_IMPACT_COMMANDS: frozenset[str] = frozenset(
     {
+        "STRATEGY_SET_ALLOCATIONS",
         "CONFIRM",
         "FLATTEN_REDUCE_ONLY",
         "ARM_KILL_SWITCH",
@@ -151,11 +154,14 @@ HIGH_IMPACT_COMMANDS: frozenset[str] = frozenset(
 
 
 class CommandRequest(StrictModel):
-    """Versioned idempotent command request for POST /v1/commands (SIMULATION only)."""
+    """Versioned idempotent command request for POST /v1/commands."""
 
     command_version: Literal["INFRA20_CMD_V1"] = "INFRA20_CMD_V1"
     idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     command_type: CommandType
+    target_mode: Literal["INACTIVE", "SHADOW", "ACTIVE", "PAUSE_NEW_ENTRIES", "FLATTEN_AND_PAUSE"] | None = None
+    allocations: dict[StrictStr, StrictStr] | None = None
+    expected_version: int | None = Field(default=None, ge=0)
     confirm: bool = False
     reason: StrictStr = Field(default="", max_length=240)
     intent_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
@@ -172,7 +178,7 @@ class CommandRequest(StrictModel):
     current_price: StrictStr | None = None
     leverage: StrictStr = "3"
     margin_mode: Literal["ISOLATED", "CROSS"] = "ISOLATED"
-    strategy_id: str = Field(default="B2_TREND_SETUP_V1", pattern=r"^(?:P|[A-Z][A-Z0-9_]{2,63})$")
+    strategy_id: str | None = Field(default=None, pattern=r"^(?:P|[A-Za-z][A-Za-z0-9_]{2,63})$")
     observation_mode: Literal["ELIGIBLE", "SHADOW_OBSERVATION"] = "ELIGIBLE"
     governance_ceiling: Literal["ELIGIBLE", "SHADOW_ONLY"] = "ELIGIBLE"
     requested_risk_fraction: StrictStr = "0.005"

@@ -33,6 +33,7 @@ from .push.ntfy import (
 from .push.routes import build_push_router
 from .readers.market import PublicationCache
 from .routes import register_routes
+from .routes.auth import PairingCodeStore
 from .schemas import envelope
 from .streams.sse import EventBuffer
 from .terminal_store import TerminalStore
@@ -115,6 +116,7 @@ def create_app(
     app.state.ai_runtime = AgentRuntime(app.state.toolbox, provider=ai_provider)
     app.state.events = EventBuffer()
     app.state.market_cache = PublicationCache()
+    app.state.pairing_store = PairingCodeStore()
 
     # Starlette 1.x excludes text/event-stream, including the AI stream.
     app.add_middleware(GZipMiddleware, minimum_size=2500, compresslevel=4)
@@ -216,6 +218,9 @@ def build_cli_runtime(
             api_token=resolved_token,
             require_auth=args.require_auth,
             trade_mode=args.trade_mode,
+            manifest_config_path=(
+                args.manifest_config.resolve() if args.manifest_config is not None else None
+            ),
             **options,
         )
     except ValueError as exc:
@@ -239,7 +244,12 @@ def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
     uvicorn.run(
-        create_app(config, push_adapter=push_adapter, execution_worker=worker),
+        create_app(
+            config,
+            push_adapter=push_adapter,
+            execution_worker=worker,
+            manifest_config=config.manifest_config_path,
+        ),
         host=config.bind,
         port=config.port,
         access_log=False,

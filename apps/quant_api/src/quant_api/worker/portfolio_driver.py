@@ -20,14 +20,17 @@ from quant_core.manifest_loader import (
     ManifestLoader,
     ManifestRegistry,
 )
+from quant_core.plugins.composite import CompositePortfolioPlugin, _apply_mode_gate
 from quant_core.portfolio_rebalancer import (
     REBALANCER_CHECKPOINT_KIND,
     PortfolioRebalancer,
     RebalanceCycleResult,
+    _estimate_atr_24h_from_frame,
+    _extract_marks_from_frame,
     build_portfolio_safety_config,
 )
 from quant_core.portfolio_v2 import CandidateManifestV2
-from quant_core.strategy_contracts import StrategyContractError
+from quant_core.strategy_contracts import HOUR_MS, StrategyContractError
 from quant_transport.trade_routes import TradeMode
 
 from ..execution_store import ExecutionReader
@@ -37,6 +40,7 @@ from .models import (
     validate_loaded_portfolio_plugin,
     validate_manifest_registry,
 )
+from .warmup import hydrate_active_plugin_warmup, plugin_needs_warmup
 
 if TYPE_CHECKING:
     from .runtime import ExecutionWorker
@@ -327,13 +331,95 @@ def run_portfolio_cycle(
             AccountState.READY,
         ):
             raise ExecutionDisabledError("PORTFOLIO_ACCOUNT_BLOCKED")
-        try:
-            result = worker.rebalancer.run_cycle(
-                frame,
-                marks=marks,
-                atr_24h=atr_24h,
-                funding=funding,
+        # Automatic causal warmup hydration from local cache if any active catalog child is still cold
+        # and the incoming frame itself does not supply the full warmup history.
+        if (
+            worker._loaded_active_config_version is not None
+            and plugin_needs_warmup(
+                worker.loaded_primary,
+                worker.rebalancer.state,
+                hydrated_single_spec=worker._hydrated_single_spec,
             )
+        ):
+            frame_has_full = True
+            plugin = worker.loaded_primary.plugin
+            if isinstance(plugin, CompositePortfolioPlugin):
+                for child in plugin.children:
+                    req_1h = int(child.loaded.manifest.warmup_bars.get("1h", 0))
+                    if any(
+                        len(frame.bars.get(sym, {}).get("1h", ())) < req_1h
+                        for sym in child.loaded.manifest.symbols
+                    ):
+                        frame_has_full = False
+                        break
+            else:
+                req_1h = int(worker.loaded_primary.manifest.warmup_bars.get("1h", 0))
+                if any(
+                    len(frame.bars.get(sym, {}).get("1h", ())) < req_1h
+                    for sym in worker.loaded_primary.manifest.symbols
+                ):
+                    frame_has_full = False
+            if not frame_has_full:
+                hydrated_state, _report = hydrate_active_plugin_warmup(
+                    state_root=worker.config.state_root,
+                    loaded=worker.loaded_primary,
+                    state=worker.rebalancer.state,
+                    as_of_ms=frame.bar_cutoff_ms - HOUR_MS,
+                )
+                worker.rebalancer.state = hydrated_state
+                if not isinstance(worker.loaded_primary.plugin, CompositePortfolioPlugin):
+                    worker._hydrated_single_spec = worker.loaded_primary.spec_sha256
+
+        try:
+            if (
+                not isinstance(worker.rebalancer.plugin, CompositePortfolioPlugin)
+                and worker._single_strategy_mode == "PAUSE_NEW_ENTRIES"
+            ):
+                prior_state = worker.rebalancer.state or worker.rebalancer.plugin.initial_state(
+                    frame.cycle_ms
+                )
+                decision = worker.rebalancer.plugin.evaluate_portfolio_v2(
+                    frame,
+                    state=prior_state,
+                    positions={s: q for s, q in sorted(worker._engine.positions.items()) if q != ZERO},
+                    equity_usdt=None,
+                )
+                prev_raw = (
+                    (worker.rebalancer.latest_decision or {}).get("target_weights") or {}
+                )
+                clamped_w = {
+                    s: _apply_mode_gate(
+                        "PAUSE_NEW_ENTRIES",
+                        Decimal(str(prev_raw.get(s, "0"))),
+                        decision.target_weights.get(s, ZERO),
+                    )
+                    for s in worker.loaded_primary.manifest.symbols
+                }
+                from dataclasses import replace as dc_replace
+
+                resolved_marks = _extract_marks_from_frame(
+                    frame, worker.loaded_primary.manifest.symbols, marks
+                )
+                resolved_atr = _estimate_atr_24h_from_frame(
+                    frame, worker.loaded_primary.manifest.symbols, atr_24h
+                )
+                clamped_dec = dc_replace(decision, target_weights=clamped_w)
+                result = worker.rebalancer.rebalance_decision(
+                    clamped_dec,
+                    marks=resolved_marks,
+                    atr_24h=resolved_atr,
+                    funding=funding,
+                    now_ms=frame.cycle_ms,
+                    cycle_key_ms=frame.bar_cutoff_ms,
+                    _commit_state=(decision.next_state or prior_state),
+                )
+            else:
+                result = worker.rebalancer.run_cycle(
+                    frame,
+                    marks=marks,
+                    atr_24h=atr_24h,
+                    funding=funding,
+                )
             worker._portfolio_cursor_ms = frame.bar_cutoff_ms
             worker._persist_snapshot()
         except Exception:

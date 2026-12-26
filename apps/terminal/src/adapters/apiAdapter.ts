@@ -109,20 +109,30 @@ function strategyProjection(ops: Wire, manifests: Wire[], portfolio: Wire | null
       || rawMode === 'INACTIVE' ? rawMode
       : /[1-9]/.test(weight) || (legacy && id === portfolio?.strategy_id) ? 'ACTIVE'
       : row.observation_mode === 'SHADOW_OBSERVATION' ? 'SHADOW' : 'INACTIVE';
-    const dev = obj(row.dev_benchmark);
+    const dev = obj(row.dev_benchmark ?? row.dev);
     const forward = obj(detail.forward_attribution ?? row.forward_attribution);
+    const rawShadow = obj(forward.shadow).net_return_pct ?? forward.shadow_return_pct ?? row.shadow;
+    const rawLive = obj(forward.live).net_return_pct ?? forward.live_return_pct ?? row.live;
     return [{
       strategy_id: id, strategy_version: text(row.strategy_version), qualification, mode,
       allocation: legacy && mode === 'ACTIVE' && allocations[id] == null ? '—' : weight,
-      dev: { net: decimal(dev.net_return_pct), sharpe: decimal(dev.sharpe), drawdown: decimal(dev.peak_dd_pct) },
-      shadow: decimal(obj(forward.shadow).net_return_pct ?? forward.shadow_return_pct),
-      live: decimal(obj(forward.live).net_return_pct ?? forward.live_return_pct),
+      dev: {
+        net: decimal(dev.net_return_pct ?? dev.net),
+        sharpe: decimal(dev.sharpe),
+        drawdown: decimal(dev.peak_dd_pct ?? dev.drawdown),
+      },
+      shadow: decimal(rawShadow),
+      live: decimal(rawLive),
     }];
   });
+  const baseValid = !legacy && ops.freshness_status === 'AVAILABLE' &&
+    strategies.length === rows.length && Object.keys(allocations).every(id => seen.has(id));
+  const strategy_writable = baseValid && ops.strategy_writable !== false;
+  const shadow_writable = baseValid && (ops.shadow_writable === true || ops.shadow_writable === undefined);
+  const reload_required = ops.reload_required === true;
   return {
     strategy_catalog: strategies, active_allocations: allocations, strategy_states: states,
-    strategy_writable: !legacy && ops.freshness_status === 'AVAILABLE' &&
-      strategies.length === rows.length && Object.keys(allocations).every(id => seen.has(id)),
+    strategy_writable, shadow_writable, reload_required,
   };
 }
 

@@ -1,0 +1,612 @@
+"""P1-B backend control plane, pairing security, warmup hydration, and full E2E lifecycle tests."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import subprocess
+import threading
+import urllib.request
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+from quant_api.app import create_app
+from quant_api.config import Config
+from quant_api.execution_worker import ExecutionWorker
+from quant_api.exogenous_feed import EXOGENOUS_SCHEMA_VERSION, S2ExogenousCollector
+from quant_api.feed_v2.parsers import FEATURE_CACHE_DB
+from quant_api.feed_v2.store import HourlyFeatureCacheV2
+from quant_api.push.notifier import OfflineNoopPushAdapter, PushNotifier
+from quant_api.terminal_store import TerminalStore
+from quant_api.worker.warmup import WarmupInsufficientError
+
+from quant_core.manifest import ManifestStore, StrategyCatalogEntry
+from quant_core.plugins.composite import COMPOSITE_STRATEGY_ID, CompositePortfolioPlugin
+from quant_core.portfolio_v2 import (
+    DEFAULT_MAX_GROSS_LEVERAGE,
+    CandidateManifestV2,
+    CatastropheStopSpecV2,
+    ExecutionProfileSpecV2,
+    HourlyFeatureBarV2,
+)
+from quant_core.strategy_contracts import HOUR_MS
+from quant_core.strategy_v2 import CrossAssetFrameV2
+from quant_runtime import cli
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+API_TOKEN = "p1-test-owner-token-20261226-xyz"
+BASE_MS = 1_704_067_200_000  # 2024-01-01T00:00:00Z (strictly pre-Holdout)
+SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
+
+_OPPOSITE_STUB_CODE = """
+from decimal import Decimal
+from quant_core.portfolio_v2 import PORTFOLIO_STATE_SYMBOL, PortfolioTargetDecisionV2
+from quant_core.strategy_v2 import ExecutionPolicyHint, StrategyStateV2
+
+class OppositeStubPlugin:
+    def __init__(self, manifest):
+        self._manifest = manifest
+
+    @property
+    def manifest_v2(self):
+        return self._manifest
+
+    def initial_state(self, cycle_ms):
+        return StrategyStateV2(
+            strategy_id=self._manifest.strategy_id,
+            strategy_version=self._manifest.strategy_version,
+            spec_sha256=self._manifest.spec_sha256,
+            symbol=PORTFOLIO_STATE_SYMBOL,
+            state_version=1,
+            updated_ms=cycle_ms,
+            payload={"bar_count": 0},
+        )
+
+    def evaluate_portfolio_v2(self, frame, *, state=None, positions=None, equity_usdt=None, filter_specs=None):
+        st = state or self.initial_state(0)
+        n_new = max((len(frame.bars.get(s, {}).get("1h", ())) for s in self._manifest.symbols), default=1)
+        prev_bc = int(st.payload.get("bar_count", 0))
+        new_bc = prev_bc + n_new
+        # Deliberately emit opposite BTC direction (-0.80) and +0.60 ETH so netting executes cleanly.
+        w_map = {"BTCUSDT": Decimal("-0.80"), "ETHUSDT": Decimal("0.60"), "SOLUSDT": Decimal("0.20")}
+        nxt = st.with_payload({"bar_count": new_bc}, updated_ms=frame.cycle_ms)
+        return PortfolioTargetDecisionV2(
+            strategy_id=self._manifest.strategy_id,
+            strategy_version=self._manifest.strategy_version,
+            spec_sha256=self._manifest.spec_sha256,
+            decision_ms=frame.cycle_ms,
+            target_weights=w_map,
+            max_gross_leverage=self._manifest.execution_profile.max_gross_leverage,
+            max_leg_leverage=self._manifest.execution_profile.max_leg_leverage,
+            catastrophe_stops={},
+            execution_hint=ExecutionPolicyHint("TAKER"),
+            next_state=nxt,
+        )
+"""
+
+
+def _register_opposite_def3m(state_root: Path, *, warmup_1h: int = 24) -> CandidateManifestV2:
+    folder = state_root / "manifests" / "SP2_DEFENSIVE_RB5_R1B_3M"
+    folder.mkdir(parents=True, exist_ok=True)
+    plugin_path = folder / "def3m_stub.py"
+    plugin_path.write_text(_OPPOSITE_STUB_CODE, encoding="utf-8")
+    art_sha = hashlib.sha256(plugin_path.read_bytes()).hexdigest()
+    manifest = CandidateManifestV2.build(
+        strategy_id="SP2_DEFENSIVE_RB5_R1B_3M",
+        strategy_version="1.0.0",
+        plugin_module="def3m_stub.py",
+        plugin_class="OppositeStubPlugin",
+        symbols=SYMBOLS,
+        warmup_bars={"1h": warmup_1h, "5m": 12},
+        parameters={},
+        execution_profile=ExecutionProfileSpecV2(),
+        catastrophe_stop=CatastropheStopSpecV2(
+            floor_pct=Decimal("0.20"),
+            atr_24h_mult=Decimal("3"),
+            max_distance_pct=Decimal("0.25"),
+            liquidation_safety_fraction=Decimal("0.60"),
+        ),
+        governance_ceiling="ELIGIBLE_ALLOWED",
+        artifact_sha256=art_sha,
+    )
+    (folder / "candidate_manifest.json").write_text(manifest.to_json() + "\n", encoding="utf-8")
+    ManifestStore(state_root).register_strategy(
+        StrategyCatalogEntry(
+            strategy_id=manifest.strategy_id,
+            strategy_version=manifest.strategy_version,
+            manifest_path="SP2_DEFENSIVE_RB5_R1B_3M/candidate_manifest.json",
+            qualification="QUALIFIED",
+            mode="INACTIVE",
+            allocation=Decimal("0"),
+            dev_metrics={"net": "18.24", "sharpe": "1.61", "drawdown": "-6.42"},
+            spec_sha256=manifest.spec_sha256,
+            artifact_sha256=manifest.artifact_sha256,
+            governance_ceiling="ELIGIBLE_ALLOWED",
+        )
+    )
+    return manifest
+
+
+def _seed_feature_and_s2_cache(state_root: Path, *, num_hours: int = 30) -> int:
+    """Seed local HourlyFeatureCacheV2 (strictly pre-Holdout) with rising closes so example_v1 fires LONG."""
+    cache = HourlyFeatureCacheV2(state_root / FEATURE_CACHE_DB)
+    bars_by_sym: dict[str, list[HourlyFeatureBarV2]] = {s: [] for s in SYMBOLS}
+    bases = {"BTCUSDT": Decimal("60000"), "ETHUSDT": Decimal("3000"), "SOLUSDT": Decimal("150")}
+    for i in range(num_hours):
+        o_ms = BASE_MS + i * HOUR_MS
+        e_ms = o_ms + HOUR_MS
+        factor = Decimal("1") + Decimal("0.005") * Decimal(i)
+        for sym in SYMBOLS:
+            p = (bases[sym] * factor).quantize(Decimal("0.01"))
+            bars_by_sym[sym].append(
+                HourlyFeatureBarV2(
+                    open_ms=o_ms,
+                    end_ms=e_ms,
+                    open=p,
+                    high=p + Decimal("1"),
+                    low=p - Decimal("1"),
+                    close=p,
+                    volume=Decimal("100"),
+                    quote_volume=p * Decimal("100"),
+                    taker_buy_volume=Decimal("50"),
+                    taker_sell_volume=Decimal("50"),
+                    rv_5m=Decimal("0.0001"),
+                    up_rv_5m=Decimal("0.00005"),
+                    dn_rv_5m=Decimal("0.00005"),
+                    prem_mean=Decimal("0.0001"),
+                    source={"finality": "COMPLETE", "gk_5m": "0.00008"},
+                )
+            )
+    cache.upsert_bars_batch(bars_by_sym)
+    cutoff_ms = BASE_MS + num_hours * HOUR_MS
+
+    s2_path = state_root / "exogenous" / "s2_cache.json"
+    s2_path.parent.mkdir(parents=True, exist_ok=True)
+    s2_doc = {
+        "schema_version": EXOGENOUS_SCHEMA_VERSION,
+        "updated_ms": cutoff_ms,
+        "series": {
+            "qqq": [{"available_ms": cutoff_ms - HOUR_MS, "fetched_ms": cutoff_ms - HOUR_MS, "value": "420"}],
+            "stablecoin_supply": [{"available_ms": cutoff_ms - HOUR_MS, "fetched_ms": cutoff_ms - HOUR_MS, "value": "150000000000"}],
+            "btc_etf_net_flow_musd": [{"available_ms": cutoff_ms - HOUR_MS, "fetched_ms": cutoff_ms - HOUR_MS, "value": "120"}],
+        },
+        "source_status": {},
+        "macro_calendar": [],
+    }
+    s2_path.write_text(json.dumps(s2_doc), encoding="utf-8")
+    _ = S2ExogenousCollector
+    return cutoff_ms
+
+
+def _single_bar_frame(cutoff_ms: int, *, prices: dict[str, Decimal] | None = None) -> CrossAssetFrameV2:
+    px = prices or {"BTCUSDT": Decimal("69000"), "ETHUSDT": Decimal("3450"), "SOLUSDT": Decimal("172.50")}
+    bars: dict[str, dict[str, tuple[HourlyFeatureBarV2, ...]]] = {}
+    for sym in SYMBOLS:
+        p = px[sym]
+        bars[sym] = {
+            "1h": (
+                HourlyFeatureBarV2(
+                    open_ms=cutoff_ms - HOUR_MS,
+                    end_ms=cutoff_ms,
+                    open=p,
+                    high=p + Decimal("1"),
+                    low=p - Decimal("1"),
+                    close=p,
+                    volume=Decimal("100"),
+                    quote_volume=p * Decimal("100"),
+                    taker_buy_volume=Decimal("50"),
+                    taker_sell_volume=Decimal("50"),
+                    rv_5m=Decimal("0.0001"),
+                    up_rv_5m=Decimal("0.00005"),
+                    dn_rv_5m=Decimal("0.00005"),
+                    prem_mean=Decimal("0.0001"),
+                    source={"finality": "COMPLETE", "gk_5m": "0.00008"},
+                ),
+            )
+        }
+    return CrossAssetFrameV2(
+        generation_id="1" * 64,
+        cycle_ms=cutoff_ms,
+        bar_cutoff_ms=cutoff_ms,
+        symbols=SYMBOLS,
+        evidence_lane="SYNTHETIC",
+        source_origin="test",
+        source_publication_sha256="2" * 64,
+        bars=bars,
+    )
+
+
+def test_pairing_security_ttl_capacity_burn_and_rate_limit(tmp_path: Path) -> None:
+    now_box = [BASE_MS]
+    cfg = Config(tmp_path, api_token=API_TOKEN, require_auth=True, trade_mode="DISABLED")
+    app = create_app(cfg, now=lambda: now_box[0], push_adapter=OfflineNoopPushAdapter())
+    client = TestClient(app)
+    hdr = {"Authorization": f"Bearer {API_TOKEN}"}
+
+    # Unauthenticated pair creation fails closed.
+    assert client.post("/v1/auth/pair", json={"ttl_sec": 120}).status_code == 401
+    # TTL out of range fails closed.
+    assert client.post("/v1/auth/pair", json={"ttl_sec": 0}, headers=hdr).status_code == 422
+    assert client.post("/v1/auth/pair", json={"ttl_sec": 301}, headers=hdr).status_code == 422
+
+    # Valid code created without raw token leak, exchanged once, then burned (410).
+    res = client.post("/v1/auth/pair", json={"ttl_sec": 10}, headers=hdr)
+    assert res.status_code == 201
+    body = res.json()
+    assert API_TOKEN not in json.dumps(body)
+    code = body["code"]
+    ex1 = client.post("/v1/auth/pair/exchange", json={"code": code})
+    assert ex1.status_code == 200 and ex1.json()["token"] == API_TOKEN
+    ex2 = client.post("/v1/auth/pair/exchange", json={"code": code})
+    assert ex2.status_code == 410
+
+    # Expired code returns 410.
+    exp_code = client.post("/v1/auth/pair", json={"ttl_sec": 5}, headers=hdr).json()["code"]
+    now_box[0] += 6_000
+    assert client.post("/v1/auth/pair/exchange", json={"code": exp_code}).status_code == 410
+
+    # Capacity bounded to 16 active codes.
+    codes = []
+    for _ in range(16):
+        r = client.post("/v1/auth/pair", json={"ttl_sec": 60}, headers=hdr)
+        assert r.status_code == 201
+        codes.append(r.json()["code"])
+    assert client.post("/v1/auth/pair", json={"ttl_sec": 60}, headers=hdr).status_code == 429
+
+    # Brute-force failure guard returns 429 after 10 bad attempts.
+    for _ in range(10):
+        assert client.post("/v1/auth/pair/exchange", json={"code": "wrong_code_1234"}).status_code == 401
+    assert client.post("/v1/auth/pair/exchange", json={"code": "wrong_code_1234"}).status_code == 429
+
+
+def test_shadow_toggle_allowed_in_disabled_simulation_and_live_pilot_and_hold_rejected(
+    tmp_path: Path,
+) -> None:
+    # LIVE_OWNER_CONFIRMED remains hard-blocked in API Config (J4_HOLD).
+    with pytest.raises(ValueError, match="INVALID_TRADE_MODE"):
+        Config(tmp_path, trade_mode="LIVE_OWNER_CONFIRMED")  # type: ignore[arg-type]
+
+    hdr = {"Authorization": f"Bearer {API_TOKEN}"}
+    for idx, mode in enumerate(("DISABLED", "LIVE_PILOT", "SIMULATION")):
+        mode_root = tmp_path / mode.lower()
+        _register_opposite_def3m(mode_root)
+        cfg = Config(mode_root, api_token=API_TOKEN, require_auth=True, trade_mode="DISABLED")
+        if mode == "SIMULATION":
+            cfg = Config(mode_root, api_token=API_TOKEN, require_auth=True, trade_mode="SIMULATION")
+        elif mode == "LIVE_PILOT":
+            # Verify LIVE_PILOT trade_mode gate on app route without bypassing Config invariant.
+            object.__setattr__(cfg, "trade_mode", "LIVE_PILOT")
+        app = create_app(
+            cfg,
+            now=lambda offset=idx: BASE_MS + offset * 1000,
+            push_adapter=OfflineNoopPushAdapter(),
+        )
+        client = TestClient(app)
+
+        ops = client.get("/v1/ops", headers=hdr).json()
+        assert ops["freshness_status"] == "AVAILABLE"
+        assert len(ops["strategy_catalog"]) >= 1
+        assert ops["shadow_writable"] is True
+        assert ops["strategy_writable"] is (mode == "SIMULATION")
+
+        # Toggle INACTIVE -> SHADOW -> INACTIVE.
+        r_on = client.post(
+            "/v1/commands",
+            headers=hdr,
+            json={
+                "idempotency_key": f"sh-on-{mode}",
+                "command_type": "STRATEGY_SET_MODE",
+                "strategy_id": "SP2_DEFENSIVE_RB5_R1B_3M",
+                "target_mode": "SHADOW",
+            },
+        )
+        assert r_on.status_code == 200 and r_on.json()["result"]["mode"] == "SHADOW"
+
+        r_off = client.post(
+            "/v1/commands",
+            headers=hdr,
+            json={
+                "idempotency_key": f"sh-off-{mode}",
+                "command_type": "STRATEGY_SET_MODE",
+                "strategy_id": "SP2_DEFENSIVE_RB5_R1B_3M",
+                "target_mode": "INACTIVE",
+            },
+        )
+        assert r_off.status_code == 200 and r_off.json()["result"]["mode"] == "INACTIVE"
+
+        # Active allocation changes remain forbidden outside SIMULATION.
+        r_alloc = client.post(
+            "/v1/commands",
+            headers=hdr,
+            json={
+                "idempotency_key": f"alloc-{mode}",
+                "command_type": "STRATEGY_SET_ALLOCATIONS",
+                "allocations": {"SP2_DEFENSIVE_RB5_R1B_3M": "0.5"},
+                "confirm": True,
+            },
+        )
+        assert r_alloc.status_code == (200 if mode == "SIMULATION" else 403)
+
+        # HOLD strategy always rejected fail-closed in every mode.
+        r_hold = client.post(
+            "/v1/commands",
+            headers=hdr,
+            json={
+                "idempotency_key": f"hold-{mode}",
+                "command_type": "STRATEGY_SET_MODE",
+                "strategy_id": "SP2_ALPHA_SC4_R1B_3M",
+                "target_mode": "SHADOW",
+            },
+        )
+        assert r_hold.status_code == (409 if mode in ("DISABLED", "SIMULATION", "LIVE_PILOT") else 403)
+        assert r_hold.json()["reason"] == "STRATEGY_ON_HOLD"
+
+
+def test_warmup_insufficient_fails_closed(tmp_path: Path) -> None:
+    insufficient_root = tmp_path / "insufficient"
+    _register_opposite_def3m(insufficient_root, warmup_1h=24)
+    ManifestStore(insufficient_root).set_allocations({"SP2_DEFENSIVE_RB5_R1B_3M": "1"})
+    # Seed only 5 bars (< 24 required).
+    _seed_feature_and_s2_cache(insufficient_root, num_hours=5)
+    cfg = Config(insufficient_root, trade_mode="SIMULATION")
+    with pytest.raises(WarmupInsufficientError, match="WARMUP_INSUFFICIENT"):
+        ExecutionWorker(cfg, now=lambda: BASE_MS + 10 * HOUR_MS)
+
+    # Completely missing market_features_v2.sqlite also fails closed before emitting weights.
+    missing_root = tmp_path / "missing_cache"
+    _register_opposite_def3m(missing_root, warmup_1h=24)
+    ManifestStore(missing_root).set_allocations({"SP2_DEFENSIVE_RB5_R1B_3M": "1"})
+    cfg_missing = Config(missing_root, trade_mode="SIMULATION")
+    worker_missing = ExecutionWorker(cfg_missing, now=lambda: BASE_MS + 10 * HOUR_MS)
+    with pytest.raises(WarmupInsufficientError, match="WARMUP_INSUFFICIENT"):
+        worker_missing.run_portfolio_cycle(_single_bar_frame(BASE_MS + 10 * HOUR_MS))
+
+
+def test_full_e2e_example_v1_lifecycle_and_upgrade_rollback(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    app_root = tmp_path / "app"
+    state_root = tmp_path / "state"
+    src_copy = tmp_path / "src_repo"
+    # Copy minimal installable repo layout for quant install/upgrade/rollback rehearsal.
+    shutil.copytree(REPO_ROOT / "infrastructure/infra20", src_copy / "infrastructure/infra20")
+    for proj in ("packages/quant_runtime", "packages/quant_transport", "packages/quant_core", "apps/quant_api"):
+        dest = src_copy / proj
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        (dest).mkdir()
+        shutil.copyfile(REPO_ROOT / proj / "pyproject.toml", dest / "pyproject.toml")
+        shutil.copytree(
+            REPO_ROOT / proj / "src",
+            dest / "src",
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+    # Minimal quant_research stub for dev profile release staging check.
+    qr_dir = src_copy / "packages/quant_research"
+    qr_dir.mkdir(parents=True)
+    shutil.copyfile(REPO_ROOT / "packages/quant_research/pyproject.toml", qr_dir / "pyproject.toml")
+    (qr_dir / "src/quant_research").mkdir(parents=True)
+    (qr_dir / "src/quant_research/__init__.py").write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("QUANT_API_TOKEN", API_TOKEN)
+    monkeypatch.setenv("TRADE_MODE", "DISABLED")
+
+    # 1. quant install --profile dev
+    rc = cli.main(
+        [
+            "install",
+            "--profile",
+            "dev",
+            "--root",
+            str(app_root),
+            "--state-root",
+            str(state_root),
+            "--repo-src",
+            str(src_copy),
+            "--json",
+        ]
+    )
+    inst = json.loads(capsys.readouterr().out)
+    assert rc == 0 and inst["ok"] is True
+    pin1 = inst["current"]
+
+    # 2. quant strategy release example_v1 (real subprocess release gate G1+G2+G3+J3 + -I -S -B)
+    rc_rel = cli.main(
+        [
+            "strategy",
+            "release",
+            "example_v1",
+            "--state-root",
+            str(state_root),
+            "--governance-ceiling",
+            "ELIGIBLE_ALLOWED",
+            "--json",
+        ]
+    )
+    rel_out = json.loads(capsys.readouterr().out)
+    assert rc_rel == 0, rel_out
+    assert rel_out["gates"]["G1"] == "PASS" and rel_out["gates"]["J3"] == "PASS"
+
+    # Register opposite-sign DEF-3M partner strategy (ELIGIBLE_ALLOWED).
+    _register_opposite_def3m(state_root, warmup_1h=24)
+
+    # Seed local HourlyFeatureCacheV2 + S2 cache (30 bars >= 24 warmup).
+    cutoff_ms = _seed_feature_and_s2_cache(state_root, num_hours=30)
+
+    # 3. Launch real loopback observer quant-api & verify `quant pair` + `/exchange`.
+    cfg_obs = Config(state_root, api_token=API_TOKEN, require_auth=True, trade_mode="SIMULATION")
+    obs_app = create_app(
+        cfg_obs,
+        now=lambda: cutoff_ms,
+        push_adapter=OfflineNoopPushAdapter(),
+        execution_worker=None,
+    )
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(16)
+    port = sock.getsockname()[1]
+    base_url = f"http://127.0.0.1:{port}"
+    server = uvicorn.Server(uvicorn.Config(obs_app, host="127.0.0.1", port=port, access_log=False, log_level="error"))
+    thread = threading.Thread(target=lambda: server.run(sockets=[sock]), daemon=True)
+    thread.start()
+    while not server.started:
+        assert thread.is_alive()
+
+    try:
+        rc_pair = cli.main(["pair", "--base-url", base_url, "--ttl-sec", "60", "--json"])
+        pair_out = json.loads(capsys.readouterr().out)
+        assert rc_pair == 0 and pair_out["mode"] == "online"
+        from urllib.parse import parse_qs, urlsplit
+
+        code = parse_qs(urlsplit(pair_out["uri"]).query)["code"][0]
+        req = urllib.request.Request(
+            base_url + "/v1/auth/pair/exchange",
+            data=json.dumps({"code": code}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 200
+            exchanged_token = json.loads(resp.read())["token"]
+        assert exchanged_token == API_TOKEN
+
+        hdr = {"Authorization": f"Bearer {exchanged_token}"}
+        obs_client = TestClient(obs_app)
+
+        # 4. Shadow toggle in SIMULATION.
+        r_sh = obs_client.post(
+            "/v1/commands",
+            headers=hdr,
+            json={
+                "idempotency_key": "e2e-sh-1",
+                "command_type": "STRATEGY_SET_MODE",
+                "strategy_id": "example_v1",
+                "target_mode": "SHADOW",
+            },
+        )
+        assert r_sh.status_code == 200
+
+        # 5. STRATEGY_SET_ALLOCATIONS: example_v1 50% + DEF-3M 50% -> reload_required=True!
+        r_alloc = obs_client.post(
+            "/v1/commands",
+            headers=hdr,
+            json={
+                "idempotency_key": "e2e-alloc-1",
+                "command_type": "STRATEGY_SET_ALLOCATIONS",
+                "allocations": {"example_v1": "0.50", "SP2_DEFENSIVE_RB5_R1B_3M": "0.50"},
+                "confirm": True,
+            },
+        )
+        assert r_alloc.status_code == 200
+        assert r_alloc.json()["result"]["reload_required"] is True
+        assert obs_client.get("/v1/ops", headers=hdr).json()["reload_required"] is True
+
+        # 6. Clean worker restart -> automatic causal warmup hydration clears reload_required!
+        term_store = TerminalStore(cfg_obs.terminal_db)
+        worker = ExecutionWorker(
+            cfg_obs,
+            now=lambda: cutoff_ms,
+            notifier=PushNotifier(term_store, OfflineNoopPushAdapter(), lambda: cutoff_ms),
+            initial_cash=Decimal("10000"),
+        )
+        assert worker.loaded_primary is not None
+        assert worker.loaded_primary.strategy_id == COMPOSITE_STRATEGY_ID
+        assert isinstance(worker.loaded_primary.plugin, CompositePortfolioPlugin)
+        assert ManifestStore(state_root).load().reload_required is False
+        assert obs_client.get("/v1/ops", headers=hdr).json()["reload_required"] is False
+
+        # Run cycle 1: single new 1h bar -> relies on hydrated warmup state!
+        next_ms = cutoff_ms + HOUR_MS
+        worker.now = lambda: next_ms
+        cyc = worker.run_portfolio_cycle(_single_bar_frame(next_ms))
+        assert cyc.gross_leverage_after <= DEFAULT_MAX_GROSS_LEVERAGE
+        assert cyc.uncovered_protection_qty == Decimal("0")
+        # Opposite-sign BTC netting: example_v1 wants +0.50*0.50=+0.25, DEF-3M wants -0.80*0.50=-0.40 -> net -0.15!
+        assert worker.rebalancer is not None
+        tgt = worker.rebalancer.latest_decision["target_weights"]  # type: ignore[index]
+        assert Decimal(tgt["BTCUSDT"]) == Decimal("-0.15")
+        # ETH both long: +0.25 + +0.30 = +0.55
+        assert Decimal(tgt["ETHUSDT"]) == Decimal("0.55")
+
+        # 7. PAUSE_NEW_ENTRIES immediate on example_v1 (sibling untouched).
+        pause_res = worker.execute_command(
+            command_id="e2e-pause-1",
+            idempotency_key="e2e-pause-1",
+            command_type="STRATEGY_SET_MODE",
+            payload={"strategy_id": "example_v1", "target_mode": "PAUSE_NEW_ENTRIES"},
+        )
+        assert pause_res["accepted"] is True and pause_res["mode"] == "PAUSE_NEW_ENTRIES"
+        assert worker.loaded_primary.plugin.get_child_modes(worker.rebalancer.state)["example_v1"] == "PAUSE_NEW_ENTRIES"
+        assert worker.loaded_primary.plugin.get_child_modes(worker.rebalancer.state)["SP2_DEFENSIVE_RB5_R1B_3M"] == "ACTIVE"
+
+        # 8. FLATTEN_AND_PAUSE via observer queue -> truthful 202 PENDING -> worker poll -> PROCESSED!
+        r_flat = obs_client.post(
+            "/v1/commands",
+            headers=hdr,
+            json={
+                "idempotency_key": "e2e-flat-1",
+                "command_type": "STRATEGY_SET_MODE",
+                "strategy_id": "example_v1",
+                "target_mode": "FLATTEN_AND_PAUSE",
+                "confirm": True,
+            },
+        )
+        assert r_flat.status_code == 202
+        assert r_flat.json()["command_status"] == "PENDING"
+        assert r_flat.json()["result"]["status"] == "QUEUED_FOR_WORKER"
+
+        worker.now = lambda: next_ms + 5000
+        polled = worker.poll_terminal_commands(term_store)
+        assert len(polled) == 1
+        assert polled[0]["accepted"] is True
+        assert polled[0]["status"] == "FLATTENED_AND_PAUSED"
+        # After example_v1 flattened, only DEF-3M remains (BTC=-0.40, ETH=+0.30, SOL=+0.10)!
+        after_tgt = worker.rebalancer.latest_decision["target_weights"]  # type: ignore[index]
+        assert Decimal(after_tgt["BTCUSDT"]) == Decimal("-0.40")
+        assert Decimal(after_tgt["ETHUSDT"]) == Decimal("0.30")
+        assert Decimal(after_tgt["SOLUSDT"]) == Decimal("0.10")
+        assert worker.engine.total_uncovered_protection_qty() == Decimal("0")
+
+        # 9. Restart zero-drift verification.
+        saved_state_sha = worker.rebalancer.state.state_sha256  # type: ignore[union-attr]
+        saved_pos = dict(worker.engine.positions)
+        worker2 = ExecutionWorker(
+            cfg_obs,
+            now=lambda: next_ms + 10_000,
+            initial_cash=Decimal("10000"),
+        )
+        assert worker2.rebalancer is not None
+        assert worker2.rebalancer.state.state_sha256 == saved_state_sha  # type: ignore[union-attr]
+        assert worker2.engine.positions == saved_pos
+        assert worker2.engine.total_uncovered_protection_qty() == Decimal("0")
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+        sock.close()
+
+    # 10. quant upgrade & rollback preserving DELETE journal SQLite DBs.
+    (src_copy / "apps/quant_api/src/quant_api/__init__.py").write_text(
+        '"""QUANT API."""\n__version__ = "1.3.0"\n# v2\n', encoding="utf-8"
+    )
+    rc_up = cli.main(
+        ["upgrade", "--root", str(app_root), "--target", str(src_copy), "--skip-health", "--json"]
+    )
+    up_out = json.loads(capsys.readouterr().out)
+    assert rc_up == 0 and up_out["previous"] == pin1 and up_out["current"] != pin1
+    rc_rb = cli.main(["rollback", "--root", str(app_root), "--skip-health", "--json"])
+    rb_out = json.loads(capsys.readouterr().out)
+    assert rc_rb == 0 and rb_out["current"] == pin1
+    for db_rel in ("terminal/terminal_app.sqlite", "execution/trade_execution.sqlite"):
+        db_file = state_root / db_rel
+        assert db_file.is_file()
+        with closing(sqlite3.connect(db_file)) as conn:
+            assert conn.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+    assert os.environ.get("TRADE_MODE") == "DISABLED"
+    _ = subprocess

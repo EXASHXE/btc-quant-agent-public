@@ -15,10 +15,11 @@ const card = (name: string) => within(screen.getByRole('article', {name}));
 const click = (name: string) => fireEvent.click(screen.getByRole('button', {name}));
 afterEach(cleanup);
 
-async function panel(mode = 'SIMULATION', answer?: Wire) {
-  const fixture = new FixtureClient('SIMULATION');
+async function panel(mode = 'SIMULATION', answer?: Wire, extraOps: Wire = {}) {
+  const fixture = new FixtureClient(mode === 'SIMULATION' ? 'SIMULATION' : 'DISABLED');
   const submitCommand = vi.fn(async (command: CommandInput) => answer ? snap(answer) : fixture.submitCommand(command));
-  const data = adaptApi({ops:await fixture.get('/v1/ops')});
+  const ops = {...await fixture.get('/v1/ops'), ...extraOps};
+  const data = adaptApi({ops});
   const service = {data, mode, client:{submitCommand}, refresh: vi.fn()} as unknown as Service;
   render(<StrategyCenterView service={service}/>);
   return submitCommand;
@@ -54,12 +55,26 @@ describe('strategy projection and safeguards', () => {
     expect(screen.queryAllByRole('article')).toHaveLength(0);
   });
 
-  it.each(['DISABLED','LIVE_PILOT'])('makes %s read only', async mode => {
+  it.each(['DISABLED','LIVE_PILOT'])('allows shadow toggle in %s while keeping active edits read-only', async mode => {
     const submit = await panel(mode);
-    expect(screen.getByText(/当前只读/)).toBeTruthy();
+    expect(screen.getByText(/Shadow 赛马可随时切换/)).toBeTruthy();
     click('暂停新开仓');
     expect(submit).not.toHaveBeenCalled();
     expect(screen.getByLabelText(def+' 权重百分比').hasAttribute('disabled')).toBe(true);
+    const shadowBtn = card(bal).getByRole('button', {name:'退出 Shadow 赛马'});
+    expect(shadowBtn.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(shadowBtn);
+    await screen.findByText(/已受理/);
+    expect(submit.mock.calls[0][0]).toMatchObject({
+      command_type:'STRATEGY_SET_MODE',
+      strategy_id:bal,
+      target_mode:'INACTIVE',
+    });
+  });
+
+  it('renders reload_required banner when allocations await restart', async () => {
+    await panel('SIMULATION', undefined, {reload_required:true});
+    expect(screen.getByTestId('reload-required-banner').textContent).toContain('待重启生效');
   });
 
   it('sends pause-new-entries independently of flatten', async () => {

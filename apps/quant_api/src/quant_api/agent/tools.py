@@ -55,7 +55,7 @@ class GetJournalSummaryArgs(StrictModel):
 
 
 class GetScorecardArgs(StrictModel):
-    strategy_id: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]{2,63}$")
+    strategy_id: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_]{2,63}$")
     symbol: str | None = Field(default=None, pattern=r"^[A-Z0-9]{2,20}USDT$")
     include_shadow: bool = True
 

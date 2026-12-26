@@ -33,6 +33,7 @@ from quant_core.execution_kernel import (
     SafetyEngineConfig,
     parse_decimal,
 )
+from quant_core.manifest import ManifestStore
 from quant_core.manifest_loader import (
     HOLD_STRATEGY_IDS,
     LoadedPortfolioPlugin,
@@ -41,6 +42,7 @@ from quant_core.manifest_loader import (
 )
 from quant_core.pilot1 import CHALLENGER, COMBINED_CAP, LEVERAGE, PRIMARY, SLEEVE_CAP, SYNC
 from quant_core.pilot1_simulation import PilotSimulation
+from quant_core.plugins.composite import CompositePortfolioPlugin
 from quant_core.portfolio_rebalancer import (
     DEFAULT_REBALANCE_IMPACT_BPS,
     REBALANCER_CHECKPOINT_KIND,
@@ -74,6 +76,7 @@ from .commands import (
     cmd_flatten,
     cmd_reconcile,
     cmd_snooze,
+    cmd_strategy_set_mode,
     cmd_tweak,
     execute_command,
     poll_terminal_commands,
@@ -101,6 +104,13 @@ from .reconcile import (
     collect_post_flatten_verification_locked,
     flatten_all_positions_detail_locked,
     flatten_fixture_positions_locked,
+)
+from .warmup import (
+    FEATURE_CACHE_DB,
+    WarmupInsufficientError,
+    hydrate_active_plugin_warmup,
+    latest_cached_cutoff_ms,
+    plugin_needs_warmup,
 )
 
 
@@ -161,6 +171,8 @@ class ExecutionWorker:
         self.manifest_registry: ManifestRegistry | None = None
         self.loaded_primary: LoadedPortfolioPlugin | None = None
         self._portfolio_cursor_ms: int | None = None
+        self._single_strategy_mode: str = "ACTIVE"
+        self._hydrated_single_spec: str | None = None
         self._rebalance_impact_bps = parse_decimal(
             rebalance_impact_bps, name="rebalance_impact_bps"
         )
@@ -171,6 +183,14 @@ class ExecutionWorker:
                 primary_plugin_path=primary_plugin_path,
                 manifest_config=manifest_config,
             )
+        self._loaded_active_config_version: int | None = (
+            int(self.manifest_registry.metadata["active_config_version"])
+            if (
+                self.manifest_registry is not None
+                and isinstance(self.manifest_registry.metadata.get("active_config_version"), int)
+            )
+            else None
+        )
 
         self.config = config
         self.now = now or (lambda: time.time_ns() // 1_000_000)
@@ -238,10 +258,62 @@ class ExecutionWorker:
         self._staged_pending_actions: list[dict[str, Any]] = []
         self._staged_execution_lifts: list[dict[str, Any]] = []
 
+        saved_ws = reader.read_worker_state()
+        if (
+            self.portfolio_enabled
+            and isinstance(saved_ws, dict)
+            and isinstance(saved_ws.get("single_strategy_mode"), str)
+            and checkpoint
+            and self.loaded_primary is not None
+            and checkpoint.get("strategy_id") == self.loaded_primary.strategy_id
+        ):
+            self._single_strategy_mode = saved_ws["single_strategy_mode"]
+        if (
+            self.portfolio_enabled
+            and isinstance(saved_ws, dict)
+            and checkpoint
+            and self.loaded_primary is not None
+            and checkpoint.get("strategy_id") == self.loaded_primary.strategy_id
+            and saved_ws.get("hydrated_single_spec") == self.loaded_primary.spec_sha256
+        ):
+            self._hydrated_single_spec = self.loaded_primary.spec_sha256
+
         if self.live or (self.config.trade_mode == TradeMode.SIMULATION.value and auto_bootstrap):
+            if (
+                self.portfolio_enabled
+                and self._loaded_active_config_version is not None
+                and self.loaded_primary is not None
+                and self.rebalancer is not None
+                and (self.config.state_root / FEATURE_CACHE_DB).is_file()
+                and plugin_needs_warmup(
+                    self.loaded_primary,
+                    self.rebalancer.state,
+                    hydrated_single_spec=self._hydrated_single_spec,
+                )
+            ):
+                cutoff = latest_cached_cutoff_ms(self.config.state_root, max_ms=self.now())
+                if cutoff is not None:
+                    hydrated_state, _ = hydrate_active_plugin_warmup(
+                        state_root=self.config.state_root,
+                        loaded=self.loaded_primary,
+                        state=self.rebalancer.state,
+                        as_of_ms=cutoff,
+                    )
+                    self.rebalancer.state = hydrated_state
+                    if not isinstance(self.loaded_primary.plugin, CompositePortfolioPlugin):
+                        self._hydrated_single_spec = self.loaded_primary.spec_sha256
             self._bootstrap_or_recover()
         else:
             self._persist_snapshot()
+
+        if (
+            self.portfolio_enabled
+            and self._loaded_active_config_version is not None
+            and not self.live
+        ):
+            m_store = ManifestStore(self.config.state_root)
+            if m_store.exists():
+                m_store.mark_reloaded(self._loaded_active_config_version)
 
     def _build_engine(self) -> ExecutionSafetyEngine:
         ledger = self.store.load_ledger()
@@ -463,6 +535,17 @@ class ExecutionWorker:
             "active_risk_locks": locks,
             "sticky_halt_reasons": sorted(self._engine.sticky_halt_reasons),
             "open_orders": open_orders,
+            "loaded_active_config_version": self._loaded_active_config_version,
+            "single_strategy_mode": self._single_strategy_mode,
+            "hydrated_single_spec": self._hydrated_single_spec,
+            "child_modes": (
+                self.rebalancer.plugin.get_child_modes(self.rebalancer.state)
+                if (
+                    self.rebalancer is not None
+                    and isinstance(self.rebalancer.plugin, CompositePortfolioPlugin)
+                )
+                else None
+            ),
             "heartbeat_ms": now_ms,
             "updated_ms": now_ms,
         }
@@ -835,6 +918,35 @@ class ExecutionWorker:
 
     def _clear_manual_halt(self, now_ns: int, reason: str, command_id: str) -> None:
         clear_manual_halt(self, now_ns, reason, command_id)
+
+    def hydrate_active_warmup(self, *, as_of_ms: int | None = None) -> dict[str, Any]:
+        with self._lock:
+            self._assert_not_quarantined()
+            if not self.portfolio_enabled or self.loaded_primary is None or self.rebalancer is None:
+                raise ExecutionDisabledError("PORTFOLIO_REQUIRES_SIMULATION")
+            cutoff = (
+                int(as_of_ms)
+                if as_of_ms is not None
+                else latest_cached_cutoff_ms(self.config.state_root, max_ms=self.now())
+            )
+            if cutoff is None:
+                raise WarmupInsufficientError(
+                    "WARMUP_INSUFFICIENT", "local feature cache has no completed bars"
+                )
+            hydrated, report = hydrate_active_plugin_warmup(
+                state_root=self.config.state_root,
+                loaded=self.loaded_primary,
+                state=self.rebalancer.state,
+                as_of_ms=cutoff,
+            )
+            self.rebalancer.state = hydrated
+            self._persist_snapshot()
+            return report
+
+    def _cmd_strategy_set_mode(
+        self, *, command_id: str, payload: dict[str, Any], now_ms: int
+    ) -> dict[str, Any]:
+        return cmd_strategy_set_mode(self, command_id=command_id, payload=payload, now_ms=now_ms)
 
     def _cmd_reconcile(
         self, *, command_id: str, payload: dict[str, Any], now_ms: int

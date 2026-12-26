@@ -25,8 +25,10 @@ from quant_core.execution_kernel import (
     compute_execution_lift,
     parse_decimal,
 )
+from quant_core.manifest import ManifestStore
 from quant_core.manifest_loader import HOLD_STRATEGY_IDS
 from quant_core.pilot1 import CHALLENGER, PRIMARY
+from quant_core.plugins.composite import CompositePortfolioPlugin
 from quant_transport.trade_routes import (
     TradeMode,
     TradeOrderRequestV1,
@@ -118,6 +120,7 @@ def execute_command(
             return result
 
         handlers = {
+            "STRATEGY_SET_MODE": worker._cmd_strategy_set_mode,
             "CONFIRM": worker._cmd_confirm,
             "TWEAK": worker._cmd_tweak,
             "CANCEL": worker._cmd_cancel,
@@ -905,4 +908,167 @@ def cmd_reconcile(
         "final_account_state": recon.final_account_state.value,
         "overdue_moved_to_manual_review": 0,
         "reconcile_id": recon.reconciliation_event.reconcile_id,
+    }
+
+
+def cmd_strategy_set_mode(
+    worker: ExecutionWorker, *, command_id: str, payload: dict[str, Any], now_ms: int
+) -> dict[str, Any]:
+    """Execute emergency PAUSE_NEW_ENTRIES, FLATTEN_AND_PAUSE, or resume ACTIVE immediately."""
+    del command_id
+    sid = payload.get("strategy_id")
+    target_mode = payload.get("target_mode")
+    if not isinstance(sid, str) or target_mode not in (
+        "PAUSE_NEW_ENTRIES",
+        "FLATTEN_AND_PAUSE",
+        "ACTIVE",
+    ):
+        return {
+            "accepted": False,
+            "status": "REJECTED",
+            "reason": "INVALID_STRATEGY_MODE",
+        }
+    if _is_hold_strategy(sid):
+        return {"accepted": False, "status": "REJECTED", "reason": "STRATEGY_ON_HOLD"}
+    if target_mode == "FLATTEN_AND_PAUSE" and payload.get("confirm") is not True:
+        return {
+            "accepted": False,
+            "status": "REJECTED",
+            "reason": "EXPLICIT_CONFIRMATION_REQUIRED",
+        }
+    if not worker.portfolio_enabled or worker.rebalancer is None or worker.loaded_primary is None:
+        return {
+            "accepted": False,
+            "status": "REJECTED",
+            "reason": "PORTFOLIO_REQUIRES_SIMULATION",
+        }
+
+    plugin = worker.rebalancer.plugin
+    is_composite = isinstance(plugin, CompositePortfolioPlugin)
+    m_store = ManifestStore(worker.config.state_root)
+
+    if is_composite:
+        try:
+            plugin.child_by_id(sid)
+        except KeyError:
+            return {
+                "accepted": False,
+                "status": "REJECTED",
+                "reason": "STRATEGY_NOT_LOADED_IN_WORKER",
+            }
+    elif sid != worker.loaded_primary.strategy_id:
+        return {
+            "accepted": False,
+            "status": "REJECTED",
+            "reason": "STRATEGY_NOT_LOADED_IN_WORKER",
+        }
+
+    if target_mode == "PAUSE_NEW_ENTRIES":
+        if is_composite:
+            plugin.set_child_mode(sid, "PAUSE_NEW_ENTRIES")
+            cur_st = worker.rebalancer.state or plugin.initial_state(now_ms)
+            cs, vw, modes, counts = plugin._decode_state(cur_st)
+            modes[sid] = "PAUSE_NEW_ENTRIES"
+            worker.rebalancer.state = cur_st.with_payload(
+                plugin._encode_payload(
+                    child_states=cs,
+                    virtual_weights=vw,
+                    child_modes=modes,
+                    child_bar_counts=counts,
+                ),
+                updated_ms=max(cur_st.updated_ms, now_ms),
+            )
+        else:
+            worker._single_strategy_mode = "PAUSE_NEW_ENTRIES"
+        if m_store.exists():
+            m_store.set_mode(sid, "PAUSE_NEW_ENTRIES", mark_reload_required=False)
+        return {
+            "accepted": True,
+            "status": "PAUSE_NEW_ENTRIES",
+            "strategy_id": sid,
+            "mode": "PAUSE_NEW_ENTRIES",
+        }
+
+    if target_mode == "ACTIVE":
+        if is_composite:
+            plugin.set_child_mode(sid, "ACTIVE")
+            cur_st = worker.rebalancer.state or plugin.initial_state(now_ms)
+            cs, vw, modes, counts = plugin._decode_state(cur_st)
+            modes[sid] = "ACTIVE"
+            worker.rebalancer.state = cur_st.with_payload(
+                plugin._encode_payload(
+                    child_states=cs,
+                    virtual_weights=vw,
+                    child_modes=modes,
+                    child_bar_counts=counts,
+                ),
+                updated_ms=max(cur_st.updated_ms, now_ms),
+            )
+        else:
+            worker._single_strategy_mode = "ACTIVE"
+        if m_store.exists():
+            m_store.set_mode(sid, "ACTIVE", mark_reload_required=False)
+        return {
+            "accepted": True,
+            "status": "ACTIVE",
+            "strategy_id": sid,
+            "mode": "ACTIVE",
+        }
+
+    # FLATTEN_AND_PAUSE
+    if is_composite:
+        flatten_dec = plugin.build_flatten_child_decision(
+            worker.rebalancer.state,
+            strategy_id=sid,
+            decision_ms=now_ms,
+            transition_to_pause=True,
+        )
+        marks = {**worker._current_marks(), **worker.rebalancer.latest_marks}
+        res = worker.rebalancer.rebalance_decision(
+            flatten_dec,
+            marks=marks,
+            now_ms=now_ms,
+            _commit_state=flatten_dec.next_state,
+        )
+        crit_faults = [f for f in res.faults if f.get("severity") == "CRITICAL"]
+        if res.uncovered_protection_qty > ZERO or crit_faults:
+            return {
+                "accepted": False,
+                "status": "FLATTEN_FAULT",
+                "strategy_id": sid,
+                "uncovered_protection_qty": amount(res.uncovered_protection_qty),
+                "faults": list(crit_faults),
+            }
+        if m_store.exists():
+            m_store.set_mode(sid, "PAUSE_NEW_ENTRIES", mark_reload_required=False)
+        return {
+            "accepted": True,
+            "status": "FLATTENED_AND_PAUSED",
+            "strategy_id": sid,
+            "mode": "PAUSE_NEW_ENTRIES",
+            "orders_executed": len(res.executed_orders),
+            "positions_after": {s: amount(q) for s, q in res.positions_after.items()},
+            "uncovered_protection_qty": amount(res.uncovered_protection_qty),
+        }
+
+    detail = worker._flatten_all_positions_detail_locked(
+        now_ms=now_ms, reason=f"FLATTEN_AND_PAUSE:{sid}"
+    )
+    if not detail or not detail.get("all_flattened"):
+        return {
+            "accepted": False,
+            "status": "FLATTEN_FAILED",
+            "strategy_id": sid,
+            "detail": detail,
+        }
+    worker._single_strategy_mode = "PAUSE_NEW_ENTRIES"
+    if m_store.exists():
+        m_store.set_mode(sid, "PAUSE_NEW_ENTRIES", mark_reload_required=False)
+    return {
+        "accepted": True,
+        "status": "FLATTENED_AND_PAUSED",
+        "strategy_id": sid,
+        "mode": "PAUSE_NEW_ENTRIES",
+        "all_flattened": True,
+        "flattened_positions": int(detail.get("flattened_positions", 0)),
     }

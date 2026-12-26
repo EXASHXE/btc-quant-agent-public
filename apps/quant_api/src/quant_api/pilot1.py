@@ -230,6 +230,26 @@ class PilotRuntime:
             )
         return resolve_manifest_registry(self.config)
 
+    def reload_shadow_only(self, manifest_config=None) -> ManifestRegistry | None:
+        """Refresh ONLY the shadow horse-race lane without hot-reloading active execution roster."""
+        source = manifest_config if manifest_config is not None else self._explicit_manifest_config
+        new_registry = _validate_runtime_registry(
+            resolve_manifest_registry(self.config, source)
+        )
+        prev_primary = self.manifest_registry.primary if self.manifest_registry is not None else None
+        if new_registry is not None:
+            merged = ManifestRegistry(
+                primary=prev_primary,
+                shadow=new_registry.shadow,
+                shadow_tiers_usdt=new_registry.shadow_tiers_usdt,
+                config_path=new_registry.config_path,
+                metadata=new_registry.metadata,
+            )
+            self.manifest_registry = merged
+        self.portfolio_lane = None
+        self._record_manifest_config_digest(source, self.manifest_registry)
+        return self.manifest_registry
+
     def reload_manifests(self, manifest_config=None) -> ManifestRegistry | None:
         """Hot-swap BOTH execution worker and shadow lane atomically ONLY when flat."""
         if self.worker is not None and getattr(self.worker, "pilot_enabled", False):

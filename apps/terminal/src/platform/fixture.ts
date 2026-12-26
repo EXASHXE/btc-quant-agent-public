@@ -184,6 +184,7 @@ export class FixtureClient implements DataClient {
   constructor(private readonly tradeMode: 'DISABLED' | 'SIMULATION' = 'DISABLED') {}
   private allocations: Record<string,string> = { [strategies[0].strategy_id]: '1.00' };
   private modes: Record<string,string> = { [strategies[0].strategy_id]: 'ACTIVE', [strategies[1].strategy_id]: 'SHADOW' };
+  private reloadRequired = false;
   private receiptStates = new Map<string, string[]>([
     ['fixture-crit-stop:1', ['ATTEMPTED', 'PROVIDER_ACK']],
   ]);
@@ -295,6 +296,7 @@ export class FixtureClient implements DataClient {
         transport: { rate: '0.02', runs: 50, failures: 1, window_ms: 3600000 },
         databases: { ...db, trade_execution: { status: 'AVAILABLE', size_bytes: 4096, read_only: true } },
         strategy_catalog: strategies, strategy_states: { ...this.modes }, active_allocations: { ...this.allocations },
+        shadow_writable: true, strategy_writable: this.tradeMode === 'SIMULATION', reload_required: this.reloadRequired,
         strategy_manifests: [
           { strategy_id: 'B2_TREND_SETUP_V1', strategy_version: '1', spec_sha256: 'b'.repeat(64), observation_mode: 'ELIGIBLE' },
           { strategy_id: 'MOCK_SHADOW_V2', strategy_version: '2.0.0', spec_sha256: 'd'.repeat(64), observation_mode: 'SHADOW_OBSERVATION' },
@@ -440,7 +442,9 @@ export class FixtureClient implements DataClient {
       summary: input.command_type, explicitlyConfirmed: input.confirm === true });
     if (!guard.confirmed) return unavailable('UNAVAILABLE', guard.reason);
     if (input.command_type === 'STRATEGY_SET_MODE' || input.command_type === 'STRATEGY_SET_ALLOCATIONS') {
-      if (this.tradeMode !== 'SIMULATION' || !input.idempotency_key) return unavailable('UNAVAILABLE', 'COMMAND_BLOCKED');
+      const isShadowToggle = input.command_type === 'STRATEGY_SET_MODE' &&
+        (input.target_mode === 'SHADOW' || input.target_mode === 'INACTIVE');
+      if ((!isShadowToggle && this.tradeMode !== 'SIMULATION') || !input.idempotency_key) return unavailable('UNAVAILABLE', 'COMMAND_BLOCKED');
       if (input.command_type === 'STRATEGY_SET_MODE') {
         const id = input.strategy_id;
         const mode = input.target_mode;
@@ -456,6 +460,7 @@ export class FixtureClient implements DataClient {
         if (!map || typeof map !== 'object' || Array.isArray(map) || Object.keys(map).some(id => !qualified(id))
           || !withinBudget(allocationTotal(Object.values(map)))) return unavailable('UNAVAILABLE', 'INVALID_ALLOCATIONS');
         this.allocations = { ...map };
+        this.reloadRequired = true;
         for (const {strategy_id: id} of strategies.filter(s => qualified(s.strategy_id))) {
           if (/[1-9]/.test(map[id] ?? '')) this.modes[id] = 'ACTIVE';
           else if (this.modes[id] === 'ACTIVE') this.modes[id] = 'INACTIVE';
