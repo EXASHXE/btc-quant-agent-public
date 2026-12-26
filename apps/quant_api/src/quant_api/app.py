@@ -117,7 +117,7 @@ def create_app(
     app.state.market_cache = PublicationCache()
 
     # Starlette 1.x excludes text/event-stream, including the AI stream.
-    app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=4)
+    app.add_middleware(GZipMiddleware, minimum_size=2500, compresslevel=4)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(config.origins),
