@@ -17,18 +17,20 @@ import numpy as np
 import pandas as pd
 
 from ...data import MAJORS_3
-from ..causal_panel import EPS, AbcWeightPolicy, CausalMatrixPanel, compute_abc_features
+from ..causal_panel import EPS, AbcWeightPolicy, CausalMatrixPanel
 from ..primitives import rolling_mean, rolling_sum, shift
 from ..registry import StrategyRegistry
 from ..swarm_common import (
     _a1r_triggers,
+    _build_swarm_causal_panel_cached,
+    _compute_abc_features_cached,
+    _copy_causal_panel,
     _make_n3_01_scale,
     _sys_a1_triggers,
-    build_swarm_causal_panel,
     compute_n1_05_prem_pass,
 )
 from ..swarm_directional import (
-    compute_frozen_b1_host_weights,
+    _compute_frozen_b1_host_weights_cached,
     normalize_frozen_b1_host_params,
     simulate_r2_directional,
 )
@@ -140,22 +142,24 @@ def compute_spack1_trend_weights(
     if "exogenous_data" in opts:
         exog_kw["exogenous_data"] = opts["exogenous_data"]
 
-    sp = build_swarm_causal_panel(panel_1h)
+    panel_fp, sp = _build_swarm_causal_panel_cached(panel_1h)
     c = sp.base
     missing = [s for s in MAJORS_3 if s not in c.sym_to_idx]
     if missing:
         raise ValueError(f"{strategy_name} requested symbol(s) absent from panel: {missing}")
 
     if strategy_name == "SPACK1-B1-DUAL-CORE":
-        c, w_a, v, _ = compute_frozen_b1_host_weights("SWARM_R1_SYS_A1_N3_01", panel_1h, exog_kw)
-        _, w_b, _, _ = compute_frozen_b1_host_weights(
-            "S25-03", panel_1h, {"n1_05_mode": "VETO", **exog_kw}
+        c, w_a, v = _compute_frozen_b1_host_weights_cached(
+            "SWARM_R1_SYS_A1_N3_01", panel_1h, exog_kw, panel_fp=panel_fp, sp=sp
+        )
+        _, w_b, _ = _compute_frozen_b1_host_weights_cached(
+            "S25-03", panel_1h, {"n1_05_mode": "VETO", **exog_kw}, panel_fp=panel_fp, sp=sp
         )
         w = opts["w_sysa1"] * w_a + opts["w_veto"] * w_b
         w = np.nan_to_num(w.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0)
-        return c, w, v, {"strategy": strategy_name, "params": opts}
+        return _copy_causal_panel(c), w, v.copy(), {"strategy": strategy_name, "params": opts}
 
-    f = compute_abc_features(c)
+    f = _compute_abc_features_cached(panel_fp, c)
     v = f["vol_7d"]
     if opts["host"] == "SYSA1_N301":
         l_trig, s_trig = _sys_a1_triggers(c, f)
@@ -222,7 +226,7 @@ def compute_spack1_trend_weights(
         start_idx=168,
     )
     w = np.nan_to_num(w.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0)
-    return c, w, v, {"strategy": strategy_name, "params": opts}
+    return _copy_causal_panel(c), w, v.copy(), {"strategy": strategy_name, "params": opts}
 
 
 def build_spack1_trend_policy(

@@ -25,11 +25,15 @@ and ``step_size`` aware quantization/latching, and explicit micro-tier handling
 
 from __future__ import annotations
 
+import copy
 import importlib.util
+import json
 import math
 import sys
+import threading
+from collections import OrderedDict
 from collections.abc import Mapping
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -50,7 +54,6 @@ from quant_core.plugins.sp2_portfolio_core import (
     TA2_ES_UNIT_ID,
     apply_execution_profile_step,
     canonical_unit_specs_as_float,
-    compute_risk_budget_allocation_row,
     enforce_row_leverage_caps,
 )
 from quant_core.portfolio_v2 import WEIGHT_QUANT
@@ -59,13 +62,24 @@ from ..causal_panel import (
     EPS,
     AbcWeightPolicy,
     CausalMatrixPanel,
-    compute_abc_features,
 )
 from ..market_rules import APPROX_FILTER_SPECS
 from ..primitives import rolling_mean, rolling_sum, shift
 from ..registry import StrategyRegistry
-from ..swarm_common import build_swarm_causal_panel
-from ..swarm_directional import compute_frozen_b1_host_weights
+from ..swarm_common import (
+    SwarmCausalPanel,
+    _build_swarm_causal_panel_cached,
+    _compute_abc_features_cached,
+    _copy_causal_panel,
+    clear_swarm_panel_caches,
+    exogenous_input_fingerprint,
+    swarm_panel_cache_info,
+)
+from ..swarm_directional import (
+    _compute_frozen_b1_host_weights_cached,
+    b1_host_weight_cache_info,
+    clear_b1_host_weight_cache,
+)
 from ._common import (
     finite_float as _finite_float,
 )
@@ -456,10 +470,77 @@ def declared_symbols_for_units(units: list[str], btc_policy: str = "allow") -> t
     return tuple(sorted(syms))
 
 
+_SPACK2_RAW_NET_CACHE_MAXSIZE = 32
+_SPACK2_WEIGHTS_CACHE_MAXSIZE = 64
+_SPACK2_CACHE_LOCK = threading.RLock()
+_SPACK2_RAW_NET_CACHE: OrderedDict[
+    tuple[Any, ...], tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]
+] = OrderedDict()
+_SPACK2_RAW_NET_STATS: dict[str, int] = {"hits": 0, "misses": 0}
+_SPACK2_WEIGHTS_CACHE: OrderedDict[
+    tuple[Any, ...], tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]
+] = OrderedDict()
+_SPACK2_WEIGHTS_STATS: dict[str, int] = {"hits": 0, "misses": 0}
+
+_DEC_EPS = Decimal("1e-12")
+_DEC_MIN_AVAIL = Decimal("1e-6")
+_DEC_ZERO = Decimal("0")
+_DEC_ONE = Decimal("1")
+
+
+def clear_spack2_portfolio_caches(*, include_upstream: bool = True) -> None:
+    """Clear bounded SPACK2 pre-execution and post-execution portfolio weight caches."""
+    with _SPACK2_CACHE_LOCK:
+        _SPACK2_RAW_NET_CACHE.clear()
+        _SPACK2_RAW_NET_STATS["hits"] = 0
+        _SPACK2_RAW_NET_STATS["misses"] = 0
+        _SPACK2_WEIGHTS_CACHE.clear()
+        _SPACK2_WEIGHTS_STATS["hits"] = 0
+        _SPACK2_WEIGHTS_STATS["misses"] = 0
+    if include_upstream:
+        from .spack1_crisis import clear_spack1_crisis_weight_cache
+        from .spack1_microstructure import clear_spack1_micro_weight_cache
+
+        clear_swarm_panel_caches()
+        clear_b1_host_weight_cache()
+        clear_spack1_crisis_weight_cache()
+        clear_spack1_micro_weight_cache()
+
+
+def spack2_portfolio_cache_info() -> dict[str, dict[str, int]]:
+    """Return cache hit/miss/occupancy counters for SPACK2 and upstream causal caches."""
+    from .spack1_crisis import spack1_crisis_weight_cache_info
+    from .spack1_microstructure import spack1_micro_weight_cache_info
+
+    with _SPACK2_CACHE_LOCK:
+        info: dict[str, dict[str, int]] = {
+            "raw_net": {
+                **_SPACK2_RAW_NET_STATS,
+                "currsize": len(_SPACK2_RAW_NET_CACHE),
+                "maxsize": _SPACK2_RAW_NET_CACHE_MAXSIZE,
+            },
+            "portfolio_weights": {
+                **_SPACK2_WEIGHTS_STATS,
+                "currsize": len(_SPACK2_WEIGHTS_CACHE),
+                "maxsize": _SPACK2_WEIGHTS_CACHE_MAXSIZE,
+            },
+        }
+    info.update(swarm_panel_cache_info())
+    info["b1_host"] = b1_host_weight_cache_info()
+    info["spack1_crisis"] = spack1_crisis_weight_cache_info()
+    info["spack1_micro"] = spack1_micro_weight_cache_info()
+    return info
+
+
 def _compute_frozen_unit_weight(
     unit_id: str,
     panel_1h: pd.DataFrame,
     exog_kw: dict[str, Any],
+    *,
+    panel_fp: str | None = None,
+    sp: SwarmCausalPanel | None = None,
+    exog_fp: str | None = None,
+    readonly: bool = False,
 ) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray]:
     spec = UNIT_SPECS_ALL[unit_id]
     strat = spec["strategy"]
@@ -469,18 +550,26 @@ def _compute_frozen_unit_weight(
     if spec["uses_exogenous"]:
         params.update(exog_kw)
     if strat in ("SWARM_R1_SYS_A1_N3_01", "S25-03"):
-        c, w, v, _ = compute_frozen_b1_host_weights(strat, panel_1h, params)
+        c, w, v = _compute_frozen_b1_host_weights_cached(
+            strat, panel_1h, params, panel_fp=panel_fp, sp=sp, exog_fp=exog_fp
+        )
     elif strat == "SPACK1-B2-R2N101-MFE":
-        from .spack1_crisis import compute_spack1_crisis_weights
+        from .spack1_crisis import _compute_spack1_crisis_weights_cached
 
-        c, w, v, _ = compute_spack1_crisis_weights(strat, panel_1h, params)
+        c, w, v, _ = _compute_spack1_crisis_weights_cached(
+            strat, panel_1h, params, panel_fp=panel_fp, sp=sp
+        )
     elif strat in ("SPACK1-B3-N202-LIQ", "SPACK1-B3-N201-REG"):
-        from .spack1_microstructure import compute_spack1_micro_weights
+        from .spack1_microstructure import _compute_spack1_micro_weights_cached
 
-        c, w, v, _ = compute_spack1_micro_weights(strat, panel_1h, params)
+        c, w, v, _ = _compute_spack1_micro_weights_cached(
+            strat, panel_1h, params, panel_fp=panel_fp, sp=sp
+        )
     else:
         raise ValueError(f"Unsupported frozen unit strategy: {strat!r}")
-    return c, w, v
+    if readonly:
+        return c, w, v
+    return _copy_causal_panel(c), w.copy(), v.copy()
 
 
 def _compute_causal_risk_budget_weights(
@@ -498,9 +587,10 @@ def _compute_causal_risk_budget_weights(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Strictly causal 1-bar-lagged trailing realized-vol risk-budget allocator.
 
-    Delegates share allocation, satellite-cap clamping, and sleeve combination
-    row-by-row to single-source ``compute_risk_budget_allocation_row`` from
-    ``quant_core.plugins.sp2_portfolio_core`` (eliminating float64/NumPy/fsum drift).
+    Preserves exact 50-digit ``Decimal`` arithmetic identical to single-source
+    ``compute_risk_budget_allocation_row`` from ``quant_core.plugins.sp2_portfolio_core``
+    while hoisting invariant Decimal conversions and ``localcontext(prec=50)`` setup
+    across the panel horizon.
     """
     px = pd.DataFrame(c.close).ffill().to_numpy(dtype="float64")
     bret = np.zeros_like(px)
@@ -525,22 +615,173 @@ def _compute_causal_risk_budget_weights(
 
     t_len, n_sym = sleeves[0].shape
     n_u = len(units)
-    combined = np.zeros((t_len, n_sym), dtype="float64")
-    shares = np.zeros((t_len, n_u), dtype="float64")
+    if t_len == 0 or n_u == 0:
+        return np.zeros((t_len, n_sym), dtype="float64"), np.zeros((t_len, n_u), dtype="float64")
+
     sleeve_lists = [ws.tolist() for ws in sleeves]
     vol_lists = [rv.tolist() for rv in sleeve_vols]
-    for t in range(t_len):
-        raw_row, share_row = compute_risk_budget_allocation_row(
-            units,
-            [sleeve_lists[k][t] for k in range(n_u)],
-            [vol_lists[k][t] for k in range(n_u)],
-            risk_budgets,
-            gross_scale=gross_scale,
-            enforce_caps=enforce_caps,
-        )
-        combined[t] = raw_row
-        shares[t] = share_row
-    return combined, shares
+    comb_rows: list[list[float]] = [None] * t_len  # type: ignore[list-item]
+    share_rows: list[list[float]] = [None] * t_len  # type: ignore[list-item]
+
+    _isfinite = math.isfinite
+    _Decimal = Decimal
+    _repr = repr
+    dec_eps = _DEC_EPS
+    dec_min_avail = _DEC_MIN_AVAIL
+    zero = _DEC_ZERO
+    one = _DEC_ONE
+
+    with localcontext() as ctx:
+        ctx.prec = 50
+        gs_d = _Decimal(_repr(float(gross_scale)))
+        b_ds = [_Decimal(_repr(float(risk_budgets[uid]))) for uid in units]
+        has_cap = False
+        max_shares = [one] * n_u
+        cap_thresh = [one + dec_eps] * n_u
+        if enforce_caps:
+            denom_gs = max(one, gs_d)
+            for k, uid in enumerate(units):
+                raw_cap = CANONICAL_SATELLITE_CAPS.get(uid)
+                if raw_cap is not None:
+                    has_cap = True
+                    scaled_cap = raw_cap / denom_gs
+                    ms = min(scaled_cap, raw_cap)
+                    max_shares[k] = ms
+                    cap_thresh[k] = ms + dec_eps
+
+        prev_vols: tuple[float, ...] | None = None
+        last_v: list[float] = [math.nan] * n_u
+        last_alloc: list[Decimal] = [zero] * n_u
+        eff_w: list[Decimal] = [zero] * n_u
+        prev_share_row: list[float] = [0.0] * n_u
+        last_w = [[0.0] * n_sym for _ in range(n_u)]
+        last_wd = [[zero] * n_sym for _ in range(n_u)]
+        zero_row = [0.0] * n_sym
+
+        for t in range(t_len):
+            vols_t = tuple(vol_lists[k][t] for k in range(n_u))
+            if vols_t != prev_vols:
+                prev_vols = vols_t
+                alloc_sum = zero
+                raw_alloc = [zero] * n_u
+                for k in range(n_u):
+                    v_f = vols_t[k]
+                    if v_f == last_v[k]:
+                        a = last_alloc[k]
+                    else:
+                        if _isfinite(v_f) and v_f > 0.0:
+                            v_d = _Decimal(_repr(v_f))
+                            v_d = max(v_d, dec_eps)
+                        else:
+                            v_d = dec_eps
+                        a = b_ds[k] / v_d
+                        last_v[k] = v_f
+                        last_alloc[k] = a
+                    raw_alloc[k] = a
+                    alloc_sum += a
+
+                alloc_sum = max(alloc_sum, dec_eps)
+                shares = [a / alloc_sum for a in raw_alloc]
+
+                if enforce_caps and has_cap:
+                    for _ in range(n_u):
+                        excess = zero
+                        any_over = False
+                        for k in range(n_u):
+                            if shares[k] > cap_thresh[k]:
+                                any_over = True
+                                excess += shares[k] - max_shares[k]
+                        if not any_over:
+                            break
+                        avail_sum = zero
+                        avail = [zero] * n_u
+                        for k in range(n_u):
+                            sk = shares[k]
+                            mk = max_shares[k]
+                            if sk > mk:
+                                sk = mk
+                                shares[k] = sk
+                            if (mk - sk) > dec_eps:
+                                av = max(dec_min_avail, sk)
+                                avail[k] = av
+                                avail_sum += av
+                        if avail_sum > zero:
+                            denom = max(dec_eps, avail_sum)
+                            for k in range(n_u):
+                                shares[k] += excess * (avail[k] / denom)
+                    for k in range(n_u):
+                        shares[k] = min(shares[k], max_shares[k])
+
+                eff_w = [gs_d * shares[k] for k in range(n_u)]
+                prev_share_row = [float(s) for s in shares]
+
+            share_rows[t] = prev_share_row
+
+            if n_sym == 3:
+                r0 = zero
+                r1 = zero
+                r2 = zero
+                any_nz = False
+                for k in range(n_u):
+                    rk = sleeve_lists[k][t]
+                    w0 = rk[0]
+                    w1 = rk[1]
+                    w2 = rk[2]
+                    if w0 == 0.0 and w1 == 0.0 and w2 == 0.0:
+                        continue
+                    ew = eff_w[k]
+                    lwk = last_w[k]
+                    lwdk = last_wd[k]
+                    if w0 != 0.0 and _isfinite(w0):
+                        any_nz = True
+                        if w0 == lwk[0]:
+                            wd = lwdk[0]
+                        else:
+                            wd = _Decimal(_repr(w0))
+                            lwk[0] = w0
+                            lwdk[0] = wd
+                        r0 += ew * wd
+                    if w1 != 0.0 and _isfinite(w1):
+                        any_nz = True
+                        if w1 == lwk[1]:
+                            wd = lwdk[1]
+                        else:
+                            wd = _Decimal(_repr(w1))
+                            lwk[1] = w1
+                            lwdk[1] = wd
+                        r1 += ew * wd
+                    if w2 != 0.0 and _isfinite(w2):
+                        any_nz = True
+                        if w2 == lwk[2]:
+                            wd = lwdk[2]
+                        else:
+                            wd = _Decimal(_repr(w2))
+                            lwk[2] = w2
+                            lwdk[2] = wd
+                        r2 += ew * wd
+                comb_rows[t] = [float(r0), float(r1), float(r2)] if any_nz else zero_row
+            else:
+                raw_net_d = [zero] * n_sym
+                any_nz = False
+                for k in range(n_u):
+                    ew = eff_w[k]
+                    rk = sleeve_lists[k][t]
+                    lwk = last_w[k]
+                    lwdk = last_wd[k]
+                    for j in range(n_sym):
+                        wj = rk[j]
+                        if wj != 0.0 and _isfinite(wj):
+                            any_nz = True
+                            if wj == lwk[j]:
+                                wd = lwdk[j]
+                            else:
+                                wd = _Decimal(_repr(wj))
+                                lwk[j] = wj
+                                lwdk[j] = wd
+                            raw_net_d[j] += ew * wd
+                comb_rows[t] = [float(x) for x in raw_net_d] if any_nz else zero_row
+
+    return np.array(comb_rows, dtype="float64"), np.array(share_rows, dtype="float64")
 
 
 def _compute_causal_regime_derisk_scaler(
@@ -625,10 +866,14 @@ def _apply_execution_profile(
     """Apply single-source declarative post-netting profile with zero-tolerance G1_EPS closure."""
     w_in = np.nan_to_num(net_weights.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0)
     t_len, n_sym = w_in.shape
-    out = np.zeros((t_len, n_sym), dtype="float64")
+    if t_len == 0:
+        return np.zeros((0, n_sym), dtype="float64")
 
     max_leg_dec = Decimal(repr(float(profile["max_leg_leverage"])))
     max_gross_dec = Decimal(repr(float(profile["max_gross_leverage"])))
+    max_leg = float(max_leg_dec)
+    max_gross = float(max_gross_dec)
+    safe_gross_lim = max_gross - 1e-13
     abs_tol = float(profile["deadband_abs"])
     rel_tol = float(profile["deadband_rel"])
     btc_policy = str(profile["btc_policy"])
@@ -656,14 +901,147 @@ def _apply_execution_profile(
             step_by_j.append(float(step_s))
             minn_by_j.append(float(minn_s))
 
+    syms = tuple(c.symbols)
+    has_db = abs_tol > 0.0 or rel_tol > 0.0
+    has_exec = ref_cap is not None and ref_cap > 0.0 and (min_notional_aware or step_round_aware)
+    btc_idx = syms.index("BTCUSDT") if (btc_policy == "exclude" and "BTCUSDT" in syms) else -1
+
+    w_rows = w_in.tolist()
+    close_rows = c.close.tolist()
     held_db = [0.0] * n_sym
     held_exec = [0.0] * n_sym
-    syms = tuple(c.symbols)
+    prev_out = [0.0] * n_sym
+    prev_emitted_raw: list[float] = [0.0] * n_sym
+    out_rows: list[list[float]] = [None] * t_len  # type: ignore[list-item]
+
+    _isfinite = math.isfinite
+    _floor = math.floor
+    _copysign = math.copysign
+    _abs = abs
+
     for t in range(t_len):
+        raw_row = w_rows[t]
+        w = list(raw_row)
+        if btc_idx >= 0:
+            w[btc_idx] = 0.0
+        gross = 0.0
+        for j in range(n_sym):
+            v = w[j]
+            if v > max_leg:
+                v = max_leg
+                w[j] = v
+            elif v < -max_leg:
+                v = -max_leg
+                w[j] = v
+            gross += -v if v < 0.0 else v
+        if gross > max_gross:
+            scale = max_gross / (max(EPS, gross))
+            for j in range(n_sym):
+                w[j] *= scale
+
+        # Exact unchanged-row fast path: skip Decimal quantization when neither latch nor
+        # cap enforcement can alter the previously emitted quantized weights.
+        fast_ok = True
+        db_changed = False
+        next_db = held_db
+        if has_db:
+            cand_db = list(held_db)
+            for j in range(n_sym):
+                tw = w[j]
+                cw = held_db[j]
+                if -1e-12 <= tw <= 1e-12:
+                    if cw != 0.0:
+                        cand_db[j] = 0.0
+                        db_changed = True
+                else:
+                    acw = -cw if cw < 0.0 else cw
+                    tol = rel_tol * acw
+                    tol = max(tol, abs_tol)
+                    if acw <= 1e-12 or (cw * tw) < 0.0 or _abs(tw - cw) > tol:
+                        cand_db[j] = tw
+                        db_changed = True
+            if db_changed:
+                db_gross = 0.0
+                for j in range(n_sym):
+                    v = cand_db[j]
+                    av = -v if v < 0.0 else v
+                    if av > max_leg:
+                        fast_ok = False
+                        break
+                    db_gross += av
+                if fast_ok and db_gross > safe_gross_lim:
+                    fast_ok = False
+                if fast_ok:
+                    next_db = cand_db
+            w = next_db
+
+        if fast_ok and has_exec:
+            assert ref_cap is not None
+            px_row = close_rows[t]
+            exec_changed = False
+            for j in range(n_sym):
+                tw = w[j]
+                cw = held_exec[j]
+                px = px_row[j]
+                if -1e-12 <= tw <= 1e-12:
+                    if cw != 0.0:
+                        exec_changed = True
+                        break
+                    continue
+                if not (px > 0.0 and _isfinite(px)):
+                    continue
+                step = step_by_j[j]
+                min_n = minn_by_j[j]
+                lot_notional = step * px
+                min_exec_notional = (max(min_n, lot_notional)) * buf
+                target_notional = (-tw if tw < 0.0 else tw) * ref_cap
+                if step_round_aware:
+                    steps_target = _floor(
+                        target_notional / (max(EPS, lot_notional))
+                    )
+                else:
+                    steps_target = 1
+                fillable_target = (
+                    not min_notional_aware or target_notional >= min_exec_notional
+                ) and (
+                    not step_round_aware
+                    or (steps_target >= 1 and steps_target * lot_notional >= min_n * buf)
+                )
+                if not fillable_target:
+                    if ((-1e-12 <= cw <= 1e-12) or (cw * tw) < 0.0) and cw != 0.0:
+                        exec_changed = True
+                        break
+                    continue
+                if step_round_aware and lot_notional > 0.0:
+                    tw_eff = _copysign((steps_target * lot_notional) / ref_cap, tw)
+                else:
+                    tw_eff = tw
+                if (-1e-12 <= cw <= 1e-12) or (cw * tw_eff) < 0.0:
+                    if tw_eff != cw:
+                        exec_changed = True
+                        break
+                else:
+                    delta_notional = _abs(tw_eff - cw) * ref_cap
+                    if _abs(tw_eff) > _abs(cw):
+                        min_delta = min_exec_notional
+                    else:
+                        lb = lot_notional * buf
+                        min_delta = max(lb, 1e-09)
+                    if delta_notional >= min_delta and tw_eff != cw:
+                        exec_changed = True
+                        break
+            if not exec_changed:
+                held_db = next_db
+                out_rows[t] = prev_out
+                continue
+        elif fast_ok and has_db and not db_changed or fast_ok and not has_db and not has_exec and w == prev_emitted_raw:
+            out_rows[t] = prev_out
+            continue
+
         quantized, held_db, held_exec = apply_execution_profile_step(
             syms,
-            w_in[t].tolist(),
-            c.close[t].tolist(),
+            raw_row,
+            close_rows[t],
             held_db,
             held_exec,
             btc_policy=btc_policy,
@@ -679,45 +1057,68 @@ def _apply_execution_profile(
             minn_by_j=minn_by_j,
             weight_quant=WEIGHT_QUANT,
         )
-        for j, sym in enumerate(syms):
-            out[t, j] = float(quantized[sym])
-    return out
+        prev_out = [float(quantized[sym]) for sym in syms]
+        if not has_db and not has_exec:
+            prev_emitted_raw = w
+        out_rows[t] = prev_out
+    return np.array(out_rows, dtype="float64")
 
 
-def compute_spack2_portfolio_weights(
+def _compute_spack2_raw_net_cached(
     strategy_name: str,
     panel_1h: pd.DataFrame,
-    params: dict[str, Any] | None = None,
+    opts: dict[str, Any],
     *,
-    capital_usdt: float | None = None,
-) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]:
-    """Compute strictly causal netted target weights and diagnostics for SPACK2-PORTFOLIO."""
-    opts = normalize_spack2_portfolio_params(strategy_name, params)
-    exog_kw: dict[str, Any] = {}
-    if "exogenous_root" in opts:
-        exog_kw["exogenous_root"] = opts["exogenous_root"]
-    if "exogenous_data" in opts:
-        exog_kw["exogenous_data"] = opts["exogenous_data"]
+    panel_fp: str,
+    sp: SwarmCausalPanel,
+    exog_kw: dict[str, Any],
+    exog_fp: str,
+) -> tuple[tuple[Any, ...], CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]:
+    """Compute/cache capital- and execution-profile-independent raw_net weights."""
+    pre_exec_opts = {
+        k: v
+        for k, v in opts.items()
+        if k not in ("execution_profile", "exogenous_root", "exogenous_data")
+    }
+    raw_key = (
+        strategy_name,
+        panel_fp,
+        exog_fp,
+        json.dumps(pre_exec_opts, sort_keys=True, separators=(",", ":")),
+    )
+    with _SPACK2_CACHE_LOCK:
+        cached = _SPACK2_RAW_NET_CACHE.get(raw_key)
+        if cached is not None:
+            _SPACK2_RAW_NET_CACHE.move_to_end(raw_key)
+            _SPACK2_RAW_NET_STATS["hits"] += 1
+            c_c, raw_c, vol_c, meta_c = cached
+            return raw_key, c_c, raw_c, vol_c, meta_c
 
-    sp = build_swarm_causal_panel(panel_1h)
     c = sp.base
-    req_syms = declared_symbols_for_units(opts["units"], btc_policy="allow")
-    missing = [s for s in req_syms if s not in c.sym_to_idx]
-    if missing:
-        raise ValueError(f"{strategy_name} requested symbol(s) absent from panel: {missing}")
-
-    f = compute_abc_features(c)
+    f = _compute_abc_features_cached(panel_fp, c)
     vol_7d = f["vol_7d"]
 
     sleeve_mats: list[np.ndarray] = []
     for uid in opts["units"]:
-        _, sw, _ = _compute_frozen_unit_weight(uid, panel_1h, exog_kw)
+        _, sw, _ = _compute_frozen_unit_weight(
+            uid,
+            panel_1h,
+            exog_kw,
+            panel_fp=panel_fp,
+            sp=sp,
+            exog_fp=exog_fp,
+            readonly=True,
+        )
         sleeve_mats.append(sw)
 
     arch = opts["architecture"]
     eff_base = opts["base_architecture"] if arch == "regime_derisk" else arch
     gross_scale = float(opts["gross_scale"])
-    meta: dict[str, Any] = {"strategy": strategy_name, "architecture": arch, "units": list(opts["units"])}
+    meta: dict[str, Any] = {
+        "strategy": strategy_name,
+        "architecture": arch,
+        "units": list(opts["units"]),
+    }
 
     if eff_base == "static_ew":
         w_each = gross_scale / len(opts["units"])
@@ -725,7 +1126,9 @@ def compute_spack2_portfolio_weights(
         meta["effective_weights"] = {u: w_each for u in opts["units"]}
     elif eff_base == "barbell":
         allocs = opts["allocations"]
-        raw_net = sum((gross_scale * allocs[u]) * sw for u, sw in zip(opts["units"], sleeve_mats, strict=True))
+        raw_net = sum(
+            (gross_scale * allocs[u]) * sw for u, sw in zip(opts["units"], sleeve_mats, strict=True)
+        )
         meta["effective_weights"] = {u: gross_scale * allocs[u] for u in opts["units"]}
     else:  # risk_budget
         raw_net, shares = _compute_causal_risk_budget_weights(
@@ -760,11 +1163,113 @@ def compute_spack2_portfolio_weights(
         raw_net = raw_net * scaler[:, None]
         meta["derisk_active_frac"] = round(float(np.mean(scaler < 1.0 - 1e-9)), 4)
 
-    weights = _apply_execution_profile(
-        c, raw_net, opts["execution_profile"], capital_usdt=capital_usdt
+    raw_net = np.asarray(raw_net, dtype="float64")
+    raw_net.flags.writeable = False
+    entry = (c, raw_net, vol_7d, copy.deepcopy(meta))
+    with _SPACK2_CACHE_LOCK:
+        _SPACK2_RAW_NET_STATS["misses"] += 1
+        _SPACK2_RAW_NET_CACHE[raw_key] = entry
+        _SPACK2_RAW_NET_CACHE.move_to_end(raw_key)
+        while len(_SPACK2_RAW_NET_CACHE) > _SPACK2_RAW_NET_CACHE_MAXSIZE:
+            _SPACK2_RAW_NET_CACHE.popitem(last=False)
+    return raw_key, c, raw_net, vol_7d, entry[3]
+
+
+def _compute_spack2_portfolio_weights_cached(
+    strategy_name: str,
+    panel_1h: pd.DataFrame,
+    params: dict[str, Any] | None = None,
+    *,
+    capital_usdt: float | None = None,
+) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]:
+    """Return read-only cached (c, weights, vol_7d, meta) keyed by content fingerprints."""
+    opts = normalize_spack2_portfolio_params(strategy_name, params)
+    exog_kw: dict[str, Any] = {}
+    if "exogenous_root" in opts:
+        exog_kw["exogenous_root"] = opts["exogenous_root"]
+    if "exogenous_data" in opts:
+        exog_kw["exogenous_data"] = opts["exogenous_data"]
+
+    panel_fp, sp = _build_swarm_causal_panel_cached(panel_1h)
+    c = sp.base
+    req_syms = declared_symbols_for_units(opts["units"], btc_policy="allow")
+    missing = [s for s in req_syms if s not in c.sym_to_idx]
+    if missing:
+        raise ValueError(f"{strategy_name} requested symbol(s) absent from panel: {missing}")
+
+    uses_exog = any(UNIT_SPECS_ALL[uid]["uses_exogenous"] for uid in opts["units"])
+    exog_fp = (
+        exogenous_input_fingerprint(
+            exogenous_root=exog_kw.get("exogenous_root"),
+            exogenous_data=exog_kw.get("exogenous_data"),
+        )
+        if uses_exog
+        else ""
     )
+
+    pre_exec_opts = {
+        k: v
+        for k, v in opts.items()
+        if k not in ("execution_profile", "exogenous_root", "exogenous_data")
+    }
+    raw_key = (
+        strategy_name,
+        panel_fp,
+        exog_fp,
+        json.dumps(pre_exec_opts, sort_keys=True, separators=(",", ":")),
+    )
+    prof = opts["execution_profile"]
+    eff_ref_cap = (
+        float(prof["reference_capital_usdt"])
+        if prof["reference_capital_usdt"] is not None
+        else (float(capital_usdt) if capital_usdt is not None else None)
+    )
+    full_key = (
+        raw_key,
+        json.dumps(prof, sort_keys=True, separators=(",", ":")),
+        eff_ref_cap,
+    )
+    with _SPACK2_CACHE_LOCK:
+        cached = _SPACK2_WEIGHTS_CACHE.get(full_key)
+        if cached is not None:
+            _SPACK2_WEIGHTS_CACHE.move_to_end(full_key)
+            _SPACK2_WEIGHTS_STATS["hits"] += 1
+            return cached
+
+    _, c, raw_net, vol_7d, meta = _compute_spack2_raw_net_cached(
+        strategy_name,
+        panel_1h,
+        opts,
+        panel_fp=panel_fp,
+        sp=sp,
+        exog_kw=exog_kw,
+        exog_fp=exog_fp,
+    )
+    weights = _apply_execution_profile(c, raw_net, prof, capital_usdt=capital_usdt)
     weights = np.nan_to_num(weights.astype("float64"), nan=0.0, posinf=0.0, neginf=0.0)
-    return c, weights, vol_7d, meta
+    weights.flags.writeable = False
+    entry = (c, weights, vol_7d, copy.deepcopy(meta))
+    with _SPACK2_CACHE_LOCK:
+        _SPACK2_WEIGHTS_STATS["misses"] += 1
+        _SPACK2_WEIGHTS_CACHE[full_key] = entry
+        _SPACK2_WEIGHTS_CACHE.move_to_end(full_key)
+        while len(_SPACK2_WEIGHTS_CACHE) > _SPACK2_WEIGHTS_CACHE_MAXSIZE:
+            _SPACK2_WEIGHTS_CACHE.popitem(last=False)
+    return entry
+
+
+def compute_spack2_portfolio_weights(
+    strategy_name: str,
+    panel_1h: pd.DataFrame,
+    params: dict[str, Any] | None = None,
+    *,
+    capital_usdt: float | None = None,
+) -> tuple[CausalMatrixPanel, np.ndarray, np.ndarray, dict[str, Any]]:
+    """Compute strictly causal netted target weights and diagnostics for SPACK2-PORTFOLIO."""
+    c, weights, vol_7d, meta = _compute_spack2_portfolio_weights_cached(
+        strategy_name, panel_1h, params, capital_usdt=capital_usdt
+    )
+    return _copy_causal_panel(c), weights.copy(), vol_7d.copy(), copy.deepcopy(meta)
 
 
 def build_spack2_portfolio_policy(
@@ -782,7 +1287,7 @@ def build_spack2_portfolio_policy(
         opts["units"], btc_policy=opts["execution_profile"]["btc_policy"]
     )
     validate_declared_symbols(strategy_name, declared, symbols)
-    c, weights, vol_7d, _ = compute_spack2_portfolio_weights(
+    c, weights, vol_7d, _ = _compute_spack2_portfolio_weights_cached(
         strategy_name, panel_1h, params, capital_usdt=capital_usdt
     )
     validate_active_symbols(strategy_name, c, weights, symbols)
@@ -819,9 +1324,11 @@ __all__ = [
     "TA2_3M_UNIT_ID",
     "UNIT_SPECS_ALL",
     "build_spack2_portfolio_policy",
+    "clear_spack2_portfolio_caches",
     "compute_spack2_portfolio_weights",
     "declared_symbols_for_units",
     "get_finalist_portfolio_params",
     "normalize_spack2_portfolio_params",
     "register",
+    "spack2_portfolio_cache_info",
 ]
