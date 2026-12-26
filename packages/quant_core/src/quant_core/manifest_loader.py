@@ -63,7 +63,7 @@ _QUANT_CORE_PLUGINS_ROOT = (Path(__file__).resolve().parent / "plugins").resolve
 
 
 def _assert_not_hold(strategy_id: str) -> None:
-    if strategy_id in HOLD_STRATEGY_IDS:
+    if strategy_id in HOLD_STRATEGY_IDS or strategy_id.upper() in HOLD_STRATEGY_IDS:
         raise ManifestLoadError("STRATEGY_ON_HOLD", strategy_id)
 
 

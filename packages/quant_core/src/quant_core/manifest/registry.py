@@ -78,6 +78,61 @@ def load_registry_from_config(
     schema = raw.get("schema_version")
     require_contract(schema == ACTIVE_MANIFESTS_SCHEMA, "INVALID_MANIFEST_CONFIG_SCHEMA")
 
+    if "catalog" in raw:
+        from ..plugins.composite import ActiveChildSpec, build_active_plugin
+        from .store import ACTIVE_EXPOSURE_MODES, ManifestStore
+
+        if config_path is None or base_dir is None:
+            raise ManifestLoadError("MANIFEST_CONFIG_PATH_REQUIRED_FOR_CATALOG")
+        store = ManifestStore(base_dir.parent if base_dir.name == "manifests" else base_dir)
+        store.manifests_dir = base_dir
+        store.config_path = config_path
+        store_doc = store.load()
+        shadows_cat: list[LoadedPortfolioPlugin] = []
+        active_specs: list[ActiveChildSpec] = []
+        for cat_entry in store_doc.catalog:
+            if cat_entry.qualification != "QUALIFIED":
+                continue
+            assert_not_hold(cat_entry.strategy_id)
+            if cat_entry.mode == "SHADOW":
+                assert cat_entry.manifest_path is not None
+                m_path = resolve_relative_path(cat_entry.manifest_path, base_dir=base_dir)
+                shadows_cat.append(loader.load(m_path, observation_mode="SHADOW_OBSERVATION"))
+            elif cat_entry.mode in ACTIVE_EXPOSURE_MODES and cat_entry.allocation > Decimal("0"):
+                assert cat_entry.manifest_path is not None
+                m_path = resolve_relative_path(cat_entry.manifest_path, base_dir=base_dir)
+                loaded_child = loader.load(m_path, observation_mode="SIMULATION")
+                if loaded_child.spec_sha256 != cat_entry.spec_sha256:
+                    raise ManifestLoadError("REGISTRY_KEY_MISMATCH", cat_entry.strategy_id)
+                active_specs.append(
+                    ActiveChildSpec(
+                        loaded=loaded_child,
+                        allocation=cat_entry.allocation,
+                        mode=cat_entry.mode,
+                    )
+                )
+        primary_cat = build_active_plugin(active_specs)
+        meta_cat = {
+            "config_version": store_doc.config_version,
+            "active_config_version": store_doc.active_config_version,
+            "reload_required": store_doc.reload_required,
+            "active_children": tuple(
+                {
+                    "strategy_id": c.loaded.strategy_id,
+                    "allocation": str(c.allocation),
+                    "mode": c.mode,
+                }
+                for c in active_specs
+            ),
+        }
+        return ManifestRegistry(
+            primary=primary_cat,
+            shadow=tuple(shadows_cat),
+            shadow_tiers_usdt=store_doc.shadow_tiers_usdt,
+            config_path=config_path,
+            metadata=MappingProxyType(meta_cat),
+        )
+
     active_strategy_id: str | None = None
     if "active_strategy_id" in raw:
         raw_active = raw["active_strategy_id"]

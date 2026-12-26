@@ -22,14 +22,30 @@ from .resolver import (
     resolve_explicit_plugin_path,
     resolve_module_artifact_without_importlib,
 )
+from .store import (
+    ACTIVE_EXPOSURE_MODES,
+    QUALIFICATIONS,
+    STRATEGY_MODES,
+    ManifestStore,
+    ManifestStoreConflictError,
+    ManifestStoreDocument,
+    StrategyCatalogEntry,
+)
 
 __all__ = [
+    "ACTIVE_EXPOSURE_MODES",
     "ACTIVE_MANIFESTS_SCHEMA",
     "DEFAULT_SHADOW_CAPITAL_TIERS",
+    "QUALIFICATIONS",
+    "STRATEGY_MODES",
     "TRUSTED_PLUGIN_NAMESPACE",
     "LoadedPortfolioPlugin",
     "ManifestLoadError",
     "ManifestRegistry",
+    "ManifestStore",
+    "ManifestStoreConflictError",
+    "ManifestStoreDocument",
+    "StrategyCatalogEntry",
     "assert_full_manifest_equality",
     "compute_file_sha256",
     "instantiate_plugin",
