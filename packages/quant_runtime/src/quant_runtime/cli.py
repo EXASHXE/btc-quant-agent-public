@@ -50,6 +50,12 @@ def parser() -> Parser:
             sub.add_argument("--base-url", default=pairing.LOOPBACK)
         if name in ("status", "doctor", "pair"):
             sub.add_argument("--api-token-env", default="QUANT_API_TOKEN")
+        if name in ("up", "upgrade", "rollback"):
+            sub.add_argument(
+                "--allow-loopback-only",
+                action="store_true",
+                help="Allow first boot before private Serve is attached. Funnel remains forbidden.",
+            )
         if name in ("upgrade", "rollback"):
             sub.add_argument("--skip-health", action="store_true")
         if name == "upgrade":
@@ -115,10 +121,23 @@ def dispatch(args: argparse.Namespace, runner: services.Runner) -> tuple[int, di
     if cmd == "install":
         return 0, ops.install(layout, args.repo_src, args.systemd_dir, args.dry_run)
     if cmd in ("up", "down"):
-        return 0, ops.control(layout, cmd == "up", args.trade_mode, args.dry_run, runner)
+        return 0, ops.control(
+            layout,
+            cmd == "up",
+            args.trade_mode,
+            args.dry_run,
+            runner,
+            getattr(args, "allow_loopback_only", False),
+        )
     if cmd in ("upgrade", "rollback"):
         return ops.switch(
-            layout, getattr(args, "target", None), url, args.skip_health, args.dry_run, runner
+            layout,
+            getattr(args, "target", None),
+            url,
+            args.skip_health,
+            args.dry_run,
+            runner,
+            args.allow_loopback_only,
         )
     if cmd == "status":
         report = doctor.status(layout, url, args.api_token_env, runner)

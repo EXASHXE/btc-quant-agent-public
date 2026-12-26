@@ -228,3 +228,4 @@ def service_env(layout: Layout) -> None:
     data = f"QUANT_MODE={layout.mode}\nQUANT_OBSERVER={flag}\nQUANT_BUILD_PIN={layout.current}\n"
     if not regular(path, private=True) or path.read_text() != data:
         write(path, data)
+    layout.align_owner(path, private=True)

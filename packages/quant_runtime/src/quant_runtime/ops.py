@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import doctor, release, services
-from .layout import ENVS, MODES, UNITS, VPS, Layout, OpsError, directory, regular, write
+from .layout import ENVS, MODES, UNITS, Layout, OpsError, directory, regular, write
 from .paths import _open_directory, _overlap
 from .services import Runner
 
@@ -64,18 +64,12 @@ def _provision(layout: Layout) -> None:
         layout.root / "releases",
     ):
         directory(str(path), create=True)
-    if layout.root == VPS and os.geteuid() == 0:
-        import pwd
-
-        account = pwd.getpwnam("quant")
-        shared = [layout.root, layout.root / "releases"]
-        if layout.state.parent == Path("/var/lib/quant"):
-            shared.append(layout.state.parent)
-        for path in shared:
-            os.chown(path, -1, account.pw_gid)
-            path.chmod(0o750)
-        for path in (layout.state, layout.state / "terminal"):
-            os.chown(path, account.pw_uid, account.pw_gid)
+    for path in (layout.root, layout.root / "releases", layout.config):
+        layout.align_owner(path, shared=True)
+    if layout.state.parent == Path("/var/lib/quant"):
+        layout.align_owner(layout.state.parent, shared=True)
+    for path in (layout.state, layout.state / "terminal", layout.run):
+        layout.align_owner(path)
 
 
 def install(layout: Layout, src: str | None, systemd_dir: str | None, dry: bool) -> dict:
@@ -121,6 +115,8 @@ def install(layout: Layout, src: str | None, systemd_dir: str | None, dry: bool)
                     raise OpsError("INVALID_API_TEMPLATE")
                 text = text.replace(placeholder, "QUANT_API_TOKEN=" + secrets.token_urlsafe(32))
             write(layout.config / f"{name}.env", text, exclusive=True)
+        for name in ENVS:
+            layout.align_owner(layout.config / f"{name}.env", private=True)
         directory(str(dest), create=True)
         for unit, text in units.items():
             path = dest / unit
@@ -129,31 +125,47 @@ def install(layout: Layout, src: str | None, systemd_dir: str | None, dry: bool)
                 path.chmod(0o644)
         if not layout.current:
             layout = release.activate(layout, pin)
+        else:
+            layout.align_owner(layout.root / "release_state.json", private=True)
         release.service_env(layout)
     return dict(plan, current=layout.current)
 
 
-def control(layout: Layout, up: bool, mode: str, dry: bool, runner: Runner) -> dict:
+def control(
+    layout: Layout, up: bool, mode: str, dry: bool, runner: Runner, allow_loopback: bool = False
+) -> dict:
     if up and (mode not in MODES or os.getenv("TRADE_MODE", "DISABLED") not in MODES):
         raise OpsError("UNSAFE_TRADE_MODE")
+    loopback_only = False
     target = replace(layout, running=up, mode=mode if up else layout.mode)
     if not dry:
         with locked(layout):
             services.verify_units(layout, runner)
             if up:
-                if layout.profile == "vps" and doctor.funnel(layout, runner) != "OFF":
-                    raise OpsError("FUNNEL_NOT_VERIFIED")
+                loopback_only = doctor.require_private(layout, runner, allow_loopback)
                 if layout.running and layout.mode != mode:
                     services.stop(layout, runner)
                 services.start(target, runner)
             else:
                 services.stop(layout, runner)
             target.save()
-    return {"profile": layout.profile, "running": up, "trade_mode": target.mode, "dry_run": dry}
+    return {
+        "loopback_only": loopback_only,
+        "profile": layout.profile,
+        "running": up,
+        "trade_mode": target.mode,
+        "dry_run": dry,
+    }
 
 
 def switch(
-    layout: Layout, target: str | None, url: str, skip: bool, dry: bool, runner: Runner
+    layout: Layout,
+    target: str | None,
+    url: str,
+    skip: bool,
+    dry: bool,
+    runner: Runner,
+    allow_loopback: bool = False,
 ) -> tuple[int, dict]:
     if target is None and not layout.previous:
         raise OpsError("NO_PREVIOUS_RELEASE")
@@ -168,15 +180,12 @@ def switch(
             "restart": layout.running,
         }
     with locked(layout):
+        loopback_only = doctor.require_private(layout, runner, allow_loopback)
+        if loopback_only and url != doctor.LOOPBACK:
+            raise OpsError("LOOPBACK_URL_REQUIRED")
         pin = release.stage(layout, target) if target is not None else layout.previous
         if target is None and not release.check_core(layout.release(pin), layout.python):
             raise OpsError("CORE_INCOMPATIBLE")
-        if (
-            layout.profile == "vps"
-            and (layout.running or not skip)
-            and doctor.funnel(layout, runner) != "OFF"
-        ):
-            raise OpsError("FUNNEL_NOT_VERIFIED")
         if layout.running:
             services.verify_units(layout, runner)
         new = layout
@@ -209,7 +218,13 @@ def switch(
             return code, {
                 "error": "RELEASE_GATE_FAILED",
                 "rolled_back": True,
+                "loopback_only": loopback_only,
                 "current": layout.current,
                 "previous": layout.previous,
             }
-    return 0, {"current": new.current, "previous": new.previous, "health_checked": not skip}
+    return 0, {
+        "loopback_only": loopback_only,
+        "current": new.current,
+        "previous": new.previous,
+        "health_checked": not skip,
+    }

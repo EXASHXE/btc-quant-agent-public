@@ -40,18 +40,28 @@ def _preflight(layout: Layout) -> dict:
 def funnel(layout: Layout, runner: Runner) -> str:
     try:
         result = runner(["tailscale", "serve", "status"])
-        if result.returncode or not result.stdout.strip():
-            return "UNKNOWN"
         check = _preflight(layout)["check_tailscale_serve_status_text"]
-        text = re.sub(r"(?i)\bfunnel\s*[:=]\s*", "Funnel ", result.stdout)
+        output = result.stdout + "\n" + (result.stderr or "")
+        text = re.sub(r"(?i)\bfunnel\s*[:=]\s*", "Funnel ", output)
         outcome = check(text, expect_upstream="127.0.0.1:8765")
-        if outcome.ok:
+        if outcome.ok and not result.returncode and "127.0.0.1:8765" in result.stdout:
             return "OFF"
-        if outcome.detail["reason"] == "TAILSCALE_FUNNEL_ENABLED_OR_AMBIGUOUS":
+        if outcome.detail.get("reason") == "TAILSCALE_FUNNEL_ENABLED_OR_AMBIGUOUS":
             return "ON_OR_AMBIGUOUS"
     except (OSError, subprocess.SubprocessError):
         pass
     return "UNKNOWN"
+
+
+def require_private(layout: Layout, runner: Runner, allow_loopback: bool) -> bool:
+    if layout.profile != "vps":
+        return False
+    status = funnel(layout, runner)
+    if status == "UNKNOWN" and allow_loopback:
+        return True
+    if status != "OFF":
+        raise OpsError("FUNNEL_NOT_VERIFIED")
+    return False
 
 
 def _token(layout: Layout, url: str, name: str) -> str:

@@ -424,3 +424,64 @@ def test_lazy_namespaces(dev, invoke, monkeypatch, capsys):
     before = file.stat().st_mtime_ns
     assert invoke(*args)["manifests"] == ["one.json", "two.json"]
     assert before == file.stat().st_mtime_ns
+
+
+def test_first_boot_loopback_only(tmp_path, source, host, invoke, monkeypatch):
+    root = tmp_path / "vps"
+    invoke("install", "--profile", "vps", "--repo-src", source, "--root", root)
+    original = host.runner
+
+    def runner(args):
+        if args[0] == "tailscale" and host.funnel == "missing":
+            return subprocess.CompletedProcess(args, 0, "No serve config", "")
+        return original(args)
+
+    monkeypatch.setattr(host, "runner", runner)
+    (source / "apps/quant_api/src/quant_api/app.py").write_text("# new version")
+    for command in (
+        ["up"],
+        ["upgrade", "--target", source, "--skip-health"],
+        ["rollback", "--skip-health"],
+    ):
+        args = [*command, "--root", root]
+        host.funnel = "missing"
+        invoke(*args, expected=2)
+        host.funnel = "ON"
+        assert invoke(*args, "--allow-loopback-only", expected=2)["error"] == "FUNNEL_NOT_VERIFIED"
+        host.funnel = "missing"
+        assert invoke(*args, "--allow-loopback-only")["loopback_only"]
+
+
+def test_root_vps_permissions(tmp_path, source, invoke, monkeypatch):
+    import pwd
+
+    from quant_runtime import layout, ops
+
+    root = tmp_path / "vps"
+    invoke("install", "--profile", "vps", "--repo-src", source, "--root", root)
+    instance = layout.Layout.load(str(root))
+    monkeypatch.setattr(layout, "VPS", root)
+    monkeypatch.setattr(layout.Layout, "load", lambda *args, **kwargs: instance)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: types.SimpleNamespace(pw_uid=41, pw_gid=42))
+    owners = {}
+    monkeypatch.setattr(os, "chown", lambda path, uid, gid, **kw: owners.update({path: (uid, gid)}))
+    (instance.config / "pilot.env").unlink()
+    ops.install(instance, str(source), None, False)
+    instance.save()
+    assert owners[instance.config] == (0, 42)
+    assert stat.S_IMODE(instance.config.stat().st_mode) == 0o750
+    assert owners[instance.run] == (41, 42)
+    assert stat.S_IMODE(instance.run.stat().st_mode) == 0o700
+    for file in (
+        "etc/api.env",
+        "etc/pilot.env",
+        "etc/exchange.env",
+        "release_state.json",
+        "service.env",
+    ):
+        assert owners[root / file] == (41, 42)
+        assert layout.regular(root / file, private=True)
+    (root / "service.env").chmod(0o644)
+    with pytest.raises(layout.OpsError):
+        release.service_env(instance)

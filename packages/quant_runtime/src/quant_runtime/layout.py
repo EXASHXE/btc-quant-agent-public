@@ -102,6 +102,19 @@ class Layout:
     def release(self, pin: str) -> Path:
         return directory(str(self.root / "releases" / pin_name(pin)))
 
+    def align_owner(self, path: Path, *, shared: bool = False, private: bool = False) -> None:
+        """Reapply service ownership after atomic replacements on a root VPS install."""
+        if self.root != VPS or os.geteuid() != 0:
+            return
+        import pwd
+
+        account = pwd.getpwnam("quant")
+        if private and not regular(path, private=True):
+            raise OpsError("PRIVATE_FILE_MISSING")
+        os.chown(path, 0 if shared else account.pw_uid, account.pw_gid, follow_symlinks=False)
+        if not private:
+            path.chmod(0o750 if shared else 0o700)
+
     def save(self) -> None:
         data = {
             "profile": self.profile,
@@ -112,6 +125,8 @@ class Layout:
             "running": self.running,
         }
         write(self.root / "release_state.json", json.dumps(data, sort_keys=True) + "\n")
+
+        self.align_owner(self.root / "release_state.json", private=True)
 
     @classmethod
     def load(
