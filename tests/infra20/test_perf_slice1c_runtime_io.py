@@ -875,3 +875,52 @@ def test_execution_store_incremental_sync_and_fallbacks(tmp_path: Path) -> None:
         assert con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
         raw = con.execute("SELECT payload_json FROM fill_events WHERE fill_id='fill-2'").fetchone()[0]
     assert json.loads(raw)["fill_id"] == "fill-2"
+
+
+def test_execution_store_detects_matching_tail_swapped_ledger_and_same_inode_regrow(
+    tmp_path: Path,
+) -> None:
+    """Astra Stage 4A Finding 2 regression: different prefix with identical tail IDs must not skip."""
+    # Case A: Distinct in-memory ledgers [1, 3] then [2, 3, 4] share tail ID "fill-3" at offset 2.
+    first = ExecutionEventLedger()
+    other = ExecutionEventLedger()
+    for idx in (1, 3):
+        _append_sample_events(first, idx)
+    for idx in (2, 3, 4):
+        _append_sample_events(other, idx)
+
+    inc = ExecutionStore(tmp_path / "swap_inc.sqlite")
+    full = ExecutionStore(tmp_path / "swap_full.sqlite")
+    inc.sync_ledger(first)
+    full.sync_ledger(first)
+    inc.sync_ledger(other)
+    ExecutionStore(full.path).sync_ledger(other)
+
+    def _fill_ids(store: ExecutionStore) -> list[str]:
+        with sqlite3.connect(store.path) as con:
+            return [r[0] for r in con.execute("SELECT fill_id FROM fill_events ORDER BY fill_id")]
+
+    assert _fill_ids(inc) == _fill_ids(full) == ["fill-1", "fill-2", "fill-3", "fill-4"]
+
+    # Case B: Same JSONL inode truncated and regrown with [2, 3, 4] (larger size, matching tail IDs).
+    store_regrow = ExecutionStore(tmp_path / "regrow.sqlite")
+    jpath = tmp_path / "same_inode.jsonl"
+    jpath.write_bytes(b"")
+    orig_inode = jpath.stat().st_ino
+    for batch in ((1, 3), (2, 3, 4)):
+        jpath.write_bytes(b"")
+        led = ExecutionEventLedger(jsonl_path=jpath)
+        for idx in batch:
+            _append_sample_events(led, idx)
+        assert jpath.stat().st_ino == orig_inode
+        reread = ExecutionEventLedger.from_jsonl(jpath)
+        store_regrow.sync_ledger(reread)
+    assert _fill_ids(store_regrow) == ["fill-1", "fill-2", "fill-3", "fill-4"]
+    with sqlite3.connect(store_regrow.path) as con:
+        replay_fills = [
+            r[0]
+            for r in con.execute(
+                "SELECT record_id FROM ledger_replay_log WHERE table_name='fill_events' ORDER BY record_id"
+            )
+        ]
+    assert replay_fills == ["fill-1", "fill-2", "fill-3", "fill-4"]

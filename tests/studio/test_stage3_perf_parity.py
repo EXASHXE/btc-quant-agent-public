@@ -571,3 +571,102 @@ def test_funding_index_cadence_transitions_vs_real_holes() -> None:
     ok_h, r_h = idx_hole.validate_exposure_interval(T, T + 24 * H)
     assert (ok_h, r_h) == led_hole.validate_exposure_interval(T, T + 24 * H)
     assert ok_h is False
+
+
+# ---------------------------------------------------------------------------
+# 5. Astra Stage 4A Finding 3 & Finding 4 Regressions
+# ---------------------------------------------------------------------------
+
+
+def test_policy_builders_isolate_symbols_and_sym_to_idx_from_cached_panel() -> None:
+    """Astra Stage 4A Finding 3 regression: mutating policy.symbols/sym_to_idx cannot poison cache."""
+    from quant_research.studio.sdk.plugins.spack1_crisis import build_spack1_crisis_policy
+    from quant_research.studio.sdk.plugins.spack1_microstructure import build_spack1_micro_policy
+    from quant_research.studio.sdk.plugins.spack2_portfolio import build_spack2_portfolio_policy
+    from quant_research.studio.sdk.swarm_common import build_swarm_causal_panel
+
+    clear_spack2_portfolio_caches(include_upstream=True)
+    opts = {
+        **get_finalist_portfolio_params("SP2_DEFENSIVE_RB5_R1B_3M", capital_usdt=5000.0),
+        "exogenous_data": _synthetic_r2_s2_data(),
+    }
+    builders = [
+        (
+            "SPACK2-PORTFOLIO",
+            lambda p: build_spack2_portfolio_policy(
+                "SPACK2-PORTFOLIO", p, opts, capital_usdt=5000.0, symbols=MAJORS_3
+            ),
+        ),
+        (
+            "SPACK1-B2-R2N101-MFE",
+            lambda p: build_spack1_crisis_policy("SPACK1-B2-R2N101-MFE", p),
+        ),
+        (
+            "SPACK1-B3-N202-LIQ",
+            lambda p: build_spack1_micro_policy("SPACK1-B3-N202-LIQ", p),
+        ),
+    ]
+    for seed, (tag, builder) in enumerate(builders):
+        panel = _synthetic_swarm_panel(MAJORS_3, n_hours=400, seed=715 + seed)
+        first = builder(panel)
+        orig_syms = list(first.symbols)
+        orig_map = dict(first.sym_to_idx)
+        first.symbols[0] = "POISON"
+        first.sym_to_idx[orig_syms[0]] = 999
+
+        fresh_panel = build_swarm_causal_panel(panel).base
+        assert list(fresh_panel.symbols) == orig_syms, tag
+        assert dict(fresh_panel.sym_to_idx) == orig_map, tag
+
+        second = builder(panel)
+        assert list(second.symbols) == orig_syms, tag
+        assert dict(second.sym_to_idx) == orig_map, tag
+        assert second.symbols is not first.symbols, tag
+        assert second.sym_to_idx is not first.sym_to_idx, tag
+
+
+def test_public_scan_active_labels_return_vector_not_scalar_str() -> None:
+    """Astra Stage 4A Finding 4 regression: public scan() column 12 keeps 1-D (n,) shape when active."""
+    from types import SimpleNamespace
+
+    from quant_research.step4.lanes.common import l3_simulator
+    from quant_research.studio.engine.intervals import scan
+
+    from .test_studio import prepared
+
+    assert l3_simulator.scan is scan
+    prep = prepared(bars())
+    ix = prep["prepared_tape"]._tables["mark", S][1]
+
+    for qty in (0.0, 0.02, -0.015):
+        for offset, n in ((12, 1), (12, 11), (12, 12), (24, 24), (72, 96)):
+            pos = SimpleNamespace(
+                qty=qty,
+                quarantined_unpriceable=False,
+                spell_start_ms=T + H,
+                multiplier=1.0,
+                avg_entry_price=43000.0,
+            )
+            res = scan(
+                T + offset * F,
+                n,
+                {S: pos},
+                {S: ix},
+                prep["margin_schedules"],
+                prep["funding_by_symbol"],
+                5000.0,
+                10.0,
+                5100.0,
+                5000.0,
+                {S: None},
+            )
+            assert res is not None
+            arrays, _last = res
+            labels = arrays[12]
+            if qty == 0.0:
+                assert labels == "flat"
+            else:
+                assert isinstance(labels, np.ndarray), (qty, offset, n, type(labels))
+                assert labels.shape == (n,), (qty, offset, n, labels.shape)
+                assert isinstance(labels[0], str) and len(labels[0]) > 1
+                assert labels[0] in ("open", "post_fill_simultaneous_adverse")

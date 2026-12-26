@@ -246,9 +246,13 @@ def test_freeze_value_does_not_trust_external_mutable_mapping_proxy() -> None:
     # External proxy MUST NOT be treated as already-frozen.
     frozen = freeze_value(ext_proxy)
     assert frozen is not ext_proxy
-    assert type(frozen) is MappingProxyType
+    assert isinstance(frozen, Mapping)
     assert frozen["a"] == (1, 2)
-    assert type(frozen["b"]) is MappingProxyType
+    assert isinstance(frozen["b"], Mapping)
+    with pytest.raises(TypeError):
+        frozen["c"] = "forbidden"  # type: ignore[index]
+    with pytest.raises(TypeError):
+        frozen["b"]["k"] = "forbidden"  # type: ignore[index]
 
     # Re-freezing an already freeze_value-created proxy IS an O(1) identity no-op.
     assert freeze_value(frozen) is frozen
@@ -304,7 +308,7 @@ def test_strategy_state_v2_hashed_once_across_repeated_calls_and_gc_reclaims_cac
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gc.collect()
-    baseline_proxies = len(sc._FROZEN_PROXIES)
+    assert not hasattr(sc, "_FROZEN_PROXIES")
 
     payload = {
         "schema": "SP2_ENGINE_STATE_V4",
@@ -367,10 +371,9 @@ def test_strategy_state_v2_hashed_once_across_repeated_calls_and_gc_reclaims_cac
     assert canonical_encode(state.payload) == _reference_encode(payload)
     assert sha_calls == 1
 
-    # Drop state and verify proxy registry returns to baseline (zero leak).
+    # Drop state and verify GC reclaims frozen mappings cleanly (zero global registry).
     del state
     gc.collect()
-    assert len(sc._FROZEN_PROXIES) == baseline_proxies
 
     # Stress 500 state lifecycles under tracemalloc: proxy table stays flat and memory bounded.
     monkeypatch.setattr(sc, "canonical_encode", real_encode)
@@ -404,7 +407,6 @@ def test_strategy_state_v2_hashed_once_across_repeated_calls_and_gc_reclaims_cac
     finally:
         tracemalloc.stop()
 
-    assert len(sc._FROZEN_PROXIES) == baseline_proxies
     # Net tracemalloc growth over 400 discarded states must remain tiny (< 64 KB).
     net_delta_bytes = sum(s.size_diff for s in snap_500.compare_to(snap_100, "filename"))
     assert net_delta_bytes < 64 * 1024, f"unexpected cache memory growth: {net_delta_bytes} bytes"
@@ -412,17 +414,14 @@ def test_strategy_state_v2_hashed_once_across_repeated_calls_and_gc_reclaims_cac
 
 def test_empty_and_small_flat_dicts_skip_proxy_registry_and_external_mutation_is_sound() -> None:
     gc.collect()
-    baseline_proxies = len(sc._FROZEN_PROXIES)
 
-    # Empty dicts reuse singleton proxy with 0 registry growth.
+    # Empty dicts reuse singleton frozen mapping.
     e1 = freeze_value({})
     e2 = freeze_value(MappingProxyType({}))
     assert e1 is e2 is sc._EMPTY_FROZEN_MAPPING
-    assert len(sc._FROZEN_PROXIES) == baseline_proxies
 
-    # Thousands of small flat dicts (like HourlyFeatureBarV2.source) allocate 0 registry entries.
+    # Thousands of small flat dicts (like HourlyFeatureBarV2.source) freeze without any global registry.
     small_proxies = [freeze_value({"finality": "COMPLETE", "venue": f"v{i}"}) for i in range(1000)]
-    assert len(sc._FROZEN_PROXIES) == baseline_proxies
     assert small_proxies[0]["finality"] == "COMPLETE"
     del small_proxies
 
@@ -439,6 +438,45 @@ def test_empty_and_small_flat_dicts_skip_proxy_registry_and_external_mutation_is
     sha2 = canonical_sha256(wrapper)
     assert sha2 == _reference_sha256(wrapper)
     assert sha2 != sha1
+
+
+def test_retired_frozen_mapping_never_aliases_new_external_mapping_proxy() -> None:
+    """Astra Stage 4A Finding 1 regression: CPython address reuse cannot confuse MappingProxyType."""
+    for _ in range(512):
+        old = freeze_value({"before": [1]})
+        view = old.items()
+        prior_enc = canonical_encode(old)
+        assert prior_enc == '{"before":[1]}'
+        del old
+
+        raw: dict[str, Any] = {"after": [2]}
+        mp = MappingProxyType(raw)
+        assert len(view) == 1
+        assert canonical_encode(mp) == canonical_encode(raw) == '{"after":[2]}'
+
+        st_mp = StrategyStateV2(
+            strategy_id="SP2_DEFENSIVE_RB5_R1B_3M",
+            strategy_version="1.0.0",
+            spec_sha256=ART_SHA,
+            symbol=PORTFOLIO_STATE_SYMBOL,
+            state_version=1,
+            updated_ms=BASE_MS,
+            payload={"nested": mp},
+        )
+        st_raw = StrategyStateV2(
+            strategy_id="SP2_DEFENSIVE_RB5_R1B_3M",
+            strategy_version="1.0.0",
+            spec_sha256=ART_SHA,
+            symbol=PORTFOLIO_STATE_SYMBOL,
+            state_version=1,
+            updated_ms=BASE_MS,
+            payload={"nested": raw},
+        )
+        assert st_mp.state_sha256 == st_raw.state_sha256
+        sha_before = st_mp.state_sha256
+        raw["after"].append(3)
+        assert list(st_mp.payload["nested"]["after"]) == [2]
+        assert st_mp.state_sha256 == sha_before
 
 
 class _DummyPortfolioPlugin:

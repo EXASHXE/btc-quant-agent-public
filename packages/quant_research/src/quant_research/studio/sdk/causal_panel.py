@@ -303,8 +303,8 @@ class AbcWeightPolicy:
         start_ms: int | None = None,
     ) -> None:
         self.policy_id = policy_id
-        self.symbols = causal_panel.symbols
-        self.sym_to_idx = causal_panel.sym_to_idx
+        self.symbols = list(causal_panel.symbols)
+        self.sym_to_idx = dict(causal_panel.sym_to_idx)
         self._grid_ms = causal_panel.decision_ms
         self._ms_to_idx = {int(t): i for i, t in enumerate(self._grid_ms)}
         self._trad = causal_panel.tradable

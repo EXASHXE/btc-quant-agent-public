@@ -282,6 +282,8 @@ def scan(start, n, positions, marks, margins, funding, cash, reserve, peak, capi
             False,
         ), last
     closed, eq, im, mm, res_out, hr, lev, dd, labels = arrays
+    if isinstance(labels, str):
+        labels = np.full(n, labels, dtype=object)
     return (
         axis,
         axis + STEP,
